@@ -8,7 +8,7 @@ The operations that move ciphertext between clients and storage, on the relay an
 
 ```
 startUpload:
-  needs: Operation identifier, vault, geometry with expected ciphertext lengths, routing instruction.
+  needs: Operation identifier, vault, geometry with the largest ciphertext lengths, routing instruction.
   returns: The [UploadSession](../transfer/UploadSession.md#upload-session), new or existing.
   errors: quotaExceeded, targetUnavailable, grantDenied.
 putSegment:

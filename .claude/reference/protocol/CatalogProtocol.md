@@ -7,13 +7,17 @@ The operations through which clients read history and publish changes, under [Pr
 ## Operations
 
 ```
+createVault:
+  needs: Operation identifier, the signed bootstrap record and the signed first revision, from [VaultCreation](../keys/VaultCreation.md#vault-creation).
+  returns: The vault with revision 1 accepted, or the existing result for a repeat. The bootstrap goes to every recovery root through the export of revision 1.
+  errors: vaultExists, signatureInvalid, bindingMismatch.
 getHead:
   returns: The latest visible revision number and digest, and any accepted revision still being exported.
 getRevisions:
   needs: A starting revision and a cursor.
   returns: Signed revision records in order, with their exported state.
 getRecords:
-  needs: Identifiers of manifests, snapshots, inventories or envelopes.
+  needs: The bootstrap, or identifiers of manifests, snapshots, inventories or envelopes.
   returns: The exact signed bytes.
 reserve:
   needs: Operation identifier, predecessor revision and digest, expected current versions of affected nodes, referenced version identifiers.
@@ -31,4 +35,5 @@ commitStatus:
 ## Rules
 
 - Duplicate, late and reordered commits resolve by operation and reservation identifiers: one is accepted, the others return that result or a conflict.
+- The service accepts a first revision only when it verifies against the bootstrap that travels with it, and the signed-in account that created the vault owns it.
 - A revision the service cannot export within a minute keeps the accepted state, and the client shows Saving recovery record.

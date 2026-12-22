@@ -1,0 +1,17 @@
+[package]
+name = "drive-remote"
+description = "The native client of the drive service: a store of the client core that publishes through the catalog protocol and uploads on the relay route."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+drive-archive = { path = "../drive-archive" }
+drive-client = { path = "../drive-client" }
+drive-protocol = { path = "../drive-protocol" }
+blake3.workspace = true
+hex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+ureq = { version = "2", features = ["json"] }

@@ -1,0 +1,266 @@
+//! The wire types of protocol v1: control messages are JSON, ciphertext
+//! bodies are raw bytes. Record bytes inside JSON are base64. Identifiers
+//! and digests are lowercase hex.
+
+use serde::{Deserialize, Serialize};
+
+/// The protocol versions that this crate speaks.
+pub const PROTOCOL_VERSIONS: &[u32] = &[1];
+/// The path prefix of version 1.
+pub const PREFIX: &str = "/v1";
+
+/// The request headers of the protocol.
+pub mod headers {
+    /// The protocol versions that the client supports, comma separated.
+    pub const PROTOCOL: &str = "drive-protocol";
+    pub const DEVICE: &str = "drive-device";
+    pub const TIME: &str = "drive-time";
+    pub const NONCE: &str = "drive-nonce";
+    pub const SIGNATURE: &str = "drive-signature";
+}
+
+/// The message that a device signs for one request: the method, the path
+/// with its query, the BLAKE3 digest of the body, the device, the time and
+/// a fresh nonce. A stolen account session alone cannot act as a device.
+pub fn signing_message(
+    method: &str,
+    path_and_query: &str,
+    body_digest_hex: &str,
+    device_hex: &str,
+    time: u64,
+    nonce_hex: &str,
+) -> Vec<u8> {
+    format!(
+        "drive-request-v1\n{method}\n{path_and_query}\n{body_digest_hex}\n{device_hex}\n{time}\n{nonce_hex}\n"
+    )
+    .into_bytes()
+}
+
+/// Base64 of record bytes in JSON.
+pub mod b64 {
+    use base64::engine::general_purpose::STANDARD;
+    use base64::Engine;
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(bytes: &[u8], s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(&STANDARD.encode(bytes))
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<u8>, D::Error> {
+        let text = String::deserialize(d)?;
+        STANDARD.decode(text).map_err(serde::de::Error::custom)
+    }
+
+    pub fn encode(bytes: &[u8]) -> String {
+        STANDARD.encode(bytes)
+    }
+
+    pub fn decode(text: &str) -> Result<Vec<u8>, String> {
+        STANDARD.decode(text).map_err(|e| e.to_string())
+    }
+}
+
+// -- Catalog ------------------------------------------------------------------
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateVault {
+    pub operation_id: String,
+    #[serde(with = "b64")]
+    pub bootstrap: Vec<u8>,
+    #[serde(with = "b64")]
+    pub first_revision: Vec<u8>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreatedVault {
+    pub vault_id: String,
+    pub number: u64,
+    pub state: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RevisionRef {
+    pub number: u64,
+    pub digest: String,
+    pub state: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Head {
+    /// The latest visible revision.
+    pub visible: Option<RevisionRef>,
+    /// Accepted revisions that are still being exported.
+    pub pending: Vec<RevisionRef>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RevisionEntry {
+    pub number: u64,
+    pub digest: String,
+    /// The key of the record in the recovery roots.
+    pub key: String,
+    pub state: String,
+    #[serde(with = "b64")]
+    pub bytes: Vec<u8>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RevisionsPage {
+    pub revisions: Vec<RevisionEntry>,
+    /// The starting number of the next page.
+    pub next: Option<u64>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecordsRequest {
+    #[serde(default)]
+    pub bootstrap: bool,
+    /// Manifest digests.
+    #[serde(default)]
+    pub manifests: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecordEntry {
+    pub digest: String,
+    pub key: String,
+    #[serde(with = "b64")]
+    pub bytes: Vec<u8>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Records {
+    pub bootstrap: Option<RecordEntry>,
+    pub manifests: Vec<RecordEntry>,
+}
+
+/// The version that a writer expects a node to have now. The node is an
+/// opaque identifier; the service sees no names.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExpectedVersion {
+    pub node: String,
+    pub version: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Reserve {
+    pub operation_id: String,
+    pub predecessor_number: u64,
+    pub predecessor_digest: String,
+    #[serde(default)]
+    pub expected_versions: Vec<ExpectedVersion>,
+    /// The version identifiers that the change references.
+    #[serde(default)]
+    pub versions: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Reserved {
+    pub reservation_id: String,
+    pub lifetime_seconds: u64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Commit {
+    pub reservation_id: String,
+    pub operation_id: String,
+    #[serde(with = "b64")]
+    pub revision: Vec<u8>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CommitStatus {
+    /// unknown, accepted, exported or visible.
+    pub state: String,
+    pub number: Option<u64>,
+}
+
+// -- Transfer -----------------------------------------------------------------
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StartUpload {
+    pub operation_id: String,
+    /// The largest object length of each segment.
+    pub bounds: Vec<u64>,
+    /// relay, or direct where the target qualifies.
+    pub route: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UploadSessionInfo {
+    pub session_id: String,
+    pub operation_id: String,
+    pub segment_count: u64,
+    pub state: String,
+    pub confirmed: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Receipt {
+    pub segment_index: u64,
+    pub attempt_id: String,
+    pub object_id: String,
+    pub length: u64,
+    pub digest: String,
+    pub target_id: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReceiptsPage {
+    pub confirmed: Vec<Receipt>,
+    /// Ranges of segment indexes without a receipt, end exclusive.
+    pub missing: Vec<[u64; 2]>,
+    pub next: Option<u64>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PutManifest {
+    #[serde(with = "b64")]
+    pub manifest: Vec<u8>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ManifestReceipt {
+    pub digest: String,
+    pub version_id: String,
+    pub key: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CancelUpload {
+    pub operation_id: String,
+}
+
+/// A problem details body.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProblemBody {
+    pub code: String,
+    pub title: String,
+    pub status: u16,
+    #[serde(default)]
+    pub retry_after: Option<u64>,
+    #[serde(flatten)]
+    pub extra: serde_json::Map<String, serde_json::Value>,
+}

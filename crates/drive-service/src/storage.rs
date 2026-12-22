@@ -1,0 +1,569 @@
+//! The storage adapter: the only operations of the service on a storage
+//! target. Nothing overwrites a published object, and objects carry no
+//! user metadata, tags or meaningful content types.
+
+use std::fs;
+use std::io::Write;
+use std::ops::Range;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use bytes::Bytes;
+use drive_archive::Digest;
+use object_store::aws::AmazonS3Builder;
+use object_store::path::Path as ObjectPath;
+use object_store::{GetOptions, GetRange, ObjectStore, PutMode, PutOptions, PutPayload};
+
+use crate::config::Target;
+
+/// What a storage operation failed with.
+#[derive(Debug)]
+pub enum StorageError {
+    /// Another object is at the key.
+    Conflict(String),
+    /// The range is outside the object.
+    InvalidRange,
+    /// The target failed or could not be reached; the outcome of a write is
+    /// unknown.
+    Failed(String),
+}
+
+impl std::fmt::Display for StorageError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            StorageError::Conflict(m) | StorageError::Failed(m) => f.write_str(m),
+            StorageError::InvalidRange => f.write_str("the range is outside the object"),
+        }
+    }
+}
+
+pub type StorageResult<T> = Result<T, StorageError>;
+
+/// The result of a write of a new object.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Written {
+    /// The adapter wrote the object.
+    Created,
+    /// The same bytes were already there.
+    Existing,
+}
+
+/// The facts that a target gives about one object.
+#[derive(Clone, Debug)]
+pub struct ObjectStat {
+    pub length: u64,
+    /// The provider version, where the target has versions.
+    pub version: Option<String>,
+}
+
+#[async_trait]
+pub trait StorageAdapter: Send + Sync {
+    /// The immutable identifier of the target.
+    fn target_id(&self) -> &str;
+    /// The kind for the root hint of a vault: `server-local` or `s3`.
+    fn kind(&self) -> &str;
+    /// Where the recovery root is, for the root hint and the kit.
+    fn location(&self) -> String;
+    /// Writes an object under a new key. The same bytes at the key are a
+    /// success; other bytes are a conflict.
+    async fn write_new(&self, key: &str, bytes: Bytes) -> StorageResult<Written>;
+    async fn stat(&self, key: &str) -> StorageResult<Option<ObjectStat>>;
+    /// Reads a byte range of an object, of an exact version where the
+    /// target has versions.
+    async fn range_read(
+        &self,
+        key: &str,
+        range: Range<u64>,
+        version: Option<&str>,
+    ) -> StorageResult<Bytes>;
+    /// Reads a whole object of at most `limit` bytes, for read back.
+    async fn read(&self, key: &str, limit: u64) -> StorageResult<Option<Bytes>>;
+    /// Lists the keys below a prefix, one page after `after`.
+    async fn list_for_recovery(
+        &self,
+        prefix: &str,
+        after: Option<&str>,
+        page: usize,
+    ) -> StorageResult<Vec<String>>;
+    /// Deletes one object at one locator and version, only for an executed
+    /// deletion plan.
+    async fn delete_exact_replica(&self, key: &str, version: Option<&str>) -> StorageResult<()>;
+}
+
+/// Reads an object back and checks its length and digest.
+pub async fn verify_read_back(
+    adapter: &dyn StorageAdapter,
+    key: &str,
+    length: u64,
+    digest: &Digest,
+) -> StorageResult<bool> {
+    match adapter.read(key, length).await {
+        Ok(Some(b)) => Ok(b.len() as u64 == length && Digest::of(&b) == *digest),
+        Ok(None) => Ok(false),
+        // A larger object fails the limit and is not the expected object.
+        Err(StorageError::Conflict(_)) => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+pub fn open(target: &Target) -> Result<Arc<dyn StorageAdapter>, String> {
+    match target {
+        Target::ServerLocal { id, root } => Ok(Arc::new(LocalDisk::open(id, root)?)),
+        Target::S3 {
+            id,
+            endpoint,
+            region,
+            bucket,
+            prefix,
+            access_key,
+            secret_key,
+            conditional_writes,
+        } => {
+            let store = AmazonS3Builder::new()
+                .with_endpoint(endpoint)
+                .with_region(region)
+                .with_bucket_name(bucket)
+                .with_access_key_id(access_key.value()?)
+                .with_secret_access_key(secret_key.value()?)
+                .with_allow_http(endpoint.starts_with("http://"))
+                .with_virtual_hosted_style_request(false)
+                .build()
+                .map_err(|e| format!("target {id}: {e}"))?;
+            Ok(Arc::new(S3Target {
+                id: id.clone(),
+                location: format!("s3://{bucket}/{prefix}"),
+                prefix: prefix.trim_matches('/').to_string(),
+                store: Arc::new(store),
+                conditional_writes: *conditional_writes,
+            }))
+        }
+    }
+}
+
+fn check_key(key: &str) -> StorageResult<()> {
+    drive_archive::source::check_key(key).map_err(|e| StorageError::Failed(e.message))
+}
+
+// ---------------------------------------------------------------------------
+// Server-local disk
+
+/// A directory on the server. A write goes to a temporary file in the same
+/// directory, is synced, is linked into place without replacing anything,
+/// and the directory is synced.
+pub struct LocalDisk {
+    id: String,
+    root: PathBuf,
+}
+
+impl LocalDisk {
+    pub fn open(id: &str, root: &Path) -> Result<Self, String> {
+        fs::create_dir_all(root).map_err(|e| format!("target {id}: {}: {e}", root.display()))?;
+        Ok(Self {
+            id: id.into(),
+            root: root.to_path_buf(),
+        })
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    fn path(&self, key: &str) -> StorageResult<PathBuf> {
+        check_key(key)?;
+        Ok(self.root.join(key))
+    }
+}
+
+fn sync_dir(dir: &Path) -> std::io::Result<()> {
+    fs::File::open(dir)?.sync_all()
+}
+
+fn write_new_file(path: &Path, bytes: &[u8]) -> StorageResult<Written> {
+    let fail = |e: std::io::Error| StorageError::Failed(format!("{}: {e}", path.display()));
+    if let Some(existing) = read_file(path, bytes.len() as u64 + 1)? {
+        return if existing == bytes {
+            Ok(Written::Existing)
+        } else {
+            Err(StorageError::Conflict(format!(
+                "{} exists with other bytes",
+                path.display()
+            )))
+        };
+    }
+    let dir = path
+        .parent()
+        .ok_or_else(|| StorageError::Failed("a key has no directory".into()))?;
+    fs::create_dir_all(dir).map_err(fail)?;
+    let tmp = dir.join(format!(".tmp-{}", drive_archive::Id::random().hex()));
+    let result = (|| -> std::io::Result<Written> {
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        drop(file);
+        crate::fault::point("local-before-link");
+        // A hard link never replaces an existing file, so two writers of
+        // one key cannot both win.
+        match fs::hard_link(&tmp, path) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                fs::remove_file(&tmp)?;
+                return Ok(Written::Existing);
+            }
+            Err(e) => return Err(e),
+        }
+        fs::remove_file(&tmp)?;
+        sync_dir(dir)?;
+        Ok(Written::Created)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    match result.map_err(fail)? {
+        Written::Created => Ok(Written::Created),
+        // Another writer linked the key first: it holds the same bytes or
+        // the write is a conflict.
+        Written::Existing => match read_file(path, bytes.len() as u64 + 1)? {
+            Some(existing) if existing == bytes => Ok(Written::Existing),
+            _ => Err(StorageError::Conflict(format!(
+                "{} exists with other bytes",
+                path.display()
+            ))),
+        },
+    }
+}
+
+fn read_file(path: &Path, limit: u64) -> StorageResult<Option<Vec<u8>>> {
+    match fs::metadata(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(StorageError::Failed(format!("{}: {e}", path.display()))),
+        Ok(m) if m.len() > limit => {
+            return Err(StorageError::Conflict(format!(
+                "{} is larger than {limit} bytes",
+                path.display()
+            )))
+        }
+        Ok(_) => {}
+    }
+    fs::read(path)
+        .map(Some)
+        .map_err(|e| StorageError::Failed(format!("{}: {e}", path.display())))
+}
+
+async fn blocking<T: Send + 'static>(
+    f: impl FnOnce() -> StorageResult<T> + Send + 'static,
+) -> StorageResult<T> {
+    tokio::task::spawn_blocking(f)
+        .await
+        .map_err(|e| StorageError::Failed(format!("storage task: {e}")))?
+}
+
+#[async_trait]
+impl StorageAdapter for LocalDisk {
+    fn target_id(&self) -> &str {
+        &self.id
+    }
+
+    fn kind(&self) -> &str {
+        "server-local"
+    }
+
+    fn location(&self) -> String {
+        self.root.display().to_string()
+    }
+
+    async fn write_new(&self, key: &str, bytes: Bytes) -> StorageResult<Written> {
+        let path = self.path(key)?;
+        blocking(move || write_new_file(&path, &bytes)).await
+    }
+
+    async fn stat(&self, key: &str) -> StorageResult<Option<ObjectStat>> {
+        let path = self.path(key)?;
+        blocking(move || match fs::metadata(&path) {
+            Ok(m) => Ok(Some(ObjectStat {
+                length: m.len(),
+                version: None,
+            })),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(StorageError::Failed(format!("{}: {e}", path.display()))),
+        })
+        .await
+    }
+
+    async fn range_read(
+        &self,
+        key: &str,
+        range: Range<u64>,
+        _version: Option<&str>,
+    ) -> StorageResult<Bytes> {
+        use std::io::{Read, Seek, SeekFrom};
+        let path = self.path(key)?;
+        blocking(move || {
+            let fail = |e: std::io::Error| StorageError::Failed(format!("{}: {e}", path.display()));
+            let mut file = fs::File::open(&path).map_err(fail)?;
+            let len = file.metadata().map_err(fail)?.len();
+            if range.start > range.end || range.end > len {
+                return Err(StorageError::InvalidRange);
+            }
+            file.seek(SeekFrom::Start(range.start)).map_err(fail)?;
+            let mut out = vec![0u8; (range.end - range.start) as usize];
+            file.read_exact(&mut out).map_err(fail)?;
+            Ok(Bytes::from(out))
+        })
+        .await
+    }
+
+    async fn read(&self, key: &str, limit: u64) -> StorageResult<Option<Bytes>> {
+        let path = self.path(key)?;
+        blocking(move || Ok(read_file(&path, limit)?.map(Bytes::from))).await
+    }
+
+    async fn list_for_recovery(
+        &self,
+        prefix: &str,
+        after: Option<&str>,
+        page: usize,
+    ) -> StorageResult<Vec<String>> {
+        let dir = self.path(prefix.trim_end_matches('/'))?;
+        let prefix = format!("{}/", prefix.trim_end_matches('/'));
+        let after = after.map(str::to_string);
+        blocking(move || {
+            let entries = match fs::read_dir(&dir) {
+                Ok(e) => e,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+                Err(e) => return Err(StorageError::Failed(format!("{}: {e}", dir.display()))),
+            };
+            let mut keys: Vec<String> = entries
+                .filter_map(|e| e.ok())
+                .filter(|e| e.file_type().map(|t| t.is_file()).unwrap_or(false))
+                .filter_map(|e| e.file_name().into_string().ok())
+                .filter(|n| !n.starts_with('.'))
+                .map(|n| format!("{prefix}{n}"))
+                .filter(|k| after.as_ref().is_none_or(|a| k > a))
+                .collect();
+            keys.sort();
+            keys.truncate(page);
+            Ok(keys)
+        })
+        .await
+    }
+
+    async fn delete_exact_replica(&self, key: &str, _version: Option<&str>) -> StorageResult<()> {
+        let path = self.path(key)?;
+        blocking(move || {
+            fs::remove_file(&path)
+                .map_err(|e| StorageError::Failed(format!("{}: {e}", path.display())))?;
+            if let Some(dir) = path.parent() {
+                sync_dir(dir).map_err(|e| StorageError::Failed(e.to_string()))?;
+            }
+            Ok(())
+        })
+        .await
+    }
+}
+
+// ---------------------------------------------------------------------------
+// S3
+
+/// A private S3-compatible bucket through the Apache object_store crate.
+pub struct S3Target {
+    id: String,
+    location: String,
+    prefix: String,
+    store: Arc<dyn ObjectStore>,
+    conditional_writes: bool,
+}
+
+impl S3Target {
+    fn path(&self, key: &str) -> StorageResult<ObjectPath> {
+        check_key(key)?;
+        let full = if self.prefix.is_empty() {
+            key.to_string()
+        } else {
+            format!("{}/{key}", self.prefix)
+        };
+        ObjectPath::parse(full).map_err(|e| StorageError::Failed(e.to_string()))
+    }
+
+    fn failed(e: object_store::Error) -> StorageError {
+        StorageError::Failed(format!("s3: {e}"))
+    }
+
+    /// Compares the object at `key` with `bytes` by length and digest.
+    async fn compare(&self, key: &str, bytes: &[u8]) -> StorageResult<Option<bool>> {
+        match self.read(key, bytes.len() as u64).await {
+            Ok(Some(existing)) => Ok(Some(existing.as_ref() == bytes)),
+            Ok(None) => Ok(None),
+            Err(StorageError::Conflict(_)) => Ok(Some(false)),
+            Err(e) => Err(e),
+        }
+    }
+}
+
+#[async_trait]
+impl StorageAdapter for S3Target {
+    fn target_id(&self) -> &str {
+        &self.id
+    }
+
+    fn kind(&self) -> &str {
+        "s3"
+    }
+
+    fn location(&self) -> String {
+        self.location.clone()
+    }
+
+    async fn write_new(&self, key: &str, bytes: Bytes) -> StorageResult<Written> {
+        let path = self.path(key)?;
+        // Where the provider cannot refuse an existing key, check first.
+        if !self.conditional_writes {
+            match self.compare(key, &bytes).await? {
+                Some(true) => return Ok(Written::Existing),
+                Some(false) => {
+                    return Err(StorageError::Conflict(format!(
+                        "{key} exists with other bytes"
+                    )))
+                }
+                None => {}
+            }
+        }
+        let mode = if self.conditional_writes {
+            PutMode::Create
+        } else {
+            PutMode::Overwrite
+        };
+        let result = self
+            .store
+            .put_opts(
+                &path,
+                PutPayload::from_bytes(bytes.clone()),
+                PutOptions {
+                    mode,
+                    ..Default::default()
+                },
+            )
+            .await;
+        match result {
+            Ok(_) => Ok(Written::Created),
+            Err(object_store::Error::AlreadyExists { .. }) => {
+                match self.compare(key, &bytes).await? {
+                    Some(true) => Ok(Written::Existing),
+                    _ => Err(StorageError::Conflict(format!(
+                        "{key} exists with other bytes"
+                    ))),
+                }
+            }
+            // An uncertain result is settled by the stored object.
+            Err(e) => match self.compare(key, &bytes).await {
+                Ok(Some(true)) => Ok(Written::Created),
+                _ => Err(Self::failed(e)),
+            },
+        }
+    }
+
+    async fn stat(&self, key: &str) -> StorageResult<Option<ObjectStat>> {
+        match self.store.head(&self.path(key)?).await {
+            Ok(meta) => Ok(Some(ObjectStat {
+                length: meta.size,
+                version: meta.version,
+            })),
+            Err(object_store::Error::NotFound { .. }) => Ok(None),
+            Err(e) => Err(Self::failed(e)),
+        }
+    }
+
+    async fn range_read(
+        &self,
+        key: &str,
+        range: Range<u64>,
+        version: Option<&str>,
+    ) -> StorageResult<Bytes> {
+        let options = GetOptions {
+            range: Some(GetRange::Bounded(range.start..range.end)),
+            version: version.map(str::to_string),
+            ..Default::default()
+        };
+        match self.store.get_opts(&self.path(key)?, options).await {
+            Ok(r) => r.bytes().await.map_err(Self::failed),
+            Err(object_store::Error::NotModified { .. }) => Err(StorageError::InvalidRange),
+            Err(e) => {
+                let text = e.to_string();
+                if text.contains("416") || text.contains("Range") {
+                    Err(StorageError::InvalidRange)
+                } else {
+                    Err(Self::failed(e))
+                }
+            }
+        }
+    }
+
+    async fn read(&self, key: &str, limit: u64) -> StorageResult<Option<Bytes>> {
+        let path = self.path(key)?;
+        match self.store.head(&path).await {
+            Ok(meta) if meta.size > limit => Err(StorageError::Conflict(format!(
+                "{key} is larger than {limit} bytes"
+            ))),
+            Ok(_) => match self.store.get(&path).await {
+                Ok(r) => r.bytes().await.map(Some).map_err(Self::failed),
+                Err(object_store::Error::NotFound { .. }) => Ok(None),
+                Err(e) => Err(Self::failed(e)),
+            },
+            Err(object_store::Error::NotFound { .. }) => Ok(None),
+            Err(e) => Err(Self::failed(e)),
+        }
+    }
+
+    async fn list_for_recovery(
+        &self,
+        prefix: &str,
+        after: Option<&str>,
+        page: usize,
+    ) -> StorageResult<Vec<String>> {
+        let dir = self.path(prefix.trim_end_matches('/'))?;
+        let strip = if self.prefix.is_empty() {
+            String::new()
+        } else {
+            format!("{}/", self.prefix)
+        };
+        let listed = self
+            .store
+            .list_with_delimiter(Some(&dir))
+            .await
+            .map_err(Self::failed)?;
+        let mut keys: Vec<String> = listed
+            .objects
+            .into_iter()
+            .map(|m| m.location.to_string())
+            .map(|k| k.strip_prefix(&strip).unwrap_or(&k).to_string())
+            .filter(|k| after.is_none_or(|a| k.as_str() > a))
+            .collect();
+        keys.sort();
+        keys.truncate(page);
+        Ok(keys)
+    }
+
+    async fn delete_exact_replica(&self, key: &str, _version: Option<&str>) -> StorageResult<()> {
+        self.store
+            .delete(&self.path(key)?)
+            .await
+            .map_err(Self::failed)
+    }
+}
+
+/// Lists every key below a prefix, across pages.
+pub async fn list_all(adapter: &dyn StorageAdapter, prefix: &str) -> StorageResult<Vec<String>> {
+    let mut out = Vec::new();
+    loop {
+        let page = adapter
+            .list_for_recovery(prefix, out.last().map(String::as_str), 1000)
+            .await?;
+        if page.is_empty() {
+            return Ok(out);
+        }
+        out.extend(page);
+    }
+}

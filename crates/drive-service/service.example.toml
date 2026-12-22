@@ -1,0 +1,35 @@
+# The configuration of drive-service. Secrets come from separate files.
+listen = "127.0.0.1:8080"
+database = { file = "/run/secrets/drive-database-url" }
+
+[identity]
+# The OpenID Connect provider that signs account sessions.
+issuer = "https://id.example.org"
+audience = "drive"
+# The one owner account of a self-hosted deployment.
+owner_subject = "owner-subject-at-the-provider"
+
+# The first target is the primary target of objects. Every target holds a
+# recovery root.
+[[targets]]
+kind = "server-local"
+id = "local-1"
+root = "/var/lib/drive/objects"
+
+# [[targets]]
+# kind = "s3"
+# id = "hetzner-1"
+# endpoint = "https://fsn1.your-objectstorage.com"
+# region = "fsn1"
+# bucket = "drive"
+# prefix = "vault-root"
+# access_key = { file = "/run/secrets/s3-access-key" }
+# secret_key = { file = "/run/secrets/s3-secret-key" }
+# conditional_writes = false
+
+[limits]
+quota_bytes = 1099511627776
+reservation_seconds = 30
+paused_upload_grace_days = 30
+transfer_budget_bytes = 1073741824
+signature_skew_seconds = 300

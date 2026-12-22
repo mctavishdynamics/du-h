@@ -13,7 +13,7 @@ pub mod store;
 
 pub use session::{create_vault, split_path, Created, Session, StagedVersion};
 pub use stage::{plan_listing, ListedEntry, PlanEntry, UploadReport};
-pub use store::{MemoryStore, Store};
+pub use store::{DirectUpload, MemoryStore, Reservation, Store, VersionUpload};
 
 pub type Result<T> = std::result::Result<T, drive_archive::ArchiveError>;
 

@@ -1,0 +1,256 @@
+//! The service of the drive. It manages ciphertext, quotas, authorization
+//! and coordination for clients, and never holds a key that decrypts
+//! content, names or previews.
+//!
+//! This build has the relay route, publication with its export to the
+//! recovery roots, and the storage adapter for server-local disks and S3.
+
+pub mod auth;
+pub mod catalog;
+pub mod config;
+pub mod db;
+pub mod export;
+pub mod fault;
+pub mod problem;
+pub mod storage;
+pub mod transfer;
+pub mod vaults;
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use axum::extract::{DefaultBodyLimit, Request, State};
+use axum::http::{StatusCode, Uri};
+use axum::middleware::{self, Next};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post, put};
+use axum::{Json, Router};
+use drive_archive::Id;
+use sqlx::PgPool;
+use tokio::sync::{Notify, Semaphore};
+
+use crate::config::{Config, Limits};
+use crate::problem::Problem;
+use crate::storage::StorageAdapter;
+
+/// The seconds since the Unix epoch.
+pub fn now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+pub(crate) fn parse_id(text: &str) -> problem::Result<Id> {
+    Id::parse_hex(text).map_err(|_| Problem::bad_request(format!("not an identifier: {text}")))
+}
+
+pub(crate) fn path_and_query(uri: &Uri) -> String {
+    uri.path_and_query()
+        .map_or_else(|| uri.path().to_string(), |p| p.as_str().to_string())
+}
+
+/// The writes in flight per upload session, so that a cancel answers only
+/// after they settled.
+#[derive(Default)]
+pub struct Writes {
+    counts: Mutex<HashMap<Id, usize>>,
+    changed: Notify,
+}
+
+pub struct Writing<'a> {
+    writes: &'a Writes,
+    session: Id,
+}
+
+impl Writes {
+    pub fn enter(&self, session: Id) -> Writing<'_> {
+        *self
+            .counts
+            .lock()
+            .expect("writes")
+            .entry(session)
+            .or_default() += 1;
+        Writing {
+            writes: self,
+            session,
+        }
+    }
+
+    pub async fn settled(&self, session: Id, limit: Duration) {
+        let deadline = tokio::time::Instant::now() + limit;
+        loop {
+            let notified = self.changed.notified();
+            if self
+                .counts
+                .lock()
+                .expect("writes")
+                .get(&session)
+                .is_none_or(|&n| n == 0)
+            {
+                return;
+            }
+            if tokio::time::timeout_at(deadline, notified).await.is_err() {
+                return;
+            }
+        }
+    }
+}
+
+impl Drop for Writing<'_> {
+    fn drop(&mut self) {
+        let mut counts = self.writes.counts.lock().expect("writes");
+        if let Some(n) = counts.get_mut(&self.session) {
+            *n -= 1;
+            if *n == 0 {
+                counts.remove(&self.session);
+            }
+        }
+        self.writes.changed.notify_waiters();
+    }
+}
+
+pub struct AppState {
+    pub db: PgPool,
+    pub oidc: auth::Oidc,
+    /// The storage targets; the first is the primary target of objects.
+    pub targets: Vec<Arc<dyn StorageAdapter>>,
+    pub limits: Limits,
+    pub vaults: vaults::Vaults,
+    pub export_notify: Notify,
+    /// The relay buffer budget, in KiB permits.
+    pub budget: Semaphore,
+    pub writes: Writes,
+}
+
+pub type SharedState = Arc<AppState>;
+
+impl AppState {
+    pub fn primary(&self) -> &Arc<dyn StorageAdapter> {
+        &self.targets[0]
+    }
+}
+
+/// Opens the database and the targets, and reconciles publication with
+/// the recovery roots before any write.
+pub async fn start(config: &Config) -> Result<SharedState, String> {
+    let db = db::connect(&config.database.value()?).await?;
+    let targets = config
+        .targets
+        .iter()
+        .map(storage::open)
+        .collect::<Result<Vec<_>, _>>()?;
+    if targets.len() > 1 {
+        tracing::warn!(
+            "objects go to the primary target {}; replication to the other targets is not built yet",
+            targets[0].target_id()
+        );
+    }
+    let budget = (config.limits.transfer_budget_bytes / 1024).max(1) as usize;
+    let state = Arc::new(AppState {
+        db,
+        oidc: auth::Oidc::new(config.identity.clone()),
+        targets,
+        limits: config.limits.clone(),
+        vaults: vaults::Vaults::default(),
+        export_notify: Notify::new(),
+        budget: Semaphore::new(budget.min(Semaphore::MAX_PERMITS)),
+        writes: Writes::default(),
+    });
+    export::reconcile(&state).await?;
+    Ok(state)
+}
+
+/// Refuses a request whose protocol versions this service does not speak.
+async fn versions(request: Request, next: Next) -> Response {
+    if let Some(v) = request
+        .headers()
+        .get(drive_protocol::headers::PROTOCOL)
+        .and_then(|v| v.to_str().ok())
+    {
+        let ok = v
+            .split(',')
+            .filter_map(|p| p.trim().parse::<u32>().ok())
+            .any(|p| drive_protocol::PROTOCOL_VERSIONS.contains(&p));
+        if !ok {
+            return Problem::new(
+                StatusCode::BAD_REQUEST,
+                "unsupportedVersion",
+                "this service speaks none of the protocol versions of the client",
+            )
+            .with(serde_json::json!({"minimumVersion": 1, "versions": drive_protocol::PROTOCOL_VERSIONS}))
+            .into_response();
+        }
+    }
+    next.run(request).await
+}
+
+async fn protocol() -> Json<serde_json::Value> {
+    Json(serde_json::json!({ "versions": drive_protocol::PROTOCOL_VERSIONS }))
+}
+
+async fn health(State(state): State<SharedState>) -> Response {
+    let db = sqlx::query("SELECT 1").execute(&state.db).await.is_ok();
+    let mut targets = serde_json::Map::new();
+    for t in &state.targets {
+        let ok = t.stat("archive/health-probe").await.is_ok();
+        targets.insert(t.target_id().into(), ok.into());
+    }
+    let healthy = db && targets.values().all(|v| v.as_bool() == Some(true));
+    (
+        if healthy {
+            StatusCode::OK
+        } else {
+            StatusCode::SERVICE_UNAVAILABLE
+        },
+        Json(serde_json::json!({ "database": db, "targets": targets })),
+    )
+        .into_response()
+}
+
+pub fn router(state: SharedState) -> Router {
+    let segment_limit = drive_archive::crypto::MAX_SEGMENT_CIPHERTEXT + 2 * 65536;
+    let v1 = Router::new()
+        .route("/protocol", get(protocol))
+        .route("/vaults", post(catalog::create_vault))
+        .route("/vaults/{vault}/head", get(catalog::get_head))
+        .route("/vaults/{vault}/revisions", get(catalog::get_revisions))
+        .route("/vaults/{vault}/records", post(catalog::get_records))
+        .route("/vaults/{vault}/reservations", post(catalog::reserve))
+        .route("/vaults/{vault}/commits", post(catalog::commit))
+        .route(
+            "/vaults/{vault}/commits/{operation}",
+            get(catalog::commit_status),
+        )
+        .route("/vaults/{vault}/uploads", post(transfer::start_upload))
+        .route(
+            "/vaults/{vault}/objects/{object}",
+            get(transfer::read_range),
+        )
+        .route(
+            "/uploads/{session}/segments/{index}",
+            put(transfer::put_segment).layer(DefaultBodyLimit::max(segment_limit)),
+        )
+        .route("/uploads/{session}/receipts", get(transfer::query_receipts))
+        .route("/uploads/{session}/manifest", post(transfer::put_manifest))
+        .route("/uploads/{session}/cancel", post(transfer::cancel_upload))
+        .layer(DefaultBodyLimit::max(64 * 1024 * 1024))
+        .layer(middleware::from_fn(versions));
+    Router::new()
+        .nest(drive_protocol::PREFIX, v1)
+        .route("/healthz", get(health))
+        .with_state(state)
+}
+
+/// Serves until the process ends.
+pub async fn serve(config: Config) -> Result<(), String> {
+    let state = start(&config).await?;
+    tokio::spawn(export::worker(state.clone()));
+    let listener = tokio::net::TcpListener::bind(&config.listen)
+        .await
+        .map_err(|e| format!("cannot listen on {}: {e}", config.listen))?;
+    tracing::info!("listening on {}", config.listen);
+    axum::serve(listener, router(state))
+        .await
+        .map_err(|e| e.to_string())
+}

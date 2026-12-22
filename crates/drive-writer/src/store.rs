@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use drive_archive::source::{check_key, LocalDir, Source};
 use drive_archive::{ArchiveError, Id};
-use drive_client::Store;
+use drive_client::{DirectUpload, Store, VersionUpload};
 
 pub struct LocalStore {
     root: PathBuf,
@@ -70,6 +70,14 @@ impl LocalStore {
 impl Store for LocalStore {
     fn put(&self, key: &str, bytes: &[u8]) -> Result<(), ArchiveError> {
         self.write(key, bytes)
+    }
+
+    fn begin_version<'a>(
+        &'a self,
+        vault: Id,
+        _bounds: &[u64],
+    ) -> Result<Box<dyn VersionUpload + 'a>, ArchiveError> {
+        Ok(Box::new(DirectUpload::new(self, vault)))
     }
 
     fn source(&self) -> Result<Box<dyn Source>, ArchiveError> {

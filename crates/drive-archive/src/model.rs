@@ -1045,6 +1045,15 @@ pub fn segment_record(ciphertext: &[u8]) -> Vec<u8> {
     record::unsigned(RecordType::Segment, ciphertext)
 }
 
+/// The largest length of the segment object of `plaintext_len` bytes. The
+/// age header of each encryption operation has a random length, so the
+/// exact length is known only after encryption.
+pub fn segment_object_bound(plaintext_len: u64) -> u64 {
+    let chunks = plaintext_len.div_ceil(65536).max(1);
+    let frame = record::unsigned(RecordType::Segment, &[]).len() as u64;
+    frame + 16 + chunks * 16 + plaintext_len + 65536
+}
+
 /// Checks a segment object against its reference and returns the age
 /// ciphertext.
 pub fn segment_ciphertext<'a>(bytes: &'a [u8], expected: &SegmentRef) -> Result<&'a [u8]> {

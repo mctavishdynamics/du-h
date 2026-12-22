@@ -439,7 +439,10 @@ fn fork_point(nodes: &[TreeNode], leaf: usize) -> u64 {
     0
 }
 
-fn check_child(
+/// Checks one candidate revision on a verified parent and returns the
+/// authority after it and the capabilities of its signer. The service uses
+/// it to check a commit before it accepts the revision.
+pub fn check_child(
     bootstrap: &Bootstrap,
     parent_state: &AuthorityState,
     parent_number: u64,

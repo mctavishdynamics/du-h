@@ -1,0 +1,148 @@
+//! The PostgreSQL schema: the online index of publication, upload sessions
+//! and their receipts. Every byte string that names a vault object is
+//! opaque here; the database holds no names, plaintext digests or keys.
+
+use sqlx::postgres::{PgPool, PgPoolOptions};
+
+/// The schema, applied in one transaction at start. Each statement is safe
+/// to repeat.
+const SCHEMA: &str = r#"
+CREATE TABLE IF NOT EXISTS vaults (
+    vault_id BYTEA PRIMARY KEY,
+    account TEXT NOT NULL,
+    create_operation BYTEA NOT NULL UNIQUE,
+    bootstrap BYTEA NOT NULL,
+    bootstrap_digest BYTEA NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS revisions (
+    vault_id BYTEA NOT NULL REFERENCES vaults(vault_id),
+    number BIGINT NOT NULL,
+    digest BYTEA NOT NULL,
+    bytes BYTEA NOT NULL,
+    operation_id BYTEA NOT NULL,
+    reservation_id BYTEA NOT NULL,
+    record_key TEXT NOT NULL,
+    signer_device BYTEA NOT NULL,
+    state TEXT NOT NULL CHECK (state IN ('accepted', 'exported', 'visible')),
+    accepted_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    exported_at TIMESTAMPTZ,
+    visible_at TIMESTAMPTZ,
+    PRIMARY KEY (vault_id, number),
+    UNIQUE (vault_id, operation_id),
+    UNIQUE (vault_id, digest)
+);
+
+CREATE TABLE IF NOT EXISTS export_jobs (
+    vault_id BYTEA NOT NULL,
+    number BIGINT NOT NULL,
+    lease_epoch BIGINT NOT NULL DEFAULT 0,
+    lease_until TIMESTAMPTZ,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    last_error TEXT,
+    PRIMARY KEY (vault_id, number),
+    FOREIGN KEY (vault_id, number) REFERENCES revisions(vault_id, number)
+);
+
+CREATE TABLE IF NOT EXISTS reservations (
+    reservation_id BYTEA PRIMARY KEY,
+    vault_id BYTEA NOT NULL REFERENCES vaults(vault_id),
+    operation_id BYTEA NOT NULL,
+    device_id BYTEA NOT NULL,
+    predecessor_number BIGINT NOT NULL,
+    predecessor_digest BYTEA NOT NULL,
+    expected_versions JSONB NOT NULL,
+    versions JSONB NOT NULL,
+    state TEXT NOT NULL CHECK (state IN ('active', 'consumed', 'released')),
+    expires_at TIMESTAMPTZ NOT NULL,
+    UNIQUE (vault_id, operation_id)
+);
+-- The partial index allows several finished reservations but one active
+-- reservation per vault.
+CREATE UNIQUE INDEX IF NOT EXISTS one_active_reservation
+    ON reservations (vault_id) WHERE state = 'active';
+
+CREATE TABLE IF NOT EXISTS upload_sessions (
+    session_id BYTEA PRIMARY KEY,
+    vault_id BYTEA NOT NULL REFERENCES vaults(vault_id),
+    operation_id BYTEA NOT NULL,
+    device_id BYTEA NOT NULL,
+    bounds BIGINT[] NOT NULL,
+    target_id TEXT NOT NULL,
+    state TEXT NOT NULL CHECK (state IN ('open', 'fenced', 'expired')),
+    last_activity TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (vault_id, operation_id)
+);
+
+CREATE TABLE IF NOT EXISTS segment_attempts (
+    session_id BYTEA NOT NULL REFERENCES upload_sessions(session_id),
+    segment_index BIGINT NOT NULL,
+    attempt_id BYTEA NOT NULL,
+    object_id BYTEA NOT NULL,
+    length BIGINT NOT NULL,
+    digest BYTEA NOT NULL,
+    state TEXT NOT NULL CHECK (state IN ('writing', 'won', 'retired')),
+    PRIMARY KEY (session_id, segment_index, attempt_id),
+    UNIQUE (object_id)
+);
+
+CREATE TABLE IF NOT EXISTS receipts (
+    session_id BYTEA NOT NULL REFERENCES upload_sessions(session_id),
+    segment_index BIGINT NOT NULL,
+    attempt_id BYTEA NOT NULL,
+    object_id BYTEA NOT NULL,
+    length BIGINT NOT NULL,
+    digest BYTEA NOT NULL,
+    target_id TEXT NOT NULL,
+    verified_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (session_id, segment_index)
+);
+
+-- Manifests that the relay stored, with the receipts they match.
+CREATE TABLE IF NOT EXISTS manifests (
+    vault_id BYTEA NOT NULL REFERENCES vaults(vault_id),
+    digest BYTEA NOT NULL,
+    version_id BYTEA NOT NULL,
+    session_id BYTEA NOT NULL REFERENCES upload_sessions(session_id),
+    record_key TEXT NOT NULL,
+    stored_bytes BIGINT NOT NULL,
+    segments JSONB NOT NULL,
+    visible BOOLEAN NOT NULL DEFAULT false,
+    PRIMARY KEY (vault_id, digest)
+);
+CREATE INDEX IF NOT EXISTS manifests_by_version ON manifests (vault_id, version_id);
+
+-- Nonces of device signatures, so that a request cannot be replayed.
+CREATE TABLE IF NOT EXISTS device_nonces (
+    device_id BYTEA NOT NULL,
+    nonce BYTEA NOT NULL,
+    expires_at TIMESTAMPTZ NOT NULL,
+    PRIMARY KEY (device_id, nonce)
+);
+"#;
+
+pub async fn connect(url: &str) -> Result<PgPool, String> {
+    let pool = PgPoolOptions::new()
+        .max_connections(16)
+        .connect(url)
+        .await
+        .map_err(|e| format!("cannot connect to PostgreSQL: {e}"))?;
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|e| format!("cannot start the schema transaction: {e}"))?;
+    // One service at a time applies the schema.
+    sqlx::query("SELECT pg_advisory_xact_lock(4242001)")
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| format!("schema lock: {e}"))?;
+    sqlx::raw_sql(SCHEMA)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| format!("cannot apply the schema: {e}"))?;
+    tx.commit()
+        .await
+        .map_err(|e| format!("cannot commit the schema: {e}"))?;
+    Ok(pool)
+}

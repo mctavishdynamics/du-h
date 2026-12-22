@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/drive-archive", "crates/drive-client", "crates/drive-writer", "crates/drive-recover", "crates/drive-web"]
+members = ["crates/drive-archive", "crates/drive-client", "crates/drive-writer", "crates/drive-recover", "crates/drive-web", "crates/drive-protocol", "crates/drive-service", "crates/drive-remote"]
 
 [workspace.package]
 version = "0.1.0"

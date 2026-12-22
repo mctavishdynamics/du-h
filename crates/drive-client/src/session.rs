@@ -13,10 +13,10 @@ use drive_archive::model::{
     caps, AuthorityChange, Bootstrap, CatalogKeyEnvelope, Continuation, Envelope, Grant, OpKind,
     Operation, RecipientKind, Revision, RevisionBody, SignedAuthority, StorageRoot, FLAG_SYSTEM,
 };
-use drive_archive::{crypto, layout, names, ArchiveError, Digest, Id, FORMAT_VERSION};
+use drive_archive::{crypto, names, ArchiveError, Digest, Id, FORMAT_VERSION};
 
 use crate::state::{DeviceState, Keys, RecoveryStatus};
-use crate::store::Store;
+use crate::store::{Reservation, Store};
 use crate::{Clock, Result, PROBE_NAME, SYSTEM_FOLDER_NAME};
 
 /// What vault creation returns.
@@ -42,6 +42,7 @@ pub fn create_vault(store: &dyn Store, device_label: &str, clock: Clock) -> Resu
     let root = Id::random();
     let system = Id::random();
     let first_revision = Id::random();
+    let first_operation = Id::random();
     let created_at = clock();
     let recovery_epoch = 1;
     let access_epoch = 1;
@@ -125,7 +126,7 @@ pub fn create_vault(store: &dyn Store, device_label: &str, clock: Clock) -> Resu
         revision_id: first_revision,
         number: 1,
         predecessor: bootstrap_digest,
-        operation_ids: vec![Id::random()],
+        operation_ids: vec![first_operation],
         reservation_id: Id::ZERO,
         signer_device: device_id,
         scope_id,
@@ -141,8 +142,13 @@ pub fn create_vault(store: &dyn Store, device_label: &str, clock: Clock) -> Resu
     let revision_bytes = revision.seal(&device);
     let revision_digest = Digest::of(&revision_bytes);
 
-    store.put(&layout::bootstrap_key(&vault_id), &bootstrap_bytes)?;
-    store.put(&layout::new_record_key(&vault_id), &revision_bytes)?;
+    store.create_vault(
+        vault_id,
+        &bootstrap_bytes,
+        &revision_bytes,
+        first_operation,
+        (device_id, &device),
+    )?;
 
     let state = DeviceState {
         vault_id: vault_id.hex(),
@@ -360,17 +366,26 @@ impl Session {
         staged: &[StagedVersion],
         continuation: Option<Continuation>,
     ) -> Result<u64> {
-        let bytes = self.sign_revision(
+        let vault = self.state.vault();
+        let versions: Vec<Id> = operations
+            .iter()
+            .filter_map(|o| o.version_id)
+            .chain(staged.iter().map(|s| s.version_id))
+            .collect();
+        let reservation = self
+            .store
+            .reserve(vault, predecessor_number, predecessor, &versions)?;
+        let bytes = self.build_revision(
             predecessor_number,
             predecessor,
             operations,
             staged,
             continuation,
+            &reservation,
             &self.keys.device,
             self.state.device(),
         );
-        self.store
-            .put(&layout::new_record_key(&self.state.vault()), &bytes)?;
+        self.store.publish(vault, &reservation, &bytes)?;
         self.reload()?;
         Ok(predecessor_number + 1)
     }
@@ -385,6 +400,31 @@ impl Session {
         operations: Vec<Operation>,
         staged: &[StagedVersion],
         continuation: Option<Continuation>,
+        signer: &SigningKey,
+        signer_device: Id,
+    ) -> Vec<u8> {
+        self.build_revision(
+            predecessor_number,
+            predecessor,
+            operations,
+            staged,
+            continuation,
+            &Reservation::local(),
+            signer,
+            signer_device,
+        )
+    }
+
+    /// Builds and signs a revision for a reservation.
+    #[allow(clippy::too_many_arguments)]
+    fn build_revision(
+        &self,
+        predecessor_number: u64,
+        predecessor: Digest,
+        operations: Vec<Operation>,
+        staged: &[StagedVersion],
+        continuation: Option<Continuation>,
+        reservation: &Reservation,
         signer: &SigningKey,
         signer_device: Id,
     ) -> Vec<u8> {
@@ -407,8 +447,8 @@ impl Session {
             revision_id: Id::random(),
             number: predecessor_number + 1,
             predecessor,
-            operation_ids: vec![Id::random()],
-            reservation_id: Id::ZERO,
+            operation_ids: vec![reservation.operation_id],
+            reservation_id: reservation.reservation_id,
             signer_device,
             scope_id: self.state.scope(),
             access_epoch: self.state.access_epoch,

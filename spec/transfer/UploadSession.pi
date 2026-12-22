@@ -12,8 +12,10 @@ export anchor UploadSession:
         vaultId: The vault.
         deviceId: The device that owns the session.
         geometry:
-            Segment count and the expected ciphertext length of each segment,
-            which the client may extend for the last segment only.
+            Segment count and the largest ciphertext length of each segment,
+            which the client may extend for the last segment only. The exact
+            length and digest come with each segment, because the age header of
+            every encryption operation has a random length.
         attempts:
             For each segment index, its attempts, each with an object
             identifier.

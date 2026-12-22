@@ -67,7 +67,7 @@ impl NativeUpload for Session {
         let mut file = fs::File::open(path)
             .map_err(|e| ArchiveError::access(format!("cannot read {}: {e}", path.display())))?;
         let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-        let staged = self.stage_stream(&mut file, mtime_ns(&before), name)?;
+        let staged = self.stage_stream(&mut file, before.len(), mtime_ns(&before), name)?;
         let after = fs::symlink_metadata(path)
             .map_err(|e| ArchiveError::access(format!("cannot read {}: {e}", path.display())))?;
         if after.len() != before.len() || mtime_ns(&after) != mtime_ns(&before) {

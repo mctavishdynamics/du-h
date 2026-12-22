@@ -1,0 +1,206 @@
+//! The authority of each vault as the service knows it: the bootstrap and
+//! every accepted revision, verified with the same rules as every reader.
+//! The service checks signatures and grants with public keys only.
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+
+use axum::http::{HeaderMap, Method};
+use drive_archive::history::{check_child, AuthorityState};
+use drive_archive::model::{Bootstrap, OpenedRevision, Revision};
+use drive_archive::{Digest, Id};
+use sqlx::{PgPool, Row};
+
+use crate::auth::{Account, DeviceClaim};
+use crate::problem::{Problem, Result};
+use crate::AppState;
+
+/// One vault: its bootstrap and the authority after its latest accepted
+/// revision.
+#[derive(Clone)]
+pub struct VaultIndex {
+    pub vault: Id,
+    pub account: String,
+    pub bootstrap: Bootstrap,
+    pub bootstrap_digest: Digest,
+    pub accepted_number: u64,
+    pub accepted_digest: Digest,
+    pub authority: AuthorityState,
+}
+
+impl VaultIndex {
+    pub fn new(account: String, bootstrap: Bootstrap, bootstrap_digest: Digest) -> Self {
+        Self {
+            vault: bootstrap.vault_id,
+            account,
+            authority: AuthorityState::initial(&bootstrap),
+            bootstrap,
+            bootstrap_digest,
+            accepted_number: 0,
+            accepted_digest: bootstrap_digest,
+        }
+    }
+
+    /// Checks a revision on the latest accepted revision and returns the
+    /// index after it and the capabilities of its signer.
+    pub fn after(&self, opened: &OpenedRevision) -> std::result::Result<(Self, u64), String> {
+        if opened.revision.predecessor != self.accepted_digest {
+            return Err("the revision does not chain from the latest accepted revision".into());
+        }
+        let (state, caps) = check_child(
+            &self.bootstrap,
+            &self.authority,
+            self.accepted_number,
+            opened,
+        )
+        .map_err(|e| e.message)?;
+        let mut next = self.clone();
+        next.authority = state;
+        next.accepted_number = opened.revision.number;
+        next.accepted_digest = opened.digest;
+        Ok((next, caps))
+    }
+
+    /// The signing keys of `device` that hold all of `need` for the next
+    /// revision at `now`.
+    pub fn device_keys(&self, device: Id, need: u64, now: u64) -> Vec<[u8; 32]> {
+        let mut keys: Vec<[u8; 32]> = self
+            .authority
+            .grants
+            .values()
+            .filter(|g| g.grant.device_id == device)
+            .map(|g| g.grant.device_signing_key)
+            .collect();
+        keys.dedup();
+        keys.retain(|k| {
+            self.authority
+                .capabilities(device, k, self.accepted_number + 1, now)
+                & need
+                == need
+        });
+        keys
+    }
+
+    /// Loads a vault from the database and verifies its accepted history.
+    pub async fn load(db: &PgPool, vault: Id) -> Result<Option<Self>> {
+        let Some(row) = sqlx::query("SELECT account, bootstrap FROM vaults WHERE vault_id = $1")
+            .bind(vault.0.as_slice())
+            .fetch_optional(db)
+            .await?
+        else {
+            return Ok(None);
+        };
+        let bytes: Vec<u8> = row.get("bootstrap");
+        let (bootstrap, digest) = Bootstrap::open(&bytes).map_err(|e| {
+            Problem::internal(format!("stored bootstrap of {vault}: {}", e.message))
+        })?;
+        let mut index = VaultIndex::new(row.get("account"), bootstrap, digest);
+        let rows = sqlx::query("SELECT bytes FROM revisions WHERE vault_id = $1 ORDER BY number")
+            .bind(vault.0.as_slice())
+            .fetch_all(db)
+            .await?;
+        for row in rows {
+            let bytes: Vec<u8> = row.get("bytes");
+            let opened = Revision::open(&bytes).map_err(|e| {
+                Problem::internal(format!("stored revision of {vault}: {}", e.message))
+            })?;
+            let (next, _) = index.after(&opened).map_err(|e| {
+                Problem::internal(format!(
+                    "stored revision {} of {vault} does not verify: {e}",
+                    opened.revision.number
+                ))
+            })?;
+            index = next;
+        }
+        Ok(Some(index))
+    }
+}
+
+/// The vault indexes in memory. Each vault has one lock, which serializes
+/// its reservations and commits.
+#[derive(Default)]
+pub struct Vaults {
+    map: Mutex<HashMap<Id, Arc<tokio::sync::Mutex<Option<VaultIndex>>>>>,
+}
+
+impl Vaults {
+    pub fn slot(&self, vault: Id) -> Arc<tokio::sync::Mutex<Option<VaultIndex>>> {
+        self.map
+            .lock()
+            .expect("vault map")
+            .entry(vault)
+            .or_default()
+            .clone()
+    }
+}
+
+/// An account and a device that a request authenticated, for one vault.
+pub struct Authorized {
+    pub account: Account,
+    pub device: Id,
+}
+
+/// Loads the index of a vault into its slot.
+pub async fn index_of(
+    state: &AppState,
+    slot: &mut Option<VaultIndex>,
+    vault: Id,
+) -> Result<VaultIndex> {
+    if slot.is_none() {
+        *slot = VaultIndex::load(&state.db, vault).await?;
+    }
+    slot.clone().ok_or_else(Problem::not_found)
+}
+
+/// Authenticates the account and the device of a request for a vault.
+/// The device must hold every capability of `need`. A vault of another
+/// account is not found.
+#[allow(clippy::too_many_arguments)]
+pub async fn authorize(
+    state: &AppState,
+    index: &VaultIndex,
+    headers: &HeaderMap,
+    method: &Method,
+    path_and_query: &str,
+    body: &[u8],
+    need: u64,
+) -> Result<Authorized> {
+    let account = state.oidc.account(headers).await?;
+    if account.key != index.account {
+        return Err(Problem::not_found());
+    }
+    let claim = DeviceClaim::from_headers(headers)?;
+    let now = crate::now();
+    let keys = index.device_keys(claim.device, need, now);
+    if keys.is_empty() {
+        return Err(Problem::new(
+            axum::http::StatusCode::FORBIDDEN,
+            "grantDenied",
+            "this device holds no current grant for the operation",
+        ));
+    }
+    let mut last = Problem::unauthorized("the device signature does not verify");
+    for key in keys {
+        match claim
+            .verify(
+                &state.db,
+                &key,
+                method,
+                path_and_query,
+                body,
+                now,
+                state.limits.signature_skew_seconds,
+            )
+            .await
+        {
+            Ok(()) => {
+                return Ok(Authorized {
+                    account,
+                    device: claim.device,
+                })
+            }
+            Err(e) => last = e,
+        }
+    }
+    Err(last)
+}

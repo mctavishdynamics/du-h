@@ -1,0 +1,705 @@
+//! The catalog protocol: history reads, vault creation, reservations and
+//! commits. A commit is accepted in one short transaction that stores the
+//! exact signed bytes and persists an export job.
+
+use axum::body::Bytes;
+use axum::extract::{OriginalUri, Path, Query, State};
+use axum::http::{HeaderMap, Method, StatusCode, Uri};
+use axum::response::IntoResponse;
+use axum::Json;
+use drive_archive::model::{caps, Bootstrap, Revision};
+use drive_archive::{layout, Digest, Id};
+use drive_protocol as wire;
+use serde::Deserialize;
+use serde_json::json;
+use sqlx::Row;
+
+use crate::problem::{Problem, Result};
+use crate::vaults::{authorize, index_of, VaultIndex};
+use crate::{fault, parse_id, path_and_query, AppState, SharedState};
+
+fn parse_json<T: serde::de::DeserializeOwned>(body: &[u8]) -> Result<T> {
+    serde_json::from_slice(body).map_err(|e| Problem::bad_request(format!("the body: {e}")))
+}
+
+fn digest_hex(text: &str) -> Result<Digest> {
+    Digest::parse_hex(text).map_err(|_| Problem::bad_request(format!("not a digest: {text}")))
+}
+
+fn signature_invalid(message: impl Into<String>) -> Problem {
+    Problem::new(
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "signatureInvalid",
+        message,
+    )
+}
+
+fn binding_mismatch(message: impl Into<String>) -> Problem {
+    Problem::new(StatusCode::UNPROCESSABLE_ENTITY, "bindingMismatch", message)
+}
+
+// -- createVault ----------------------------------------------------------------
+
+pub async fn create_vault(
+    State(state): State<SharedState>,
+    method: Method,
+    OriginalUri(uri): OriginalUri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<impl IntoResponse> {
+    let account = state.oidc.account(&headers).await?;
+    if let Some(owner) = state.oidc.owner_subject() {
+        if owner != account.subject {
+            return Err(Problem::new(
+                StatusCode::FORBIDDEN,
+                "accountDenied",
+                "only the owner account of this deployment creates vaults",
+            ));
+        }
+    }
+    let req: wire::CreateVault = parse_json(&body)?;
+    let operation = parse_id(&req.operation_id)?;
+    let (bootstrap, bootstrap_digest) = Bootstrap::open(&req.bootstrap)
+        .map_err(|e| signature_invalid(format!("the bootstrap: {}", e.message)))?;
+    let opened = Revision::open(&req.first_revision)
+        .map_err(|e| signature_invalid(format!("the first revision: {}", e.message)))?;
+    let rev = &opened.revision;
+    if rev.vault_id != bootstrap.vault_id
+        || rev.number != 1
+        || !rev.operation_ids.contains(&operation)
+        || !rev.reservation_id.is_zero()
+    {
+        return Err(binding_mismatch(
+            "the first revision does not bind this vault, number 1 and this operation",
+        ));
+    }
+    let vault = bootstrap.vault_id;
+    let slot = state.vaults.slot(vault);
+    let mut slot = slot.lock().await;
+
+    // A repeat returns the existing result; another vault with this
+    // identifier is a conflict.
+    if let Some(row) = sqlx::query(
+        "SELECT v.create_operation, r.digest, r.state FROM vaults v \
+         JOIN revisions r ON r.vault_id = v.vault_id AND r.number = 1 WHERE v.vault_id = $1",
+    )
+    .bind(vault.0.as_slice())
+    .fetch_optional(&state.db)
+    .await?
+    {
+        let op: Vec<u8> = row.get(0);
+        let digest: Vec<u8> = row.get(1);
+        let existing = VaultIndex::load(&state.db, vault).await?;
+        if op == operation.0
+            && digest == opened.digest.0
+            && existing.is_some_and(|i| i.account == account.key)
+        {
+            let st: String = row.get(2);
+            return Ok((
+                StatusCode::OK,
+                Json(wire::CreatedVault {
+                    vault_id: vault.hex(),
+                    number: 1,
+                    state: st,
+                }),
+            ));
+        }
+        return Err(Problem::conflict(
+            "vaultExists",
+            "a vault with this identifier exists",
+        ));
+    }
+
+    let fresh = VaultIndex::new(account.key.clone(), bootstrap, bootstrap_digest);
+    let (index, signer_caps) = fresh
+        .after(&opened)
+        .map_err(|e| signature_invalid(format!("the first revision: {e}")))?;
+    if signer_caps & caps::MANAGE == 0 {
+        return Err(Problem::new(
+            StatusCode::FORBIDDEN,
+            "grantDenied",
+            "the first revision is not signed by an owner device",
+        ));
+    }
+    // The device that signs the request is the device of the first grant.
+    authorize(
+        &state,
+        &index,
+        &headers,
+        &method,
+        &path_and_query(&uri),
+        &body,
+        caps::MANAGE,
+    )
+    .await?;
+
+    let key = layout::new_record_key(&vault);
+    let mut tx = state.db.begin().await?;
+    sqlx::query(
+        "INSERT INTO vaults (vault_id, account, create_operation, bootstrap, bootstrap_digest) \
+         VALUES ($1, $2, $3, $4, $5)",
+    )
+    .bind(vault.0.as_slice())
+    .bind(&account.key)
+    .bind(operation.0.as_slice())
+    .bind(&req.bootstrap)
+    .bind(bootstrap_digest.0.as_slice())
+    .execute(&mut *tx)
+    .await?;
+    insert_accepted(
+        &mut tx,
+        vault,
+        &opened,
+        &req.first_revision,
+        operation,
+        Id::ZERO,
+        &key,
+    )
+    .await?;
+    tx.commit().await?;
+    *slot = Some(index);
+    fault::point("after-accept");
+    state.export_notify.notify_one();
+    Ok((
+        StatusCode::CREATED,
+        Json(wire::CreatedVault {
+            vault_id: vault.hex(),
+            number: 1,
+            state: "accepted".into(),
+        }),
+    ))
+}
+
+async fn insert_accepted(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    vault: Id,
+    opened: &drive_archive::model::OpenedRevision,
+    bytes: &[u8],
+    operation: Id,
+    reservation: Id,
+    key: &str,
+) -> Result<()> {
+    let number = opened.revision.number as i64;
+    sqlx::query(
+        "INSERT INTO revisions (vault_id, number, digest, bytes, operation_id, reservation_id, \
+         record_key, signer_device, state) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'accepted')",
+    )
+    .bind(vault.0.as_slice())
+    .bind(number)
+    .bind(opened.digest.0.as_slice())
+    .bind(bytes)
+    .bind(operation.0.as_slice())
+    .bind(reservation.0.as_slice())
+    .bind(key)
+    .bind(opened.revision.signer_device.0.as_slice())
+    .execute(&mut **tx)
+    .await?;
+    sqlx::query("INSERT INTO export_jobs (vault_id, number) VALUES ($1, $2)")
+        .bind(vault.0.as_slice())
+        .bind(number)
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
+}
+
+// -- Reads ------------------------------------------------------------------------
+
+/// Authorizes a read request of a device that holds `need`.
+async fn reader(
+    state: &AppState,
+    vault: Id,
+    method: &Method,
+    uri: &Uri,
+    headers: &HeaderMap,
+    body: &[u8],
+    need: u64,
+) -> Result<VaultIndex> {
+    let slot = state.vaults.slot(vault);
+    let index = {
+        let mut slot = slot.lock().await;
+        index_of(state, &mut slot, vault).await?
+    };
+    authorize(
+        state,
+        &index,
+        headers,
+        method,
+        &path_and_query(uri),
+        body,
+        need,
+    )
+    .await?;
+    Ok(index)
+}
+
+pub async fn get_head(
+    State(state): State<SharedState>,
+    Path(vault): Path<String>,
+    method: Method,
+    OriginalUri(uri): OriginalUri,
+    headers: HeaderMap,
+) -> Result<Json<wire::Head>> {
+    let vault = parse_id(&vault)?;
+    reader(&state, vault, &method, &uri, &headers, &[], caps::READ).await?;
+    let rows = sqlx::query(
+        "SELECT number, digest, state FROM revisions WHERE vault_id = $1 \
+         AND (state <> 'visible' OR number = (SELECT max(number) FROM revisions \
+         WHERE vault_id = $1 AND state = 'visible')) ORDER BY number",
+    )
+    .bind(vault.0.as_slice())
+    .fetch_all(&state.db)
+    .await?;
+    let mut head = wire::Head {
+        visible: None,
+        pending: Vec::new(),
+    };
+    for row in rows {
+        let r = wire::RevisionRef {
+            number: row.get::<i64, _>(0) as u64,
+            digest: hex::encode(row.get::<Vec<u8>, _>(1)),
+            state: row.get(2),
+        };
+        if r.state == "visible" {
+            head.visible = Some(r);
+        } else {
+            head.pending.push(r);
+        }
+    }
+    Ok(Json(head))
+}
+
+#[derive(Deserialize)]
+pub struct RevisionsQuery {
+    from: Option<u64>,
+    limit: Option<u64>,
+}
+
+pub async fn get_revisions(
+    State(state): State<SharedState>,
+    Path(vault): Path<String>,
+    Query(q): Query<RevisionsQuery>,
+    method: Method,
+    OriginalUri(uri): OriginalUri,
+    headers: HeaderMap,
+) -> Result<Json<wire::RevisionsPage>> {
+    let vault = parse_id(&vault)?;
+    reader(&state, vault, &method, &uri, &headers, &[], caps::READ).await?;
+    let from = q.from.unwrap_or(1).max(1);
+    let limit = q.limit.unwrap_or(100).clamp(1, 500);
+    let rows = sqlx::query(
+        "SELECT number, digest, record_key, state, bytes FROM revisions \
+         WHERE vault_id = $1 AND number >= $2 ORDER BY number LIMIT $3",
+    )
+    .bind(vault.0.as_slice())
+    .bind(from as i64)
+    .bind(limit as i64 + 1)
+    .fetch_all(&state.db)
+    .await?;
+    let mut revisions: Vec<wire::RevisionEntry> = rows
+        .iter()
+        .map(|row| wire::RevisionEntry {
+            number: row.get::<i64, _>(0) as u64,
+            digest: hex::encode(row.get::<Vec<u8>, _>(1)),
+            key: row.get(2),
+            state: row.get(3),
+            bytes: row.get(4),
+        })
+        .collect();
+    let next = if revisions.len() as u64 > limit {
+        revisions.pop().map(|r| r.number)
+    } else {
+        None
+    };
+    Ok(Json(wire::RevisionsPage { revisions, next }))
+}
+
+pub async fn get_records(
+    State(state): State<SharedState>,
+    Path(vault): Path<String>,
+    method: Method,
+    OriginalUri(uri): OriginalUri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Json<wire::Records>> {
+    let vault = parse_id(&vault)?;
+    reader(&state, vault, &method, &uri, &headers, &body, caps::READ).await?;
+    let req: wire::RecordsRequest = parse_json(&body)?;
+    if req.manifests.len() > 1000 {
+        return Err(Problem::bad_request("at most 1000 records in one request"));
+    }
+    let mut out = wire::Records {
+        bootstrap: None,
+        manifests: Vec::new(),
+    };
+    if req.bootstrap {
+        let row = sqlx::query("SELECT bootstrap, bootstrap_digest FROM vaults WHERE vault_id = $1")
+            .bind(vault.0.as_slice())
+            .fetch_one(&state.db)
+            .await?;
+        out.bootstrap = Some(wire::RecordEntry {
+            digest: hex::encode(row.get::<Vec<u8>, _>(1)),
+            key: layout::bootstrap_key(&vault),
+            bytes: row.get(0),
+        });
+    }
+    let target = state.primary();
+    for d in &req.manifests {
+        let digest = digest_hex(d)?;
+        let Some(row) =
+            sqlx::query("SELECT record_key FROM manifests WHERE vault_id = $1 AND digest = $2")
+                .bind(vault.0.as_slice())
+                .bind(digest.0.as_slice())
+                .fetch_optional(&state.db)
+                .await?
+        else {
+            continue;
+        };
+        let key: String = row.get(0);
+        let bytes = target
+            .read(&key, 64 * 1024 * 1024)
+            .await
+            .map_err(|e| Problem::unavailable("targetUnavailable", e.to_string(), 5))?
+            .ok_or_else(|| Problem::internal(format!("manifest {key} is missing in storage")))?;
+        out.manifests.push(wire::RecordEntry {
+            digest: d.clone(),
+            key,
+            bytes: bytes.to_vec(),
+        });
+    }
+    Ok(Json(out))
+}
+
+// -- reserve ------------------------------------------------------------------------
+
+pub async fn reserve(
+    State(state): State<SharedState>,
+    Path(vault): Path<String>,
+    method: Method,
+    OriginalUri(uri): OriginalUri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Json<wire::Reserved>> {
+    let vault = parse_id(&vault)?;
+    let slot = state.vaults.slot(vault);
+    let mut slot = slot.lock().await;
+    let index = index_of(&state, &mut slot, vault).await?;
+    let who = authorize(
+        &state,
+        &index,
+        &headers,
+        &method,
+        &path_and_query(&uri),
+        &body,
+        caps::CONTRIBUTE,
+    )
+    .await?;
+    let req: wire::Reserve = parse_json(&body)?;
+    let operation = parse_id(&req.operation_id)?;
+    let lifetime = state.limits.reservation_seconds;
+
+    // A repeat of the same operation returns its reservation.
+    if let Some(row) = sqlx::query(
+        "SELECT reservation_id, state, greatest(0, extract(epoch FROM expires_at - now()))::bigint \
+         FROM reservations WHERE vault_id = $1 AND operation_id = $2",
+    )
+    .bind(vault.0.as_slice())
+    .bind(operation.0.as_slice())
+    .fetch_optional(&state.db)
+    .await?
+    {
+        let st: String = row.get(1);
+        let left: i64 = row.get(2);
+        if st == "active" && left > 0 || st == "consumed" {
+            return Ok(Json(wire::Reserved {
+                reservation_id: hex::encode(row.get::<Vec<u8>, _>(0)),
+                lifetime_seconds: left as u64,
+            }));
+        }
+        return Err(Problem::conflict(
+            "reservationExpired",
+            "the reservation of this operation expired; reserve with a new operation",
+        ));
+    }
+
+    // No later change passes a predecessor that is not yet visible.
+    let pending: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM revisions WHERE vault_id = $1 AND state <> 'visible'",
+    )
+    .bind(vault.0.as_slice())
+    .fetch_one(&state.db)
+    .await?;
+    if pending > 0 {
+        return Err(Problem::unavailable(
+            "reservationBusy",
+            "the previous revision is still being exported",
+            1,
+        ));
+    }
+    let predecessor = digest_hex(&req.predecessor_digest)?;
+    if req.predecessor_number != index.accepted_number || predecessor != index.accepted_digest {
+        return Err(Problem::conflict(
+            "staleHead",
+            "the predecessor is not the current head; read the history again",
+        )
+        .with(json!({"head": {"number": index.accepted_number, "digest": index.accepted_digest.hex()}})));
+    }
+
+    // Every referenced version must be fully stored.
+    let mut missing = Vec::new();
+    for v in &req.versions {
+        let version = parse_id(v)?;
+        let found: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM manifests WHERE vault_id = $1 AND version_id = $2",
+        )
+        .bind(vault.0.as_slice())
+        .bind(version.0.as_slice())
+        .fetch_one(&state.db)
+        .await?;
+        if found == 0 {
+            missing.push(v.clone());
+        }
+    }
+    if !missing.is_empty() {
+        return Err(
+            Problem::conflict("missingReceipts", "some versions are not fully stored")
+                .with(json!({ "versions": missing })),
+        );
+    }
+
+    let mut tx = state.db.begin().await?;
+    sqlx::query(
+        "UPDATE reservations SET state = 'released' WHERE vault_id = $1 AND state = 'active' \
+         AND expires_at <= now()",
+    )
+    .bind(vault.0.as_slice())
+    .execute(&mut *tx)
+    .await?;
+    if let Some(left) = sqlx::query_scalar::<_, i64>(
+        "SELECT greatest(1, ceil(extract(epoch FROM expires_at - now())))::bigint \
+         FROM reservations WHERE vault_id = $1 AND state = 'active'",
+    )
+    .bind(vault.0.as_slice())
+    .fetch_optional(&mut *tx)
+    .await?
+    {
+        return Err(Problem::unavailable(
+            "reservationBusy",
+            "another writer holds the reservation of this vault",
+            left as u64,
+        ));
+    }
+    let reservation = Id::random();
+    sqlx::query(
+        "INSERT INTO reservations (reservation_id, vault_id, operation_id, device_id, \
+         predecessor_number, predecessor_digest, expected_versions, versions, state, expires_at) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'active', now() + make_interval(secs => $9))",
+    )
+    .bind(reservation.0.as_slice())
+    .bind(vault.0.as_slice())
+    .bind(operation.0.as_slice())
+    .bind(who.device.0.as_slice())
+    .bind(index.accepted_number as i64)
+    .bind(index.accepted_digest.0.as_slice())
+    .bind(serde_json::to_value(&req.expected_versions).unwrap_or_default())
+    .bind(serde_json::to_value(&req.versions).unwrap_or_default())
+    .bind(lifetime as f64)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(Json(wire::Reserved {
+        reservation_id: reservation.hex(),
+        lifetime_seconds: lifetime,
+    }))
+}
+
+// -- commit ---------------------------------------------------------------------------
+
+pub async fn commit(
+    State(state): State<SharedState>,
+    Path(vault): Path<String>,
+    method: Method,
+    OriginalUri(uri): OriginalUri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Json<wire::CommitStatus>> {
+    let vault = parse_id(&vault)?;
+    let slot = state.vaults.slot(vault);
+    let mut slot = slot.lock().await;
+    let index = index_of(&state, &mut slot, vault).await?;
+    let who = authorize(
+        &state,
+        &index,
+        &headers,
+        &method,
+        &path_and_query(&uri),
+        &body,
+        caps::CONTRIBUTE,
+    )
+    .await?;
+    let req: wire::Commit = parse_json(&body)?;
+    let operation = parse_id(&req.operation_id)?;
+    let reservation = parse_id(&req.reservation_id)?;
+
+    // A repeat returns the result of the operation; other bytes with the
+    // same operation are a conflict.
+    if let Some(row) = sqlx::query(
+        "SELECT number, digest, state FROM revisions WHERE vault_id = $1 AND operation_id = $2",
+    )
+    .bind(vault.0.as_slice())
+    .bind(operation.0.as_slice())
+    .fetch_optional(&state.db)
+    .await?
+    {
+        let digest: Vec<u8> = row.get(1);
+        if digest != Digest::of(&req.revision).0 {
+            return Err(Problem::conflict(
+                "operationConflict",
+                "this operation was committed with other bytes",
+            ));
+        }
+        return Ok(Json(wire::CommitStatus {
+            state: row.get(2),
+            number: Some(row.get::<i64, _>(0) as u64),
+        }));
+    }
+
+    let Some(row) = sqlx::query(
+        "SELECT operation_id, device_id, predecessor_number, predecessor_digest, state, \
+         expires_at > now() FROM reservations WHERE reservation_id = $1 AND vault_id = $2",
+    )
+    .bind(reservation.0.as_slice())
+    .bind(vault.0.as_slice())
+    .fetch_optional(&state.db)
+    .await?
+    else {
+        return Err(Problem::conflict(
+            "reservationExpired",
+            "the reservation is unknown or expired; reserve again",
+        ));
+    };
+    let r_operation: Vec<u8> = row.get(0);
+    let r_device: Vec<u8> = row.get(1);
+    let r_number: i64 = row.get(2);
+    let r_digest: Vec<u8> = row.get(3);
+    let r_state: String = row.get(4);
+    let live: bool = row.get(5);
+    if r_state != "active" || !live {
+        return Err(Problem::conflict(
+            "reservationExpired",
+            "the reservation expired; the signature is never exported, reserve again",
+        ));
+    }
+    if r_operation != operation.0 || r_device != who.device.0 {
+        return Err(binding_mismatch(
+            "the reservation belongs to another operation or device",
+        ));
+    }
+
+    let opened = Revision::open(&req.revision)
+        .map_err(|e| signature_invalid(format!("the revision: {}", e.message)))?;
+    let rev = &opened.revision;
+    if rev.vault_id != vault
+        || rev.reservation_id != reservation
+        || !rev.operation_ids.contains(&operation)
+        || rev.signer_device != who.device
+        || rev.number != r_number as u64 + 1
+        || rev.predecessor.0.as_slice() != r_digest.as_slice()
+    {
+        return Err(binding_mismatch(
+            "the revision does not bind this vault, reservation, operation, device and predecessor",
+        ));
+    }
+    for d in &rev.manifest_digests {
+        let found: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM manifests WHERE vault_id = $1 AND digest = $2",
+        )
+        .bind(vault.0.as_slice())
+        .bind(d.0.as_slice())
+        .fetch_one(&state.db)
+        .await?;
+        if found == 0 {
+            return Err(binding_mismatch(format!(
+                "manifest {} has no stored record",
+                d.short()
+            )));
+        }
+    }
+    let (next, signer_caps) = index.after(&opened).map_err(|e| {
+        Problem::new(
+            StatusCode::FORBIDDEN,
+            "grantDenied",
+            format!("the revision: {e}"),
+        )
+    })?;
+    if signer_caps & caps::CONTRIBUTE == 0 {
+        return Err(Problem::new(
+            StatusCode::FORBIDDEN,
+            "grantDenied",
+            "the signer holds no contribute grant",
+        ));
+    }
+
+    let key = layout::new_record_key(&vault);
+    let mut tx = state.db.begin().await?;
+    let consumed = sqlx::query(
+        "UPDATE reservations SET state = 'consumed' WHERE reservation_id = $1 AND state = 'active' \
+         AND expires_at > now()",
+    )
+    .bind(reservation.0.as_slice())
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    if consumed != 1 {
+        return Err(Problem::conflict(
+            "reservationExpired",
+            "the reservation expired during the commit; reserve again",
+        ));
+    }
+    insert_accepted(
+        &mut tx,
+        vault,
+        &opened,
+        &req.revision,
+        operation,
+        reservation,
+        &key,
+    )
+    .await?;
+    tx.commit().await?;
+    *slot = Some(next);
+    fault::point("after-accept");
+    state.export_notify.notify_one();
+    Ok(Json(wire::CommitStatus {
+        state: "accepted".into(),
+        number: Some(rev.number),
+    }))
+}
+
+pub async fn commit_status(
+    State(state): State<SharedState>,
+    Path((vault, operation)): Path<(String, String)>,
+    method: Method,
+    OriginalUri(uri): OriginalUri,
+    headers: HeaderMap,
+) -> Result<Json<wire::CommitStatus>> {
+    let vault = parse_id(&vault)?;
+    let operation = parse_id(&operation)?;
+    reader(&state, vault, &method, &uri, &headers, &[], caps::READ).await?;
+    let row = sqlx::query(
+        "SELECT number, state FROM revisions WHERE vault_id = $1 AND operation_id = $2",
+    )
+    .bind(vault.0.as_slice())
+    .bind(operation.0.as_slice())
+    .fetch_optional(&state.db)
+    .await?;
+    Ok(Json(match row {
+        Some(row) => wire::CommitStatus {
+            state: row.get(1),
+            number: Some(row.get::<i64, _>(0) as u64),
+        },
+        None => wire::CommitStatus {
+            state: "unknown".into(),
+            number: None,
+        },
+    }))
+}

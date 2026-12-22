@@ -1,0 +1,753 @@
+//! The native client of the drive service. [`RemoteStore`] is a store of
+//! the client core: it creates vaults, uploads versions on the relay route
+//! and publishes revisions through reservations and commits, and it reads
+//! the history back through the catalog protocol.
+//!
+//! Every request carries the account session and a device signature. An
+//! uncertain outcome is resolved by a status query of the operation or of
+//! the receipts, never by sending other content.
+
+use std::collections::{BTreeMap, HashMap};
+use std::sync::Mutex;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use drive_archive::crypto::SigningKey;
+use drive_archive::model::{Manifest, Revision};
+use drive_archive::source::Source;
+use drive_archive::{layout, ArchiveError, Digest, Id};
+use drive_client::{Reservation, Store, VersionUpload};
+use drive_protocol::{self as wire, headers};
+use serde::de::DeserializeOwned;
+use serde::Serialize;
+
+pub type Result<T> = std::result::Result<T, ArchiveError>;
+
+/// A problem that the service answered.
+#[derive(Debug, Clone)]
+pub struct ServiceProblem {
+    pub status: u16,
+    pub code: String,
+    pub title: String,
+    pub retry_after: Option<u64>,
+    pub extra: serde_json::Map<String, serde_json::Value>,
+}
+
+/// What a request ended with.
+#[derive(Debug)]
+pub enum Failure {
+    /// The service answered with a problem.
+    Problem(ServiceProblem),
+    /// No answer arrived; the outcome is unknown.
+    Transport(String),
+}
+
+impl Failure {
+    fn into_error(self) -> ArchiveError {
+        match self {
+            Failure::Problem(p) => match p.code.as_str() {
+                "staleHead" | "operationConflict" | "conflictingBytes" | "bindingMismatch"
+                | "signatureInvalid" | "reservationExpired" | "missingReceipts" | "vaultExists"
+                | "sessionFenced" | "attemptRetired" | "lengthMismatch" | "digestMismatch"
+                | "notCiphertext" | "quotaExceeded" => {
+                    ArchiveError::invalid(format!("the service refused: {}: {}", p.code, p.title))
+                }
+                "grantDenied" | "unauthorized" | "accountDenied" => {
+                    ArchiveError::auth(format!("the service refused: {}: {}", p.code, p.title))
+                }
+                "notFound" => ArchiveError::missing(format!("the service: {}", p.title)),
+                _ => ArchiveError::access(format!("the service: {}: {}", p.code, p.title)),
+            },
+            Failure::Transport(m) => {
+                ArchiveError::access(format!("the service is unreachable: {m}"))
+            }
+        }
+    }
+
+    fn code(&self) -> Option<&str> {
+        match self {
+            Failure::Problem(p) => Some(&p.code),
+            Failure::Transport(_) => None,
+        }
+    }
+
+    /// A failure that the same request can repeat.
+    fn retryable(&self) -> bool {
+        match self {
+            Failure::Transport(_) => true,
+            Failure::Problem(p) => {
+                p.status == 429 || p.status >= 500 || p.code == "reservationBusy"
+            }
+        }
+    }
+}
+
+/// The device that signs requests.
+struct DeviceKey {
+    id: Id,
+    key: SigningKey,
+}
+
+/// How a remote store waits between attempts.
+#[derive(Clone, Copy, Debug)]
+pub struct Backoff {
+    pub base: Duration,
+    pub cap: Duration,
+    pub attempts: u32,
+}
+
+impl Default for Backoff {
+    fn default() -> Self {
+        Self {
+            base: Duration::from_secs(1),
+            cap: Duration::from_secs(300),
+            attempts: 8,
+        }
+    }
+}
+
+impl Backoff {
+    fn delay(&self, attempt: u32, retry_after: Option<u64>) -> Duration {
+        let exp = self.base.saturating_mul(1 << attempt.min(16));
+        let d = exp.min(self.cap);
+        match retry_after {
+            Some(s) => d
+                .max(Duration::from_secs(s))
+                .min(self.cap.max(Duration::from_secs(s))),
+            None => d,
+        }
+    }
+}
+
+/// A store behind the drive service.
+pub struct RemoteStore {
+    base: String,
+    token: String,
+    agent: ureq::Agent,
+    device: Mutex<Option<DeviceKey>>,
+    pub backoff: Backoff,
+}
+
+impl RemoteStore {
+    /// A store at `base` (such as `https://drive.example`), with the
+    /// account session `token`.
+    pub fn new(base: &str, token: &str) -> Self {
+        Self {
+            base: base.trim_end_matches('/').to_string(),
+            token: token.to_string(),
+            agent: ureq::AgentBuilder::new()
+                .timeout_connect(Duration::from_secs(10))
+                .timeout_read(Duration::from_secs(120))
+                .build(),
+            device: Mutex::new(None),
+            backoff: Backoff::default(),
+        }
+    }
+
+    /// Signs requests as `device` with its signing key.
+    pub fn with_device(self, device: Id, seed: &[u8; 32]) -> Self {
+        *self.device.lock().expect("device") = Some(DeviceKey {
+            id: device,
+            key: SigningKey::from_seed(seed),
+        });
+        self
+    }
+
+    /// The full path of a protocol operation.
+    pub fn path(rest: &str) -> String {
+        format!("{}{rest}", wire::PREFIX)
+    }
+
+    /// Sends one signed request to `path` (with the version prefix) and
+    /// decodes the answer.
+    pub fn send<T: DeserializeOwned>(
+        &self,
+        method: &str,
+        path: &str,
+        body: &[u8],
+    ) -> std::result::Result<T, Failure> {
+        let url = format!("{}{path}", self.base);
+        let mut req = self
+            .agent
+            .request(method, &url)
+            .set("authorization", &format!("Bearer {}", self.token))
+            .set(headers::PROTOCOL, "1");
+        if let Some(d) = self.device.lock().expect("device").as_ref() {
+            let time = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(0, |t| t.as_secs());
+            let nonce = Id::random().hex();
+            let message = wire::signing_message(
+                method,
+                path,
+                &blake3::hash(body).to_hex(),
+                &d.id.hex(),
+                time,
+                &nonce,
+            );
+            let sig = d.key.sign(&message);
+            req = req
+                .set(headers::DEVICE, &d.id.hex())
+                .set(headers::TIME, &time.to_string())
+                .set(headers::NONCE, &nonce)
+                .set(headers::SIGNATURE, &wire::b64::encode(&sig));
+        }
+        let result = match method {
+            "GET" => req.call(),
+            "PUT" => req
+                .set("content-type", "application/octet-stream")
+                .send_bytes(body),
+            _ => req.set("content-type", "application/json").send_bytes(body),
+        };
+        match result {
+            Ok(resp) => resp
+                .into_json::<T>()
+                .map_err(|e| Failure::Transport(format!("the answer does not decode: {e}"))),
+            Err(ureq::Error::Status(status, resp)) => {
+                let body: Option<wire::ProblemBody> = resp.into_json().ok();
+                Err(Failure::Problem(match body {
+                    Some(b) => ServiceProblem {
+                        status,
+                        code: b.code,
+                        title: b.title,
+                        retry_after: b.retry_after,
+                        extra: b.extra,
+                    },
+                    None => ServiceProblem {
+                        status,
+                        code: "http".into(),
+                        title: format!("status {status}"),
+                        retry_after: None,
+                        extra: Default::default(),
+                    },
+                }))
+            }
+            Err(ureq::Error::Transport(t)) => Err(Failure::Transport(t.to_string())),
+        }
+    }
+
+    fn json<T: DeserializeOwned>(
+        &self,
+        method: &str,
+        path: &str,
+        body: &impl Serialize,
+    ) -> std::result::Result<T, Failure> {
+        let bytes = serde_json::to_vec(body).expect("JSON of a request");
+        self.send(method, path, &bytes)
+    }
+
+    /// Repeats a request that is safe to repeat while it fails in a way
+    /// that retrying helps.
+    fn retrying<T>(
+        &self,
+        mut f: impl FnMut() -> std::result::Result<T, Failure>,
+    ) -> std::result::Result<T, Failure> {
+        let mut attempt = 0;
+        loop {
+            match f() {
+                Err(e) if e.retryable() && attempt + 1 < self.backoff.attempts => {
+                    let retry_after = match &e {
+                        Failure::Problem(p) => p.retry_after,
+                        Failure::Transport(_) => None,
+                    };
+                    std::thread::sleep(self.backoff.delay(attempt, retry_after));
+                    attempt += 1;
+                }
+                other => return other,
+            }
+        }
+    }
+
+    /// The head as the service shows it.
+    pub fn head(&self, vault: Id) -> Result<wire::Head> {
+        self.retrying(|| self.send("GET", &Self::path(&format!("/vaults/{vault}/head")), &[]))
+            .map_err(Failure::into_error)
+    }
+
+    /// The state of a commit operation.
+    pub fn commit_status(&self, vault: Id, operation: Id) -> Result<wire::CommitStatus> {
+        self.retrying(|| {
+            self.send(
+                "GET",
+                &Self::path(&format!("/vaults/{vault}/commits/{operation}")),
+                &[],
+            )
+        })
+        .map_err(Failure::into_error)
+    }
+
+    /// Waits until a committed operation is visible, up to `limit`. It
+    /// returns the last state, so a caller can show Saving recovery record.
+    pub fn wait_visible(&self, vault: Id, operation: Id, limit: Duration) -> Result<String> {
+        let deadline = std::time::Instant::now() + limit;
+        loop {
+            let s = self.commit_status(vault, operation)?;
+            if s.state == "visible" || std::time::Instant::now() >= deadline {
+                return Ok(s.state);
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    /// Every revision record and the bootstrap and manifests they need.
+    fn fetch(&self, vault: Id) -> Result<RemoteSource> {
+        let mut objects: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+        let mut digests: Vec<String> = Vec::new();
+        let mut from = 1u64;
+        loop {
+            let page: wire::RevisionsPage = self
+                .retrying(|| {
+                    self.send(
+                        "GET",
+                        &Self::path(&format!("/vaults/{vault}/revisions?from={from}&limit=500")),
+                        &[],
+                    )
+                })
+                .map_err(Failure::into_error)?;
+            for r in page.revisions {
+                if let Ok(rev) = Revision::open(&r.bytes) {
+                    for d in rev.revision.manifest_digests {
+                        if !digests.contains(&d.hex()) {
+                            digests.push(d.hex());
+                        }
+                    }
+                }
+                objects.insert(r.key, r.bytes);
+            }
+            match page.next {
+                Some(n) => from = n,
+                None => break,
+            }
+        }
+        let mut versions: HashMap<Id, Id> = HashMap::new();
+        let mut first = true;
+        for chunk in digests
+            .chunks(500)
+            .map(|c| c.to_vec())
+            .chain(std::iter::once(Vec::new()))
+        {
+            if chunk.is_empty() && !first {
+                break;
+            }
+            let req = wire::RecordsRequest {
+                bootstrap: first,
+                manifests: chunk,
+            };
+            first = false;
+            let records: wire::Records = self
+                .retrying(|| {
+                    self.json(
+                        "POST",
+                        &Self::path(&format!("/vaults/{vault}/records")),
+                        &req,
+                    )
+                })
+                .map_err(Failure::into_error)?;
+            if let Some(b) = records.bootstrap {
+                objects.insert(b.key, b.bytes);
+            }
+            for m in records.manifests {
+                if let Ok(opened) = Manifest::open(&m.bytes) {
+                    for s in &opened.manifest.segments {
+                        versions.insert(s.object_id, opened.manifest.version_id);
+                    }
+                }
+                objects.insert(m.key, m.bytes);
+            }
+        }
+        Ok(RemoteSource {
+            name: format!("{}/vaults/{vault}", self.base),
+            vault,
+            objects,
+            versions,
+            store: RemoteStore {
+                base: self.base.clone(),
+                token: self.token.clone(),
+                agent: self.agent.clone(),
+                device: Mutex::new(self.device.lock().expect("device").as_ref().map(|d| {
+                    DeviceKey {
+                        id: d.id,
+                        key: SigningKey::from_seed(&d.key.seed()),
+                    }
+                })),
+                backoff: self.backoff,
+            },
+        })
+    }
+}
+
+impl Store for RemoteStore {
+    fn put(&self, key: &str, _bytes: &[u8]) -> Result<()> {
+        Err(ArchiveError::invalid(format!(
+            "a store behind the service writes only through the protocol, not at {key}"
+        )))
+    }
+
+    fn create_vault(
+        &self,
+        vault: Id,
+        bootstrap: &[u8],
+        first_revision: &[u8],
+        operation_id: Id,
+        device: (Id, &SigningKey),
+    ) -> Result<()> {
+        // The new device signs the request with the key of its first grant.
+        *self.device.lock().expect("device") = Some(DeviceKey {
+            id: device.0,
+            key: SigningKey::from_seed(&device.1.seed()),
+        });
+        let req = wire::CreateVault {
+            operation_id: operation_id.hex(),
+            bootstrap: bootstrap.to_vec(),
+            first_revision: first_revision.to_vec(),
+        };
+        let created: wire::CreatedVault = self
+            .retrying(|| self.json("POST", &Self::path("/vaults"), &req))
+            .map_err(Failure::into_error)?;
+        if created.vault_id != vault.hex() {
+            return Err(ArchiveError::invalid("the service created another vault"));
+        }
+        // Vault creation reports created only when revision 1 and the
+        // bootstrap are in the recovery roots.
+        self.wait_visible(vault, operation_id, Duration::from_secs(60))?;
+        Ok(())
+    }
+
+    fn begin_version<'a>(
+        &'a self,
+        vault: Id,
+        bounds: &[u64],
+    ) -> Result<Box<dyn VersionUpload + 'a>> {
+        let operation = Id::random();
+        let req = wire::StartUpload {
+            operation_id: operation.hex(),
+            bounds: bounds.to_vec(),
+            route: "relay".into(),
+        };
+        let info: wire::UploadSessionInfo = self
+            .retrying(|| {
+                self.json(
+                    "POST",
+                    &Self::path(&format!("/vaults/{vault}/uploads")),
+                    &req,
+                )
+            })
+            .map_err(Failure::into_error)?;
+        let session = Id::parse_hex(&info.session_id)?;
+        Ok(Box::new(RemoteUpload {
+            store: self,
+            session,
+        }))
+    }
+
+    fn reserve(
+        &self,
+        vault: Id,
+        predecessor_number: u64,
+        predecessor: Digest,
+        versions: &[Id],
+    ) -> Result<Reservation> {
+        let operation = Id::random();
+        let req = wire::Reserve {
+            operation_id: operation.hex(),
+            predecessor_number,
+            predecessor_digest: predecessor.hex(),
+            expected_versions: Vec::new(),
+            versions: versions.iter().map(Id::hex).collect(),
+        };
+        let reserved: wire::Reserved = self
+            .retrying(|| {
+                self.json(
+                    "POST",
+                    &Self::path(&format!("/vaults/{vault}/reservations")),
+                    &req,
+                )
+            })
+            .map_err(Failure::into_error)?;
+        Ok(Reservation {
+            reservation_id: Id::parse_hex(&reserved.reservation_id)?,
+            operation_id: operation,
+        })
+    }
+
+    fn publish(&self, vault: Id, reservation: &Reservation, revision: &[u8]) -> Result<()> {
+        let req = wire::Commit {
+            reservation_id: reservation.reservation_id.hex(),
+            operation_id: reservation.operation_id.hex(),
+            revision: revision.to_vec(),
+        };
+        let path = Self::path(&format!("/vaults/{vault}/commits"));
+        let mut attempt = 0;
+        loop {
+            match self.json::<wire::CommitStatus>("POST", &path, &req) {
+                Ok(_) => break,
+                Err(e) if e.retryable() && attempt + 1 < self.backoff.attempts => {
+                    // After a lost reply the status of the operation
+                    // decides; the same bytes go again only when it is
+                    // unknown.
+                    if matches!(e, Failure::Transport(_)) {
+                        if let Ok(s) = self.commit_status(vault, reservation.operation_id) {
+                            if s.state != "unknown" {
+                                break;
+                            }
+                        }
+                    }
+                    std::thread::sleep(self.backoff.delay(attempt, None));
+                    attempt += 1;
+                }
+                Err(e) => {
+                    if e.code() == Some("reservationExpired") {
+                        return Err(ArchiveError::invalid(
+                            "the reservation expired before the commit; the change was not published, try again",
+                        ));
+                    }
+                    return Err(e.into_error());
+                }
+            }
+        }
+        // The next change waits until this one is in the recovery roots.
+        self.wait_visible(vault, reservation.operation_id, Duration::from_secs(60))?;
+        Ok(())
+    }
+
+    fn source(&self) -> Result<Box<dyn Source>> {
+        Err(ArchiveError::invalid(
+            "a remote store needs the vault: use RemoteStore::source_of",
+        ))
+    }
+
+    fn kind(&self) -> &str {
+        "service"
+    }
+
+    fn location(&self) -> String {
+        self.base.clone()
+    }
+}
+
+impl RemoteStore {
+    /// A reader of the vault through the service.
+    pub fn source_of(&self, vault: Id) -> Result<Box<dyn Source>> {
+        Ok(Box::new(self.fetch(vault)?))
+    }
+}
+
+/// A store for one vault, which the session of the client core opens.
+pub struct VaultStore {
+    pub remote: RemoteStore,
+    pub vault: Id,
+}
+
+impl Store for VaultStore {
+    fn put(&self, key: &str, bytes: &[u8]) -> Result<()> {
+        self.remote.put(key, bytes)
+    }
+    fn create_vault(
+        &self,
+        vault: Id,
+        b: &[u8],
+        r: &[u8],
+        op: Id,
+        device: (Id, &SigningKey),
+    ) -> Result<()> {
+        self.remote.create_vault(vault, b, r, op, device)
+    }
+    fn begin_version<'a>(
+        &'a self,
+        vault: Id,
+        bounds: &[u64],
+    ) -> Result<Box<dyn VersionUpload + 'a>> {
+        self.remote.begin_version(vault, bounds)
+    }
+    fn reserve(&self, vault: Id, n: u64, d: Digest, v: &[Id]) -> Result<Reservation> {
+        self.remote.reserve(vault, n, d, v)
+    }
+    fn publish(&self, vault: Id, r: &Reservation, bytes: &[u8]) -> Result<()> {
+        self.remote.publish(vault, r, bytes)
+    }
+    fn source(&self) -> Result<Box<dyn Source>> {
+        self.remote.source_of(self.vault)
+    }
+    fn kind(&self) -> &str {
+        self.remote.kind()
+    }
+    fn location(&self) -> String {
+        self.remote.location()
+    }
+}
+
+/// The upload of one version on the relay route.
+struct RemoteUpload<'a> {
+    store: &'a RemoteStore,
+    session: Id,
+}
+
+impl RemoteUpload<'_> {
+    fn receipt(&self, index: u64) -> std::result::Result<Option<wire::Receipt>, Failure> {
+        let page: wire::ReceiptsPage = self.store.send(
+            "GET",
+            &RemoteStore::path(&format!(
+                "/uploads/{}/receipts?from={index}&limit=1",
+                self.session
+            )),
+            &[],
+        )?;
+        Ok(page
+            .confirmed
+            .into_iter()
+            .find(|r| r.segment_index == index))
+    }
+}
+
+impl VersionUpload for RemoteUpload<'_> {
+    fn put_segment(&mut self, index: u64, object_id: Id, object: &[u8]) -> Result<()> {
+        // One attempt for these sealed bytes: a repeat sends identical
+        // bytes to the same object key.
+        let attempt = Id::random();
+        let digest = Digest::of(object);
+        let path = RemoteStore::path(&format!(
+            "/uploads/{}/segments/{index}?attempt={attempt}&object={object_id}&length={}&digest={}",
+            self.session,
+            object.len(),
+            digest.hex()
+        ));
+        let mut tries = 0;
+        loop {
+            let result: std::result::Result<wire::Receipt, Failure> =
+                self.store.send("PUT", &path, object);
+            match result {
+                Ok(r) if r.digest == digest.hex() => return Ok(()),
+                Ok(_) => {
+                    return Err(ArchiveError::invalid(
+                        "the service confirmed other bytes for this segment",
+                    ))
+                }
+                Err(e) if e.retryable() && tries + 1 < self.store.backoff.attempts => {
+                    // On a lost reply, the receipt decides before a resend.
+                    if matches!(e, Failure::Transport(_)) {
+                        if let Ok(Some(r)) = self.receipt(index) {
+                            if r.digest == digest.hex() && r.object_id == object_id.hex() {
+                                return Ok(());
+                            }
+                        }
+                    }
+                    std::thread::sleep(self.store.backoff.delay(tries, None));
+                    tries += 1;
+                }
+                Err(e) => return Err(e.into_error()),
+            }
+        }
+    }
+
+    fn put_manifest(&mut self, manifest: &[u8]) -> Result<()> {
+        let req = wire::PutManifest {
+            manifest: manifest.to_vec(),
+        };
+        let path = RemoteStore::path(&format!("/uploads/{}/manifest", self.session));
+        let _: wire::ManifestReceipt = self
+            .store
+            .retrying(|| self.store.json("POST", &path, &req))
+            .map_err(Failure::into_error)?;
+        Ok(())
+    }
+}
+
+/// The history of one vault as the service gave it, and its objects on
+/// request.
+pub struct RemoteSource {
+    name: String,
+    vault: Id,
+    objects: BTreeMap<String, Vec<u8>>,
+    /// The version of each object, for range reads.
+    versions: HashMap<Id, Id>,
+    store: RemoteStore,
+}
+
+impl Source for RemoteSource {
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn list(&self, prefix: &str) -> Result<Vec<String>> {
+        let dir = format!("{}/", prefix.trim_end_matches('/'));
+        Ok(self
+            .objects
+            .keys()
+            .filter(|k| k.starts_with(&dir) && !k[dir.len()..].contains('/'))
+            .cloned()
+            .collect())
+    }
+
+    fn get(&self, key: &str, limit: usize) -> Result<Option<Vec<u8>>> {
+        if let Some(b) = self.objects.get(key) {
+            if b.len() > limit {
+                return Err(ArchiveError::malformed(format!(
+                    "object {key} is larger than {limit} bytes"
+                )));
+            }
+            return Ok(Some(b.clone()));
+        }
+        let prefix = format!("{}{}/", layout::OBJECTS_PREFIX, self.vault.hex());
+        let Some(object) = key
+            .strip_prefix(&prefix)
+            .and_then(|o| Id::parse_hex(o).ok())
+        else {
+            return Ok(None);
+        };
+        let Some(version) = self.versions.get(&object) else {
+            return Ok(None);
+        };
+        // A whole object is one range read.
+        let path = RemoteStore::path(&format!(
+            "/vaults/{}/objects/{object}?version={version}",
+            self.vault
+        ));
+        let url = format!("{}{path}", self.store.base);
+        let bytes = self.store.read_bytes(&url, &path, limit)?;
+        Ok(Some(bytes))
+    }
+}
+
+impl RemoteStore {
+    fn read_bytes(&self, url: &str, path: &str, limit: usize) -> Result<Vec<u8>> {
+        use std::io::Read;
+        let d = self.device.lock().expect("device");
+        let d = d
+            .as_ref()
+            .ok_or_else(|| ArchiveError::invalid("reads need the device key"))?;
+        let time = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |t| t.as_secs());
+        let nonce = Id::random().hex();
+        let message = wire::signing_message(
+            "GET",
+            path,
+            &blake3::hash(&[]).to_hex(),
+            &d.id.hex(),
+            time,
+            &nonce,
+        );
+        let sig = d.key.sign(&message);
+        let resp = self
+            .agent
+            .get(url)
+            .set("authorization", &format!("Bearer {}", self.token))
+            .set(headers::PROTOCOL, "1")
+            .set(headers::DEVICE, &d.id.hex())
+            .set(headers::TIME, &time.to_string())
+            .set(headers::NONCE, &nonce)
+            .set(headers::SIGNATURE, &wire::b64::encode(&sig))
+            .call()
+            .map_err(|e| ArchiveError::access(format!("the service: {e}")))?;
+        let mut out = Vec::new();
+        resp.into_reader()
+            .take(limit as u64 + 1)
+            .read_to_end(&mut out)
+            .map_err(|e| ArchiveError::access(format!("the service: {e}")))?;
+        if out.len() > limit {
+            return Err(ArchiveError::malformed(
+                "an object is larger than its limit",
+            ));
+        }
+        Ok(out)
+    }
+}

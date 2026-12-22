@@ -1,0 +1,131 @@
+//! The configuration file of the service. Secrets come from separate files
+//! that the configuration names.
+
+use std::path::{Path, PathBuf};
+
+use serde::Deserialize;
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Config {
+    /// The address that the service listens on, behind the TLS proxy.
+    pub listen: String,
+    /// The PostgreSQL connection string, or the file that holds it.
+    pub database: Secret,
+    pub identity: Identity,
+    /// The storage targets. Every target holds a recovery root in v1.
+    pub targets: Vec<Target>,
+    #[serde(default)]
+    pub limits: Limits,
+}
+
+/// A secret value: inline for development, or a file for deployment.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(untagged)]
+pub enum Secret {
+    File { file: PathBuf },
+    Inline(String),
+}
+
+impl Secret {
+    pub fn value(&self) -> Result<String, String> {
+        match self {
+            Secret::Inline(v) => Ok(v.clone()),
+            Secret::File { file } => std::fs::read_to_string(file)
+                .map(|s| s.trim().to_string())
+                .map_err(|e| format!("cannot read secret file {}: {e}", file.display())),
+        }
+    }
+}
+
+/// The OpenID Connect identity provider that signs account sessions.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Identity {
+    pub issuer: String,
+    pub audience: String,
+    /// The JWKS address. Without it, the service reads it from the
+    /// discovery document of the issuer.
+    #[serde(default)]
+    pub jwks_uri: Option<String>,
+    /// The one owner account of a self-hosted deployment, as the subject
+    /// claim. Without it, the first account that creates a vault owns the
+    /// deployment.
+    #[serde(default)]
+    pub owner_subject: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields, tag = "kind", rename_all = "kebab-case")]
+pub enum Target {
+    /// A directory on the server.
+    ServerLocal { id: String, root: PathBuf },
+    /// A private S3-compatible bucket.
+    S3 {
+        id: String,
+        endpoint: String,
+        region: String,
+        bucket: String,
+        #[serde(default)]
+        prefix: String,
+        access_key: Secret,
+        secret_key: Secret,
+        /// The provider refuses a write to an existing key, as its
+        /// capability report shows.
+        #[serde(default)]
+        conditional_writes: bool,
+    },
+}
+
+impl Target {
+    pub fn id(&self) -> &str {
+        match self {
+            Target::ServerLocal { id, .. } | Target::S3 { id, .. } => id,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Limits {
+    /// The bytes that one vault may store.
+    pub quota_bytes: u64,
+    /// The lifetime of a reservation.
+    pub reservation_seconds: u64,
+    /// The time without activity after which an upload session expires.
+    pub paused_upload_grace_days: u64,
+    /// The bytes that the relay buffers at once across all requests.
+    pub transfer_budget_bytes: u64,
+    /// How far a device signature time may be from the service clock.
+    pub signature_skew_seconds: u64,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            quota_bytes: 1 << 40,
+            reservation_seconds: 30,
+            paused_upload_grace_days: 30,
+            transfer_budget_bytes: 1024 * 1024 * 1024,
+            signature_skew_seconds: 300,
+        }
+    }
+}
+
+impl Config {
+    pub fn load(path: &Path) -> Result<Self, String> {
+        let text = std::fs::read_to_string(path)
+            .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+        let config: Config =
+            toml::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+        if config.targets.is_empty() {
+            return Err("the configuration names no storage target".into());
+        }
+        let mut ids: Vec<&str> = config.targets.iter().map(Target::id).collect();
+        ids.sort();
+        if ids.windows(2).any(|w| w[0] == w[1]) {
+            return Err("two storage targets share one identifier".into());
+        }
+        Ok(config)
+    }
+}

@@ -7,10 +7,10 @@ use std::io::Read;
 use drive_archive::catalog::NodeKind;
 use drive_archive::crypto::{self, Identity};
 use drive_archive::model::{
-    segment_record, Envelope, Manifest, ManifestSecret, OpKind, Operation, RecipientKind,
+    self, segment_record, Envelope, Manifest, ManifestSecret, OpKind, Operation, RecipientKind,
     SegmentRef, SegmentSecret,
 };
-use drive_archive::{layout, names, ArchiveError, Digest, Id};
+use drive_archive::{names, ArchiveError, Digest, Id};
 
 use crate::{Result, Session, StagedVersion};
 
@@ -188,26 +188,42 @@ impl Session {
         mtime_ns: i64,
         name_hint: &str,
     ) -> Result<StagedVersion> {
-        self.stage_reader(&mut &data[..], mtime_ns, name_hint)
+        self.stage_reader(&mut &data[..], data.len() as u64, mtime_ns, name_hint)
     }
 
-    /// Encrypts everything that `input` yields as a staged version.
+    /// Encrypts everything that `input` yields as a staged version. `len`
+    /// is the size of the source when the upload started; a source that
+    /// yields another size changed during the upload.
     pub fn stage_stream(
         &self,
         input: &mut dyn Read,
+        len: u64,
         mtime_ns: i64,
         name_hint: &str,
     ) -> Result<StagedVersion> {
-        self.stage_reader(input, mtime_ns, name_hint)
+        self.stage_reader(input, len, mtime_ns, name_hint)
+    }
+
+    /// The largest object length of each segment of a source of `len`
+    /// bytes.
+    pub fn segment_bounds(&self, len: u64) -> Vec<u64> {
+        let seg = self.segment_bytes as u64;
+        let count = len.div_ceil(seg);
+        (0..count)
+            .map(|i| model::segment_object_bound(len.saturating_sub(i * seg).min(seg)))
+            .collect()
     }
 
     fn stage_reader(
         &self,
         input: &mut dyn Read,
+        len: u64,
         mtime_ns: i64,
         name_hint: &str,
     ) -> Result<StagedVersion> {
         let vault = self.state.vault();
+        let bounds = self.segment_bounds(len);
+        let mut upload = self.store.begin_version(vault, &bounds)?;
         let version_key = Identity::generate();
         let version_recipient = version_key.recipient();
         let mut segments = Vec::new();
@@ -229,8 +245,12 @@ impl Session {
             // segment.
             let object = segment_record(&crypto::seal(plain, &[&version_recipient]));
             let object_id = Id::random();
-            self.store
-                .put(&layout::object_key(&vault, &object_id), &object)?;
+            if size > len {
+                return Err(ArchiveError::invalid(
+                    "source changed: it grew while it was read; restart as a new version",
+                ));
+            }
+            upload.put_segment(segments.len() as u64, object_id, &object)?;
             segments.push(SegmentRef {
                 object_id,
                 ciphertext_length: object.len() as u64,
@@ -243,6 +263,11 @@ impl Session {
             if n < buf.len() {
                 break;
             }
+        }
+        if size != len {
+            return Err(ArchiveError::invalid(
+                "source changed: its size changed while it was read; restart as a new version",
+            ));
         }
         let secret = ManifestSecret {
             segments: secrets,
@@ -282,7 +307,7 @@ impl Session {
         };
         let bytes = manifest.seal(&self.keys.device);
         let digest = Digest::of(&bytes);
-        self.store.put(&layout::new_record_key(&vault), &bytes)?;
+        upload.put_manifest(&bytes)?;
         Ok(StagedVersion {
             version_id,
             manifest_digest: digest,
