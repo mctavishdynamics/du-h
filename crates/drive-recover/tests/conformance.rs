@@ -51,9 +51,9 @@ fn files(root: &Path) -> BTreeMap<String, Vec<u8>> {
     out
 }
 
-fn run_case(case: &Value) -> Result<(), String> {
+fn run_case(case: &Value, s3: Option<&S3Server>) -> Result<(), String> {
     let name = case["name"].as_str().unwrap();
-    let work = scratch(name);
+    let work = scratch(&format!("{}{name}", if s3.is_some() { "s3-" } else { "" }));
     let output = work.join("output");
     let outside = work.join("outside");
     fs::create_dir_all(&outside).unwrap();
@@ -79,6 +79,10 @@ fn run_case(case: &Value) -> Result<(), String> {
                 .replace("{output}", &output.to_string_lossy())
         })
         .collect();
+    let args = match s3 {
+        Some(server) => server.rewrite(&args),
+        None => args,
+    };
     let repeat = case["repeat"].as_u64().unwrap_or(1);
     let mut stdout = String::new();
     let mut code = None;
@@ -87,6 +91,7 @@ fn run_case(case: &Value) -> Result<(), String> {
             .arg(case["command"].as_str().unwrap())
             .args(&args)
             .current_dir(fixtures())
+            .envs(s3.map(|s| s.env()).unwrap_or_default())
             .output()
             .map_err(|e| format!("cannot run the reader: {e}"))?;
         stdout = String::from_utf8_lossy(&result.stdout).into_owned()
@@ -154,8 +159,108 @@ fn run_case(case: &Value) -> Result<(), String> {
     Ok(())
 }
 
-#[test]
-fn reader_conformance() {
+/// A signature-checking S3 server (s3s-fs) that holds a copy of every
+/// fixture source in one bucket, so that the same cases run over S3.
+struct S3Server {
+    child: std::process::Child,
+    port: u16,
+    creds: PathBuf,
+}
+
+impl S3Server {
+    fn start(bin: &str) -> Self {
+        let work = scratch("s3-server");
+        let bucket = work.join("data/fixtures");
+        copy_tree(&fixtures().join("archives"), &bucket.join("archives"));
+        let creds = work.join("credentials");
+        fs::write(
+            &creds,
+            "[fixtures]\naws_access_key_id = AKFIXTURES\naws_secret_access_key = fixture/secret+key\n",
+        )
+        .unwrap();
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let child = Command::new(bin)
+            .args(["--host", "127.0.0.1", "--port", &port.to_string()])
+            .args([
+                "--access-key",
+                "AKFIXTURES",
+                "--secret-key",
+                "fixture/secret+key",
+            ])
+            .arg(work.join("data"))
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("start s3s-fs");
+        for _ in 0..100 {
+            if std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        Self { child, port, creds }
+    }
+
+    fn rewrite(&self, args: &[String]) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut it = args.iter();
+        while let Some(a) = it.next() {
+            out.push(a.clone());
+            if a == "--source" {
+                let dir = it.next().unwrap();
+                out.pop();
+                out.push("--source".into());
+                out.push(format!("s3://fixtures/{dir}"));
+            }
+        }
+        out.extend(
+            [
+                "--endpoint",
+                &format!("http://127.0.0.1:{}", self.port),
+                "--profile",
+                "fixtures",
+            ]
+            .map(String::from),
+        );
+        out
+    }
+
+    fn env(&self) -> Vec<(String, String)> {
+        vec![
+            (
+                "AWS_SHARED_CREDENTIALS_FILE".into(),
+                self.creds.to_string_lossy().into_owned(),
+            ),
+            ("AWS_CONFIG_FILE".into(), "/nonexistent".into()),
+        ]
+    }
+}
+
+impl Drop for S3Server {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// Copies regular files only: S3 holds no links.
+fn copy_tree(from: &Path, to: &Path) {
+    fs::create_dir_all(to).unwrap();
+    for e in fs::read_dir(from).unwrap().flatten() {
+        let meta = fs::symlink_metadata(e.path()).unwrap();
+        if meta.is_dir() {
+            copy_tree(&e.path(), &to.join(e.file_name()));
+        } else if meta.is_file() {
+            fs::copy(e.path(), to.join(e.file_name())).unwrap();
+        }
+    }
+}
+
+fn run_all(s3: Option<&S3Server>) {
     let manifest: Value = serde_json::from_slice(
         &fs::read(fixtures().join("manifest.json")).expect("fixtures/manifest.json"),
     )
@@ -163,7 +268,7 @@ fn reader_conformance() {
     let mut failures = Vec::new();
     let cases = manifest["cases"].as_array().unwrap();
     for case in cases {
-        match run_case(case) {
+        match run_case(case, s3) {
             Ok(()) => println!("ok   {}", case["name"].as_str().unwrap()),
             Err(e) => {
                 println!("FAIL {}: {e}", case["name"].as_str().unwrap());
@@ -177,4 +282,21 @@ fn reader_conformance() {
         failures.len(),
         cases.len()
     );
+}
+
+#[test]
+fn reader_conformance() {
+    run_all(None);
+}
+
+/// The same cases with every source read over S3. Runs when
+/// DRIVE_TEST_S3FS names an s3s-fs binary; skipped otherwise.
+#[test]
+fn reader_conformance_over_s3() {
+    let Ok(bin) = std::env::var("DRIVE_TEST_S3FS") else {
+        eprintln!("skipped: set DRIVE_TEST_S3FS to an s3s-fs binary");
+        return;
+    };
+    let server = S3Server::start(&bin);
+    run_all(Some(&server));
 }

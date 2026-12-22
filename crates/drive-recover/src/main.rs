@@ -31,9 +31,29 @@ struct Common {
     #[arg(long, value_name = "FILE")]
     passphrase_file: Option<PathBuf>,
     /// A storage root: a local directory that holds the archive or a copy of
-    /// it. Give several to combine roots and replicas.
-    #[arg(long = "source", value_name = "DIR", required = true)]
+    /// it, or s3://bucket/prefix. The prefix remaps the locators of a root
+    /// that was copied to another bucket. Give several to combine roots and
+    /// replicas.
+    #[arg(
+        long = "source",
+        value_name = "DIR|s3://BUCKET/PREFIX",
+        required = true
+    )]
     sources: Vec<String>,
+    /// The S3 endpoint, such as https://fsn1.your-objectstorage.com. Without
+    /// it, the profile's endpoint_url, else AWS.
+    #[arg(long, value_name = "URL")]
+    endpoint: Option<String>,
+    /// The S3 region. Without it, the profile's region, else us-east-1.
+    #[arg(long)]
+    region: Option<String>,
+    /// The profile of the local AWS-compatible credential file that holds
+    /// read-only credentials.
+    #[arg(long, default_value = "default")]
+    profile: String,
+    /// Put the bucket in the host name instead of the path.
+    #[arg(long)]
+    virtual_hosted: bool,
     /// Follow the branch of a fork whose path holds the revision with this
     /// digest prefix. Without it, the reader stops at a fork.
     #[arg(long, value_name = "DIGEST")]
@@ -59,6 +79,16 @@ impl Common {
             revision: self.revision,
             checkpoint: self.checkpoint.clone(),
             include_system: self.include_system,
+            s3: drive_recover::s3::S3Options {
+                endpoint: self.endpoint.clone(),
+                region: self.region.clone(),
+                profile: self.profile.clone(),
+                addressing: if self.virtual_hosted {
+                    drive_recover::s3::Addressing::Virtual
+                } else {
+                    drive_recover::s3::Addressing::Path
+                },
+            },
         }
     }
 }

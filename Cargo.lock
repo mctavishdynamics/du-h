@@ -742,8 +742,11 @@ dependencies = [
  "clap",
  "drive-archive",
  "hex",
+ "hmac 0.12.1",
  "rpassword",
  "serde_json",
+ "sha2 0.10.9",
+ "ureq",
  "zeroize",
 ]
 

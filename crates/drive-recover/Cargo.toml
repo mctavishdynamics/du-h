@@ -20,6 +20,9 @@ hex.workspace = true
 rpassword.workspace = true
 zeroize.workspace = true
 blake3.workspace = true
+hmac = "0.12"
+sha2 = "0.10"
+ureq = "2"
 
 [dev-dependencies]
 serde_json.workspace = true

@@ -6,6 +6,7 @@
 pub mod destnames;
 pub mod outcome;
 pub mod restore;
+pub mod s3;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -34,6 +35,8 @@ pub struct CommonOptions {
     pub revision: Option<u64>,
     pub checkpoint: Option<PathBuf>,
     pub include_system: bool,
+    /// How `s3://` sources are reached.
+    pub s3: s3::S3Options,
 }
 
 /// An opened vault, as far as the sources allow.
@@ -100,18 +103,23 @@ pub fn read_kit(path: &Path, passphrase_file: Option<&Path>) -> Result<Kit, (Out
     }
 }
 
-/// Opens every source. Local directories are read directly.
-pub fn open_sources(specs: &[String]) -> Result<Vec<Box<dyn Source>>, (Outcome, String)> {
+/// Opens every source: local directories, and `s3://bucket/prefix` roots
+/// read with a local credential profile.
+pub fn open_sources(
+    specs: &[String],
+    s3: &s3::S3Options,
+) -> Result<Vec<Box<dyn Source>>, (Outcome, String)> {
     if specs.is_empty() {
         return Err((Outcome::Usage, "give at least one --source".into()));
     }
     let mut out: Vec<Box<dyn Source>> = Vec::new();
     for spec in specs {
         if spec.starts_with("s3://") {
-            return Err((
-                Outcome::Usage,
-                format!("{spec}: S3 sources are not in this reader release; copy the root to a local directory, or use a later release"),
-            ));
+            match s3::S3Source::open(spec, s3) {
+                Ok(src) => out.push(Box::new(src)),
+                Err(e) => return Err((Outcome::InsufficientAccess, e.message)),
+            }
+            continue;
         }
         match LocalDir::open(spec) {
             Ok(dir) => out.push(Box::new(dir)),
@@ -131,7 +139,7 @@ pub fn open(opts: &CommonOptions) -> Result<Opened, Outcomes> {
     };
     let kit =
         read_kit(&opts.key_file, opts.passphrase_file.as_deref()).map_err(|(o, m)| fail(o, m))?;
-    let sources = open_sources(&opts.sources).map_err(|(o, m)| fail(o, m))?;
+    let sources = open_sources(&opts.sources, &opts.s3).map_err(|(o, m)| fail(o, m))?;
     let checkpoint = match &opts.checkpoint {
         Some(path) => Some(std::fs::read(path).map_err(|e| {
             fail(
