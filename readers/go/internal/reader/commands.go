@@ -163,6 +163,11 @@ func Inspect(c Common, out io.Writer) Outcome {
 	for k, n := range a.Ignored {
 		fmt.Fprintf(out, "ignored: %d %s records (not needed for recovery in version 1)\n", n, k)
 	}
+	if h.Selected != nil {
+		for _, sl := range a.VerifySnapshots(h) {
+			fmt.Fprintf(out, "%s (%x)\n", sl.Text, sl.Digest[:6])
+		}
+	}
 	s.headLine()
 	return s.Finish()
 }

@@ -49,6 +49,7 @@ pub struct Archive {
     pub manifests: HashMap<Digest, OpenedManifest>,
     pub envelopes: Vec<KeyEnvelopeRecord>,
     pub checkpoints: Vec<OpenedCheckpoint>,
+    pub snapshots: Vec<model::OpenedSnapshot>,
     /// Records of kinds that recovery does not need: snapshots, inventories
     /// and sidecars.
     pub ignored: BTreeMap<&'static str, usize>,
@@ -178,6 +179,7 @@ impl Archive {
             manifests: HashMap::new(),
             envelopes: Vec::new(),
             checkpoints: Vec::new(),
+            snapshots: Vec::new(),
             ignored: BTreeMap::new(),
             problems,
             reports,
@@ -282,7 +284,15 @@ impl Archive {
                     "a data segment in the records area",
                 ))
             }
-            other @ (RecordType::Snapshot | RecordType::Inventory | RecordType::Sidecar) => {
+            RecordType::Snapshot => {
+                let snap = model::Snapshot::open(bytes)?;
+                if snap.snapshot.vault_id == vault
+                    && !self.snapshots.iter().any(|x| x.digest == snap.digest)
+                {
+                    self.snapshots.push(snap);
+                }
+            }
+            other @ (RecordType::Inventory | RecordType::Sidecar) => {
                 *self.ignored.entry(other.name()).or_default() += 1;
             }
         }

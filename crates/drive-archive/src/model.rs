@@ -410,7 +410,7 @@ impl SignedAuthority {
         })
     }
 
-    fn encode(&self) -> Vec<u8> {
+    pub(crate) fn encode(&self) -> Vec<u8> {
         let mut e = Encoder::new();
         e.u64(1, self.change.kind())
             .bytes(2, &self.content)
@@ -419,7 +419,7 @@ impl SignedAuthority {
         e.finish()
     }
 
-    fn decode(f: &Fields) -> Result<Self> {
+    pub(crate) fn decode(f: &Fields) -> Result<Self> {
         f.check_known(&[1, 2, 3, 4])?;
         let kind = f.u64(1)?;
         let content = f.bytes(2)?.to_vec();
@@ -1173,6 +1173,99 @@ impl Checkpoint {
             checkpoint,
             signer_key,
             cosigners,
+        })
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Snapshot (type 5)
+
+/// An encrypted image of the whole namespace at revision `number`, signed
+/// by an owner device. Version 1 readers verify it against their replay.
+#[derive(Clone, Debug)]
+pub struct Snapshot {
+    pub vault_id: Id,
+    pub number: u64,
+    pub revision_digest: Digest,
+    pub signer_device: Id,
+    pub created_at: u64,
+    pub scope_id: Id,
+    pub access_epoch: u64,
+    /// Every authority entry of revisions 1..=number, with its revision.
+    pub authority: Vec<(u64, SignedAuthority)>,
+    /// The manifest digests of the image, ascending, without repeats.
+    pub manifest_digests: Vec<Digest>,
+    /// age ciphertext of the image body for the catalog key.
+    pub image: Vec<u8>,
+}
+
+#[derive(Clone, Debug)]
+pub struct OpenedSnapshot {
+    pub snapshot: Snapshot,
+    pub digest: Digest,
+    pub signer_key: [u8; 32],
+}
+
+impl Snapshot {
+    pub fn authority_entry(number: u64, entry: &SignedAuthority) -> Vec<u8> {
+        let mut e = Encoder::new();
+        e.u64(1, number).bytes(2, &entry.encode());
+        e.finish()
+    }
+
+    pub fn encode(&self) -> Vec<u8> {
+        let mut e = Encoder::new();
+        e.bytes(1, &self.vault_id.0)
+            .u64(2, self.number)
+            .bytes(3, &self.revision_digest.0)
+            .bytes(4, &self.signer_device.0)
+            .u64(5, self.created_at)
+            .bytes(6, &self.scope_id.0)
+            .u64(7, self.access_epoch)
+            .list(
+                8,
+                self.authority
+                    .iter()
+                    .map(|(n, a)| Self::authority_entry(*n, a)),
+            )
+            .list(9, self.manifest_digests.iter().map(|d| d.0.to_vec()))
+            .bytes(10, &self.image);
+        e.finish()
+    }
+
+    pub fn seal(&self, device: &SigningKey) -> Vec<u8> {
+        record::seal(RecordType::Snapshot, &self.encode(), &[device])
+    }
+
+    pub fn open(bytes: &[u8]) -> Result<OpenedSnapshot> {
+        let frame = record::parse(bytes)?;
+        expect_type(&frame, RecordType::Snapshot)?;
+        let f = decode(frame.body, "snapshot")?;
+        f.check_known(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10])?;
+        let mut authority = Vec::new();
+        for item in f.list(8)? {
+            let a = f.nested(item, "snapshot authority entry")?;
+            a.check_known(&[1, 2])?;
+            let entry = SignedAuthority::decode(&a.nested_field(2, "authority entry")?)?;
+            authority.push((a.u64(1)?, entry));
+        }
+        let snapshot = Self {
+            vault_id: f.id(1)?,
+            number: f.u64(2)?,
+            revision_digest: f.digest(3)?,
+            signer_device: f.id(4)?,
+            created_at: f.u64(5)?,
+            scope_id: f.id(6)?,
+            access_epoch: f.u64(7)?,
+            authority,
+            manifest_digests: encoding::digests(&f.list(9)?)?,
+            image: f.bytes(10)?.to_vec(),
+        };
+        let signer_key = frame.verify(0)?;
+        Ok(OpenedSnapshot {
+            snapshot,
+            digest: frame.digest,
+            signer_key,
         })
     }
 }

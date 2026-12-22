@@ -481,6 +481,7 @@ fn read(req: &Value) -> Result<Value> {
         "freshness": r.freshness,
         "findings": list,
         "files": files,
+        "snapshots": r.snapshots.iter().map(|s| s.line()).collect::<Vec<_>>(),
     }))
 }
 

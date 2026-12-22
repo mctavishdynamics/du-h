@@ -48,6 +48,7 @@ pub struct Opened {
     pub keyring: KeyRing,
     pub freshness: String,
     pub outcomes: Outcomes,
+    pub snapshots: Vec<drive_archive::snapshot::SnapshotReport>,
 }
 
 pub fn kind_outcome(kind: ErrorKind) -> Outcome {
@@ -163,6 +164,7 @@ pub fn open(opts: &CommonOptions) -> Result<Opened, Outcomes> {
         catalog: opened.catalog,
         keyring: opened.keyring,
         freshness: opened.freshness,
+        snapshots: opened.snapshots,
     })
 }
 
@@ -246,6 +248,12 @@ pub fn inspect(o: &Opened) {
         );
     }
     println!("  freshness: {}", o.freshness);
+    if !o.snapshots.is_empty() {
+        println!("snapshots");
+        for s in &o.snapshots {
+            println!("  {} ({})", s.line(), s.digest.short());
+        }
+    }
     println!("roots");
     for r in &a.reports {
         let top = r.revisions.keys().next_back().copied().unwrap_or(0);

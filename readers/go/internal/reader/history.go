@@ -122,6 +122,7 @@ type Revision struct {
 	RecoveryEpoch uint64
 	Manifests     []wire.Digest
 	authority     []*wire.Body
+	authorityRaw  [][]byte // the exact bytes of each authority entry
 	catEnvelopes  []*wire.Body
 	HasCont       bool
 	ContNumber    uint64
@@ -218,6 +219,8 @@ func parseRevision(st *Stored) *Revision {
 		r.Manifests = append(r.Manifests, wire.Digest(m))
 	}
 	r.authority, e = body.BodyList(12)
+	add(e)
+	r.authorityRaw, e = body.List(12)
 	add(e)
 	r.catEnvelopes, e = body.BodyList(13)
 	add(e)

@@ -96,14 +96,15 @@ offset  size    field
 | Data segment | 2 | `segment` | 0 |
 | Version manifest | 3 | `manifest` | 1, by the signing device |
 | Catalog revision | 4 | `revision` | 1, by the signing device |
-| Snapshot | 5 | `snapshot` | reserved; v1 writers write none |
+| Snapshot | 5 | `snapshot` | 1, by an owner device (section 17) |
 | Replica inventory | 6 | `inventory` | reserved; v1 writers write none |
 | Key envelope | 7 | `envelope` | 1, by an owner device |
 | Media sidecar | 8 | `sidecar` | reserved; recovery ignores sidecars |
 | Head checkpoint | 9 | `checkpoint` | 1 by an owner device, then witness cosignatures |
 
-A reader that finds a snapshot, inventory or sidecar record counts it and ignores
-it. Recovery needs none of them in version 1.
+A reader that finds an inventory or sidecar record counts it and ignores it. A
+reader verifies every snapshot against the replay of history (section 17).
+Recovery needs none of them in version 1.
 
 ## 4. Field encoding
 
@@ -280,8 +281,11 @@ An operation:
 | 7 | move to trash | node | contribute |
 | 8 | restore from trash, to the original parent or to the given parent | node, parent? | contribute |
 | 9 | restore a version: the named retained version becomes current; no data is copied | node, version, manifest | contribute |
-| 10 | purge a node, or one version when a version is given | node, version? | manage |
+| 10 | purge a node with every version and every descendant, or one version when a version is given | node, version? | manage |
 | 11 | set the placement policy of a folder | node, placement | manage |
+
+Purging the current version leaves the file without a current version. A purged
+node is gone: no later operation may name it, and it never restores.
 
 Every manifest digest in an operation must be in header field 11. A revision that
 breaks this, or whose signer lacks the capability for one of its operations, is
@@ -529,3 +533,67 @@ conventions are part of conformance.
   Case folding uses the simple (C and S) mappings of CaseFolding.txt of 16.0.0
   exactly, never a full fold or a platform's case-insensitive comparison.
 
+
+## 17. Snapshot (type 5)
+
+A snapshot is an encrypted image of the whole namespace at one revision of the
+history, signed by an owner device, so that a later reader could start from it
+instead of replaying every revision. Version 1 prunes no history, so a reader
+always has the revisions that a snapshot reproduces: it verifies the snapshot
+against its own replay and reports the result. A snapshot never changes what a
+reader restores, and a snapshot that fails verification changes no exit code.
+
+Public part:
+
+| Tag | Field | Form |
+| --- | --- | --- |
+| 1 | vault id | id |
+| 2 | revision number N | u64 |
+| 3 | digest of revision N | digest |
+| 4 | signer device id | id |
+| 5 | creation time, Unix seconds | u64 |
+| 6 | scope id | id |
+| 7 | access epoch of the catalog key that encrypts the image | u64 |
+| 8 | authority: every authority entry of revisions 1 to N, in history order; each a body of 1 revision number (u64) and 2 the authority entry (body, section 6.1) | list of body |
+| 9 | manifest digests of every version in the image, in ascending byte order, without repeats | list of digest |
+| 10 | encrypted image: age ciphertext of the image body for the catalog key of (scope, access epoch) | bytes |
+
+The one signature is by the signer device. The image body:
+
+| Tag | Field | Form |
+| --- | --- | --- |
+| 1 | nodes: every node of the catalog after revision N that is not purged, in ascending byte order of node id | list of body |
+
+A node:
+
+| Tag | Field | Form |
+| --- | --- | --- |
+| 1 | node id | id |
+| 2 | kind: 1 root, 2 folder, 3 file | u64 |
+| 3 | parent id, absent for the root | id |
+| 4 | name, the exact stored bytes, absent for the root | bytes |
+| 5 | flags: bit 0 = node in the reserved system area; other bits 0 | u64 |
+| 6 | modification time from the operation that created the node, *optional* | i64 |
+| 7 | versions that are not purged, in the order that revisions committed them; each 1 version id (id), 2 manifest digest (digest), 3 number of the revision whose operation created the version (u64) | list of body |
+| 8 | current version id, *optional* | id |
+| 9 | trash, *optional*, when the node itself is in trash: 1 number of the revision that moved it to trash (u64), 2 its parent at that time (id) | body |
+| 10 | placement policy, *optional*, of a folder | bytes |
+
+A node in trash keeps its parent in field 3. A restore from trash clears field 9.
+An optional field that has no value is absent; nothing is encoded as empty.
+
+A reader verifies a snapshot in this order and reports the first failure:
+
+1. Field 1 is the vault, and revision N is on the selected history with the digest
+   in field 3. A snapshot of another branch or above the head is *not applicable*.
+2. The signature verifies with the key of the device in field 4, and that device
+   holds the manage capability for the vault scope at revision N, under the rules
+   of section 7.
+3. Field 8 equals the authority entries of revisions 1 to N, with their numbers.
+4. The catalog key of field 6 and 7 opens field 10. A reader without that key
+   reports that it cannot open the image.
+5. The image body equals, byte for byte, the image that the reader builds from its
+   own replay at revision N, and field 9 equals the manifest digests of that image.
+
+A snapshot that passes is reported as matching the replay. One that fails is
+reported with its step and ignored.

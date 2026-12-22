@@ -20,6 +20,7 @@ pub mod model;
 pub mod names;
 pub mod record;
 pub mod recover;
+pub mod snapshot;
 pub mod source;
 
 pub use error::{ArchiveError, ErrorKind};

@@ -7,7 +7,8 @@
 //   case's, except that destination outcomes (30, 31) expect a clean read;
 // - inspect and list judge history only, as the standalone reader does;
 //   verify and restore also read every selected version in full;
-// - a restore of current versions gives the exact digests of the case.
+// - a restore of current versions gives the exact digests of the case;
+// - each snapshot is verified against the replay, with the same phrase.
 //
 //   node web/reader-conformance.mjs [fixtures-dir] [drive_web.wasm]
 
@@ -104,6 +105,13 @@ function runCase(c) {
   const want = c.expect.exit >= 30 ? 0 : c.expect.exit;
   const problems = [...r.findings.map((x) => `${x.finding}: ${x.message}`), ...selected.filter((v) => v.error).map((v) => `${v.path}: ${v.error.message}`)];
   if (got !== want) return `exit ${got}, expected ${want}\n    ${problems.join("\n    ")}`;
+
+  // Snapshots: the browser reader verifies them against its replay too.
+  const said = c.expect.stdoutContains;
+  if (said && said.startsWith("snapshot of revision")) {
+    if (!(r.snapshots ?? []).some((l) => l.includes(said)))
+      return `no snapshot line contains ${JSON.stringify(said)}: ${JSON.stringify(r.snapshots)}`;
+  }
 
   // Current versions with plain names: the exact digests of the case.
   const plainNames = !f["windows-names"] && !f.path && !f.version;

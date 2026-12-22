@@ -610,6 +610,60 @@ impl Session {
         .seal(&self.keys.device)
     }
 
+    /// A snapshot of the namespace at the head (format section 17), signed
+    /// by this device. Only an owner device, which holds manage, writes one;
+    /// readers refuse a snapshot of any other signer.
+    pub fn snapshot(&self) -> Result<Vec<u8>> {
+        self.snapshot_of(self.head().0, &self.catalog)
+    }
+
+    /// A snapshot of revision `number` of the verified chain, whose replayed
+    /// catalog the caller gives.
+    pub fn snapshot_of(&self, number: u64, catalog: &Catalog) -> Result<Vec<u8>> {
+        if self.keys.owner.is_none() {
+            return Err(ArchiveError::auth("only an owner device writes a snapshot"));
+        }
+        let digest = self
+            .history
+            .chain
+            .iter()
+            .map(|&i| &self.history.nodes[i])
+            .find(|n| n.number == number)
+            .map(|n| n.digest)
+            .ok_or_else(|| ArchiveError::invalid(format!("revision {number} is not verified")))?;
+        let head = &self
+            .archive
+            .revisions
+            .get(&digest)
+            .ok_or_else(|| ArchiveError::invalid("the head revision is not loaded"))?
+            .revision;
+        let mut authority = Vec::new();
+        for &i in &self.history.chain {
+            let node = &self.history.nodes[i];
+            if node.number > number {
+                break;
+            }
+            for a in &self.archive.revisions[&node.digest].revision.authority {
+                authority.push((node.number, a.clone()));
+            }
+        }
+        let (image, manifest_digests) = catalog.image();
+        let image = crypto::seal(&image, &[&self.keys.catalog.recipient()]);
+        Ok(drive_archive::model::Snapshot {
+            vault_id: self.state.vault(),
+            number,
+            revision_digest: digest,
+            signer_device: self.state.device(),
+            created_at: (self.clock)(),
+            scope_id: head.scope_id,
+            access_epoch: head.access_epoch,
+            authority,
+            manifest_digests,
+            image,
+        }
+        .seal(&self.keys.device))
+    }
+
     /// Checks that a reopened kit belongs to this vault, and decrypts a
     /// fresh challenge with it.
     pub fn check_kit(&self, kit: &Kit) -> Result<()> {

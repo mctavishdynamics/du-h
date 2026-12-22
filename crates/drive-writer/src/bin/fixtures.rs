@@ -58,6 +58,7 @@ fn main() -> Result<()> {
     names_cases(&out, &mut cases)?;
     hostile_cases(&out, &mut cases)?;
     kit_cases(&out, &base, &mut cases)?;
+    snapshot_cases(&out, &base, &mut cases)?;
     known_answers(&out)?;
 
     let manifest = json!({
@@ -841,6 +842,144 @@ fn history_damage_cases(out: &Path, base: &Base, cases: &mut Vec<Value>) -> Resu
         c["expect"]["stdoutContains"] = json!("version 2");
     }
     Ok(())
+}
+
+/// Snapshots (format section 17): one at the head of a history with purges
+/// and a placement policy, one at an older revision, an owner-signed one
+/// whose image differs from the replay, and one of a device without manage.
+fn snapshot_cases(out: &Path, base: &Base, cases: &mut Vec<Value>) -> Result<()> {
+    let push = |cases: &mut Vec<Value>, name: &str, dir: &str, contains: &str, desc: &str| {
+        let mut c = case(
+            name,
+            "inspect",
+            vec![
+                "--key-file",
+                &format!("archives/{dir}/vault.kit"),
+                "--source",
+                &format!("archives/{dir}/store"),
+            ],
+            0,
+        );
+        c["description"] = json!(desc);
+        c["expect"]["stdoutContains"] = json!(contains);
+        cases.push(c);
+    };
+    let catalog_at = |s: &Session, n: u64| -> Result<drive_archive::catalog::Catalog> {
+        let keyring = drive_archive::catalog::KeyRing {
+            recovery: Vec::new(),
+            scope_access: vec![(s.state.scope(), 1, s.keys.scope_access.clone_identity())],
+        };
+        let (c, stop) = s.archive.catalog(&s.history, &keyring, Some(n));
+        if let Some(stop) = stop {
+            return Err(stop.error.message.into());
+        }
+        Ok(c)
+    };
+
+    // A history that also purges a version, purges a folder with its
+    // contents and sets a placement policy, then two snapshots.
+    let dir = copy_case(out, base, "snapshot")?;
+    let mut s = reopen(&dir.join("store"), &base.state_json)?;
+    let vault = s.state.vault();
+    let root = s.state.root();
+    let older = s.head().0 - 2;
+    let doomed = folder(&mut s, root, b"Doomed")?;
+    let inner = folder(&mut s, doomed, b"Inner")?;
+    create_file(
+        &mut s,
+        inner,
+        b"gone.txt",
+        b"purged with its folder\n",
+        1_700_000_900,
+    )?;
+    let mut purge = Operation::new(OpKind::Purge, doomed);
+    purge.flags = 0;
+    s.commit(vec![purge], &[])?;
+    let notes = s.resolve("/Documents/notes.md")?;
+    let second = s.catalog.nodes[&notes].versions[1].version_id;
+    let mut purge_version = Operation::new(OpKind::Purge, notes);
+    purge_version.version_id = Some(second);
+    s.commit(vec![purge_version], &[])?;
+    let small = s.resolve("/Documents/small.txt")?;
+    let current = s.catalog.nodes[&small]
+        .current_version()
+        .unwrap()
+        .version_id;
+    let mut purge_current = Operation::new(OpKind::Purge, small);
+    purge_current.version_id = Some(current);
+    s.commit(vec![purge_current], &[])?;
+    let photos = s.resolve("/Photos")?;
+    let mut place = Operation::new(OpKind::SetPlacement, photos);
+    place.placement = Some(b"opaque routing policy".to_vec());
+    s.commit(vec![place], &[])?;
+    let head = s.head().0;
+    let at_head = s.snapshot()?;
+    s.store.put(&layout::new_record_key(&vault), &at_head)?;
+    let old = s.snapshot_of(older, &catalog_at(&s, older)?)?;
+    s.store.put(&layout::new_record_key(&vault), &old)?;
+    let at_head_line = format!("snapshot of revision {head} matches the replay");
+    let old_line = format!("snapshot of revision {older} matches the replay");
+    push(
+        cases,
+        "snapshot-head",
+        "snapshot",
+        &at_head_line,
+        "A snapshot of the head, after purges of a folder with its contents, of a retained version and of a current version, and a placement policy, matches the replay.",
+    );
+    push(
+        cases,
+        "snapshot-older",
+        "snapshot",
+        &old_line,
+        "A snapshot of an older revision, beside one of the head, matches the replay up to its revision.",
+    );
+
+    // An owner-signed snapshot whose image is not the replay: a name of
+    // the older catalog under the head's revision.
+    let dir = copy_case(out, base, "snapshot-differs")?;
+    let s = reopen(&dir.join("store"), &base.state_json)?;
+    let head = s.head().0;
+    let mut wrong = catalog_at(&s, head)?;
+    let docs = s.resolve("/Documents")?;
+    wrong.nodes.get_mut(&docs).unwrap().name = b"Documentz".to_vec();
+    let bytes = s.snapshot_of(head, &wrong)?;
+    s.store
+        .put(&layout::new_record_key(&vault_of(&s)), &bytes)?;
+    let line = format!("snapshot of revision {head} does not match the replay");
+    push(
+        cases,
+        "snapshot-differs",
+        "snapshot-differs",
+        &line,
+        "An owner device signed a snapshot whose image renames a folder; it is reported and ignored.",
+    );
+
+    // A snapshot signed by a device that holds no manage grant.
+    let dir = copy_case(out, base, "snapshot-forged")?;
+    let s = reopen(&dir.join("store"), &base.state_json)?;
+    let head = s.head().0;
+    let genuine = drive_archive::model::Snapshot::open(&s.snapshot()?)?.snapshot;
+    let forger = SigningKey::generate();
+    let forged = drive_archive::model::Snapshot {
+        signer_device: Id::random(),
+        ..genuine
+    }
+    .seal(&forger);
+    s.store
+        .put(&layout::new_record_key(&vault_of(&s)), &forged)?;
+    let line = format!("snapshot of revision {head} does not verify");
+    push(
+        cases,
+        "snapshot-forged",
+        "snapshot-forged",
+        &line,
+        "A snapshot is signed by a device without a manage grant; it is reported and ignored.",
+    );
+    Ok(())
+}
+
+fn vault_of(s: &Session) -> Id {
+    s.state.vault()
 }
 
 fn names_cases(out: &Path, cases: &mut Vec<Value>) -> Result<()> {

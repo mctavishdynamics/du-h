@@ -323,7 +323,7 @@
         "--output",
         "{output}",
         "--branch",
-        "6d5d02bdb251338b",
+        "735f9b9b36152eca",
         "--current-only"
       ],
       "command": "restore",
@@ -593,6 +593,66 @@
         "exit": 10
       },
       "name": "kit-wrong-passphrase"
+    },
+    {
+      "args": [
+        "--key-file",
+        "archives/snapshot/vault.kit",
+        "--source",
+        "archives/snapshot/store"
+      ],
+      "command": "inspect",
+      "description": "A snapshot of the head, after purges of a folder with its contents, of a retained version and of a current version, and a placement policy, matches the replay.",
+      "expect": {
+        "exit": 0,
+        "stdoutContains": "snapshot of revision 23 matches the replay"
+      },
+      "name": "snapshot-head"
+    },
+    {
+      "args": [
+        "--key-file",
+        "archives/snapshot/vault.kit",
+        "--source",
+        "archives/snapshot/store"
+      ],
+      "command": "inspect",
+      "description": "A snapshot of an older revision, beside one of the head, matches the replay up to its revision.",
+      "expect": {
+        "exit": 0,
+        "stdoutContains": "snapshot of revision 14 matches the replay"
+      },
+      "name": "snapshot-older"
+    },
+    {
+      "args": [
+        "--key-file",
+        "archives/snapshot-differs/vault.kit",
+        "--source",
+        "archives/snapshot-differs/store"
+      ],
+      "command": "inspect",
+      "description": "An owner device signed a snapshot whose image renames a folder; it is reported and ignored.",
+      "expect": {
+        "exit": 0,
+        "stdoutContains": "snapshot of revision 16 does not match the replay"
+      },
+      "name": "snapshot-differs"
+    },
+    {
+      "args": [
+        "--key-file",
+        "archives/snapshot-forged/vault.kit",
+        "--source",
+        "archives/snapshot-forged/store"
+      ],
+      "command": "inspect",
+      "description": "A snapshot is signed by a device without a manage grant; it is reported and ignored.",
+      "expect": {
+        "exit": 0,
+        "stdoutContains": "snapshot of revision 16 does not verify"
+      },
+      "name": "snapshot-forged"
     },
     {
       "name": "browser-restore-all",

@@ -5,6 +5,7 @@
 use std::collections::BTreeMap;
 
 use crate::crypto::{self, Identity};
+use crate::encoding::Encoder;
 use crate::error::{ArchiveError, Result};
 use crate::model::{
     caps, KeyEnvelopeRecord, OpKind, OpenedRevision, Operation, RecipientKind, RevisionBody,
@@ -78,6 +79,8 @@ pub struct Node {
     pub trashed: Option<Trashed>,
     pub purged: bool,
     pub created_revision: u64,
+    /// The placement policy of a folder.
+    pub placement: Option<Vec<u8>>,
 }
 
 impl Node {
@@ -169,7 +172,8 @@ impl<'a> CatalogKeys<'a> {
         }
     }
 
-    fn get(&self, scope: Id, epoch: u64) -> Option<&Identity> {
+    /// The catalog key of a scope and access epoch, when learned.
+    pub fn get(&self, scope: Id, epoch: u64) -> Option<&Identity> {
         self.keys.get(&(scope, epoch))
     }
 }
@@ -374,26 +378,47 @@ impl Catalog {
                 node.current_since = number;
             }
             OpKind::Purge => {
-                let node = self.nodes.get_mut(&op.node_id).ok_or("unknown node")?;
+                let node = self.nodes.get(&op.node_id).ok_or("unknown node")?;
+                if node.purged {
+                    return Err("the node is purged".into());
+                }
                 match op.version_id {
                     Some(v) => {
-                        let version = node
+                        let node = self.nodes.get_mut(&op.node_id).expect("found");
+                        let index = node
                             .versions
-                            .iter_mut()
-                            .find(|x| x.version_id == v)
+                            .iter()
+                            .position(|x| x.version_id == v)
                             .ok_or("unknown version")?;
-                        version.purged = true;
+                        node.versions[index].purged = true;
+                        // A purged current version leaves no current version.
+                        if node.current == Some(index) {
+                            node.current = None;
+                        }
                     }
                     None => {
-                        node.purged = true;
-                        for v in &mut node.versions {
-                            v.purged = true;
+                        // A purged node takes every descendant with it.
+                        let gone: Vec<Id> = self
+                            .nodes
+                            .keys()
+                            .copied()
+                            .filter(|&id| self.is_ancestor_or_self(op.node_id, id))
+                            .collect();
+                        for id in gone {
+                            let n = self.nodes.get_mut(&id).expect("listed");
+                            n.purged = true;
+                            n.current = None;
+                            for v in &mut n.versions {
+                                v.purged = true;
+                            }
                         }
                     }
                 }
             }
             OpKind::SetPlacement => {
                 self.require_folder(op.node_id)?;
+                let placement = op.placement.clone().ok_or("no placement policy")?;
+                self.nodes.get_mut(&op.node_id).expect("folder").placement = Some(placement);
             }
         }
         Ok(())
@@ -425,6 +450,7 @@ impl Catalog {
                 trashed: None,
                 purged: false,
                 created_revision: number,
+                placement: None,
             },
         );
         Ok(())
@@ -476,6 +502,63 @@ impl Catalog {
                 .filter(|p| !p.is_zero());
         }
         false
+    }
+
+    /// The namespace image of a snapshot (format section 17) and the
+    /// manifest digests that it names, ascending.
+    pub fn image(&self) -> (Vec<u8>, Vec<Digest>) {
+        let mut digests = std::collections::BTreeSet::new();
+        let mut nodes = Vec::new();
+        for n in self.nodes.values().filter(|n| !n.purged) {
+            let is_root = Some(n.id) == self.root;
+            let mut e = Encoder::new();
+            e.bytes(1, &n.id.0).u64(
+                2,
+                if is_root {
+                    1
+                } else if n.kind == NodeKind::Folder {
+                    2
+                } else {
+                    3
+                },
+            );
+            if !is_root {
+                e.bytes(3, &n.parent.0).bytes(4, &n.name);
+            }
+            e.u64(5, n.flags & FLAG_SYSTEM);
+            if let Some(t) = n.mtime_ns {
+                e.i64(6, t);
+            }
+            let live: Vec<&VersionEntry> = n.versions.iter().filter(|v| !v.purged).collect();
+            for v in &live {
+                digests.insert(v.manifest_digest);
+            }
+            e.list(
+                7,
+                live.iter().map(|v| {
+                    let mut ve = Encoder::new();
+                    ve.bytes(1, &v.version_id.0)
+                        .bytes(2, &v.manifest_digest.0)
+                        .u64(3, v.revision);
+                    ve.finish()
+                }),
+            );
+            if let Some(c) = n.current_version() {
+                e.bytes(8, &c.version_id.0);
+            }
+            if let Some(t) = &n.trashed {
+                let mut te = Encoder::new();
+                te.u64(1, t.revision).bytes(2, &t.original_parent.0);
+                e.nested(9, &te);
+            }
+            if let Some(p) = &n.placement {
+                e.bytes(10, p);
+            }
+            nodes.push(e.finish());
+        }
+        let mut body = Encoder::new();
+        body.list(1, nodes);
+        (body.finish(), digests.into_iter().collect())
     }
 
     /// The children of a folder in the order of their name bytes.

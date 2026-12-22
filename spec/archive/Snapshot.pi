@@ -20,7 +20,14 @@ export anchor Snapshot extends ArchiveRecord:
             to its revision whenever that history is present, and uses the
             snapshot alone only when older revisions were pruned.
         - Recovery works when no snapshot exists. v1 keeps the full signed
-            history and prunes nothing.
+            history and prunes nothing, so a v1 reader verifies each snapshot
+            against its replay and reports whether it matches; a snapshot never
+            changes what it restores or its outcome.
+        - The image holds every node that is not purged, with its parent, name,
+            flags, modification time, versions that are not purged, the current
+            version, trash state and placement policy, in one canonical
+            encoding, so that every reader rebuilds the same bytes from its own
+            replay.
         - Snapshots carry the authority chain and revocation evidence, so that a
             later pruning of older revisions keeps signature checks and recovery
             working.

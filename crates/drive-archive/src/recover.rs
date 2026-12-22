@@ -75,6 +75,8 @@ pub struct Opened {
     pub keyring: KeyRing,
     pub freshness: String,
     pub findings: Findings,
+    /// Every snapshot, verified against the replay.
+    pub snapshots: Vec<crate::snapshot::SnapshotReport>,
 }
 
 /// Opens a vault with a kit. A failure that leaves nothing to read returns
@@ -239,6 +241,7 @@ pub fn open(kit: Kit, sources: Vec<Box<dyn Source>>, opts: &Options) -> Result<O
         );
     }
 
+    let snapshots = crate::snapshot::verify_all(&archive, &history, &keyring);
     let f = freshness(&archive, &history, opts.checkpoint);
     if let Some((problem, reason)) = f.problem {
         findings.add(
@@ -258,5 +261,6 @@ pub fn open(kit: Kit, sources: Vec<Box<dyn Source>>, opts: &Options) -> Result<O
         keyring,
         freshness: f.text,
         findings,
+        snapshots,
     })
 }

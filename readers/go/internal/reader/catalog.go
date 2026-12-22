@@ -26,6 +26,7 @@ type Node struct {
 	TrashParent *Node // the parent when it was moved to trash
 	Purged      bool
 	Placement   []byte
+	HasPlace    bool
 }
 
 // Version is one file version of the catalog.
@@ -236,6 +237,7 @@ func (c *Catalog) apply(r *Revision, op *Op) error {
 				return err
 			}
 			n.Placement = op.Placement
+			n.HasPlace = true
 		}
 	}
 	return nil

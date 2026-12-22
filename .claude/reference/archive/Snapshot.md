@@ -25,5 +25,6 @@ Holders of the vault catalog key and the recovery recipient.
 - A record never carries a name, a path, an extension, a MIME type, a plaintext digest or user metadata outside its encrypted part, and its storage object carries none in headers or tags.
 - Only an owner device with the manage capability over the whole vault writes a snapshot. The service may merge opaque batches for transport but never writes or changes one.
 - A reader verifies that a snapshot equals the replay of the history up to its revision whenever that history is present, and uses the snapshot alone only when older revisions were pruned.
-- Recovery works when no snapshot exists. v1 keeps the full signed history and prunes nothing.
+- Recovery works when no snapshot exists. v1 keeps the full signed history and prunes nothing, so a v1 reader verifies each snapshot against its replay and reports whether it matches; a snapshot never changes what it restores or its outcome.
+- The image holds every node that is not purged, with its parent, name, flags, modification time, versions that are not purged, the current version, trash state and placement policy, in one canonical encoding, so that every reader rebuilds the same bytes from its own replay.
 - Snapshots carry the authority chain and revocation evidence, so that a later pruning of older revisions keeps signature checks and recovery working.
