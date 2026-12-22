@@ -118,6 +118,75 @@ pub fn plan_listing(
     Ok(plan)
 }
 
+/// One sealed segment: its object, its public reference and the secret
+/// part that the manifest keeps.
+pub struct SealedSegment {
+    pub object: Vec<u8>,
+    pub reference: SegmentRef,
+    pub secret: SegmentSecret,
+}
+
+/// Seals one segment of plaintext with one fresh encryption operation for
+/// the version key, under a new object identifier.
+pub fn seal_segment(version_key: &Identity, plain: &[u8]) -> SealedSegment {
+    let object = segment_record(&crypto::seal(plain, &[&version_key.recipient()]));
+    SealedSegment {
+        reference: SegmentRef {
+            object_id: Id::random(),
+            ciphertext_length: object.len() as u64,
+            ciphertext_digest: Digest::of(&object),
+        },
+        secret: SegmentSecret {
+            plaintext_length: plain.len() as u64,
+            plaintext_digest: Digest::of(plain),
+        },
+        object,
+    }
+}
+
+/// The hashes that one ordered pass over a source computes.
+#[derive(Clone, Debug)]
+pub struct SourceHashes {
+    pub size: u64,
+    pub file_digest: Digest,
+    pub window_hashes: Vec<u8>,
+}
+
+/// Computes the whole-file digest and the window hashes in one pass.
+pub struct SourceHasher {
+    whole: blake3::Hasher,
+    windows: WindowHasher,
+    size: u64,
+}
+
+impl SourceHasher {
+    pub fn new(window_bytes: u64) -> Self {
+        Self {
+            whole: blake3::Hasher::new(),
+            windows: WindowHasher::new(window_bytes),
+            size: 0,
+        }
+    }
+
+    pub fn update(&mut self, data: &[u8]) {
+        self.whole.update(data);
+        self.windows.update(data);
+        self.size += data.len() as u64;
+    }
+
+    pub fn size(&self) -> u64 {
+        self.size
+    }
+
+    pub fn finish(self) -> SourceHashes {
+        SourceHashes {
+            size: self.size,
+            file_digest: Digest(*self.whole.finalize().as_bytes()),
+            window_hashes: self.windows.finish(),
+        }
+    }
+}
+
 /// Feeds plaintext and emits one BLAKE3 digest per window.
 struct WindowHasher {
     window: u64,
@@ -160,7 +229,8 @@ impl WindowHasher {
     }
 }
 
-fn content_type(name: &str) -> &'static str {
+/// The content type that the manifest records for a name.
+pub fn content_type(name: &str) -> &'static str {
     let ext = name
         .rsplit_once('.')
         .map(|(_, e)| e.to_ascii_lowercase())
@@ -225,12 +295,9 @@ impl Session {
         let bounds = self.segment_bounds(len);
         let mut upload = self.store.begin_version(vault, &bounds)?;
         let version_key = Identity::generate();
-        let version_recipient = version_key.recipient();
         let mut segments = Vec::new();
         let mut secrets = Vec::new();
-        let mut whole = blake3::Hasher::new();
-        let mut windows = WindowHasher::new(self.window_bytes);
-        let mut size = 0u64;
+        let mut hasher = SourceHasher::new(self.window_bytes);
         let mut buf = vec![0u8; self.segment_bytes];
         loop {
             let n = read_full(input, &mut buf)?;
@@ -238,50 +305,76 @@ impl Session {
                 break;
             }
             let plain = &buf[..n];
-            whole.update(plain);
-            windows.update(plain);
-            size += n as u64;
-            // One fresh encryption operation and a new object key for each
-            // segment.
-            let object = segment_record(&crypto::seal(plain, &[&version_recipient]));
-            let object_id = Id::random();
-            if size > len {
+            hasher.update(plain);
+            if hasher.size() > len {
                 return Err(ArchiveError::invalid(
                     "source changed: it grew while it was read; restart as a new version",
                 ));
             }
-            upload.put_segment(segments.len() as u64, object_id, &object)?;
-            segments.push(SegmentRef {
-                object_id,
-                ciphertext_length: object.len() as u64,
-                ciphertext_digest: Digest::of(&object),
-            });
-            secrets.push(SegmentSecret {
-                plaintext_length: n as u64,
-                plaintext_digest: Digest::of(plain),
-            });
+            let sealed = seal_segment(&version_key, plain);
+            upload.put_segment(
+                segments.len() as u64,
+                sealed.reference.object_id,
+                &sealed.object,
+            )?;
+            segments.push(sealed.reference);
+            secrets.push(sealed.secret);
             if n < buf.len() {
                 break;
             }
         }
-        if size != len {
+        if hasher.size() != len {
             return Err(ArchiveError::invalid(
                 "source changed: its size changed while it was read; restart as a new version",
             ));
         }
+        let version_id = Id::random();
+        let (bytes, digest) = self.build_manifest(
+            &version_key,
+            version_id,
+            segments,
+            secrets,
+            hasher.finish(),
+            mtime_ns,
+            name_hint,
+        )?;
+        upload.put_manifest(&bytes)?;
+        Ok(StagedVersion {
+            version_id,
+            manifest_digest: digest,
+        })
+    }
+
+    /// Builds and signs the manifest of a version from its segments and
+    /// the hashes of one ordered pass over the source.
+    #[allow(clippy::too_many_arguments)]
+    pub fn build_manifest(
+        &self,
+        version_key: &Identity,
+        version_id: Id,
+        segments: Vec<SegmentRef>,
+        secrets: Vec<SegmentSecret>,
+        hashes: SourceHashes,
+        mtime_ns: i64,
+        name_hint: &str,
+    ) -> Result<(Vec<u8>, Digest)> {
+        if segments.len() != secrets.len() {
+            return Err(ArchiveError::invalid(
+                "segments and their secrets differ in count",
+            ));
+        }
         let secret = ManifestSecret {
             segments: secrets,
-            size,
-            file_digest: Digest(*whole.finalize().as_bytes()),
+            size: hashes.size,
+            file_digest: hashes.file_digest,
             window_bytes: self.window_bytes,
-            window_hashes: windows.finish(),
+            window_hashes: hashes.window_hashes,
             mtime_ns,
             content_type: content_type(name_hint).to_string(),
         };
         let recovery = crypto::Recipient::parse(&self.state.recovery_recipient)?;
-        let version_id = Id::random();
         let manifest = Manifest {
-            vault_id: vault,
+            vault_id: self.state.vault(),
             version_id,
             signer_device: self.state.device(),
             scope_id: self.state.scope(),
@@ -290,28 +383,24 @@ impl Session {
             segments,
             key_envelopes: vec![
                 Envelope::wrap(
-                    &version_key,
+                    version_key,
                     RecipientKind::ScopeAccess,
                     self.state.access_epoch,
                     &self.keys.scope_access.recipient(),
                 ),
                 Envelope::wrap(
-                    &version_key,
+                    version_key,
                     RecipientKind::Recovery,
                     self.state.recovery_epoch,
                     &recovery,
                 ),
             ],
             algorithms: crypto::ALGORITHMS.into(),
-            secret: crypto::seal(&secret.encode(), &[&version_recipient]),
+            secret: crypto::seal(&secret.encode(), &[&version_key.recipient()]),
         };
         let bytes = manifest.seal(&self.keys.device);
         let digest = Digest::of(&bytes);
-        upload.put_manifest(&bytes)?;
-        Ok(StagedVersion {
-            version_id,
-            manifest_digest: digest,
-        })
+        Ok((bytes, digest))
     }
 
     /// Turns a checked plan into one revision below the vault folder

@@ -185,9 +185,9 @@ pub async fn get_pairing(
 ) -> Result<Json<wire::PairingInfo>> {
     let request = parse_id(&request)?;
     let account = state.oidc.account(&headers).await?;
-    let row = sqlx::query(&format!(
+    let row = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT {PAIRING_COLUMNS} FROM pairings WHERE request_id = $1"
-    ))
+    )))
     .bind(request.0.as_slice())
     .fetch_optional(&state.db)
     .await?
@@ -247,10 +247,10 @@ pub async fn list_pairings(
         caps::MANAGE,
     )
     .await?;
-    let rows = sqlx::query(&format!(
+    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT {PAIRING_COLUMNS} FROM pairings WHERE vault_id = $1 AND state = 'pending' \
          AND expires_at > now() ORDER BY expires_at"
-    ))
+    )))
     .bind(vault.0.as_slice())
     .fetch_all(&state.db)
     .await?;
@@ -270,9 +270,9 @@ pub async fn decide_pairing(
     body: Bytes,
 ) -> Result<Json<wire::PairingDecided>> {
     let request = parse_id(&request)?;
-    let row = sqlx::query(&format!(
+    let row = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT {PAIRING_COLUMNS} FROM pairings WHERE request_id = $1"
-    ))
+    )))
     .bind(request.0.as_slice())
     .fetch_optional(&state.db)
     .await?

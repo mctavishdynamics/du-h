@@ -1,0 +1,220 @@
+//! drive: the command-line client of the daemon. It talks only to the
+//! daemon, except `drive daemon`, which runs it.
+
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+use std::time::Duration;
+
+use clap::{Parser, Subcommand};
+use drive_daemon::paths::Paths;
+use drive_daemon::{daemon, ipc};
+use serde_json::{json, Value};
+
+#[derive(Parser)]
+#[command(version, about = "The drive: control the daemon")]
+struct Cli {
+    /// Print JSON lines instead of text.
+    #[arg(long, global = true)]
+    json: bool,
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Run the daemon in the foreground.
+    Daemon,
+    /// Show the state of the daemon, the vault and the jobs.
+    Status,
+    /// Create a vault through the service and export its recovery kit.
+    CreateVault {
+        #[arg(long)]
+        service: String,
+        /// The file that holds the account session token.
+        #[arg(long)]
+        token_file: PathBuf,
+        #[arg(long, default_value = "desktop")]
+        label: String,
+        /// The file that holds the local unlock passphrase.
+        #[arg(long)]
+        passphrase_file: PathBuf,
+        /// Where to export the recovery kit; keep it apart from this device.
+        #[arg(long)]
+        kit_out: PathBuf,
+    },
+    /// Unlock the device keys.
+    Unlock {
+        #[arg(long)]
+        passphrase_file: PathBuf,
+    },
+    /// Lock the device keys.
+    Lock,
+    /// Queue the upload of a file into a vault folder.
+    Upload {
+        source: PathBuf,
+        #[arg(default_value = "/")]
+        dest: String,
+        /// Wait until the job ends.
+        #[arg(long)]
+        wait: bool,
+    },
+    /// List the jobs.
+    Jobs,
+    /// Pause a job, or all jobs.
+    Pause { job: Option<i64> },
+    /// Resume a job, or all jobs.
+    Resume { job: Option<i64> },
+    /// Cancel a job before its signature.
+    Cancel { job: i64 },
+    /// Wait until a job ends. Exit status: 0 complete, 3 failed, 4
+    /// canceled, 5 blocked.
+    Wait {
+        job: i64,
+        /// Give up after this many seconds.
+        #[arg(long)]
+        timeout: Option<u64>,
+    },
+}
+
+fn read_secret(path: &Path) -> Result<String, String> {
+    std::fs::read_to_string(path)
+        .map(|s| s.trim_end_matches(['\n', '\r']).to_string())
+        .map_err(|e| format!("{}: {e}", path.display()))
+}
+
+fn wait(paths: &Paths, job: i64, timeout: Option<u64>, json_out: bool) -> Result<ExitCode, String> {
+    let deadline = timeout.map(|t| std::time::Instant::now() + Duration::from_secs(t));
+    loop {
+        let j = ipc::call(paths, json!({"op": "job", "job": job}))?;
+        let state = j["state"].as_str().unwrap_or("").to_string();
+        let code = match state.as_str() {
+            "complete" => Some(0),
+            "failed" => Some(3),
+            "canceled" => Some(4),
+            "blocked" => Some(5),
+            _ => None,
+        };
+        if let Some(code) = code {
+            if json_out {
+                println!("{j}");
+            } else {
+                println!("job {job}: {state}{}", reason(&j));
+            }
+            return Ok(ExitCode::from(code));
+        }
+        if deadline.is_some_and(|d| std::time::Instant::now() > d) {
+            return Err(format!("job {job} is still {state}"));
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
+fn reason(j: &Value) -> String {
+    match j["reason"].as_str() {
+        Some(r) if !r.is_empty() => format!(": {r}"),
+        _ => String::new(),
+    }
+}
+
+fn print(v: &Value, json_out: bool) {
+    if json_out {
+        println!("{v}");
+        return;
+    }
+    if let Some(jobs) = v["jobs"].as_array() {
+        for j in jobs {
+            println!(
+                "{:>4}  {:<17} {}  {}/{} bytes{}",
+                j["job"],
+                j["state"].as_str().unwrap_or(""),
+                j["name"].as_str().unwrap_or("(locked)"),
+                j["confirmedBytes"],
+                j["size"],
+                reason(j)
+            );
+        }
+        return;
+    }
+    let mut map = v.as_object().cloned().unwrap_or_default();
+    map.remove("ok");
+    for (k, val) in map {
+        println!(
+            "{k}: {}",
+            val.as_str().map(str::to_string).unwrap_or(val.to_string())
+        );
+    }
+}
+
+fn run(cli: Cli) -> Result<ExitCode, String> {
+    let paths = Paths::from_env()?;
+    let out = |v: Value| {
+        print(&v, cli.json);
+        Ok(ExitCode::SUCCESS)
+    };
+    match cli.command {
+        Command::Daemon => {
+            let d = daemon::Daemon::open(paths)?;
+            let s = d.clone();
+            std::thread::spawn(move || s.run_scheduler());
+            ipc::serve(d)?;
+            Ok(ExitCode::SUCCESS)
+        }
+        Command::Status => out(ipc::call(&paths, json!({"op": "status"}))?),
+        Command::CreateVault {
+            service,
+            token_file,
+            label,
+            passphrase_file,
+            kit_out,
+        } => out(ipc::call(
+            &paths,
+            json!({"op": "create-vault", "service": service,
+                   "tokenFile": std::fs::canonicalize(&token_file).map_err(|e| format!("{}: {e}", token_file.display()))?,
+                   "label": label, "passphrase": read_secret(&passphrase_file)?,
+                   "kitOut": std::path::absolute(&kit_out).map_err(|e| e.to_string())?}),
+        )?),
+        Command::Unlock { passphrase_file } => out(ipc::call(
+            &paths,
+            json!({"op": "unlock", "passphrase": read_secret(&passphrase_file)?}),
+        )?),
+        Command::Lock => out(ipc::call(&paths, json!({"op": "lock"}))?),
+        Command::Upload {
+            source,
+            dest,
+            wait: w,
+        } => {
+            let source = std::path::absolute(&source).map_err(|e| e.to_string())?;
+            let r = ipc::call(
+                &paths,
+                json!({"op": "upload", "source": source, "dest": dest}),
+            )?;
+            let job = r["job"].as_i64().ok_or("no job")?;
+            if w {
+                wait(&paths, job, None, cli.json)
+            } else {
+                out(r)
+            }
+        }
+        Command::Jobs => out(ipc::call(&paths, json!({"op": "jobs"}))?),
+        Command::Pause { job } => out(ipc::call(&paths, json!({"op": "pause", "job": job}))?),
+        Command::Resume { job } => out(ipc::call(&paths, json!({"op": "resume", "job": job}))?),
+        Command::Cancel { job } => out(ipc::call(&paths, json!({"op": "cancel", "job": job}))?),
+        Command::Wait { job, timeout } => wait(&paths, job, timeout, cli.json),
+    }
+}
+
+fn main() -> ExitCode {
+    let cli = Cli::parse();
+    let json_out = cli.json;
+    match run(cli) {
+        Ok(code) => code,
+        Err(e) => {
+            if json_out {
+                println!("{}", json!({"ok": false, "error": e}));
+            } else {
+                eprintln!("drive: {e}");
+            }
+            ExitCode::from(1)
+        }
+    }
+}

@@ -32,7 +32,7 @@ pub fn fresh_database(rt: &tokio::runtime::Runtime, admin: &str) -> String {
     let name = format!("drive_test_{}", Id::random().hex());
     rt.block_on(async {
         let pool = sqlx::PgPool::connect(admin).await.expect("test database");
-        sqlx::query(&format!("CREATE DATABASE {name}"))
+        sqlx::query(sqlx::AssertSqlSafe(format!("CREATE DATABASE {name}")))
             .execute(&pool)
             .await
             .expect("create database");
@@ -370,4 +370,125 @@ pub fn problem_code<T: std::fmt::Debug>(r: Result<T, Failure>) -> String {
         Err(Failure::Problem(p)) => p.code,
         other => panic!("expected a problem, got {other:?}"),
     }
+}
+
+/// A binary of the workspace, built when missing.
+pub fn workspace_bin(package: &str, bin: &str) -> PathBuf {
+    let dir = Path::new(env!("CARGO_BIN_EXE_drive-service"))
+        .parent()
+        .unwrap()
+        .to_path_buf();
+    let path = dir.join(bin);
+    let status = Command::new(env!("CARGO"))
+        .args(["build", "-q", "-p", package, "--bin", bin])
+        .status()
+        .unwrap();
+    assert!(status.success(), "cannot build {bin}");
+    path
+}
+
+/// The daemon of one test device as a child process.
+pub struct DaemonProc {
+    pub child: Child,
+    pub home: PathBuf,
+    pub bin: PathBuf,
+}
+
+impl DaemonProc {
+    pub fn spawn(bin: &Path, home: &Path, faults: &str) -> Self {
+        fs::create_dir_all(home).unwrap();
+        let log = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(home.join("daemon.log"))
+            .unwrap();
+        let child = Command::new(bin)
+            .arg("daemon")
+            .env("DRIVE_HOME", home)
+            .env("DRIVE_SEGMENT_BYTES", "1048576")
+            .env("DRIVE_TEST_KDF_LOG_N", "10")
+            .env("DRIVE_BACKOFF_MS", "50")
+            .env("DRIVE_DAEMON_FAULT", faults)
+            .stdout(Stdio::null())
+            .stderr(log)
+            .spawn()
+            .unwrap();
+        let d = Self {
+            child,
+            home: home.into(),
+            bin: bin.into(),
+        };
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while d.cli(&["status"]).0 != 0 {
+            assert!(Instant::now() < deadline, "the daemon did not start");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        d
+    }
+
+    /// Runs the CLI with JSON output; returns the exit code and the last
+    /// JSON line.
+    pub fn cli(&self, args: &[&str]) -> (i32, serde_json::Value) {
+        let out = Command::new(&self.bin)
+            .arg("--json")
+            .args(args)
+            .env("DRIVE_HOME", &self.home)
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout);
+        let last = text.lines().last().unwrap_or("null");
+        (
+            out.status.code().unwrap_or(-1),
+            serde_json::from_str(last).unwrap_or(serde_json::Value::Null),
+        )
+    }
+
+    pub fn expect_exit(&mut self) -> i32 {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        loop {
+            if let Some(s) = self.child.try_wait().unwrap() {
+                return s.code().unwrap_or(-1);
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the daemon did not stop at its fault point"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    pub fn restart(&mut self, faults: &str) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        *self = DaemonProc::spawn(&self.bin.clone(), &self.home.clone(), faults);
+    }
+}
+
+impl Drop for DaemonProc {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// Restores everything from the recovery root and returns the folder.
+pub fn restore_all(w: &World, kit_path: &Path) -> PathBuf {
+    let out = w.dir.path().join(format!("restore-{}", Id::random().hex()));
+    let result = Command::new(reader())
+        .arg("restore")
+        .arg("--key-file")
+        .arg(kit_path)
+        .arg("--source")
+        .arg(&w.target)
+        .arg("--output")
+        .arg(&out)
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "the reader failed: {}{}",
+        String::from_utf8_lossy(&result.stdout),
+        String::from_utf8_lossy(&result.stderr)
+    );
+    out
 }

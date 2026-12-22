@@ -1,0 +1,25 @@
+[package]
+name = "drive-daemon"
+description = "The per-user transfer daemon of the drive (keys, journal and transfers) and the drive command-line client that controls it."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "drive"
+path = "src/bin/drive.rs"
+
+[dependencies]
+drive-archive = { path = "../drive-archive" }
+drive-client = { path = "../drive-client" }
+drive-protocol = { path = "../drive-protocol" }
+drive-remote = { path = "../drive-remote" }
+age.workspace = true
+clap.workspace = true
+hex.workspace = true
+libc = "0.2"
+rusqlite = { version = "0.39", features = ["bundled"] }
+serde.workspace = true
+serde_json.workspace = true
+zeroize.workspace = true

@@ -43,7 +43,7 @@ impl Reservation {
 /// A storage root that a client writes to and reads back. The default
 /// methods write directly into the storage root; a store behind the
 /// service replaces them with the protocol operations.
-pub trait Store {
+pub trait Store: Send + Sync {
     /// Writes an object at a new key, never over another object.
     fn put(&self, key: &str, bytes: &[u8]) -> Result<()>;
 

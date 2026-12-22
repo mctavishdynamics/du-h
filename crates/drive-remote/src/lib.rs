@@ -656,56 +656,80 @@ struct RemoteUpload<'a> {
     session: Id,
 }
 
-impl RemoteUpload<'_> {
-    fn receipt(&self, index: u64) -> std::result::Result<Option<wire::Receipt>, Failure> {
-        let page: wire::ReceiptsPage = self.store.send(
-            "GET",
-            &RemoteStore::path(&format!(
-                "/uploads/{}/receipts?from={index}&limit=1",
-                self.session
-            )),
-            &[],
-        )?;
-        Ok(page
-            .confirmed
-            .into_iter()
-            .find(|r| r.segment_index == index))
-    }
-}
-
 impl VersionUpload for RemoteUpload<'_> {
     fn put_segment(&mut self, index: u64, object_id: Id, object: &[u8]) -> Result<()> {
         // One attempt for these sealed bytes: a repeat sends identical
         // bytes to the same object key.
-        let attempt = Id::random();
+        self.store
+            .put_segment(self.session, index, Id::random(), object_id, object)
+            .map(|_| ())
+    }
+
+    fn put_manifest(&mut self, manifest: &[u8]) -> Result<()> {
+        self.store.put_manifest(self.session, manifest).map(|_| ())
+    }
+}
+
+/// The relay route with the session in the hands of the caller, so that a
+/// journal can resume it after a restart.
+impl RemoteStore {
+    /// Starts an upload session, or returns the session of the same
+    /// operation.
+    pub fn start_upload(
+        &self,
+        vault: Id,
+        operation: Id,
+        bounds: &[u64],
+    ) -> Result<wire::UploadSessionInfo> {
+        let req = wire::StartUpload {
+            operation_id: operation.hex(),
+            bounds: bounds.to_vec(),
+            route: "relay".into(),
+        };
+        self.retrying(|| {
+            self.json(
+                "POST",
+                &Self::path(&format!("/vaults/{vault}/uploads")),
+                &req,
+            )
+        })
+        .map_err(Failure::into_error)
+    }
+
+    /// Sends one sealed segment as `attempt`. After a lost reply the
+    /// receipt decides before identical bytes go again.
+    pub fn put_segment(
+        &self,
+        session: Id,
+        index: u64,
+        attempt: Id,
+        object_id: Id,
+        object: &[u8],
+    ) -> Result<wire::Receipt> {
         let digest = Digest::of(object);
-        let path = RemoteStore::path(&format!(
-            "/uploads/{}/segments/{index}?attempt={attempt}&object={object_id}&length={}&digest={}",
-            self.session,
+        let path = Self::path(&format!(
+            "/uploads/{session}/segments/{index}?attempt={attempt}&object={object_id}&length={}&digest={}",
             object.len(),
             digest.hex()
         ));
         let mut tries = 0;
         loop {
-            let result: std::result::Result<wire::Receipt, Failure> =
-                self.store.send("PUT", &path, object);
-            match result {
-                Ok(r) if r.digest == digest.hex() => return Ok(()),
+            match self.send::<wire::Receipt>("PUT", &path, object) {
+                Ok(r) if r.digest == digest.hex() => return Ok(r),
                 Ok(_) => {
                     return Err(ArchiveError::invalid(
                         "the service confirmed other bytes for this segment",
                     ))
                 }
-                Err(e) if e.retryable() && tries + 1 < self.store.backoff.attempts => {
-                    // On a lost reply, the receipt decides before a resend.
+                Err(e) if e.retryable() && tries + 1 < self.backoff.attempts => {
                     if matches!(e, Failure::Transport(_)) {
-                        if let Ok(Some(r)) = self.receipt(index) {
+                        if let Ok(Some(r)) = self.receipt(session, index) {
                             if r.digest == digest.hex() && r.object_id == object_id.hex() {
-                                return Ok(());
+                                return Ok(r);
                             }
                         }
                     }
-                    std::thread::sleep(self.store.backoff.delay(tries, None));
+                    std::thread::sleep(self.backoff.delay(tries, None));
                     tries += 1;
                 }
                 Err(e) => return Err(e.into_error()),
@@ -713,14 +737,68 @@ impl VersionUpload for RemoteUpload<'_> {
         }
     }
 
-    fn put_manifest(&mut self, manifest: &[u8]) -> Result<()> {
+    fn receipt(
+        &self,
+        session: Id,
+        index: u64,
+    ) -> std::result::Result<Option<wire::Receipt>, Failure> {
+        let page: wire::ReceiptsPage = self.send(
+            "GET",
+            &Self::path(&format!("/uploads/{session}/receipts?from={index}&limit=1")),
+            &[],
+        )?;
+        Ok(page
+            .confirmed
+            .into_iter()
+            .find(|r| r.segment_index == index))
+    }
+
+    /// Every receipt of a session.
+    pub fn receipts(&self, session: Id) -> Result<Vec<wire::Receipt>> {
+        let mut out = Vec::new();
+        let mut from = 0;
+        loop {
+            let page: wire::ReceiptsPage = self
+                .retrying(|| {
+                    self.send(
+                        "GET",
+                        &Self::path(&format!(
+                            "/uploads/{session}/receipts?from={from}&limit=10000"
+                        )),
+                        &[],
+                    )
+                })
+                .map_err(Failure::into_error)?;
+            out.extend(page.confirmed);
+            match page.next {
+                Some(n) => from = n,
+                None => return Ok(out),
+            }
+        }
+    }
+
+    pub fn put_manifest(&self, session: Id, manifest: &[u8]) -> Result<wire::ManifestReceipt> {
         let req = wire::PutManifest {
             manifest: manifest.to_vec(),
         };
-        let path = RemoteStore::path(&format!("/uploads/{}/manifest", self.session));
-        let _: wire::ManifestReceipt = self
-            .store
-            .retrying(|| self.store.json("POST", &path, &req))
+        let path = Self::path(&format!("/uploads/{session}/manifest"));
+        self.retrying(|| self.json("POST", &path, &req))
+            .map_err(Failure::into_error)
+    }
+
+    /// Fences a session; it answers once outstanding writes settled.
+    pub fn cancel_upload(&self, session: Id, operation: Id) -> Result<()> {
+        let req = wire::CancelUpload {
+            operation_id: operation.hex(),
+        };
+        let _: wire::UploadSessionInfo = self
+            .retrying(|| {
+                self.json(
+                    "POST",
+                    &Self::path(&format!("/uploads/{session}/cancel")),
+                    &req,
+                )
+            })
             .map_err(Failure::into_error)?;
         Ok(())
     }

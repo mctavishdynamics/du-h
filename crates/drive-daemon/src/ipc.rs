@@ -1,0 +1,185 @@
+//! The local interface of the daemon: a Unix socket in a folder readable by
+//! the user only. A connection is accepted only from a process of the same
+//! user, checked by peer credentials, and every request carries the token
+//! from a file readable by the user only. Messages are JSON lines with a
+//! protocol version.
+
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::io::AsRawFd;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::Path;
+use std::sync::Arc;
+
+use age::secrecy::SecretString;
+use serde_json::{json, Value};
+
+use crate::daemon::Daemon;
+use crate::paths::{write_private, Paths};
+
+/// The IPC protocol version.
+pub const IPC_VERSION: u64 = 1;
+
+fn peer_uid(stream: &UnixStream) -> Option<u32> {
+    let mut cred = libc::ucred {
+        pid: 0,
+        uid: 0,
+        gid: 0,
+    };
+    let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+    // SAFETY: getsockopt writes at most `len` bytes into `cred`.
+    let r = unsafe {
+        libc::getsockopt(
+            stream.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_PEERCRED,
+            &mut cred as *mut _ as *mut libc::c_void,
+            &mut len,
+        )
+    };
+    (r == 0).then_some(cred.uid)
+}
+
+fn my_uid() -> u32 {
+    // SAFETY: getuid has no preconditions.
+    unsafe { libc::getuid() }
+}
+
+/// The token of the daemon, made once.
+pub fn token(paths: &Paths) -> Result<String, String> {
+    match std::fs::read_to_string(paths.token()) {
+        Ok(t) => Ok(t.trim().to_string()),
+        Err(_) => {
+            let t = drive_archive::Id::random().hex() + &drive_archive::Id::random().hex();
+            write_private(&paths.token(), t.as_bytes())?;
+            Ok(t)
+        }
+    }
+}
+
+/// Serves the socket until the process ends.
+pub fn serve(daemon: Arc<Daemon>) -> Result<(), String> {
+    let socket = daemon.paths.socket();
+    if socket.exists() {
+        if UnixStream::connect(&socket).is_ok() {
+            return Err(format!("a daemon already serves {}", socket.display()));
+        }
+        std::fs::remove_file(&socket).map_err(|e| format!("{}: {e}", socket.display()))?;
+    }
+    let token = token(&daemon.paths)?;
+    let listener = UnixListener::bind(&socket).map_err(|e| format!("{}: {e}", socket.display()))?;
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600))
+            .map_err(|e| e.to_string())?;
+    }
+    eprintln!("drive daemon: serving {}", socket.display());
+    for stream in listener.incoming() {
+        let Ok(stream) = stream else { continue };
+        if peer_uid(&stream) != Some(my_uid()) {
+            continue;
+        }
+        let daemon = daemon.clone();
+        let token = token.clone();
+        std::thread::spawn(move || connection(daemon, stream, &token));
+    }
+    Ok(())
+}
+
+fn connection(daemon: Arc<Daemon>, stream: UnixStream, token: &str) {
+    let mut writer = match stream.try_clone() {
+        Ok(w) => w,
+        Err(_) => return,
+    };
+    for line in BufReader::new(stream).lines() {
+        let Ok(line) = line else { return };
+        let reply = match serde_json::from_str::<Value>(&line) {
+            Ok(req) => handle(&daemon, &req, token),
+            Err(e) => json!({"ok": false, "error": format!("the request does not parse: {e}")}),
+        };
+        if writeln!(writer, "{reply}").is_err() {
+            return;
+        }
+    }
+}
+
+fn text<'a>(req: &'a Value, key: &str) -> Result<&'a str, String> {
+    req[key]
+        .as_str()
+        .ok_or_else(|| format!("the request needs {key}"))
+}
+
+fn handle(daemon: &Daemon, req: &Value, token: &str) -> Value {
+    if req["v"].as_u64() != Some(IPC_VERSION) {
+        return json!({"ok": false, "error": "updateNeeded", "message": "the client and the daemon speak different versions; update both", "version": IPC_VERSION});
+    }
+    // The token is compared in constant time.
+    let given = req["token"].as_str().unwrap_or("").as_bytes();
+    if given.len() != token.len()
+        || given
+            .iter()
+            .zip(token.as_bytes())
+            .fold(0u8, |a, (x, y)| a | (x ^ y))
+            != 0
+    {
+        return json!({"ok": false, "error": "the token does not match"});
+    }
+    let result = (|| -> Result<Value, String> {
+        let op = text(req, "op")?;
+        match op {
+            "status" => daemon.status(),
+            "create-vault" => daemon.create_vault(
+                text(req, "service")?,
+                Path::new(text(req, "tokenFile")?),
+                text(req, "label")?,
+                SecretString::from(text(req, "passphrase")?.to_string()),
+                Path::new(text(req, "kitOut")?),
+            ),
+            "unlock" => daemon.unlock(SecretString::from(text(req, "passphrase")?.to_string())),
+            "lock" => daemon.lock(),
+            "upload" => daemon.upload(Path::new(text(req, "source")?), text(req, "dest")?),
+            "jobs" => daemon.jobs(),
+            "job" => daemon.job(req["job"].as_i64().ok_or("the request needs job")?),
+            "pause" => daemon.pause(req["job"].as_i64()),
+            "resume" => daemon.resume(req["job"].as_i64()),
+            "cancel" => daemon.cancel(req["job"].as_i64().ok_or("the request needs job")?),
+            other => Err(format!("unknown operation {other}")),
+        }
+    })();
+    match result {
+        Ok(mut v) => {
+            v["ok"] = json!(true);
+            v
+        }
+        Err(e) => json!({"ok": false, "error": e}),
+    }
+}
+
+/// Sends one request to the daemon and returns its answer.
+pub fn call(paths: &Paths, mut request: Value) -> Result<Value, String> {
+    let token = std::fs::read_to_string(paths.token())
+        .map_err(|_| "no daemon token; start the daemon with `drive daemon`".to_string())?;
+    request["v"] = json!(IPC_VERSION);
+    request["token"] = json!(token.trim());
+    let mut stream = UnixStream::connect(paths.socket()).map_err(|e| {
+        format!(
+            "the daemon does not answer at {}: {e}",
+            paths.socket().display()
+        )
+    })?;
+    writeln!(stream, "{request}").map_err(|e| e.to_string())?;
+    let mut line = String::new();
+    BufReader::new(stream)
+        .read_line(&mut line)
+        .map_err(|e| e.to_string())?;
+    let reply: Value =
+        serde_json::from_str(&line).map_err(|e| format!("the daemon answer: {e}"))?;
+    if reply["ok"].as_bool() == Some(true) {
+        Ok(reply)
+    } else {
+        Err(reply["message"]
+            .as_str()
+            .or(reply["error"].as_str())
+            .unwrap_or("the daemon refused")
+            .to_string())
+    }
+}

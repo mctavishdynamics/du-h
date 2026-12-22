@@ -1,0 +1,1020 @@
+//! The daemon: it owns the keys, the journal and the transfers. A state
+//! change of a job is visible only after the journal recorded it, and every
+//! moving job resumes through reconciling after a restart.
+
+use std::collections::HashMap;
+use std::fs;
+use std::os::unix::fs::FileExt;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::Duration;
+
+use age::secrecy::SecretString;
+use drive_archive::catalog::NodeKind;
+use drive_archive::crypto::Identity;
+use drive_archive::kit::Kit;
+use drive_archive::model::{OpKind, Operation, SegmentRef, SegmentSecret};
+use drive_archive::{ArchiveError, ErrorKind, Id};
+use drive_client::{seal_segment, Session, SourceHasher, StagedVersion};
+use drive_remote::{Backoff, RemoteStore, VaultStore};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+
+use crate::journal::{Fingerprint, Job, Journal, Meta, TERMINAL};
+use crate::keystore::Unlocked;
+use crate::paths::{write_private, Paths};
+
+/// How the daemon reaches the service. The account session token is read
+/// from its file on every use.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Settings {
+    pub service: String,
+    pub token_file: PathBuf,
+    pub vault: String,
+}
+
+/// Why a job stopped running.
+#[derive(Debug)]
+enum Stop {
+    /// The service or the network failed; the job waits and retries.
+    Network(String),
+    /// A condition that needs a person.
+    Blocked(String),
+    /// A failure that retrying cannot fix.
+    Failed(String),
+    /// The user paused or canceled it, or the device locked.
+    Interrupted,
+}
+
+impl From<ArchiveError> for Stop {
+    fn from(e: ArchiveError) -> Self {
+        match e.kind {
+            ErrorKind::Access => Stop::Network(e.message),
+            ErrorKind::Authentication => Stop::Blocked(format!("refused grant: {}", e.message)),
+            _ if e.message.contains("quotaExceeded") => {
+                Stop::Blocked(format!("exceeded quota: {}", e.message))
+            }
+            _ => Stop::Failed(e.message),
+        }
+    }
+}
+
+/// Test fault points of the daemon, in `DRIVE_DAEMON_FAULT`: `after-receipts=N`
+/// exits after N receipts that this process recorded; `before-commit` and
+/// `after-commit` exit around the commit of a version.
+struct Faults {
+    after_receipts: Option<u64>,
+    points: Vec<String>,
+    receipts: AtomicU64,
+}
+
+impl Faults {
+    fn from_env() -> Self {
+        let text = std::env::var("DRIVE_DAEMON_FAULT").unwrap_or_default();
+        let mut f = Faults {
+            after_receipts: None,
+            points: Vec::new(),
+            receipts: AtomicU64::new(0),
+        };
+        for p in text.split(',').filter(|p| !p.is_empty()) {
+            match p.strip_prefix("after-receipts=") {
+                Some(n) => f.after_receipts = n.parse().ok(),
+                None => f.points.push(p.to_string()),
+            }
+        }
+        f
+    }
+
+    fn point(&self, name: &str) {
+        if self.points.iter().any(|p| p == name) {
+            eprintln!("daemon fault point {name}: exiting");
+            std::process::exit(87);
+        }
+    }
+
+    fn receipt(&self) {
+        let n = self.receipts.fetch_add(1, Ordering::SeqCst) + 1;
+        if self.after_receipts == Some(n) {
+            eprintln!("daemon fault point after {n} receipts: exiting");
+            std::process::exit(87);
+        }
+    }
+}
+
+pub struct Daemon {
+    pub paths: Paths,
+    journal: Mutex<Journal>,
+    keys: Mutex<Option<Unlocked>>,
+    session: Mutex<Option<Session>>,
+    wake: (Mutex<bool>, Condvar),
+    segment_bytes: usize,
+    workers: usize,
+    faults: Faults,
+}
+
+impl Daemon {
+    pub fn open(paths: Paths) -> Result<Arc<Self>, String> {
+        paths.prepare()?;
+        let mut journal = Journal::open(&paths.journal())?;
+        // Every moving job reconciles after a restart; paused, locked and
+        // blocked jobs keep their state.
+        journal.after_restart()?;
+        let segment_bytes = std::env::var("DRIVE_SEGMENT_BYTES")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(drive_archive::crypto::MAX_SEGMENT_PLAINTEXT);
+        Ok(Arc::new(Self {
+            paths,
+            journal: Mutex::new(journal),
+            keys: Mutex::new(None),
+            session: Mutex::new(None),
+            wake: (Mutex::new(false), Condvar::new()),
+            segment_bytes,
+            workers: 4,
+            faults: Faults::from_env(),
+        }))
+    }
+
+    pub fn wake(&self) {
+        let (lock, cvar) = &self.wake;
+        *lock.lock().expect("wake") = true;
+        cvar.notify_all();
+    }
+
+    fn settings(&self) -> Result<Settings, String> {
+        let text = fs::read(self.paths.settings())
+            .map_err(|_| "this device holds no vault; create or pair one".to_string())?;
+        serde_json::from_slice(&text).map_err(|e| format!("settings: {e}"))
+    }
+
+    fn backoff() -> Backoff {
+        match std::env::var("DRIVE_BACKOFF_MS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+        {
+            Some(ms) => Backoff {
+                base: Duration::from_millis(ms),
+                cap: Duration::from_millis(ms * 8),
+                attempts: 3,
+            },
+            None => Backoff::default(),
+        }
+    }
+
+    fn remote(settings: &Settings, device: Option<(Id, [u8; 32])>) -> Result<RemoteStore, String> {
+        let token = fs::read_to_string(&settings.token_file)
+            .map_err(|e| format!("the account session {}: {e}", settings.token_file.display()))?;
+        let mut r = RemoteStore::new(&settings.service, token.trim());
+        r.backoff = Self::backoff();
+        Ok(match device {
+            Some((id, seed)) => r.with_device(id, &seed),
+            None => r,
+        })
+    }
+
+    fn device_remote(&self) -> Result<RemoteStore, String> {
+        let settings = self.settings()?;
+        let keys = self.keys.lock().expect("keys");
+        let k = keys.as_ref().ok_or("the device is locked")?;
+        let seed: [u8; 32] = hex::decode(&k.contents.device.device_seed)
+            .ok()
+            .and_then(|b| b.try_into().ok())
+            .ok_or("the device seed")?;
+        Self::remote(&settings, Some((k.contents.device.device(), seed)))
+    }
+
+    /// Opens the session from the unlocked state, when the service answers.
+    fn open_session(&self) -> Result<(), String> {
+        let settings = self.settings()?;
+        let state = {
+            let keys = self.keys.lock().expect("keys");
+            keys.as_ref()
+                .ok_or("the device is locked")?
+                .contents
+                .device
+                .clone()
+        };
+        let vault = state.vault();
+        let store = VaultStore {
+            remote: self.device_remote()?,
+            vault,
+        };
+        let mut session = Session::open(Arc::new(store), state, drive_client::system_clock)
+            .map_err(|e| e.message)?;
+        session.segment_bytes = self.segment_bytes;
+        *self.session.lock().expect("session") = Some(session);
+        let _ = settings;
+        self.save_state()
+    }
+
+    /// Saves the last verified head of the session into the keystore.
+    fn save_state(&self) -> Result<(), String> {
+        let session = self.session.lock().expect("session");
+        let mut keys = self.keys.lock().expect("keys");
+        if let (Some(s), Some(k)) = (session.as_ref(), keys.as_mut()) {
+            k.contents.device = s.state.clone();
+            k.save(&self.paths.keystore())?;
+        }
+        Ok(())
+    }
+
+    // -- Commands ------------------------------------------------------------
+
+    pub fn create_vault(
+        &self,
+        service: &str,
+        token_file: &Path,
+        label: &str,
+        passphrase: SecretString,
+        kit_out: &Path,
+    ) -> Result<Value, String> {
+        if self.paths.keystore().exists() {
+            return Err("this device already holds a vault".into());
+        }
+        if kit_out.exists() {
+            return Err(format!(
+                "{} exists; the kit is never written over a file",
+                kit_out.display()
+            ));
+        }
+        let settings = Settings {
+            service: service.into(),
+            token_file: token_file.into(),
+            vault: String::new(),
+        };
+        let remote = Self::remote(&settings, None)?;
+        let created = drive_client::create_vault(&remote, label, drive_client::system_clock)
+            .map_err(|e| e.message)?;
+        write_kit(kit_out, &created.kit)?;
+        let vault = created.state.vault_id.clone();
+        let unlocked = Unlocked::create(&self.paths.keystore(), created.state, passphrase)?;
+        write_private(
+            &self.paths.settings(),
+            &serde_json::to_vec(&Settings {
+                vault: vault.clone(),
+                ..settings
+            })
+            .expect("settings"),
+        )?;
+        *self.keys.lock().expect("keys") = Some(unlocked);
+        self.open_session()?;
+        Ok(
+            json!({ "vault": vault, "kit": kit_out.display().to_string(),
+                   "recovery": "created: export done; reopen the kit and verify it before you rely on it" }),
+        )
+    }
+
+    pub fn unlock(&self, passphrase: SecretString) -> Result<Value, String> {
+        let unlocked = Unlocked::open(&self.paths.keystore(), passphrase)?;
+        *self.keys.lock().expect("keys") = Some(unlocked);
+        {
+            let mut j = self.journal.lock().expect("journal");
+            for job in j.jobs()? {
+                if job.state == "locked" {
+                    j.set_state(job.id, "reconciling", "")?;
+                }
+            }
+        }
+        let network = self.open_session().err();
+        self.wake();
+        Ok(json!({ "unlocked": true, "online": network.is_none(), "note": network }))
+    }
+
+    /// Lock evicts the keys and the decrypted catalog; work that needs
+    /// them waits in the locked state.
+    pub fn lock(&self) -> Result<Value, String> {
+        *self.session.lock().expect("session") = None;
+        *self.keys.lock().expect("keys") = None;
+        let mut j = self.journal.lock().expect("journal");
+        for job in j.jobs()? {
+            if crate::journal::RESUMABLE.contains(&job.state.as_str()) || job.state == "queued" {
+                j.set_state(job.id, "locked", "the device is locked")?;
+            }
+        }
+        Ok(json!({ "locked": true }))
+    }
+
+    pub fn upload(&self, source: &Path, dest: &str) -> Result<Value, String> {
+        let journal_key = {
+            let keys = self.keys.lock().expect("keys");
+            keys.as_ref()
+                .ok_or("the device is locked; unlock it to queue uploads")?
+                .journal_key()?
+        };
+        let source = fs::canonicalize(source).map_err(|e| format!("{}: {e}", source.display()))?;
+        let meta = fs::metadata(&source).map_err(|e| format!("{}: {e}", source.display()))?;
+        if !meta.is_file() {
+            return Err(format!("{} is not a regular file", source.display()));
+        }
+        let name = source
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or("the file name is not UTF-8")?
+            .to_string();
+        drive_archive::names::check(name.as_bytes()).map_err(|p| {
+            format!(
+                "preflight: {name} cannot be uploaded: {}; rename it",
+                p.text()
+            )
+        })?;
+        let fingerprint = Fingerprint::of(&source).map_err(|e| e.to_string())?;
+        let sealed = Journal::seal_meta(
+            &journal_key,
+            &Meta {
+                source: source.display().to_string(),
+                dest: dest.into(),
+                name,
+                fingerprint,
+            },
+        );
+        let id =
+            self.journal
+                .lock()
+                .expect("journal")
+                .add_upload(Id::random(), &sealed, meta.len())?;
+        self.wake();
+        Ok(json!({ "job": id }))
+    }
+
+    pub fn jobs(&self) -> Result<Value, String> {
+        let key = self
+            .keys
+            .lock()
+            .expect("keys")
+            .as_ref()
+            .and_then(|k| k.journal_key().ok());
+        let j = self.journal.lock().expect("journal");
+        let mut out = Vec::new();
+        for job in j.jobs()? {
+            let meta = key
+                .as_ref()
+                .and_then(|k| Journal::open_meta(k, &job.meta).ok());
+            out.push(json!({
+                "job": job.id,
+                "direction": job.direction,
+                "state": job.state,
+                "reason": job.reason,
+                "name": meta.as_ref().map(|m| m.name.clone()),
+                "dest": meta.as_ref().map(|m| m.dest.clone()),
+                "size": job.size,
+                "confirmedBytes": j.confirmed_bytes(job.id)?,
+                "segmentsSent": job.segments_sent,
+                "revision": job.revision,
+            }));
+        }
+        Ok(json!({ "jobs": out }))
+    }
+
+    pub fn job(&self, id: i64) -> Result<Value, String> {
+        let all = self.jobs()?;
+        all["jobs"]
+            .as_array()
+            .and_then(|a| a.iter().find(|j| j["job"] == id).cloned())
+            .ok_or_else(|| format!("no job {id}"))
+    }
+
+    pub fn pause(&self, id: Option<i64>) -> Result<Value, String> {
+        let mut j = self.journal.lock().expect("journal");
+        let mut n = 0;
+        for job in j.jobs()? {
+            if id.is_none_or(|i| i == job.id)
+                && j.transition(
+                    job.id,
+                    &[
+                        "queued",
+                        "preparing",
+                        "transferring",
+                        "reconciling",
+                        "waitingForNetwork",
+                        "locked",
+                    ],
+                    "paused",
+                    "paused by the user",
+                )?
+            {
+                n += 1;
+            }
+        }
+        Ok(json!({ "paused": n }))
+    }
+
+    pub fn resume(&self, id: Option<i64>) -> Result<Value, String> {
+        let mut j = self.journal.lock().expect("journal");
+        let mut n = 0;
+        for job in j.jobs()? {
+            if id.is_none_or(|i| i == job.id)
+                && j.transition(
+                    job.id,
+                    &["paused", "blocked", "waitingForNetwork"],
+                    "reconciling",
+                    "",
+                )?
+            {
+                n += 1;
+            }
+        }
+        drop(j);
+        self.wake();
+        Ok(json!({ "resumed": n }))
+    }
+
+    /// Cancel before the signature fences the session; it never changes an
+    /// existing file.
+    pub fn cancel(&self, id: i64) -> Result<Value, String> {
+        let job = self
+            .journal
+            .lock()
+            .expect("journal")
+            .job(id)?
+            .ok_or_else(|| format!("no job {id}"))?;
+        if TERMINAL.contains(&job.state.as_str()) {
+            return Err(format!("job {id} is {}", job.state));
+        }
+        if job.state == "publishing" || job.manifest_digest.is_some() {
+            return Err(
+                "the signature of this version may be sent; it publishes and can then go to trash"
+                    .into(),
+            );
+        }
+        let moved = self.journal.lock().expect("journal").transition(
+            id,
+            &[
+                "queued",
+                "preparing",
+                "transferring",
+                "reconciling",
+                "waitingForNetwork",
+                "paused",
+                "blocked",
+                "locked",
+            ],
+            "canceled",
+            "canceled by the user before the signature",
+        )?;
+        if !moved {
+            return Err(format!("job {id} cannot be canceled now"));
+        }
+        if let (Some(session), Ok(remote)) = (job.session_id, self.device_remote()) {
+            let _ = remote.cancel_upload(session, job.operation_id);
+        }
+        self.forget_version_key(&job)?;
+        Ok(json!({ "canceled": id }))
+    }
+
+    pub fn status(&self) -> Result<Value, String> {
+        let settings = self.settings().ok();
+        let locked = self.keys.lock().expect("keys").is_none();
+        let session = self.session.lock().expect("session");
+        let head = session.as_ref().map(|s| s.head().0);
+        let mut counts: HashMap<String, u64> = HashMap::new();
+        for job in self.journal.lock().expect("journal").jobs()? {
+            *counts.entry(job.state).or_default() += 1;
+        }
+        Ok(json!({
+            "protocol": crate::ipc::IPC_VERSION,
+            "vault": settings.as_ref().map(|s| s.vault.clone()),
+            "service": settings.map(|s| s.service),
+            "locked": locked,
+            "online": session.is_some(),
+            "head": head,
+            "jobs": counts,
+            "reviewed": false,
+            "notice": "the protocol has not been externally reviewed; keep another copy of irreplaceable files",
+        }))
+    }
+
+    fn forget_version_key(&self, job: &Job) -> Result<(), String> {
+        let mut keys = self.keys.lock().expect("keys");
+        if let Some(k) = keys.as_mut() {
+            if k.contents
+                .version_keys
+                .remove(&job.operation_id.hex())
+                .is_some()
+            {
+                k.save(&self.paths.keystore())?;
+            }
+        }
+        Ok(())
+    }
+
+    // -- Scheduler -------------------------------------------------------------
+
+    /// Runs jobs until the process ends.
+    pub fn run_scheduler(self: &Arc<Self>) {
+        loop {
+            let ran = self.step();
+            if !ran {
+                let (lock, cvar) = &self.wake;
+                let mut woken = lock.lock().expect("wake");
+                if !*woken {
+                    woken = cvar
+                        .wait_timeout(woken, Duration::from_secs(2))
+                        .expect("wake")
+                        .0;
+                }
+                *woken = false;
+            }
+        }
+    }
+
+    /// Runs one job step; false when nothing could run.
+    fn step(self: &Arc<Self>) -> bool {
+        if self.keys.lock().expect("keys").is_none() {
+            return false;
+        }
+        let no_session = self.session.lock().expect("session").is_none();
+        if no_session && self.open_session().is_err() {
+            return false;
+        }
+        let Ok(Some(job)) = self.journal.lock().expect("journal").next_runnable() else {
+            return false;
+        };
+        if job.state == "waitingForNetwork" {
+            // Wait before the next attempt; a wake or resume comes sooner.
+            std::thread::sleep(Duration::from_millis(500));
+        }
+        let result = self.run_upload(&job);
+        let mut j = self.journal.lock().expect("journal");
+        match result {
+            Ok(()) | Err(Stop::Interrupted) => {}
+            Err(Stop::Network(m)) => {
+                let _ = j.transition(job.id, crate::journal::RESUMABLE, "waitingForNetwork", &m);
+                drop(j);
+                *self.session.lock().expect("session") = None;
+            }
+            Err(Stop::Blocked(m)) => {
+                let _ = j.transition(job.id, crate::journal::RESUMABLE, "blocked", &m);
+            }
+            Err(Stop::Failed(m)) => {
+                let _ = j.transition(job.id, crate::journal::RESUMABLE, "failed", &m);
+            }
+        }
+        true
+    }
+
+    /// The job's state unless the user changed it meanwhile.
+    fn still(&self, job: i64, expected: &str) -> Result<(), Stop> {
+        let state = self
+            .journal
+            .lock()
+            .expect("journal")
+            .job(job)
+            .map_err(Stop::Failed)?
+            .map(|j| j.state)
+            .unwrap_or_default();
+        if state == expected {
+            Ok(())
+        } else {
+            Err(Stop::Interrupted)
+        }
+    }
+
+    fn set(&self, job: i64, from: &[&str], to: &str) -> Result<(), Stop> {
+        let moved = self
+            .journal
+            .lock()
+            .expect("journal")
+            .transition(job, from, to, "")
+            .map_err(Stop::Failed)?;
+        if moved {
+            Ok(())
+        } else {
+            Err(Stop::Interrupted)
+        }
+    }
+
+    fn version_key(&self, job: &Job) -> Result<Identity, Stop> {
+        let mut keys = self.keys.lock().expect("keys");
+        let k = keys.as_mut().ok_or(Stop::Interrupted)?;
+        let op = job.operation_id.hex();
+        if let Some(text) = k.contents.version_keys.get(&op) {
+            return Identity::parse(text).map_err(|e| Stop::Failed(e.message));
+        }
+        use age::secrecy::ExposeSecret;
+        let key = Identity::generate();
+        k.contents
+            .version_keys
+            .insert(op, key.secret().expose_secret().to_string());
+        k.save(&self.paths.keystore()).map_err(Stop::Failed)?;
+        Ok(key)
+    }
+
+    fn meta(&self, job: &Job) -> Result<Meta, Stop> {
+        let key = self
+            .keys
+            .lock()
+            .expect("keys")
+            .as_ref()
+            .ok_or(Stop::Interrupted)?
+            .journal_key()
+            .map_err(Stop::Failed)?;
+        Journal::open_meta(&key, &job.meta).map_err(Stop::Failed)
+    }
+
+    fn changed(why: &str) -> Stop {
+        Stop::Blocked(format!("source changed: {why}; restart as a new version"))
+    }
+
+    fn check_source(meta: &Meta) -> Result<(), Stop> {
+        match Fingerprint::of(Path::new(&meta.source)) {
+            Ok(f) if f == meta.fingerprint => Ok(()),
+            Ok(_) => Err(Self::changed("its size, times or identity differ")),
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => Err(Stop::Blocked(
+                format!("denied permission: {}: {e}", meta.source),
+            )),
+            Err(e) => Err(Self::changed(&format!("it cannot be read: {e}"))),
+        }
+    }
+
+    // -- Upload ------------------------------------------------------------------
+
+    fn run_upload(self: &Arc<Self>, job: &Job) -> Result<(), Stop> {
+        let meta = self.meta(job)?;
+        let mut job = job.clone();
+        if job.state == "queued" {
+            self.set(job.id, &["queued"], "preparing")?;
+            job.state = "preparing".into();
+        }
+        if job.state == "reconciling" && job.manifest_digest.is_some() {
+            // A commit may have been sent: its outcome comes first.
+            self.set(job.id, &["reconciling"], "publishing")?;
+            job.state = "publishing".into();
+        }
+        if matches!(
+            job.state.as_str(),
+            "preparing" | "reconciling" | "waitingForNetwork"
+        ) {
+            Self::check_source(&meta)?;
+            let key = self.version_key(&job)?;
+            let _ = key;
+            let remote = self.device_remote().map_err(Stop::Network)?;
+            let (vault, bounds, lens) = {
+                let session = self.session.lock().expect("session");
+                let s = session.as_ref().ok_or(Stop::Network("no session".into()))?;
+                let lens = plain_lengths(job.size, s.segment_bytes as u64);
+                (s.state.vault(), s.segment_bounds(job.size), lens)
+            };
+            let info = remote.start_upload(vault, job.operation_id, &bounds)?;
+            if info.state != "open" {
+                return Err(Stop::Failed(format!(
+                    "the upload session is {}",
+                    info.state
+                )));
+            }
+            let session = Id::parse_hex(&info.session_id).map_err(|e| Stop::Failed(e.message))?;
+            let version = job.version_id.unwrap_or_else(Id::random);
+            self.journal
+                .lock()
+                .expect("journal")
+                .set_prepared(job.id, version, session, &lens)
+                .map_err(Stop::Failed)?;
+            // Reconcile: the receipts decide which segments are confirmed.
+            let receipts = remote.receipts(session)?;
+            {
+                let mut j = self.journal.lock().expect("journal");
+                for seg in j.segments(job.id).map_err(Stop::Failed)? {
+                    if seg.confirmed {
+                        continue;
+                    }
+                    if let Some(r) = receipts.iter().find(|r| r.segment_index == seg.idx) {
+                        if Some(r.object_id.clone()) == seg.object_id.map(|o| o.hex()) {
+                            let digest = drive_archive::Digest::parse_hex(&r.digest)
+                                .map_err(|e| Stop::Failed(e.message))?;
+                            j.confirm(job.id, seg.idx, seg.object_id.unwrap(), r.length, &digest)
+                                .map_err(Stop::Failed)?;
+                        }
+                    }
+                }
+            }
+            self.set(job.id, &[job.state.as_str()], "transferring")?;
+            job = self
+                .journal
+                .lock()
+                .expect("journal")
+                .job(job.id)
+                .map_err(Stop::Failed)?
+                .ok_or(Stop::Interrupted)?;
+        }
+        if job.state == "transferring" {
+            self.transfer(&job, &meta)?;
+            self.set(job.id, &["transferring"], "publishing")?;
+            job.state = "publishing".into();
+        }
+        if job.state == "publishing" {
+            self.publish(&job, &meta)?;
+        }
+        Ok(())
+    }
+
+    /// Sends every segment without a receipt, from several workers.
+    fn transfer(self: &Arc<Self>, job: &Job, meta: &Meta) -> Result<(), Stop> {
+        let session_id = job
+            .session_id
+            .ok_or(Stop::Failed("no upload session".into()))?;
+        let key = self.version_key(job)?;
+        let remote = Arc::new(self.device_remote().map_err(Stop::Network)?);
+        let segment_bytes = self
+            .session
+            .lock()
+            .expect("session")
+            .as_ref()
+            .map(|s| s.segment_bytes as u64)
+            .ok_or(Stop::Network("no session".into()))?;
+        let pending: Vec<_> = self
+            .journal
+            .lock()
+            .expect("journal")
+            .segments(job.id)
+            .map_err(Stop::Failed)?
+            .into_iter()
+            .filter(|s| !s.confirmed)
+            .collect();
+        let queue = Mutex::new(pending.into_iter());
+        let file = fs::File::open(&meta.source).map_err(|e| Self::changed(&e.to_string()))?;
+        let errors: Mutex<Vec<Stop>> = Mutex::new(Vec::new());
+        std::thread::scope(|scope| {
+            for _ in 0..self.workers {
+                scope.spawn(|| loop {
+                    if !errors.lock().expect("errors").is_empty() {
+                        return;
+                    }
+                    let Some(seg) = queue.lock().expect("queue").next() else {
+                        return;
+                    };
+                    let r = self.send_segment(
+                        job,
+                        meta,
+                        &file,
+                        &key,
+                        &remote,
+                        session_id,
+                        segment_bytes,
+                        &seg,
+                    );
+                    if let Err(e) = r {
+                        errors.lock().expect("errors").push(e);
+                        return;
+                    }
+                });
+            }
+        });
+        let mut errors = errors.into_inner().expect("errors");
+        if let Some(i) = errors.iter().position(|e| matches!(e, Stop::Blocked(_))) {
+            return Err(errors.swap_remove(i));
+        }
+        if let Some(e) = errors.pop() {
+            return Err(e);
+        }
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn send_segment(
+        &self,
+        job: &Job,
+        meta: &Meta,
+        file: &fs::File,
+        key: &Identity,
+        remote: &RemoteStore,
+        session: Id,
+        segment_bytes: u64,
+        seg: &crate::journal::Segment,
+    ) -> Result<(), Stop> {
+        self.still(job.id, "transferring")?;
+        Self::check_source(meta)?;
+        let mut plain = vec![0u8; seg.plain_len as usize];
+        file.read_exact_at(&mut plain, seg.idx * segment_bytes)
+            .map_err(|e| Self::changed(&e.to_string()))?;
+        Self::check_source(meta)?;
+        let digest = drive_archive::Digest::of(&plain);
+        if seg.plain_digest.is_some_and(|d| d != digest) {
+            return Err(Self::changed(&format!(
+                "segment {} differs from the journal",
+                seg.idx
+            )));
+        }
+        // The sealed bytes of an earlier attempt are gone: a new attempt
+        // with a new object key and a fresh encryption operation.
+        let sealed = seal_segment(key, &plain);
+        let attempt = Id::random();
+        let object = sealed.reference.object_id;
+        self.journal
+            .lock()
+            .expect("journal")
+            .record_attempt(job.id, seg.idx, &digest, attempt, object)
+            .map_err(Stop::Failed)?;
+        let receipt = remote.put_segment(session, seg.idx, attempt, object, &sealed.object)?;
+        self.journal
+            .lock()
+            .expect("journal")
+            .confirm(
+                job.id,
+                seg.idx,
+                object,
+                receipt.length,
+                &sealed.reference.ciphertext_digest,
+            )
+            .map_err(Stop::Failed)?;
+        self.faults.receipt();
+        Ok(())
+    }
+
+    /// Reads the whole source again, builds the manifest from the journal
+    /// and commits the version. After a restart, the outcome of an earlier
+    /// commit is checked first.
+    fn publish(self: &Arc<Self>, job: &Job, meta: &Meta) -> Result<(), Stop> {
+        if let Some(md) = job.manifest_digest {
+            let mut session = self.session.lock().expect("session");
+            let s = session.as_mut().ok_or(Stop::Network("no session".into()))?;
+            s.reload()?;
+            if let Some(rev) = committed_at(s, &md) {
+                drop(session);
+                self.finish(job, rev)?;
+                return Ok(());
+            }
+        }
+        let segments = self
+            .journal
+            .lock()
+            .expect("journal")
+            .segments(job.id)
+            .map_err(Stop::Failed)?;
+        if segments.iter().any(|s| !s.confirmed) {
+            return Err(Stop::Failed("a segment has no receipt".into()));
+        }
+        Self::check_source(meta)?;
+        let key = self.version_key(job)?;
+        let window = self
+            .session
+            .lock()
+            .expect("session")
+            .as_ref()
+            .map(|s| (s.window_bytes, s.segment_bytes as u64))
+            .ok_or(Stop::Network("no session".into()))?;
+        let file = fs::File::open(&meta.source).map_err(|e| Self::changed(&e.to_string()))?;
+        let mut hasher = SourceHasher::new(window.0);
+        let mut refs = Vec::new();
+        let mut secrets = Vec::new();
+        for seg in &segments {
+            let mut plain = vec![0u8; seg.plain_len as usize];
+            file.read_exact_at(&mut plain, seg.idx * window.1)
+                .map_err(|e| Self::changed(&e.to_string()))?;
+            let digest = drive_archive::Digest::of(&plain);
+            if Some(digest) != seg.plain_digest {
+                return Err(Self::changed(&format!(
+                    "segment {} differs from what was sent",
+                    seg.idx
+                )));
+            }
+            hasher.update(&plain);
+            refs.push(SegmentRef {
+                object_id: seg.object_id.ok_or(Stop::Failed("no object".into()))?,
+                ciphertext_length: seg.cipher_len.ok_or(Stop::Failed("no length".into()))?,
+                ciphertext_digest: seg.cipher_digest.ok_or(Stop::Failed("no digest".into()))?,
+            });
+            secrets.push(SegmentSecret {
+                plaintext_length: seg.plain_len,
+                plaintext_digest: digest,
+            });
+        }
+        Self::check_source(meta)?;
+        let version = job.version_id.ok_or(Stop::Failed("no version".into()))?;
+        let session_id = job.session_id.ok_or(Stop::Failed("no session".into()))?;
+        let remote = self.device_remote().map_err(Stop::Network)?;
+        let mut session = self.session.lock().expect("session");
+        let s = session.as_mut().ok_or(Stop::Network("no session".into()))?;
+        let (bytes, digest) = s
+            .build_manifest(
+                &key,
+                version,
+                refs,
+                secrets,
+                hasher.finish(),
+                meta.fingerprint.mtime_ns,
+                &meta.name,
+            )
+            .map_err(|e| Stop::Failed(e.message))?;
+        // The manifest digest is the evidence that a commit was sent.
+        self.journal
+            .lock()
+            .expect("journal")
+            .set_manifest(job.id, &digest)
+            .map_err(Stop::Failed)?;
+        remote.put_manifest(session_id, &bytes)?;
+        let staged = StagedVersion {
+            version_id: version,
+            manifest_digest: digest,
+        };
+        let mut attempt = 0;
+        loop {
+            let parent = s
+                .resolve(&meta.dest)
+                .map_err(|e| Stop::Blocked(format!("missing destination: {}", e.message)))?;
+            if s.catalog.nodes[&parent].kind != NodeKind::Folder {
+                return Err(Stop::Blocked(format!("{} is not a folder", meta.dest)));
+            }
+            let existing = s.child_map(parent).get(meta.name.as_bytes()).copied();
+            let op = match existing {
+                Some(id) if s.catalog.nodes[&id].kind == NodeKind::File => {
+                    let mut op = Operation::new(OpKind::AddVersion, id);
+                    op.version_id = Some(version);
+                    op.manifest_digest = Some(digest);
+                    op
+                }
+                Some(_) => {
+                    return Err(Stop::Blocked(format!(
+                        "name collision: {} is a folder",
+                        meta.name
+                    )))
+                }
+                None => {
+                    s.check_name(parent, meta.name.as_bytes(), None, &[])
+                        .map_err(|e| Stop::Blocked(format!("name collision: {}", e.message)))?;
+                    let mut op = Operation::new(OpKind::CreateFile, Id::random());
+                    op.parent_id = Some(parent);
+                    op.name = Some(meta.name.as_bytes().to_vec());
+                    op.version_id = Some(version);
+                    op.manifest_digest = Some(digest);
+                    op.mtime_ns = Some(meta.fingerprint.mtime_ns);
+                    op
+                }
+            };
+            self.faults.point("before-commit");
+            match s.commit(vec![op], std::slice::from_ref(&staged)) {
+                Ok(rev) => {
+                    self.faults.point("after-commit");
+                    drop(session);
+                    return self.finish(job, rev);
+                }
+                // Another writer moved the head: read it again and retry.
+                Err(e) if e.message.contains("staleHead") && attempt < 3 => {
+                    attempt += 1;
+                    s.reload()?;
+                }
+                Err(e) => {
+                    // The outcome may be unknown: the manifest decides.
+                    if s.reload().is_ok() {
+                        if let Some(rev) = committed_at(s, &digest) {
+                            drop(session);
+                            return self.finish(job, rev);
+                        }
+                    }
+                    return Err(e.into());
+                }
+            }
+        }
+    }
+
+    fn finish(&self, job: &Job, revision: u64) -> Result<(), Stop> {
+        self.journal
+            .lock()
+            .expect("journal")
+            .complete(job.id, revision)
+            .map_err(Stop::Failed)?;
+        self.forget_version_key(job).map_err(Stop::Failed)?;
+        self.save_state().map_err(Stop::Failed)?;
+        Ok(())
+    }
+}
+
+/// The revision that committed the version with this manifest, if any.
+fn committed_at(s: &Session, manifest: &drive_archive::Digest) -> Option<u64> {
+    s.catalog
+        .nodes
+        .values()
+        .flat_map(|n| n.versions.iter())
+        .find(|v| &v.manifest_digest == manifest)
+        .map(|v| v.revision)
+}
+
+fn plain_lengths(size: u64, segment: u64) -> Vec<u64> {
+    let count = size.div_ceil(segment);
+    (0..count)
+        .map(|i| (size - i * segment).min(segment))
+        .collect()
+}
+
+fn write_kit(path: &Path, kit: &Kit) -> Result<(), String> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut f = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    f.write_all(kit.render(None, None).as_bytes())
+        .and_then(|_| f.sync_all())
+        .map_err(|e| format!("{}: {e}", path.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn plain_lengths_cover_the_file() {
+        assert_eq!(super::plain_lengths(0, 10), Vec::<u64>::new());
+        assert_eq!(super::plain_lengths(10, 10), vec![10]);
+        assert_eq!(super::plain_lengths(25, 10), vec![10, 10, 5]);
+    }
+}
