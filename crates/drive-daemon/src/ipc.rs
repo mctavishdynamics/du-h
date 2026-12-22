@@ -108,7 +108,7 @@ fn text<'a>(req: &'a Value, key: &str) -> Result<&'a str, String> {
         .ok_or_else(|| format!("the request needs {key}"))
 }
 
-fn handle(daemon: &Daemon, req: &Value, token: &str) -> Value {
+fn handle(daemon: &Arc<Daemon>, req: &Value, token: &str) -> Value {
     if req["v"].as_u64() != Some(IPC_VERSION) {
         return json!({"ok": false, "error": "updateNeeded", "message": "the client and the daemon speak different versions; update both", "version": IPC_VERSION});
     }
@@ -162,6 +162,11 @@ fn handle(daemon: &Daemon, req: &Value, token: &str) -> Value {
                 req["arg"].as_str(),
             ),
             "ls" => daemon.ls(text(req, "path")?),
+            "play" => daemon.play(text(req, "path")?),
+            "stop-playing" => {
+                daemon.stop_playing();
+                Ok(serde_json::json!({ "stopped": true }))
+            }
             "search" => daemon.search(text(req, "query")?, req["trash"].as_bool().unwrap_or(false)),
             "preview" => daemon.preview(
                 text(req, "path")?,

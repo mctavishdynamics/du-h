@@ -121,6 +121,14 @@ enum Command {
         #[arg(long)]
         out: PathBuf,
     },
+    /// Serve the verified plaintext of a file to a player on this machine,
+    /// at a loopback address with a random token, with seeking; every byte
+    /// is authenticated before it is served. Stops on lock or with --stop.
+    Play {
+        path: Option<String>,
+        #[arg(long)]
+        stop: bool,
+    },
     /// Search names and paths on this device; the query never leaves it.
     Search {
         #[arg(required = true)]
@@ -416,6 +424,14 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 &paths,
                 json!({"op": "preview", "path": path, "role": role, "out": file}),
             )?)
+        }
+        Command::Play { path, stop } => {
+            if stop {
+                out(ipc::call(&paths, json!({"op": "stop-playing"}))?)
+            } else {
+                let path = path.ok_or("give the file to play, or --stop")?;
+                out(ipc::call(&paths, json!({"op": "play", "path": path}))?)
+            }
         }
         Command::Search { terms, trash } => out(ipc::call(
             &paths,

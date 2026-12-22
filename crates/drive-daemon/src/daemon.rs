@@ -117,6 +117,8 @@ pub struct Daemon {
     pub worker: std::sync::atomic::AtomicBool,
     /// The local search index, in memory only, dropped on lock.
     search: Mutex<Option<drive_client::search::SearchIndex>>,
+    /// The local playback server, stopped on lock.
+    pub(crate) player: Mutex<Option<crate::player::Player>>,
 }
 
 /// A pairing request of this device. Its keys live only in memory until
@@ -146,6 +148,7 @@ impl Daemon {
         Ok(Arc::new(Self {
             worker: std::sync::atomic::AtomicBool::new(false),
             search: Mutex::new(None),
+            player: Mutex::new(None),
             paths,
             journal: Mutex::new(journal),
             keys: Mutex::new(None),
@@ -306,6 +309,7 @@ impl Daemon {
     /// Lock evicts the keys and the decrypted catalog; work that needs
     /// them waits in the locked state.
     pub fn lock(&self) -> Result<Value, String> {
+        self.stop_playing();
         *self.search.lock().expect("search") = None;
         *self.session.lock().expect("session") = None;
         *self.keys.lock().expect("keys") = None;
@@ -551,6 +555,11 @@ impl Daemon {
         drop(session);
         self.save_state()?;
         Ok(r)
+    }
+
+    /// The session, for readers that hold it only briefly.
+    pub(crate) fn session_ref(&self) -> &Mutex<Option<Session>> {
+        &self.session
     }
 
     /// Runs `f` on the unlocked keystore and saves it after.

@@ -10,3 +10,4 @@ pub mod keystore;
 pub mod maintenance;
 pub mod media;
 pub mod paths;
+pub mod player;
