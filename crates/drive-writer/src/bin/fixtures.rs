@@ -62,7 +62,7 @@ fn main() -> Result<()> {
 
     let manifest = json!({
         "format": "drive-reader-fixtures/1",
-        "note": "Paths are relative to this file. Run each case with the reader named by the reader field of the case, from the directory of this file; {output} is a fresh empty directory. expect.files lists every regular file below {output}, except the .drive-restore journal folder, with its BLAKE3 digest.",
+        "note": "Paths are relative to this file. Run each case with every reader, from the directory of this file; {output} is a fresh empty directory. expect.files lists every regular file below {output}, except the .drive-restore journal folder, with its BLAKE3 digest.",
         "cases": cases,
     });
     fs::write(
@@ -82,7 +82,7 @@ fn b3(data: &[u8]) -> String {
 }
 
 fn session(store: &Path, state: DeviceState) -> Result<Session> {
-    let mut s = Session::open(store, state)?;
+    let mut s = drive_writer::open(store, state)?;
     s.segment_bytes = SEGMENT;
     s.window_bytes = WINDOW;
     Ok(s)
@@ -671,6 +671,72 @@ fn history_damage_cases(out: &Path, base: &Base, cases: &mut Vec<Value>) -> Resu
     );
     if let Some(c) = cases.last_mut() {
         c["expect"]["stdoutContains"] = json!("abandoned by a continuation");
+    }
+
+    // A continuation signed by a device that may contribute but does not
+    // hold manage: only an owner device resolves a fork, so the revision is
+    // invalid and the fork stays.
+    let dir = copy_case(out, base, "history-fork-continued-by-contributor")?;
+    let s = reopen(&dir.join("store"), &base.state_json)?;
+    s.store.put(&layout::new_record_key(&vault), &fork)?;
+    let contributor = SigningKey::generate();
+    let contributor_id = Id::random();
+    let grant = Grant {
+        vault_id: vault,
+        grant_id: Id::random(),
+        device_id: contributor_id,
+        device_signing_key: contributor.public(),
+        device_unwrap_recipient: drive_archive::crypto::Identity::generate()
+            .recipient()
+            .text(),
+        scope_id: s.state.scope(),
+        capabilities: caps::CONTRIBUTE,
+        access_epoch: 1,
+        expiry_revision: 0,
+        expiry_time: 0,
+        label: Vec::new(),
+    };
+    let mut granting = Revision::decode(
+        record::parse(&s.sign_revision(
+            head,
+            original,
+            vec![],
+            &[],
+            None,
+            &s.keys.device,
+            s.state.device(),
+        ))?
+        .body,
+    )?;
+    granting.authority = vec![SignedAuthority::sign(
+        AuthorityChange::Grant(grant),
+        &s.keys.owner,
+    )];
+    let granting = granting.seal(&s.keys.device);
+    s.store.put(&layout::new_record_key(&vault), &granting)?;
+    let cont = s.sign_revision(
+        head + 1,
+        Digest::of(&granting),
+        vec![],
+        &[],
+        Some(Continuation {
+            abandoned_number: head,
+            abandoned_digest: fork_digest,
+        }),
+        &contributor,
+        contributor_id,
+    );
+    s.store.put(&layout::new_record_key(&vault), &cont)?;
+    push(
+        cases,
+        "history-fork-continued-by-contributor",
+        "restore",
+        vec!["--output".into(), "{output}".into()],
+        21,
+        "A continuation signed by a device with a contribute grant but without manage is an invalid revision: the fork stays (23) and the revision above the head is a gap (21), which takes precedence.",
+    );
+    if let Some(c) = cases.last_mut() {
+        c["expect"]["stdoutContains"] = json!("conflicting histories");
     }
 
     // A tampered signed name: one byte of an encrypted revision body.

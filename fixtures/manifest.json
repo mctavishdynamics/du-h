@@ -323,7 +323,7 @@
         "--output",
         "{output}",
         "--branch",
-        "8d2bfb73fd0a64f9",
+        "6d5d02bdb251338b",
         "--current-only"
       ],
       "command": "restore",
@@ -347,6 +347,23 @@
         "stdoutContains": "abandoned by a continuation"
       },
       "name": "history-fork-continued"
+    },
+    {
+      "args": [
+        "--key-file",
+        "archives/history-fork-continued-by-contributor/vault.kit",
+        "--source",
+        "archives/history-fork-continued-by-contributor/store",
+        "--output",
+        "{output}"
+      ],
+      "command": "restore",
+      "description": "A continuation signed by a device with a contribute grant but without manage is an invalid revision: the fork stays (23) and the revision above the head is a gap (21), which takes precedence.",
+      "expect": {
+        "exit": 21,
+        "stdoutContains": "conflicting histories"
+      },
+      "name": "history-fork-continued-by-contributor"
     },
     {
       "args": [
@@ -576,8 +593,85 @@
         "exit": 10
       },
       "name": "kit-wrong-passphrase"
+    },
+    {
+      "name": "browser-restore-all",
+      "description": "A vault written by the browser build: every file, retained version and trashed file restores with exact bytes.",
+      "command": "restore",
+      "args": [
+        "--key-file",
+        "archives/browser-history/vault.kit",
+        "--source",
+        "archives/browser-history/store",
+        "--output",
+        "{output}",
+        "--include-trash"
+      ],
+      "expect": {
+        "exit": 0,
+        "files": {
+          "Archive/todo.md": "edd978a6f89c97ea5d1ce1a5ab4611c64ad843ce0d4f8171cfd330dbe4699249",
+          "Camera/beach.jpg": "9c8384fe0668ade72e3e2e12df28b85654d6132d42028aae01a77f1a6b152408",
+          "Camera/empty.txt": "af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262",
+          "Archive/todo (rev 3).md": "0817d1e287ac0aea0a61ff82fd37e5a79e9e2fb051ab7bd8813ced7e937a75e0",
+          "Restored trash/Ünïcödé café.txt": "ad0ef46cc6627bda2893c0f05bc388a2305f700d2e6d2b52c163546c2bacd018",
+          "restore-name-map.json": null
+        }
+      }
+    },
+    {
+      "name": "browser-restore-current-only",
+      "description": "Current versions of a browser-written vault, without trash.",
+      "command": "restore",
+      "args": [
+        "--key-file",
+        "archives/browser-history/vault.kit",
+        "--source",
+        "archives/browser-history/store",
+        "--output",
+        "{output}",
+        "--current-only"
+      ],
+      "expect": {
+        "exit": 0,
+        "files": {
+          "Archive/todo.md": "edd978a6f89c97ea5d1ce1a5ab4611c64ad843ce0d4f8171cfd330dbe4699249",
+          "Camera/beach.jpg": "9c8384fe0668ade72e3e2e12df28b85654d6132d42028aae01a77f1a6b152408",
+          "Camera/empty.txt": "af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262"
+        }
+      }
+    },
+    {
+      "name": "browser-verify-full",
+      "description": "Every byte of a browser-written vault authenticates.",
+      "command": "verify",
+      "args": [
+        "--key-file",
+        "archives/browser-history/vault.kit",
+        "--source",
+        "archives/browser-history/store",
+        "--full"
+      ],
+      "expect": {
+        "exit": 0
+      }
+    },
+    {
+      "name": "browser-list",
+      "description": "The catalog of a browser-written vault lists without fetching originals.",
+      "command": "list",
+      "args": [
+        "--key-file",
+        "archives/browser-history/vault.kit",
+        "--source",
+        "archives/browser-history/store"
+      ],
+      "expect": {
+        "exit": 0,
+        "stdoutContains": "beach.jpg"
+      }
     }
   ],
   "format": "drive-reader-fixtures/1",
-  "note": "Paths are relative to this file. Run each case with the reader named by the reader field of the case, from the directory of this file; {output} is a fresh empty directory. expect.files lists every regular file below {output}, except the .drive-restore journal folder, with its BLAKE3 digest."
+  "note": "Paths are relative to this file. Run each case with every reader, from the directory of this file; {output} is a fresh empty directory. expect.files lists every regular file below {output}, except the .drive-restore journal folder, with its BLAKE3 digest."
 }

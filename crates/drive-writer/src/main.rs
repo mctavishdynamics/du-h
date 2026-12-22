@@ -9,12 +9,13 @@ use age::secrecy::SecretString;
 use clap::{Args, Parser, Subcommand};
 use drive_archive::catalog::NodeKind;
 use drive_archive::kit::{Kit, KitFile};
-use drive_archive::model::{OpKind, Operation, FLAG_SYSTEM};
-use drive_archive::{crypto, ArchiveError, Id};
+use drive_archive::model::FLAG_SYSTEM;
+use drive_archive::{ArchiveError, Id};
 use drive_recover::destnames::CollisionPolicy;
 use drive_recover::restore::RestoreOptions;
-use drive_writer::state::{self, DeviceState, RecoveryStatus};
-use drive_writer::{create_vault, Session, PROBE_NAME, SYSTEM_FOLDER_NAME};
+use drive_writer::state::{self, RecoveryStatus};
+use drive_writer::upload::NativeUpload;
+use drive_writer::{create_vault, Session, PROBE_NAME};
 
 const UNREVIEWED: &str = "The protocol of this drive has not had its external review. Keep another copy of irreplaceable files.";
 
@@ -147,13 +148,16 @@ fn run(cli: Cli) -> Result<(), ArchiveError> {
         );
     }
     let passphrase = unlock(device)?;
-    let loaded = DeviceState::load(&state_path, passphrase.clone())?;
-    let mut session = Session::open(&store, loaded)?;
+    let loaded = state::load(&state_path, passphrase.clone())?;
+    let mut session = drive_writer::open(&store, loaded)?;
     let result = command(&mut session, cli.command, &store);
     // The last verified head is kept even when the command failed later.
-    session
-        .state
-        .save(&state_path, passphrase, device.unlock_work_factor)?;
+    state::save(
+        &session.state,
+        &state_path,
+        passphrase,
+        device.unlock_work_factor,
+    )?;
     if session.state.status != RecoveryStatus::RecoveryReady {
         eprintln!("note: recovery is not ready. Export the kit, reopen it and run verify-kit.");
     }
@@ -183,7 +187,12 @@ fn create(
     let passphrase = unlock(device)?;
     let created = create_vault(store, label)?;
     let mut st = created.state;
-    st.save(state_path, passphrase.clone(), device.unlock_work_factor)?;
+    state::save(
+        &st,
+        state_path,
+        passphrase.clone(),
+        device.unlock_work_factor,
+    )?;
     println!("created vault {} with revision 1", st.vault_id);
     let kit_pass = kit_pass.map(state::read_passphrase_file).transpose()?;
     let text = created.kit.render(kit_pass, device.unlock_work_factor);
@@ -206,7 +215,7 @@ fn create(
         .and_then(|_| file.sync_all())
         .map_err(|e| ArchiveError::access(e.to_string()))?;
     st.status = RecoveryStatus::KitExported;
-    st.save(state_path, passphrase, device.unlock_work_factor)?;
+    state::save(&st, state_path, passphrase, device.unlock_work_factor)?;
     println!("exported the recovery kit to {}", kit_out.display());
     println!("No operator or support person can restore your files without this kit or an enrolled device.");
     println!(
@@ -350,39 +359,13 @@ fn verify_kit(
             protected.unlock(p)?
         }
     };
-    if kit.vault_id != s.state.vault() || hex::encode(kit.trust_anchor) != s.state.trust_anchor {
-        return Err(ArchiveError::wrong_key("this kit belongs to another vault"));
-    }
-    let challenge = Id::random();
-    let recipient = crypto::Recipient::parse(&s.state.recovery_recipient)?;
-    let sealed = crypto::seal(&challenge.0, &[&recipient]);
-    let opened = crypto::open(&sealed, &[&kit.recovery_identity], 64)?;
-    if opened.as_slice() != challenge.0 {
-        return Err(ArchiveError::wrong_key(
-            "the kit did not decrypt the challenge",
-        ));
-    }
+    s.check_kit(&kit)?;
     println!("the kit opens this vault and decrypted a fresh challenge");
 
     // The probe version in the reserved system area.
-    let probe_bytes = format!("recovery probe of vault {}\n", s.state.vault_id).into_bytes();
-    let path = format!("/{SYSTEM_FOLDER_NAME}/{PROBE_NAME}");
-    if s.catalog.lookup(&path).is_none() {
-        let staged = s.stage_bytes(
-            &probe_bytes,
-            drive_writer::now() as i64 * 1_000_000_000,
-            PROBE_NAME,
-        )?;
-        let id = Id::random();
-        let mut op = Operation::new(OpKind::CreateFile, id);
-        op.parent_id = Some(s.state.system());
-        op.name = Some(PROBE_NAME.as_bytes().to_vec());
-        op.version_id = Some(staged.version_id);
-        op.manifest_digest = Some(staged.manifest_digest);
-        op.flags = FLAG_SYSTEM;
-        s.commit(vec![op], &[staged])?;
-        s.state.probe_node = Some(id.hex());
-    }
+    s.ensure_probe()?;
+    let path = Session::probe_path();
+    let probe_bytes = s.probe_bytes();
 
     let common = drive_recover::CommonOptions {
         key_file: kit_path.to_path_buf(),

@@ -15,9 +15,10 @@ use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine;
 use drive_archive::archive::Archive;
 use drive_archive::catalog::{Catalog, KeyRing, Node, NodeKind};
-use drive_archive::history::{BranchSelector, History};
+use drive_archive::history::History;
 use drive_archive::kit::{self, Kit, KitFile};
-use drive_archive::model::{Checkpoint, ManifestSecret};
+use drive_archive::model::ManifestSecret;
+use drive_archive::recover::{self, finding_of, Finding, Findings};
 use drive_archive::source::{LocalDir, Source};
 use drive_archive::{ArchiveError, Digest, ErrorKind};
 
@@ -47,14 +48,11 @@ pub struct Opened {
 }
 
 pub fn kind_outcome(kind: ErrorKind) -> Outcome {
-    match kind {
-        ErrorKind::WrongKey => Outcome::WrongKey,
-        ErrorKind::Access => Outcome::InsufficientAccess,
-        ErrorKind::Unsupported => Outcome::UnsupportedFormat,
-        ErrorKind::Missing => Outcome::MissingObjects,
-        ErrorKind::Authentication | ErrorKind::Malformed => Outcome::DamagedCiphertext,
-        ErrorKind::Invalid => Outcome::ConflictingHistories,
-    }
+    outcomes_of(Findings {
+        items: vec![(finding_of(kind), String::new())],
+    })
+    .items[0]
+        .0
 }
 
 /// Reads the kit from a file path. Key material is never accepted as
@@ -126,7 +124,6 @@ pub fn open_sources(specs: &[String]) -> Result<Vec<Box<dyn Source>>, (Outcome, 
 /// Discovers and verifies the vault of the kit across the sources, and
 /// replays its catalog.
 pub fn open(opts: &CommonOptions) -> Result<Opened, Outcomes> {
-    let mut outcomes = Outcomes::default();
     let fail = |o: Outcome, m: String| {
         let mut outs = Outcomes::default();
         outs.add(o, m);
@@ -135,285 +132,50 @@ pub fn open(opts: &CommonOptions) -> Result<Opened, Outcomes> {
     let kit =
         read_kit(&opts.key_file, opts.passphrase_file.as_deref()).map_err(|(o, m)| fail(o, m))?;
     let sources = open_sources(&opts.sources).map_err(|(o, m)| fail(o, m))?;
-    let archive = match Archive::load(sources, kit.vault_id, &kit.trust_anchor) {
-        Ok(a) => a,
-        Err(f) => {
-            let mut outs = Outcomes::default();
-            for p in &f.problems {
-                if p.kind == ErrorKind::Unsupported {
-                    outs.add(
-                        Outcome::UnsupportedFormat,
-                        format!("{}: {}", p.key, p.message),
-                    );
-                }
-            }
-            outs.add(kind_outcome(f.error.kind), f.error.message);
-            return Err(outs);
-        }
+    let checkpoint = match &opts.checkpoint {
+        Some(path) => Some(std::fs::read(path).map_err(|e| {
+            fail(
+                Outcome::Usage,
+                format!("cannot read the checkpoint {}: {e}", path.display()),
+            )
+        })?),
+        None => None,
     };
-    let pinned = archive.bootstrap.recovery_recipient.clone();
-    for p in &archive.problems {
-        if p.kind == ErrorKind::Unsupported {
-            outcomes.add(
-                Outcome::UnsupportedFormat,
-                format!("{} in {}: {}", p.key, p.source, p.message),
-            );
-        }
-        if p.kind == ErrorKind::Access {
-            outcomes.add(
-                Outcome::InsufficientAccess,
-                format!("{}: {}", p.source, p.message),
-            );
-        }
-    }
-
-    let selector = match &opts.branch {
-        Some(prefix) => BranchSelector::Digest(prefix.clone()),
-        None => BranchSelector::None,
+    let options = recover::Options {
+        branch: opts.branch.clone(),
+        revision: opts.revision,
+        checkpoint: checkpoint.as_deref(),
     };
-    let history = archive.history(&selector);
-
-    // The kit must open its recovery epoch: its recipient is the one that
-    // the history pins for that epoch.
-    let state = history
-        .head()
-        .map(|h| &h.state)
-        .unwrap_or(&history.nodes[0].state);
-    let kit_recipient = kit.recovery_identity.recipient().text();
-    let epoch_pin = state.recovery_pins.get(&kit.recovery_epoch).cloned().or(
-        if kit.recovery_epoch == archive.bootstrap.recovery_epoch {
-            Some(pinned)
-        } else {
-            None
-        },
-    );
-    if epoch_pin.as_deref() != Some(kit_recipient.as_str()) {
-        outcomes.add(
-            Outcome::WrongKey,
-            format!(
-                "the kit does not open recovery epoch {} of this vault",
-                kit.recovery_epoch
-            ),
-        );
-        return Err(outcomes);
-    }
-
-    if history.unresolved_fork {
-        let branches: Vec<String> = history
-            .branches
-            .iter()
-            .filter(|b| !b.abandoned)
-            .map(|b| {
-                format!(
-                    "revision {} ({}) from revision {}",
-                    b.head_number,
-                    b.head_digest.short(),
-                    b.fork_point
-                )
-            })
-            .collect();
-        outcomes.add(
-            Outcome::ConflictingHistories,
-            format!(
-                "the history forks into {}; select one with --branch <digest prefix>",
-                branches.join(" and ")
-            ),
-        );
-    }
-    if history.chain.is_empty() && !history.unresolved_fork {
-        outcomes.add(
-            Outcome::MissingRevision,
-            "no revision after the bootstrap verifies",
-        );
-    }
-    if history.has_gap() {
-        outcomes.add(
-            Outcome::MissingRevision,
-            format!(
-                "records name revision {}, but the history verifies only to revision {}",
-                history.highest_found,
-                history
-                    .branches
-                    .iter()
-                    .map(|b| b.head_number)
-                    .max()
-                    .unwrap_or(0)
-            ),
-        );
-    }
-    for r in &history.rejected {
-        let o = match r.kind {
-            ErrorKind::Unsupported => Outcome::UnsupportedFormat,
-            _ => Outcome::DamagedCiphertext,
-        };
-        // A rejected record matters only when no valid record replaces it.
-        let replaced = history.nodes.iter().any(|n| n.number == r.number);
-        if !replaced {
-            outcomes.add(
-                o,
-                format!(
-                    "revision {} ({}) does not verify: {}",
-                    r.number,
-                    r.digest.short(),
-                    r.reason
-                ),
-            );
-        }
-    }
-
-    let mut keyring = KeyRing::default();
-    keyring
-        .recovery
-        .push((kit.recovery_epoch, kit.recovery_identity.clone_identity()));
-    if let Some(upto) = opts.revision {
-        if upto > history.head_number() {
-            outcomes.add(
-                Outcome::MissingRevision,
-                format!(
-                    "revision {upto} is not in the verified history (head {})",
-                    history.head_number()
-                ),
-            );
-        }
-    }
-    let (catalog, stop) = archive.catalog(&history, &keyring, opts.revision);
-    if let Some(stop) = stop {
-        let o = match stop.error.kind {
-            ErrorKind::WrongKey => Outcome::WrongKey,
-            ErrorKind::Unsupported => Outcome::UnsupportedFormat,
-            ErrorKind::Invalid => Outcome::MissingRevision,
-            _ => Outcome::DamagedCiphertext,
-        };
-        outcomes.add(
-            o,
-            format!(
-                "history stops before revision {}: {}",
-                stop.revision, stop.error.message
-            ),
-        );
-    }
-
-    let freshness = freshness(
-        &archive,
-        &history,
-        opts.checkpoint.as_deref(),
-        &mut outcomes,
-    );
+    let opened = recover::open(kit, sources, &options).map_err(outcomes_of)?;
     Ok(Opened {
-        kit,
-        archive,
-        history,
-        catalog,
-        keyring,
-        freshness,
-        outcomes,
+        outcomes: outcomes_of(opened.findings),
+        kit: opened.kit,
+        archive: opened.archive,
+        history: opened.history,
+        catalog: opened.catalog,
+        keyring: opened.keyring,
+        freshness: opened.freshness,
     })
 }
 
-/// The freshness claim: the latest visible verified revision, unless a
-/// checkpoint with enough witness cosignatures proves more.
-fn freshness(
-    archive: &Archive,
-    history: &History,
-    checkpoint: Option<&Path>,
-    outcomes: &mut Outcomes,
-) -> String {
-    let head = history.head_number();
-    let basic = format!(
-        "latest visible verified revision {head} in the given sources; freshness unverified"
-    );
-    let Some(path) = checkpoint else { return basic };
-    let bytes = match std::fs::read(path) {
-        Ok(b) => b,
-        Err(e) => {
-            outcomes.add(
-                Outcome::Usage,
-                format!("cannot read the checkpoint {}: {e}", path.display()),
-            );
-            return basic;
-        }
-    };
-    let opened = match Checkpoint::open(&bytes) {
-        Ok(c) => c,
-        Err(e) => {
-            outcomes.add(
-                Outcome::DamagedCiphertext,
-                format!("the checkpoint does not verify: {e}"),
-            );
-            return basic;
-        }
-    };
-    let c = &opened.checkpoint;
-    if c.vault_id != archive.bootstrap.vault_id {
+/// The reader outcome of each finding.
+fn outcomes_of(findings: Findings) -> Outcomes {
+    let mut outcomes = Outcomes::default();
+    for (f, reason) in findings.items {
         outcomes.add(
-            Outcome::ConflictingHistories,
-            "the checkpoint names another vault",
+            match f {
+                Finding::WrongKey => Outcome::WrongKey,
+                Finding::InsufficientAccess => Outcome::InsufficientAccess,
+                Finding::UnsupportedFormat => Outcome::UnsupportedFormat,
+                Finding::MissingObjects => Outcome::MissingObjects,
+                Finding::MissingRevision => Outcome::MissingRevision,
+                Finding::DamagedCiphertext => Outcome::DamagedCiphertext,
+                Finding::ConflictingHistories => Outcome::ConflictingHistories,
+            },
+            reason,
         );
-        return basic;
     }
-    // The checkpoint signer must be an owner device of this history.
-    let state = history
-        .head()
-        .map(|h| &h.state)
-        .unwrap_or(&history.nodes[0].state);
-    let signer_ok = state.grants.values().any(|g| {
-        g.grant.device_id == c.signer_device
-            && g.grant.device_signing_key == opened.signer_key
-            && g.grant.capabilities & drive_archive::model::caps::MANAGE != 0
-    });
-    if !signer_ok {
-        outcomes.add(
-            Outcome::DamagedCiphertext,
-            "the checkpoint is not signed by an owner device of this vault",
-        );
-        return basic;
-    }
-    if c.number > head {
-        outcomes.add(
-            Outcome::MissingRevision,
-            format!(
-                "a checkpoint signed at {} shows revision {}, but the sources hold only revision {head}: they lag or replay an old head",
-                kit::format_time(c.time),
-                c.number
-            ),
-        );
-        return basic;
-    }
-    let on_chain = history
-        .chain
-        .iter()
-        .map(|&i| &history.nodes[i])
-        .find(|n| n.number == c.number);
-    if on_chain.map(|n| n.digest) != Some(c.digest) {
-        outcomes.add(
-            Outcome::ConflictingHistories,
-            format!(
-                "the checkpoint names another revision {} than the verified history",
-                c.number
-            ),
-        );
-        return basic;
-    }
-    let witnesses = &state.witness_keys;
-    let k = opened
-        .cosigners
-        .iter()
-        .filter(|key| witnesses.contains(key))
-        .count() as u64;
-    let n = witnesses.len() as u64;
-    match state.witness_policy {
-        Some((_, t)) if k >= t && t > 0 => format!(
-            "verified current as of revision {}, cosigned by {k} of {n} at {}{}",
-            c.number,
-            kit::format_time(c.time),
-            if head > c.number { format!("; revision {head} is newer and verified") } else { String::new() }
-        ),
-        _ => format!(
-            "checkpoint of revision {} at {} has {k} of {n} witness cosignatures; freshness unverified; {basic}",
-            c.number,
-            kit::format_time(c.time)
-        ),
-    }
+    outcomes
 }
 
 // ---------------------------------------------------------------------------

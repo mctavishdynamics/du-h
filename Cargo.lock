@@ -440,6 +440,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "drive-client"
+version = "0.1.0"
+dependencies = [
+ "age",
+ "blake3",
+ "drive-archive",
+ "hex",
+ "serde",
+ "serde_json",
+ "zeroize",
+]
+
+[[package]]
 name = "drive-recover"
 version = "0.1.0"
 dependencies = [
@@ -455,6 +468,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "drive-web"
+version = "0.1.0"
+dependencies = [
+ "age",
+ "base64 0.22.1",
+ "blake3",
+ "drive-archive",
+ "drive-client",
+ "getrandom",
+ "hex",
+ "serde_json",
+]
+
+[[package]]
 name = "drive-writer"
 version = "0.1.0"
 dependencies = [
@@ -463,6 +490,7 @@ dependencies = [
  "blake3",
  "clap",
  "drive-archive",
+ "drive-client",
  "drive-recover",
  "hex",
  "rpassword",

@@ -11,6 +11,7 @@ pub mod catalog;
 pub mod crypto;
 pub mod encoding;
 pub mod error;
+pub mod freshness;
 pub mod history;
 pub mod ids;
 pub mod kit;
@@ -18,6 +19,7 @@ pub mod layout;
 pub mod model;
 pub mod names;
 pub mod record;
+pub mod recover;
 pub mod source;
 
 pub use error::{ArchiveError, ErrorKind};

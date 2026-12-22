@@ -25,6 +25,20 @@ recipients in their text form (`age1...`). Every key is generated on a client.
 
 The algorithm identifier string of version 1 is `age-v1-x25519;ed25519;blake3`.
 
+**Strict signature rules.** A signature (R, S) by key A on message M is valid only
+when all of these hold, and a reader refuses it otherwise:
+
+1. A and R are canonical point encodings: the y coordinate is below p = 2^255 − 19.
+2. Neither A nor R is a point of small order (order dividing 8).
+3. S, read as a little-endian integer, is below the group order L.
+4. The encoding of [S]B − [k]A equals R, where k = SHA-512(R ‖ A ‖ M) mod L
+   (the cofactorless equation).
+
+Plain RFC 8032 verification accepts some signatures that these rules refuse, such
+as the identity point as both key and R with S = 0, which verifies for every
+message. These rules are ed25519-dalek's `verify_strict` with a canonical key check
+added.
+
 ## 2. Storage layout
 
 A storage root holds three areas. These prefixes freeze with the format.
@@ -231,6 +245,9 @@ digest is that revision.
 
 1 abandoned head number (u64), 2 abandoned head digest (digest).
 
+Only an owner device resolves a fork: a revision that carries a continuation is
+valid only when its signer holds the manage capability (section 7, rule 3).
+
 ### 6.4 Revision body (encrypted)
 
 | Tag | Field | Form |
@@ -292,10 +309,10 @@ the rest of the revision applies.
      grant for the vault scope whose device id and signing key equal the signer,
      recorded at or before n+1, not revoked before n+1 (a revocation recorded in
      revision r invalidates records after r), and not expired;
-   - hold the manage capability if it has authority entries.
+   - hold the manage capability if it has authority entries or a continuation.
 4. The verified revisions form a tree below the bootstrap. Each leaf is a branch head.
    A head is **abandoned** when a revision on any branch carries a continuation that
-   names its digest. One remaining head is the history. Several remaining heads are a
+   names its number and digest. One remaining head is the history. Several remaining heads are a
    **fork**: a reader stops and reports every branch, unless the owner names one.
    A reader never picks a branch by length or object time.
 5. A record that names a revision number above the highest verified branch head is a
@@ -443,22 +460,72 @@ never replaces a stored name.
 | 30 | incomplete restore |
 | 31 | destination problem |
 
-When several apply, the exit code is the first in this list.
+Exit 0 means that no other outcome applies. When several outcomes apply, the exit
+code is the one that comes first in this list: 2, then 10, 11, 12, 20, 21, 22, 23,
+30 and 31.
 
 ## 15. Restore output
 
+- A restore of one path (`--path`) writes the selected folder or file at the output
+  root under its own name.
 - Retained versions restore next to the current version as `<base> (rev N)<ext>`,
-  where N is the revision that committed the version and `<ext>` starts at the last
-  period that is not the first character.
+  where N is the revision that first committed the version, also when a version
+  restore made it current again later, and `<ext>` starts at the last period that is
+  not the first character: `a.tar.gz` gives `a.tar (rev 3).gz`.
 - Trash restores into `Restored trash/` at the output root.
 - Names that collide on the destination, or break its rules, get written names:
   under Windows rules each of `< > : " / \ | ? *` and controls 1–31 becomes `_`; a
-  trailing period or space becomes `_`; a reserved base name (`CON PRN AUX NUL
+  final character that is a period or a space becomes `_` (only that character); a reserved base name (`CON PRN AUX NUL
   COM1-9 LPT1-9` and the superscript forms `¹ ² ³`, compared case-insensitively before
   the first period) gets `_` appended. A remaining collision gets ` ~N` before the
   extension, with the smallest free N. Entries are processed in the order of their
   stored name bytes.
-- `restore-name-map.json` at the output root lists every mapped entry with the
-  original name bytes in base64.
+- Forcing Windows rules on a destination also makes its names case-insensitive and
+  normalization-insensitive: two entries collide when their collision keys (section
+  13) are equal. Collisions inside the restored set always get ` ~N`. A collision
+  with an entry that already exists in the output follows the collision policy,
+  which skips by default.
+- `restore-name-map.json` at the output root lists every entry whose written path is
+  not its original name, retained versions and restored trash included. It is
+  written only when it has entries:
+
+  ```json
+  {
+    "format": "drive-restore-name-map/1",
+    "entries": [
+      {
+        "writtenPath": "Documents/notes (rev 15).md",
+        "originalName": "notes.md",
+        "originalNameBase64": "bm90ZXMubWQ=",
+        "reason": "retained version from revision 15"
+      }
+    ]
+  }
+  ```
+
+  `writtenPath` is relative to the output root with `/` between names.
+  `originalName` is the stored name, with invalid UTF-8 replaced, and
+  `originalNameBase64` holds its exact bytes. `reason` is free text. Readers may add
+  other fields.
 - `.drive-restore/journal` records the probe, the durable segments and the finished
   entries. Its form belongs to each reader and is not part of this format.
+
+## 16. Reader interface
+
+The conformance fixtures run every reader with the same arguments, so these
+conventions are part of conformance.
+
+- `--key-file <file>` names the kit. Key material is never accepted as an argument
+  or an environment variable.
+- `--passphrase-file <file>` holds the passphrase of a protected kit on its first
+  line, without the line ending. Without it, a reader asks on the terminal. A reader
+  that has no terminal exits with 2.
+- `--source <dir>` is repeatable. Each source is a storage root or a replica of one.
+- `--branch <hex>` follows, at a fork, the branch whose path from the bootstrap holds
+  a revision whose digest starts with these hex digits. The fixtures use 16 digits.
+- `--checkpoint <file>` names a saved head checkpoint (section 11).
+- The name key version names Unicode 16.0.0. NFC is stable, so the NFC tables of a
+  later Unicode version give the same result for every character assigned in 16.0.0.
+  Case folding uses the simple (C and S) mappings of CaseFolding.txt of 16.0.0
+  exactly, never a full fold or a platform's case-insensitive comparison.
+

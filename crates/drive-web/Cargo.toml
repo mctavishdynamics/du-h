@@ -1,0 +1,22 @@
+[package]
+name = "drive-web"
+description = "The browser build of the client core: a WebAssembly module with a JSON call interface, used by the browser writer and the browser reader."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+drive-archive = { path = "../drive-archive" }
+drive-client = { path = "../drive-client" }
+age.workspace = true
+base64.workspace = true
+blake3.workspace = true
+hex.workspace = true
+serde_json.workspace = true
+
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+getrandom = { workspace = true, features = ["custom"] }

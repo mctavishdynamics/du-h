@@ -55,6 +55,14 @@ impl SigningKey {
 pub fn verify(public_key: &[u8; 32], message: &[u8], signature: &[u8; 64]) -> Result<()> {
     let key = ed25519_dalek::VerifyingKey::from_bytes(public_key)
         .map_err(|_| ArchiveError::auth("signature key is not a valid Ed25519 key"))?;
+    // Strict rules (format section 1): the key is a canonical encoding.
+    // verify_strict refuses small-order keys and R, and S >= L; a
+    // non-canonical R never equals the recomputed one.
+    if key.to_edwards().compress().to_bytes() != *public_key {
+        return Err(ArchiveError::auth(
+            "signature key is not a canonical Ed25519 encoding",
+        ));
+    }
     let sig = ed25519_dalek::Signature::from_bytes(signature);
     key.verify_strict(message, &sig)
         .map_err(|_| ArchiveError::auth("signature does not verify"))
@@ -244,5 +252,36 @@ mod tests {
         let sig = key.sign(b"msg");
         verify(&key.public(), b"msg", &sig).unwrap();
         assert!(verify(&key.public(), b"msh", &sig).is_err());
+    }
+
+    #[test]
+    fn strict_signatures_refuse_small_order_and_non_canonical_keys() {
+        // The identity point as key and R with S = 0 satisfies the plain
+        // equation for every message.
+        let mut identity = [0u8; 32];
+        identity[0] = 1;
+        let mut sig = [0u8; 64];
+        sig[..32].copy_from_slice(&identity);
+        assert!(verify(&identity, b"any message", &sig).is_err());
+
+        // y = p + 2 non-canonically encodes the point with y = 2, if any;
+        // either way the encoding is refused.
+        let mut non_canonical = [0xffu8; 32];
+        non_canonical[0] = 0xed + 2;
+        non_canonical[31] = 0x7f;
+        assert!(verify(&non_canonical, b"m", &[0u8; 64]).is_err());
+        let mut canonical = [0u8; 32];
+        canonical[0] = 2;
+        if let Ok(k) = ed25519_dalek::VerifyingKey::from_bytes(&canonical) {
+            // The non-canonical form decodes to the same point, yet fails.
+            assert_eq!(
+                ed25519_dalek::VerifyingKey::from_bytes(&non_canonical)
+                    .map(|n| n.to_edwards())
+                    .ok(),
+                Some(k.to_edwards())
+            );
+            let e = verify(&non_canonical, b"m", &[0u8; 64]).unwrap_err();
+            assert!(e.message.contains("canonical"), "{}", e.message);
+        }
     }
 }

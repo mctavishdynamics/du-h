@@ -1,0 +1,611 @@
+//! Vault creation and the session of one device: the verified history and
+//! catalog that it sees, and the catalog changes that it signs.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use drive_archive::archive::Archive;
+use drive_archive::catalog::{Catalog, KeyRing, NodeKind};
+use drive_archive::crypto::{Identity, SigningKey};
+use drive_archive::history::{BranchSelector, History};
+use drive_archive::kit::Kit;
+use drive_archive::model::{
+    caps, AuthorityChange, Bootstrap, CatalogKeyEnvelope, Continuation, Envelope, Grant, OpKind,
+    Operation, RecipientKind, Revision, RevisionBody, SignedAuthority, StorageRoot, FLAG_SYSTEM,
+};
+use drive_archive::{crypto, layout, names, ArchiveError, Digest, Id, FORMAT_VERSION};
+
+use crate::state::{DeviceState, Keys, RecoveryStatus};
+use crate::store::Store;
+use crate::{Clock, Result, PROBE_NAME, SYSTEM_FOLDER_NAME};
+
+/// What vault creation returns.
+pub struct Created {
+    pub state: DeviceState,
+    pub kit: Kit,
+}
+
+/// Creates a vault in a store: generates every key on this client, signs
+/// the bootstrap and the first revision, and returns the kit. The kit is
+/// not yet exported; the caller writes it where the owner chooses.
+pub fn create_vault(store: &dyn Store, device_label: &str, clock: Clock) -> Result<Created> {
+    let vault_id = Id::random();
+    let owner = SigningKey::generate();
+    let device = SigningKey::generate();
+    let device_unwrap = Identity::generate();
+    let recovery = Identity::generate();
+    let scope_access = Identity::generate();
+    let catalog = Identity::generate();
+    let scope_id = Id::random();
+    let device_id = Id::random();
+    let grant_id = Id::random();
+    let root = Id::random();
+    let system = Id::random();
+    let first_revision = Id::random();
+    let created_at = clock();
+    let recovery_epoch = 1;
+    let access_epoch = 1;
+
+    let bootstrap = Bootstrap {
+        vault_id,
+        trust_anchor: owner.public(),
+        recovery_recipient: recovery.recipient().text(),
+        recovery_epoch,
+        archive_format: FORMAT_VERSION as u64,
+        first_revision_id: first_revision,
+        name_key_version: names::NAME_KEY_VERSION.into(),
+        created_at,
+    };
+    let bootstrap_bytes = bootstrap.seal(&owner);
+    let bootstrap_digest = Digest::of(&bootstrap_bytes);
+
+    let label = crypto::seal(device_label.as_bytes(), &[&catalog.recipient()]);
+    let grant = Grant {
+        vault_id,
+        grant_id,
+        device_id,
+        device_signing_key: device.public(),
+        device_unwrap_recipient: device_unwrap.recipient().text(),
+        scope_id,
+        capabilities: caps::ALL,
+        access_epoch,
+        expiry_revision: 0,
+        expiry_time: 0,
+        label,
+    };
+    let authority = vec![
+        SignedAuthority::sign(AuthorityChange::Grant(grant), &owner),
+        SignedAuthority::sign(
+            AuthorityChange::RecoveryPin {
+                vault_id,
+                recovery_epoch,
+                recipient: recovery.recipient().text(),
+            },
+            &owner,
+        ),
+    ];
+    let catalog_keys = vec![
+        CatalogKeyEnvelope {
+            scope_id,
+            access_epoch,
+            envelope: Envelope::wrap(
+                &catalog,
+                RecipientKind::Recovery,
+                recovery_epoch,
+                &recovery.recipient(),
+            ),
+        },
+        CatalogKeyEnvelope {
+            scope_id,
+            access_epoch,
+            envelope: Envelope::wrap(
+                &catalog,
+                RecipientKind::ScopeAccess,
+                access_epoch,
+                &scope_access.recipient(),
+            ),
+        },
+    ];
+    let mut root_op = Operation::new(OpKind::CreateRoot, root);
+    root_op.mtime_ns = Some(created_at as i64 * 1_000_000_000);
+    let mut system_op = Operation::new(OpKind::CreateFolder, system);
+    system_op.parent_id = Some(root);
+    system_op.name = Some(SYSTEM_FOLDER_NAME.as_bytes().to_vec());
+    system_op.flags = FLAG_SYSTEM;
+    let body = RevisionBody {
+        operations: vec![root_op, system_op],
+        storage_roots: vec![StorageRoot {
+            target_id: Id::random(),
+            kind: store.kind().into(),
+            location_hint: store.location(),
+        }],
+    };
+    let revision = Revision {
+        vault_id,
+        revision_id: first_revision,
+        number: 1,
+        predecessor: bootstrap_digest,
+        operation_ids: vec![Id::random()],
+        reservation_id: Id::ZERO,
+        signer_device: device_id,
+        scope_id,
+        access_epoch,
+        recovery_epoch,
+        manifest_digests: Vec::new(),
+        authority,
+        catalog_keys,
+        continuation: None,
+        created_at,
+        body: crypto::seal(&body.encode(), &[&catalog.recipient()]),
+    };
+    let revision_bytes = revision.seal(&device);
+    let revision_digest = Digest::of(&revision_bytes);
+
+    store.put(&layout::bootstrap_key(&vault_id), &bootstrap_bytes)?;
+    store.put(&layout::new_record_key(&vault_id), &revision_bytes)?;
+
+    let state = DeviceState {
+        vault_id: vault_id.hex(),
+        device_id: device_id.hex(),
+        device_label: device_label.into(),
+        grant_id: grant_id.hex(),
+        scope_id: scope_id.hex(),
+        root_node: root.hex(),
+        system_folder: system.hex(),
+        access_epoch,
+        recovery_epoch,
+        recovery_recipient: recovery.recipient().text(),
+        trust_anchor: hex::encode(owner.public()),
+        owner_seed: hex::encode(*owner.seed()),
+        device_seed: hex::encode(*device.seed()),
+        device_unwrap: age::secrecy::ExposeSecret::expose_secret(&device_unwrap.secret())
+            .to_string(),
+        scope_access: age::secrecy::ExposeSecret::expose_secret(&scope_access.secret()).to_string(),
+        catalog_key: age::secrecy::ExposeSecret::expose_secret(&catalog.secret()).to_string(),
+        last_head_number: 1,
+        last_head_digest: revision_digest.hex(),
+        last_verified_at: created_at,
+        status: RecoveryStatus::Created,
+        probe_node: None,
+    };
+    let kit = Kit {
+        vault_id,
+        trust_anchor: owner.public(),
+        recovery_epoch,
+        recovery_identity: recovery,
+        archive_formats: vec![FORMAT_VERSION as u64],
+        location_hints: vec![store.location()],
+        created_at,
+    };
+    Ok(Created { state, kit })
+}
+
+/// A staged version: its manifest is in the store, and a revision that
+/// binds its digest will commit it.
+#[derive(Clone, Debug)]
+pub struct StagedVersion {
+    pub version_id: Id,
+    pub manifest_digest: Digest,
+}
+
+/// An open vault: the verified history and catalog that this device sees.
+pub struct Session {
+    pub store: Arc<dyn Store>,
+    pub clock: Clock,
+    pub state: DeviceState,
+    pub keys: Keys,
+    pub archive: Archive,
+    pub history: History,
+    pub catalog: Catalog,
+    /// Upload parameters. Production uses the format defaults.
+    pub segment_bytes: usize,
+    pub window_bytes: u64,
+}
+
+impl Session {
+    /// Opens the vault and verifies every revision from the last verified
+    /// head to the head in the store.
+    pub fn open(store: Arc<dyn Store>, state: DeviceState, clock: Clock) -> Result<Self> {
+        let keys = state.keys()?;
+        let source = store.source()?;
+        let trust_anchor: [u8; 32] = hex::decode(&state.trust_anchor)
+            .ok()
+            .and_then(|b| b.try_into().ok())
+            .ok_or_else(|| ArchiveError::malformed("state trust anchor"))?;
+        let archive =
+            Archive::load(vec![source], state.vault(), &trust_anchor).map_err(|f| f.error)?;
+        let history = archive.history(&BranchSelector::None);
+        if history.unresolved_fork {
+            return Err(ArchiveError::invalid(
+                "the history of this vault forks; writing stops until an owner resolves the fork with a continuation",
+            ));
+        }
+        let head = history
+            .head()
+            .ok_or_else(|| ArchiveError::invalid("no revision of this vault verifies"))?;
+        // A smaller head, or one that does not extend the last verified
+        // head, is an error and never a state to fall back to.
+        let extends = history
+            .chain
+            .iter()
+            .map(|&i| &history.nodes[i])
+            .any(|n| n.number == state.last_head_number && n.digest == state.head_digest());
+        if head.number < state.last_head_number || !extends {
+            return Err(ArchiveError::invalid(format!(
+                "security warning: the store shows revision {} but this device verified revision {} at {}; the history was rolled back or replaced, and writing stops",
+                head.number,
+                state.last_head_number,
+                drive_archive::kit::format_time(state.last_verified_at)
+            )));
+        }
+        let mut keyring = KeyRing::default();
+        keyring.scope_access.push((
+            state.scope(),
+            state.access_epoch,
+            keys.scope_access.clone_identity(),
+        ));
+        let (catalog, stop) = archive.catalog(&history, &keyring, None);
+        if let Some(stop) = stop {
+            return Err(stop.error.context(format!("revision {}", stop.revision)));
+        }
+        let mut session = Session {
+            store,
+            clock,
+            state,
+            keys,
+            archive,
+            history,
+            catalog,
+            segment_bytes: crypto::MAX_SEGMENT_PLAINTEXT,
+            window_bytes: 1024 * 1024,
+        };
+        session.remember_head();
+        Ok(session)
+    }
+
+    fn remember_head(&mut self) {
+        if let Some(head) = self.history.head() {
+            self.state.last_head_number = head.number;
+            self.state.last_head_digest = head.digest.hex();
+            self.state.last_verified_at = (self.clock)();
+        }
+    }
+
+    pub fn head(&self) -> (u64, Digest) {
+        let h = self.history.head().expect("open session has a head");
+        (h.number, h.digest)
+    }
+
+    /// Finds a live node by its vault path.
+    pub fn resolve(&self, path: &str) -> Result<Id> {
+        self.catalog
+            .lookup(path)
+            .filter(|id| !self.catalog.in_trash(*id))
+            .ok_or_else(|| ArchiveError::missing(format!("{path} is not in the vault")))
+    }
+
+    /// Finds a node in trash by its original path or by its identifier.
+    pub fn resolve_trashed(&self, what: &str) -> Result<Id> {
+        if let Ok(id) = Id::parse_hex(what) {
+            if self
+                .catalog
+                .nodes
+                .get(&id)
+                .is_some_and(|n| n.trashed.is_some())
+            {
+                return Ok(id);
+            }
+        }
+        let (parent_path, name) = split_path(what)?;
+        let parent = self.catalog.lookup(parent_path);
+        self.catalog
+            .nodes
+            .values()
+            .find(|n| {
+                n.trashed
+                    .as_ref()
+                    .is_some_and(|t| Some(t.original_parent) == parent)
+                    && n.name == name.as_bytes()
+                    && !n.purged
+            })
+            .map(|n| n.id)
+            .ok_or_else(|| ArchiveError::missing(format!("{what} is not in trash")))
+    }
+
+    /// Checks a new name against the live siblings in `parent`. Names whose
+    /// collision keys are equal are a collision, except for `allowed`
+    /// siblings that the same upload brings from one source folder.
+    pub fn check_name(
+        &self,
+        parent: Id,
+        name: &[u8],
+        ignore: Option<Id>,
+        allowed: &[Vec<u8>],
+    ) -> Result<()> {
+        let text = names::validate(name)?;
+        let key = names::collision_key(text);
+        for sibling in self.catalog.children(parent) {
+            if Some(sibling.id) == ignore || sibling.purged || self.catalog.in_trash(sibling.id) {
+                continue;
+            }
+            if sibling.name == name {
+                return Err(ArchiveError::invalid(format!(
+                    "a sibling named {text} already exists"
+                )));
+            }
+            if names::collision_key(&sibling.name_text()) == key && !allowed.contains(&sibling.name)
+            {
+                return Err(ArchiveError::invalid(format!(
+                    "name collision: {text} and {} look or fold alike; choose another name",
+                    sibling.name_text()
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    /// Signs and writes one revision on the current head.
+    pub fn commit(&mut self, operations: Vec<Operation>, staged: &[StagedVersion]) -> Result<u64> {
+        let (number, digest) = self.head();
+        self.commit_on(number, digest, operations, staged, None)
+    }
+
+    /// Signs and writes one revision on any predecessor. Fixtures use it to
+    /// make forks; normal writes use [`Session::commit`].
+    pub fn commit_on(
+        &mut self,
+        predecessor_number: u64,
+        predecessor: Digest,
+        operations: Vec<Operation>,
+        staged: &[StagedVersion],
+        continuation: Option<Continuation>,
+    ) -> Result<u64> {
+        let bytes = self.sign_revision(
+            predecessor_number,
+            predecessor,
+            operations,
+            staged,
+            continuation,
+            &self.keys.device,
+            self.state.device(),
+        );
+        self.store
+            .put(&layout::new_record_key(&self.state.vault()), &bytes)?;
+        self.reload()?;
+        Ok(predecessor_number + 1)
+    }
+
+    /// Builds and signs a revision without writing it. Fixtures use it to
+    /// write forks, continuations and records of unauthorized signers.
+    #[allow(clippy::too_many_arguments)]
+    pub fn sign_revision(
+        &self,
+        predecessor_number: u64,
+        predecessor: Digest,
+        operations: Vec<Operation>,
+        staged: &[StagedVersion],
+        continuation: Option<Continuation>,
+        signer: &SigningKey,
+        signer_device: Id,
+    ) -> Vec<u8> {
+        let mut manifest_digests: Vec<Digest> = Vec::new();
+        for d in operations
+            .iter()
+            .filter_map(|o| o.manifest_digest)
+            .chain(staged.iter().map(|s| s.manifest_digest))
+        {
+            if !manifest_digests.contains(&d) {
+                manifest_digests.push(d);
+            }
+        }
+        let body = RevisionBody {
+            operations,
+            storage_roots: Vec::new(),
+        };
+        Revision {
+            vault_id: self.state.vault(),
+            revision_id: Id::random(),
+            number: predecessor_number + 1,
+            predecessor,
+            operation_ids: vec![Id::random()],
+            reservation_id: Id::ZERO,
+            signer_device,
+            scope_id: self.state.scope(),
+            access_epoch: self.state.access_epoch,
+            recovery_epoch: self.state.recovery_epoch,
+            manifest_digests,
+            authority: Vec::new(),
+            catalog_keys: Vec::new(),
+            continuation,
+            created_at: (self.clock)(),
+            body: crypto::seal(&body.encode(), &[&self.keys.catalog.recipient()]),
+        }
+        .seal(signer)
+    }
+
+    /// Reads the store again and verifies the new head.
+    pub fn reload(&mut self) -> Result<()> {
+        // On failure the session keeps the state it had, so that a caller
+        // never saves a lost state.
+        let (segment_bytes, window_bytes) = (self.segment_bytes, self.window_bytes);
+        let reopened = Session::open(self.store.clone(), self.state.clone(), self.clock)?;
+        *self = reopened;
+        self.segment_bytes = segment_bytes;
+        self.window_bytes = window_bytes;
+        Ok(())
+    }
+
+    // -- Operations ---------------------------------------------------------
+
+    pub fn mkdir(&mut self, path: &str) -> Result<Id> {
+        let (parent_path, name) = split_path(path)?;
+        let parent = self.resolve(parent_path)?;
+        self.check_name(parent, name.as_bytes(), None, &[])?;
+        let id = Id::random();
+        let mut op = Operation::new(OpKind::CreateFolder, id);
+        op.parent_id = Some(parent);
+        op.name = Some(name.as_bytes().to_vec());
+        op.mtime_ns = Some((self.clock)() as i64 * 1_000_000_000);
+        self.commit(vec![op], &[])?;
+        Ok(id)
+    }
+
+    pub fn rename(&mut self, path: &str, new_name: &str) -> Result<()> {
+        let id = self.resolve(path)?;
+        let parent = self.catalog.nodes[&id].parent;
+        self.check_name(parent, new_name.as_bytes(), Some(id), &[])?;
+        let mut op = Operation::new(OpKind::Rename, id);
+        op.name = Some(new_name.as_bytes().to_vec());
+        self.commit(vec![op], &[])?;
+        Ok(())
+    }
+
+    pub fn move_to(&mut self, path: &str, new_parent: &str) -> Result<()> {
+        let id = self.resolve(path)?;
+        let parent = self.resolve(new_parent)?;
+        if self.catalog.nodes[&parent].kind != NodeKind::Folder {
+            return Err(ArchiveError::invalid(format!(
+                "{new_parent} is not a folder"
+            )));
+        }
+        if self.catalog.is_ancestor_or_self(id, parent) {
+            return Err(ArchiveError::invalid(
+                "a folder cannot move into itself or its descendant",
+            ));
+        }
+        let name = self.catalog.nodes[&id].name.clone();
+        self.check_name(parent, &name, Some(id), &[])?;
+        let mut op = Operation::new(OpKind::Move, id);
+        op.parent_id = Some(parent);
+        self.commit(vec![op], &[])?;
+        Ok(())
+    }
+
+    pub fn trash(&mut self, path: &str) -> Result<()> {
+        let id = self.resolve(path)?;
+        self.commit(vec![Operation::new(OpKind::Trash, id)], &[])?;
+        Ok(())
+    }
+
+    pub fn restore_from_trash(&mut self, what: &str) -> Result<()> {
+        let id = self.resolve_trashed(what)?;
+        let node = &self.catalog.nodes[&id];
+        let parent = node.trashed.as_ref().expect("trashed").original_parent;
+        if !self.catalog.nodes.contains_key(&parent) || self.catalog.in_trash(parent) {
+            return Err(ArchiveError::invalid(
+                "the original folder is gone; restore it first or choose another folder",
+            ));
+        }
+        self.check_name(parent, &node.name.clone(), Some(id), &[])?;
+        self.commit(vec![Operation::new(OpKind::RestoreFromTrash, id)], &[])?;
+        Ok(())
+    }
+
+    /// Makes an earlier version current again, by the revision that
+    /// committed it. It copies no data and never moves the head back.
+    pub fn restore_version(&mut self, path: &str, committed_at: u64) -> Result<()> {
+        let id = self.resolve(path)?;
+        let node = &self.catalog.nodes[&id];
+        let version = node
+            .retained_versions()
+            .find(|v| v.revision == committed_at)
+            .ok_or_else(|| {
+                ArchiveError::missing(format!(
+                    "{path} has no retained version from revision {committed_at}"
+                ))
+            })?;
+        let mut op = Operation::new(OpKind::RestoreVersion, id);
+        op.version_id = Some(version.version_id);
+        op.manifest_digest = Some(version.manifest_digest);
+        self.commit(vec![op], &[])?;
+        Ok(())
+    }
+
+    /// Writes a head checkpoint signed by this device.
+    pub fn checkpoint(&self) -> Vec<u8> {
+        let (number, digest) = self.head();
+        drive_archive::model::Checkpoint {
+            vault_id: self.state.vault(),
+            number,
+            digest,
+            time: (self.clock)(),
+            signer_device: self.state.device(),
+        }
+        .seal(&self.keys.device)
+    }
+
+    /// Checks that a reopened kit belongs to this vault, and decrypts a
+    /// fresh challenge with it.
+    pub fn check_kit(&self, kit: &Kit) -> Result<()> {
+        if kit.vault_id != self.state.vault()
+            || hex::encode(kit.trust_anchor) != self.state.trust_anchor
+        {
+            return Err(ArchiveError::wrong_key("this kit belongs to another vault"));
+        }
+        let challenge = Id::random();
+        let recipient = crypto::Recipient::parse(&self.state.recovery_recipient)?;
+        let sealed = crypto::seal(&challenge.0, &[&recipient]);
+        let opened = crypto::open(&sealed, &[&kit.recovery_identity], 64)?;
+        if opened.as_slice() != challenge.0 {
+            return Err(ArchiveError::wrong_key(
+                "the kit did not decrypt the challenge",
+            ));
+        }
+        Ok(())
+    }
+
+    /// The vault path of the probe version, which lives in the system area.
+    pub fn probe_path() -> String {
+        format!("/{SYSTEM_FOLDER_NAME}/{PROBE_NAME}")
+    }
+
+    /// The bytes of the probe version.
+    pub fn probe_bytes(&self) -> Vec<u8> {
+        format!("recovery probe of vault {}\n", self.state.vault_id).into_bytes()
+    }
+
+    /// Writes the probe version into the system area unless it is there.
+    pub fn ensure_probe(&mut self) -> Result<()> {
+        if self.catalog.lookup(&Self::probe_path()).is_some() {
+            return Ok(());
+        }
+        let staged = self.stage_bytes(
+            &self.probe_bytes(),
+            (self.clock)() as i64 * 1_000_000_000,
+            PROBE_NAME,
+        )?;
+        let id = Id::random();
+        let mut op = Operation::new(OpKind::CreateFile, id);
+        op.parent_id = Some(self.state.system());
+        op.name = Some(PROBE_NAME.as_bytes().to_vec());
+        op.version_id = Some(staged.version_id);
+        op.manifest_digest = Some(staged.manifest_digest);
+        op.flags = FLAG_SYSTEM;
+        self.commit(vec![op], &[staged])?;
+        self.state.probe_node = Some(id.hex());
+        Ok(())
+    }
+
+    /// The live children of a folder, by name.
+    pub fn child_map(&self, parent: Id) -> HashMap<Vec<u8>, Id> {
+        self.catalog
+            .children(parent)
+            .into_iter()
+            .filter(|n| !n.purged && !self.catalog.in_trash(n.id))
+            .map(|n| (n.name.clone(), n.id))
+            .collect()
+    }
+}
+
+/// Splits a vault path into its parent path and its last name.
+pub fn split_path(path: &str) -> Result<(&str, &str)> {
+    let trimmed = path.trim_end_matches('/');
+    let at = trimmed
+        .rfind('/')
+        .ok_or_else(|| ArchiveError::invalid(format!("{path} is not an absolute vault path")))?;
+    let name = &trimmed[at + 1..];
+    if name.is_empty() {
+        return Err(ArchiveError::invalid("the root has no name"));
+    }
+    Ok((if at == 0 { "/" } else { &trimmed[..at] }, name))
+}

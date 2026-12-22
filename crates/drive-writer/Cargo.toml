@@ -16,6 +16,7 @@ path = "src/bin/fixtures.rs"
 
 [dependencies]
 drive-archive = { path = "../drive-archive" }
+drive-client = { path = "../drive-client" }
 drive-recover = { path = "../drive-recover" }
 age.workspace = true
 blake3.workspace = true

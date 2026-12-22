@@ -8,6 +8,7 @@ use drive_archive::catalog::KeyRing;
 use drive_archive::kit::Kit;
 use drive_archive::layout;
 use drive_writer::state::DeviceState;
+use drive_writer::upload::NativeUpload;
 use drive_writer::{create_vault, Session};
 
 fn scratch(name: &str) -> PathBuf {
@@ -34,7 +35,7 @@ fn vault(name: &str) -> Vault {
     let dir = scratch(name);
     let created = create_vault(&dir.join("store"), "test").unwrap();
     let state_json = serde_json::to_vec(&created.state).unwrap();
-    let mut session = Session::open(&dir.join("store"), created.state).unwrap();
+    let mut session = drive_writer::open(&dir.join("store"), created.state).unwrap();
     session.segment_bytes = 64 * 1024;
     session.window_bytes = 4096;
     Vault {
@@ -108,11 +109,11 @@ fn a_smaller_head_is_refused() {
         }
     }
     let st: DeviceState = serde_json::from_slice(&state).unwrap();
-    let err = Session::open(&v.dir.join("store"), st).err().unwrap();
+    let err = drive_writer::open(&v.dir.join("store"), st).err().unwrap();
     assert!(err.message.contains("security warning"), "{}", err.message);
     // A new device trusts what it receives first.
     let fresh: DeviceState = serde_json::from_slice(&v.state_json).unwrap();
-    assert!(Session::open(&v.dir.join("store"), fresh).is_ok());
+    assert!(drive_writer::open(&v.dir.join("store"), fresh).is_ok());
 }
 
 #[test]

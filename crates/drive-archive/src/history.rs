@@ -337,9 +337,11 @@ pub fn verify(
             if n == 0 {
                 break;
             }
+            // Verification already refused continuations of signers
+            // without manage.
             if let Some(rev) = revisions.get(&nodes[n].digest) {
                 if let Some(c) = &rev.revision.continuation {
-                    abandoned_digests.push(c.abandoned_digest);
+                    abandoned_digests.push((c.abandoned_number, c.abandoned_digest));
                 }
             }
             at = nodes[n].parent;
@@ -351,7 +353,7 @@ pub fn verify(
             head_number: nodes[i].number,
             head_digest: nodes[i].digest,
             fork_point: fork_point(&nodes, i),
-            abandoned: abandoned_digests.contains(&nodes[i].digest),
+            abandoned: abandoned_digests.contains(&(nodes[i].number, nodes[i].digest)),
         })
         .collect();
     branches.sort_by(|a, b| {
@@ -363,7 +365,7 @@ pub fn verify(
     let live: Vec<usize> = leaves
         .iter()
         .copied()
-        .filter(|&i| !abandoned_digests.contains(&nodes[i].digest))
+        .filter(|&i| !abandoned_digests.contains(&(nodes[i].number, nodes[i].digest)))
         .collect();
     let mut unresolved_fork = false;
     let selected = match (live.len(), selector) {
@@ -489,6 +491,13 @@ fn check_child(
     if !rev.authority.is_empty() && signer_caps & caps::MANAGE == 0 {
         return Err(ArchiveError::invalid(format!(
             "revision {} changes authority but its signer lacks the manage capability",
+            rev.number
+        )));
+    }
+    // Only an owner device resolves a fork (format section 6.3).
+    if rev.continuation.is_some() && signer_caps & caps::MANAGE == 0 {
+        return Err(ArchiveError::invalid(format!(
+            "revision {} carries a continuation but its signer lacks the manage capability",
             rev.number
         )));
     }

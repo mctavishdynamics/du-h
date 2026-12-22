@@ -6,8 +6,9 @@ use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use drive_archive::source::check_key;
+use drive_archive::source::{check_key, LocalDir, Source};
 use drive_archive::{ArchiveError, Id};
+use drive_client::Store;
 
 pub struct LocalStore {
     root: PathBuf,
@@ -29,7 +30,7 @@ impl LocalStore {
 
     /// Writes an object at a new key. An identical object at the key is a
     /// repeat of the same attempt and succeeds; other bytes are refused.
-    pub fn put(&self, key: &str, bytes: &[u8]) -> Result<(), ArchiveError> {
+    fn write(&self, key: &str, bytes: &[u8]) -> Result<(), ArchiveError> {
         check_key(key)?;
         let path = self.root.join(key);
         let dir = path.parent().expect("keys have a directory");
@@ -63,5 +64,23 @@ impl LocalStore {
             let _ = fs::remove_file(&tmp);
         }
         result.map_err(|e| ArchiveError::access(format!("cannot write {key}: {e}")))
+    }
+}
+
+impl Store for LocalStore {
+    fn put(&self, key: &str, bytes: &[u8]) -> Result<(), ArchiveError> {
+        self.write(key, bytes)
+    }
+
+    fn source(&self) -> Result<Box<dyn Source>, ArchiveError> {
+        Ok(Box::new(LocalDir::open(&self.root)?))
+    }
+
+    fn kind(&self) -> &str {
+        "local"
+    }
+
+    fn location(&self) -> String {
+        self.root.display().to_string()
     }
 }
