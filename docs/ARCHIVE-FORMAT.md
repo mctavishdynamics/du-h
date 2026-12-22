@@ -41,13 +41,14 @@ added.
 
 ## 2. Storage layout
 
-A storage root holds three areas. These prefixes freeze with the format.
+A storage root holds four areas. These prefixes freeze with the format.
 
 | Key | Content |
 | --- | --- |
 | `archive/bootstrap/<vault id hex>` | The bootstrap record of one vault. |
 | `archive/records/<vault id hex>/<random hex>` | Every signed record: revisions, manifests, envelopes, checkpoints, snapshots, inventories. |
-| `archive/objects/<vault id hex>/<object id hex>` | Data segments and sidecars. |
+| `archive/objects/<vault id hex>/<object id hex>` | Data segments. |
+| `archive/derivatives/<vault id hex>/<source version id hex>/<random hex>` | Media sidecars of one source version (section 18). Recovery never reads this area. |
 
 - Hex is lowercase. A record key is 16 fresh random bytes per write attempt and
   derives from nothing else. Readers discover records by listing the records area
@@ -99,7 +100,7 @@ offset  size    field
 | Snapshot | 5 | `snapshot` | 1, by an owner device (section 17) |
 | Replica inventory | 6 | `inventory` | reserved; v1 writers write none |
 | Key envelope | 7 | `envelope` | 1, by an owner device |
-| Media sidecar | 8 | `sidecar` | reserved; recovery ignores sidecars |
+| Media sidecar | 8 | `sidecar` | 1, by a device that holds derive (section 18); recovery ignores sidecars |
 | Head checkpoint | 9 | `checkpoint` | 1 by an owner device, then witness cosignatures |
 
 A reader that finds an inventory or sidecar record counts it and ignores it. A
@@ -597,3 +598,40 @@ A reader verifies a snapshot in this order and reports the first failure:
 
 A snapshot that passes is reported as matching the replay. One that fails is
 reported with its step and ignored.
+
+## 18. Media sidecar (type 8)
+
+A sidecar is an encrypted derivative of one file version: a placeholder, a
+thumbnail, a preview, a poster or a search index fragment. It lives in the
+derivative area of its source version, never in the records area, and no recovery
+reader reads it: the original stays recoverable when every derivative is missing.
+
+Public part:
+
+| Tag | Field | Form |
+| --- | --- | --- |
+| 1 | vault id | id |
+| 2 | sidecar id | id |
+| 3 | source version id | id |
+| 4 | manifest digest of the source version | digest |
+| 5 | recipe identifier, such as `image-thumbnail` | text |
+| 6 | recipe version | u64 |
+| 7 | output role: `placeholder`, `thumbnail`, `preview`, `poster` or `index` | text |
+| 8 | provisional: 1 when bound to a pending upload, else 0 | u64 |
+| 9 | signer device id | id |
+| 10 | creation time, Unix seconds | u64 |
+| 11 | job key: the stable key of the job that made it | digest |
+| 12 | rendition key envelopes (envelope bodies, section 6.2) | list of body |
+| 13 | secret part: age ciphertext of the body below for the rendition key | bytes |
+
+The **rendition key** is a fresh age X25519 identity per sidecar, wrapped for the
+scope access key (recipient kind 2). The one signature is by the signer device.
+
+Secret part: 1 content type (text), 2 width in pixels (u64), 3 height in pixels
+(u64), 4 payload (bytes).
+
+A client shows a sidecar only when the signature verifies; the signer holds read and
+derive for the vault scope at the client's verified head and has never been
+revoked; fields 3 and 4 name a version of its catalog with that manifest; and the
+recipe version is not older than the client's current recipe. A sidecar from a
+revoked device is never shown, whenever it was made.

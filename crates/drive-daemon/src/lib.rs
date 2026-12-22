@@ -8,4 +8,5 @@ pub mod ipc;
 pub mod journal;
 pub mod keystore;
 pub mod maintenance;
+pub mod media;
 pub mod paths;

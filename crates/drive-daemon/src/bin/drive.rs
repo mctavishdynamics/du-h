@@ -23,7 +23,11 @@ struct Cli {
 #[derive(Subcommand)]
 enum Command {
     /// Run the daemon in the foreground.
-    Daemon,
+    Daemon {
+        /// Also take processing jobs while idle, as a headless client does.
+        #[arg(long)]
+        worker: bool,
+    },
     /// Show the state of the daemon, the vault and the jobs.
     Status,
     /// Create a vault through the service and export its recovery kit.
@@ -107,6 +111,16 @@ enum Command {
     Devices,
     /// On an owner device: revoke a device.
     Revoke { device: String },
+    /// Write a derivative of a file's current version, such as its
+    /// thumbnail, after checking who made it; says pending when there is
+    /// none to show.
+    Preview {
+        path: String,
+        #[arg(long, default_value = "thumbnail")]
+        role: String,
+        #[arg(long)]
+        out: PathBuf,
+    },
     /// List a vault folder at the verified head.
     Ls {
         #[arg(default_value = "/")]
@@ -255,8 +269,9 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
         Ok(ExitCode::SUCCESS)
     };
     match cli.command {
-        Command::Daemon => {
+        Command::Daemon { worker } => {
             let d = daemon::Daemon::open(paths)?;
+            d.worker.store(worker, std::sync::atomic::Ordering::Relaxed);
             let s = d.clone();
             std::thread::spawn(move || s.run_scheduler());
             ipc::serve(d)?;
@@ -383,6 +398,17 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 out(ipc::call(&paths, json!({"op": "gc-cancel", "plan": plan}))?)
             }
         },
+        Command::Preview {
+            path,
+            role,
+            out: file,
+        } => {
+            let file = std::path::absolute(&file).map_err(|e| e.to_string())?;
+            out(ipc::call(
+                &paths,
+                json!({"op": "preview", "path": path, "role": role, "out": file}),
+            )?)
+        }
         Command::Ls { path } => out(ipc::call(&paths, json!({"op": "ls", "path": path}))?),
         Command::Mkdir { path } => out(ipc::call(
             &paths,

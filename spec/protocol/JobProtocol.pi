@@ -32,6 +32,19 @@ export anchor JobProtocol:
             needs: Job, lease epoch and an encrypted reason.
             returns:
                 Released for another device or marked failed after its attempts.
+        publishSidecars:
+            needs:
+                Sidecars that the uploading client made itself, signed by a
+                device that holds derive, each bound to a stored version.
+            returns:
+                The sidecars stored in the derivative area of their version.
+        getSidecars:
+            needs: A source version.
+            returns:
+                Its sidecars whose signer still holds derive. A revoked worker's
+                sidecars are never served.
     rules:
         - The service sees job identifiers, scope, state and lease holders,
             never the job kind, recipe or input.
+        - A finished job whose every sidecar comes from a device that lost
+            derive, such as a revoked worker, is offered again.

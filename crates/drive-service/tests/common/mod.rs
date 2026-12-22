@@ -465,6 +465,17 @@ pub struct DaemonProc {
 
 impl DaemonProc {
     pub fn spawn(bin: &Path, home: &Path, faults: &str) -> Self {
+        Self::spawn_with(bin, home, faults, &[], &[])
+    }
+
+    /// A daemon with more arguments after `daemon` and more environment.
+    pub fn spawn_with(
+        bin: &Path,
+        home: &Path,
+        faults: &str,
+        args: &[&str],
+        envs: &[(&str, &str)],
+    ) -> Self {
         fs::create_dir_all(home).unwrap();
         let log = fs::OpenOptions::new()
             .create(true)
@@ -473,6 +484,8 @@ impl DaemonProc {
             .unwrap();
         let child = Command::new(bin)
             .arg("daemon")
+            .args(args)
+            .envs(envs.iter().copied())
             .env("DRIVE_HOME", home)
             .env("DRIVE_SEGMENT_BYTES", "1048576")
             .env("DRIVE_TEST_KDF_LOG_N", "10")

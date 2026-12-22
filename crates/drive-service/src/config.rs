@@ -124,6 +124,8 @@ pub struct Limits {
     /// The time after which the objects of a failed staging attempt are
     /// removed.
     pub abandoned_staging_seconds: u64,
+    /// The lifetime of a job lease; executors renew it during work.
+    pub job_lease_seconds: u64,
 }
 
 impl Default for Limits {
@@ -138,6 +140,7 @@ impl Default for Limits {
             pending_pairings: 8,
             deletion_grace_seconds: 7 * 86400,
             abandoned_staging_seconds: 30 * 86400,
+            job_lease_seconds: 60,
         }
     }
 }

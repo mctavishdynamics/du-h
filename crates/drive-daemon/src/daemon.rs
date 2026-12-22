@@ -113,6 +113,8 @@ pub struct Daemon {
     faults: Faults,
     /// The pairing that this new device asked for, until it ends.
     pairing: Mutex<Option<PendingPairing>>,
+    /// Takes processing jobs when idle: the headless client.
+    pub worker: std::sync::atomic::AtomicBool,
 }
 
 /// A pairing request of this device. Its keys live only in memory until
@@ -138,7 +140,9 @@ impl Daemon {
             .ok()
             .and_then(|v| v.parse().ok())
             .unwrap_or(drive_archive::crypto::MAX_SEGMENT_PLAINTEXT);
+        crate::media::clean_scratch(&paths.state);
         Ok(Arc::new(Self {
+            worker: std::sync::atomic::AtomicBool::new(false),
             paths,
             journal: Mutex::new(journal),
             keys: Mutex::new(None),
@@ -864,6 +868,13 @@ impl Daemon {
     pub fn run_scheduler(self: &Arc<Self>) {
         loop {
             let ran = self.step();
+            if !ran && self.worker.load(Ordering::Relaxed) {
+                match self.work_one() {
+                    Ok(true) => continue,
+                    Ok(false) => {}
+                    Err(e) => eprintln!("worker: {e}"),
+                }
+            }
             if !ran {
                 self.access_due();
                 let (lock, cvar) = &self.wake;
@@ -1195,7 +1206,7 @@ impl Daemon {
             s.reload()?;
             if let Some(rev) = committed_at(s, &md) {
                 drop(session);
-                self.finish(job, rev)?;
+                self.finish_upload(job, rev, meta, &md)?;
                 return Ok(());
             }
         }
@@ -1310,7 +1321,7 @@ impl Daemon {
                 Ok(rev) => {
                     self.faults.point("after-commit");
                     drop(session);
-                    return self.finish(job, rev);
+                    return self.finish_upload(job, rev, meta, &digest);
                 }
                 // Another writer moved the head: read it again and retry.
                 Err(e) if e.message.contains("staleHead") && attempt < 3 => {
@@ -1322,7 +1333,7 @@ impl Daemon {
                     if s.reload().is_ok() {
                         if let Some(rev) = committed_at(s, &digest) {
                             drop(session);
-                            return self.finish(job, rev);
+                            return self.finish_upload(job, rev, meta, &digest);
                         }
                     }
                     return Err(e.into());
@@ -1591,6 +1602,23 @@ impl Daemon {
             .expect("journal")
             .complete(job.id, 0)
             .map_err(Stop::Failed)
+    }
+
+    /// Completes an upload, then makes its derivatives or a job for them.
+    /// Derivatives never hold up the upload: their failure only leaves the
+    /// preview pending.
+    fn finish_upload(
+        &self,
+        job: &Job,
+        revision: u64,
+        meta: &Meta,
+        manifest: &drive_archive::Digest,
+    ) -> Result<(), Stop> {
+        self.finish(job, revision)?;
+        if let Err(e) = self.derivatives_after_upload(manifest, meta) {
+            eprintln!("derivatives of {}: {e}", meta.name);
+        }
+        Ok(())
     }
 
     fn finish(&self, job: &Job, revision: u64) -> Result<(), Stop> {

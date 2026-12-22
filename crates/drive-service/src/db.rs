@@ -221,6 +221,39 @@ CREATE TABLE IF NOT EXISTS staging_removed (
     at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
+-- Opaque processing jobs: the service sees keys, state and leases only.
+CREATE TABLE IF NOT EXISTS jobs (
+    job_id BYTEA PRIMARY KEY,
+    vault_id BYTEA NOT NULL REFERENCES vaults(vault_id),
+    job_key BYTEA NOT NULL,
+    creator_device BYTEA NOT NULL,
+    details BYTEA NOT NULL,
+    signature BYTEA NOT NULL,
+    state TEXT NOT NULL DEFAULT 'open' CHECK (state IN ('open', 'leased', 'done', 'failed')),
+    lease_epoch BIGINT NOT NULL DEFAULT 0,
+    lease_holder BYTEA,
+    lease_until TIMESTAMPTZ,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    last_reason BYTEA,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    finished_at TIMESTAMPTZ,
+    UNIQUE (vault_id, job_key)
+);
+
+-- Published media sidecars, in the derivative area of the primary.
+CREATE TABLE IF NOT EXISTS sidecars (
+    vault_id BYTEA NOT NULL REFERENCES vaults(vault_id),
+    digest BYTEA NOT NULL,
+    job_id BYTEA,
+    source_version BYTEA NOT NULL,
+    record_key TEXT NOT NULL,
+    signer_device BYTEA NOT NULL,
+    signer_key BYTEA NOT NULL,
+    published_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (vault_id, digest)
+);
+CREATE INDEX IF NOT EXISTS sidecars_by_version ON sidecars (vault_id, source_version);
+
 CREATE TABLE IF NOT EXISTS devices_seen (
     vault_id BYTEA NOT NULL,
     device_id BYTEA NOT NULL,

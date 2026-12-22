@@ -639,6 +639,113 @@ impl RemoteStore {
         .map_err(Failure::into_error)
     }
 
+    // -- jobs and sidecars --------------------------------------------------------
+
+    pub fn create_job(&self, vault: Id, job: &wire::CreateJob) -> Result<wire::JobInfo> {
+        let body = serde_json::to_vec(job).map_err(|e| ArchiveError::malformed(e.to_string()))?;
+        self.retrying(|| self.send("POST", &Self::path(&format!("/vaults/{vault}/jobs")), &body))
+            .map_err(Failure::into_error)
+    }
+
+    pub fn job_offers(&self, vault: Id) -> Result<Vec<wire::JobInfo>> {
+        let j: wire::Jobs = self
+            .retrying(|| {
+                self.send(
+                    "GET",
+                    &Self::path(&format!("/vaults/{vault}/jobs/offers")),
+                    &[],
+                )
+            })
+            .map_err(Failure::into_error)?;
+        Ok(j.jobs)
+    }
+
+    /// Claims the lease of a job; `None` when another device holds it.
+    pub fn claim_lease(&self, job: &str) -> Result<Option<wire::Lease>> {
+        match self.send::<wire::Lease>("POST", &Self::path(&format!("/jobs/{job}/lease")), b"{}") {
+            Ok(l) => Ok(Some(l)),
+            Err(Failure::Problem(p)) if p.code == "leaseTaken" => Ok(None),
+            Err(e) => Err(e.into_error()),
+        }
+    }
+
+    pub fn renew_lease(&self, job: &str, epoch: u64) -> Result<wire::Lease> {
+        let body = serde_json::to_vec(&wire::LeaseRef { epoch })
+            .map_err(|e| ArchiveError::malformed(e.to_string()))?;
+        self.send(
+            "POST",
+            &Self::path(&format!("/jobs/{job}/lease/renew")),
+            &body,
+        )
+        .map_err(Failure::into_error)
+    }
+
+    /// Submits a result. A stale lease or a finished job comes back as an
+    /// invalid error with the code `stale`.
+    pub fn submit_result(
+        &self,
+        job: &str,
+        epoch: u64,
+        sidecars: Vec<Vec<u8>>,
+    ) -> Result<wire::JobInfo> {
+        let body = serde_json::to_vec(&wire::SubmitResult {
+            epoch,
+            sidecars: sidecars
+                .into_iter()
+                .map(|record| wire::SidecarBytes { record })
+                .collect(),
+        })
+        .map_err(|e| ArchiveError::malformed(e.to_string()))?;
+        self.send("POST", &Self::path(&format!("/jobs/{job}/result")), &body)
+            .map_err(|f| match f {
+                Failure::Problem(p) => ArchiveError::invalid(format!("{}: {}", p.code, p.title)),
+                other => other.into_error(),
+            })
+    }
+
+    pub fn fail_job(&self, job: &str, epoch: u64, reason: &[u8]) -> Result<wire::JobInfo> {
+        let body = serde_json::to_vec(&wire::FailJob {
+            epoch,
+            reason: reason.to_vec(),
+        })
+        .map_err(|e| ArchiveError::malformed(e.to_string()))?;
+        self.send("POST", &Self::path(&format!("/jobs/{job}/fail")), &body)
+            .map_err(Failure::into_error)
+    }
+
+    pub fn publish_sidecars(&self, vault: Id, sidecars: Vec<Vec<u8>>) -> Result<()> {
+        let body = serde_json::to_vec(&wire::PublishSidecars {
+            sidecars: sidecars
+                .into_iter()
+                .map(|record| wire::SidecarBytes { record })
+                .collect(),
+        })
+        .map_err(|e| ArchiveError::malformed(e.to_string()))?;
+        let _: wire::Sidecars = self
+            .retrying(|| {
+                self.send(
+                    "POST",
+                    &Self::path(&format!("/vaults/{vault}/sidecars")),
+                    &body,
+                )
+            })
+            .map_err(Failure::into_error)?;
+        Ok(())
+    }
+
+    pub fn sidecars(&self, vault: Id, version: Id) -> Result<Vec<Vec<u8>>> {
+        let s: wire::Sidecars = self
+            .retrying(|| {
+                self.send(
+                    "GET",
+                    &Self::path(&format!("/vaults/{vault}/sidecars?version={version}")),
+                    &[],
+                )
+            })
+            .map_err(Failure::into_error)?;
+        Ok(s.sidecars.into_iter().map(|s| s.record).collect())
+    }
+
     /// The coverage of each storage target of the vault.
     pub fn coverage(&self, vault: Id) -> Result<wire::Coverage> {
         self.retrying(|| {

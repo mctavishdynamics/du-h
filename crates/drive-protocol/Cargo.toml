@@ -9,5 +9,6 @@ publish.workspace = true
 [dependencies]
 drive-archive = { path = "../drive-archive" }
 base64.workspace = true
+blake3.workspace = true
 serde.workspace = true
 serde_json.workspace = true

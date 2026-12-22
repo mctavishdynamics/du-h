@@ -25,6 +25,21 @@ pub fn new_record_key(vault: &Id) -> String {
     format!("{}{}", records_prefix(vault), Id::random().hex())
 }
 
+/// The derivative area of one source version.
+pub const DERIVATIVES_PREFIX: &str = "archive/derivatives/";
+
+pub fn derivatives_prefix(vault: &Id, version: &Id) -> String {
+    format!("{DERIVATIVES_PREFIX}{}/{}/", vault.hex(), version.hex())
+}
+
+pub fn new_sidecar_key(vault: &Id, version: &Id) -> String {
+    format!(
+        "{}{}",
+        derivatives_prefix(vault, version),
+        Id::random().hex()
+    )
+}
+
 pub fn object_key(vault: &Id, object: &Id) -> String {
     format!("{OBJECTS_PREFIX}{}/{}", vault.hex(), object.hex())
 }

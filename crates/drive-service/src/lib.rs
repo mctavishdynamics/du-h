@@ -14,6 +14,7 @@ pub mod devices;
 pub mod export;
 pub mod fault;
 pub mod gc;
+pub mod jobs;
 pub mod problem;
 pub mod records;
 pub mod replicate;
@@ -240,6 +241,16 @@ pub fn router(state: SharedState) -> Router {
         )
         .route("/vaults/{vault}/coverage", get(replicate::get_coverage))
         .route("/vaults/{vault}/record-uploads", post(records::put_record))
+        .route("/vaults/{vault}/jobs", post(jobs::create_job))
+        .route("/vaults/{vault}/jobs/offers", get(jobs::list_offers))
+        .route("/jobs/{job}/lease", post(jobs::claim_lease))
+        .route("/jobs/{job}/lease/renew", post(jobs::renew_lease))
+        .route("/jobs/{job}/result", post(jobs::submit_result))
+        .route("/jobs/{job}/fail", post(jobs::fail_job))
+        .route(
+            "/vaults/{vault}/sidecars",
+            get(jobs::get_sidecars).post(jobs::publish_sidecars),
+        )
         .route(
             "/vaults/{vault}/deletion-plans",
             post(gc::submit_plan).get(gc::list_plans),

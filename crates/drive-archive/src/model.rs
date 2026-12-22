@@ -1269,3 +1269,189 @@ impl Snapshot {
         })
     }
 }
+
+// ---------------------------------------------------------------------------
+// Media sidecar (type 8)
+
+/// The decrypted content of a sidecar.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SidecarContent {
+    pub content_type: String,
+    pub width: u64,
+    pub height: u64,
+    pub payload: Vec<u8>,
+}
+
+impl SidecarContent {
+    pub fn encode(&self) -> Vec<u8> {
+        let mut e = Encoder::new();
+        e.text(1, &self.content_type)
+            .u64(2, self.width)
+            .u64(3, self.height)
+            .bytes(4, &self.payload);
+        e.finish()
+    }
+
+    pub fn decode(bytes: &[u8]) -> Result<Self> {
+        let f = decode(bytes, "sidecar content")?;
+        f.check_known(&[1, 2, 3, 4])?;
+        Ok(Self {
+            content_type: f.text(1)?.to_string(),
+            width: f.u64(2)?,
+            height: f.u64(3)?,
+            payload: f.bytes(4)?.to_vec(),
+        })
+    }
+}
+
+/// An encrypted derivative of one version (format section 18).
+#[derive(Clone, Debug)]
+pub struct Sidecar {
+    pub vault_id: Id,
+    pub sidecar_id: Id,
+    pub source_version: Id,
+    pub source_manifest: Digest,
+    pub recipe: String,
+    pub recipe_version: u64,
+    pub role: String,
+    pub provisional: bool,
+    pub signer_device: Id,
+    pub created_at: u64,
+    pub job_key: Digest,
+    pub key_envelopes: Vec<Envelope>,
+    pub secret: Vec<u8>,
+}
+
+#[derive(Clone, Debug)]
+pub struct OpenedSidecar {
+    pub sidecar: Sidecar,
+    pub digest: Digest,
+    pub signer_key: [u8; 32],
+}
+
+impl Sidecar {
+    /// Encrypts `content` for a fresh rendition key wrapped for the scope
+    /// access recipient.
+    #[allow(clippy::too_many_arguments)]
+    pub fn create(
+        vault_id: Id,
+        source_version: Id,
+        source_manifest: Digest,
+        recipe: &str,
+        recipe_version: u64,
+        role: &str,
+        provisional: bool,
+        signer_device: Id,
+        created_at: u64,
+        job_key: Digest,
+        access_epoch: u64,
+        scope_access: &Recipient,
+        content: &SidecarContent,
+    ) -> Self {
+        let rendition = Identity::generate();
+        Self {
+            vault_id,
+            sidecar_id: Id::random(),
+            source_version,
+            source_manifest,
+            recipe: recipe.into(),
+            recipe_version,
+            role: role.into(),
+            provisional,
+            signer_device,
+            created_at,
+            job_key,
+            key_envelopes: vec![Envelope::wrap(
+                &rendition,
+                RecipientKind::ScopeAccess,
+                access_epoch,
+                scope_access,
+            )],
+            secret: crypto::seal(&content.encode(), &[&rendition.recipient()]),
+        }
+    }
+
+    pub fn encode(&self) -> Vec<u8> {
+        let mut e = Encoder::new();
+        e.bytes(1, &self.vault_id.0)
+            .bytes(2, &self.sidecar_id.0)
+            .bytes(3, &self.source_version.0)
+            .bytes(4, &self.source_manifest.0)
+            .text(5, &self.recipe)
+            .u64(6, self.recipe_version)
+            .text(7, &self.role)
+            .u64(8, self.provisional as u64)
+            .bytes(9, &self.signer_device.0)
+            .u64(10, self.created_at)
+            .bytes(11, &self.job_key.0)
+            .list(12, self.key_envelopes.iter().map(|k| k.encode()))
+            .bytes(13, &self.secret);
+        e.finish()
+    }
+
+    pub fn seal(&self, device: &SigningKey) -> Vec<u8> {
+        record::seal(RecordType::Sidecar, &self.encode(), &[device])
+    }
+
+    pub fn open(bytes: &[u8]) -> Result<OpenedSidecar> {
+        let frame = record::parse(bytes)?;
+        expect_type(&frame, RecordType::Sidecar)?;
+        let f = decode(frame.body, "sidecar")?;
+        f.check_known(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13])?;
+        let key_envelopes = f
+            .list(12)?
+            .iter()
+            .map(|item| Envelope::decode(&f.nested(item, "rendition key envelope")?))
+            .collect::<Result<Vec<_>>>()?;
+        let provisional = match f.u64(8)? {
+            0 => false,
+            1 => true,
+            other => {
+                return Err(ArchiveError::malformed(format!(
+                    "sidecar provisional flag {other}"
+                )))
+            }
+        };
+        let sidecar = Self {
+            vault_id: f.id(1)?,
+            sidecar_id: f.id(2)?,
+            source_version: f.id(3)?,
+            source_manifest: f.digest(4)?,
+            recipe: f.text(5)?.to_string(),
+            recipe_version: f.u64(6)?,
+            role: f.text(7)?.to_string(),
+            provisional,
+            signer_device: f.id(9)?,
+            created_at: f.u64(10)?,
+            job_key: f.digest(11)?,
+            key_envelopes,
+            secret: f.bytes(13)?.to_vec(),
+        };
+        if frame.signatures.len() != 1 {
+            return Err(ArchiveError::malformed(
+                "a sidecar has exactly one signature",
+            ));
+        }
+        let signer_key = frame.verify(0)?;
+        Ok(OpenedSidecar {
+            sidecar,
+            digest: frame.digest,
+            signer_key,
+        })
+    }
+
+    /// Opens the content with the scope access key.
+    pub fn content(&self, scope_access: &Identity) -> Result<SidecarContent> {
+        let key = self
+            .key_envelopes
+            .iter()
+            .filter(|e| e.recipient_kind == RecipientKind::ScopeAccess)
+            .find_map(|e| e.unwrap(scope_access).ok())
+            .ok_or_else(|| ArchiveError::wrong_key("no envelope of the sidecar opens"))?;
+        SidecarContent::decode(&crypto::open(
+            &self.secret,
+            &[&key],
+            crate::encoding::MAX_RECORD_BYTES,
+        )?)
+    }
+}

@@ -452,6 +452,7 @@ pub struct RecordStored {
     pub number: u64,
 }
 
+pub mod job;
 pub mod plan;
 
 // -- deletion plans --------------------------------------------------------------
@@ -514,4 +515,90 @@ pub struct Plans {
     pub plans: Vec<PlanInfo>,
     /// Why deletion is halted for the vault, if it is.
     pub halted: Option<String>,
+}
+
+// -- jobs ----------------------------------------------------------------------------
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateJob {
+    pub job_key: String,
+    #[serde(with = "b64")]
+    pub details: Vec<u8>,
+    #[serde(with = "b64")]
+    pub signature: Vec<u8>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JobInfo {
+    pub job_id: String,
+    pub job_key: String,
+    /// `open`, `leased`, `done` or `failed`.
+    pub state: String,
+    pub creator: String,
+    #[serde(with = "b64")]
+    pub details: Vec<u8>,
+    #[serde(with = "b64")]
+    pub signature: Vec<u8>,
+    pub attempts: u32,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Jobs {
+    pub jobs: Vec<JobInfo>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Lease {
+    pub job_id: String,
+    pub epoch: u64,
+    /// Unix seconds.
+    pub expires_at: u64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LeaseRef {
+    pub epoch: u64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SubmitResult {
+    pub epoch: u64,
+    /// Signed sidecar records.
+    pub sidecars: Vec<SidecarBytes>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SidecarBytes {
+    #[serde(with = "b64")]
+    pub record: Vec<u8>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FailJob {
+    pub epoch: u64,
+    /// Encrypted for the scope access key; the service never reads it.
+    #[serde(with = "b64")]
+    pub reason: Vec<u8>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Sidecars {
+    pub sidecars: Vec<SidecarBytes>,
+}
+
+/// Sidecars that a device publishes outside a job, such as the previews
+/// that the uploading client made itself.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PublishSidecars {
+    pub sidecars: Vec<SidecarBytes>,
 }
