@@ -7,4 +7,5 @@ pub mod daemon;
 pub mod ipc;
 pub mod journal;
 pub mod keystore;
+pub mod maintenance;
 pub mod paths;

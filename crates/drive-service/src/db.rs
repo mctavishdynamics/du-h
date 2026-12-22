@@ -182,6 +182,45 @@ CREATE TABLE IF NOT EXISTS extra_records (
     PRIMARY KEY (vault_id, digest)
 );
 
+-- Deletion plans of owner devices, with their dry run or last result.
+CREATE TABLE IF NOT EXISTS deletion_plans (
+    plan_id BYTEA PRIMARY KEY,
+    vault_id BYTEA NOT NULL REFERENCES vaults(vault_id),
+    number BIGINT NOT NULL,
+    signer_device BYTEA NOT NULL,
+    reason TEXT NOT NULL,
+    plan BYTEA NOT NULL,
+    signature BYTEA NOT NULL,
+    state TEXT NOT NULL CHECK (state IN ('pending', 'executing', 'done', 'stale', 'canceled')),
+    execute_after TIMESTAMPTZ NOT NULL,
+    not_before TIMESTAMPTZ,
+    report JSONB NOT NULL,
+    deleted BIGINT NOT NULL DEFAULT 0,
+    lease_epoch BIGINT NOT NULL DEFAULT 0,
+    lease_until TIMESTAMPTZ,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    finished_at TIMESTAMPTZ
+);
+
+-- The audit trail of every deletion.
+CREATE TABLE IF NOT EXISTS deletion_log (
+    plan_id BYTEA NOT NULL,
+    vault_id BYTEA NOT NULL,
+    target_id TEXT NOT NULL,
+    key TEXT NOT NULL,
+    result TEXT NOT NULL,
+    at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS deletion_log_by_key ON deletion_log (key);
+
+-- Staging objects that the cleanup removed.
+CREATE TABLE IF NOT EXISTS staging_removed (
+    object_id BYTEA PRIMARY KEY,
+    vault_id BYTEA NOT NULL,
+    key TEXT NOT NULL,
+    at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
 CREATE TABLE IF NOT EXISTS devices_seen (
     vault_id BYTEA NOT NULL,
     device_id BYTEA NOT NULL,

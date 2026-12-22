@@ -224,16 +224,21 @@ impl World {
     /// A world whose service has more targets, as TOML `[[targets]]`
     /// tables after the primary.
     pub fn with_targets(extra: &str) -> Option<Self> {
-        Self::build(extra, None)
+        Self::build(extra, None, "")
+    }
+
+    /// More targets after the primary, and more `[limits]` lines.
+    pub fn configured(extra: &str, limits: &str) -> Option<Self> {
+        Self::build(extra, None, limits)
     }
 
     /// A world with exactly these targets; `primary` is the directory that
     /// holds the primary root, for tests that look at its files.
     pub fn custom(targets: &str, primary: PathBuf) -> Option<Self> {
-        Self::build(targets, Some(primary))
+        Self::build(targets, Some(primary), "")
     }
 
-    fn build(extra: &str, primary: Option<PathBuf>) -> Option<Self> {
+    fn build(extra: &str, primary: Option<PathBuf>, limits: &str) -> Option<Self> {
         let admin = admin_url()?;
         let rt = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
@@ -261,6 +266,7 @@ impl World {
                 (text, target)
             }
         };
+        let text = format!("{text}{limits}");
         fs::write(&config, text).unwrap();
         let service = Service::spawn(&config, &url, &dir.path().join("service.log"), "");
         Some(Self {

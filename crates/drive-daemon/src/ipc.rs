@@ -162,6 +162,10 @@ fn handle(daemon: &Daemon, req: &Value, token: &str) -> Value {
                 req["arg"].as_str(),
             ),
             "ls" => daemon.ls(text(req, "path")?),
+            "purge" => daemon.purge(text(req, "path")?, req["version"].as_u64()),
+            "gc-plan" => daemon.gc_plan(req["expireTrash"].as_bool().unwrap_or(false)),
+            "gc-list" => daemon.gc_list(),
+            "gc-cancel" => daemon.gc_cancel(text(req, "plan")?),
             "revoke" => daemon.revoke(text(req, "device")?),
             "access-add" => daemon.access_add(
                 text(req, "name")?,

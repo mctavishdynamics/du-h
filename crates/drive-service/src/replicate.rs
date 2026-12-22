@@ -190,7 +190,12 @@ async fn copy_item(
         {
             return record(state, tid, vault, &item.key, l, &item.digest).await;
         }
-        _ => read_source(state, tid, item).await?,
+        _ => match read_source(state, tid, item).await {
+            Ok(b) => b,
+            // A plan deleted it after the revision that needed it.
+            Err(_) if crate::gc::deleted_by_plan(state, &item.key).await? => return Ok(()),
+            Err(e) => return Err(e),
+        },
     };
     target
         .write_new(&item.key, bytes.clone())
@@ -440,7 +445,9 @@ pub async fn coverage_of(state: &AppState, vault: Id) -> Result<wire::Coverage> 
                 "SELECT count(*), coalesce(sum(c.length), 0)::bigint FROM receipts c \
                  JOIN manifests m ON m.session_id = c.session_id \
                  WHERE m.vault_id = $1 AND m.visible AND NOT EXISTS (SELECT 1 FROM replicas x \
-                   WHERE x.target_id = $2 AND x.key = $3 || encode(c.object_id, 'hex'))",
+                   WHERE x.target_id = $2 AND x.key = $3 || encode(c.object_id, 'hex')) \
+                 AND NOT EXISTS (SELECT 1 FROM deletion_log d WHERE d.key = $3 || encode(c.object_id, 'hex') \
+                   AND d.result IN ('deleted', 'absent'))",
             )
             .bind(vault.0.as_slice())
             .bind(tid)

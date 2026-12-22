@@ -37,6 +37,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 drive-client = { path = "../drive-client" }
 drive-remote = { path = "../drive-remote" }
 drive-recover = { path = "../drive-recover" }
+drive-daemon = { path = "../drive-daemon" }
 tempfile = "3"
 ureq = "2"
 rusqlite = { version = "0.39", features = ["bundled"] }

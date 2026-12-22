@@ -451,3 +451,67 @@ pub struct RecordStored {
     pub kind: String,
     pub number: u64,
 }
+
+pub mod plan;
+
+// -- deletion plans --------------------------------------------------------------
+
+/// A signed deletion plan in transport: the encoded plan and the owner
+/// device's signature over it.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SubmitPlan {
+    #[serde(with = "b64")]
+    pub plan: Vec<u8>,
+    #[serde(with = "b64")]
+    pub signature: Vec<u8>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocatorEntry {
+    pub target_id: String,
+    pub key: String,
+    pub length: u64,
+    /// Why it is kept, for a locator that the plan cannot delete.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+/// What a plan would do now, or did.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlanReport {
+    pub delete: Vec<LocatorEntry>,
+    pub keep: Vec<LocatorEntry>,
+    /// Why the plan is stale: it then deletes nothing, and no plan of the
+    /// vault runs until the owner cancels it.
+    pub stale: Option<String>,
+    /// Why the plan waits, such as a replica that does not cover its
+    /// revision yet.
+    pub waiting: Option<String>,
+    pub bytes: u64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlanInfo {
+    pub plan_id: String,
+    pub revision: u64,
+    /// `pending`, `executing`, `done`, `stale` or `canceled`.
+    pub state: String,
+    pub reason: String,
+    /// Unix seconds: the end of the deletion grace.
+    pub execute_after: u64,
+    /// The dry run at submission, or the result of the execution.
+    pub report: PlanReport,
+    pub deleted: u64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Plans {
+    pub plans: Vec<PlanInfo>,
+    /// Why deletion is halted for the vault, if it is.
+    pub halted: Option<String>,
+}

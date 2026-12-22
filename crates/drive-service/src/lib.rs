@@ -13,6 +13,7 @@ pub mod db;
 pub mod devices;
 pub mod export;
 pub mod fault;
+pub mod gc;
 pub mod problem;
 pub mod records;
 pub mod replicate;
@@ -240,6 +241,14 @@ pub fn router(state: SharedState) -> Router {
         .route("/vaults/{vault}/coverage", get(replicate::get_coverage))
         .route("/vaults/{vault}/record-uploads", post(records::put_record))
         .route(
+            "/vaults/{vault}/deletion-plans",
+            post(gc::submit_plan).get(gc::list_plans),
+        )
+        .route(
+            "/vaults/{vault}/deletion-plans/{plan}/cancel",
+            post(gc::cancel_plan),
+        )
+        .route(
             "/vaults/{vault}/coverage/confirmations",
             post(replicate::confirm_coverage),
         )
@@ -277,6 +286,7 @@ pub async fn serve(config: Config) -> Result<(), String> {
     let state = start(&config).await?;
     tokio::spawn(export::worker(state.clone()));
     tokio::spawn(replicate::worker(state.clone()));
+    tokio::spawn(gc::worker(state.clone()));
     let listener = tokio::net::TcpListener::bind(&config.listen)
         .await
         .map_err(|e| format!("cannot listen on {}: {e}", config.listen))?;

@@ -14,6 +14,10 @@ export anchor GarbageCollection:
             revision and each exact replica locator.
         - A worker with only derive or verify can never sign a plan.
         - Every plan runs first as a dry run that reports what it would delete.
+        - In v1 a plan names the objects that only purged versions use. Trash
+            expiry first purges what has been in trash longer than the trash
+            days, in a signed revision, so that a plan never names an object of
+            a node that can still be restored.
     execution:
         - A separate restricted storage identity executes plans after the
             deletion grace of @{RetentionDefaults}, with fenced leases and an
@@ -30,6 +34,8 @@ export anchor GarbageCollection:
             deleted.
         - A stale plan, an ambiguous reference or an unhealthy catalog halts all
             deletion and shows the reason in the owner console.
+        - A plan whose revision a target does not cover yet, or that waits for a
+            revision still being published, waits; it is not stale.
     staging:
         Failed staging attempts are removed from an isolated staging namespace
         only after the abandoned staging period and a fresh check that no

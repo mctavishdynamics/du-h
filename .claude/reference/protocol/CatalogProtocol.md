@@ -34,6 +34,15 @@ putRecord:
   needs: A snapshot or head checkpoint signed by the owner device of the request, for a visible revision.
   returns: The record stored with its exact bytes in every recovery root, read back, and later copied to every other target.
   errors: signatureInvalid, bindingMismatch, grantDenied.
+submitPlan:
+  needs: A deletion plan signed by an owner device: its revision number and digest, its reason, and each exact locator with the target, key, ciphertext length and digest.
+  returns: The plan with its dry run: what it would delete, what it keeps and why, whether it is stale or waits, and when its grace ends.
+  errors: signatureInvalid, bindingMismatch, grantDenied.
+listPlans:
+  returns: Every plan with its state, dry run or result, and the reason that halts deletion of the vault, if any.
+cancelPlan:
+  needs: A pending or stale plan.
+  returns: The canceled plan. Canceling a stale plan ends its halt.
 getCoverage:
   returns: For each storage target, its role, its kind and location hint, the highest revision whose records and objects it holds, the lag behind the visible head, the objects still to copy, and the revision that a client last confirmed through an independent path, with its time.
 confirmCoverage:

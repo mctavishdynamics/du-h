@@ -118,6 +118,12 @@ pub struct Limits {
     pub pairing_seconds: u64,
     /// The pending pairing requests that one vault may have.
     pub pending_pairings: u64,
+    /// The time between the submission of a deletion plan and its
+    /// execution.
+    pub deletion_grace_seconds: u64,
+    /// The time after which the objects of a failed staging attempt are
+    /// removed.
+    pub abandoned_staging_seconds: u64,
 }
 
 impl Default for Limits {
@@ -130,6 +136,8 @@ impl Default for Limits {
             signature_skew_seconds: 300,
             pairing_seconds: 600,
             pending_pairings: 8,
+            deletion_grace_seconds: 7 * 86400,
+            abandoned_staging_seconds: 30 * 86400,
         }
     }
 }

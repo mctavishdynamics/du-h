@@ -600,6 +600,45 @@ impl RemoteStore {
         .map_err(Failure::into_error)
     }
 
+    /// Submits a signed deletion plan; the answer carries its dry run.
+    pub fn submit_plan(&self, vault: Id, plan: &[u8], signature: &[u8]) -> Result<wire::PlanInfo> {
+        let body = serde_json::to_vec(&wire::SubmitPlan {
+            plan: plan.to_vec(),
+            signature: signature.to_vec(),
+        })
+        .map_err(|e| ArchiveError::malformed(e.to_string()))?;
+        self.retrying(|| {
+            self.send(
+                "POST",
+                &Self::path(&format!("/vaults/{vault}/deletion-plans")),
+                &body,
+            )
+        })
+        .map_err(Failure::into_error)
+    }
+
+    pub fn plans(&self, vault: Id) -> Result<wire::Plans> {
+        self.retrying(|| {
+            self.send(
+                "GET",
+                &Self::path(&format!("/vaults/{vault}/deletion-plans")),
+                &[],
+            )
+        })
+        .map_err(Failure::into_error)
+    }
+
+    pub fn cancel_plan(&self, vault: Id, plan: &str) -> Result<wire::PlanInfo> {
+        self.retrying(|| {
+            self.send(
+                "POST",
+                &Self::path(&format!("/vaults/{vault}/deletion-plans/{plan}/cancel")),
+                b"{}",
+            )
+        })
+        .map_err(Failure::into_error)
+    }
+
     /// The coverage of each storage target of the vault.
     pub fn coverage(&self, vault: Id) -> Result<wire::Coverage> {
         self.retrying(|| {

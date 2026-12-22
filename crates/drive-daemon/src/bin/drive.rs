@@ -122,6 +122,23 @@ enum Command {
     Trash { path: String },
     /// Restore a file or folder from the trash, by its former path.
     Untrash { path: String },
+    /// On an owner device: purge a file or folder with its whole history, or
+    /// one retained version, from the vault. This cannot be undone; copies
+    /// on independent backups stay until their own retention ends.
+    Purge {
+        path: String,
+        /// Purge only the version committed at this revision.
+        #[arg(long)]
+        version: Option<u64>,
+        /// Confirm that the history is removed.
+        #[arg(long)]
+        yes: bool,
+    },
+    /// On an owner device: deletion plans for the objects that only purged
+    /// versions use. Every plan runs as a dry run first and executes only
+    /// after the deletion grace.
+    #[command(subcommand)]
+    Gc(GcCommand),
     /// On an owner device: write a signed snapshot of the namespace at the
     /// head, and a head checkpoint, to every recovery root.
     Snapshot,
@@ -344,6 +361,28 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
         )?),
         Command::Devices => out(ipc::call(&paths, json!({"op": "devices"}))?),
         Command::Snapshot => out(ipc::call(&paths, json!({"op": "snapshot"}))?),
+        Command::Purge { path, version, yes } => {
+            if !yes {
+                return Err("a purge removes the version history and cannot be undone; \
+                    independent backups keep their copies until their own retention ends. \
+                    Confirm with --yes"
+                    .into());
+            }
+            out(ipc::call(
+                &paths,
+                json!({"op": "purge", "path": path, "version": version}),
+            )?)
+        }
+        Command::Gc(g) => match g {
+            GcCommand::Plan { expire_trash } => out(ipc::call(
+                &paths,
+                json!({"op": "gc-plan", "expireTrash": expire_trash}),
+            )?),
+            GcCommand::List => out(ipc::call(&paths, json!({"op": "gc-list"}))?),
+            GcCommand::Cancel { plan } => {
+                out(ipc::call(&paths, json!({"op": "gc-cancel", "plan": plan}))?)
+            }
+        },
         Command::Ls { path } => out(ipc::call(&paths, json!({"op": "ls", "path": path}))?),
         Command::Mkdir { path } => out(ipc::call(
             &paths,
@@ -411,6 +450,21 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
         Command::Cancel { job } => out(ipc::call(&paths, json!({"op": "cancel", "job": job}))?),
         Command::Wait { job, timeout } => wait(&paths, job, timeout, cli.json),
     }
+}
+
+#[derive(Subcommand)]
+enum GcCommand {
+    /// Compute, sign and submit a plan; prints its dry run.
+    Plan {
+        /// First purge what has been in trash longer than the trash period.
+        #[arg(long)]
+        expire_trash: bool,
+    },
+    /// List the plans and whether deletion is halted.
+    List,
+    /// Cancel a pending or stale plan; a stale plan halts deletion until
+    /// it is canceled.
+    Cancel { plan: String },
 }
 
 #[derive(Subcommand)]

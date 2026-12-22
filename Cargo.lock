@@ -729,6 +729,7 @@ name = "drive-protocol"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "drive-archive",
  "serde",
  "serde_json",
 ]
@@ -777,6 +778,7 @@ dependencies = [
  "clap",
  "drive-archive",
  "drive-client",
+ "drive-daemon",
  "drive-protocol",
  "drive-recover",
  "drive-remote",
