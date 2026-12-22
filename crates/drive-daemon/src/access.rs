@@ -1,0 +1,259 @@
+//! The independent access check of the deployment profile. The owner gives
+//! the daemon a read path to a recovery root that does not go through the
+//! service: a directory, or an S3 prefix with read-only credentials. The
+//! daemon keeps it in the keystore and never sends it to the service. Every
+//! 7 days, and on request, it verifies the root through that path; the
+//! result feeds the independently recoverable flag, and a passed check is
+//! reported to the service as a confirmation of that target's coverage.
+
+use drive_archive::source::{LocalDir, Source};
+use drive_client::access::check_root;
+use drive_protocol as wire;
+use drive_recover::s3::{Addressing, S3Options, S3Source, StaticKeys};
+use serde_json::{json, Value};
+
+use crate::daemon::Daemon;
+use crate::keystore::{AccessCheck, AccessPath};
+
+/// The check interval and its expiry, author defaults of the profiles.
+pub const CHECK_INTERVAL_SECONDS: u64 = 7 * 86400;
+pub const CHECK_EXPIRY_SECONDS: u64 = 14 * 86400;
+/// A failed check runs again after an hour.
+pub const RETRY_SECONDS: u64 = 3600;
+/// The objects that one check authenticates.
+pub const SAMPLE: usize = 8;
+
+pub fn open_source(path: &AccessPath) -> Result<Box<dyn Source>, String> {
+    if path.source.starts_with("s3://") {
+        let opts = S3Options {
+            endpoint: path.endpoint.clone(),
+            region: path.region.clone(),
+            profile: "default".into(),
+            addressing: if path.virtual_hosted {
+                Addressing::Virtual
+            } else {
+                Addressing::Path
+            },
+            keys: match (&path.access_key, &path.secret_key) {
+                (Some(a), Some(s)) => Some(StaticKeys {
+                    access_key: a.clone(),
+                    secret_key: s.clone(),
+                }),
+                _ => None,
+            },
+        };
+        Ok(Box::new(
+            S3Source::open(&path.source, &opts).map_err(|e| e.message)?,
+        ))
+    } else {
+        Ok(Box::new(
+            LocalDir::open(&path.source).map_err(|e| e.message)?,
+        ))
+    }
+}
+
+/// The service's target that a root copies: named, or found by location.
+fn match_target(path: &AccessPath, coverage: &wire::Coverage) -> Option<String> {
+    if let Some(t) = &path.target_id {
+        return Some(t.clone());
+    }
+    let norm = |s: &str| s.trim_end_matches('/').to_string();
+    let mine = norm(&path.source);
+    let mine_dir = std::fs::canonicalize(&path.source).ok();
+    coverage
+        .targets
+        .iter()
+        .find(|t| {
+            norm(&t.location) == mine
+                || (mine_dir.is_some() && std::fs::canonicalize(&t.location).ok() == mine_dir)
+        })
+        .map(|t| t.target_id.clone())
+}
+
+fn view(path: &AccessPath, check: Option<&AccessCheck>, now: u64) -> Value {
+    json!({
+        "source": path.source,
+        "endpoint": path.endpoint,
+        "target": path.target_id,
+        "hasCredentials": path.access_key.is_some(),
+        "lastCheck": check.map(|c| json!({
+            "at": c.at, "passed": c.passed, "rootHead": c.root_head, "covered": c.covered,
+            "sampled": c.sampled, "missing": c.missing, "damaged": c.damaged,
+            "problem": c.problem, "confirmedTarget": c.confirmed_target,
+            "expired": now.saturating_sub(c.at) > CHECK_EXPIRY_SECONDS,
+        })),
+    })
+}
+
+impl Daemon {
+    pub fn access_add(&self, name: &str, path: AccessPath) -> Result<Value, String> {
+        if name.is_empty() || name.len() > 64 {
+            return Err("a read path needs a name of 1 to 64 characters".into());
+        }
+        // A path that does not open is refused before it is kept.
+        open_source(&path)?;
+        self.with_keys(|k| {
+            k.contents.access_paths.insert(name.to_string(), path);
+            k.contents.access_checks.remove(name);
+            Ok(())
+        })?;
+        Ok(json!({ "added": name }))
+    }
+
+    pub fn access_remove(&self, name: &str) -> Result<Value, String> {
+        let removed = self.with_keys(|k| {
+            k.contents.access_checks.remove(name);
+            Ok(k.contents.access_paths.remove(name).is_some())
+        })?;
+        if !removed {
+            return Err(format!("no read path {name}"));
+        }
+        Ok(json!({ "removed": name }))
+    }
+
+    pub fn access_list(&self) -> Result<Value, String> {
+        let now = drive_client::system_clock();
+        self.with_keys(|k| {
+            Ok(
+                json!({ "paths": k.contents.access_paths.iter().map(|(n, p)| {
+                let mut v = view(p, k.contents.access_checks.get(n), now);
+                v["name"] = json!(n);
+                v
+            }).collect::<Vec<_>>() }),
+            )
+        })
+    }
+
+    /// Checks one read path, or every one when `name` is None.
+    pub fn access_check(&self, name: Option<&str>) -> Result<Value, String> {
+        let paths: Vec<(String, AccessPath)> = self.with_keys(|k| {
+            Ok(k.contents
+                .access_paths
+                .iter()
+                .filter(|(n, _)| name.is_none_or(|w| w == n.as_str()))
+                .map(|(n, p)| (n.clone(), p.clone()))
+                .collect())
+        })?;
+        if paths.is_empty() {
+            return Err(match name {
+                Some(n) => format!("no read path {n}"),
+                None => "no read path is configured; add one with drive access add".into(),
+            });
+        }
+        let now = drive_client::system_clock();
+        let mut results = Vec::new();
+        for (n, path) in paths {
+            let check = self.check_one(&path, now)?;
+            let v = view(&path, Some(&check), now);
+            self.with_keys(|k| {
+                k.contents.access_checks.insert(n.clone(), check);
+                Ok(())
+            })?;
+            let mut v = v;
+            v["name"] = json!(n);
+            results.push(v);
+        }
+        Ok(json!({ "checks": results }))
+    }
+
+    fn check_one(&self, path: &AccessPath, now: u64) -> Result<AccessCheck, String> {
+        let source = open_source(path);
+        let (check, confirmed_target) = self.owner_session(|s, remote| {
+            let check = match source {
+                Ok(src) => check_root(s, src, SAMPLE, now),
+                Err(e) => drive_client::access::RootCheck {
+                    problem: Some(e),
+                    ..Default::default()
+                },
+            };
+            let mut confirmed = None;
+            if check.passed() {
+                let vault = s.state.vault();
+                if let (Ok(cov), Some(digest)) = (remote.coverage(vault), check.covered_digest) {
+                    if let Some(target) = match_target(path, &cov) {
+                        let sent = remote.confirm_coverage(
+                            vault,
+                            &wire::ConfirmCoverage {
+                                target_id: target.clone(),
+                                number: check.covered,
+                                digest: digest.hex(),
+                                sampled: check.sampled,
+                            },
+                        );
+                        if sent.is_ok() {
+                            confirmed = Some(target);
+                        }
+                    }
+                }
+            }
+            Ok((check, confirmed))
+        })?;
+        Ok(AccessCheck {
+            at: now,
+            passed: check.passed(),
+            root_head: check.root_head,
+            covered: check.covered,
+            sampled: check.sampled,
+            missing: check.missing.len(),
+            damaged: check.damaged,
+            problem: check.problem,
+            confirmed_target,
+        })
+    }
+
+    /// Runs the checks that are due; called by the scheduler when idle.
+    pub fn access_due(&self) {
+        let now = drive_client::system_clock();
+        let due: Vec<String> = match self.with_keys(|k| {
+            Ok(k.contents
+                .access_paths
+                .keys()
+                .filter(|n| {
+                    k.contents.access_checks.get(*n).is_none_or(|c| {
+                        let wait = if c.passed {
+                            CHECK_INTERVAL_SECONDS
+                        } else {
+                            RETRY_SECONDS
+                        };
+                        now.saturating_sub(c.at) >= wait
+                    })
+                })
+                .cloned()
+                .collect())
+        }) {
+            Ok(d) => d,
+            Err(_) => return,
+        };
+        for n in due {
+            let _ = self.access_check(Some(&n));
+        }
+    }
+
+    /// The independently recoverable evidence for the status: the highest
+    /// revision that a passed, unexpired check covered.
+    pub fn independent_status(&self) -> Value {
+        let now = drive_client::system_clock();
+        self.with_keys(|k| {
+            let best = k
+                .contents
+                .access_checks
+                .iter()
+                .filter(|(_, c)| c.passed && now.saturating_sub(c.at) <= CHECK_EXPIRY_SECONDS)
+                .max_by_key(|(_, c)| (c.covered, c.at));
+            Ok(match best {
+                Some((n, c)) => json!({
+                    "covered": c.covered, "path": n, "checkedAt": c.at,
+                }),
+                None => json!({
+                    "covered": null,
+                    "reason": if k.contents.access_paths.is_empty() {
+                        "no independent read path; recovery depends on the service"
+                    } else {
+                        "no passed check in the last 14 days"
+                    },
+                }),
+            })
+        })
+        .unwrap_or(json!({ "covered": null, "reason": "the device is locked" }))
+    }
+}

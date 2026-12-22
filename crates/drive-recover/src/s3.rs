@@ -23,6 +23,20 @@ pub enum Addressing {
     Virtual,
 }
 
+/// Credentials given directly, as a client's keystore holds them. The
+/// reader itself takes credentials only from a profile file.
+#[derive(Clone)]
+pub struct StaticKeys {
+    pub access_key: String,
+    pub secret_key: String,
+}
+
+impl std::fmt::Debug for StaticKeys {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "StaticKeys({}, <secret>)", self.access_key)
+    }
+}
+
 /// Options shared by every S3 source of one run.
 #[derive(Clone, Debug)]
 pub struct S3Options {
@@ -34,6 +48,8 @@ pub struct S3Options {
     /// The profile in the shared credentials file.
     pub profile: String,
     pub addressing: Addressing,
+    /// When set, these credentials instead of the profile.
+    pub keys: Option<StaticKeys>,
 }
 
 impl Default for S3Options {
@@ -43,6 +59,7 @@ impl Default for S3Options {
             region: None,
             profile: "default".into(),
             addressing: Addressing::Path,
+            keys: None,
         }
     }
 }
@@ -113,6 +130,16 @@ fn read_ini(path: &Path) -> Option<BTreeMap<String, BTreeMap<String, String>>> {
     Some(out)
 }
 
+/// The credentials of a profile in the local credential file, for a client
+/// that stores them in its keystore.
+pub fn profile_keys(profile: &str) -> Result<StaticKeys> {
+    let (c, _) = profile_settings(profile)?;
+    Ok(StaticKeys {
+        access_key: c.access_key,
+        secret_key: c.secret_key,
+    })
+}
+
 fn profile_settings(profile: &str) -> Result<(Credentials, BTreeMap<String, String>)> {
     let path = credentials_file().ok_or_else(|| {
         access("no credential profile file: set HOME or AWS_SHARED_CREDENTIALS_FILE")
@@ -180,7 +207,17 @@ impl S3Source {
         if !prefix.is_empty() {
             check_key(&prefix)?;
         }
-        let (creds, settings) = profile_settings(&opts.profile)?;
+        let (creds, settings) = match &opts.keys {
+            Some(k) => (
+                Credentials {
+                    access_key: k.access_key.clone(),
+                    secret_key: k.secret_key.clone(),
+                    session_token: None,
+                },
+                BTreeMap::new(),
+            ),
+            None => profile_settings(&opts.profile)?,
+        };
         let region = opts
             .region
             .clone()

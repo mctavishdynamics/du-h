@@ -2,6 +2,7 @@
 //! owns the device keys, the transfer journal and every job; the CLI and
 //! the GUI are its clients over the local socket.
 
+pub mod access;
 pub mod daemon;
 pub mod ipc;
 pub mod journal;

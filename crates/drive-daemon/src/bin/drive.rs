@@ -107,6 +107,10 @@ enum Command {
     Devices,
     /// On an owner device: revoke a device.
     Revoke { device: String },
+    /// The independent read paths to recovery roots, which never go
+    /// through the service, and their checks.
+    #[command(subcommand)]
+    Access(AccessCommand),
     /// List the jobs.
     Jobs,
     /// Pause a job, or all jobs.
@@ -325,12 +329,81 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             &paths,
             json!({"op": "revoke", "device": device}),
         )?),
+        Command::Access(a) => match a {
+            AccessCommand::Add {
+                name,
+                source,
+                endpoint,
+                region,
+                profile,
+                virtual_hosted,
+                target,
+            } => {
+                let mut req = json!({"op": "access-add", "name": name, "source": source,
+                    "endpoint": endpoint, "region": region, "virtualHosted": virtual_hosted,
+                    "target": target});
+                if source.starts_with("s3://") {
+                    let keys =
+                        drive_recover::s3::profile_keys(profile.as_deref().unwrap_or("default"))
+                            .map_err(|e| e.message)?;
+                    req["accessKey"] = json!(keys.access_key);
+                    req["secretKey"] = json!(keys.secret_key);
+                }
+                out(ipc::call(&paths, req)?)
+            }
+            AccessCommand::Remove { name } => out(ipc::call(
+                &paths,
+                json!({"op": "access-remove", "name": name}),
+            )?),
+            AccessCommand::List => out(ipc::call(&paths, json!({"op": "access-list"}))?),
+            AccessCommand::Check { name } => {
+                let r = ipc::call(&paths, json!({"op": "access-check", "name": name}))?;
+                let failed = r["checks"]
+                    .as_array()
+                    .is_some_and(|c| c.iter().any(|c| c["lastCheck"]["passed"] != json!(true)));
+                print(&r, cli.json);
+                Ok(ExitCode::from(if failed { 3 } else { 0 }))
+            }
+        },
         Command::Jobs => out(ipc::call(&paths, json!({"op": "jobs"}))?),
         Command::Pause { job } => out(ipc::call(&paths, json!({"op": "pause", "job": job}))?),
         Command::Resume { job } => out(ipc::call(&paths, json!({"op": "resume", "job": job}))?),
         Command::Cancel { job } => out(ipc::call(&paths, json!({"op": "cancel", "job": job}))?),
         Command::Wait { job, timeout } => wait(&paths, job, timeout, cli.json),
     }
+}
+
+#[derive(Subcommand)]
+enum AccessCommand {
+    /// Add a read path: a directory that holds a copy of a recovery root,
+    /// or s3://bucket/prefix with read-only credentials from a profile of
+    /// the local AWS-compatible credential file. The daemon keeps them in
+    /// its keystore and never sends them to the service.
+    Add {
+        name: String,
+        #[arg(long)]
+        source: String,
+        #[arg(long)]
+        endpoint: Option<String>,
+        #[arg(long)]
+        region: Option<String>,
+        /// The credential profile to copy into the keystore.
+        #[arg(long)]
+        profile: Option<String>,
+        #[arg(long)]
+        virtual_hosted: bool,
+        /// The storage target of the service that this root copies, when
+        /// its location does not show it.
+        #[arg(long)]
+        target: Option<String>,
+    },
+    /// Remove a read path.
+    Remove { name: String },
+    /// List the read paths and their last checks.
+    List,
+    /// Check one read path, or all: verify the history in the root, find
+    /// the revision it covers and authenticate a sample of objects.
+    Check { name: Option<String> },
 }
 
 fn main() -> ExitCode {

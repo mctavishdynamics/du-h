@@ -714,6 +714,7 @@ dependencies = [
  "drive-archive",
  "drive-client",
  "drive-protocol",
+ "drive-recover",
  "drive-remote",
  "hex",
  "libc",

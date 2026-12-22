@@ -21,6 +21,45 @@ pub struct Contents {
     pub journal_key: String,
     /// The version key of each upload job, by operation identifier.
     pub version_keys: BTreeMap<String, String>,
+    /// The independent read paths that the owner gave, by name. They are
+    /// never sent to the service.
+    #[serde(default)]
+    pub access_paths: BTreeMap<String, AccessPath>,
+    /// The last check of each read path, by name.
+    #[serde(default)]
+    pub access_checks: BTreeMap<String, AccessCheck>,
+}
+
+/// A read path to a recovery root that does not go through the service.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccessPath {
+    /// A directory, or s3://bucket/prefix.
+    pub source: String,
+    pub endpoint: Option<String>,
+    pub region: Option<String>,
+    pub virtual_hosted: bool,
+    pub access_key: Option<String>,
+    pub secret_key: Option<String>,
+    /// The storage target of the service that this root copies, when known.
+    pub target_id: Option<String>,
+}
+
+/// The result of one access check.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccessCheck {
+    /// Unix seconds.
+    pub at: u64,
+    pub passed: bool,
+    pub root_head: u64,
+    pub covered: u64,
+    pub sampled: u64,
+    pub missing: usize,
+    pub damaged: Vec<String>,
+    pub problem: Option<String>,
+    /// The target that the service recorded the confirmation for.
+    pub confirmed_target: Option<String>,
 }
 
 /// An unlocked keystore: the contents and the passphrase that seals them.
@@ -49,6 +88,8 @@ impl Unlocked {
                 device,
                 journal_key: journal_key.secret().expose_secret().to_string(),
                 version_keys: BTreeMap::new(),
+                access_paths: BTreeMap::new(),
+                access_checks: BTreeMap::new(),
             },
             passphrase,
             work_factor: work_factor(),

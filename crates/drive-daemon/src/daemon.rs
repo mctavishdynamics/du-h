@@ -529,7 +529,7 @@ impl Daemon {
         Ok(json!({ "state": "paired" }))
     }
 
-    fn owner_session<T>(
+    pub(crate) fn owner_session<T>(
         &self,
         f: impl FnOnce(&mut Session, &RemoteStore) -> Result<T, String>,
     ) -> Result<T, String> {
@@ -542,6 +542,18 @@ impl Daemon {
         let r = f(s, &remote)?;
         drop(session);
         self.save_state()?;
+        Ok(r)
+    }
+
+    /// Runs `f` on the unlocked keystore and saves it after.
+    pub(crate) fn with_keys<T>(
+        &self,
+        f: impl FnOnce(&mut Unlocked) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let mut keys = self.keys.lock().expect("keys");
+        let k = keys.as_mut().ok_or("the device is locked")?;
+        let r = f(k)?;
+        k.save(&self.paths.keystore())?;
         Ok(r)
     }
 
@@ -752,6 +764,7 @@ impl Daemon {
     pub fn status(&self) -> Result<Value, String> {
         let settings = self.settings().ok();
         let locked = self.keys.lock().expect("keys").is_none();
+        let independent = self.independent_status();
         let session = self.session.lock().expect("session");
         let head = session.as_ref().map(|s| s.head().0);
         let mut counts: HashMap<String, u64> = HashMap::new();
@@ -766,6 +779,7 @@ impl Daemon {
             "online": session.is_some(),
             "head": head,
             "jobs": counts,
+            "independent": independent,
             "reviewed": false,
             "notice": "the protocol has not been externally reviewed; keep another copy of irreplaceable files",
         }))
@@ -792,6 +806,7 @@ impl Daemon {
         loop {
             let ran = self.step();
             if !ran {
+                self.access_due();
                 let (lock, cvar) = &self.wake;
                 let mut woken = lock.lock().expect("wake");
                 if !*woken {

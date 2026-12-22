@@ -15,6 +15,7 @@ drive-archive = { path = "../drive-archive" }
 drive-client = { path = "../drive-client" }
 drive-protocol = { path = "../drive-protocol" }
 drive-remote = { path = "../drive-remote" }
+drive-recover = { path = "../drive-recover" }
 age.workspace = true
 clap.workspace = true
 hex.workspace = true

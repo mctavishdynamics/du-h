@@ -442,10 +442,15 @@ impl DaemonProc {
     /// Runs the CLI with JSON output; returns the exit code and the last
     /// JSON line.
     pub fn cli(&self, args: &[&str]) -> (i32, serde_json::Value) {
+        self.cli_env(args, &[])
+    }
+
+    pub fn cli_env(&self, args: &[&str], envs: &[(&str, &Path)]) -> (i32, serde_json::Value) {
         let out = Command::new(&self.bin)
             .arg("--json")
             .args(args)
             .env("DRIVE_HOME", &self.home)
+            .envs(envs.iter().map(|(k, v)| (*k, *v)))
             .output()
             .unwrap();
         let text = String::from_utf8_lossy(&out.stdout);

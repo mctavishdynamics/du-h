@@ -1,0 +1,164 @@
+//! The independent access check of the daemon: a read path that does not go
+//! through the service verifies a replica, confirms its coverage to the
+//! service, and fails on a damaged object. Needs DRIVE_TEST_DATABASE_URL and
+//! DRIVE_TEST_S3FS; see `common`.
+
+mod common;
+
+use std::fs;
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+use common::*;
+
+fn s(p: &Path) -> String {
+    p.display().to_string()
+}
+
+#[test]
+fn the_daemon_checks_an_independent_read_path() {
+    let tmp = tempfile::tempdir().unwrap();
+    let Some(s3) = S3Server::start(tmp.path()) else {
+        eprintln!("skipped: DRIVE_TEST_S3FS is not set");
+        return;
+    };
+    let Some(w) = World::with_targets(&s3.target("s3-mirror", "mirror", "root", true)) else {
+        eprintln!("skipped: DRIVE_TEST_DATABASE_URL is not set");
+        return;
+    };
+    let bin = workspace_bin("drive-daemon", "drive");
+    let home = w.dir.path().join("device");
+    let token = w.dir.path().join("token");
+    let pass = w.dir.path().join("passphrase");
+    let kit = w.dir.path().join("vault.kit");
+    fs::write(&token, w.idp.token("owner")).unwrap();
+    fs::write(&pass, "correct horse battery staple\n").unwrap();
+    let d = DaemonProc::spawn(&bin, &home, "");
+    let (code, created) = d.cli(&[
+        "create-vault",
+        "--service",
+        &w.service.url,
+        "--token-file",
+        &s(&token),
+        "--passphrase-file",
+        &s(&pass),
+        "--kit-out",
+        &s(&kit),
+        "--label",
+        "desktop",
+    ]);
+    assert_eq!(code, 0, "{created}");
+
+    // Without a read path, recovery depends on the service.
+    let (_, status) = d.cli(&["status"]);
+    assert!(status["independent"]["covered"].is_null(), "{status}");
+
+    let a = w.dir.path().join("a.bin");
+    fs::write(&a, sample(3 * 1024 * 1024 + 99, "MARKER-independent")).unwrap();
+    let job = d.cli(&["upload", &s(&a), "/"]).1["job"].as_i64().unwrap();
+    assert_eq!(d.cli(&["wait", &job.to_string(), "--timeout", "120"]).0, 0);
+    let head = d.cli(&["status"]).1["head"].as_u64().unwrap();
+
+    // The read path goes straight to the bucket with its own credentials.
+    let env = [
+        ("AWS_SHARED_CREDENTIALS_FILE", s3.credentials.as_path()),
+        ("AWS_CONFIG_FILE", Path::new("/nonexistent")),
+    ];
+    let (code, added) = d.cli_env(
+        &[
+            "access",
+            "add",
+            "mirror",
+            "--source",
+            "s3://mirror/root",
+            "--endpoint",
+            &s3.endpoint,
+            "--profile",
+            "drill",
+        ],
+        &env,
+    );
+    assert_eq!(code, 0, "{added}");
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let check = loop {
+        let (code, r) = d.cli(&["access", "check", "mirror"]);
+        let c = r["checks"][0]["lastCheck"].clone();
+        if code == 0 && c["covered"].as_u64() == Some(head) {
+            break c;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the mirror never covered the head: {r}"
+        );
+        std::thread::sleep(Duration::from_millis(200));
+    };
+    assert_eq!(check["passed"], true);
+    assert_eq!(check["sampled"], 4, "{check}");
+    assert_eq!(check["confirmedTarget"], "s3-mirror", "{check}");
+    let (_, status) = d.cli(&["status"]);
+    assert_eq!(
+        status["independent"]["covered"].as_u64(),
+        Some(head),
+        "{status}"
+    );
+    assert_eq!(status["independent"]["path"], "mirror");
+
+    // The keystore holds the credentials; nothing else on disk does.
+    let mut on_disk = Vec::new();
+    for e in walk(&home) {
+        on_disk.extend(fs::read(e).unwrap_or_default());
+    }
+    assert!(!contains(&on_disk, S3_SECRET.as_bytes()));
+
+    // A local copy of the primary root is also a read path.
+    let (code, r) = d.cli(&["access", "add", "copy", "--source", &s(&w.target)]);
+    assert_eq!(code, 0, "{r}");
+    let (code, r) = d.cli(&["access", "check", "copy"]);
+    assert_eq!(code, 0, "{r}");
+    assert_eq!(
+        r["checks"][0]["lastCheck"]["confirmedTarget"], "local-1",
+        "{r}"
+    );
+
+    // One damaged object in the mirror fails its check.
+    let objects = s3.root.join("mirror/root/archive/objects");
+    let vault_dir = fs::read_dir(&objects)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let victim = fs::read_dir(&vault_dir)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let mut bytes = fs::read(&victim).unwrap();
+    let mid = bytes.len() / 2;
+    bytes[mid] ^= 0x55;
+    fs::write(&victim, bytes).unwrap();
+    let (code, r) = d.cli(&["access", "check", "mirror"]);
+    assert_eq!(code, 3, "{r}");
+    let c = &r["checks"][0]["lastCheck"];
+    assert_eq!(c["passed"], false);
+    assert_eq!(c["damaged"].as_array().unwrap().len(), 1, "{c}");
+    // The copy still passes, so the device stays independently recoverable.
+    let (_, status) = d.cli(&["status"]);
+    assert_eq!(status["independent"]["path"], "copy", "{status}");
+}
+
+fn walk(dir: &Path) -> Vec<std::path::PathBuf> {
+    let mut out = Vec::new();
+    if let Ok(entries) = fs::read_dir(dir) {
+        for e in entries.flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                out.extend(walk(&p));
+            } else {
+                out.push(p);
+            }
+        }
+    }
+    out
+}

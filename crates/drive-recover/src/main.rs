@@ -88,6 +88,7 @@ impl Common {
                 } else {
                     drive_recover::s3::Addressing::Path
                 },
+                keys: None,
             },
         }
     }
