@@ -294,3 +294,124 @@ fn downloads_and_network_failures_converge_in_both_directions() {
     );
     assert_eq!(fs::read(dl4.join("a.bin")).unwrap(), b"the user's own file");
 }
+
+#[test]
+fn two_devices_pair_through_the_cli() {
+    let Some(w) = World::new() else {
+        eprintln!("skipped: DRIVE_TEST_DATABASE_URL is not set");
+        return;
+    };
+    let bin = workspace_bin("drive-daemon", "drive");
+    let token = w.dir.path().join("token");
+    let pass = w.dir.path().join("passphrase");
+    let kit = w.dir.path().join("vault.kit");
+    fs::write(&token, w.idp.token("owner")).unwrap();
+    fs::write(&pass, "pairing passphrase\n").unwrap();
+    let s = |p: &Path| p.display().to_string();
+    let owner = DaemonProc::spawn(&bin, &w.dir.path().join("owner"), "");
+    let laptop = DaemonProc::spawn(&bin, &w.dir.path().join("laptop"), "");
+    assert_eq!(
+        owner
+            .cli(&[
+                "create-vault",
+                "--service",
+                &w.service.url,
+                "--token-file",
+                &s(&token),
+                "--passphrase-file",
+                &s(&pass),
+                "--kit-out",
+                &s(&kit),
+                "--label",
+                "desktop"
+            ])
+            .0,
+        0
+    );
+    let shared = w.dir.path().join("shared.txt");
+    fs::write(&shared, b"written on the desktop").unwrap();
+    assert_eq!(owner.cli(&["upload", &s(&shared), "/", "--wait"]).0, 0);
+
+    let (code, asked) = laptop.cli(&[
+        "pair",
+        "--service",
+        &w.service.url,
+        "--token-file",
+        &s(&token),
+        "--passphrase-file",
+        &s(&pass),
+        "--label",
+        "laptop",
+    ]);
+    assert_eq!(code, 0, "{asked}");
+    let request = asked["request"].as_str().unwrap().to_string();
+    let shown = asked["fingerprint"].as_str().unwrap().to_string();
+    let (_, pending) = owner.cli(&["pairings"]);
+    assert_eq!(pending["pairings"][0]["request"], request.as_str());
+
+    // A wrong code is refused; the right one approves.
+    let (code, refused) = owner.cli(&[
+        "approve",
+        &request,
+        "--code",
+        "ZZZZZ ZZZZZ ZZZZZ ZZZZZ",
+        "--label",
+        "laptop",
+    ]);
+    assert_ne!(code, 0);
+    assert!(
+        refused["error"]
+            .as_str()
+            .unwrap()
+            .contains("codes did not match"),
+        "{refused}"
+    );
+    let (code, approved) = owner.cli(&["approve", &request, "--code", &shown, "--label", "laptop"]);
+    assert_eq!(code, 0, "{approved}");
+    let (code, paired) = laptop.cli(&["pair-wait", "--timeout", "30"]);
+    assert_eq!(code, 0, "{paired}");
+
+    // The laptop downloads the owner's file and adds its own.
+    let dl = w.dir.path().join("laptop-dl");
+    fs::create_dir_all(&dl).unwrap();
+    assert_eq!(
+        laptop
+            .cli(&["download", "/shared.txt", &s(&dl), "--wait"])
+            .0,
+        0
+    );
+    assert_eq!(
+        fs::read(dl.join("shared.txt")).unwrap(),
+        b"written on the desktop"
+    );
+    let mine = w.dir.path().join("laptop.txt");
+    fs::write(&mine, b"written on the laptop").unwrap();
+    assert_eq!(laptop.cli(&["upload", &s(&mine), "/", "--wait"]).0, 0);
+
+    let (_, devices) = owner.cli(&["devices"]);
+    let list = devices["devices"].as_array().unwrap();
+    assert_eq!(list.len(), 2);
+    let laptop_id = list
+        .iter()
+        .find(|d| d["label"] == "laptop")
+        .expect("the label decrypts on the owner device")["device"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // After the revocation the laptop's next job is refused.
+    assert_eq!(owner.cli(&["revoke", &laptop_id]).0, 0);
+    let late = w.dir.path().join("late.txt");
+    fs::write(&late, b"after the revocation").unwrap();
+    let job = laptop.cli(&["upload", &s(&late), "/"]).1["job"].as_i64();
+    if let Some(job) = job {
+        let (code, _) = laptop.cli(&["wait", &job.to_string(), "--timeout", "30"]);
+        assert_ne!(code, 0, "a revoked device published a version");
+    }
+    let out = restore_all(&w, &kit);
+    assert_eq!(
+        fs::read(out.join("laptop.txt")).unwrap(),
+        b"written on the laptop"
+    );
+    assert!(!out.join("late.txt").exists());
+}

@@ -111,6 +111,20 @@ pub struct Daemon {
     segment_bytes: usize,
     workers: usize,
     faults: Faults,
+    /// The pairing that this new device asked for, until it ends.
+    pairing: Mutex<Option<PendingPairing>>,
+}
+
+/// A pairing request of this device. Its keys live only in memory until
+/// the grant is verified; a restart means pairing again.
+struct PendingPairing {
+    keys: drive_client::pairing::PairingKeys,
+    request: Id,
+    vault: Id,
+    anchor: [u8; 32],
+    settings: Settings,
+    passphrase: SecretString,
+    label: String,
 }
 
 impl Daemon {
@@ -133,6 +147,7 @@ impl Daemon {
             segment_bytes,
             workers: 4,
             faults: Faults::from_env(),
+            pairing: Mutex::new(None),
         }))
     }
 
@@ -393,6 +408,220 @@ impl Daemon {
         )?;
         self.wake();
         Ok(json!({ "job": job }))
+    }
+
+    // -- Pairing ---------------------------------------------------------------
+
+    /// On a new device: makes its keys, asks the service to relay a pairing
+    /// request and returns the fingerprint to show.
+    pub fn pair(
+        &self,
+        service: &str,
+        token_file: &Path,
+        label: &str,
+        passphrase: SecretString,
+        capabilities: u64,
+    ) -> Result<Value, String> {
+        use drive_client::pairing::{fingerprint, PairingKeys};
+        if self.paths.keystore().exists() {
+            return Err("this device already holds a vault".into());
+        }
+        let settings = Settings {
+            service: service.into(),
+            token_file: token_file.into(),
+            vault: String::new(),
+        };
+        let keys = PairingKeys::generate();
+        let remote = Self::remote(&settings, Some((keys.device_id, *keys.signing.seed())))?;
+        let created = remote
+            .create_pairing(&drive_protocol::CreatePairing {
+                vault_id: None,
+                device_id: keys.device_id.hex(),
+                signing_key: hex::encode(keys.signing.public()),
+                unwrap_recipient: keys.unwrap_recipient(),
+                platform: std::env::consts::OS.into(),
+                capabilities,
+            })
+            .map_err(|e| e.message)?;
+        let (bootstrap, _) = drive_archive::model::Bootstrap::open(&created.bootstrap)
+            .map_err(|e| format!("the bootstrap from the service: {}", e.message))?;
+        let request = Id::parse_hex(&created.request_id).map_err(|e| e.message)?;
+        let vault = Id::parse_hex(&created.vault_id).map_err(|e| e.message)?;
+        let code = fingerprint(
+            &bootstrap.trust_anchor,
+            request,
+            keys.device_id,
+            &keys.signing.public(),
+            &keys.unwrap_recipient(),
+        );
+        *self.pairing.lock().expect("pairing") = Some(PendingPairing {
+            keys,
+            request,
+            vault,
+            anchor: bootstrap.trust_anchor,
+            settings,
+            passphrase,
+            label: label.into(),
+        });
+        Ok(json!({
+            "request": request.hex(),
+            "fingerprint": code,
+            "expiresAt": created.expires_at,
+            "note": "type this code on an owner device; this device trusts the vault key it received on first contact and pins it",
+        }))
+    }
+
+    /// On a new device: checks the outcome; after an approval it verifies
+    /// the grant against the pinned trust anchor and keeps the keys.
+    pub fn pair_status(&self) -> Result<Value, String> {
+        let mut pending = self.pairing.lock().expect("pairing");
+        let p = pending
+            .as_ref()
+            .ok_or("no pairing is in progress; start one with pair")?;
+        let remote = Self::remote(
+            &p.settings,
+            Some((p.keys.device_id, *p.keys.signing.seed())),
+        )?;
+        let info = remote.get_pairing(p.request).map_err(|e| e.message)?;
+        match info.state.as_str() {
+            "pending" => return Ok(json!({ "state": "pending" })),
+            "approved" => {}
+            other => {
+                *pending = None;
+                return Ok(json!({ "state": other }));
+            }
+        }
+        let envelope = drive_protocol::b64::decode(info.envelope.as_deref().ok_or("no envelope")?)?;
+        let grant =
+            Id::parse_hex(info.grant_id.as_deref().ok_or("no grant")?).map_err(|e| e.message)?;
+        let store = Arc::new(VaultStore {
+            remote: Self::remote(
+                &p.settings,
+                Some((p.keys.device_id, *p.keys.signing.seed())),
+            )?,
+            vault: p.vault,
+        });
+        let state = drive_client::pairing::complete_pairing(
+            store,
+            &p.keys,
+            p.anchor,
+            p.vault,
+            grant,
+            &envelope,
+            &p.label,
+            drive_client::system_clock,
+        )
+        .map_err(|e| e.message)?;
+        let unlocked = Unlocked::create(&self.paths.keystore(), state, p.passphrase.clone())?;
+        write_private(
+            &self.paths.settings(),
+            &serde_json::to_vec(&Settings {
+                vault: p.vault.hex(),
+                ..p.settings.clone()
+            })
+            .expect("settings"),
+        )?;
+        *pending = None;
+        drop(pending);
+        *self.keys.lock().expect("keys") = Some(unlocked);
+        self.open_session()?;
+        self.wake();
+        Ok(json!({ "state": "paired" }))
+    }
+
+    fn owner_session<T>(
+        &self,
+        f: impl FnOnce(&mut Session, &RemoteStore) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let remote = self.device_remote()?;
+        let mut session = self.session.lock().expect("session");
+        let s = session
+            .as_mut()
+            .ok_or("the service is not reachable; try again")?;
+        s.reload().map_err(|e| e.message)?;
+        let r = f(s, &remote)?;
+        drop(session);
+        self.save_state()?;
+        Ok(r)
+    }
+
+    pub fn pairings(&self) -> Result<Value, String> {
+        self.owner_session(|s, remote| {
+            let list = remote.list_pairings(s.state.vault()).map_err(|e| e.message)?;
+            Ok(json!({ "pairings": list.iter().map(|p| json!({
+                "request": p.request_id, "device": p.device_id, "platform": p.platform,
+                "capabilities": drive_archive::model::caps::names(p.capabilities), "expiresAt": p.expires_at,
+            })).collect::<Vec<_>>() }))
+        })
+    }
+
+    /// On an owner device: approves only when the typed code matches.
+    pub fn approve(
+        &self,
+        request: &str,
+        code: &str,
+        label: &str,
+        capabilities: u64,
+    ) -> Result<Value, String> {
+        let request = Id::parse_hex(request).map_err(|e| e.message)?;
+        self.owner_session(|s, remote| {
+            let info = remote.get_pairing(request).map_err(|e| e.message)?;
+            let req = drive_remote::pairing_request(&info).map_err(|e| e.message)?;
+            let caps = if capabilities == 0 { req.capabilities & drive_client::pairing::PAIRABLE } else { capabilities };
+            let approval = s.approve_pairing(&req, code, label, caps).map_err(|e| e.message)?;
+            let state = remote
+                .decide_pairing(
+                    request,
+                    &drive_protocol::DecidePairing {
+                        decision: "approve".into(),
+                        grant_id: Some(approval.grant_id.hex()),
+                        access_epoch: Some(approval.access_epoch),
+                        envelope: Some(drive_protocol::b64::encode(&approval.envelope)),
+                    },
+                )
+                .map_err(|e| e.message)?;
+            Ok(json!({ "state": state, "device": info.device_id, "grant": approval.grant_id.hex() }))
+        })
+    }
+
+    pub fn reject(&self, request: &str) -> Result<Value, String> {
+        let request = Id::parse_hex(request).map_err(|e| e.message)?;
+        let remote = self.device_remote()?;
+        let state = remote
+            .decide_pairing(
+                request,
+                &drive_protocol::DecidePairing {
+                    decision: "reject".into(),
+                    grant_id: None,
+                    access_epoch: None,
+                    envelope: None,
+                },
+            )
+            .map_err(|e| e.message)?;
+        Ok(json!({ "state": state }))
+    }
+
+    pub fn devices(&self) -> Result<Value, String> {
+        self.owner_session(|s, remote| {
+            let list = remote.devices(s.state.vault()).map_err(|e| e.message)?;
+            let catalog = s.keys.catalog.clone_identity();
+            Ok(json!({ "devices": list.iter().map(|d| {
+                let label = drive_archive::crypto::open(&d.label, &[&catalog], 4096)
+                    .ok()
+                    .map(|l| String::from_utf8_lossy(&l).into_owned());
+                json!({ "device": d.device_id, "label": label, "state": d.state,
+                        "capabilities": drive_archive::model::caps::names(d.capabilities),
+                        "lastSeen": d.last_seen, "thisDevice": d.device_id == s.state.device_id })
+            }).collect::<Vec<_>>() }))
+        })
+    }
+
+    pub fn revoke(&self, device: &str) -> Result<Value, String> {
+        let device = Id::parse_hex(device).map_err(|e| e.message)?;
+        self.owner_session(|s, _| {
+            let n = s.revoke_device(device).map_err(|e| e.message)?;
+            Ok(json!({ "revoked": n }))
+        })
     }
 
     pub fn jobs(&self) -> Result<Value, String> {

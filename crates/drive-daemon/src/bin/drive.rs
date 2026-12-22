@@ -67,6 +67,46 @@ enum Command {
         #[arg(long)]
         wait: bool,
     },
+    /// On a new device: ask to join the vault of the account. It shows the
+    /// code to type on an owner device.
+    Pair {
+        #[arg(long)]
+        service: String,
+        #[arg(long)]
+        token_file: PathBuf,
+        #[arg(long, default_value = "new device")]
+        label: String,
+        #[arg(long)]
+        passphrase_file: PathBuf,
+        /// read, or read,contribute.
+        #[arg(long, default_value = "read,contribute")]
+        capabilities: String,
+    },
+    /// On a new device: wait for the decision of the owner device.
+    PairWait {
+        #[arg(long, default_value_t = 600)]
+        timeout: u64,
+    },
+    /// On an owner device: list the pending pairing requests.
+    Pairings,
+    /// On an owner device: approve a request with the code that the new
+    /// device shows.
+    Approve {
+        request: String,
+        #[arg(long)]
+        code: String,
+        #[arg(long)]
+        label: String,
+        /// The capabilities to give; the default is what the device asked.
+        #[arg(long)]
+        capabilities: Option<String>,
+    },
+    /// On an owner device: reject a request.
+    Reject { request: String },
+    /// List the devices of the vault.
+    Devices,
+    /// On an owner device: revoke a device.
+    Revoke { device: String },
     /// List the jobs.
     Jobs,
     /// Pause a job, or all jobs.
@@ -116,6 +156,21 @@ fn wait(paths: &Paths, job: i64, timeout: Option<u64>, json_out: bool) -> Result
         }
         std::thread::sleep(Duration::from_millis(200));
     }
+}
+
+fn capability_bits(text: &str) -> Result<u64, String> {
+    use drive_archive::model::caps;
+    let mut bits = 0;
+    for c in text.split(',').map(str::trim).filter(|c| !c.is_empty()) {
+        bits |= match c {
+            "read" => caps::READ,
+            "contribute" => caps::CONTRIBUTE,
+            "derive" => caps::DERIVE,
+            "verify" => caps::VERIFY,
+            other => return Err(format!("unknown capability {other}")),
+        };
+    }
+    Ok(bits)
 }
 
 fn reason(j: &Value) -> String {
@@ -221,6 +276,55 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 out(r)
             }
         }
+        Command::Pair {
+            service,
+            token_file,
+            label,
+            passphrase_file,
+            capabilities,
+        } => out(ipc::call(
+            &paths,
+            json!({"op": "pair", "service": service,
+                   "tokenFile": std::fs::canonicalize(&token_file).map_err(|e| format!("{}: {e}", token_file.display()))?,
+                   "label": label, "passphrase": read_secret(&passphrase_file)?,
+                   "capabilities": capability_bits(&capabilities)?}),
+        )?),
+        Command::PairWait { timeout } => {
+            let deadline = std::time::Instant::now() + Duration::from_secs(timeout);
+            loop {
+                let r = ipc::call(&paths, json!({"op": "pair-status"}))?;
+                match r["state"].as_str() {
+                    Some("pending") if std::time::Instant::now() < deadline => {
+                        std::thread::sleep(Duration::from_millis(300))
+                    }
+                    Some("paired") => return out(r),
+                    _ => {
+                        print(&r, cli.json);
+                        return Ok(ExitCode::from(3));
+                    }
+                }
+            }
+        }
+        Command::Pairings => out(ipc::call(&paths, json!({"op": "pairings"}))?),
+        Command::Approve {
+            request,
+            code,
+            label,
+            capabilities,
+        } => out(ipc::call(
+            &paths,
+            json!({"op": "approve", "request": request, "code": code, "label": label,
+                   "capabilities": match capabilities { Some(c) => capability_bits(&c)?, None => 0 }}),
+        )?),
+        Command::Reject { request } => out(ipc::call(
+            &paths,
+            json!({"op": "reject", "request": request}),
+        )?),
+        Command::Devices => out(ipc::call(&paths, json!({"op": "devices"}))?),
+        Command::Revoke { device } => out(ipc::call(
+            &paths,
+            json!({"op": "revoke", "device": device}),
+        )?),
         Command::Jobs => out(ipc::call(&paths, json!({"op": "jobs"}))?),
         Command::Pause { job } => out(ipc::call(&paths, json!({"op": "pause", "job": job}))?),
         Command::Resume { job } => out(ipc::call(&paths, json!({"op": "resume", "job": job}))?),
