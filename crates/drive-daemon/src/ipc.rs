@@ -137,6 +137,7 @@ fn handle(daemon: &Daemon, req: &Value, token: &str) -> Value {
             "unlock" => daemon.unlock(SecretString::from(text(req, "passphrase")?.to_string())),
             "lock" => daemon.lock(),
             "upload" => daemon.upload(Path::new(text(req, "source")?), text(req, "dest")?),
+            "download" => daemon.download(text(req, "path")?, Path::new(text(req, "dest")?)),
             "jobs" => daemon.jobs(),
             "job" => daemon.job(req["job"].as_i64().ok_or("the request needs job")?),
             "pause" => daemon.pause(req["job"].as_i64()),

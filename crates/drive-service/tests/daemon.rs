@@ -156,3 +156,141 @@ fn the_daemon_resumes_uploads_and_reconciles_commits() {
     assert_eq!(d.cli(&["lock"]).0, 0);
     assert_ne!(d.cli(&["upload", &s(&a), "/"]).0, 0);
 }
+
+fn job_state(d: &DaemonProc, job: i64) -> String {
+    let (_, j) = d.cli(&["jobs"]);
+    j["jobs"]
+        .as_array()
+        .and_then(|a| a.iter().find(|x| x["job"] == job))
+        .and_then(|x| x["state"].as_str())
+        .unwrap_or("")
+        .to_string()
+}
+
+fn wait_state(d: &DaemonProc, job: i64, state: &str) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while job_state(d, job) != state {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "job {job} never reached {state}: {}",
+            job_state(d, job)
+        );
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
+#[test]
+fn downloads_and_network_failures_converge_in_both_directions() {
+    let Some(mut w) = World::new() else {
+        eprintln!("skipped: DRIVE_TEST_DATABASE_URL is not set");
+        return;
+    };
+    let bin = workspace_bin("drive-daemon", "drive");
+    let home = w.dir.path().join("device");
+    let token = w.dir.path().join("token");
+    let pass = w.dir.path().join("passphrase");
+    let kit = w.dir.path().join("vault.kit");
+    fs::write(&token, w.idp.token("owner")).unwrap();
+    fs::write(&pass, "another passphrase\n").unwrap();
+    let s = |p: &Path| p.display().to_string();
+    let mut d = DaemonProc::spawn(&bin, &home, "");
+    assert_eq!(
+        d.cli(&[
+            "create-vault",
+            "--service",
+            &w.service.url,
+            "--token-file",
+            &s(&token),
+            "--passphrase-file",
+            &s(&pass),
+            "--kit-out",
+            &s(&kit)
+        ])
+        .0,
+        0
+    );
+
+    // Upload: the service dies right after its first receipt, so the reply
+    // is lost. The job waits for the network and finishes after a restart.
+    let a = w.dir.path().join("a.bin");
+    let a_data = sample(4 * 1024 * 1024 + 777, "MARKER-net-a");
+    fs::write(&a, &a_data).unwrap();
+    w.service.restart("after-receipt");
+    let job = d.cli(&["upload", &s(&a), "/"]).1["job"].as_i64().unwrap();
+    assert_eq!(w.service.expect_exit(), 86);
+    wait_state(&d, job, "waitingForNetwork");
+    w.service.restart("");
+    assert_eq!(d.cli(&["wait", &job.to_string(), "--timeout", "60"]).0, 0);
+
+    // Download: the daemon dies after two durable ranges and resumes.
+    let dl = w.dir.path().join("dl");
+    fs::create_dir_all(&dl).unwrap();
+    d.restart("after-receipts=2");
+    assert_eq!(d.cli(&["unlock", "--passphrase-file", &s(&pass)]).0, 0);
+    let job = d.cli(&["download", "/a.bin", &s(&dl)]).1["job"]
+        .as_i64()
+        .unwrap();
+    assert_eq!(d.expect_exit(), 87);
+    assert!(
+        !dl.join("a.bin").exists(),
+        "a partial file never looks complete"
+    );
+    d.restart("");
+    assert_eq!(d.cli(&["unlock", "--passphrase-file", &s(&pass)]).0, 0);
+    let (code, done) = d.cli(&["wait", &job.to_string(), "--timeout", "60"]);
+    assert_eq!(code, 0, "{done}");
+    assert_eq!(fs::read(dl.join("a.bin")).unwrap(), a_data);
+    assert_eq!(
+        fs::read_dir(&dl).unwrap().count(),
+        1,
+        "no partial file stays"
+    );
+
+    // Download while the service is down: the job waits and converges.
+    let dl2 = w.dir.path().join("dl2");
+    fs::create_dir_all(&dl2).unwrap();
+    assert_eq!(d.cli(&["pause"]).0, 0);
+    let job = d.cli(&["download", "/a.bin", &s(&dl2)]).1["job"]
+        .as_i64()
+        .unwrap();
+    assert_eq!(d.cli(&["pause", &job.to_string()]).0, 0);
+    w.service.stop();
+    assert_eq!(d.cli(&["resume", &job.to_string()]).0, 0);
+    wait_state(&d, job, "waitingForNetwork");
+    w.service.restart("");
+    assert_eq!(d.cli(&["wait", &job.to_string(), "--timeout", "60"]).0, 0);
+    assert_eq!(fs::read(dl2.join("a.bin")).unwrap(), a_data);
+
+    // A crash after the rename: the final file with the right digest
+    // completes the job.
+    let dl3 = w.dir.path().join("dl3");
+    fs::create_dir_all(&dl3).unwrap();
+    d.restart("after-rename");
+    assert_eq!(d.cli(&["unlock", "--passphrase-file", &s(&pass)]).0, 0);
+    let job = d.cli(&["download", "/a.bin", &s(&dl3)]).1["job"]
+        .as_i64()
+        .unwrap();
+    assert_eq!(d.expect_exit(), 87);
+    d.restart("");
+    assert_eq!(d.cli(&["unlock", "--passphrase-file", &s(&pass)]).0, 0);
+    assert_eq!(d.cli(&["wait", &job.to_string(), "--timeout", "60"]).0, 0);
+    assert_eq!(fs::read(dl3.join("a.bin")).unwrap(), a_data);
+
+    // An existing file with other content is never overwritten.
+    let dl4 = w.dir.path().join("dl4");
+    fs::create_dir_all(&dl4).unwrap();
+    fs::write(dl4.join("a.bin"), b"the user's own file").unwrap();
+    let job = d.cli(&["download", "/a.bin", &s(&dl4)]).1["job"]
+        .as_i64()
+        .unwrap();
+    let (code, blocked) = d.cli(&["wait", &job.to_string(), "--timeout", "60"]);
+    assert_eq!(code, 5, "{blocked}");
+    assert!(
+        blocked["reason"]
+            .as_str()
+            .unwrap()
+            .contains("name collision"),
+        "{blocked}"
+    );
+    assert_eq!(fs::read(dl4.join("a.bin")).unwrap(), b"the user's own file");
+}

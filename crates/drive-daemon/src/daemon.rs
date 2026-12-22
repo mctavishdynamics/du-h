@@ -326,6 +326,7 @@ impl Daemon {
                 dest: dest.into(),
                 name,
                 fingerprint,
+                revision: 0,
             },
         );
         let id =
@@ -335,6 +336,63 @@ impl Daemon {
                 .add_upload(Id::random(), &sealed, meta.len())?;
         self.wake();
         Ok(json!({ "job": id }))
+    }
+
+    /// Queues the download of the current version of a vault file into a
+    /// local folder. The version is pinned and its manifest authenticated
+    /// now, before anything is scheduled.
+    pub fn download(&self, vault_path: &str, dest: &Path) -> Result<Value, String> {
+        let journal_key = {
+            let keys = self.keys.lock().expect("keys");
+            keys.as_ref()
+                .ok_or("the device is locked; unlock it to queue downloads")?
+                .journal_key()?
+        };
+        let dest = fs::canonicalize(dest).map_err(|e| format!("{}: {e}", dest.display()))?;
+        if !dest.is_dir() {
+            return Err(format!("{} is not a folder", dest.display()));
+        }
+        let session = self.session.lock().expect("session");
+        let s = session
+            .as_ref()
+            .ok_or("the service is not reachable; try again")?;
+        let id = s.resolve(vault_path).map_err(|e| e.message)?;
+        let node = &s.catalog.nodes[&id];
+        if node.kind != NodeKind::File {
+            return Err(format!("{vault_path} is not a file"));
+        }
+        let version = node
+            .current_version()
+            .ok_or("the file has no version")?
+            .clone();
+        let (secret, _) = version_secret(s, &version.manifest_digest, version.revision)?;
+        let name = node.name_text();
+        let plain: Vec<(u64, drive_archive::Digest)> = secret
+            .segments
+            .iter()
+            .map(|g| (g.plaintext_length, g.plaintext_digest))
+            .collect();
+        let sealed = Journal::seal_meta(
+            &journal_key,
+            &Meta {
+                source: vault_path.into(),
+                dest: dest.display().to_string(),
+                name,
+                fingerprint: Fingerprint::default(),
+                revision: version.revision,
+            },
+        );
+        drop(session);
+        let job = self.journal.lock().expect("journal").add_download(
+            Id::random(),
+            &sealed,
+            secret.size,
+            version.version_id,
+            &version.manifest_digest,
+            &plain,
+        )?;
+        self.wake();
+        Ok(json!({ "job": job }))
     }
 
     pub fn jobs(&self) -> Result<Value, String> {
@@ -534,7 +592,11 @@ impl Daemon {
             // Wait before the next attempt; a wake or resume comes sooner.
             std::thread::sleep(Duration::from_millis(500));
         }
-        let result = self.run_upload(&job);
+        let result = if job.direction == "download" {
+            self.run_download(&job)
+        } else {
+            self.run_upload(&job)
+        };
         let mut j = self.journal.lock().expect("journal");
         match result {
             Ok(()) | Err(Stop::Interrupted) => {}
@@ -966,6 +1028,268 @@ impl Daemon {
         }
     }
 
+    // -- Download ------------------------------------------------------------------
+
+    fn partial_path(meta: &Meta, job: &Job) -> PathBuf {
+        Path::new(&meta.dest).join(format!(".drive-partial-{}", job.operation_id.hex()))
+    }
+
+    fn run_download(self: &Arc<Self>, job: &Job) -> Result<(), Stop> {
+        let meta = self.meta(job)?;
+        let digest = job
+            .manifest_digest
+            .ok_or(Stop::Failed("no pinned version".into()))?;
+        let (secret, (key, manifest)) = {
+            let session = self.session.lock().expect("session");
+            let s = session.as_ref().ok_or(Stop::Network("no session".into()))?;
+            version_secret(s, &digest, meta.revision).map_err(Stop::Failed)?
+        };
+        let final_path = Path::new(&meta.dest).join(&meta.name);
+        let partial = Self::partial_path(&meta, job);
+        let mut state = job.state.clone();
+        if state == "queued"
+            || state == "reconciling"
+            || state == "waitingForNetwork"
+            || state == "preparing"
+        {
+            self.set(job.id, &[state.as_str()], "preparing")?;
+            // After a crash between the rename and the journal update, a
+            // final file with the right digest completes the job.
+            if final_path.exists() && !partial.exists() {
+                return self.adopt_final(job, &final_path, &secret);
+            }
+            let have = fs::metadata(&partial).map(|m| m.len()).unwrap_or(0);
+            let need = secret.size.saturating_sub(have.min(secret.size));
+            if free_bytes(Path::new(&meta.dest)).is_some_and(|f| f < need) {
+                return Err(Stop::Blocked(format!(
+                    "full disk: {need} bytes are needed in {}; free space or choose another folder",
+                    meta.dest
+                )));
+            }
+            self.set(job.id, &["preparing"], "transferring")?;
+            state = "transferring".into();
+        }
+        if state == "transferring" {
+            self.fetch_all(job, &meta, &partial, &key, &manifest, &secret)?;
+            self.set(job.id, &["transferring"], "publishing")?;
+            state = "publishing".into();
+        }
+        if state == "publishing" {
+            return self.place(job, &partial, &final_path, &secret);
+        }
+        Ok(())
+    }
+
+    fn adopt_final(
+        &self,
+        job: &Job,
+        final_path: &Path,
+        secret: &drive_archive::model::ManifestSecret,
+    ) -> Result<(), Stop> {
+        let bytes =
+            fs::read(final_path).map_err(|e| Stop::Blocked(format!("denied permission: {e}")))?;
+        if drive_archive::Digest::of(&bytes) == secret.file_digest {
+            return self.finish_download(job);
+        }
+        Err(Stop::Blocked(format!(
+            "name collision: {} exists with other content; it is never overwritten",
+            final_path.display()
+        )))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn fetch_all(
+        self: &Arc<Self>,
+        job: &Job,
+        meta: &Meta,
+        partial: &Path,
+        key: &Identity,
+        manifest: &drive_archive::model::Manifest,
+        secret: &drive_archive::model::ManifestSecret,
+    ) -> Result<(), Stop> {
+        use std::os::unix::fs::OpenOptionsExt;
+        let file = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .open(partial)
+            .map_err(|e| Stop::Blocked(format!("denied permission: {}: {e}", partial.display())))?;
+        let vault = manifest.vault_id;
+        let source = self
+            .device_remote()
+            .map_err(Stop::Network)?
+            .source_of(vault)?;
+        let pending: Vec<_> = self
+            .journal
+            .lock()
+            .expect("journal")
+            .segments(job.id)
+            .map_err(Stop::Failed)?
+            .into_iter()
+            .filter(|s| !s.confirmed)
+            .collect();
+        let offsets: Vec<u64> = secret
+            .segments
+            .iter()
+            .scan(0u64, |at, g| {
+                let o = *at;
+                *at += g.plaintext_length;
+                Some(o)
+            })
+            .collect();
+        let queue = Mutex::new(pending.into_iter());
+        let errors: Mutex<Vec<Stop>> = Mutex::new(Vec::new());
+        std::thread::scope(|scope| {
+            for _ in 0..self.workers {
+                scope.spawn(|| loop {
+                    if !errors.lock().expect("errors").is_empty() {
+                        return;
+                    }
+                    let Some(seg) = queue.lock().expect("queue").next() else {
+                        return;
+                    };
+                    let i = seg.idx as usize;
+                    let r = (|| -> Result<(), Stop> {
+                        self.still(job.id, "transferring")?;
+                        let reference = &manifest.segments[i];
+                        let object =
+                            drive_archive::layout::object_key(&vault, &reference.object_id);
+                        let limit = drive_archive::crypto::MAX_SEGMENT_CIPHERTEXT + 1024;
+                        // Invalid bytes are retried a bounded number of times.
+                        let mut tries = 0;
+                        let plain = loop {
+                            let bytes = source.get(&object, limit)?.ok_or_else(|| {
+                                Stop::Failed(format!("segment {i} is in no source"))
+                            })?;
+                            match drive_archive::archive::Archive::open_segment(
+                                &bytes,
+                                reference,
+                                &secret.segments[i],
+                                key,
+                            ) {
+                                Ok(p) => break p,
+                                Err(e) if tries < 2 => {
+                                    tries += 1;
+                                    eprintln!(
+                                        "segment {i} did not verify ({}); trying again",
+                                        e.message
+                                    );
+                                }
+                                Err(e) => {
+                                    return Err(Stop::Failed(format!(
+                                        "integrity: segment {i} did not verify from any source: {}",
+                                        e.message
+                                    )))
+                                }
+                            }
+                        };
+                        file.write_all_at(&plain, offsets[i])
+                            .and_then(|_| file.sync_data())
+                            .map_err(|e| {
+                                if e.raw_os_error() == Some(libc::ENOSPC) {
+                                    Stop::Blocked(format!("full disk: {}: {e}", meta.dest))
+                                } else {
+                                    Stop::Blocked(format!("denied permission: {e}"))
+                                }
+                            })?;
+                        // The range is durable only after its bytes were
+                        // synced.
+                        self.journal
+                            .lock()
+                            .expect("journal")
+                            .durable(job.id, seg.idx)
+                            .map_err(Stop::Failed)?;
+                        self.faults.receipt();
+                        Ok(())
+                    })();
+                    if let Err(e) = r {
+                        errors.lock().expect("errors").push(e);
+                        return;
+                    }
+                });
+            }
+        });
+        let mut errors = errors.into_inner().expect("errors");
+        if let Some(i) = errors.iter().position(|e| matches!(e, Stop::Blocked(_))) {
+            return Err(errors.swap_remove(i));
+        }
+        if let Some(e) = errors.pop() {
+            return Err(e);
+        }
+        file.set_len(secret.size)
+            .and_then(|_| file.sync_all())
+            .map_err(|e| Stop::Blocked(format!("full disk: {e}")))?;
+        Ok(())
+    }
+
+    /// Checks the whole file, then renames it to the final name without
+    /// replacing any entry, and syncs the folder.
+    fn place(
+        &self,
+        job: &Job,
+        partial: &Path,
+        final_path: &Path,
+        secret: &drive_archive::model::ManifestSecret,
+    ) -> Result<(), Stop> {
+        if !partial.exists() {
+            if final_path.exists() {
+                return self.adopt_final(job, final_path, secret);
+            }
+            return Err(Stop::Failed("the partial file is gone".into()));
+        }
+        let bytes =
+            fs::read(partial).map_err(|e| Stop::Blocked(format!("denied permission: {e}")))?;
+        if bytes.len() as u64 != secret.size
+            || drive_archive::Digest::of(&bytes) != secret.file_digest
+        {
+            // Ranges whose verification is now uncertain are checked again.
+            let mut j = self.journal.lock().expect("journal");
+            let mut at = 0usize;
+            for (i, g) in secret.segments.iter().enumerate() {
+                let end = (at + g.plaintext_length as usize).min(bytes.len());
+                if drive_archive::Digest::of(&bytes[at.min(end)..end]) != g.plaintext_digest {
+                    j.not_durable(job.id, i as u64).map_err(Stop::Failed)?;
+                }
+                at += g.plaintext_length as usize;
+            }
+            j.set_state(
+                job.id,
+                "reconciling",
+                "a range did not verify; it is fetched again",
+            )
+            .map_err(Stop::Failed)?;
+            return Err(Stop::Interrupted);
+        }
+        match fs::hard_link(partial, final_path) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                return Err(Stop::Blocked(format!(
+                    "name collision: {} exists; it is never overwritten",
+                    final_path.display()
+                )))
+            }
+            Err(e) => return Err(Stop::Blocked(format!("denied permission: {e}"))),
+        }
+        fs::remove_file(partial).map_err(|e| Stop::Blocked(format!("denied permission: {e}")))?;
+        if let Some(dir) = final_path.parent() {
+            fs::File::open(dir)
+                .and_then(|d| d.sync_all())
+                .map_err(|e| Stop::Blocked(format!("denied permission: {e}")))?;
+        }
+        self.faults.point("after-rename");
+        self.finish_download(job)
+    }
+
+    fn finish_download(&self, job: &Job) -> Result<(), Stop> {
+        self.journal
+            .lock()
+            .expect("journal")
+            .complete(job.id, 0)
+            .map_err(Stop::Failed)
+    }
+
     fn finish(&self, job: &Job, revision: u64) -> Result<(), Stop> {
         self.journal
             .lock()
@@ -976,6 +1300,43 @@ impl Daemon {
         self.save_state().map_err(Stop::Failed)?;
         Ok(())
     }
+}
+
+/// The manifest secret and the version key of a pinned version.
+fn version_secret(
+    s: &Session,
+    digest: &drive_archive::Digest,
+    revision: u64,
+) -> Result<
+    (
+        drive_archive::model::ManifestSecret,
+        (Identity, drive_archive::model::Manifest),
+    ),
+    String,
+> {
+    let m = s
+        .archive
+        .manifest(digest, &s.history, revision)
+        .map_err(|e| e.message)?;
+    let mut keyring = drive_archive::catalog::KeyRing::default();
+    keyring.scope_access.push((
+        s.state.scope(),
+        s.state.access_epoch,
+        s.keys.scope_access.clone_identity(),
+    ));
+    let key = s.archive.version_key(m, &keyring).map_err(|e| e.message)?;
+    let secret = m.manifest.open_secret(&key).map_err(|e| e.message)?;
+    Ok((secret, (key, m.manifest.clone())))
+}
+
+/// Free bytes for this user on the file system of `dir`.
+fn free_bytes(dir: &Path) -> Option<u64> {
+    use std::os::unix::ffi::OsStrExt;
+    let c = std::ffi::CString::new(dir.as_os_str().as_bytes()).ok()?;
+    let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
+    // SAFETY: statvfs writes into `st` for a valid NUL-terminated path.
+    let r = unsafe { libc::statvfs(c.as_ptr(), &mut st) };
+    (r == 0).then(|| st.f_bavail as u64 * st.f_frsize as u64)
 }
 
 /// The revision that committed the version with this manifest, if any.

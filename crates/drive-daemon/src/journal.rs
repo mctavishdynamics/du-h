@@ -53,12 +53,16 @@ pub struct Meta {
     /// The vault folder that receives the file.
     pub dest: String,
     pub name: String,
-    /// The fingerprint of the source when it was queued.
+    /// The fingerprint of the source when it was queued; zero for a
+    /// download.
     pub fingerprint: Fingerprint,
+    /// For a download, the revision that committed the pinned version.
+    #[serde(default)]
+    pub revision: u64,
 }
 
 /// The identity of a source file as Linux gives it.
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Fingerprint {
     pub dev: u64,
     pub ino: u64,
@@ -209,6 +213,58 @@ impl Journal {
             )
             .map_err(sql)?;
         Ok(self.conn.last_insert_rowid())
+    }
+
+    /// Queues a download of a pinned version.
+    pub fn add_download(
+        &mut self,
+        operation: Id,
+        sealed_meta: &[u8],
+        size: u64,
+        version: Id,
+        manifest: &Digest,
+        plain: &[(u64, Digest)],
+    ) -> Sql<i64> {
+        let t = now();
+        let tx = self.conn.transaction().map_err(sql)?;
+        tx.execute(
+            "INSERT INTO jobs (operation_id, direction, state, meta, size, version_id, manifest_digest, \
+             created_at, updated_at) VALUES (?1, 'download', 'queued', ?2, ?3, ?4, ?5, ?6, ?6)",
+            params![operation.0.as_slice(), sealed_meta, size as i64, version.0.as_slice(), manifest.0.as_slice(), t],
+        )
+        .map_err(sql)?;
+        let job = tx.last_insert_rowid();
+        for (i, (len, digest)) in plain.iter().enumerate() {
+            tx.execute(
+                "INSERT INTO segments (job, idx, plain_len, plain_digest) VALUES (?1, ?2, ?3, ?4)",
+                params![job, i as i64, *len as i64, digest.0.as_slice()],
+            )
+            .map_err(sql)?;
+        }
+        tx.commit().map_err(sql)?;
+        Ok(job)
+    }
+
+    /// Records a downloaded range as durable, after its bytes were synced.
+    pub fn durable(&mut self, job: i64, idx: u64) -> Sql<()> {
+        self.conn
+            .execute(
+                "UPDATE segments SET confirmed = 1 WHERE job = ?1 AND idx = ?2",
+                params![job, idx as i64],
+            )
+            .map_err(sql)?;
+        Ok(())
+    }
+
+    /// Forgets a range whose bytes did not verify.
+    pub fn not_durable(&mut self, job: i64, idx: u64) -> Sql<()> {
+        self.conn
+            .execute(
+                "UPDATE segments SET confirmed = 0 WHERE job = ?1 AND idx = ?2",
+                params![job, idx as i64],
+            )
+            .map_err(sql)?;
+        Ok(())
     }
 
     fn job_of(r: &rusqlite::Row) -> rusqlite::Result<Job> {

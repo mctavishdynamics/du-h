@@ -58,6 +58,15 @@ enum Command {
         #[arg(long)]
         wait: bool,
     },
+    /// Queue the download of the current version of a vault file into a
+    /// local folder.
+    Download {
+        path: String,
+        #[arg(default_value = ".")]
+        dest: PathBuf,
+        #[arg(long)]
+        wait: bool,
+    },
     /// List the jobs.
     Jobs,
     /// Pause a job, or all jobs.
@@ -187,6 +196,23 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             let r = ipc::call(
                 &paths,
                 json!({"op": "upload", "source": source, "dest": dest}),
+            )?;
+            let job = r["job"].as_i64().ok_or("no job")?;
+            if w {
+                wait(&paths, job, None, cli.json)
+            } else {
+                out(r)
+            }
+        }
+        Command::Download {
+            path,
+            dest,
+            wait: w,
+        } => {
+            let dest = std::path::absolute(&dest).map_err(|e| e.to_string())?;
+            let r = ipc::call(
+                &paths,
+                json!({"op": "download", "path": path, "dest": dest}),
             )?;
             let job = r["job"].as_i64().ok_or("no job")?;
             if w {

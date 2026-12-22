@@ -169,6 +169,12 @@ impl Service {
         }
     }
 
+    /// Kills the service; `restart` starts it again.
+    pub fn stop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+
     pub fn restart(&mut self, faults: &str) {
         let _ = self.child.kill();
         let _ = self.child.wait();
