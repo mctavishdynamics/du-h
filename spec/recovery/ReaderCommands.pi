@@ -1,0 +1,57 @@
+export anchor ReaderCommands:
+    description:
+        The commands of the recovery reader, each with what it does and when it
+        ends. Every command takes the kit file and one or more sources.
+    inspect:
+        does:
+            Finds the bootstrap at the discovery prefix, checks the trust anchor
+            and format, verifies history across all sources, and reports roots,
+            revisions, recovery epochs, coverage per root, lag, gaps and forks.
+        ends: After the report; succeeds when one valid history was found.
+    list:
+        does:
+            Lists folders, files, retained versions and trash at the selected
+            history head or at a given revision, from catalog records alone,
+            without fetching originals.
+        ends: After the listing.
+    verify:
+        does:
+            Checks that every object of the selected versions exists and
+            authenticates, and optionally reads every byte and checks the
+            whole-file digests. Prefers verified replicas and reports damaged
+            copies per replica.
+        ends: After a summary of verified, missing and damaged objects.
+    restore:
+        does:
+            Restores one version, a subtree, or the whole vault with all
+            retained versions, into an output directory, through the rules of
+            restore writing.
+        ends:
+            When every selected entry is written and verified, or with a
+            distinct outcome that lists what was not.
+    resume:
+        does:
+            Running the same restore again with the same output continues from
+            the restore journal in the output and fetches only what is missing.
+        ends: As restore.
+    exportCatalog:
+        does:
+            Writes the recovered catalog, without content, to a file that a
+            fresh vault can import, so that names and history can seed a new
+            vault.
+        ends: After the file is written and synced.
+    options:
+        - A history selector for a fork: the reader never picks a branch by
+            length or object time; the owner names one, and the default is to
+            stop and report both.
+        - A source can remap a locator prefix, for a root copied to another
+            bucket.
+        - Forced Windows naming rules for a destination.
+        - Salvage mode, explicit, writes unauthenticated bytes to a separate
+            folder named as unverified, never as verified.
+    illustrations:
+        - drive-recover inspect --source s3://archive/vault/ --endpoint
+            https://fsn1.your-objectstorage.com --profile archive-read
+            --key-file /offline/vault.key
+        - drive-recover restore --source /mnt/archive-copy --key-file
+            /offline/vault.key --path /Projects --output /restore

@@ -1,0 +1,51 @@
+from ../archive/FormatQualification import FormatQualification
+from ../archive/SparseReads import SparseReads
+from ../names/NodeNames import NodeNames
+from ../operations/RouteEvaluation import RouteEvaluation
+from ../publication/FreshnessWitness import FreshnessWitness
+from ../storage/RetentionDefaults import RetentionDefaults
+from ../transfer/TransferDefaults import TransferDefaults
+from ./BenchmarkProtocol import BenchmarkProtocol
+from ./FaultMatrix import FaultMatrix
+from ./ProviderContractTests import ProviderContractTests
+
+export anchor OpenDecisions:
+    description:
+        The decisions that still need evidence or a choice of the owner, each
+        with its owning declaration and how it gets resolved.
+    decisions:
+        format:
+            Container, signature encoding, browser parity and reader
+            portability, owned by @{FormatQualification}; resolved by its gates
+            and a written decision.
+        protocol:
+            Publication, grant verification and snapshot pruning under crashes,
+            replay and concurrent writers; resolved by external review and the
+            @{FaultMatrix}.
+        sizes:
+            Segment and range sizes, parallelism, caching, owned by
+            @{TransferDefaults} and @{SparseReads}; resolved by the
+            @{BenchmarkProtocol}.
+        directTransfers:
+            Which targets qualify for direct transfers; resolved by
+            @{ProviderContractTests}.
+        routes: The route from Thailand, owned by @{RouteEvaluation}.
+        names:
+            The collision key and sibling rule of @{NodeNames}; resolved by
+            format review before fixtures freeze.
+        browser:
+            Memory ceilings, background limits and hardware encoder support;
+            resolved by measured runs on the supported browsers.
+        retention:
+            Retained versions, backup retention and deletion grace of
+            @{RetentionDefaults}; the owner decides.
+        witnesses:
+            Whether to run a witness service, owned by @{FreshnessWitness}; the
+            owner decides.
+        later:
+            Worker trust on hosted machines, shared-folder authority, provider
+            exit guarantees and costs of independent hosted replicas; decided in
+            their phases.
+        product:
+            Project name, domain, license, hosted pricing and desktop platforms
+            after Linux; the owner decides.

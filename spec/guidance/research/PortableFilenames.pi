@@ -1,0 +1,148 @@
+use @piton/guidance
+
+// Piton Chat researched this topic. You can change it.
+export practice PortableFilenames:
+    summary:
+        "Why names that differ only by Unicode normalization or by case, and
+        names that Windows reserves, silently collide or fail when files move
+        between macOS, Windows and Linux, and how sync tools detect this, refuse
+        it or map names reversibly."
+    words: ["filename portability", "Unicode normalization NFC NFD", "case-insensitive collision", "reserved file names Windows", "CON NUL AUX", "illegal filename characters", "restore to another OS", "case conflict", "filename encoding mapping", "fullwidth character substitution", "cross-platform sync"]
+    researched: "2026-12-21"
+    findings:
+        - "Syncthing compares paths case-sensitively. When an incoming name
+            differs only in case from a local file on a case-insensitive system,
+            such as Windows, macOS or Android, it does not merge or overwrite.
+            It reports a case conflict and fetches only one of the variants, and
+            which one it fetches is unpredictable. Before version 1.9.0 it
+            accessed one file under two names, which lost data. So: Store names
+            exactly as given, with their case, but before writing to the target
+            compare them with a case-folded key. When two names fold to the same
+            key, report a named conflict and write neither variant over the
+            other. Add a test fixture that holds both file.txt and FILE.txt.
+            (source: https://docs.syncthing.net/users/syncing.html)"
+        - "Syncthing does not trust the platform to tell it whether a file
+            system folds case. Its collision checks are on by default, because
+            macOS and Linux also mount case-insensitive volumes such as FAT USB
+            keys. Turning the checks off only gains a little speed. rclone
+            documents the same point: Windows and macOS are usually
+            case-insensitive, Linux is usually case-sensitive, and a
+            case-insensitive FAT volume on Linux breaks that rule. So: Detect
+            case sensitivity for each destination volume, or assume the target
+            is insensitive. Never decide it from the operating system name.
+            (source:
+            https://docs.syncthing.net/advanced/folder-caseSensitiveFS.html)"
+        - "rclone warns that syncing a case-sensitive store with a
+            case-insensitive one can produce a sync that never completes,
+            because names that differ only in case keep replacing each
+            other. So: A restore or sync must check for case-fold duplicates in
+            the source set before it writes anything and list them in its
+            report. Running it a second time must show zero changes. (source:
+            https://rclone.org/overview/)"
+        - "The same visible name can be stored as different UTF-8 bytes. macOS
+            uses a different normalization form from other systems, so one
+            directory can hold several files that look identical. Copying from a
+            Mac to Windows without translation, for example on a USB stick,
+            causes this. Syncthing refuses names that are not valid UTF-8 and by
+            default renames files whose names have the wrong normalization
+            during scanning. So: Choose one normalization form for names in the
+            stored format and compare names by that form. Decide and write down
+            whether the original bytes are also kept. Add a fixture of NFC and
+            NFD spellings of one name in one directory, and specify what happens
+            to that pair. (source:
+            https://docs.syncthing.net/advanced/folder-autonormalize.html)"
+        - "Mutagen checks each endpoint for whether its file system decomposes
+            Unicode names. It first looks up the file system type and, if the
+            type is unknown, creates temporary files with non-ASCII names.
+            Guessing from the platform alone is offered only as a less accurate
+            fallback. So: Detect normalization behaviour for each target volume
+            when the session or restore starts, and record the result. Do not
+            hard-code a rule such as macOS means NFD. (source:
+            https://mutagen.io/documentation/synchronization/probing-and-scanning)"
+        - "Windows forbids < > : ' / / | ? *, NUL and control characters 1 to 31
+            in names. It reserves CON, PRN, AUX, NUL, COM1 to COM9 and LPT1 to
+            LPT9, including the superscript digits ¹ ² ³, in every directory. A
+            reserved name followed by an extension is the same device, so
+            NUL.txt and NUL.tar.gz equal NUL. A name that ends in a space or a
+            period is not supported by the Windows shell and user interface,
+            even when the file system can store it. Windows also folds case by
+            default, and some paths are limited to MAX_PATH, 260 characters. So:
+            Validate each name against the full Windows rule set before a
+            restore to Windows: the base name before the first dot checked
+            against the device list, superscript digits, a trailing dot or
+            space, and path length. Fixtures should include aux.c, NUL.tar.gz,
+            COM¹, 'name.' and 'a:b'. (source:
+            https://learn.microsoft.com/en-us/windows/win32/fileio/naming-a-file)"
+        - "rclone maps forbidden characters to similar-looking Unicode
+            characters, for example ? to the fullwidth ？, : to ： and control
+            characters to the ␀ symbols. It reverses the mapping when reading.
+            It escapes a substitute character that already appears in a name
+            with ‛ so that the mapping stays unambiguous, and it encodes invalid
+            UTF-8 bytes as ‛FE. So: If names are mapped instead of rejected,
+            specify a mapping that can be reversed one to one, with an escape
+            for names that already contain the substitute character. Prove it
+            with a round-trip test of encode then decode for every forbidden
+            character and for names that already contain the substitutes.
+            (source: https://rclone.org/overview/)"
+        - "The common idea that fullwidth substitution is lossless is wrong.
+            rclone's own documentation says that a real Windows file named
+            Test：1.jpg, with a fullwidth colon, and a remote file Test:1.jpg are
+            treated as one file, so the content of one replaces the other. Text
+            in Chinese or Japanese, which uses fullwidth punctuation as normal
+            characters, makes this collision common. rclone therefore makes the
+            encoding configurable per backend, including Raw, which disables
+            it. So: Do not decode names in place without collision checks.
+            Either record the original name next to the stored name in metadata,
+            so the mapping does not depend on characters a user can also type,
+            or check mapped names for collisions and report them. Make the
+            mapping version part of the format. (source:
+            https://rclone.org/overview/)"
+        - "rclone also encodes '.' and '..' when they are a whole name, a
+            leading or trailing space, and other edge cases, because many
+            storage systems reject them. Characters that are legal on the source
+            can be illegal on the target. So: Specify the name restrictions for
+            each target, not one global sanitizer, and keep a record of which
+            encoding set wrote each stored name. (source:
+            https://rclone.org/overview/)"
+    avoid:
+        - "Silently overwriting one case variant with another on a
+            case-insensitive target"
+        - "Deciding case sensitivity or normalization from the OS name instead
+            of probing the volume"
+        - "Fullwidth substitution without an escape for names that already
+            contain the substitute characters"
+        - "Decoding mapped names without checking for collisions with existing
+            real names"
+        - "Checking only exact reserved names and missing NUL.txt, COM¹ or a
+            trailing dot or space"
+        - "Normalizing names silently when nothing records the original bytes"
+        - "A sync loop that never completes because two case variants keep
+            replacing each other"
+    judgements:
+        - "For a backup format, store the original name bytes as the identity
+            and keep an NFC-normalized, case-folded key only for collision
+            detection. This keeps restore to Linux exact and lets restore to
+            Windows or macOS detect conflicts. No source I read settles this."
+        - "From memory, not from pages I read: HFS+ stored names decomposed (a
+            form close to NFD), APFS keeps the bytes as given but compares names
+            without regard to normalization, and Linux file systems compare raw
+            bytes. Verify this before the format freezes."
+        - "From search excerpts only, not pages I read: git's
+            core.precomposeUnicode converts NFD names from macOS to NFC, and
+            Samba vfs_fruit plus the macOS SMB client map characters NTFS
+            forbids to the Unicode Private Use Area, a second reversible mapping
+            scheme. Read the primary documentation before relying on either."
+        - "Case folding is locale- and version-dependent, for example the
+            Turkish dotless i and NTFS's upcase table. A portable key should use
+            Unicode simple case folding without locale, and its version should
+            be recorded in the format."
+        - "I suggest that a restore that cannot write a name as-is writes a
+            manifest of original name to written name next to the restored
+            files, so a later round trip can rebuild the original names."
+    sources:
+        - "https://docs.syncthing.net/users/syncing.html"
+        - "https://docs.syncthing.net/advanced/folder-caseSensitiveFS.html"
+        - "https://rclone.org/overview/"
+        - "https://docs.syncthing.net/advanced/folder-autonormalize.html"
+        - "https://mutagen.io/documentation/synchronization/probing-and-scanning"
+        - "https://learn.microsoft.com/en-us/windows/win32/fileio/naming-a-file"

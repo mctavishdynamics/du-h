@@ -1,0 +1,19 @@
+from ./ArchiveRecord import ArchiveRecord
+
+export anchor MediaSidecar extends ArchiveRecord:
+    description:
+        An encrypted derivative of one version, such as a thumbnail, a poster, a
+        scrub sheet, a playback proxy or a search index fragment.
+    recordType: sidecar
+    binds:
+        The source version identifier, the recipe identifier and version, the
+        output role and whether it is provisional, under the signature of a
+        device whose grant includes derive for that scope.
+    readableBy:
+        Holders of the rendition key, which is wrapped for the scope access key.
+    rules:
+        + {super.rules}
+        - The original remains recoverable when every derivative is missing. The
+            recovery reader ignores sidecars.
+        - A sidecar is published only into the derivative namespace of its
+            source version.

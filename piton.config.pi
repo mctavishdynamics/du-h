@@ -1,0 +1,17 @@
+use @piton/belay
+use @piton/config
+
+from @piton/belay import ClaudeCodeAdapter
+
+export piton-config Config:
+    root: ./spec
+
+    plugins:
+        - {AgentFiles}
+
+// The code root is the project root: every part of the drive lives in this one
+// repository, and the specification does not fix a source layout below it.
+belay-config AgentFiles:
+    codeRoot: ./
+    adapters:
+        - {ClaudeCodeAdapter}

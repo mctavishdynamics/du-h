@@ -1,0 +1,24 @@
+from ../conventions/Conventions import RequirementLevels
+
+export anchor MediaDefaults:
+    description:
+        The starting sizes, rates and cache budgets of derivatives and playback.
+        Each is a setting to measure, never an invariant.
+    level: {RequirementLevels.startingDefault}
+    placeholderPixels: 32
+    thumbnailPixels: 320
+    previewPixels: 1600
+    proxyHeightCeiling: 720
+    proxyKeyframeSeconds: 2
+    proxyBitrateMbit: 2
+    desktopDerivativeCacheMiB: 2048
+    browserDerivativeCacheMiB: 256
+    serviceCiphertextCacheGiB: 10
+    authorDefaults:
+        The placeholder size, keyframe interval and cache budgets are author
+        defaults; the image sizes, the proxy ceiling and the bitrate come from
+        the brief.
+    illustration:
+        At 2 Mbit/s a proxy needs about 0.9 GB per hour before audio and
+        overhead, so a thousand hours adds about 900 GB. Hit rates are measured
+        before any proxy is made permanent.

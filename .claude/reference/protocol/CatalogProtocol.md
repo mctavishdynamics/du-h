@@ -1,0 +1,34 @@
+# Catalog Protocol
+
+## Description
+
+The operations through which clients read history and publish changes, under [ProtocolConventions](./ProtocolConventions.md#protocol-conventions) and the lifecycle of [Publication](../publication/Publication.md#publication).
+
+## Operations
+
+```
+getHead:
+  returns: The latest visible revision number and digest, and any accepted revision still being exported.
+getRevisions:
+  needs: A starting revision and a cursor.
+  returns: Signed revision records in order, with their exported state.
+getRecords:
+  needs: Identifiers of manifests, snapshots, inventories or envelopes.
+  returns: The exact signed bytes.
+reserve:
+  needs: Operation identifier, predecessor revision and digest, expected current versions of affected nodes, referenced version identifiers.
+  returns: A reservation identifier and its lifetime.
+  errors: staleHead with the current head, reservationBusy with retry-after, missingReceipts listing versions not fully stored, grantDenied.
+commit:
+  needs: Reservation identifier, operation identifier and the signed revision bytes.
+  returns: Accepted with the revision number, or the existing result for a repeat.
+  errors: reservationExpired, signatureInvalid, grantDenied, bindingMismatch.
+commitStatus:
+  needs: Operation identifier.
+  returns: unknown, accepted, exported or visible, with the revision number.
+```
+
+## Rules
+
+- Duplicate, late and reordered commits resolve by operation and reservation identifiers: one is accepted, the others return that result or a conflict.
+- A revision the service cannot export within a minute keeps the accepted state, and the client shows Saving recovery record.

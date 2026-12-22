@@ -1,0 +1,38 @@
+from ../operations/DatabaseOperations import DatabaseOperations
+from ../operations/Installation import Installation
+from ../operations/Observability import Observability
+from ../protocol/CatalogProtocol import CatalogProtocol
+from ../protocol/DeviceProtocol import DeviceProtocol
+from ../protocol/JobProtocol import JobProtocol
+from ../protocol/StorageAdapter import StorageAdapter
+from ../protocol/TransferProtocol import TransferProtocol
+from ../publication/Publication import Publication
+from ../storage/GarbageCollection import GarbageCollection
+from ../storage/Placement import Placement
+from ../storage/Replication import Replication
+from ../trust/AccessControl import AccessControl
+
+export anchor Service:
+    description:
+        The one deployable application that manages ciphertext, quotas,
+        authorization and coordination for clients. It never holds a key that
+        decrypts content, names or previews.
+    technology:
+        language: Rust
+        runtime: Tokio
+        http: Axum
+        database: PostgreSQL
+        storage: Apache object_store
+        proxy: Caddy
+        packaging: Docker Compose
+    provides:
+        - @{CatalogProtocol}, @{TransferProtocol}, @{DeviceProtocol} and
+            @{JobProtocol}, authenticated as @{AccessControl} describes.
+    responsibilities:
+        - @{Publication} and its export jobs.
+        - Relay of ciphertext and receipts through @{StorageAdapter}.
+        - @{Placement}, @{Replication} and execution of @{GarbageCollection}
+            plans.
+        - Background work in the same process at first.
+    operations:
+        - @{Installation}, @{Observability} and @{DatabaseOperations}.

@@ -1,0 +1,74 @@
+# Interaction Model
+
+## Description
+
+The behaviour that both clients share: the deliberate restraint of the interface, evidence and transfer state as primary information, keyboard-first operation, the shared surface states and how security warnings look.
+
+## Objective
+
+For now the interface of both clients is deliberately clean and simple. This restraint is the chosen scope of the v1 phase of [Phases](../conventions/Conventions.md#phases), not a lasting style, and it never makes a screen less clear about whether files are safe.
+
+## Scope
+
+Simple means fewer decisions and less duplication on each screen. It does not mean fewer capabilities, fewer safety signals, roomier rows or fainter text. Every v1 capability stays reachable; what shrinks is what each screen shows and offers at first sight. Density is acceptable.
+
+## Excludes
+
+- Rows and tiles that carry the details of one item, which belong to the preview panel or the details of a job.
+- Irregular alignment. Names, marks, sizes and times share their edges from row to row.
+- States shown to the owner that the owner can neither act on nor learn from.
+- Controls without a v1 task.
+- Decoration, such as titles repeated as subtitles, descriptions that repeat their label, cards nested in cards, a tab bar with one tab, filler text and padding beyond the spacing of [Theme](./Theme.md#theme).
+- Removing or hiding a safety signal in the name of simplicity.
+
+## Restraint
+
+- What a single owner does often in v1 stays on the first view of a surface. The choice follows how often the task occurs, not taste.
+- What leaves the first view is reached through one visible, labelled control, and lies at most one level below it. There is no third level, and no path that only hover or a shortcut reaches.
+- A list row holds one line, and a tile its thumbnail and one line: what identifies the item, the compact evidence strip and the few facts that its surface names. The details of one item, such as evidence times, versions and full errors, live in the PreviewPanel or the details of a job, and the row does not repeat them. The short reason of a stalled or failed state is the exception and stays in the row.
+- Problems always stay on the first view: security warnings, stalled and failed reasons, failed checks, conflict and similar names markers, and the shared surface states. Each shows its cause and the action that resolves it. No problem sits behind a disclosure, and no warning appears without its cause and its action.
+- An element that the restraint keeps out of v1 altogether stays in the specification with a later or deferred phase of [Phases](../conventions/Conventions.md#phases), so that a v1 review ignores it and that phase can restore it. An element that only leaves the first view stays in v1 at the second level.
+
+## Evidence Strip
+
+- Every file row, tile, preview header and transfer row shows an evidence strip: six small marks in the order of [EvidenceStatus](../evidence/EvidenceStatus.md#evidence-status) flags, each filled, hollow, pending or failed, each with its own shape.
+- The preview header shows the full strip, where each mark has its own evidence colour of [Theme](./Theme.md#theme).
+- Rows and tiles show the compact strip. It keeps the six marks in the same order and shapes, but draws filled and hollow marks in the secondary text colour, and only pending marks in the pending colour and failed or cleared marks in the failure colour. A healthy row is quiet, and the worst state of the item is visible at a glance.
+- The accessible name of a row starts with its worst evidence state, and screen readers read the flags as text.
+- A mark never shows a success that is stale. Offline, the strip shows as cached with the time of the last refresh. A flag that waits, as in a paused transfer or a paused check, shows pending. A failed check shows the mark failed until a later check passes.
+- Hovering or focusing a mark shows its time, replica and covered revision. The PreviewPanel names each flag in words with what was checked and when, so no label exists only in a tooltip.
+- Nothing combines them into one success mark.
+
+## Transfer State
+
+A file with an active or stalled transfer shows its state of [TransferStates](../transfer/TransferStates.md#transfer-states) and, when stalled, its reason in the row itself, not only in the transfer panel.
+
+## Surface States
+
+```
+loading: Skeleton rows in the layout of the content, never a blank view.
+empty: One sentence saying why it is empty and the action that fills it.
+partial: The loaded part, with a line saying what is missing and why.
+locked: The structure stays hidden; one unlock action in the centre.
+offline: Cached content stays visible and marked as cached, with the time of the last refresh; actions that need the service are disabled with the reason.
+denied: Says which grant is missing and which owner device can give it.
+failed: The error in plain words, its code in the details, and a retry where retrying helps.
+```
+
+## Security Warnings
+
+- History rollback, forks, failed pairings and lasting failures to verify use the security warning colour, a banner that stays until resolved, and a details view with revision numbers and times.
+- They never auto-dismiss and are never shown as a network problem.
+
+## Keyboard
+
+- Every action is reachable by keyboard. Arrow keys move the focus, Shift extends a selection, Control or Command toggles an item, Enter opens, Space previews, F2 renames, Delete moves to trash, Control or Command F searches, and Escape closes the innermost panel or dialog.
+- Focus is visible, follows a logical order, and returns to the control that opened a dialog when it closes.
+
+## Accessibility
+
+Both clients expose roles, names and states to assistive technology, support text scaling to 200 percent without loss of function, and announce transfer completion and failures politely.
+
+## Wording
+
+Plain and exact. Times are absolute with relative hints, sizes use binary units for files, and evidence uses the flag names.

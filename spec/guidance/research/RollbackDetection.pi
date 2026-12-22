@@ -1,0 +1,160 @@
+use @piton/guidance
+
+// Piton Chat researched this topic. You can change it.
+export practice RollbackDetection:
+    summary:
+        "How signed tree heads, consistency proofs, cosigning witnesses and
+        small trusted counters let a client detect rollback and forked views
+        from an untrusted server, and why these checks fail when a client loses
+        its local state."
+    words: ["rollback attack", "fork consistency", "split view", "signed tree head", "checkpoint cosigning", "transparency log witness", "key transparency", "freshness proof", "monotonic counter", "state continuity", "stale data replay", "lost device state"]
+    researched: "2026-12-21"
+    findings:
+        - "In key transparency, every query has to prove that it is consistent
+            with the tree head the client saw before. Each client's own view
+            therefore stays one linear history that never goes backwards. If a
+            client is shown a forked view, it keeps that fork and rejects later
+            answers that conflict with it. So: Store the last verified tree
+            head, meaning its size and root, for each log. Reject any answer
+            that has no consistency proof from that head. Treat a smaller or
+            inconsistent head as an error, never as a valid state to fall back
+            to. (source:
+            https://ietf.org/archive/id/draft-ietf-keytrans-architecture-13.txt)"
+        - "Checking consistency on one client does not detect forks shown to
+            different users. That takes a trusted third party that signs a
+            recent tree head, anonymous queries to the log, or peer-to-peer
+            gossip. The draft says that an application with none of the three is
+            not secure. So: A specification that claims fork detection must name
+            which of the three mechanisms it uses. Without one, the interface
+            may say only that the history is consistent with what this device
+            saw before, not that it is the same history everyone sees. (source:
+            https://ietf.org/archive/id/draft-ietf-keytrans-architecture-13.txt)"
+        - "An anonymous fork check works only if the log cannot tell who is
+            asking. The request must therefore carry no cookies, tokens or the
+            user's last-seen tree size, and it must not be timed with the user's
+            authenticated requests. Gossip works only if gossiping users form a
+            connected graph. It also needs a way to report a fork, because only
+            the users who compare directly see a conflict. So: Send fork-check
+            requests on a channel with no user state, and space them apart from
+            authenticated traffic. When gossip is used, keep the signed
+            responses so that a detected fork becomes publishable proof of
+            misbehaviour, and specify how that report reaches other users.
+            (source:
+            https://ietf.org/archive/id/draft-ietf-keytrans-architecture-13.txt)"
+        - "A transparency-log witness is a light service. It keeps one
+            checkpoint per log, trusts the first checkpoint it sees, and after
+            that cosigns only a new checkpoint whose consistency proof shows it
+            extends the old one. Clients then accept only checkpoints that carry
+            witness cosignatures. So: Clients verify a checkpoint against the
+            log key and also against a configured set of witness keys before
+            treating it as current. A witness needs to store only the latest
+            checkpoint for each log, so it can be small and run by a separate
+            party. (source: https://github.com/transparency-dev/witness)"
+        - "Thresholds for witness cosigning must be higher than a simple
+            majority. With n witnesses, of which up to m may be malicious,
+            split-view protection without monitors needs at least ⌈(n+m+1)/2⌉
+            cosignatures. The same bound limits how many witnesses may be
+            offline before protection is lost. Clients that subscribe to
+            monitors can safely accept fewer cosignatures. So: Specify n, the
+            number of malicious witnesses tolerated (m) and the threshold t, and
+            check that t ≥ ⌈(n+m+1)/2⌉. Specify what the client shows when fewer
+            than t cosignatures arrive: stale or unverified, not current.
+            (source:
+            https://transparency.dev/summit2026/talks/witness-cosigning)"
+        - "Confidential and encrypted storage systems prove the latest revision
+            with a small trusted state held outside the storage. Memoir, ROTE,
+            Ariadne and Nimble seal a digest of all state together with a
+            monotonic counter. A read is accepted only if the sealed counter
+            equals the current one. Encryption alone does not stop the server
+            from replaying an older, authentic copy. So: Bind each stored
+            revision to a counter or version that an independent party holds,
+            such as a TEE counter, an endorser service or a witness. Reject a
+            read whose seal does not match that party's current value.
+            Authenticated encryption alone is not enough for a freshness claim.
+            (source: https://arxiv.org/html/2511.13641v2)"
+        - "Nimble uses a coordinator and several small endorser services next to
+            untrusted storage. They give an application a signature that a
+            retrieved item is the latest version, so the freshness witness is
+            replicated and fault tolerant rather than one hardware counter. So:
+            When the witness of the latest revision must survive the loss of one
+            machine, specify several independent endorsers or witnesses and a
+            quorum rule, not a single counter on one device. (source:
+            https://github.com/microsoft/Nimble)"
+        - "A dissenting view: frameworks that only move forward treat every
+            rollback as an attack, so they block legitimate restores after
+            corruption or a bad release. Rebound allows a rollback only when it
+            is declared explicitly, authorized by policy, recorded in a
+            tamper-evident log and sealed into the next state. So: Model a
+            restore from backup or a revert as a new, signed and logged forward
+            event that points to the earlier content. Never model it as moving
+            the head back, so that rollback detection and operational recovery
+            can both work. (source: https://arxiv.org/html/2511.13641v2)"
+        - "Client-side rollback and fork checks depend on local state that
+            survives. The draft names how that state is lost: a device that is
+            lost, replaced or reset, a reinstall or cleared app data, or a new
+            device that starts without transferred state. After such a loss the
+            client can no longer tell whether it was shown a fork, or whether
+            data it already used was later hidden. Web pages are ephemeral by
+            nature. The operator can also cause state loss on purpose, for
+            example by forcing a logout and new registration. So: Keep the
+            monitoring window and the auditor delay much shorter than the usual
+            time between state losses. For ephemeral clients, or where the
+            operator can force state loss, use a third-party-managed log or
+            refuse to use entries newer than the auditor delay or the last
+            widely gossiped distinguished entry. (source:
+            https://ietf.org/archive/id/draft-ietf-keytrans-architecture-13.txt)"
+        - "The owner of a label (the account whose keys the log publishes)
+            detects unauthorized changes only by monitoring it. If the owner is
+            offline for a long time, or loses state, such changes can go
+            unnoticed, and entries that expired in the meantime may never be
+            seen. A log that keeps refusing monitoring, anonymous queries or
+            updates looks the same as a misbehaving log, and the draft says to
+            report it to the user as such. So: Show a lasting failure to monitor
+            or verify as a security warning, not as a silent retry. After state
+            loss, a client restarts ownership from scratch and tells the user
+            that changes made in the gap could not be checked. (source:
+            https://ietf.org/archive/id/draft-ietf-keytrans-architecture-13.txt)"
+        - "When a log is migrated after data loss or an accidental fork, it ends
+            at the furthest tree head the operator can still provide. Users who
+            had seen a later head, or a head on the abandoned fork, cannot
+            complete their checks. To them the event looks the same as
+            misbehaviour by the log. So: Specify the procedure for losing a log
+            or moving to a new one, including the final tree head and what
+            clients that saw beyond it show. Do not quietly accept a shorter
+            history after a server-side restore. (source:
+            https://ietf.org/archive/id/draft-ietf-keytrans-architecture-13.txt)"
+    avoid:
+        - "Trusting a signed tree head as current without a consistency proof
+            from the last head seen"
+        - "Assuming one client's consistency checks detect forks shown to other
+            users"
+        - "Anonymous fork checks that carry cookies, tokens or the last-seen
+            tree size"
+        - "Gossip with no channel to report a detected fork"
+        - "A witness threshold set at a simple majority"
+        - "Relying on authenticated encryption to prevent replay of old
+            revisions"
+        - "Treating every rollback as malicious, which blocks legitimate
+            restores"
+        - "Clients with ephemeral state in a deployment that needs robust local
+            state"
+    judgements:
+        - "The common idea that a client which remembers the last version is
+            safe from rollback is thin. It protects only that device after its
+            first contact. A new or reset device trusts whatever it sees first."
+        - "The interface should say 'latest verified as of checkpoint X,
+            cosigned by k of n at time T' rather than 'current'. How freshness
+            was witnessed limits the claim."
+        - "Syncing the last verified checkpoint across a user's devices through
+            end-to-end encrypted backup reduces the state-loss gap. None of the
+            pages I read covers this."
+        - "A search excerpt of the Nimble paper, which I could not open, says
+            TEE monotonic counters are slow (80–250 ms per increment) and wear
+            out within days. This favours replicated endorsers or witnesses over
+            hardware counters, but I did not confirm it in the paper."
+    sources:
+        - "https://ietf.org/archive/id/draft-ietf-keytrans-architecture-13.txt"
+        - "https://github.com/transparency-dev/witness"
+        - "https://transparency.dev/summit2026/talks/witness-cosigning"
+        - "https://arxiv.org/html/2511.13641v2"
+        - "https://github.com/microsoft/Nimble"

@@ -1,0 +1,72 @@
+use @piton/guidance
+
+// Piton Chat researched this topic. You can change it.
+export practice SimplicityInDenseTools:
+    summary:
+        "In data-heavy tools, simplicity means fewer decisions on the first view
+        and per-item status shown as small glyphs or single words that open into
+        details, with no capability taken away; redesigns that go minimal by
+        removing features fail because users notice the missing functions, not
+        the cleaner look."
+    words: ["clean and simple", "minimal redesign", "progressive disclosure", "sync status icons", "per-file status", "overlay icons", "status summary", "perceived simplicity", "feature removal backlash", "expand for details", "backup status view"]
+    researched: "2026-12-21"
+    findings:
+        - "Syncthing's main view is a list of folders, each showing one state
+            word from a fixed set (Up to Date, Scanning, Syncing, Paused,
+            Stopped, Local Additions, and so on). Clicking a folder expands it
+            to show the global and local state, the amount of data out of sync,
+            the error text and the actions. Failed items are listed with their
+            cause. On an error it stops and names the cause (for example 'folder
+            marker missing') rather than syncing on in a way that could lose
+            data. So: Specify a collapsed row per container that shows a single
+            state word, and an expanded state with the numbers, the error cause
+            and the actions. Make items that failed or are out of sync reachable
+            from that row with the reason for each. Show an error state together
+            with its cause and the one action that fixes it. Never show a
+            generic warning. (source:
+            https://docs.syncthing.net/intro/gui.html)"
+        - "Progressive disclosure (Nielsen/NN/g) works only if everything users
+            need often stays on the first display, the advanced level is reached
+            through a visible, clearly labelled control, and there are no more
+            than two levels, because users get lost beyond that. Whatever sits
+            on the first display signals that it is important. NN/g cites
+            research that showing core features first does not leave users with
+            a limiting mental model. So: Decide what goes on the first view from
+            task frequency (usage data or field observation), not from taste.
+            Problem states that users must act on always stay on the first view.
+            Hide only options that are rarely used, behind one labelled control,
+            and use at most two levels. (source:
+            https://www.nngroup.com/articles/progressive-disclosure/)"
+    avoid:
+        - "Defining 'simple' as fewer elements or fewer features"
+        - "Hiding error or conflict states behind a disclosure control"
+        - "More than two levels of disclosure"
+        - "Showing a generic warning with no cause or action"
+        - "A status vocabulary with no documented meaning for each state"
+        - "Shipping a redesign without matching existing capabilities, including
+            accessibility"
+        - "Using pride in a 'bold rebuild' to justify removing features users
+            rely on daily"
+        - "Choosing what goes on the first view by taste instead of task
+            frequency"
+    judgements:
+        - "No single authority 'owns' progressive disclosure for integrity or
+            sync state. Nielsen/NN/g defined the principle, and OneDrive and
+            Syncthing are well documented examples: a quiet per-item glyph or
+            state word, plus an aggregate indicator that expands into causes and
+            actions."
+        - "OneDrive's glyph set is close to too large. Telling 'available
+            locally' (white circle, green check) from 'always keep' (filled
+            green circle) needs a help page. Over about six states, pair glyphs
+            with words or a tooltip."
+        - "Users can tolerate density. What they read as clutter is irregular
+            alignment, duplicated content and states they cannot act on, so
+            removing those helps more than removing data."
+        - "The page I could read on perceived simplicity is commentary and
+            opinion, not controlled measurement. The claim that users perceive
+            simplicity as fewer decisions rests on Schwartz's research on
+            trade-offs and NN/g's guidance, not on a direct study of
+            interfaces."
+    sources:
+        - "https://docs.syncthing.net/intro/gui.html"
+        - "https://www.nngroup.com/articles/progressive-disclosure/"

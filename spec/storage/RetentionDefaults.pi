@@ -1,0 +1,19 @@
+from ../conventions/Conventions import RequirementLevels
+
+export anchor RetentionDefaults:
+    description:
+        How long each kind of data is kept, defined separately for each kind.
+    level: {RequirementLevels.startingDefault}
+    trashDays: 30
+    retainedVersions:
+        All versions are kept until the owner purges them or sets a per-folder
+        limit.
+    abandonedStagingDays: 30
+    deletionGraceDays: 7
+    backupRetentionDaysAfterPurge: 30
+    providerVersions:
+        Never relied on for recovery and never expired by blanket rules on live
+        data.
+    authorDefaults:
+        Retained versions, the deletion grace and the backup retention after
+        purge are author defaults; the trash period comes from the brief.

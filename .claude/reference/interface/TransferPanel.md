@@ -1,0 +1,33 @@
+# Transfer Panel
+
+## Description
+
+The view of every upload and download, with what is moving, what is stalled and exactly why.
+
+## Entry
+
+Opened from the sidebar, or automatically as a compact tray when a transfer starts.
+
+## Rules
+
+- It follows [InteractionModel](../design/InteractionModel.md#interaction-model) for restraint, evidence, keyboard, accessibility and the shared states, and says what each state shows here.
+
+## Shows
+
+- Batches with their jobs. A batch line shows its total progress and speed. Each job row shows name, direction, state of [TransferStates](../transfer/TransferStates.md#transfer-states) with its reason, confirmed bytes of total, estimated time, and the evidence strip once publishing starts.
+- Details of a job, opened from its row: speed, route, retries, verified bytes, retry traffic separate from progress, pause reason, what a restart will do, pending catalog and replica status, and the full error.
+- Global controls: pause all, bandwidth limit.
+
+## Actions
+
+- The actions that the state of each [TransferJob](../transfer/TransferJob.md#transfer-job) allows, and change priority by keyboard or drag.
+- In a browser, hand off to the desktop.
+
+## States
+
+```
+empty: No transfers, with the hint to drop files anywhere.
+offline: Jobs show waiting for network.
+locked: Jobs that need keys show locked.
+failed: The daemon is unreachable; the desktop GUI says so and offers to start it.
+```

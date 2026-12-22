@@ -1,0 +1,545 @@
+//! Catalog replay: the tree of nodes and versions at one revision, built
+//! from decrypted revision bodies. Readers validate the tree defensively,
+//! because an authorized writer can still write invalid data.
+
+use std::collections::BTreeMap;
+
+use crate::crypto::{self, Identity};
+use crate::error::{ArchiveError, Result};
+use crate::model::{
+    caps, KeyEnvelopeRecord, OpKind, OpenedRevision, Operation, RecipientKind, RevisionBody,
+    StorageRoot, FLAG_SYSTEM,
+};
+use crate::names;
+use crate::{Digest, Id};
+
+/// The private keys that a reader or a device holds.
+#[derive(Default)]
+pub struct KeyRing {
+    /// Recovery identities by recovery epoch.
+    pub recovery: Vec<(u64, Identity)>,
+    /// Scope access identities by scope and access epoch.
+    pub scope_access: Vec<(Id, u64, Identity)>,
+}
+
+impl KeyRing {
+    /// Opens an envelope that one of the keys can open.
+    pub fn open(&self, envelope: &crate::model::Envelope, scope: Id) -> Option<Identity> {
+        match envelope.recipient_kind {
+            RecipientKind::Recovery => self
+                .recovery
+                .iter()
+                .filter(|(epoch, _)| *epoch == envelope.recipient_epoch)
+                .find_map(|(_, id)| envelope.unwrap(id).ok()),
+            RecipientKind::ScopeAccess => self
+                .scope_access
+                .iter()
+                .filter(|(s, epoch, _)| *s == scope && *epoch == envelope.recipient_epoch)
+                .find_map(|(_, _, id)| envelope.unwrap(id).ok()),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NodeKind {
+    Folder,
+    File,
+}
+
+/// One version of a file.
+#[derive(Clone, Debug)]
+pub struct VersionEntry {
+    pub version_id: Id,
+    pub manifest_digest: Digest,
+    /// The revision that committed it.
+    pub revision: u64,
+    pub purged: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct Trashed {
+    pub revision: u64,
+    pub original_parent: Id,
+}
+
+#[derive(Clone, Debug)]
+pub struct Node {
+    pub id: Id,
+    pub kind: NodeKind,
+    pub parent: Id,
+    pub name: Vec<u8>,
+    pub flags: u64,
+    pub mtime_ns: Option<i64>,
+    pub versions: Vec<VersionEntry>,
+    /// The index of the current version in `versions`.
+    pub current: Option<usize>,
+    /// The revision at which the current version became current.
+    pub current_since: u64,
+    pub trashed: Option<Trashed>,
+    pub purged: bool,
+    pub created_revision: u64,
+}
+
+impl Node {
+    pub fn name_text(&self) -> String {
+        String::from_utf8_lossy(&self.name).into_owned()
+    }
+
+    pub fn name_problem(&self) -> Option<names::NameProblem> {
+        names::check(&self.name).err()
+    }
+
+    pub fn is_system(&self) -> bool {
+        self.flags & FLAG_SYSTEM != 0
+    }
+
+    pub fn current_version(&self) -> Option<&VersionEntry> {
+        self.current.map(|i| &self.versions[i])
+    }
+
+    /// Versions that are kept but not current, oldest first.
+    pub fn retained_versions(&self) -> impl Iterator<Item = &VersionEntry> {
+        let current = self.current;
+        self.versions
+            .iter()
+            .enumerate()
+            .filter(move |(i, v)| Some(*i) != current && !v.purged)
+            .map(|(_, v)| v)
+    }
+}
+
+/// The catalog at one revision.
+#[derive(Clone, Debug, Default)]
+pub struct Catalog {
+    pub root: Option<Id>,
+    pub nodes: BTreeMap<Id, Node>,
+    pub storage_roots: Vec<StorageRoot>,
+    /// Operations that broke a rule and were not applied, with the reason.
+    pub anomalies: Vec<String>,
+    /// The last revision that was applied.
+    pub revision: u64,
+}
+
+/// Why replay stopped before the requested revision.
+#[derive(Clone, Debug)]
+pub struct ReplayStop {
+    pub revision: u64,
+    pub error: ArchiveError,
+}
+
+/// Finds the catalog key of a scope and access epoch from the revisions of
+/// the chain and from supplementary envelopes.
+pub struct CatalogKeys<'a> {
+    pub keyring: &'a KeyRing,
+    pub envelopes: &'a [KeyEnvelopeRecord],
+    keys: BTreeMap<(Id, u64), Identity>,
+}
+
+impl<'a> CatalogKeys<'a> {
+    pub fn new(keyring: &'a KeyRing, envelopes: &'a [KeyEnvelopeRecord]) -> Self {
+        Self {
+            keyring,
+            envelopes,
+            keys: BTreeMap::new(),
+        }
+    }
+
+    fn learn(&mut self, rev: &OpenedRevision) {
+        for k in &rev.revision.catalog_keys {
+            if self.keys.contains_key(&(k.scope_id, k.access_epoch)) {
+                continue;
+            }
+            if let Some(id) = self.keyring.open(&k.envelope, k.scope_id) {
+                self.keys.insert((k.scope_id, k.access_epoch), id);
+            }
+        }
+        for env in self
+            .envelopes
+            .iter()
+            .filter(|e| e.owner_digest == rev.digest)
+        {
+            let scope = rev.revision.scope_id;
+            let epoch = rev.revision.access_epoch;
+            if self.keys.contains_key(&(scope, epoch)) {
+                continue;
+            }
+            if let Some(id) = self.keyring.open(&env.envelope, scope) {
+                self.keys.insert((scope, epoch), id);
+            }
+        }
+    }
+
+    fn get(&self, scope: Id, epoch: u64) -> Option<&Identity> {
+        self.keys.get(&(scope, epoch))
+    }
+}
+
+/// Decrypts the body of one revision.
+pub fn open_body(rev: &OpenedRevision, keys: &mut CatalogKeys) -> Result<RevisionBody> {
+    keys.learn(rev);
+    let r = &rev.revision;
+    let key = keys.get(r.scope_id, r.access_epoch).ok_or_else(|| {
+        ArchiveError::wrong_key(format!(
+            "no key opens the catalog of revision {} (access epoch {}, recovery epoch {})",
+            r.number, r.access_epoch, r.recovery_epoch
+        ))
+    })?;
+    let plain = crypto::open(&r.body, &[key], crate::encoding::MAX_RECORD_BYTES)
+        .map_err(|e| e.context(format!("revision {} body", r.number)))?;
+    RevisionBody::decode(&plain).map_err(|e| e.context(format!("revision {} body", r.number)))
+}
+
+impl Catalog {
+    /// Applies the revisions of a chain in order. Replay stops at the first
+    /// revision whose body cannot be opened or that breaks a rule of
+    /// authority, and returns why.
+    pub fn replay<'r>(
+        chain: impl IntoIterator<Item = (&'r OpenedRevision, u64)>,
+        keys: &mut CatalogKeys,
+    ) -> (Catalog, Option<ReplayStop>) {
+        let mut catalog = Catalog::default();
+        for (rev, signer_caps) in chain {
+            let body = match open_body(rev, keys) {
+                Ok(body) => body,
+                Err(error) => {
+                    return (
+                        catalog,
+                        Some(ReplayStop {
+                            revision: rev.revision.number,
+                            error,
+                        }),
+                    )
+                }
+            };
+            if let Err(error) = catalog.apply(rev, &body, signer_caps) {
+                return (
+                    catalog,
+                    Some(ReplayStop {
+                        revision: rev.revision.number,
+                        error,
+                    }),
+                );
+            }
+        }
+        (catalog, None)
+    }
+
+    /// Applies one revision. A breach of authority or of a manifest binding
+    /// makes the whole revision invalid. A breach of a tree rule skips only
+    /// that operation and is recorded as an anomaly.
+    pub fn apply(
+        &mut self,
+        rev: &OpenedRevision,
+        body: &RevisionBody,
+        signer_caps: u64,
+    ) -> Result<()> {
+        let r = &rev.revision;
+        for op in &body.operations {
+            let needed = match op.kind {
+                OpKind::CreateRoot | OpKind::Purge | OpKind::SetPlacement => caps::MANAGE,
+                _ => caps::CONTRIBUTE,
+            };
+            if signer_caps & needed == 0 {
+                return Err(ArchiveError::invalid(format!(
+                    "revision {} has a {:?} operation but its signer lacks the {} capability",
+                    r.number,
+                    op.kind,
+                    caps::names(needed)
+                )));
+            }
+            if let Some(d) = &op.manifest_digest {
+                if !r.manifest_digests.contains(d) {
+                    return Err(ArchiveError::invalid(format!(
+                        "revision {} references manifest {} that its signed header does not bind",
+                        r.number,
+                        d.short()
+                    )));
+                }
+            }
+        }
+        let mut next = self.clone();
+        for op in &body.operations {
+            if let Err(reason) = next.apply_op(r.number, op) {
+                next.anomalies.push(format!(
+                    "revision {}: {:?} of node {}: {reason}",
+                    r.number, op.kind, op.node_id
+                ));
+            }
+        }
+        next.storage_roots
+            .extend(body.storage_roots.iter().cloned());
+        next.revision = r.number;
+        *self = next;
+        Ok(())
+    }
+
+    fn apply_op(&mut self, number: u64, op: &Operation) -> std::result::Result<(), String> {
+        match op.kind {
+            OpKind::CreateRoot => {
+                if number != 1 || self.root.is_some() {
+                    return Err("only revision 1 creates the root".into());
+                }
+                self.insert_new(op, NodeKind::Folder, Id::ZERO, Vec::new(), number)?;
+                self.root = Some(op.node_id);
+            }
+            OpKind::CreateFolder | OpKind::CreateFile => {
+                let parent = op.parent_id.ok_or("no parent")?;
+                self.require_folder(parent)?;
+                let name = op.name.clone().ok_or("no name")?;
+                let kind = if op.kind == OpKind::CreateFolder {
+                    NodeKind::Folder
+                } else {
+                    NodeKind::File
+                };
+                self.insert_new(op, kind, parent, name, number)?;
+                if kind == NodeKind::File {
+                    let version = VersionEntry {
+                        version_id: op.version_id.ok_or("no version")?,
+                        manifest_digest: op.manifest_digest.ok_or("no manifest")?,
+                        revision: number,
+                        purged: false,
+                    };
+                    let node = self.nodes.get_mut(&op.node_id).expect("inserted");
+                    node.versions.push(version);
+                    node.current = Some(0);
+                    node.current_since = number;
+                }
+            }
+            OpKind::AddVersion => {
+                let version_id = op.version_id.ok_or("no version")?;
+                let digest = op.manifest_digest.ok_or("no manifest")?;
+                if self
+                    .nodes
+                    .values()
+                    .any(|n| n.versions.iter().any(|v| v.version_id == version_id))
+                {
+                    return Err("the version identifier is reused".into());
+                }
+                let node = self.file_mut(op.node_id)?;
+                node.versions.push(VersionEntry {
+                    version_id,
+                    manifest_digest: digest,
+                    revision: number,
+                    purged: false,
+                });
+                node.current = Some(node.versions.len() - 1);
+                node.current_since = number;
+            }
+            OpKind::Rename => {
+                let name = op.name.clone().ok_or("no name")?;
+                self.live_mut(op.node_id)?.name = name;
+            }
+            OpKind::Move => {
+                let parent = op.parent_id.ok_or("no parent")?;
+                self.require_folder(parent)?;
+                if self.is_ancestor_or_self(op.node_id, parent) {
+                    return Err("the move would make a folder its own descendant".into());
+                }
+                self.live_mut(op.node_id)?.parent = parent;
+            }
+            OpKind::Trash => {
+                let node = self.live_mut(op.node_id)?;
+                if node.trashed.is_some() {
+                    return Err("the node is already in trash".into());
+                }
+                node.trashed = Some(Trashed {
+                    revision: number,
+                    original_parent: node.parent,
+                });
+            }
+            OpKind::RestoreFromTrash => {
+                let new_parent = op.parent_id;
+                if let Some(p) = new_parent {
+                    self.require_folder(p)?;
+                }
+                let node = self.nodes.get_mut(&op.node_id).ok_or("unknown node")?;
+                if node.purged {
+                    return Err("the node is purged".into());
+                }
+                let trashed = node.trashed.take().ok_or("the node is not in trash")?;
+                node.parent = new_parent.unwrap_or(trashed.original_parent);
+            }
+            OpKind::RestoreVersion => {
+                let version_id = op.version_id.ok_or("no version")?;
+                let node = self.file_mut(op.node_id)?;
+                let index = node
+                    .versions
+                    .iter()
+                    .position(|v| v.version_id == version_id && !v.purged)
+                    .ok_or("the version is not a retained version of this file")?;
+                if Some(node.versions[index].manifest_digest) != op.manifest_digest {
+                    return Err("the version restore names another manifest".into());
+                }
+                node.current = Some(index);
+                node.current_since = number;
+            }
+            OpKind::Purge => {
+                let node = self.nodes.get_mut(&op.node_id).ok_or("unknown node")?;
+                match op.version_id {
+                    Some(v) => {
+                        let version = node
+                            .versions
+                            .iter_mut()
+                            .find(|x| x.version_id == v)
+                            .ok_or("unknown version")?;
+                        version.purged = true;
+                    }
+                    None => {
+                        node.purged = true;
+                        for v in &mut node.versions {
+                            v.purged = true;
+                        }
+                    }
+                }
+            }
+            OpKind::SetPlacement => {
+                self.require_folder(op.node_id)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn insert_new(
+        &mut self,
+        op: &Operation,
+        kind: NodeKind,
+        parent: Id,
+        name: Vec<u8>,
+        number: u64,
+    ) -> std::result::Result<(), String> {
+        if self.nodes.contains_key(&op.node_id) || op.node_id.is_zero() {
+            return Err("the node identifier is reused".into());
+        }
+        self.nodes.insert(
+            op.node_id,
+            Node {
+                id: op.node_id,
+                kind,
+                parent,
+                name,
+                flags: op.flags,
+                mtime_ns: op.mtime_ns,
+                versions: Vec::new(),
+                current: None,
+                current_since: number,
+                trashed: None,
+                purged: false,
+                created_revision: number,
+            },
+        );
+        Ok(())
+    }
+
+    fn require_folder(&self, id: Id) -> std::result::Result<(), String> {
+        match self.nodes.get(&id) {
+            Some(n) if n.kind == NodeKind::Folder && !n.purged => Ok(()),
+            Some(_) => Err("the parent is not a folder".into()),
+            None => Err("the parent does not exist".into()),
+        }
+    }
+
+    fn live_mut(&mut self, id: Id) -> std::result::Result<&mut Node, String> {
+        if Some(id) == self.root {
+            return Err("the root cannot change".into());
+        }
+        match self.nodes.get_mut(&id) {
+            Some(n) if !n.purged => Ok(n),
+            Some(_) => Err("the node is purged".into()),
+            None => Err("unknown node".into()),
+        }
+    }
+
+    fn file_mut(&mut self, id: Id) -> std::result::Result<&mut Node, String> {
+        let node = self.live_mut(id)?;
+        if node.kind != NodeKind::File {
+            return Err("the node is not a file".into());
+        }
+        Ok(node)
+    }
+
+    /// True when `ancestor` is `node` or one of its ancestors.
+    pub fn is_ancestor_or_self(&self, ancestor: Id, node: Id) -> bool {
+        let mut at = Some(node);
+        let mut steps = 0;
+        while let Some(id) = at {
+            if id == ancestor {
+                return true;
+            }
+            steps += 1;
+            if steps > self.nodes.len() + 1 {
+                return true;
+            }
+            at = self
+                .nodes
+                .get(&id)
+                .map(|n| n.parent)
+                .filter(|p| !p.is_zero());
+        }
+        false
+    }
+
+    /// The children of a folder in the order of their name bytes.
+    pub fn children(&self, folder: Id) -> Vec<&Node> {
+        let mut out: Vec<&Node> = self
+            .nodes
+            .values()
+            .filter(|n| n.parent == folder && Some(n.id) != self.root)
+            .collect();
+        out.sort_by(|a, b| a.name.cmp(&b.name).then(a.id.cmp(&b.id)));
+        out
+    }
+
+    /// True when the node or one of its ancestors is in trash.
+    pub fn in_trash(&self, id: Id) -> bool {
+        let mut at = Some(id);
+        let mut steps = 0;
+        while let Some(i) = at {
+            let Some(n) = self.nodes.get(&i) else {
+                return false;
+            };
+            if n.trashed.is_some() {
+                return true;
+            }
+            steps += 1;
+            if steps > self.nodes.len() {
+                return false;
+            }
+            at = Some(n.parent).filter(|p| !p.is_zero());
+        }
+        false
+    }
+
+    /// The path of names from the root, as text for display.
+    pub fn display_path(&self, id: Id) -> String {
+        let mut parts = Vec::new();
+        let mut at = Some(id);
+        let mut steps = 0;
+        while let Some(i) = at {
+            if Some(i) == self.root {
+                break;
+            }
+            let Some(n) = self.nodes.get(&i) else { break };
+            parts.push(n.name_text());
+            steps += 1;
+            if steps > self.nodes.len() {
+                break;
+            }
+            at = Some(n.parent).filter(|p| !p.is_zero());
+        }
+        parts.reverse();
+        format!("/{}", parts.join("/"))
+    }
+
+    /// Finds a live node by a path of names from the root.
+    pub fn lookup(&self, path: &str) -> Option<Id> {
+        let mut at = self.root?;
+        for part in path.split('/').filter(|p| !p.is_empty()) {
+            let child = self
+                .children(at)
+                .into_iter()
+                .find(|n| n.name == part.as_bytes() && n.trashed.is_none() && !n.purged)?;
+            at = child.id;
+        }
+        Some(at)
+    }
+}

@@ -1,0 +1,109 @@
+from ./Drive import Drive
+from ./archive/ArchiveFormat import ArchiveFormat
+from ./archive/FormatQualification import FormatQualification
+from ./archive/SparseReads import SparseReads
+from ./catalog/CatalogMutation import CatalogMutation
+from ./catalog/Trash import Trash
+from ./conventions/Conventions import Phases, RequirementLevels
+from ./deployment/DeploymentProfiles import DeploymentProfiles
+from ./desktop/DesktopApp import DesktopApp
+from ./evidence/EvidenceStatus import EvidenceStatus
+from ./interface/OwnerConsole import OwnerConsole
+from ./keys/DeviceLoss import DeviceLoss
+from ./keys/DevicePairing import DevicePairing
+from ./keys/KeyRoles import KeyRoles
+from ./keys/LockAndUnlock import LockAndUnlock
+from ./keys/RecoveryKeyRotation import RecoveryKeyRotation
+from ./keys/RecoveryKit import RecoveryKit
+from ./keys/Revocation import Revocation
+from ./keys/VaultCreation import VaultCreation
+from ./media/ImagePreviews import ImagePreviews
+from ./media/LocalSearch import LocalSearch
+from ./media/ProcessingJobs import ProcessingJobs
+from ./media/VideoPlayback import VideoPlayback
+from ./names/NodeNames import NodeNames
+from ./names/RestoreNames import RestoreNames
+from ./operations/DatabaseOperations import DatabaseOperations
+from ./operations/Installation import Installation
+from ./operations/Migration import Migration
+from ./operations/Observability import Observability
+from ./operations/RouteEvaluation import RouteEvaluation
+from ./operations/Upgrades import Upgrades
+from ./publication/FreshnessWitness import FreshnessWitness
+from ./publication/HistoryContinuation import HistoryContinuation
+from ./publication/HistoryVerification import HistoryVerification
+from ./publication/Publication import Publication
+from ./qualification/AcceptanceSuite import AcceptanceSuite
+from ./qualification/BenchmarkProtocol import BenchmarkProtocol
+from ./qualification/DeliveryPlan import DeliveryPlan
+from ./qualification/DesignStudyEvidence import DesignStudyEvidence
+from ./qualification/FaultMatrix import FaultMatrix
+from ./qualification/OpenDecisions import OpenDecisions
+from ./qualification/ProviderContractTests import ProviderContractTests
+from ./qualification/QualityTargets import QualityTargets
+from ./qualification/RecoveryDrill import RecoveryDrill
+from ./recovery/ReaderConformance import ReaderConformance
+from ./recovery/RecoveryReader import RecoveryReader
+from ./sharing/TeamSharing import TeamSharing
+from ./storage/GarbageCollection import GarbageCollection
+from ./storage/HetznerLimits import HetznerLimits
+from ./storage/Placement import Placement
+from ./storage/Replication import Replication
+from ./storage/StorageTargets import StorageTargets
+from ./transfer/DownloadContract import DownloadContract
+from ./transfer/TransferDefaults import TransferDefaults
+from ./transfer/TransferRoutes import TransferRoutes
+from ./transfer/TransferScheduling import TransferScheduling
+from ./transfer/TransferStates import TransferStates
+from ./transfer/UploadContract import UploadContract
+from ./trust/AccessControl import AccessControl
+from ./trust/CapabilityMatrix import CapabilityMatrix
+from ./trust/EndpointTrust import EndpointTrust
+from ./trust/ObservableMetadata import ObservableMetadata
+from ./trust/ThreatModel import ThreatModel
+from ./web/BrowserLimits import BrowserLimits
+from ./web/WebApp import WebApp
+from ./worker/HeadlessClient import HeadlessClient
+
+export anchor CoverageMap:
+    description:
+        The map from each section of the architecture brief of revision 2, 21
+        December 2026, to the declarations that own its requirements.
+    sections:
+        productDecision:
+            @{Drive}, @{RecoveryDrill}, @{RequirementLevels}, @{Phases}.
+        trustBoundary:
+            @{ThreatModel}, @{ObservableMetadata}, @{CapabilityMatrix},
+            @{EndpointTrust}, @{AccessControl}.
+        keysAndSharing:
+            @{KeyRoles}, @{RecoveryKit}, @{VaultCreation}, @{DevicePairing},
+            @{LockAndUnlock}, @{Revocation}, @{DeviceLoss},
+            @{RecoveryKeyRotation}, @{TeamSharing}.
+        formatAndHistory:
+            @{ArchiveFormat}, @{FormatQualification}, @{SparseReads},
+            @{Publication}, @{HistoryVerification}, @{HistoryContinuation},
+            @{FreshnessWitness}.
+        transfers:
+            @{TransferRoutes}, @{UploadContract}, @{DownloadContract},
+            @{TransferScheduling}, @{TransferStates}, @{TransferDefaults}.
+        recovery:
+            @{RecoveryReader}, @{ReaderConformance}, @{DeploymentProfiles},
+            @{EvidenceStatus}, @{RestoreNames}.
+        headlessClient: @{HeadlessClient}, @{ProcessingJobs}.
+        mediaAndInterfaces:
+            @{ImagePreviews}, @{VideoPlayback}, @{LocalSearch}, @{DesktopApp},
+            @{WebApp}, @{BrowserLimits}, @{CatalogMutation}, @{Trash},
+            @{NodeNames}.
+        storageAndOperations:
+            @{StorageTargets}, @{Placement}, @{HetznerLimits}, @{Replication},
+            @{GarbageCollection}, @{OwnerConsole}, @{Installation},
+            @{Observability}, @{DatabaseOperations}, @{Upgrades}, @{Migration},
+            @{RouteEvaluation}.
+        designStudy: @{DesignStudyEvidence}.
+        deliveryAndAcceptance:
+            @{DeliveryPlan}, @{AcceptanceSuite}, @{FaultMatrix},
+            @{BenchmarkProtocol}, @{ProviderContractTests}, @{QualityTargets},
+            @{OpenDecisions}.
+    acceptance:
+        Each of R01 to R18 in @{AcceptanceSuite} names its owning declarations.
+        The six challenge scenarios are specification tests in the tests folder.

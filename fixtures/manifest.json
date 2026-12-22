@@ -1,0 +1,583 @@
+{
+  "cases": [
+    {
+      "args": [
+        "--key-file",
+        "archives/history/vault.kit",
+        "--source",
+        "archives/history/store",
+        "--output",
+        "{output}",
+        "--include-trash"
+      ],
+      "command": "restore",
+      "description": "Every folder, file, retained version and trashed file restores with exact bytes; null digests are checked for presence only.",
+      "expect": {
+        "exit": 0,
+        "files": {
+          "Documents/empty.txt": "af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262",
+          "Documents/notes (rev 15).md": "f2e202663cdf40ff7daae80c512581c6c2b2bf52eb8995e85c2bc7b7cd8f8bfe",
+          "Documents/notes.md": "aed44669e5d86e5a5da41fb6a34b41871ee2885595513ef806e1d09406aa1c5a",
+          "Documents/small.txt": "8d90fcb9d4209aaf43267ec29414029ee80f774924ac38980b11cc019b93da6a",
+          "Photos/large.bin": "d7d402103b448ecb7527172828ed91ddfe34035dc02c473d2e9d6ee230b8295b",
+          "Restored trash/final report (rev 11).txt": "88602c6d6eb79b36f5532be75c2c3179aca0b4b9a5a13abf1d3e50c9acdd77cc",
+          "Restored trash/final report (rev 8).txt": "819e607df3a7221ee6a11120ed3ff23cb98d0950350ef8b2cad433ab36ec316d",
+          "Restored trash/final report.txt": "09ccf1c6b1d553731b27b83339bf9806ca78a8bcc2a227ef2ec052664d4e6702",
+          "restore-name-map.json": null
+        }
+      },
+      "name": "history-restore-all"
+    },
+    {
+      "args": [
+        "--key-file",
+        "archives/history/vault.kit",
+        "--source",
+        "archives/history/store"
+      ],
+      "command": "inspect",
+      "expect": {
+        "exit": 0
+      },
+      "name": "history-inspect"
+    },
+    {
+      "args": [
+        "--key-file",
+        "archives/history/vault.kit",
+        "--source",
+        "archives/history/store"
+      ],
+      "command": "list",
+      "expect": {
+        "exit": 0
+      },
+      "name": "history-list"
+    },
+    {
+      "args": [
+        "--key-file",
+        "archives/history/vault.kit",
+        "--source",
+        "archives/history/store",
+        "--full"
+      ],
+      "command": "verify",
+      "expect": {
+        "exit": 0
+      },
+      "name": "history-verify-full"
+    },
+    {
+      "args": [
+        "--key-file",
+        "archives/history/vault.kit",
+        "--source",
+        "archives/history/store",
+        "--output",
+        "{output}",
+        "--current-only"
+      ],
+      "command": "restore",
+      "expect": {
+        "exit": 0,
+        "files": {
+          "Documents/empty.txt": "af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262",
+          "Documents/notes.md": "aed44669e5d86e5a5da41fb6a34b41871ee2885595513ef806e1d09406aa1c5a",
+          "Documents/small.txt": "8d90fcb9d4209aaf43267ec29414029ee80f774924ac38980b11cc019b93da6a",
+          "Photos/large.bin": "d7d402103b448ecb7527172828ed91ddfe34035dc02c473d2e9d6ee230b8295b"
+        }
+      },
+      "name": "history-restore-current-only"
+    },
+    {
+      "args": [
+        "--key-file",
+        "archives/history/vault.kit",
+        "--source",
+        "archives/history/store",
+        "--output",
+        "{output}",
+        "--include-trash"
+      ],
+      "command": "restore",
+      "expect": {
+        "exit": 0,
+        "stdoutContains": " 0 changes"
+      },
+      "name": "history-restore-twice-changes-nothing",
+      "repeat": 2
+    },
+    {
+      "args": [
+        "--key-file",
+        "archives/damage-changed-byte/vault.kit",
+        "--source",
+        "archives/damage-changed-byte/store",
+        "--output",
+        "{output}",
+        "--path",
+        "/Photos/large.bin"
+      ],
+      "command": "restore",
+      "description": "One byte of the second segment object is changed.",
+      "expect": {
+        "absent": [
+          "large.bin"
+        ],
+        "exit": 22
+      },
+      "name": "damage-changed-byte"
+    },
+    {
+      "args": [
+        "--key-file",
+        "archives/damage-truncated-segment/vault.kit",
+        "--source",
+        "archives/damage-truncated-segment/store",
+        "--output",
+        "{output}",
+        "--path",
+        "/Photos/large.bin"
+      ],
+      "command": "restore",
+      "description": "The third segment object is cut by 100 bytes.",
+      "expect": {
+        "absent": [
+          "large.bin"
+        ],
+        "exit": 22
+      },
+      "name": "damage-truncated-segment"
+    },
+    {
+      "args": [
+        "--key-file",
+        "archives/damage-reordered-segments/vault.kit",
+        "--source",
+        "archives/damage-reordered-segments/store",
+        "--output",
+        "{output}",
+        "--path",
+        "/Photos/large.bin"
+      ],
+      "command": "restore",
+      "description": "The first two segment objects are swapped.",
+      "expect": {
+        "absent": [
+          "large.bin"
+        ],
+        "exit": 22
+      },
+      "name": "damage-reordered-segments"
+    },
+    {
+      "args": [
+        "--key-file",
+        "archives/damage-substituted-segment/vault.kit",
+        "--source",
+        "archives/damage-substituted-segment/store",
+        "--output",
+        "{output}",
+        "--path",
+        "/Photos/large.bin"
+      ],
+      "command": "restore",
+      "description": "The second segment object is replaced by a valid segment of another version.",
+      "expect": {
+        "absent": [
+          "large.bin"
+        ],
+        "exit": 22
+      },
+      "name": "damage-substituted-segment"
+    },
+    {
+      "args": [
+        "--key-file",
+        "archives/damage-missing-object/vault.kit",
+        "--source",
+        "archives/damage-missing-object/store",
+        "--output",
+        "{output}",
+        "--path",
+        "/Photos/large.bin"
+      ],
+      "command": "restore",
+      "description": "The last segment object is deleted.",
+      "expect": {
+        "absent": [
+          "large.bin"
+        ],
+        "exit": 20
+      },
+      "name": "damage-missing-object"
+    },
+    {
+      "args": [
+        "--key-file",
+        "archives/damage-one-replica/vault.kit",
+        "--source",
+        "archives/damage-one-replica/store",
+        "--source",
+        "archives/history/store",
+        "--output",
+        "{output}",
+        "--path",
+        "/Photos/large.bin"
+      ],
+      "command": "restore",
+      "description": "The first source holds a damaged copy of one segment, the second source a good copy.",
+      "expect": {
+        "exit": 0,
+        "files": {
+          "large.bin": "d7d402103b448ecb7527172828ed91ddfe34035dc02c473d2e9d6ee230b8295b"
+        }
+      },
+      "name": "damage-one-replica"
+    },
+    {
+      "args": [
+        "--key-file",
+        "archives/history-missing-revision/vault.kit",
+        "--source",
+        "archives/history-missing-revision/store"
+      ],
+      "command": "inspect",
+      "description": "One revision in the middle of the history is deleted.",
+      "expect": {
+        "exit": 21
+      },
+      "name": "history-missing-revision"
+    },
+    {
+      "args": [
+        "--key-file",
+        "archives/history-replayed-old-head/vault.kit",
+        "--source",
+        "archives/history-replayed-old-head/store",
+        "--checkpoint",
+        "archives/history-replayed-old-head/head.checkpoint"
+      ],
+      "command": "inspect",
+      "description": "The storage shows an older head; a saved checkpoint shows the newer one.",
+      "expect": {
+        "exit": 21
+      },
+      "name": "history-replayed-old-head"
+    },
+    {
+      "args": [
+        "--key-file",
+        "archives/history-replayed-old-head/vault.kit",
+        "--source",
+        "archives/history-replayed-old-head/store"
+      ],
+      "command": "inspect",
+      "description": "Without a checkpoint, the same older head is only the latest visible verified revision, never current.",
+      "expect": {
+        "exit": 0,
+        "stdoutContains": "freshness unverified"
+      },
+      "name": "history-old-head-without-checkpoint"
+    },
+    {
+      "args": [
+        "--key-file",
+        "archives/history/vault.kit",
+        "--source",
+        "archives/history-replayed-old-head/store",
+        "--source",
+        "archives/history/store"
+      ],
+      "command": "inspect",
+      "description": "One root lags; the reader reports the highest verified head across roots and names the lagging root.",
+      "expect": {
+        "exit": 0,
+        "stdoutContains": "lags by 2 revisions"
+      },
+      "name": "history-lagging-replica"
+    },
+    {
+      "args": [
+        "--key-file",
+        "archives/history-fork/vault.kit",
+        "--source",
+        "archives/history-fork/store",
+        "--output",
+        "{output}"
+      ],
+      "command": "restore",
+      "description": "Two valid revisions share one predecessor; the reader stops and reports both.",
+      "expect": {
+        "exit": 23
+      },
+      "name": "history-fork"
+    },
+    {
+      "args": [
+        "--key-file",
+        "archives/history-fork/vault.kit",
+        "--source",
+        "archives/history-fork/store",
+        "--output",
+        "{output}",
+        "--branch",
+        "8d2bfb73fd0a64f9",
+        "--current-only"
+      ],
+      "command": "restore",
+      "description": "The owner names the branch to follow.",
+      "expect": {
+        "exit": 0
+      },
+      "name": "history-fork-selected"
+    },
+    {
+      "args": [
+        "--key-file",
+        "archives/history-fork-continued/vault.kit",
+        "--source",
+        "archives/history-fork-continued/store"
+      ],
+      "command": "inspect",
+      "description": "A signed continuation on one branch names the other branch head as abandoned.",
+      "expect": {
+        "exit": 0,
+        "stdoutContains": "abandoned by a continuation"
+      },
+      "name": "history-fork-continued"
+    },
+    {
+      "args": [
+        "--key-file",
+        "archives/history-tampered-name/vault.kit",
+        "--source",
+        "archives/history-tampered-name/store"
+      ],
+      "command": "inspect",
+      "description": "One byte inside the encrypted body of a revision is changed; its signature fails.",
+      "expect": {
+        "exit": 21
+      },
+      "name": "history-tampered-name"
+    },
+    {
+      "args": [
+        "--key-file",
+        "archives/history-unauthorized-signer/vault.kit",
+        "--source",
+        "archives/history-unauthorized-signer/store"
+      ],
+      "command": "inspect",
+      "description": "A revision on the head is signed by a device that no owner granted.",
+      "expect": {
+        "exit": 21
+      },
+      "name": "history-unauthorized-signer"
+    },
+    {
+      "args": [
+        "--key-file",
+        "archives/history-forged-grant/vault.kit",
+        "--source",
+        "archives/history-forged-grant/store"
+      ],
+      "command": "inspect",
+      "description": "A revision carries a grant that is signed by a key other than the owner key.",
+      "expect": {
+        "exit": 21
+      },
+      "name": "history-forged-grant"
+    },
+    {
+      "args": [
+        "--key-file",
+        "archives/format-unsupported-version/vault.kit",
+        "--source",
+        "archives/format-unsupported-version/store"
+      ],
+      "command": "inspect",
+      "description": "The records area holds a record of archive format version 2.",
+      "expect": {
+        "exit": 12,
+        "stdoutContains": "version 2"
+      },
+      "name": "format-unsupported-version"
+    },
+    {
+      "args": [
+        "--key-file",
+        "archives/names/vault.kit",
+        "--source",
+        "archives/names/store",
+        "--output",
+        "{output}",
+        "--windows-names"
+      ],
+      "command": "restore",
+      "description": "The name fixtures of the vault name rules, restored with Windows rules forced. The name map records every mapped name.",
+      "expect": {
+        "exit": 0,
+        "files": {
+          "names/COM¹_": "24d7fbe36b563e90893325c8f02d50a2725c6d513af40f1cbe7e956d47ac432c",
+          "names/FILE.txt": "88b4929c2968347c8ce8df412d01b3f6f5f5238876d96982126edc12b1a77251",
+          "names/Istanbul": "e54aff6a6eccaca83d8926c79d7c7484c3f2d2df715fb65ab1a893d2edda022b",
+          "names/NUL_.tar.gz": "27237037888f8f3e29d724f69e812327d79d8e5d5ccc7b7c1df0f6451da8da28",
+          "names/Test_1.jpg": "1a043cacaefe133c087f28f143334514ae465e602e7ec51f31c418629adc5a33",
+          "names/Test：1.jpg": "7637df58515d615561d960a5014f668356c5f8c6aa94e3131dbb8c667ed0475c",
+          "names/a_b": "d0b0c0c4fea68bf5cc8aec61c6ef2cdd8c8d52a99db07dee3c2f6bc96dbadfdd",
+          "names/aux_.c": "2c405c6ba7abe491e4a1073a3f29de139fbb48f234b884862f75d7375e1bc53a",
+          "names/café": "6d09ccbc2feeefcb21c52c5e1f8ad98e5c7162ae2e13ccb4601b0b3d0213e933",
+          "names/café ~1": "f1a6efccf463f6fb1a925f3e2a3452ec4425f0befbf2a76f2907c3a9c8540b9e",
+          "names/ends with a period_": "ab5a5e1d58ccd86090f8b9ebd6bbaa7118e6e950515600c39935e63cc2c7607a",
+          "names/file ~1.txt": "1b9b7578074c31769d2017b1d9c7bca12556aacb3fdda1a76a574faddb957738",
+          "names/istanbul ~1": "4f2a9c4361445c08b03570788cb57fe02f1057ad0766bc6fbd1dd9a87f392ab7",
+          "names/İstanbul": "850cb4d0b52a78812a4d2074e6bdb47ae41393715f14d3057957f2d95c818370",
+          "names/ıstanbul": "3f642c855022110acbd41dc88061093f00f953265810114ca666976b2cbc5799",
+          "restore-name-map.json": null
+        },
+        "nameMap": [
+          {
+            "originalName": "COM¹",
+            "writtenPath": "names/COM¹_"
+          },
+          {
+            "originalName": "NUL.tar.gz",
+            "writtenPath": "names/NUL_.tar.gz"
+          },
+          {
+            "originalName": "Test:1.jpg",
+            "writtenPath": "names/Test_1.jpg"
+          },
+          {
+            "originalName": "a:b",
+            "writtenPath": "names/a_b"
+          },
+          {
+            "originalName": "aux.c",
+            "writtenPath": "names/aux_.c"
+          },
+          {
+            "originalName": "café",
+            "writtenPath": "names/café ~1"
+          },
+          {
+            "originalName": "ends with a period.",
+            "writtenPath": "names/ends with a period_"
+          },
+          {
+            "originalName": "file.txt",
+            "writtenPath": "names/file ~1.txt"
+          },
+          {
+            "originalName": "istanbul",
+            "writtenPath": "names/istanbul ~1"
+          }
+        ]
+      },
+      "name": "names-windows-rules"
+    },
+    {
+      "args": [
+        "--key-file",
+        "archives/names/vault.kit",
+        "--source",
+        "archives/names/store"
+      ],
+      "command": "list",
+      "expect": {
+        "exit": 0,
+        "stdoutContains": "Test：1.jpg"
+      },
+      "name": "names-list"
+    },
+    {
+      "args": [
+        "--key-file",
+        "archives/hostile/vault.kit",
+        "--source",
+        "archives/hostile/store",
+        "--output",
+        "{output}"
+      ],
+      "command": "restore",
+      "description": "An authorized writer stored names with traversal, absolute forms, slashes, NUL and invalid UTF-8, and the output holds a link where the folder Docs goes. Nothing is written outside the output; the safe file is restored.",
+      "expect": {
+        "exit": 30,
+        "files": {
+          "Safe/ok.txt": "2a286a53603d6a401d63598f7f774abd21df0ecf47bbf6bde1b80c6752b9f92e"
+        },
+        "outsideEmpty": true
+      },
+      "name": "hostile-paths",
+      "setup": [
+        {
+          "symlink": "Docs",
+          "target": "{outside}"
+        }
+      ]
+    },
+    {
+      "args": [
+        "--key-file",
+        "archives/kit-other-vault/vault.kit",
+        "--source",
+        "archives/history/store"
+      ],
+      "command": "inspect",
+      "description": "The kit belongs to another vault.",
+      "expect": {
+        "exit": 10
+      },
+      "name": "kit-other-vault"
+    },
+    {
+      "args": [
+        "--key-file",
+        "archives/kit-mistyped/vault.kit",
+        "--source",
+        "archives/history/store"
+      ],
+      "command": "inspect",
+      "description": "One character of the key block is mistyped; the checksum fails with a clear message.",
+      "expect": {
+        "exit": 10,
+        "stdoutContains": "damaged or mistyped"
+      },
+      "name": "kit-mistyped"
+    },
+    {
+      "args": [
+        "--key-file",
+        "archives/kit-passphrase/vault.kit",
+        "--passphrase-file",
+        "archives/kit-passphrase/passphrase.txt",
+        "--source",
+        "archives/history/store"
+      ],
+      "command": "inspect",
+      "expect": {
+        "exit": 0
+      },
+      "name": "kit-passphrase"
+    },
+    {
+      "args": [
+        "--key-file",
+        "archives/kit-passphrase/vault.kit",
+        "--passphrase-file",
+        "archives/kit-passphrase/wrong-passphrase.txt",
+        "--source",
+        "archives/history/store"
+      ],
+      "command": "inspect",
+      "expect": {
+        "exit": 10
+      },
+      "name": "kit-wrong-passphrase"
+    }
+  ],
+  "format": "drive-reader-fixtures/1",
+  "note": "Paths are relative to this file. Run each case with the reader named by the reader field of the case, from the directory of this file; {output} is a fresh empty directory. expect.files lists every regular file below {output}, except the .drive-restore journal folder, with its BLAKE3 digest."
+}

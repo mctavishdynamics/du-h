@@ -1,0 +1,65 @@
+export anchor ObservableMetadata:
+    description:
+        The complete list of fields that the service, its database and the
+        storage targets can see, each with its purpose. Anything not listed
+        stays encrypted on the endpoints.
+    rules:
+        - A new field that the service or storage can see needs an entry here
+            with its purpose before it ships.
+        - No product text, release note or interface claims zero knowledge or
+            concealment of traffic patterns. The product says that the operator
+            cannot read names or content, and that it can see what this list
+            names.
+        - The service never logs a parent path, a name or any plaintext relation
+            between nodes.
+    visibleToService:
+        accounts:
+            Account identifier, identity-provider subject and contact address,
+            for sign-in, quotas and notices.
+        devices:
+            Device identifier, public keys, last-seen time and network address,
+            for authentication and pairing. The device label is encrypted.
+        opaqueIdentifiers:
+            Vault, node, version, scope, object, session, operation and job
+            identifiers, for coordination, receipts and preconditions.
+        grantMembership:
+            Which device holds a grant on which opaque scope, its epoch and its
+            expiry, for authorization.
+        sizesAndCounts:
+            Ciphertext lengths, segment counts, object counts and encrypted page
+            sizes, for quotas, receipts and placement. They reveal approximate
+            file sizes.
+        ciphertextDigests:
+            Digests of ciphertext, for receipts and integrity checks of stored
+            bytes.
+        revisions:
+            Revision numbers, predecessor digests, signer device identifiers and
+            commit times, for publication.
+        storageLocators:
+            Target, object key and provider version of each object, for reads
+            and replication.
+        activity:
+            Times, network addresses and request patterns, for operation and
+            abuse control.
+        jobs:
+            Job identifier, scope, lease holder, state and the sizes of outputs.
+            The kind of job and its recipe are encrypted, but the existence of a
+            playback proxy reveals that a version is a video.
+        coverage:
+            Which revisions each replica and each recovery root covers, for
+            evidence and lag.
+    visibleToStorage:
+        objects:
+            Opaque random object keys, ciphertext lengths, write and read times,
+            and the discovery prefix with its record type and format version.
+    neverVisible:
+        - Names, paths, folder membership, extensions and MIME types.
+        - Plaintext digests, EXIF and GPS fields, thumbnails, previews, media
+            and search text or queries.
+        - Unwrapped keys of any kind, the recovery key file and the owner
+            signing secret.
+        - Device labels and any local file path of a source or a destination.
+    residualLeakage:
+        Sizes, object counts, timing, network addresses, opaque group
+        relationships between scopes and devices, and access patterns stay
+        observable. The product does not conceal them.

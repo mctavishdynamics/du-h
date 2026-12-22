@@ -1,0 +1,18 @@
+from ../media/LocalSearch import LocalSearch
+from ./Surface import Surface
+
+export anchor SearchView extends Surface:
+    description:
+        Results of a local search, as @{LocalSearch} describes, in the same grid
+        and list as the browser.
+    entry: The search field has a query.
+    shows:
+        - Matches with their folder path, and the index coverage of the scope.
+    behaviour:
+        - Results update as the user types, and older results stay visible,
+            dimmed, until newer ones arrive.
+    states:
+        empty: No matches, with the coverage line when the index is incomplete.
+        partial:
+            Coverage below complete, said with the count of unindexed items.
+        locked: Search is unavailable while locked.

@@ -1,0 +1,86 @@
+from ./catalog/Vault import Vault
+from ./conventions/Conventions import Phases, RequirementLevels
+from ./deployment/DeploymentProfiles import DeploymentProfiles
+from ./desktop/DesktopApp import DesktopApp
+from ./qualification/DeliveryPlan import DeliveryPlan
+from ./recovery/RecoveryReader import RecoveryReader
+from ./service/Service import Service
+from ./sharing/TeamSharing import TeamSharing
+from ./trust/CapabilityMatrix import CapabilityMatrix
+from ./trust/ThreatModel import ThreatModel
+from ./web/WebApp import WebApp
+from ./worker/HeadlessClient import HeadlessClient
+
+export anchor Drive:
+    description:
+        A self-hostable drive for very large files whose clients encrypt before
+        the first network hop. The service manages ciphertext, quotas,
+        authorization and coordination, and never holds decryption authority, so
+        the owner can leave the product and still read every retained file.
+    workingName: the drive
+    objective:
+        The clean-machine restore defines the product. An owner who lost the
+        application, its operator, the database, the identity provider, every
+        enrolled device and the account password restores every retained path
+        and version, with exact bytes, from independent read access to the raw
+        objects, one offline recovery kit and the open-source reader. Close
+        behind it: an interrupted transfer continues without wasting completed
+        work, and the result is quickly found and previewed on another
+        authorized client.
+    scope:
+        Explicit uploads and downloads of files and folders, a fast web file
+        manager, a native desktop client with a durable per-user daemon, the
+        standalone reader, an optional headless client, and one service that
+        grows from one server to several storage targets without reorganizing a
+        tree. v1 serves one owner with several personal devices in a @{Vault}.
+    excludes:
+        - Automatic two-way synchronization and file system mounts.
+        - Global deduplication.
+        - Public upload portals and anonymous links.
+        - Custom transport such as UDP, QUIC tuning or channel bonding.
+        - A distributed control plane and cross-region write races.
+        - Permanent playback proxies for every video.
+        - Any server, operator or support path that decrypts user data.
+    excludedPhase: {Phases.deferred}
+    parts:
+        desktop: @{DesktopApp}
+        web: @{WebApp}
+        service: @{Service}
+        worker: @{HeadlessClient}
+        reader: @{RecoveryReader}
+    communication:
+        - Clients and the headless client talk to the service over HTTPS, and to
+            storage only through ciphertext grants or the relay.
+        - The desktop GUI and CLI talk to their daemon over local IPC.
+        - The reader talks to nothing but storage.
+        - All parts live in one repository and share the Rust client core.
+    deployment: @{DeploymentProfiles}
+    trust:
+        - @{ThreatModel}
+        - @{CapabilityMatrix}
+    phases:
+        - v1 is everything without a phase tag.
+        - @{TeamSharing} belongs to its phase.
+        - The managed offer belongs to {Phases.managedHosting}.
+    delivery: @{DeliveryPlan}
+    levels:
+        @{RequirementLevels} say how firm each statement is. A statement without
+        a level is required.
+    technology:
+        desktop: Rust, GPUI and gpuikit, Linux first
+        daemonJournal: SQLite
+        web: SolidJS, Zag.js, TypeScript and Vite
+        sharedCore: Rust, native and WebAssembly
+        service: Rust, Tokio, Axum, PostgreSQL, Caddy and Docker Compose
+        storage:
+            Apache object_store, private S3-compatible targets and server-local
+            files, Hetzner first
+        processing:
+            libvips and FFmpeg on native endpoints, browser media APIs where
+            supported
+        integrity:
+            BLAKE3 on clients, authenticated encryption and signatures from
+            maintained libraries
+    openProductDecisions:
+        The project name, domain, license, hosted pricing and desktop platforms
+        beyond Linux are open.

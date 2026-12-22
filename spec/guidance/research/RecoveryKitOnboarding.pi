@@ -1,0 +1,105 @@
+use @piton/guidance
+
+// Piton Chat researched this topic. You can change it.
+export practice RecoveryKitOnboarding:
+    summary:
+        "How end-to-end encrypted products get users to save and check an
+        offline recovery key, why users lose the key later, and how products
+        keep reminding users who have not set up recovery without the reminder
+        becoming noise."
+    words: ["recovery key", "recovery code", "emergency kit", "backup key verification", "seed phrase backup", "account recovery onboarding", "set up recovery reminder", "PIN reminder", "key storage out of sync", "lost recovery key", "secure backup setup"]
+    researched: "2026-12-21"
+    findings:
+        - "A survey of 281 users of an end-to-end encrypted email service found
+            that most of them had stored the provider's recovery code, in six
+            different ways; a password manager was the most common. Users liked
+            how secure the code was but found it hard to use. So: Let the user
+            save the key straight into a password manager, and also offer
+            printing or writing it down. Do not assume that all users want a
+            paper kit. (source:
+            https://usenix.org/conference/usenixsecurity24/presentation/h%C3%B6ltervennhoff)"
+        - "When recovery failed in that study, the causes were a code the user
+            could no longer reach, a code that did not work, and false beliefs.
+            Some users thought support could restore their data, which an
+            end-to-end encrypted provider cannot do. The authors trace these
+            failures to users not understanding the security model. So: During
+            setup, say in plain words that the provider cannot restore the data
+            if the key is lost. Before setup can finish, make the user prove the
+            saved key works by typing it back in, or part of it, and check it
+            against the key. (source:
+            https://usenix.org/conference/usenixsecurity24/presentation/h%C3%B6ltervennhoff)"
+        - "Recovery keys are lost mostly long after setup, because they are used
+            rarely or never. Some users never save the key because they are sure
+            they will not need it. Others keep it on one device or one sheet of
+            paper and later throw it away without knowing what it is. Keys are
+            usually shown only once, but a user who is still logged in can
+            usually make a new one. So: The saved kit must say what it is, which
+            product and account it belongs to, and that losing it means losing
+            the data. While any device is still logged in, let the user replace
+            the key and make the old one invalid. Offer this whenever the user
+            is unsure where the key is. (source:
+            https://arxiv.org/html/2406.18226v1)"
+        - "The same survey paper says that keeping several copies of the key is
+            the simplest protection against loss, but that each copy can also be
+            found by others, family members included. It also says that
+            trusted-contact recovery is an alternative, but a close contact or a
+            scammer can abuse it, and Facebook dropped its version. So:
+            Recommend a small number of copies (for example two) and say where
+            they should be kept. If the product adds social recovery, add a
+            waiting period and notify the owner before access is granted.
+            (source: https://arxiv.org/html/2406.18226v1)"
+        - "Signal cannot recover a forgotten PIN, so its apps ask the user to
+            confirm the PIN from time to time. The reminders come less often
+            each time the user gets it right. So: After setup, check now and
+            then that the user still has the key or secret, at growing
+            intervals. Reset the interval when the user fails a check, and offer
+            to make a new key while the user still has access. (source:
+            https://signal.org/blog/signal-pins)"
+        - "Signal's secure backups use a 64-character recovery key made on the
+            device and never sent to Signal. Losing it means losing the backup
+            for good. Signal recommends a notebook or a password manager and
+            lets the user make a new key. So: The key is made on the device and
+            the server never sees it. Before setup, the user is told in plain
+            words that losing the key means losing the backup. Setup offers at
+            least one offline place and one password-manager place to keep it.
+            (source: https://signal.org/blog/introducing-secure-backups/)"
+        - "Element strongly recommends recovery but does not require it. It
+            shows one toast, once, and then a red dot on the Encryption tab in
+            Settings that stays until recovery is set up. New recovery keys are
+            only generated, never chosen by the user. So: When recovery is
+            missing, show one prompt that interrupts the user, followed by a
+            quiet marker that stays and leads to setup. Do not repeat modal
+            dialogs. Use generated keys rather than passphrases the user picks.
+            (source: https://web-docs.element.dev/e2ee.html)"
+    avoid:
+        - "Showing the key once and ending setup without checking that the user
+            saved it correctly"
+        - "Suggesting that support can restore the data if the key is lost"
+        - "Wording that lets users think they will never need the key"
+        - "Keeping a single copy on the same device the key is meant to protect"
+        - "A kit that does not say what it is, so it gets thrown away later"
+        - "Social recovery without a waiting period and without telling the
+            owner"
+    judgements:
+        - "The usual approach (show the key, ask the user to write it down,
+            done) is too thin. Checking at setup only proves the user copied it
+            correctly. Most losses happen months later, so the product needs
+            checks over time, such as Signal's reminders at growing intervals,
+            and a way to replace the key while still logged in."
+        - "None of the sources I read gives drop-out rates for each step of
+            setup. I could not verify where in the flow users quit, so measure
+            it in the product: offered, started, saved, verified, checked again
+            later."
+        - "A search excerpt from a seed-phrase study suggests that new users go
+            without a backup more often than experienced ones. I did not read
+            the paper, so treat this only as a lead."
+        - "A daily blocking nag teaches users to dismiss it without reading. A
+            marker that stays, plus a renewed prompt when the risk changes (for
+            example the last device is being signed out), seems better, but no
+            source I read measures this."
+    sources:
+        - "https://usenix.org/conference/usenixsecurity24/presentation/h%C3%B6ltervennhoff"
+        - "https://arxiv.org/html/2406.18226v1"
+        - "https://signal.org/blog/signal-pins"
+        - "https://signal.org/blog/introducing-secure-backups/"
+        - "https://web-docs.element.dev/e2ee.html"

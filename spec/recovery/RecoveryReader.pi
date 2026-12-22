@@ -1,0 +1,45 @@
+from ../archive/ArchiveFormat import ArchiveFormat
+from ../keys/RecoveryKit import RecoveryKit
+from ../publication/HistoryVerification import HistoryVerification
+from ./ReaderCommands import ReaderCommands
+from ./ReaderConformance import ReaderConformance
+from ./ReaderOutcomes import ReaderOutcomes
+from ./RestoreWriting import RestoreWriting
+
+export anchor RecoveryReader:
+    description:
+        The open-source standalone program that discovers, authenticates, lists,
+        verifies and restores a vault from raw objects and one recovery kit,
+        with every application service gone.
+    workingName: drive-recover
+    inputs:
+        - One applicable @{RecoveryKit}, given as a file path.
+        - Read access to the surviving storage: an S3 endpoint with bucket or
+            prefix and read-only credentials from a local AWS-compatible
+            credential profile, or a local directory holding a copy. Several
+            sources can be given at once.
+        - Optionally, a saved head checkpoint.
+    dependsOn:
+        Only @{ArchiveFormat} and @{HistoryVerification}. It needs no service,
+        login, account, token, database dump, license check, telemetry, key
+        broker or application endpoint, and makes no network request other than
+        reads from the given storage.
+    commands: @{ReaderCommands}
+    outcomes: @{ReaderOutcomes}
+    writing: @{RestoreWriting}
+    conformance: @{ReaderConformance}
+    technology:
+        language: Rust
+        distribution:
+            A standalone binary per platform, with documented source, checksums
+            and build instructions, also offered as an offline bundle.
+    rules:
+        - It never writes to the archive.
+        - Key material is never accepted as command-line text or an environment
+            variable, only as a file path.
+        - With a complete archive, the kit and read access are sufficient to
+            restore every readable retained version. An unavailable object
+            cannot be rebuilt from its digest; the reader reports it.
+        - It verifies history from the kit's trust anchor and reports the latest
+            visible verified revision; it claims freshness only with a
+            checkpoint that meets the witness threshold.

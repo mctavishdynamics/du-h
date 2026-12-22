@@ -1,0 +1,37 @@
+# Access Control
+
+## Description
+
+How people and devices authenticate to the service and how each operation is authorized. Authentication identifies an account; it never unlocks a vault.
+
+## Accounts
+
+- Sign-in goes through an OpenID Connect identity provider that the deployment configures. v1 has no built-in password accounts.
+- A self-hosted deployment has one owner account and an administrator role for infrastructure, which may belong to the same person.
+- In the managed-hosting phase, accounts gain a full lifecycle: invitation, suspension, closure and data export.
+
+## Sessions
+
+```
+desktop: The desktop signs in through the system browser with PKCE and a loopback redirect. Refresh tokens rotate on use.
+web: Secure, HttpOnly, SameSite=Strict session cookies with CSRF protection on every state-changing request.
+webIdleHours: 8
+webAbsoluteDays: 30
+desktopRefreshDays: 90
+```
+
+## Rules
+
+- Every network path uses TLS.
+- Every operation checks vault, scope, action, device, version and object as [CapabilityMatrix](./CapabilityMatrix.md#capability-matrix) allows; anything else is denied.
+- Sign-out ends the session on the service; removing a device revokes its grant as well.
+- The local interface of the desktop daemon is authenticated; no other user's process can use it.
+- An account reset, an identity-provider change or an administrator action never yields keys, grants or device enrolment.
+
+## Level
+
+The session lifetimes are author defaults.
+
+## Phases
+
+The account lifecycle belongs to managed-hosting.

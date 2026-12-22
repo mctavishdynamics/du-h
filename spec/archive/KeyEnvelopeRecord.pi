@@ -1,0 +1,12 @@
+from ./ArchiveRecord import ArchiveRecord
+
+export anchor KeyEnvelopeRecord extends ArchiveRecord:
+    description:
+        A supplementary signed envelope that wraps an existing version key or
+        catalog key for another recipient, written by recovery key rotation and
+        access epoch rotation.
+    recordType: envelope
+    binds:
+        The vault, the key's owner record and its digest, the recipient and its
+        epoch, under an owner device signature.
+    readableBy: The recipient of the envelope.

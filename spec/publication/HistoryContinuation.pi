@@ -1,0 +1,36 @@
+from ../archive/CatalogRevision import CatalogRevision
+
+export anchor HistoryContinuation:
+    description:
+        How a legitimate recovery of the service, a lost tail of history or a
+        fork continues as a new signed forward event, instead of moving a head
+        back.
+    serviceRestore:
+        - After the operator restores PostgreSQL from a backup, the service
+            fences old workers and leases, reads the authenticated heads of
+            every recovery root, and indexes every valid exported revision
+            beyond its database before it accepts writes or destructive
+            maintenance.
+        - When storage holds every revision that clients saw, nothing more
+            happens and no client sees a difference.
+    lostTail:
+        - When no root holds revisions that a client verified, that client shows
+            the security warning of a smaller head and lists the versions it
+            knows were committed after the available head.
+        - The owner can wait for the operator, or declare a continuation on an
+            owner device: a @{CatalogRevision} on the available head whose
+            continuation field names the lost head and its digest.
+        - After a continuation, an owner device that still holds the source
+            files of lost versions offers to upload them again as new versions.
+    fork:
+        The owner resolves a fork with a continuation on the branch it keeps,
+        naming the abandoned branch head. Readers then follow the continued
+        branch and report the abandoned one.
+    rules:
+        - Only an owner device signs a continuation, and only after the owner
+            confirms a text that names the revisions that will be abandoned.
+        - A continuation never deletes the records of the abandoned branch; the
+            reader still lists them as abandoned.
+        - When the operator retires a service or moves it after data loss, it
+            publishes the final head it can provide, and clients that saw beyond
+            it show the lost-tail warning.

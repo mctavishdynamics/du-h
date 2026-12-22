@@ -1,0 +1,12 @@
+from ../design/InteractionModel import InteractionModel
+
+export abstract anchor Surface:
+    description:
+        A major view of the desktop and web clients. Each one says when it
+        opens, what it shows, its actions and its states, and follows the shared
+        interaction model.
+    entry:: string
+    rules:
+        - It follows @{InteractionModel} for restraint, evidence, keyboard,
+            accessibility and the shared states, and says what each state shows
+            here.

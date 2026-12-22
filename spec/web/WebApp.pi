@@ -1,0 +1,38 @@
+from ../client/ClientCore import ClientCore
+from ../design/Theme import Theme
+from ../interface/DevicesView import DevicesView
+from ../interface/FileBrowser import FileBrowser
+from ../interface/FirstLaunch import FirstLaunch
+from ../interface/OwnerConsole import OwnerConsole
+from ../interface/SearchView import SearchView
+from ../interface/SettingsView import SettingsView
+from ../interface/TransferPanel import TransferPanel
+from ../interface/TrashView import TrashView
+from ../interface/VersionHistory import VersionHistory
+from ../trust/EndpointTrust import EndpointTrust
+from ./BrowserLimits import BrowserLimits
+
+export anchor WebApp:
+    description:
+        The browser client: a fast file manager that works without any native
+        helper, encrypting and decrypting in the browser.
+    technology:
+        language: TypeScript
+        framework: SolidJS
+        components:
+            Zag.js for selection, keyboard navigation, dialogs, menus and file
+            picking
+        build: Vite
+        core: @{ClientCore} built to WebAssembly, in workers
+    surfaces:
+        - @{FirstLaunch}, @{FileBrowser}, @{TransferPanel}, @{SearchView},
+            @{VersionHistory}, @{TrashView}, @{DevicesView}, @{SettingsView} and
+            @{OwnerConsole}, in the look of @{Theme}.
+    rules:
+        - Uploads read browser File slices and use the same session protocol
+            over HTTPS; session metadata lives in IndexedDB.
+        - Cryptography and media work run in dedicated workers, off the main
+            thread, so input stays responsive.
+        - Delivery follows @{EndpointTrust}.
+        - Its limits are those of @{BrowserLimits}.
+        - The layout responds from phone width to large screens.

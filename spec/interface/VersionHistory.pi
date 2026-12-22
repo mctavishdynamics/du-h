@@ -1,0 +1,21 @@
+from ../catalog/FileVersion import FileVersion
+from ./Surface import Surface
+
+export anchor VersionHistory extends Surface:
+    description:
+        The list of retained versions of one file, and the place to restore,
+        download or compare one.
+    entry: Opened from a file's preview panel or context menu.
+    shows:
+        - Each @{FileVersion} with its size, the device that wrote it, its
+            revision and time, and its evidence strip; restored versions name
+            the version they came from.
+    actions:
+        - Restore makes the version current through a new revision; the text
+            says that history is kept.
+        - Download a version to a chosen destination.
+    states:
+        empty: Only the current version exists.
+        partial: Older versions purged show as purged.
+        offline: Cached list; restore disabled.
+        failed: The error with retry.

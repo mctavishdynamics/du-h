@@ -1,0 +1,39 @@
+# First Launch
+
+## Description
+
+The guided flow from a fresh install to a vault whose recovery is verified, or to a device paired into an existing vault.
+
+## Entry
+
+The client has no enrolled vault, or the owner adds one.
+
+## Rules
+
+- It follows [InteractionModel](../design/InteractionModel.md#interaction-model) for restraint, evidence, keyboard, accessibility and the shared states, and says what each state shows here.
+
+## Steps
+
+- The owner enters the address of a self-hosted or hosted service; the client shows its certificate status and protocol version.
+- Sign in through the identity provider, in the system browser on the desktop.
+- The owner chooses to create a vault or to join an existing one.
+- What the operator sees: one screen that summarizes [ObservableMetadata](../trust/ObservableMetadata.md#observable-metadata) in plain words, including that sizes, timing and network addresses are visible and names and content are not.
+- Create follows [VaultCreation](../keys/VaultCreation.md#vault-creation). Join follows [DevicePairing](../keys/DevicePairing.md#device-pairing) and shows the fingerprint large, in groups, with the instruction to compare it on an owner device.
+- Recovery kit: explains in plain words that no operator or support can restore data without the kit or an enrolled device, exports the [RecoveryKit](../keys/RecoveryKit.md#recovery-kit), asks to reopen it from where it was saved, and recommends a second copy elsewhere.
+- Independent access: for the deployment profiles of [DeploymentProfiles](../deployment/DeploymentProfiles.md#deployment-profiles) that have one, the owner gives the read path and the client runs the first check; otherwise the client explains the weaker guarantee and asks for confirmation.
+- The owner chooses whether transfers continue while locked, and the lock policy.
+
+## Behaviour
+
+- The owner can leave after the vault exists; the recovery marker then stays until the kit is verified.
+- Each step can go back except key generation, which is shown as done.
+- A step that fails shows its error in place and keeps what was done.
+
+## States
+
+```
+loading: Each step shows its own progress line.
+offline: The flow cannot start; it says the server is unreachable and retries on request.
+denied: Sign-in refused or no permission to create a vault, with the reason from the service.
+failed: Bootstrap write or reader round trip failed, with retry; recovery is not marked ready.
+```

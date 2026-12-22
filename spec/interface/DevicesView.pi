@@ -1,0 +1,24 @@
+from ../keys/Revocation import Revocation
+from ../worker/HeadlessClient import HeadlessClient
+from ./Surface import Surface
+
+export anchor DevicesView extends Surface:
+    description:
+        The enrolled devices and workers of a vault, with their grants and the
+        means to pair, pause or remove them.
+    entry:
+        Opened from the sidebar on an owner device; other devices see their own
+        grant only.
+    shows:
+        - Each device with its label, kind, last seen, scope, capabilities,
+            unlock behaviour and cache size; workers also show what
+            @{HeadlessClient} lists.
+        - Pending pairing requests with their fingerprint.
+    actions:
+        - Approve or reject a pairing; lock this device, sign out, remove a
+            device with the effects of @{Revocation} stated first; pause, drain
+            or revoke a worker.
+    states:
+        empty: Only this device; the action to add one.
+        denied: Not an owner device; shows its own grant only.
+        offline: Cached list; pairing and revocation disabled.

@@ -1,0 +1,27 @@
+[workspace]
+resolver = "2"
+members = ["crates/drive-archive", "crates/drive-writer", "crates/drive-recover"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "UNLICENSED"
+publish = false
+
+[workspace.dependencies]
+age = "0.11"
+blake3 = "1"
+ed25519-dalek = { version = "2", features = ["zeroize"] }
+getrandom = "0.2"
+icu_normalizer = "2"
+icu_casemap = "2"
+base64 = "0.22"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+clap = { version = "4", features = ["derive"] }
+rpassword = "7"
+zeroize = "1"
+hex = "0.4"
+
+[profile.release]
+lto = "thin"

@@ -1,0 +1,22 @@
+from ./ArchiveRecord import ArchiveRecord
+
+export anchor DataSegment extends ArchiveRecord:
+    description:
+        One independently retrievable and independently authenticated piece of
+        encrypted file content.
+    recordType: segment
+    binds:
+        Its plaintext to the version key through one fresh encryption operation
+        of the selected container. Its place in the file is bound by the
+        manifest, not by the segment.
+    readableBy:
+        Holders of the version key: devices of the scope and the recovery
+        recipient.
+    rules:
+        + {super.rules}
+        - Its object key is unique and random. A retry of the same attempt
+            resends the identical ciphertext to the same key.
+        - Changed input, or sealed bytes that were lost before confirmation, get
+            a fresh encryption operation and a new object key.
+        - Its plaintext length is at most the maximum segment size of the
+            format, so a reader can bound memory before it reads.

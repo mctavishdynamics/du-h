@@ -1,0 +1,26 @@
+from ./ArchiveRecord import ArchiveRecord
+
+export anchor Snapshot extends ArchiveRecord:
+    description:
+        A consistent encrypted image of the whole namespace at one authenticated
+        revision, so that recovery can start from it instead of replaying every
+        revision.
+    recordType: snapshot
+    binds:
+        The vault, the revision number and digest that it reproduces, the
+        authority state at that revision and the digests of the referenced
+        manifests, under an owner device signature.
+    readableBy: Holders of the vault catalog key and the recovery recipient.
+    rules:
+        + {super.rules}
+        - Only an owner device with the manage capability over the whole vault
+            writes a snapshot. The service may merge opaque batches for
+            transport but never writes or changes one.
+        - A reader verifies that a snapshot equals the replay of the history up
+            to its revision whenever that history is present, and uses the
+            snapshot alone only when older revisions were pruned.
+        - Recovery works when no snapshot exists. v1 keeps the full signed
+            history and prunes nothing.
+        - Snapshots carry the authority chain and revocation evidence, so that a
+            later pruning of older revisions keeps signature checks and recovery
+            working.

@@ -1,0 +1,17 @@
+from ../catalog/Trash import Trash
+from ./Surface import Surface
+
+export anchor TrashView extends Surface:
+    description:
+        The trash of a vault, with the remaining days of each item and the
+        actions of @{Trash}.
+    entry: Opened from the sidebar.
+    shows:
+        - Each trashed item with its original location, trash date and days
+            left, and whether independent backups still hold it.
+    actions:
+        - Restore, and purge with explicit confirmation.
+    states:
+        empty: Trash is empty.
+        offline: Cached; restore and purge disabled.
+        failed: The error with retry.

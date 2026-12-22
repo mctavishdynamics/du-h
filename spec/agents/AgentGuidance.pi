@@ -1,0 +1,54 @@
+use @piton/belay
+
+from ../Drive import Drive
+from ../archive/ArchiveFormat import ArchiveFormat
+from ../keys/DevicePairing import DevicePairing
+from ../media/ProcessingJobs import ProcessingJobs
+from ../publication/HistoryVerification import HistoryVerification
+from ../qualification/AcceptanceSuite import AcceptanceSuite
+from ../recovery/ReaderConformance import ReaderConformance
+from ../recovery/RecoveryReader import RecoveryReader
+from ../tests/ChallengeScenarios import
+    RevokedWorkerForgedPairingAndOldCatalogEachHaveAnOutcome
+
+export project-instruction AgentGuidance:
+    description:
+        What a coding agent that opens this repository must know before it edits
+        any part of the drive.
+    prompt:
+        The intent of this product lives in the Piton specification, the .pi
+        files below spec, starting at spec/index.pi and @{Drive}. Code follows
+        the specification, never the reverse. When code and specification
+        disagree, the specification is right, and a change of behaviour starts
+        as a change of the specification, not of the code. @{ArchiveFormat} is
+        the normative contract that every writer and every reader shares; read
+        it before you touch anything that writes or reads stored records.
+    invariants:
+        - The second reader, written in Go, shares no code with the Rust reader
+            of @{RecoveryReader}. Never import, generate from or port the Rust
+            code into it. The rule is owned by
+            @{ReaderConformance.secondReader}.
+        - Every reader reads every format version that ever shipped, and no
+            writer writes a private variant. The rule is owned by
+            @{ArchiveFormat.compatibility}.
+        - A valid but old catalog without a witness is never shown as current.
+            It is a rollback for a client that saw a newer head, and only the
+            latest visible verified revision for a new device or the reader. The
+            rule is owned by @{HistoryVerification}.
+        - A pairing is never approved unless the owner types a fingerprint that
+            matches the one the new device shows. The rule is owned by
+            @{DevicePairing}.
+        - A derivative from a revoked worker is refused by the service and never
+            shown by clients. The rule is owned by @{ProcessingJobs}.
+    proof:
+        - A change of the archive format, a writer or a reader passes the
+            writer, damage, name and hostile path fixtures of
+            @{ReaderConformance.fixtures} in both the Rust and the Go reader. A
+            new field or record kind adds its fixtures and its definition in the
+            published format.
+        - A change of revocation, pairing or history verification keeps every
+            outcome of
+            @{RevokedWorkerForgedPairingAndOldCatalogEachHaveAnOutcome}.
+        - The acceptance tests of the running product are @{AcceptanceSuite}.
+        - The rules stay in the declarations named here. Read them there rather
+            than in this summary.

@@ -1,0 +1,28 @@
+from ../archive/ArchiveFormat import ArchiveFormat
+
+export anchor ReaderConformance:
+    description:
+        What makes recovery independent of this product's own code: a published
+        format, a second reader written independently, and fixtures that every
+        reader passes.
+    publication:
+        - The complete @{ArchiveFormat} is published: layout, field definitions,
+            discovery, empty files, key and signing records, revision rules,
+            version negotiation, error handling and fixtures.
+        - An offline distribution keeps the reader binaries, their checksums,
+            build instructions, the format document and sample archives.
+    secondReader:
+        - A second minimal reader is maintained as an independent
+            implementation. It lists, verifies and restores current and retained
+            versions; it need not resume or map names beyond the basic rules.
+        - It is written in Go, using the Go reference age implementation if age
+            is selected, so that it shares no code with the Rust reader.
+    fixtures:
+        - Archives written by native and browser writers, read by every reader.
+        - Damage fixtures: a changed byte, a truncated segment, reordered and
+            substituted segments, a missing object, a missing revision, a
+            replayed old head, a fork and a tampered signed name.
+        - Name fixtures of the vault name rules.
+        - Hostile path fixtures: traversal, absolute names and symbolic link
+            escapes.
+    level: The language of the second reader is an author default.

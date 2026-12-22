@@ -1,0 +1,496 @@
+//! History verification from the pinned trust anchor.
+//!
+//! The verifier builds the tree of every revision that chains from the
+//! bootstrap and verifies, with the authority state along each path. One
+//! branch is the history; several branches are a fork, unless signed
+//! continuations abandon all but one, or the caller selects one.
+
+use std::collections::{BTreeMap, HashMap};
+
+use crate::error::{ArchiveError, ErrorKind};
+use crate::model::{caps, AuthorityChange, Bootstrap, Grant, OpenedRevision};
+use crate::{Digest, Id};
+
+/// A grant as the history recorded it.
+#[derive(Clone, Debug)]
+pub struct GrantState {
+    pub grant: Grant,
+    /// The revision that recorded the grant.
+    pub from_revision: u64,
+    /// The revision that recorded its revocation.
+    pub revoked_at: Option<u64>,
+}
+
+/// The authority of a vault at one point of its history.
+#[derive(Clone, Debug)]
+pub struct AuthorityState {
+    pub owner_key: [u8; 32],
+    pub grants: BTreeMap<Id, GrantState>,
+    pub recovery_pins: BTreeMap<u64, String>,
+    pub witness_keys: Vec<[u8; 32]>,
+    /// Tolerated malicious witnesses and the cosignature threshold.
+    pub witness_policy: Option<(u64, u64)>,
+    /// The vault scope, from the first revision.
+    pub vault_scope: Option<Id>,
+}
+
+impl AuthorityState {
+    pub fn initial(bootstrap: &Bootstrap) -> Self {
+        let mut recovery_pins = BTreeMap::new();
+        recovery_pins.insert(
+            bootstrap.recovery_epoch,
+            bootstrap.recovery_recipient.clone(),
+        );
+        Self {
+            owner_key: bootstrap.trust_anchor,
+            grants: BTreeMap::new(),
+            recovery_pins,
+            witness_keys: Vec::new(),
+            witness_policy: None,
+            vault_scope: None,
+        }
+    }
+
+    /// The capabilities that `device`, signing with `key`, holds over the
+    /// vault scope at revision `number` created at `time`.
+    pub fn capabilities(&self, device: Id, key: &[u8; 32], number: u64, time: u64) -> u64 {
+        let mut bits = 0;
+        for g in self.grants.values() {
+            let grant = &g.grant;
+            if grant.device_id != device || &grant.device_signing_key != key {
+                continue;
+            }
+            if Some(grant.scope_id) != self.vault_scope {
+                continue;
+            }
+            if g.from_revision > number || g.revoked_at.is_some_and(|r| number > r) {
+                continue;
+            }
+            if grant.expiry_revision != 0 && number > grant.expiry_revision {
+                continue;
+            }
+            if grant.expiry_time != 0 && time > grant.expiry_time {
+                continue;
+            }
+            bits |= grant.capabilities;
+        }
+        bits
+    }
+
+    /// The capabilities of a device in any grant that was ever valid, for
+    /// records outside the chain such as checkpoints.
+    pub fn device_key(&self, device: Id) -> Option<[u8; 32]> {
+        self.grants
+            .values()
+            .find(|g| g.grant.device_id == device)
+            .map(|g| g.grant.device_signing_key)
+    }
+
+    /// Applies the authority entries of one revision.
+    pub fn apply(&mut self, revision: &OpenedRevision) -> Result<(), String> {
+        let rev = &revision.revision;
+        for entry in &rev.authority {
+            if entry.change.vault_id() != rev.vault_id {
+                return Err("an authority entry names another vault".into());
+            }
+            entry.verify().map_err(|e| e.message)?;
+            if entry.signer_key != self.owner_key {
+                return Err(format!(
+                    "a {} entry is not signed by the owner key valid at revision {}",
+                    AuthorityChange::kind_name(entry.change.kind()),
+                    rev.number
+                ));
+            }
+            match &entry.change {
+                AuthorityChange::Grant(grant) => {
+                    if grant.capabilities & !caps::ALL != 0 {
+                        return Err("a grant names unknown capabilities".into());
+                    }
+                    if self.grants.contains_key(&grant.grant_id) {
+                        return Err("a grant identifier is reused".into());
+                    }
+                    self.grants.insert(
+                        grant.grant_id,
+                        GrantState {
+                            grant: grant.clone(),
+                            from_revision: rev.number,
+                            revoked_at: None,
+                        },
+                    );
+                }
+                AuthorityChange::Revocation { grant_id, .. } => {
+                    let g = self
+                        .grants
+                        .get_mut(grant_id)
+                        .ok_or("a revocation names an unknown grant")?;
+                    if g.revoked_at.is_none() {
+                        g.revoked_at = Some(rev.number);
+                    }
+                }
+                AuthorityChange::RecoveryPin {
+                    recovery_epoch,
+                    recipient,
+                    ..
+                } => {
+                    crate::crypto::Recipient::parse(recipient).map_err(|e| e.message)?;
+                    if let Some(existing) = self.recovery_pins.get(recovery_epoch) {
+                        if existing != recipient {
+                            return Err(format!("recovery epoch {recovery_epoch} is pinned twice to different recipients"));
+                        }
+                    }
+                    self.recovery_pins
+                        .insert(*recovery_epoch, recipient.clone());
+                }
+                AuthorityChange::SuccessorOwnerKey { key, .. } => {
+                    self.owner_key = *key;
+                }
+                AuthorityChange::WitnessKey { key, .. } => {
+                    if !self.witness_keys.contains(key) {
+                        self.witness_keys.push(*key);
+                    }
+                }
+                AuthorityChange::WitnessPolicy {
+                    tolerated_malicious,
+                    threshold,
+                    ..
+                } => {
+                    let n = self.witness_keys.len() as u64;
+                    let minimum = (n + tolerated_malicious + 1).div_ceil(2);
+                    if *threshold < minimum || *threshold > n {
+                        return Err(format!(
+                            "witness threshold {threshold} is below the minimum {minimum} for {n} witnesses and {tolerated_malicious} tolerated malicious, or above {n}"
+                        ));
+                    }
+                    self.witness_policy = Some((*tolerated_malicious, *threshold));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// A verified revision in the history tree.
+#[derive(Clone, Debug)]
+pub struct TreeNode {
+    pub digest: Digest,
+    pub number: u64,
+    pub parent: Option<usize>,
+    pub children: Vec<usize>,
+    /// The authority after this revision.
+    pub state: AuthorityState,
+    /// The capabilities of the signer of this revision.
+    pub signer_caps: u64,
+}
+
+/// A record that was found but did not verify.
+#[derive(Clone, Debug)]
+pub struct Rejected {
+    pub number: u64,
+    pub digest: Digest,
+    pub kind: ErrorKind,
+    pub reason: String,
+}
+
+/// One head of the history tree.
+#[derive(Clone, Debug)]
+pub struct Branch {
+    pub head_number: u64,
+    pub head_digest: Digest,
+    /// The number of the last revision that this branch shares with another.
+    pub fork_point: u64,
+    pub abandoned: bool,
+}
+
+/// The selection of a branch when the history forks.
+#[derive(Clone, Debug, Default)]
+pub enum BranchSelector {
+    /// Stop and report every branch.
+    #[default]
+    None,
+    /// The branch whose path holds a revision with this digest prefix, as
+    /// hex.
+    Digest(String),
+}
+
+/// The result of history verification.
+#[derive(Clone, Debug)]
+pub struct History {
+    pub nodes: Vec<TreeNode>,
+    /// Node indexes from revision 1 to the selected head. Empty when no
+    /// revision verified or the fork is unresolved.
+    pub chain: Vec<usize>,
+    pub branches: Vec<Branch>,
+    /// True when several branches remain and none was selected.
+    pub unresolved_fork: bool,
+    pub rejected: Vec<Rejected>,
+    /// The highest revision number of any record that names this vault.
+    pub highest_found: u64,
+}
+
+impl History {
+    pub fn head(&self) -> Option<&TreeNode> {
+        self.chain.last().map(|&i| &self.nodes[i])
+    }
+
+    pub fn head_number(&self) -> u64 {
+        self.head().map_or(0, |n| n.number)
+    }
+
+    /// The authority at the selected head, or the initial authority.
+    pub fn state_at(&self, number: u64) -> Option<&AuthorityState> {
+        if number == 0 {
+            return self.nodes.first().map(|n| &n.state);
+        }
+        self.chain
+            .iter()
+            .map(|&i| &self.nodes[i])
+            .find(|n| n.number == number)
+            .map(|n| &n.state)
+    }
+
+    /// Revision numbers that records name above the head but that are not
+    /// on any verified branch.
+    pub fn has_gap(&self) -> bool {
+        let top = self
+            .branches
+            .iter()
+            .map(|b| b.head_number)
+            .max()
+            .unwrap_or(0);
+        self.highest_found > top
+    }
+}
+
+/// Verifies the history of a vault. `revisions` are all revision records
+/// that were found and that decoded, keyed by digest.
+pub fn verify(
+    bootstrap: &Bootstrap,
+    bootstrap_digest: Digest,
+    revisions: &HashMap<Digest, OpenedRevision>,
+    selector: &BranchSelector,
+) -> History {
+    let mut by_predecessor: HashMap<Digest, Vec<&OpenedRevision>> = HashMap::new();
+    let mut highest_found = 0;
+    for rev in revisions.values() {
+        if rev.revision.vault_id != bootstrap.vault_id {
+            continue;
+        }
+        highest_found = highest_found.max(rev.revision.number);
+        by_predecessor
+            .entry(rev.revision.predecessor)
+            .or_default()
+            .push(rev);
+    }
+    for list in by_predecessor.values_mut() {
+        list.sort_by_key(|r| r.digest);
+    }
+
+    let mut nodes = vec![TreeNode {
+        digest: bootstrap_digest,
+        number: 0,
+        parent: None,
+        children: Vec::new(),
+        state: AuthorityState::initial(bootstrap),
+        signer_caps: 0,
+    }];
+    let mut rejected = Vec::new();
+    let mut queue = vec![0usize];
+    while let Some(index) = queue.pop() {
+        let (digest, number) = (nodes[index].digest, nodes[index].number);
+        let Some(candidates) = by_predecessor.get(&digest) else {
+            continue;
+        };
+        for cand in candidates {
+            let rev = &cand.revision;
+            match check_child(bootstrap, &nodes[index].state, number, cand) {
+                Ok((state, signer_caps)) => {
+                    let child = nodes.len();
+                    nodes.push(TreeNode {
+                        digest: cand.digest,
+                        number: rev.number,
+                        parent: Some(index),
+                        children: Vec::new(),
+                        state,
+                        signer_caps,
+                    });
+                    nodes[index].children.push(child);
+                    queue.push(child);
+                }
+                Err(e) => rejected.push(Rejected {
+                    number: rev.number,
+                    digest: cand.digest,
+                    kind: e.kind,
+                    reason: e.message,
+                }),
+            }
+        }
+    }
+
+    // Branch heads are the leaves below the bootstrap.
+    let leaves: Vec<usize> = (1..nodes.len())
+        .filter(|&i| nodes[i].children.is_empty())
+        .collect();
+    let mut abandoned_digests = Vec::new();
+    for &i in &leaves {
+        let mut at = Some(i);
+        while let Some(n) = at {
+            if n == 0 {
+                break;
+            }
+            if let Some(rev) = revisions.get(&nodes[n].digest) {
+                if let Some(c) = &rev.revision.continuation {
+                    abandoned_digests.push(c.abandoned_digest);
+                }
+            }
+            at = nodes[n].parent;
+        }
+    }
+    let mut branches: Vec<Branch> = leaves
+        .iter()
+        .map(|&i| Branch {
+            head_number: nodes[i].number,
+            head_digest: nodes[i].digest,
+            fork_point: fork_point(&nodes, i),
+            abandoned: abandoned_digests.contains(&nodes[i].digest),
+        })
+        .collect();
+    branches.sort_by(|a, b| {
+        b.head_number
+            .cmp(&a.head_number)
+            .then(a.head_digest.cmp(&b.head_digest))
+    });
+
+    let live: Vec<usize> = leaves
+        .iter()
+        .copied()
+        .filter(|&i| !abandoned_digests.contains(&nodes[i].digest))
+        .collect();
+    let mut unresolved_fork = false;
+    let selected = match (live.len(), selector) {
+        (0, _) if leaves.is_empty() => None,
+        (0, _) => {
+            // Every branch is abandoned by another; nothing is left to follow.
+            unresolved_fork = true;
+            None
+        }
+        (_, BranchSelector::Digest(prefix)) => {
+            let prefix = prefix.to_lowercase();
+            let matching: Vec<usize> = leaves
+                .iter()
+                .copied()
+                .filter(|&leaf| {
+                    path(&nodes, leaf)
+                        .iter()
+                        .any(|&n| nodes[n].digest.hex().starts_with(&prefix))
+                })
+                .collect();
+            if matching.len() == 1 {
+                Some(matching[0])
+            } else {
+                unresolved_fork = live.len() > 1;
+                if live.len() == 1 {
+                    Some(live[0])
+                } else {
+                    None
+                }
+            }
+        }
+        (1, _) => Some(live[0]),
+        _ => {
+            unresolved_fork = true;
+            None
+        }
+    };
+    let chain = selected.map(|leaf| path(&nodes, leaf)).unwrap_or_default();
+    History {
+        nodes,
+        chain,
+        branches,
+        unresolved_fork,
+        rejected,
+        highest_found,
+    }
+}
+
+fn path(nodes: &[TreeNode], leaf: usize) -> Vec<usize> {
+    let mut out = Vec::new();
+    let mut at = Some(leaf);
+    while let Some(n) = at {
+        if n == 0 {
+            break;
+        }
+        out.push(n);
+        at = nodes[n].parent;
+    }
+    out.reverse();
+    out
+}
+
+fn fork_point(nodes: &[TreeNode], leaf: usize) -> u64 {
+    let mut at = nodes[leaf].parent;
+    while let Some(n) = at {
+        if nodes[n].children.len() > 1 || n == 0 {
+            return nodes[n].number;
+        }
+        at = nodes[n].parent;
+    }
+    0
+}
+
+fn check_child(
+    bootstrap: &Bootstrap,
+    parent_state: &AuthorityState,
+    parent_number: u64,
+    cand: &OpenedRevision,
+) -> Result<(AuthorityState, u64), ArchiveError> {
+    let rev = &cand.revision;
+    if rev.number != parent_number + 1 {
+        return Err(ArchiveError::invalid(format!(
+            "revision {} names a predecessor of number {parent_number}",
+            rev.number
+        )));
+    }
+    if rev.number == 1 && rev.revision_id != bootstrap.first_revision_id {
+        return Err(ArchiveError::invalid(
+            "revision 1 is not the first revision that the bootstrap names",
+        ));
+    }
+    let mut state = parent_state.clone();
+    if rev.number == 1 {
+        state.vault_scope = Some(rev.scope_id);
+    }
+    if Some(rev.scope_id) != state.vault_scope {
+        return Err(ArchiveError::unsupported(format!(
+            "revision {} is for a folder scope; this reader version reads only the vault scope",
+            rev.number
+        )));
+    }
+    state
+        .apply(cand)
+        .map_err(|reason| ArchiveError::invalid(format!("revision {}: {reason}", rev.number)))?;
+    if !state.recovery_pins.contains_key(&rev.recovery_epoch) {
+        return Err(ArchiveError::invalid(format!(
+            "revision {} names recovery epoch {}, which no signed record pins",
+            rev.number, rev.recovery_epoch
+        )));
+    }
+    let signer_caps = state.capabilities(
+        rev.signer_device,
+        &cand.signer_key,
+        rev.number,
+        rev.created_at,
+    );
+    if signer_caps == 0 {
+        return Err(ArchiveError::invalid(format!(
+            "revision {} is signed by device {} without a valid grant at that revision",
+            rev.number, rev.signer_device
+        )));
+    }
+    if !rev.authority.is_empty() && signer_caps & caps::MANAGE == 0 {
+        return Err(ArchiveError::invalid(format!(
+            "revision {} changes authority but its signer lacks the manage capability",
+            rev.number
+        )));
+    }
+    Ok((state, signer_caps))
+}

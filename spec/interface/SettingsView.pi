@@ -1,0 +1,34 @@
+from ../deployment/DeploymentProfiles import DeploymentProfiles
+from ../keys/LockAndUnlock import LockAndUnlock
+from ../keys/RecoveryKeyRotation import RecoveryKeyRotation
+from ../publication/FreshnessWitness import FreshnessWitness
+from ./Surface import Surface
+
+export anchor SettingsView extends Surface:
+    description:
+        Settings of a device and a vault: recovery, unlock, transfers, caches,
+        independent access and freshness witnesses.
+    entry: Opened from the sidebar.
+    sections:
+        recovery:
+            Kit status, epochs and coverage of @{RecoveryKeyRotation}, export a
+            new kit, test a kit offline, last recovery drill.
+        unlock: The policy of @{LockAndUnlock}, background transfers.
+        transfers: Bandwidth limit, worker count within bounds.
+        caches: Size and budget of derivative caches, clear.
+        independentAccess: The read path and checks of @{DeploymentProfiles}.
+        witnesses: Pinned witness keys and the threshold of @{FreshnessWitness}.
+        about:
+            Versions, protocol version, and the review status of the protocol.
+    placement:
+        - The sections form one column with a heading each, in the order above.
+            Recovery, unlock and transfers come first, because an owner uses
+            them. Caches, independent access and witnesses follow under one
+            heading, Advanced, in the same column, so they add no level.
+        - Worker count sits below the bandwidth limit as a secondary field.
+        - A problem in any section, such as a failed access check or a witness
+            disagreement, also shows as a banner at the top of the view with its
+            cause and the action that resolves it.
+    states:
+        locked: Only the about section and unlock.
+        offline: Local settings editable; vault settings read-only.

@@ -1,0 +1,544 @@
+//! Loading a vault from one or more storage roots, and reading verified
+//! version content from them.
+
+use std::collections::{BTreeMap, HashMap};
+
+use crate::catalog::{Catalog, CatalogKeys, KeyRing, ReplayStop};
+use crate::crypto::{self, Identity};
+use crate::encoding::MAX_RECORD_BYTES;
+use crate::error::{ArchiveError, ErrorKind, Result};
+use crate::history::{self, BranchSelector, History};
+use crate::layout;
+use crate::model::{
+    self, caps, Bootstrap, KeyEnvelopeRecord, ManifestSecret, OpenedCheckpoint, OpenedManifest,
+    OpenedRevision, RecipientKind, SegmentRef,
+};
+use crate::record::{self, RecordType, MAX_SIGNATURES, SIGNATURE_BYTES};
+use crate::source::Source;
+use crate::{Digest, Id};
+
+const RECORD_LIMIT: usize = MAX_RECORD_BYTES + 32 + MAX_SIGNATURES * SIGNATURE_BYTES;
+const BOOTSTRAP_LIMIT: usize = 1 << 20;
+
+/// A problem with one stored copy.
+#[derive(Clone, Debug)]
+pub struct Problem {
+    pub kind: ErrorKind,
+    pub source: String,
+    pub key: String,
+    pub message: String,
+}
+
+/// What one source holds.
+#[derive(Clone, Debug, Default)]
+pub struct SourceReport {
+    pub name: String,
+    pub bootstrap: Option<Digest>,
+    pub records: usize,
+    /// Revision numbers whose records this source holds.
+    pub revisions: BTreeMap<u64, Vec<Digest>>,
+    pub access_error: Option<String>,
+}
+
+/// Everything found for one vault across its sources.
+pub struct Archive {
+    pub sources: Vec<Box<dyn Source>>,
+    pub bootstrap: Bootstrap,
+    pub bootstrap_digest: Digest,
+    pub revisions: HashMap<Digest, OpenedRevision>,
+    pub manifests: HashMap<Digest, OpenedManifest>,
+    pub envelopes: Vec<KeyEnvelopeRecord>,
+    pub checkpoints: Vec<OpenedCheckpoint>,
+    /// Records of kinds that recovery does not need: snapshots, inventories
+    /// and sidecars.
+    pub ignored: BTreeMap<&'static str, usize>,
+    pub problems: Vec<Problem>,
+    pub reports: Vec<SourceReport>,
+}
+
+/// Why no vault could be loaded.
+#[derive(Debug)]
+pub struct LoadFailure {
+    pub error: ArchiveError,
+    pub problems: Vec<Problem>,
+    pub reports: Vec<SourceReport>,
+}
+
+impl Archive {
+    /// Finds the bootstrap of `vault_id`, checks it against the trust anchor
+    /// of the kit, and reads every record of the vault from every source.
+    pub fn load(
+        sources: Vec<Box<dyn Source>>,
+        vault_id: Id,
+        trust_anchor: &[u8; 32],
+    ) -> std::result::Result<Self, LoadFailure> {
+        let mut problems = Vec::new();
+        let mut reports: Vec<SourceReport> = sources
+            .iter()
+            .map(|s| SourceReport {
+                name: s.name().to_string(),
+                ..Default::default()
+            })
+            .collect();
+        let key = layout::bootstrap_key(&vault_id);
+        let mut found: Vec<(Vec<u8>, Bootstrap, Digest, usize)> = Vec::new();
+        let mut other_vaults = false;
+        for (i, source) in sources.iter().enumerate() {
+            match source.get(&key, BOOTSTRAP_LIMIT) {
+                Ok(Some(bytes)) => match Bootstrap::open(&bytes) {
+                    Ok((boot, digest)) => {
+                        reports[i].bootstrap = Some(digest);
+                        found.push((bytes, boot, digest, i));
+                    }
+                    Err(e) => problems.push(Problem {
+                        kind: e.kind,
+                        source: source.name().into(),
+                        key: key.clone(),
+                        message: e.message,
+                    }),
+                },
+                Ok(None) => {
+                    if let Ok(list) = source.list(layout::BOOTSTRAP_PREFIX) {
+                        other_vaults |= !list.is_empty();
+                    }
+                }
+                Err(e) => {
+                    reports[i].access_error = Some(e.message.clone());
+                    problems.push(Problem {
+                        kind: e.kind,
+                        source: source.name().into(),
+                        key: key.clone(),
+                        message: e.message,
+                    });
+                }
+            }
+        }
+        let fail =
+            |error: ArchiveError, problems: Vec<Problem>, reports: Vec<SourceReport>| LoadFailure {
+                error,
+                problems,
+                reports,
+            };
+        if found.is_empty() {
+            let error = if reports.iter().all(|r| r.access_error.is_some()) {
+                ArchiveError::access("no source can be read")
+            } else if problems.iter().any(|p| p.kind == ErrorKind::Unsupported) {
+                ArchiveError::unsupported(
+                    problems
+                        .iter()
+                        .find(|p| p.kind == ErrorKind::Unsupported)
+                        .unwrap()
+                        .message
+                        .clone(),
+                )
+            } else if !problems.is_empty() {
+                ArchiveError::auth(format!(
+                    "the bootstrap of vault {} does not verify in any source",
+                    vault_id
+                ))
+            } else if other_vaults {
+                ArchiveError::wrong_key(format!(
+                    "the sources hold other vaults, but not vault {vault_id} of this kit"
+                ))
+            } else {
+                ArchiveError::missing(format!("no source holds a bootstrap of vault {vault_id}"))
+            };
+            return Err(fail(error, problems, reports));
+        }
+        let (_, bootstrap, bootstrap_digest, _) = found[0].clone();
+        if found.iter().any(|(_, _, d, _)| *d != bootstrap_digest) {
+            return Err(fail(
+                ArchiveError::new(ErrorKind::Invalid, "the sources hold different bootstrap records for this vault; the roots disagree"),
+                problems,
+                reports,
+            ));
+        }
+        if &bootstrap.trust_anchor != trust_anchor {
+            return Err(fail(
+                ArchiveError::wrong_key(
+                    "the trust anchor of the bootstrap is not the trust anchor of the kit",
+                ),
+                problems,
+                reports,
+            ));
+        }
+        if bootstrap.vault_id != vault_id {
+            return Err(fail(
+                ArchiveError::wrong_key("the bootstrap names another vault"),
+                problems,
+                reports,
+            ));
+        }
+
+        let mut archive = Archive {
+            sources,
+            bootstrap,
+            bootstrap_digest,
+            revisions: HashMap::new(),
+            manifests: HashMap::new(),
+            envelopes: Vec::new(),
+            checkpoints: Vec::new(),
+            ignored: BTreeMap::new(),
+            problems,
+            reports,
+        };
+        archive.read_records();
+        Ok(archive)
+    }
+
+    fn read_records(&mut self) {
+        let prefix = layout::records_prefix(&self.bootstrap.vault_id);
+        let mut seen: HashMap<Digest, ()> = HashMap::new();
+        for i in 0..self.sources.len() {
+            let keys = match self.sources[i].list(&prefix) {
+                Ok(keys) => keys,
+                Err(e) => {
+                    self.reports[i].access_error = Some(e.message.clone());
+                    self.problem(i, &prefix, e);
+                    continue;
+                }
+            };
+            for key in keys {
+                let bytes = match self.sources[i].get(&key, RECORD_LIMIT) {
+                    Ok(Some(bytes)) => bytes,
+                    Ok(None) => continue,
+                    Err(e) => {
+                        self.problem(i, &key, e);
+                        continue;
+                    }
+                };
+                self.reports[i].records += 1;
+                let digest = Digest::of(&bytes);
+                if let Ok((_, t)) = record::peek(&bytes) {
+                    if t == RecordType::Revision as u8 {
+                        if let Ok(frame) = record::parse(&bytes) {
+                            if let Ok(rev) = model::Revision::decode(frame.body) {
+                                self.reports[i]
+                                    .revisions
+                                    .entry(rev.number)
+                                    .or_default()
+                                    .push(digest);
+                            }
+                        }
+                    }
+                }
+                if seen.insert(digest, ()).is_some() {
+                    continue;
+                }
+                if let Err(e) = self.classify(&bytes) {
+                    self.problem(i, &key, e);
+                }
+            }
+        }
+    }
+
+    fn problem(&mut self, source: usize, key: &str, e: ArchiveError) {
+        self.problems.push(Problem {
+            kind: e.kind,
+            source: self.sources[source].name().into(),
+            key: key.into(),
+            message: e.message,
+        });
+    }
+
+    fn classify(&mut self, bytes: &[u8]) -> Result<()> {
+        let frame = record::parse(bytes)?;
+        let vault = self.bootstrap.vault_id;
+        match frame.record_type {
+            RecordType::Revision => {
+                let rev = model::Revision::open(bytes)?;
+                if rev.revision.vault_id != vault {
+                    return Err(ArchiveError::invalid("revision names another vault"));
+                }
+                self.revisions.insert(rev.digest, rev);
+            }
+            RecordType::Manifest => {
+                let m = model::Manifest::open(bytes)?;
+                if m.manifest.vault_id != vault {
+                    return Err(ArchiveError::invalid("manifest names another vault"));
+                }
+                self.manifests.insert(m.digest, m);
+            }
+            RecordType::Envelope => {
+                let (env, _key) = KeyEnvelopeRecord::open(bytes)?;
+                if env.vault_id != vault {
+                    return Err(ArchiveError::invalid("envelope names another vault"));
+                }
+                self.envelopes.push(env);
+            }
+            RecordType::Checkpoint => {
+                let c = model::Checkpoint::open(bytes)?;
+                if c.checkpoint.vault_id == vault {
+                    self.checkpoints.push(c);
+                }
+            }
+            RecordType::Bootstrap => {
+                return Err(ArchiveError::malformed(
+                    "a bootstrap record in the records area",
+                ))
+            }
+            RecordType::Segment => {
+                return Err(ArchiveError::malformed(
+                    "a data segment in the records area",
+                ))
+            }
+            other @ (RecordType::Snapshot | RecordType::Inventory | RecordType::Sidecar) => {
+                *self.ignored.entry(other.name()).or_default() += 1;
+            }
+        }
+        Ok(())
+    }
+
+    /// Verifies the history.
+    pub fn history(&self, selector: &BranchSelector) -> History {
+        history::verify(
+            &self.bootstrap,
+            self.bootstrap_digest,
+            &self.revisions,
+            selector,
+        )
+    }
+
+    /// Replays the catalog along the selected chain, up to `upto` when
+    /// given.
+    pub fn catalog(
+        &self,
+        history: &History,
+        keyring: &KeyRing,
+        upto: Option<u64>,
+    ) -> (Catalog, Option<ReplayStop>) {
+        let mut keys = CatalogKeys::new(keyring, &self.envelopes);
+        let chain = history
+            .chain
+            .iter()
+            .map(|&i| &history.nodes[i])
+            .filter(|n| upto.is_none_or(|u| n.number <= u))
+            .map(|n| (&self.revisions[&n.digest], n.signer_caps));
+        Catalog::replay(chain, &mut keys)
+    }
+
+    /// Opens the manifest of a version and checks its signer: the device
+    /// must have held a contribute grant at the revision that committed it.
+    pub fn manifest(
+        &self,
+        digest: &Digest,
+        history: &History,
+        committed_at: u64,
+    ) -> Result<&OpenedManifest> {
+        let m = self.manifests.get(digest).ok_or_else(|| {
+            ArchiveError::missing(format!("manifest {} is in no source", digest.short()))
+        })?;
+        let node = history
+            .chain
+            .iter()
+            .map(|&i| &history.nodes[i])
+            .find(|n| n.number == committed_at)
+            .ok_or_else(|| {
+                ArchiveError::invalid(format!(
+                    "revision {committed_at} is not in the verified history"
+                ))
+            })?;
+        // The expiry time of a grant is checked against the revision that
+        // commits the version.
+        let time = self
+            .revisions
+            .get(&node.digest)
+            .map_or(0, |r| r.revision.created_at);
+        let bits =
+            node.state
+                .capabilities(m.manifest.signer_device, &m.signer_key, committed_at, time);
+        if bits & caps::CONTRIBUTE == 0 {
+            return Err(ArchiveError::invalid(format!(
+                "manifest {} is signed by device {} without a contribute grant at revision {committed_at}",
+                digest.short(),
+                m.manifest.signer_device
+            )));
+        }
+        if m.manifest.vault_id != self.bootstrap.vault_id {
+            return Err(ArchiveError::invalid("manifest names another vault"));
+        }
+        Ok(m)
+    }
+
+    /// Unwraps the version key of a manifest.
+    pub fn version_key(&self, m: &OpenedManifest, keyring: &KeyRing) -> Result<Identity> {
+        let scope = m.manifest.scope_id;
+        for env in &m.manifest.key_envelopes {
+            if let Some(id) = keyring.open(env, scope) {
+                return Ok(id);
+            }
+        }
+        for env in self.envelopes.iter().filter(|e| e.owner_digest == m.digest) {
+            if let Some(id) = keyring.open(&env.envelope, scope) {
+                return Ok(id);
+            }
+        }
+        let epochs: Vec<u64> = m
+            .manifest
+            .key_envelopes
+            .iter()
+            .filter(|e| e.recipient_kind == RecipientKind::Recovery)
+            .map(|e| e.recipient_epoch)
+            .collect();
+        Err(ArchiveError::wrong_key(format!(
+            "no key opens version {}; it is wrapped for recovery epochs {epochs:?}",
+            m.manifest.version_id
+        )))
+    }
+
+    /// Fetches one segment object from the first source whose copy matches
+    /// the manifest. Damaged copies are returned for the report.
+    pub fn fetch_segment(&self, segment: &SegmentRef) -> SegmentFetch {
+        let key = layout::object_key(&self.bootstrap.vault_id, &segment.object_id);
+        let mut damaged = Vec::new();
+        let mut missing = 0;
+        // Read up to the format limit, so that a copy of another length is
+        // reported as a length mismatch.
+        let limit = crypto::MAX_SEGMENT_CIPHERTEXT + record::HEADER_BYTES + 1;
+        for source in &self.sources {
+            match source.get(&key, limit) {
+                Ok(Some(bytes)) => match model::segment_ciphertext(&bytes, segment) {
+                    Ok(_) => {
+                        return SegmentFetch {
+                            bytes: Some(bytes),
+                            damaged,
+                            missing,
+                        }
+                    }
+                    Err(e) => damaged.push((source.name().to_string(), e.message)),
+                },
+                Ok(None) => missing += 1,
+                Err(e) => damaged.push((source.name().to_string(), e.message)),
+            }
+        }
+        SegmentFetch {
+            bytes: None,
+            damaged,
+            missing,
+        }
+    }
+
+    /// Decrypts one fetched segment and checks it against the secret part
+    /// of the manifest.
+    pub fn open_segment(
+        bytes: &[u8],
+        segment: &SegmentRef,
+        secret: &model::SegmentSecret,
+        key: &Identity,
+    ) -> Result<zeroize::Zeroizing<Vec<u8>>> {
+        let ct = model::segment_ciphertext(bytes, segment)?;
+        let plain = crypto::open(ct, &[key], crypto::MAX_SEGMENT_PLAINTEXT)?;
+        if plain.len() as u64 != secret.plaintext_length {
+            return Err(ArchiveError::auth(
+                "segment plaintext length does not match the manifest",
+            ));
+        }
+        if Digest::of(&plain) != secret.plaintext_digest {
+            return Err(ArchiveError::auth(
+                "segment plaintext digest does not match the manifest",
+            ));
+        }
+        Ok(plain)
+    }
+
+    /// Reads a range of plaintext of a version. Every window that the range
+    /// touches is verified against the window hash index before any byte is
+    /// returned.
+    pub fn read_range(
+        &self,
+        m: &OpenedManifest,
+        secret: &ManifestSecret,
+        key: &Identity,
+        offset: u64,
+        len: u64,
+    ) -> Result<Vec<u8>> {
+        let end = offset
+            .checked_add(len)
+            .ok_or_else(|| ArchiveError::invalid("range overflows"))?;
+        if end > secret.size {
+            return Err(ArchiveError::invalid(
+                "range ends after the end of the version",
+            ));
+        }
+        if len == 0 {
+            return Ok(Vec::new());
+        }
+        let w = secret.window_bytes;
+        let first_window = offset / w;
+        let last_window = (end - 1) / w;
+        let win_start = first_window * w;
+        let win_end = ((last_window + 1) * w).min(secret.size);
+        // Plaintext of the covering windows, segment by segment.
+        let mut plain = Vec::with_capacity((win_end - win_start) as usize);
+        let mut seg_start = 0u64;
+        for (seg, s) in m.manifest.segments.iter().zip(&secret.segments) {
+            let seg_end = seg_start + s.plaintext_length;
+            if seg_end > win_start && seg_start < win_end {
+                let fetch = self.fetch_segment(seg);
+                let bytes = fetch.bytes.ok_or_else(|| {
+                    if fetch.damaged.is_empty() {
+                        ArchiveError::missing(format!(
+                            "segment object {} is in no source",
+                            seg.object_id
+                        ))
+                    } else {
+                        ArchiveError::auth(format!(
+                            "segment object {} is damaged in every source",
+                            seg.object_id
+                        ))
+                    }
+                })?;
+                let ct = model::segment_ciphertext(&bytes, seg)?;
+                let from = win_start.max(seg_start) - seg_start;
+                let to = win_end.min(seg_end) - seg_start;
+                let part = read_age_range(ct, key, from, to - from)?;
+                plain.extend_from_slice(&part);
+            }
+            seg_start = seg_end;
+        }
+        for (i, window) in plain.chunks(w as usize).enumerate() {
+            let index = (first_window as usize + i) * 32;
+            let expected = &secret.window_hashes[index..index + 32];
+            if Digest::of(window).0 != expected {
+                return Err(ArchiveError::auth(format!(
+                    "window {} does not match the window hash index",
+                    first_window as usize + i
+                )));
+            }
+        }
+        let skip = (offset - win_start) as usize;
+        Ok(plain[skip..skip + len as usize].to_vec())
+    }
+}
+
+/// Reads a plaintext range of one age file with the seekable reader of the
+/// library, which authenticates each chunk that it reads.
+fn read_age_range(ciphertext: &[u8], key: &Identity, offset: u64, len: u64) -> Result<Vec<u8>> {
+    use std::io::{Read, Seek, SeekFrom};
+    let decryptor = age::Decryptor::new(std::io::Cursor::new(ciphertext))
+        .map_err(|e| ArchiveError::auth(format!("age header does not parse: {e}")))?;
+    let secret = key.secret();
+    let identity: age::x25519::Identity = age::secrecy::ExposeSecret::expose_secret(&secret)
+        .parse()
+        .map_err(|_| ArchiveError::malformed("bad version key"))?;
+    let mut reader = decryptor
+        .decrypt(std::iter::once(&identity as &dyn age::Identity))
+        .map_err(|e| ArchiveError::auth(format!("age decryption failed: {e}")))?;
+    reader
+        .seek(SeekFrom::Start(offset))
+        .map_err(|e| ArchiveError::auth(format!("seek failed: {e}")))?;
+    let mut out = vec![0u8; len as usize];
+    reader
+        .read_exact(&mut out)
+        .map_err(|e| ArchiveError::auth(format!("range does not authenticate: {e}")))?;
+    Ok(out)
+}
+
+/// The result of a segment fetch across sources.
+pub struct SegmentFetch {
+    pub bytes: Option<Vec<u8>>,
+    /// Sources whose copy failed, with the reason.
+    pub damaged: Vec<(String, String)>,
+    /// The count of sources without a copy.
+    pub missing: usize,
+}

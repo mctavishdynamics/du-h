@@ -1,0 +1,32 @@
+from ../archive/HeadCheckpoint import HeadCheckpoint
+
+export anchor FreshnessWitness:
+    description:
+        The optional independent mechanism that can support a claim that a head
+        is current: checkpoints cosigned by witnesses that an owner pinned.
+        Without it, no client or reader claims freshness.
+    configuration:
+        witnessCount:
+            n, the number of witness keys pinned in signed catalog revisions.
+        toleratedMalicious: m, the number of witnesses that may be malicious.
+        threshold: t, the number of cosignatures a @{HeadCheckpoint} needs.
+    rules:
+        - A configuration is accepted only when t is at least the ceiling of
+            half of n plus m plus one. Clients refuse to save another one.
+        - A checkpoint with at least t valid cosignatures supports the claim
+            Verified current as of revision R, cosigned by k of n at time T.
+        - Fewer than t cosignatures show as freshness unverified, never as
+            current.
+        - A witness keeps one checkpoint per vault, trusts the first one it
+            sees, and cosigns a new one only when the history between them
+            verifies.
+        - Requests to a witness carry no account cookie, token or last-seen
+            revision of the asker, and are not sent together with authenticated
+            requests to the service.
+        - An independent replica root in another failure domain is also
+            evidence: the reader and clients report the highest verified head
+            across roots and name the roots that lag.
+    scope:
+        v1 verifies checkpoints and cosignatures and lets the owner pin witness
+        keys. It ships no witness service, and the absence of a witness is the
+        default.

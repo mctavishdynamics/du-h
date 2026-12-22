@@ -1,0 +1,28 @@
+# Garbage Collection
+
+## Description
+
+How objects are deleted when the service cannot read what references
+
+### Them
+
+only through a client-signed plan, revalidated against the
+
+current head, executed by a restricted identity after a grace period, and stopped whenever anything is uncertain.
+
+## Plan
+
+- An owner device with manage, as [Grants](../keys/Grants.md#grants) defines, computes the objects that no retained revision, snapshot, pin or share needs at a committed revision, and signs a deletion plan that names that revision and each exact replica locator.
+- A worker with only derive or verify can never sign a plan.
+- Every plan runs first as a dry run that reports what it would delete.
+
+## Execution
+
+- A separate restricted storage identity executes plans after the deletion grace of [RetentionDefaults](./RetentionDefaults.md#retention-defaults), with fenced leases and an audit trail.
+- Immediately before each deletion it revalidates: the head, every revision after the plan's revision, active sessions and reader leases, pending replica jobs, retained snapshots and shares. Each revision header lists the manifests it references, and each manifest lists its objects, so this needs no plaintext.
+- An object that any revision after the plan's revision references, for example through a restore from trash, or that is pinned or being copied by a pending replica job, is not deleted, and the plan is marked stale. The last verified copy of a referenced object is never deleted.
+- A stale plan, an ambiguous reference or an unhealthy catalog halts all deletion and shows the reason in the owner console.
+
+## Staging
+
+Failed staging attempts are removed from an isolated staging namespace only after the abandoned staging period and a fresh check that no accepted revision names them.

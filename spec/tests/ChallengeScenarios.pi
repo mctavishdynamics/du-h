@@ -1,0 +1,67 @@
+use @piton/test
+
+export test PowerLossAtNinetyEightPercentResumesWithoutResending:
+    expects:
+        A 500 GB desktop upload that loses power at 98 percent and resumes days
+        later on another network and another route finishes without sending any
+        segment that had a durable receipt again. The client learns what is
+        confirmed from the journal and the service receipts, reconciles an
+        uncertain segment by object identity and digest before resending it,
+        rebuilds the whole-file digest by reading the source again locally,
+        renews expired grants within the same session, and publishes exactly one
+        version.
+    against: spec
+    tags: [transfers]
+
+export test BrowserVideoGetsItsProxyFromAWorkerOnce:
+    expects:
+        A browser that uploads a large video it cannot decode completes the
+        upload, and the job for the playback proxy outlives the browser. An
+        authorized worker later publishes one encrypted proxy bound to that
+        version, and a second worker's result with a stale lease or an older
+        recipe is refused, so the pending preview resolves once. No server
+        decodes the video.
+    against: spec
+    tags: [media, worker]
+
+export test RenamedMovedUpdatedTrashedFileRestoresWithoutTheService:
+    expects:
+        After a file is renamed, moved into a folder on another storage target,
+        updated twice and trashed, and the service disappears, a clean machine
+        with only the reader, the recovery kit from vault creation and read
+        access to both targets restores every retained version of that file with
+        its correct names and exact bytes, with no application credential,
+        database or endpoint.
+    against: spec
+    tags: [recovery]
+
+export test RevokedWorkerForgedPairingAndOldCatalogEachHaveAnOutcome:
+    expects:
+        A derivative from a revoked worker is refused by the service and never
+        shown by clients; a pairing that the server presents is not approved
+        unless the owner types a matching fingerprint, and a new device refuses
+        a grant that does not chain to its trust anchor; a valid but old catalog
+        without a witness is reported as a rollback by a client that saw a newer
+        head, and only as the latest visible verified revision by a new device
+        or the reader, never as current.
+    against: spec
+    tags: [security, history]
+
+export test GarbageCollectionRaceKeepsTheLastReferencedCopy:
+    expects:
+        When a deletion plan is pending while a restore from trash references a
+        planned object again and a delayed backup copy still needs it, the
+        object is not deleted, the plan is marked stale, and the last verified
+        copy of any referenced segment survives.
+    against: spec
+    tags: [storage]
+
+export test HostedCustomerOutcomesDependOnStorageArrangement:
+    expects:
+        A hosted customer who loses all access to the operator can restore
+        everything with a customer-owned bucket, only the covered history with a
+        lagging mirror whose lag the interface had shown, and nothing with an
+        operator-only bucket, which the interface had marked as
+        service-dependent before the customer accepted it.
+    against: spec
+    tags: [deployment, recovery]

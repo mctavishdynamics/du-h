@@ -1,0 +1,45 @@
+from ../client/ClientCore import ClientCore
+from ../design/Theme import Theme
+from ../interface/DevicesView import DevicesView
+from ../interface/FileBrowser import FileBrowser
+from ../interface/FirstLaunch import FirstLaunch
+from ../interface/SearchView import SearchView
+from ../interface/SettingsView import SettingsView
+from ../interface/TransferPanel import TransferPanel
+from ../interface/TrashView import TrashView
+from ../interface/VersionHistory import VersionHistory
+from ../recovery/RecoveryReader import RecoveryReader
+from ./DesktopCli import DesktopCli
+from ./TransferDaemon import TransferDaemon
+
+export anchor DesktopApp:
+    description:
+        The native desktop client for dependable large transfers: a GPUI window
+        that controls the per-user daemon, plus its CLI and the bundled recovery
+        reader.
+    technology:
+        language: Rust
+        ui: GPUI with gpuikit
+        firstPlatform: Linux
+        otherPlatforms: Open; chosen later from the desktop platform matrix.
+    parts:
+        - @{TransferDaemon}
+        - @{DesktopCli}
+        - @{ClientCore}
+        - @{RecoveryReader}, bundled for setup checks and offline restores.
+    surfaces:
+        - @{FirstLaunch}, @{FileBrowser}, @{TransferPanel}, @{SearchView},
+            @{VersionHistory}, @{TrashView}, @{DevicesView} and @{SettingsView},
+            in the look of @{Theme}.
+    linux:
+        - Keys use the Secret Service of the session; transfers keep running
+            with the window closed, and a status icon shows transfer state where
+            the desktop supports one.
+        - Follows the system light or dark preference and text scale, and
+            exposes accessibility through the platform's accessibility
+            interface.
+        - File dialogs use the desktop portal.
+    rules:
+        - The GUI never holds a transfer; closing it never stops one.
+        - Explicit uploads and downloads only. Two-way synchronization and
+            mounts are deferred.

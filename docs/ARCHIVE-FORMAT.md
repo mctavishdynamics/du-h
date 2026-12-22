@@ -1,0 +1,464 @@
+# Archive format, version 1 (candidate)
+
+This document is the published form of the archive format. It is the contract between
+every writer and every reader. An independent reader must be implementable from this
+document and the fixtures in `fixtures/` alone, without the Rust code.
+
+**Status: open qualification.** The container, the signature encoding and the field
+encoding below are the candidates of `FormatQualification`. They freeze only after
+its gates pass and a written decision names the evidence. Until then, no data that
+people cannot replace may depend on them. The protocol has not had its external
+review.
+
+## 1. Primitives
+
+| Use | Primitive |
+| --- | --- |
+| Content encryption | [age v1](https://age-encryption.org/v1), binary (not armoured), X25519 recipients |
+| Signatures | Ed25519 (RFC 8032), detached, verified with strict rules |
+| Digests | BLAKE3, 256-bit output |
+| Passphrase protection (kit only) | age v1 scrypt recipient |
+| Identifiers | 16 random bytes from the operating system |
+
+Keys are age X25519 identities in their text form (`AGE-SECRET-KEY-1...`) and
+recipients in their text form (`age1...`). Every key is generated on a client.
+
+The algorithm identifier string of version 1 is `age-v1-x25519;ed25519;blake3`.
+
+## 2. Storage layout
+
+A storage root holds three areas. These prefixes freeze with the format.
+
+| Key | Content |
+| --- | --- |
+| `archive/bootstrap/<vault id hex>` | The bootstrap record of one vault. |
+| `archive/records/<vault id hex>/<random hex>` | Every signed record: revisions, manifests, envelopes, checkpoints, snapshots, inventories. |
+| `archive/objects/<vault id hex>/<object id hex>` | Data segments and sidecars. |
+
+- Hex is lowercase. A record key is 16 fresh random bytes per write attempt and
+  derives from nothing else. Readers discover records by listing the records area
+  and decoding each record; keys carry no meaning.
+- Keys never derive from names, paths, extensions or plaintext digests.
+- A server-local store uses the same keys as relative file paths below its root.
+- Readers ignore keys whose last component starts with `.` (temporary files of a
+  writer).
+- Every root that holds objects of a vault is a recovery root and holds the
+  bootstrap and every revision.
+
+## 3. Record frame
+
+Every stored object, data segments included, is a record:
+
+```text
+offset  size    field
+0       8       magic: 44 52 56 52 45 43 0d 0a  ("DRVREC\r\n")
+8       2       format version, unsigned big-endian (1)
+10      1       record type
+11      1       flags, 0 in version 1; any other value is unsupported
+12      4       body length L, unsigned big-endian
+16      L       body
+16+L    1       signature count S (at most 32)
+17+L    96*S    signatures: 32-byte Ed25519 public key, then 64-byte signature
+```
+
+- A reader checks the magic, then the format version, then the record type, before
+  it reads anything else. An unknown version is an *unsupported format* error that
+  names the version. An unknown record type in a known version is unsupported.
+- The record length must be exactly `17 + L + 96*S`. Trailing bytes are an error.
+- The body is at most 64 MiB (`67108864`), except for a data segment, whose body is
+  at most the largest segment ciphertext (section 9).
+- **Signed message.** Each signature covers the context string, one NUL byte, and
+  bytes `0 .. 16+L` of the record (header and body):
+
+  ```text
+  "drive-archive:" || <type name> || 0x00 || record[0 .. 16+L]
+  ```
+
+- The **digest of a record** is BLAKE3 over all its bytes, signatures included.
+
+| Type | Value | Name | Signatures |
+| --- | --- | --- | --- |
+| Bootstrap | 1 | `bootstrap` | 1, by the trust anchor |
+| Data segment | 2 | `segment` | 0 |
+| Version manifest | 3 | `manifest` | 1, by the signing device |
+| Catalog revision | 4 | `revision` | 1, by the signing device |
+| Snapshot | 5 | `snapshot` | reserved; v1 writers write none |
+| Replica inventory | 6 | `inventory` | reserved; v1 writers write none |
+| Key envelope | 7 | `envelope` | 1, by an owner device |
+| Media sidecar | 8 | `sidecar` | reserved; recovery ignores sidecars |
+| Head checkpoint | 9 | `checkpoint` | 1 by an owner device, then witness cosignatures |
+
+A reader that finds a snapshot, inventory or sidecar record counts it and ignores
+it. Recovery needs none of them in version 1.
+
+## 4. Field encoding
+
+A body is a sequence of fields:
+
+```text
+tag     2 bytes, big-endian. Bit 15 = critical flag; bits 0..14 = tag number (1..32767)
+length  4 bytes, big-endian
+value   length bytes
+```
+
+- Tag numbers strictly ascend. A repeated or descending tag number is malformed.
+  So each body has exactly one encoding.
+- A field with the critical flag whose tag number the reader does not know makes
+  the record *unsupported*. An unknown field without the flag is ignored; it stays in
+  the signed bytes.
+- Version 1 writers set the critical flag on every field that they write.
+- A field that this document marks *optional* may be absent.
+
+Value forms:
+
+| Form | Encoding |
+| --- | --- |
+| `u64` | exactly 8 bytes, big-endian |
+| `i64` | exactly 8 bytes, big-endian two's complement |
+| `id` | exactly 16 bytes |
+| `digest`, `key` | exactly 32 bytes |
+| `sig` | exactly 64 bytes |
+| `bytes` | raw |
+| `text` | UTF-8 |
+| `list` | 4-byte big-endian count N, then N items, each a 4-byte big-endian length and the item bytes |
+| `body` | a nested sequence of fields |
+
+Bounds a reader enforces before it allocates: a list has at most 2^20 items, and its
+count may not exceed `(value length − 4) / 4`; bodies nest at most 8 deep; every
+length fits in what remains.
+
+Known answer: the critical fields `u64` tag 1 = 1, `text` tag 2 = `"a"`,
+`list` tag 3 = [`"x"`, `"yz"`] encode as
+
+```text
+8001 00000008 0000000000000001
+8002 00000001 61
+8003 0000000f 00000002 00000001 78 00000002 797a
+```
+
+`fixtures/kat/vectors.json` holds this vector and a signed bootstrap record with a
+fixed key.
+
+## 5. Bootstrap (type 1)
+
+| Tag | Field | Form |
+| --- | --- | --- |
+| 1 | vault id | id |
+| 2 | trust anchor: the owner signing public key at creation | key |
+| 3 | first recovery recipient | text (`age1...`) |
+| 4 | its recovery epoch | u64 |
+| 5 | archive format version | u64 |
+| 6 | identifier of the first catalog revision | id |
+| 7 | name key version | text |
+| 8 | creation time, Unix seconds | u64 |
+
+The one signature is by the trust anchor. A reader accepts a bootstrap only when the
+signing key equals field 2, the signature verifies, and field 2 equals the trust
+anchor of the kit. When several sources hold a bootstrap for the vault, they must be
+byte-identical; otherwise the roots disagree.
+
+The name key version of version 1 is `nfc-simple-fold/icu4x-2/unicode-16.0.0`.
+
+## 6. Catalog revision (type 4)
+
+The public header:
+
+| Tag | Field | Form |
+| --- | --- | --- |
+| 1 | vault id | id |
+| 2 | revision id | id |
+| 3 | revision number, 1 or more | u64 |
+| 4 | digest of the predecessor: of the bootstrap record for revision 1, else of revision n−1 | digest |
+| 5 | operation ids | list of id |
+| 6 | reservation id; all zero when no service reserved | id |
+| 7 | signer device id | id |
+| 8 | scope id | id |
+| 9 | access epoch | u64 |
+| 10 | recovery epoch | u64 |
+| 11 | digests of every manifest that it references anew | list of digest |
+| 12 | authority entries (section 6.1) | list of body |
+| 13 | catalog key envelopes (section 6.2) | list of body |
+| 14 | continuation, *optional* (section 6.3) | body |
+| 15 | creation time, Unix seconds | u64 |
+| 16 | encrypted body: age ciphertext of the revision body (section 6.4) for the catalog key of (scope, access epoch) | bytes |
+
+### 6.1 Authority entry
+
+| Tag | Field | Form |
+| --- | --- | --- |
+| 1 | kind | u64 |
+| 2 | content | bytes (a body, below) |
+| 3 | signer key | key |
+| 4 | signature | sig |
+
+The signature is Ed25519 by the signer key over
+
+```text
+"drive-archive:authority:" || <kind name> || 0x00 || content
+```
+
+| Kind | Name | Content fields |
+| --- | --- | --- |
+| 1 | `grant` | 1 vault id (id), 2 grant id (id), 3 device id (id), 4 device signing key (key), 5 device unwrapping recipient (text), 6 scope id (id), 7 capabilities (u64), 8 access epoch (u64), 9 expiry revision, 0 = none (u64), 10 expiry time, 0 = none (u64), 11 label, age ciphertext for the vault catalog key (bytes) |
+| 2 | `revocation` | 1 vault id, 2 grant id |
+| 3 | `recovery-pin` | 1 vault id, 2 recovery epoch (u64), 3 recipient (text) |
+| 4 | `successor-owner-key` | 1 vault id, 2 new owner key (key) |
+| 5 | `witness-key` | 1 vault id, 2 witness key (key) |
+| 6 | `witness-policy` | 1 vault id, 2 tolerated malicious m (u64), 3 threshold t (u64) |
+
+Capability bits: read 1, contribute 2, manage 4, derive 8, verify 16. Other bits
+are invalid.
+
+### 6.2 Catalog key envelope
+
+| Tag | Field | Form |
+| --- | --- | --- |
+| 1 | scope id | id |
+| 2 | access epoch of the catalog key | u64 |
+| 3 | envelope | body |
+
+An **envelope** body: 1 recipient kind (u64: 1 recovery recipient, 2 scope access
+key), 2 recipient epoch (u64: the recovery epoch, or the access epoch), 3 ciphertext
+(bytes): age ciphertext, for the recipient, of the text form of the wrapped age
+identity.
+
+The revision that introduces a catalog key carries its envelope for the recovery
+recipient. A reader learns each catalog key from the first revision in the chain
+whose envelope its keys open, or from a key envelope record (type 7) whose owner
+digest is that revision.
+
+### 6.3 Continuation
+
+1 abandoned head number (u64), 2 abandoned head digest (digest).
+
+### 6.4 Revision body (encrypted)
+
+| Tag | Field | Form |
+| --- | --- | --- |
+| 1 | operations | list of body |
+| 2 | storage roots, *optional*: each 1 target id (id), 2 kind `local` or `s3` (text), 3 location hint, never credentials (text) | list of body |
+
+An operation:
+
+| Tag | Field | Form |
+| --- | --- | --- |
+| 1 | kind | u64 |
+| 2 | node id | id |
+| 3 | parent id, *optional* | id |
+| 4 | name: the exact name bytes, *optional* | bytes |
+| 5 | version id, *optional* | id |
+| 6 | manifest digest, *optional* | digest |
+| 7 | modification time of a folder, nanoseconds since the Unix epoch, *optional* | i64 |
+| 8 | flags; bit 0 = node in the reserved system area | u64 |
+| 9 | placement policy, *optional* | bytes |
+
+| Kind | Operation | Uses | Needs |
+| --- | --- | --- | --- |
+| 1 | create the root | node | manage, revision 1 only |
+| 2 | create a folder | node, parent, name, mtime, flags | contribute |
+| 3 | create a file with its first version | node, parent, name, version, manifest, flags | contribute |
+| 4 | add a version; it becomes current | node, version, manifest | contribute |
+| 5 | rename | node, name | contribute |
+| 6 | move | node, parent | contribute |
+| 7 | move to trash | node | contribute |
+| 8 | restore from trash, to the original parent or to the given parent | node, parent? | contribute |
+| 9 | restore a version: the named retained version becomes current; no data is copied | node, version, manifest | contribute |
+| 10 | purge a node, or one version when a version is given | node, version? | manage |
+| 11 | set the placement policy of a folder | node, placement | manage |
+
+Every manifest digest in an operation must be in header field 11. A revision that
+breaks this, or whose signer lacks the capability for one of its operations, is
+invalid as a whole. An operation that breaks a tree rule (unknown node, a cycle, a
+reused identifier, an operation on the root) is skipped and reported as an anomaly;
+the rest of the revision applies.
+
+## 7. History verification
+
+1. The **initial authority** is: owner key = trust anchor; recovery pins = {bootstrap
+   epoch: bootstrap recipient}; no grants; no witnesses.
+2. Revision 1 must have the revision id that the bootstrap names, and its predecessor
+   is the digest of the bootstrap record. Its scope id becomes the vault scope.
+3. A candidate for revision n+1 on a verified revision n must:
+   - name the same vault, number n+1 and the digest of revision n;
+   - have the vault scope (folder scopes are not in version 1);
+   - verify its one signature;
+   - apply its authority entries in order, each with a valid signature by the owner
+     key valid at that point (a successor owner key takes effect for the entries
+     that follow it); a revocation names a known grant; a recovery epoch is never
+     pinned to two recipients; a witness policy needs
+     `t ≥ ceil((n + m + 1) / 2)` and `t ≤ n`, with n the pinned witness keys;
+   - name a recovery epoch that is pinned;
+   - be signed by a device that holds, after this revision's authority entries, a
+     grant for the vault scope whose device id and signing key equal the signer,
+     recorded at or before n+1, not revoked before n+1 (a revocation recorded in
+     revision r invalidates records after r), and not expired;
+   - hold the manage capability if it has authority entries.
+4. The verified revisions form a tree below the bootstrap. Each leaf is a branch head.
+   A head is **abandoned** when a revision on any branch carries a continuation that
+   names its digest. One remaining head is the history. Several remaining heads are a
+   **fork**: a reader stops and reports every branch, unless the owner names one.
+   A reader never picks a branch by length or object time.
+5. A record that names a revision number above the highest verified branch head is a
+   **gap**: missing revision.
+6. Valid signatures and authenticated encryption never prove that a head is the
+   latest. Without a checkpoint, a reader claims only the *latest visible verified
+   revision in the given sources*.
+
+## 8. Version manifest (type 3)
+
+Public part:
+
+| Tag | Field | Form |
+| --- | --- | --- |
+| 1 | vault id | id |
+| 2 | version id | id |
+| 3 | signer device id | id |
+| 4 | scope id | id |
+| 5 | access epoch | u64 |
+| 6 | recovery epoch | u64 |
+| 7 | segments, in file order: each 1 object id (id), 2 ciphertext length (u64), 3 ciphertext digest: BLAKE3 of the whole segment record (digest) | list of body |
+| 8 | version key envelopes (envelope bodies, section 6.2), for the scope access key and for the recovery recipient | list of body |
+| 9 | algorithms: `age-v1-x25519;ed25519;blake3` | text |
+| 10 | secret part: age ciphertext of the body below, for the version key | bytes |
+
+The **version key** is a fresh age X25519 identity per version. A reader opens it
+with an envelope that its keys open, or with a key envelope record (type 7) whose
+owner digest is the manifest digest.
+
+Secret part:
+
+| Tag | Field | Form |
+| --- | --- | --- |
+| 1 | segments: each 1 plaintext length (u64), 2 plaintext digest (digest) | list of body |
+| 2 | original size | u64 |
+| 3 | whole-file digest of the plaintext | digest |
+| 4 | window size in bytes: a power of two from 4096 to 16 MiB; production writers use 1 MiB | u64 |
+| 5 | window hash index: the BLAKE3 digest of each window of plaintext, concatenated; the last window may be short | bytes |
+| 6 | source modification time, nanoseconds since the Unix epoch | i64 |
+| 7 | content type hint, may be empty | text |
+
+A reader rejects a manifest when:
+
+- the two segment lists differ in length;
+- a plaintext length exceeds 32 MiB, or a segment of a non-empty file is empty;
+- the plaintext lengths do not add up to the size;
+- an empty file has segments or a digest other than the digest of empty input
+  (`af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262`);
+- the window index length is not 32 × ceil(size / window size).
+
+A manifest is valid only when its signer held a contribute grant at the revision that
+committed it (the revision whose operation created the version). The manifest becomes
+part of history only through a revision that binds its digest.
+
+## 9. Data segment (type 2)
+
+The body is binary age v1 ciphertext of the plaintext segment, encrypted for the
+version key in one fresh age operation. There are no signatures. A segment is
+bound to its place by the manifest:
+
+1. the record length equals the manifest ciphertext length, and BLAKE3 of the whole
+   record equals the manifest ciphertext digest;
+2. the age ciphertext decrypts with the version key;
+3. the plaintext length and BLAKE3 equal the secret part of the manifest;
+4. after the last segment, the whole-file digest equals the manifest.
+
+A segment holds at most 32 MiB of plaintext. Its body is at most
+`32 MiB + (512 + 1) × 16 + 65536` bytes. Writers in production use 32 MiB segments;
+smaller segments are valid.
+
+**Sparse reads.** To read a range, a reader decrypts only the segments that cover the
+windows that the range touches (age seeks by 64 KiB chunk and authenticates each
+chunk), and checks each whole window against the window hash index before it
+returns any byte of it.
+
+## 10. Key envelope (type 7)
+
+1 vault id (id), 2 owner digest: the manifest or revision that owns the key (digest),
+3 envelope (body, section 6.2), 4 signer device (id). One signature by an owner
+device. Recovery key rotation writes them. A wrong envelope can only fail to decrypt.
+
+## 11. Head checkpoint (type 9)
+
+1 vault id (id), 2 revision number (u64), 3 revision digest (digest), 4 time, Unix
+seconds (u64), 5 signer device (id). The first signature is by an owner device: a
+device whose grant holds manage. Each further signature is a cosignature over the
+same message by a witness key that a signed revision pinned. A checkpoint with at
+least t valid cosignatures supports the claim *verified current as of revision R,
+cosigned by k of n at time T*. Fewer show freshness as unverified. A checkpoint
+whose revision is above the verified head shows that the sources lag or replay an old
+head: missing revision.
+
+## 12. Recovery kit
+
+One UTF-8 text file: a readable header, then the key block between the lines
+`-----BEGIN DRIVE RECOVERY KEY-----` and `-----END DRIVE RECOVERY KEY-----`. The
+block is standard base64 (with padding, any whitespace ignored) of:
+
+```text
+protection  1 byte: 0 plain, 1 passphrase
+payload     plain: the kit body; passphrase: age scrypt ciphertext of the kit body
+checksum    the first 16 bytes of BLAKE3(protection || payload)
+```
+
+A checksum mismatch means a damaged or mistyped kit and must say so. Kit body:
+
+| Tag | Field | Form |
+| --- | --- | --- |
+| 1 | kit format (1) | u64 |
+| 2 | vault id | id |
+| 3 | trust anchor | key |
+| 4 | recovery epoch that the kit opens | u64 |
+| 5 | recovery identity, text form | bytes |
+| 6 | archive format versions that the kit was made for, each 8 bytes big-endian | list |
+| 7 | location hints, never credentials | list of text |
+| 8 | creation time, Unix seconds | u64 |
+
+The kit opens a vault only when its trust anchor equals the bootstrap's and its
+identity's recipient equals the recipient that the history pins for its epoch.
+
+## 13. Names
+
+A name is the exact UTF-8 bytes that the source gave. It is valid when it is valid
+UTF-8, not empty, at most 255 bytes, has no `/` and no NUL, and is not `.` or `..`.
+Readers validate every name and refuse to restore an entry with an invalid name, and
+its subtree.
+
+The **collision key** is Unicode NFC, then Unicode simple case folding
+(`CaseFolding.txt` statuses C and S) without any locale. It detects collisions and
+never replaces a stored name.
+
+## 14. Reader outcomes
+
+| Exit | Outcome |
+| --- | --- |
+| 0 | complete |
+| 2 | usage |
+| 10 | wrong key |
+| 11 | insufficient access |
+| 12 | unsupported format |
+| 20 | missing objects |
+| 21 | missing revision |
+| 22 | damaged ciphertext |
+| 23 | conflicting histories |
+| 30 | incomplete restore |
+| 31 | destination problem |
+
+When several apply, the exit code is the first in this list.
+
+## 15. Restore output
+
+- Retained versions restore next to the current version as `<base> (rev N)<ext>`,
+  where N is the revision that committed the version and `<ext>` starts at the last
+  period that is not the first character.
+- Trash restores into `Restored trash/` at the output root.
+- Names that collide on the destination, or break its rules, get written names:
+  under Windows rules each of `< > : " / \ | ? *` and controls 1–31 becomes `_`; a
+  trailing period or space becomes `_`; a reserved base name (`CON PRN AUX NUL
+  COM1-9 LPT1-9` and the superscript forms `¹ ² ³`, compared case-insensitively before
+  the first period) gets `_` appended. A remaining collision gets ` ~N` before the
+  extension, with the smallest free N. Entries are processed in the order of their
+  stored name bytes.
+- `restore-name-map.json` at the output root lists every mapped entry with the
+  original name bytes in base64.
+- `.drive-restore/journal` records the probe, the durable segments and the finished
+  entries. Its form belongs to each reader and is not part of this format.

@@ -1,0 +1,26 @@
+from ../media/VideoPlayback import VideoPlayback
+from ./Surface import Surface
+
+export anchor PreviewPanel extends Surface:
+    description:
+        The side panel that shows one selected item: its preview or player, its
+        evidence in full, its versions and its actions.
+    entry: One item is selected and the panel is open.
+    shows:
+        - The large preview, or the player of @{VideoPlayback} with quality and
+            source or proxy shown.
+        - Each evidence flag with its time, replica and covered revision.
+        - Size, modified time, current version and number of retained versions,
+            and any transfer in progress with its reason.
+    actions:
+        - Download, open version history, rename, move, trash and verify now.
+    states:
+        loading: The placeholder, then the preview.
+        empty: Nothing selected; the panel says to select an item.
+        partial:
+            Preview pending, shown as such, with the reason, such as waiting for
+            a capable device.
+        locked: Closes on lock.
+        offline: Cached preview if present; playback of uncached parts disabled.
+        denied: Outside the grant.
+        failed: Preview failed, with no effect on the file's integrity, said so.

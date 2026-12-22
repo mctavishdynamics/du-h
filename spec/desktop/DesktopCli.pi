@@ -1,0 +1,12 @@
+from ../protocol/DaemonIpc import DaemonIpc
+
+export anchor DesktopCli:
+    description:
+        The command-line client of the desktop daemon, which exposes the same
+        operations as the GUI for scripts.
+    rules:
+        - It talks only to the daemon over @{DaemonIpc}.
+        - It queues uploads and downloads, lists and controls jobs, shows
+            evidence, and waits for a job to finish when asked, with an exit
+            status that distinguishes complete, failed and canceled.
+        - Output can be human-readable or JSON lines.

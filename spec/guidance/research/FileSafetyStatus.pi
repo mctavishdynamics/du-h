@@ -1,0 +1,51 @@
+use @piton/guidance
+
+// Piton Chat researched this topic. You can change it.
+export practice FileSafetyStatus:
+    summary:
+        "How to show the separate levels of file safety (local, uploaded, kept
+        with history, verified) in a file list, so that a small 'done' badge
+        never claims more protection than exists."
+    words: ["sync status icons", "backup status", "file safety indicator", "verified backup", "green check mark", "overlay icons", "evidence strip", "backed up vs synced", "status badge", "last backup", "integrity check", "online-only"]
+    researched: "2026-12-21"
+    findings:
+        - "restic's default check looks only at the structure of the repository.
+            It does not read the stored data unless you pass --read-data or a
+            subset option. While a repository is damaged, restores can fail, and
+            new snapshots may not be restorable either. So 'stored', 'structure
+            checked' and 'data verified' are three different claims, and damage
+            can make every later backup unsafe. So: A 'verified' label names
+            what was checked (structure, a sample, or all data) and when.
+            Snapshots taken after a failed check are not shown as safe until the
+            repository is repaired and checked again. (source:
+            https://restic.readthedocs.io/en/stable/045_working_with_repos.html)"
+    avoid:
+        - "One green check that stands for availability, sync and backup at
+            once"
+        - "Treating 'synced' as 'backed up'"
+        - "One spinning icon for both progress and stuck or waiting"
+        - "Folder or summary status that hides the worst child state"
+        - "Labels that appear only in a tooltip"
+        - "'Verified' without saying what was checked and when"
+        - "Keeping the last success badge while paused, offline or after a
+            failed check"
+    judgements:
+        - "The common idea that a green check means 'safe' is wrong for sync
+            apps, where it means 'present here'. A designer should count on
+            users reading it as safety anyway."
+        - "Use one row signal for the highest level actually reached on an
+            ordered scale: local only, uploaded, kept with history, verified.
+            Put details on demand. This is clearer than several equal badges
+            side by side."
+        - "A compact summary misleads mostly in three ways: it is stale and
+            shows no age, it aggregates by majority instead of worst case, or a
+            success at a lower level is read as success at a higher one. Showing
+            the time since the last success and the time since the last
+            verification addresses all three. Excerpts from a security benchmark
+            and a monitoring guide point the same way, but I did not read those
+            pages."
+        - "Users rarely check status icons until something goes wrong. A summary
+            that pushes trouble to them, such as a count of files not backed up,
+            does more than more detail on each row."
+    sources:
+        - "https://restic.readthedocs.io/en/stable/045_working_with_repos.html"

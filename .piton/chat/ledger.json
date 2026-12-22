@@ -1,0 +1,12 @@
+{
+  "version": 2,
+  "unconfirmed": {
+    "declarations": {}
+  },
+  "reached": [],
+  "implemented": {
+    "declarations": {}
+  },
+  "records": {},
+  "origin": "empty"
+}

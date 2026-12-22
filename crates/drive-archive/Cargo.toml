@@ -1,0 +1,18 @@
+[package]
+name = "drive-archive"
+description = "The archive format, history verification and catalog replay of the drive."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+age.workspace = true
+blake3.workspace = true
+ed25519-dalek.workspace = true
+getrandom.workspace = true
+icu_normalizer.workspace = true
+icu_casemap.workspace = true
+base64.workspace = true
+zeroize.workspace = true
+hex.workspace = true

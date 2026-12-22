@@ -1,0 +1,50 @@
+from ../archive/BootstrapRecord import BootstrapRecord
+from ../recovery/RecoveryReader import RecoveryReader
+from ./KeyRoles import KeyRoles
+from ./RecoveryKit import RecoveryKit
+
+export anchor VaultCreation:
+    description:
+        How the first client creates a vault locally and proves that it can be
+        recovered before it reports recovery ready.
+    steps:
+        - The owner signs in, chooses the deployment and the storage targets
+            that hold recovery roots, and names the first device.
+        - The client generates the vault identifier and the keys of @{KeyRoles}:
+            the owner signing key, its own device identity, the recovery
+            recipient, the first scope access key and catalog key.
+        - It signs the first catalog revision, which records the trust anchor,
+            the recovery recipient, the first owner device grant and the storage
+            roots, and writes the @{BootstrapRecord} to every recovery root
+            through the service.
+        - It produces the @{RecoveryKit} and asks the owner to export it.
+        - It asks the owner to reopen the exported copy from where it was saved
+            and checks it.
+        - It uploads a small probe version into a reserved system area of the
+            vault, then runs the code of the @{RecoveryReader} against the
+            recovery root with only the reopened kit and archive read access,
+            and compares the restored bytes. The desktop runs the bundled reader
+            as a separate process; a browser runs the same reader core built to
+            WebAssembly.
+        - Only then does it mark recovery ready.
+    states:
+        creating:
+            Keys exist only in memory. Closing the client discards the vault.
+        created:
+            The first revision is accepted. The vault works; recovery is not
+            ready.
+        kitExported: The owner exported a kit; it has not been reopened.
+        recoveryReady:
+            The reopened kit passed the challenge and the reader round trip.
+    errors:
+        - When the bootstrap cannot be written to a recovery root, the vault
+            stays created and the client shows which root failed and retries on
+            request. It never reports recovery ready.
+        - When the reader round trip fails, the client shows the reader's error,
+            keeps the vault, and keeps the persistent recovery marker.
+    rules:
+        - A browser can create a vault, but the client recommends the desktop
+            for creation because the kit export and the reader test are more
+            dependable there.
+        - The probe version is hidden from file lists, counts in no quota shown
+            to the owner, and is kept for later recovery drills.

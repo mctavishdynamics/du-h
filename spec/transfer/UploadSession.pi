@@ -1,0 +1,39 @@
+from ./TransferDefaults import TransferDefaults
+
+export anchor UploadSession:
+    description:
+        The service side of one upload: its durable checkpoint of attempts and
+        receipts, which is authoritative for what storage holds.
+    fields:
+        sessionId: Random identifier.
+        operationId:
+            The client operation identifier. Starting a session twice with it
+            returns the same session.
+        vaultId: The vault.
+        deviceId: The device that owns the session.
+        geometry:
+            Segment count and the expected ciphertext length of each segment,
+            which the client may extend for the last segment only.
+        attempts:
+            For each segment index, its attempts, each with an object
+            identifier.
+        receipts:
+            For each confirmed segment, the winning attempt, the object
+            identifier, the ciphertext length and digest, the target and the
+            time of verification.
+        lastActivity: The time of the last request.
+    rules:
+        - A receipt is written only after the service verified the exact
+            winning ciphertext: its length and digest through a qualified
+            provider checksum or a read back. An ETag is opaque unless the
+            provider contract proves otherwise.
+        - A repeated write of an already confirmed segment returns its receipt.
+            Different bytes for a confirmed index are rejected.
+        - Receipts are queried by pages of missing ranges, so a client learns
+            what to send without listing every segment.
+        - A session expires after the paused upload grace of @{TransferDefaults}
+            without activity; the client warns before. Expiry releases the
+            reservation of capacity and marks its objects for staging cleanup.
+        - Cancel and revocation fence the session: no new attempt is accepted,
+            and outstanding writes settle before capacity is released.
+        - Receipts survive a change of route; they name objects, not routes.

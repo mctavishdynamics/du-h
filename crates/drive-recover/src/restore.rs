@@ -1,0 +1,1016 @@
+//! Restore writing: safe, resumable and never outside the output.
+//!
+//! Each file is written as a private partial file in its destination
+//! folder, verified against its whole-file digest, synced, and linked to
+//! its final name without replacing an existing entry. A journal in a
+//! hidden folder of the output records finished entries and durable
+//! segments, so that the same restore resumes after a power loss.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fs;
+use std::io::{Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+
+use base64::engine::general_purpose::STANDARD as B64;
+use base64::Engine;
+use drive_archive::archive::Archive;
+use drive_archive::catalog::{Node, NodeKind, VersionEntry};
+use drive_archive::{Digest, ErrorKind, Id};
+
+use crate::destnames::{self, Assigned, CollisionPolicy, FolderNames, Probe};
+use crate::outcome::{Outcome, Outcomes};
+use crate::Opened;
+
+pub const JOURNAL_DIR: &str = ".drive-restore";
+pub const NAME_MAP: &str = "restore-name-map.json";
+pub const TRASH_FOLDER: &str = "Restored trash";
+pub const SALVAGE_FOLDER: &str = "Unverified salvage";
+
+#[derive(Clone, Debug)]
+pub struct RestoreOptions {
+    pub output: PathBuf,
+    pub path: Option<String>,
+    /// Restore only the version committed at this revision.
+    pub version_revision: Option<u64>,
+    pub current_only: bool,
+    pub include_trash: bool,
+    pub include_system: bool,
+    pub collision: CollisionPolicy,
+    pub windows_names: bool,
+    pub salvage: bool,
+}
+
+/// The counts of one restore.
+#[derive(Default, Debug)]
+pub struct RestoreReport {
+    pub written_files: usize,
+    pub written_bytes: u64,
+    pub created_folders: usize,
+    pub unchanged: usize,
+    pub skipped: Vec<String>,
+    pub mapped: Vec<MapEntry>,
+    pub salvaged: Vec<String>,
+    pub long_paths: Vec<String>,
+    pub probe: Option<Probe>,
+}
+
+impl RestoreReport {
+    pub fn changes(&self) -> usize {
+        self.written_files + self.created_folders + self.salvaged.len()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct MapEntry {
+    pub written_path: String,
+    pub original_name: Vec<u8>,
+    pub reason: String,
+    pub original_location: Option<String>,
+}
+
+/// One planned entry.
+#[derive(Clone)]
+enum Item<'a> {
+    Folder {
+        node: &'a Node,
+    },
+    File {
+        node: &'a Node,
+        version: &'a VersionEntry,
+        current: bool,
+    },
+}
+
+impl Item<'_> {
+    fn node(&self) -> &Node {
+        match self {
+            Item::Folder { node } | Item::File { node, .. } => node,
+        }
+    }
+
+    fn journal_key(&self) -> String {
+        match self {
+            Item::Folder { node } => format!("dir:{}", node.id.hex()),
+            Item::File { version, node, .. } => {
+                format!("ver:{}:{}", node.id.hex(), version.version_id.hex())
+            }
+        }
+    }
+
+    /// The name before destination rules.
+    fn wanted_name(&self) -> (String, Option<String>) {
+        let name = self.node().name_text();
+        match self {
+            Item::File {
+                current: false,
+                version,
+                ..
+            } => {
+                let (base, ext) = destnames::split_extension(&name);
+                (
+                    format!("{base} (rev {}){ext}", version.revision),
+                    Some(format!(
+                        "retained version from revision {}",
+                        version.revision
+                    )),
+                )
+            }
+            _ => (name, None),
+        }
+    }
+
+    fn sort_key(&self) -> (Vec<u8>, u64, u8) {
+        match self {
+            Item::Folder { node } => (node.name.clone(), 0, 0),
+            Item::File {
+                node,
+                version,
+                current,
+            } => (
+                node.name.clone(),
+                version.revision,
+                if *current { 1 } else { 2 },
+            ),
+        }
+    }
+}
+
+/// The journal of one output.
+struct Journal {
+    file: fs::File,
+    done: HashMap<String, String>,
+    segments: HashMap<String, (usize, u64)>,
+}
+
+impl Journal {
+    fn open(output: &Path) -> std::io::Result<Self> {
+        let dir = output.join(JOURNAL_DIR);
+        ensure_plain_dir(&dir)?;
+        let path = dir.join("journal");
+        let mut done = HashMap::new();
+        let mut segments = HashMap::new();
+        if let Ok(text) = fs::read_to_string(&path) {
+            for line in text.lines() {
+                let mut parts = line.split(' ');
+                match (parts.next(), parts.next(), parts.next(), parts.next()) {
+                    (Some("done"), Some(key), Some(path), _) => {
+                        if let Ok(p) = B64.decode(path) {
+                            done.insert(key.to_string(), String::from_utf8_lossy(&p).into_owned());
+                        }
+                    }
+                    (Some("seg"), Some(key), Some(index), Some(offset)) => {
+                        if let (Ok(i), Ok(o)) = (index.parse(), offset.parse()) {
+                            segments.insert(key.to_string(), (i, o));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let file = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)?;
+        Ok(Self {
+            file,
+            done,
+            segments,
+        })
+    }
+
+    fn append(&mut self, line: &str) -> std::io::Result<()> {
+        writeln!(self.file, "{line}")?;
+        self.file.sync_data()
+    }
+
+    fn mark_done(&mut self, key: &str, rel: &str) -> std::io::Result<()> {
+        self.append(&format!("done {key} {}", B64.encode(rel.as_bytes())))?;
+        self.done.insert(key.to_string(), rel.to_string());
+        Ok(())
+    }
+}
+
+/// Creates a folder or accepts an existing plain folder. A symbolic link
+/// or a file at the path is refused.
+fn ensure_plain_dir(path: &Path) -> std::io::Result<bool> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() => Err(std::io::Error::other(format!(
+            "{} is a symbolic link; the reader never follows one in the output",
+            path.display()
+        ))),
+        Ok(meta) if meta.is_dir() => Ok(false),
+        Ok(_) => Err(std::io::Error::other(format!(
+            "{} exists and is not a folder",
+            path.display()
+        ))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            fs::create_dir(path)?;
+            Ok(true)
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// Writes a file and syncs it, replacing it through a rename.
+pub fn write_synced(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let tmp = path.with_extension(format!("tmp-{}", Id::random().hex()));
+    {
+        let mut f = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+    }
+    fs::rename(&tmp, path)?;
+    if let Some(dir) = path.parent() {
+        if let Ok(d) = fs::File::open(dir) {
+            let _ = d.sync_all();
+        }
+    }
+    Ok(())
+}
+
+/// A planned destination folder with its entries.
+struct PlannedFolder<'a> {
+    /// The written relative path of the folder.
+    rel: Vec<String>,
+    entries: Vec<(Item<'a>, Option<String>)>,
+}
+
+pub fn restore(o: &Opened, opts: &RestoreOptions) -> (RestoreReport, Outcomes) {
+    let mut report = RestoreReport::default();
+    let mut out = Outcomes::default();
+    if o.history.unresolved_fork {
+        out.add(
+            Outcome::ConflictingHistories,
+            "restore stops at a fork; select a branch with --branch",
+        );
+        return (report, out);
+    }
+    let Some(root) = o.catalog.root else {
+        out.add(Outcome::MissingRevision, "no catalog to restore");
+        return (report, out);
+    };
+    if let Err(e) = prepare_output(&opts.output) {
+        out.add(Outcome::DestinationProblem, e);
+        return (report, out);
+    }
+    let mut journal = match Journal::open(&opts.output) {
+        Ok(j) => j,
+        Err(e) => {
+            out.add(
+                Outcome::DestinationProblem,
+                format!("cannot write the restore journal: {e}"),
+            );
+            return (report, out);
+        }
+    };
+    let probe = destnames::probe(&opts.output, opts.windows_names);
+    let _ = journal.append(&probe.journal_line());
+    report.probe = Some(probe);
+
+    // Select the start: the root, a folder or one file.
+    let start = match &opts.path {
+        Some(p) => match o.catalog.lookup(p) {
+            Some(id) => id,
+            None => {
+                out.add(
+                    Outcome::Usage,
+                    format!("{p} is not in the vault at revision {}", o.catalog.revision),
+                );
+                return (report, out);
+            }
+        },
+        None => root,
+    };
+    let mut plan: Vec<PlannedFolder> = Vec::new();
+    let start_node = &o.catalog.nodes[&start];
+    if start_node.kind == NodeKind::File {
+        let mut entries = Vec::new();
+        push_file(start_node, opts, &mut entries, None);
+        plan.push(PlannedFolder {
+            rel: Vec::new(),
+            entries,
+        });
+    } else {
+        collect(
+            o,
+            start,
+            Vec::new(),
+            opts,
+            false,
+            &mut plan,
+            &mut report,
+            &mut out,
+        );
+    }
+    if opts.include_trash && opts.path.is_none() {
+        let trashed: Vec<&Node> = o
+            .catalog
+            .nodes
+            .values()
+            .filter(|n| {
+                n.trashed.is_some()
+                    && !n.purged
+                    && !o.catalog.in_trash(n.parent)
+                    && (opts.include_system || !n.is_system())
+            })
+            .collect();
+        if !trashed.is_empty() {
+            let mut entries = Vec::new();
+            for n in trashed {
+                let origin = format!(
+                    "{}/{}",
+                    o.catalog
+                        .display_path(n.trashed.as_ref().expect("trashed").original_parent)
+                        .trim_end_matches('/'),
+                    n.name_text()
+                );
+                if n.kind == NodeKind::Folder {
+                    entries.push((Item::Folder { node: n }, Some(origin)));
+                } else {
+                    push_file(n, opts, &mut entries, Some(origin));
+                }
+            }
+            plan.push(PlannedFolder {
+                rel: vec![TRASH_FOLDER.to_string()],
+                entries,
+            });
+        }
+    }
+
+    // Write folder by folder, parents first.
+    let mut index = 0;
+    while index < plan.len() {
+        let folder_rel = plan[index].rel.clone();
+        let entries = std::mem::take(&mut plan[index].entries);
+        index += 1;
+        let dir = rel_path(&opts.output, &folder_rel);
+        if let Err(e) = ensure_dirs(&opts.output, &folder_rel) {
+            for (item, _) in &entries {
+                report
+                    .skipped
+                    .push(format!("{}: {e}", o.catalog.display_path(item.node().id)));
+            }
+            out.add(
+                Outcome::IncompleteRestore,
+                format!("cannot use {}: {e}", dir.display()),
+            );
+            continue;
+        }
+        let ours: HashSet<String> = journal
+            .done
+            .values()
+            .filter_map(|p| {
+                let parts: Vec<&str> = p.split('/').collect();
+                let (last, parent) = parts.split_last()?;
+                (parent.join("/") == folder_rel.join("/")).then(|| last.to_string())
+            })
+            .chain(std::iter::once(JOURNAL_DIR.to_string()))
+            .chain(std::iter::once(NAME_MAP.to_string()))
+            .collect();
+        let user: Vec<String> = fs::read_dir(&dir)
+            .map(|rd| {
+                rd.filter_map(|e| e.ok())
+                    .filter_map(|e| e.file_name().to_str().map(str::to_string))
+                    .filter(|n| {
+                        !ours.contains(n)
+                            && !n.starts_with(".drive-partial-")
+                            && !n.starts_with(".drive-probe-")
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let user_dirs: HashSet<String> = user
+            .iter()
+            .filter(|n| fs::symlink_metadata(dir.join(n)).is_ok_and(|m| m.is_dir()))
+            .map(|n| probe.key(n))
+            .collect();
+        let mut names = FolderNames::new(&probe, user);
+        let mut entries = entries;
+        entries.sort_by_key(|(item, _)| item.sort_key());
+        for (item, origin) in entries {
+            let display = o.catalog.display_path(item.node().id);
+            let (wanted, reason) = item.wanted_name();
+            let reason = match (&origin, reason) {
+                (Some(origin), r) => Some(r.map_or_else(
+                    || format!("restored from trash, originally {origin}"),
+                    |r| format!("{r}; restored from trash, originally {origin}"),
+                )),
+                (None, r) => r,
+            };
+            let mergeable =
+                matches!(item, Item::Folder { .. }) && user_dirs.contains(&probe.key(&wanted));
+            let assigned = names.assign(&wanted, reason, opts.collision, mergeable);
+            let (name, reason, overwrite) = match assigned {
+                Assigned::Write {
+                    name,
+                    reason,
+                    overwrite,
+                } => (name, reason, overwrite),
+                Assigned::SkipExisting { name } => {
+                    let is_link = fs::symlink_metadata(dir.join(&name))
+                        .is_ok_and(|m| m.file_type().is_symlink());
+                    if is_link {
+                        report.skipped.push(format!("{display}: {name} is a symbolic link in the output; the reader never follows it"));
+                    } else {
+                        report.skipped.push(format!("{display}: {name} already exists in the output; skipped by the collision policy"));
+                    }
+                    out.add(Outcome::IncompleteRestore, "entries were skipped because the output already holds entries with their names");
+                    continue;
+                }
+            };
+            let mut rel = folder_rel.clone();
+            rel.push(name.clone());
+            let rel_text = rel.join("/");
+            if reason.is_some() || origin.is_some() {
+                report.mapped.push(MapEntry {
+                    written_path: rel_text.clone(),
+                    original_name: item.node().name.clone(),
+                    reason: reason.clone().unwrap_or_default(),
+                    original_location: origin.clone(),
+                });
+            }
+            if probe.windows_rules() && rel_path(&opts.output, &rel).as_os_str().len() > 260 {
+                report.long_paths.push(rel_text.clone());
+            }
+            match &item {
+                Item::Folder { node } => {
+                    match ensure_dirs(&opts.output, &rel) {
+                        Ok(created) => {
+                            if created {
+                                report.created_folders += 1;
+                            }
+                            if !journal.done.contains_key(&item.journal_key()) {
+                                let _ = journal.mark_done(&item.journal_key(), &rel_text);
+                            }
+                        }
+                        Err(e) => {
+                            report.skipped.push(format!("{display}: {e}"));
+                            out.add(Outcome::IncompleteRestore, format!("{display}: {e}"));
+                            continue;
+                        }
+                    }
+                    // Its children form the next planned folder.
+                    let mut sub = Vec::new();
+                    collect(
+                        o,
+                        node.id,
+                        rel.clone(),
+                        opts,
+                        origin.is_some(),
+                        &mut sub,
+                        &mut report,
+                        &mut out,
+                    );
+                    plan.extend(sub);
+                }
+                Item::File { node, version, .. } => {
+                    let key = item.journal_key();
+                    if journal.done.get(&key) == Some(&rel_text)
+                        && fs::symlink_metadata(rel_path(&opts.output, &rel)).is_ok()
+                    {
+                        report.unchanged += 1;
+                        continue;
+                    }
+                    match write_file(o, opts, &mut journal, &key, &rel, node, version, overwrite) {
+                        Ok(bytes) => {
+                            report.written_files += 1;
+                            report.written_bytes += bytes;
+                        }
+                        Err(failure) => {
+                            report
+                                .skipped
+                                .push(format!("{display}: {}", failure.message));
+                            out.add(
+                                failure.outcome,
+                                format!(
+                                    "{display} (revision {}): {}",
+                                    version.revision, failure.message
+                                ),
+                            );
+                            if failure.outcome != Outcome::DestinationProblem {
+                                out.add(
+                                    Outcome::IncompleteRestore,
+                                    "some entries could not be restored",
+                                );
+                            }
+                            if opts.salvage
+                                && matches!(
+                                    failure.outcome,
+                                    Outcome::DamagedCiphertext | Outcome::MissingObjects
+                                )
+                            {
+                                if let Some(p) = salvage(o, opts, &rel, version) {
+                                    report.salvaged.push(p);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    set_folder_times(o, opts, &journal);
+
+    report.mapped.sort();
+    if let Err(e) = write_name_map(&opts.output, &report.mapped) {
+        out.add(
+            Outcome::DestinationProblem,
+            format!("cannot write the name map: {e}"),
+        );
+    }
+    if !report.skipped.is_empty() {
+        out.add(
+            Outcome::IncompleteRestore,
+            format!("{} entries were not restored", report.skipped.len()),
+        );
+    }
+    (report, out)
+}
+
+fn prepare_output(output: &Path) -> Result<(), String> {
+    match fs::symlink_metadata(output) {
+        Ok(m)
+            if m.is_dir()
+                || (m.file_type().is_symlink()
+                    && fs::metadata(output).is_ok_and(|t| t.is_dir())) =>
+        {
+            Ok(())
+        }
+        Ok(_) => Err(format!("{} exists and is not a folder", output.display())),
+        Err(_) => fs::create_dir_all(output)
+            .map_err(|e| format!("cannot create {}: {e}", output.display())),
+    }
+}
+
+fn push_file<'a>(
+    n: &'a Node,
+    opts: &RestoreOptions,
+    entries: &mut Vec<(Item<'a>, Option<String>)>,
+    origin: Option<String>,
+) {
+    let current = n.current_version();
+    if let Some(revision) = opts.version_revision {
+        if let Some(v) = n
+            .versions
+            .iter()
+            .find(|v| v.revision == revision && !v.purged)
+        {
+            let is_current = current.map(|c| c.version_id) == Some(v.version_id);
+            entries.push((
+                Item::File {
+                    node: n,
+                    version: v,
+                    current: is_current,
+                },
+                origin,
+            ));
+        }
+        return;
+    }
+    if let Some(v) = current {
+        if !v.purged {
+            entries.push((
+                Item::File {
+                    node: n,
+                    version: v,
+                    current: true,
+                },
+                origin.clone(),
+            ));
+        }
+    }
+    if !opts.current_only {
+        for v in n.retained_versions() {
+            entries.push((
+                Item::File {
+                    node: n,
+                    version: v,
+                    current: false,
+                },
+                origin.clone(),
+            ));
+        }
+    }
+}
+
+/// Adds the children of a folder as one planned folder. Names that break
+/// the vault rules are refused here, with their subtree.
+#[allow(clippy::too_many_arguments)]
+fn collect<'a>(
+    o: &'a Opened,
+    folder: Id,
+    rel: Vec<String>,
+    opts: &RestoreOptions,
+    inside_trash: bool,
+    plan: &mut Vec<PlannedFolder<'a>>,
+    report: &mut RestoreReport,
+    out: &mut Outcomes,
+) {
+    let mut entries = Vec::new();
+    for n in o.catalog.children(folder) {
+        if n.purged || (n.trashed.is_some() && !inside_trash) {
+            continue;
+        }
+        if n.is_system() && !opts.include_system {
+            continue;
+        }
+        if let Some(problem) = n.name_problem() {
+            report.skipped.push(format!(
+                "{} in {}: refused, {}",
+                n.name_text().escape_debug(),
+                o.catalog.display_path(folder),
+                problem.text()
+            ));
+            out.add(
+                Outcome::IncompleteRestore,
+                "entries with names that break the vault rules were refused",
+            );
+            continue;
+        }
+        match n.kind {
+            NodeKind::Folder => entries.push((Item::Folder { node: n }, None)),
+            NodeKind::File => push_file(n, opts, &mut entries, None),
+        }
+    }
+    plan.push(PlannedFolder { rel, entries });
+}
+
+fn rel_path(output: &Path, rel: &[String]) -> PathBuf {
+    let mut p = output.to_path_buf();
+    for c in rel {
+        p.push(c);
+    }
+    p
+}
+
+/// Creates each folder of `rel` below the output, refusing links.
+fn ensure_dirs(output: &Path, rel: &[String]) -> std::io::Result<bool> {
+    let mut p = output.to_path_buf();
+    let mut created = false;
+    for c in rel {
+        if c.is_empty() || c == "." || c == ".." || c.contains('/') || c.contains('\0') {
+            return Err(std::io::Error::other(format!(
+                "refused path component {c:?}"
+            )));
+        }
+        p.push(c);
+        created = ensure_plain_dir(&p)?;
+    }
+    Ok(created)
+}
+
+struct Failure {
+    outcome: Outcome,
+    message: String,
+}
+
+fn fail(outcome: Outcome, message: impl Into<String>) -> Failure {
+    Failure {
+        outcome,
+        message: message.into(),
+    }
+}
+
+fn io_fail(e: std::io::Error) -> Failure {
+    let outcome = Outcome::DestinationProblem;
+    fail(outcome, e.to_string())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn write_file(
+    o: &Opened,
+    opts: &RestoreOptions,
+    journal: &mut Journal,
+    key: &str,
+    rel: &[String],
+    node: &Node,
+    version: &VersionEntry,
+    overwrite: bool,
+) -> Result<u64, Failure> {
+    let m = o
+        .archive
+        .manifest(&version.manifest_digest, &o.history, version.revision)
+        .map_err(|e| {
+            let outcome = match e.kind {
+                ErrorKind::Missing => Outcome::MissingObjects,
+                _ => Outcome::DamagedCiphertext,
+            };
+            fail(outcome, e.message)
+        })?;
+    let vkey = o
+        .archive
+        .version_key(m, &o.keyring)
+        .map_err(|e| fail(Outcome::WrongKey, e.message))?;
+    let secret = m.manifest.open_secret(&vkey).map_err(|e| {
+        fail(
+            Outcome::DamagedCiphertext,
+            format!("manifest secret: {}", e.message),
+        )
+    })?;
+    let final_path = rel_path(&opts.output, rel);
+    let dir = final_path.parent().expect("files have a folder");
+    let partial = dir.join(format!(".drive-partial-{}", version.version_id.hex()));
+    if let Ok(meta) = fs::symlink_metadata(&partial) {
+        if meta.file_type().is_symlink() || !meta.is_file() {
+            return Err(fail(
+                Outcome::DestinationProblem,
+                format!("{} is not a regular file", partial.display()),
+            ));
+        }
+    }
+    let mut file = open_partial(&partial).map_err(io_fail)?;
+    let mut whole = blake3::Hasher::new();
+    // Resume: keep the durable segments that still match the manifest.
+    let mut start = 0;
+    if let Some(&(done, offset)) = journal.segments.get(key) {
+        let mut ok = true;
+        let mut expected = 0u64;
+        let mut buf = Vec::new();
+        file.seek(SeekFrom::Start(0)).map_err(io_fail)?;
+        for s in secret.segments.iter().take(done + 1) {
+            buf.resize(s.plaintext_length as usize, 0);
+            if file.read_exact(&mut buf).is_err() || Digest::of(&buf) != s.plaintext_digest {
+                ok = false;
+                break;
+            }
+            whole.update(&buf);
+            expected += s.plaintext_length;
+        }
+        if ok && expected == offset {
+            start = done + 1;
+        } else {
+            whole = blake3::Hasher::new();
+            start = 0;
+        }
+    }
+    let offset: u64 = secret
+        .segments
+        .iter()
+        .take(start)
+        .map(|s| s.plaintext_length)
+        .sum();
+    file.set_len(offset).map_err(io_fail)?;
+    file.seek(SeekFrom::Start(offset)).map_err(io_fail)?;
+    let mut written = offset;
+    for (i, (seg, s)) in m
+        .manifest
+        .segments
+        .iter()
+        .zip(&secret.segments)
+        .enumerate()
+        .skip(start)
+    {
+        let fetch = o.archive.fetch_segment(seg);
+        let bytes = match fetch.bytes {
+            Some(b) => b,
+            None if fetch.damaged.is_empty() => {
+                return Err(fail(
+                    Outcome::MissingObjects,
+                    format!("segment {i} (object {}) is in no source", seg.object_id),
+                ))
+            }
+            None => {
+                return Err(fail(
+                    Outcome::DamagedCiphertext,
+                    format!(
+                        "segment {i} (object {}) fails authentication in every source: {}",
+                        seg.object_id, fetch.damaged[0].1
+                    ),
+                ))
+            }
+        };
+        let plain = Archive::open_segment(&bytes, seg, s, &vkey).map_err(|e| {
+            fail(
+                Outcome::DamagedCiphertext,
+                format!("segment {i}: {}", e.message),
+            )
+        })?;
+        file.write_all(&plain).map_err(io_fail)?;
+        file.sync_data().map_err(io_fail)?;
+        whole.update(&plain);
+        written += plain.len() as u64;
+        journal
+            .append(&format!("seg {key} {i} {written}"))
+            .map_err(io_fail)?;
+    }
+    if Digest(*whole.finalize().as_bytes()) != secret.file_digest || written != secret.size {
+        let _ = fs::remove_file(&partial);
+        return Err(fail(
+            Outcome::DamagedCiphertext,
+            "the whole-file digest does not match the manifest",
+        ));
+    }
+    file.sync_all().map_err(io_fail)?;
+    drop(file);
+    place(&partial, &final_path, overwrite).map_err(|e| {
+        let _ = fs::remove_file(&partial);
+        io_fail(e)
+    })?;
+    set_mtime(&final_path, secret.mtime_ns);
+    if let Ok(d) = fs::File::open(dir) {
+        let _ = d.sync_all();
+    }
+    journal.mark_done(key, &rel.join("/")).map_err(io_fail)?;
+    let _ = node;
+    Ok(secret.size)
+}
+
+/// Sets the recorded modification time. A failure changes nothing else.
+fn set_mtime(path: &Path, ns: i64) {
+    let time = if ns >= 0 {
+        std::time::UNIX_EPOCH + std::time::Duration::from_nanos(ns as u64)
+    } else {
+        std::time::UNIX_EPOCH - std::time::Duration::from_nanos(ns.unsigned_abs())
+    };
+    if let Ok(f) = fs::File::open(path) {
+        let _ = f.set_times(fs::FileTimes::new().set_modified(time));
+    }
+}
+
+fn open_partial(path: &Path) -> std::io::Result<fs::File> {
+    let mut options = fs::OpenOptions::new();
+    options.read(true).write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600).custom_flags(libc_nofollow());
+    }
+    options.open(path)
+}
+
+#[cfg(target_os = "linux")]
+fn libc_nofollow() -> i32 {
+    0o400000
+}
+
+#[cfg(all(unix, not(target_os = "linux")))]
+fn libc_nofollow() -> i32 {
+    0x0100
+}
+
+/// Moves the verified partial file to its final name. Without an explicit
+/// overwrite, an existing entry is never replaced.
+fn place(partial: &Path, final_path: &Path, overwrite: bool) -> std::io::Result<()> {
+    if overwrite {
+        if let Ok(meta) = fs::symlink_metadata(final_path) {
+            if meta.is_dir() || meta.file_type().is_symlink() {
+                return Err(std::io::Error::other(format!(
+                    "{} is a folder or a link; it is not overwritten",
+                    final_path.display()
+                )));
+            }
+        }
+        return fs::rename(partial, final_path);
+    }
+    match fs::hard_link(partial, final_path) {
+        Ok(()) => fs::remove_file(partial),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(e),
+        Err(_) => {
+            // The file system has no hard links. Check, then rename.
+            if fs::symlink_metadata(final_path).is_ok() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::AlreadyExists,
+                    format!("{} exists", final_path.display()),
+                ));
+            }
+            fs::rename(partial, final_path)
+        }
+    }
+}
+
+/// Writes what can be read of a damaged version into the salvage folder,
+/// named as unverified. Missing or damaged parts are zeros.
+fn salvage(
+    o: &Opened,
+    opts: &RestoreOptions,
+    rel: &[String],
+    version: &VersionEntry,
+) -> Option<String> {
+    let m = o
+        .archive
+        .manifest(&version.manifest_digest, &o.history, version.revision)
+        .ok()?;
+    let vkey = o.archive.version_key(m, &o.keyring).ok()?;
+    let secret = m.manifest.open_secret(&vkey).ok()?;
+    let mut target = vec![SALVAGE_FOLDER.to_string()];
+    target.extend(rel[..rel.len() - 1].iter().cloned());
+    ensure_dirs(&opts.output, &target).ok()?;
+    let name = format!("{} (UNVERIFIED)", rel.last()?);
+    target.push(name);
+    let path = rel_path(&opts.output, &target);
+    let mut out = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)
+        .ok()?;
+    for (seg, s) in m.manifest.segments.iter().zip(&secret.segments) {
+        let mut plain = vec![0u8; s.plaintext_length as usize];
+        let key = drive_archive::layout::object_key(&o.archive.bootstrap.vault_id, &seg.object_id);
+        let raw = o.archive.sources.iter().find_map(|src| {
+            src.get(&key, drive_archive::crypto::MAX_SEGMENT_CIPHERTEXT + 64)
+                .ok()
+                .flatten()
+        });
+        if let Some(raw) = raw {
+            if raw.len() > drive_archive::record::HEADER_BYTES {
+                let body_end = raw.len().saturating_sub(1);
+                let ct = &raw[drive_archive::record::HEADER_BYTES..body_end];
+                let got = salvage_age(ct, &vkey);
+                let n = got.len().min(plain.len());
+                plain[..n].copy_from_slice(&got[..n]);
+            }
+        }
+        out.write_all(&plain).ok()?;
+    }
+    out.sync_all().ok()?;
+    Some(target.join("/"))
+}
+
+/// Decrypts an age file as far as it authenticates.
+fn salvage_age(ct: &[u8], key: &drive_archive::crypto::Identity) -> Vec<u8> {
+    let secret = key.secret();
+    let Ok(identity) =
+        age::secrecy::ExposeSecret::expose_secret(&secret).parse::<age::x25519::Identity>()
+    else {
+        return Vec::new();
+    };
+    let Ok(dec) = age::Decryptor::new_buffered(ct) else {
+        return Vec::new();
+    };
+    let Ok(mut reader) = dec.decrypt(std::iter::once(&identity as &dyn age::Identity)) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    let mut buf = [0u8; 65536];
+    while let Ok(n) = reader.read(&mut buf) {
+        if n == 0 {
+            break;
+        }
+        out.extend_from_slice(&buf[..n]);
+    }
+    out
+}
+
+fn set_folder_times(o: &Opened, opts: &RestoreOptions, journal: &Journal) {
+    for (key, rel) in &journal.done {
+        let Some(hex) = key.strip_prefix("dir:") else {
+            continue;
+        };
+        let Ok(id) = Id::parse_hex(hex) else { continue };
+        let Some(node) = o.catalog.nodes.get(&id) else {
+            continue;
+        };
+        if let Some(ns) = node.mtime_ns {
+            let path = opts.output.join(rel);
+            if fs::symlink_metadata(&path).is_ok_and(|m| m.is_dir()) {
+                set_mtime(&path, ns);
+            }
+        }
+    }
+}
+
+fn write_name_map(output: &Path, mapped: &[MapEntry]) -> std::io::Result<()> {
+    let path = output.join(NAME_MAP);
+    if mapped.is_empty() && fs::symlink_metadata(&path).is_err() {
+        return Ok(());
+    }
+    let mut entries: BTreeMap<String, serde_json::Value> = BTreeMap::new();
+    // Keep entries of earlier runs into the same output.
+    if let Ok(text) = fs::read_to_string(&path) {
+        if let Ok(serde_json::Value::Object(doc)) = serde_json::from_str::<serde_json::Value>(&text)
+        {
+            if let Some(serde_json::Value::Array(list)) = doc.get("entries") {
+                for e in list {
+                    if let Some(p) = e.get("writtenPath").and_then(|p| p.as_str()) {
+                        entries.insert(p.to_string(), e.clone());
+                    }
+                }
+            }
+        }
+    }
+    for m in mapped {
+        entries.insert(
+            m.written_path.clone(),
+            serde_json::json!({
+                "writtenPath": m.written_path,
+                "originalNameBase64": B64.encode(&m.original_name),
+                "originalName": String::from_utf8_lossy(&m.original_name),
+                "reason": m.reason,
+                "originalLocation": m.original_location,
+            }),
+        );
+    }
+    let doc = serde_json::json!({
+        "format": "drive-restore-name-map/1",
+        "note": "The only source for reversing a mapping. Never decode a written name from its characters.",
+        "entries": entries.into_values().collect::<Vec<_>>(),
+    });
+    let text = serde_json::to_vec_pretty(&doc).expect("json");
+    if fs::read(&path).is_ok_and(|old| old == text) {
+        return Ok(());
+    }
+    write_synced(&path, &text)
+}

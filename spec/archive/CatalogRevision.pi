@@ -1,0 +1,41 @@
+from ../keys/Grants import Grants
+from ./ArchiveRecord import ArchiveRecord
+
+export anchor CatalogRevision extends ArchiveRecord:
+    description:
+        One signed step of the history of a vault: namespace changes, version
+        changes and authority changes, chained to its predecessor. It is the
+        portable commit that offline recovery trusts.
+    recordType: revision
+    binds:
+        The vault, the revision number, the digest of the predecessor revision,
+        the operation identifiers, the reservation identifier, the signer
+        device, the access and recovery epochs and the digests of every manifest
+        it references anew, including those that a restore from trash or a
+        version restore makes current again, under one device signature.
+    readableBy:
+        Its public header by the service and storage. Its encrypted body by
+        holders of the scope catalog key and by the recovery recipient.
+    body:
+        namespace:
+            Node creations, names, parents, moves, trash, restores from trash
+            and purge markers.
+        versions:
+            Current and retained versions of each file, version restores and
+            conflict siblings.
+        authority:
+            Grants and revocations of @{Grants}, successor owner keys, recovery
+            recipient pins, storage root records and witness keys.
+        replicas: References to replica inventories and signed location records.
+        continuation:
+            When present, a declared continuation after a lost head, naming the
+            lost head digest.
+    rules:
+        + {super.rules}
+        - Revision n has exactly one predecessor, revision n minus one. The
+            first revision follows the bootstrap.
+        - A revision is valid only when its signer held a grant with the
+            capabilities for every change in it at that point of the history.
+        - Authority changes are signed by an owner device. A worker or a viewer
+            can never sign one.
+        - Two valid revisions with the same predecessor are a fork.

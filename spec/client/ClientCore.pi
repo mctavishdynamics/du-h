@@ -1,0 +1,23 @@
+from ../archive/ArchiveFormat import ArchiveFormat
+from ../catalog/CatalogMutation import CatalogMutation
+from ../publication/HistoryVerification import HistoryVerification
+from ../transfer/DownloadContract import DownloadContract
+from ../transfer/UploadContract import UploadContract
+
+export anchor ClientCore:
+    description:
+        The shared Rust library of all clients, built natively and to
+        WebAssembly, that implements the format, history verification, catalog
+        rules and transfer rules once.
+    implements:
+        - @{ArchiveFormat} writing and reading.
+        - @{HistoryVerification}.
+        - @{CatalogMutation} and name validation.
+        - The scheduling and reconciliation rules of @{UploadContract} and
+            @{DownloadContract}, with platform input and output supplied by each
+            client.
+    rules:
+        - Behaviour that differs between native and browser builds is covered by
+            shared conformance fixtures that both pass.
+        - Platform integrations stay outside it: file system, keystore,
+            credentials, codecs and accessibility.
