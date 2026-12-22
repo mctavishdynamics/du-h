@@ -155,6 +155,13 @@ fn handle(daemon: &Daemon, req: &Value, token: &str) -> Value {
             ),
             "reject" => daemon.reject(text(req, "request")?),
             "devices" => daemon.devices(),
+            "snapshot" => daemon.snapshot(),
+            "tree" => daemon.tree(
+                text(req, "change")?,
+                text(req, "path")?,
+                req["arg"].as_str(),
+            ),
+            "ls" => daemon.ls(text(req, "path")?),
             "revoke" => daemon.revoke(text(req, "device")?),
             "access-add" => daemon.access_add(
                 text(req, "name")?,

@@ -168,6 +168,20 @@ CREATE TABLE IF NOT EXISTS replicas (
     PRIMARY KEY (target_id, key)
 );
 
+-- Signed records of owner devices other than revisions and manifests:
+-- snapshots and head checkpoints, in every recovery root.
+CREATE TABLE IF NOT EXISTS extra_records (
+    vault_id BYTEA NOT NULL REFERENCES vaults(vault_id),
+    digest BYTEA NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('snapshot', 'checkpoint')),
+    number BIGINT NOT NULL,
+    record_key TEXT NOT NULL,
+    bytes BYTEA NOT NULL,
+    signer_device BYTEA NOT NULL,
+    stored_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (vault_id, digest)
+);
+
 CREATE TABLE IF NOT EXISTS devices_seen (
     vault_id BYTEA NOT NULL,
     device_id BYTEA NOT NULL,

@@ -583,6 +583,23 @@ impl RemoteStore {
         Ok(d.devices)
     }
 
+    /// Publishes a snapshot or head checkpoint of this owner device to every
+    /// recovery root.
+    pub fn put_record(&self, vault: Id, record: &[u8]) -> Result<wire::RecordStored> {
+        let body = serde_json::to_vec(&wire::PutRecord {
+            record: record.to_vec(),
+        })
+        .map_err(|e| ArchiveError::malformed(e.to_string()))?;
+        self.retrying(|| {
+            self.send(
+                "POST",
+                &Self::path(&format!("/vaults/{vault}/record-uploads")),
+                &body,
+            )
+        })
+        .map_err(Failure::into_error)
+    }
+
     /// The coverage of each storage target of the vault.
     pub fn coverage(&self, vault: Id) -> Result<wire::Coverage> {
         self.retrying(|| {

@@ -628,6 +628,65 @@ impl Daemon {
         })
     }
 
+    /// A change of the tree: mkdir, rename, move, trash or untrash. It is
+    /// one signed revision, published before the call returns.
+    pub fn tree(&self, op: &str, path: &str, arg: Option<&str>) -> Result<Value, String> {
+        self.owner_session(|s, _| {
+            let second = || arg.ok_or_else(|| format!("{op} needs a second argument"));
+            match op {
+                "mkdir" => {
+                    s.mkdir(path).map_err(|e| e.message)?;
+                }
+                "rename" => s.rename(path, second()?).map_err(|e| e.message)?,
+                "move" => s.move_to(path, second()?).map_err(|e| e.message)?,
+                "trash" => s.trash(path).map_err(|e| e.message)?,
+                "untrash" => s.restore_from_trash(path).map_err(|e| e.message)?,
+                other => return Err(format!("unknown tree operation {other}")),
+            }
+            Ok(json!({ "revision": s.head().0 }))
+        })
+    }
+
+    /// The children of a folder at the verified head, from the catalog.
+    pub fn ls(&self, path: &str) -> Result<Value, String> {
+        self.owner_session(|s, _| {
+            let id = s.resolve(path).map_err(|e| e.message)?;
+            let c = &s.catalog;
+            let entries: Vec<Value> = c
+                .children(id)
+                .into_iter()
+                .filter(|n| n.trashed.is_none() && !n.purged && !n.is_system())
+                .map(|n| {
+                    let cur = n.current_version();
+                    json!({
+                        "name": n.name_text(),
+                        "kind": if n.kind == NodeKind::Folder { "folder" } else { "file" },
+                        "versions": n.versions.iter().filter(|v| !v.purged).count(),
+                        "currentRevision": cur.map(|v| v.revision),
+                    })
+                })
+                .collect();
+            Ok(json!({ "path": path, "revision": s.head().0, "entries": entries }))
+        })
+    }
+
+    /// On an owner device: writes a snapshot of the head and a head
+    /// checkpoint to every recovery root.
+    pub fn snapshot(&self) -> Result<Value, String> {
+        self.owner_session(|s, remote| {
+            let vault = s.state.vault();
+            let snap = s.snapshot().map_err(|e| e.message)?;
+            let stored = remote.put_record(vault, &snap).map_err(|e| e.message)?;
+            let cp = remote
+                .put_record(vault, &s.checkpoint())
+                .map_err(|e| e.message)?;
+            Ok(
+                json!({ "snapshot": stored.digest, "revision": stored.number,
+                       "checkpoint": cp.digest }),
+            )
+        })
+    }
+
     pub fn revoke(&self, device: &str) -> Result<Value, String> {
         let device = Id::parse_hex(device).map_err(|e| e.message)?;
         self.owner_session(|s, _| {

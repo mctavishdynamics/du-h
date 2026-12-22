@@ -30,6 +30,10 @@ commit:
 commitStatus:
   needs: Operation identifier.
   returns: unknown, accepted, exported or visible, with the revision number.
+putRecord:
+  needs: A snapshot or head checkpoint signed by the owner device of the request, for a visible revision.
+  returns: The record stored with its exact bytes in every recovery root, read back, and later copied to every other target.
+  errors: signatureInvalid, bindingMismatch, grantDenied.
 getCoverage:
   returns: For each storage target, its role, its kind and location hint, the highest revision whose records and objects it holds, the lag behind the visible head, the objects still to copy, and the revision that a client last confirmed through an independent path, with its time.
 confirmCoverage:

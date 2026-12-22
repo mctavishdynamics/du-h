@@ -91,10 +91,21 @@ pub fn base64_url(bytes: &[u8]) -> String {
 }
 
 pub fn config_text(listen: &str, db: &str, idp: &Idp, root: &Path) -> String {
+    config_with_targets(
+        listen,
+        db,
+        idp,
+        &format!(
+            "[[targets]]\nkind = \"server-local\"\nid = \"local-1\"\nroot = \"{}\"\n",
+            root.display()
+        ),
+    )
+}
+
+pub fn config_with_targets(listen: &str, db: &str, idp: &Idp, targets: &str) -> String {
     format!(
-        "listen = \"{listen}\"\ndatabase = \"{db}\"\n\n[identity]\nissuer = \"{iss}\"\naudience = \"{AUDIENCE}\"\njwks_uri = \"{iss}/jwks\"\n\n[[targets]]\nkind = \"server-local\"\nid = \"local-1\"\nroot = \"{root}\"\n\n[limits]\nreservation_seconds = 2\npairing_seconds = 4\n",
+        "listen = \"{listen}\"\ndatabase = \"{db}\"\n\n[identity]\nissuer = \"{iss}\"\naudience = \"{AUDIENCE}\"\njwks_uri = \"{iss}/jwks\"\n\n{targets}\n[limits]\nreservation_seconds = 2\npairing_seconds = 4\n",
         iss = idp.issuer,
-        root = root.display()
     )
 }
 
@@ -198,6 +209,8 @@ impl Drop for Service {
 pub struct World {
     pub _rt: tokio::runtime::Runtime,
     pub idp: Idp,
+    /// The URL of this world's database.
+    pub db: String,
     pub dir: tempfile::TempDir,
     pub target: PathBuf,
     pub service: Service,
@@ -211,6 +224,16 @@ impl World {
     /// A world whose service has more targets, as TOML `[[targets]]`
     /// tables after the primary.
     pub fn with_targets(extra: &str) -> Option<Self> {
+        Self::build(extra, None)
+    }
+
+    /// A world with exactly these targets; `primary` is the directory that
+    /// holds the primary root, for tests that look at its files.
+    pub fn custom(targets: &str, primary: PathBuf) -> Option<Self> {
+        Self::build(targets, Some(primary))
+    }
+
+    fn build(extra: &str, primary: Option<PathBuf>) -> Option<Self> {
         let admin = admin_url()?;
         let rt = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
@@ -224,20 +247,47 @@ impl World {
         let port = free_port();
         let url = format!("http://127.0.0.1:{port}");
         let config = dir.path().join("service.toml");
-        let mut text = config_text(&format!("127.0.0.1:{port}"), &db, &idp, &target);
-        if !extra.is_empty() {
-            let at = text.find("\n[limits]").unwrap();
-            text.insert_str(at, &format!("\n{extra}"));
-        }
+        let (text, target) = match primary {
+            Some(p) => (
+                config_with_targets(&format!("127.0.0.1:{port}"), &db, &idp, extra),
+                p,
+            ),
+            None => {
+                let mut text = config_text(&format!("127.0.0.1:{port}"), &db, &idp, &target);
+                if !extra.is_empty() {
+                    let at = text.find("\n[limits]").unwrap();
+                    text.insert_str(at, &format!("\n{extra}"));
+                }
+                (text, target)
+            }
+        };
         fs::write(&config, text).unwrap();
         let service = Service::spawn(&config, &url, &dir.path().join("service.log"), "");
         Some(Self {
             _rt: rt,
             idp,
+            db: db.clone(),
             dir,
             target,
             service,
         })
+    }
+
+    /// Kills the service and drops its database: every piece of service
+    /// state is gone.
+    pub fn destroy_service_state(&mut self) {
+        self.service.stop();
+        let admin = admin_url().unwrap();
+        let name = self.db.rsplit_once('/').unwrap().1.to_string();
+        self._rt.block_on(async {
+            let pool = sqlx::PgPool::connect(&admin).await.expect("test database");
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "DROP DATABASE {name} WITH (FORCE)"
+            )))
+            .execute(&pool)
+            .await
+            .expect("drop database");
+        });
     }
 
     pub fn store(&self, subject: &str) -> RemoteStore {

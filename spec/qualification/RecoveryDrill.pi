@@ -25,4 +25,7 @@ export anchor RecoveryDrill:
         reader against the independent read path with a kit the owner selects,
         restores a sample into a temporary folder, and records the time of the
         last drill.
-    status: Not run.
+    status:
+        The automated drill runs the demonstration and the operator loss against
+        a signature-checking S3 emulator with a primary and a replica bucket. It
+        has not run on two machines or against the real provider.

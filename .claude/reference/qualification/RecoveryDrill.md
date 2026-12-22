@@ -22,4 +22,4 @@ The desktop offers the same drill to owners from settings: it runs the reader ag
 
 ## Status
 
-Not run.
+The automated drill runs the demonstration and the operator loss against a signature-checking S3 emulator with a primary and a replica bucket. It has not run on two machines or against the real provider.

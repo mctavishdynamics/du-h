@@ -14,6 +14,7 @@ pub mod devices;
 pub mod export;
 pub mod fault;
 pub mod problem;
+pub mod records;
 pub mod replicate;
 pub mod storage;
 pub mod transfer;
@@ -237,6 +238,7 @@ pub fn router(state: SharedState) -> Router {
             get(catalog::commit_status),
         )
         .route("/vaults/{vault}/coverage", get(replicate::get_coverage))
+        .route("/vaults/{vault}/record-uploads", post(records::put_record))
         .route(
             "/vaults/{vault}/coverage/confirmations",
             post(replicate::confirm_coverage),

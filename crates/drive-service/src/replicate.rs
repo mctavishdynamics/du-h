@@ -320,6 +320,34 @@ async fn advance(
     result
 }
 
+/// Copies the snapshots and checkpoints of covered revisions. A copy is
+/// idempotent, so it needs no lease.
+async fn copy_extra(
+    state: &AppState,
+    vault: Id,
+    target: &Arc<dyn StorageAdapter>,
+) -> std::result::Result<(), String> {
+    let covered: i64 = sqlx::query_scalar(
+        "SELECT coalesce((SELECT covered FROM replica_progress WHERE vault_id = $1 AND target_id = $2), 0)",
+    )
+    .bind(vault.0.as_slice())
+    .bind(target.target_id())
+    .fetch_one(&state.db)
+    .await
+    .map_err(|e| e.to_string())?;
+    for (key, bytes, digest) in
+        crate::records::pending_for(state, vault, target.target_id(), covered).await?
+    {
+        let item = Item {
+            key,
+            length: Some(bytes.len() as u64),
+            digest,
+        };
+        copy_item(state, target.as_ref(), vault, &item).await?;
+    }
+    Ok(())
+}
+
 /// Advances every vault on every target other than the primary.
 pub async fn run_once(state: &AppState) -> std::result::Result<(), String> {
     let vaults: Vec<Vec<u8>> = sqlx::query_scalar("SELECT vault_id FROM vaults ORDER BY vault_id")
@@ -331,6 +359,9 @@ pub async fn run_once(state: &AppState) -> std::result::Result<(), String> {
         let vault = Id::from_slice(&v).map_err(|e| e.message)?;
         for target in state.targets.iter().skip(1) {
             if let Err(e) = advance(state, vault, target).await {
+                first_error.get_or_insert(e);
+            }
+            if let Err(e) = copy_extra(state, vault, target).await {
                 first_error.get_or_insert(e);
             }
         }

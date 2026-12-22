@@ -430,3 +430,24 @@ pub struct ConfirmCoverage {
     pub digest: String,
     pub sampled: u64,
 }
+
+// -- putRecord ------------------------------------------------------------------
+
+/// A signed record other than a revision or manifest: a snapshot or a head
+/// checkpoint of an owner device.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PutRecord {
+    #[serde(with = "b64")]
+    pub record: Vec<u8>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecordStored {
+    pub digest: String,
+    pub key: String,
+    /// `snapshot` or `checkpoint`.
+    pub kind: String,
+    pub number: u64,
+}

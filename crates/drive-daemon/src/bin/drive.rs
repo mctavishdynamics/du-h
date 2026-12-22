@@ -107,6 +107,24 @@ enum Command {
     Devices,
     /// On an owner device: revoke a device.
     Revoke { device: String },
+    /// List a vault folder at the verified head.
+    Ls {
+        #[arg(default_value = "/")]
+        path: String,
+    },
+    /// Create a vault folder.
+    Mkdir { path: String },
+    /// Rename a vault file or folder.
+    Rename { path: String, name: String },
+    /// Move a vault file or folder into another folder.
+    Mv { path: String, folder: String },
+    /// Move a vault file or folder to the trash.
+    Trash { path: String },
+    /// Restore a file or folder from the trash, by its former path.
+    Untrash { path: String },
+    /// On an owner device: write a signed snapshot of the namespace at the
+    /// head, and a head checkpoint, to every recovery root.
+    Snapshot,
     /// The independent read paths to recovery roots, which never go
     /// through the service, and their checks.
     #[command(subcommand)]
@@ -325,6 +343,28 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             json!({"op": "reject", "request": request}),
         )?),
         Command::Devices => out(ipc::call(&paths, json!({"op": "devices"}))?),
+        Command::Snapshot => out(ipc::call(&paths, json!({"op": "snapshot"}))?),
+        Command::Ls { path } => out(ipc::call(&paths, json!({"op": "ls", "path": path}))?),
+        Command::Mkdir { path } => out(ipc::call(
+            &paths,
+            json!({"op": "tree", "change": "mkdir", "path": path}),
+        )?),
+        Command::Rename { path, name } => out(ipc::call(
+            &paths,
+            json!({"op": "tree", "change": "rename", "path": path, "arg": name}),
+        )?),
+        Command::Mv { path, folder } => out(ipc::call(
+            &paths,
+            json!({"op": "tree", "change": "move", "path": path, "arg": folder}),
+        )?),
+        Command::Trash { path } => out(ipc::call(
+            &paths,
+            json!({"op": "tree", "change": "trash", "path": path}),
+        )?),
+        Command::Untrash { path } => out(ipc::call(
+            &paths,
+            json!({"op": "tree", "change": "untrash", "path": path}),
+        )?),
         Command::Revoke { device } => out(ipc::call(
             &paths,
             json!({"op": "revoke", "device": device}),
