@@ -50,7 +50,9 @@ pub struct DeviceState {
 }
 
 pub struct Keys {
-    pub owner: SigningKey,
+    /// The owner signing key. Only an owner device holds it; a paired
+    /// device has none.
+    pub owner: Option<SigningKey>,
     pub device: SigningKey,
     pub device_unwrap: Identity,
     pub scope_access: Identity,
@@ -60,7 +62,11 @@ pub struct Keys {
 impl DeviceState {
     pub fn keys(&self) -> Result<Keys, ArchiveError> {
         Ok(Keys {
-            owner: SigningKey::from_seed(&seed(&self.owner_seed)?),
+            owner: if self.owner_seed.is_empty() {
+                None
+            } else {
+                Some(SigningKey::from_seed(&seed(&self.owner_seed)?))
+            },
             device: SigningKey::from_seed(&seed(&self.device_seed)?),
             device_unwrap: Identity::parse(&self.device_unwrap)?,
             scope_access: Identity::parse(&self.scope_access)?,

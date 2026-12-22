@@ -264,3 +264,117 @@ pub struct ProblemBody {
     #[serde(flatten)]
     pub extra: serde_json::Map<String, serde_json::Value>,
 }
+
+// -- Devices ------------------------------------------------------------------
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreatePairing {
+    /// The vault, or none for the one vault of the account.
+    #[serde(default)]
+    pub vault_id: Option<String>,
+    pub device_id: String,
+    /// The Ed25519 signing key of the new device, hex.
+    pub signing_key: String,
+    /// The age recipient of the unwrap key of the new device.
+    pub unwrap_recipient: String,
+    pub platform: String,
+    pub capabilities: u64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PairingCreated {
+    pub request_id: String,
+    pub vault_id: String,
+    /// Seconds since the Unix epoch.
+    pub expires_at: u64,
+    #[serde(with = "b64")]
+    pub bootstrap: Vec<u8>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PairingInfo {
+    pub request_id: String,
+    pub vault_id: String,
+    pub device_id: String,
+    pub signing_key: String,
+    pub unwrap_recipient: String,
+    pub platform: String,
+    pub capabilities: u64,
+    /// pending, approved, rejected or expired.
+    pub state: String,
+    pub expires_at: u64,
+    /// For the new device after approval.
+    #[serde(default)]
+    pub grant_id: Option<String>,
+    #[serde(default)]
+    pub access_epoch: Option<u64>,
+    /// Base64 of the envelope, for the new device after approval.
+    #[serde(default)]
+    pub envelope: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Pairings {
+    pub pairings: Vec<PairingInfo>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DecidePairing {
+    /// approve or reject.
+    pub decision: String,
+    #[serde(default)]
+    pub grant_id: Option<String>,
+    #[serde(default)]
+    pub access_epoch: Option<u64>,
+    /// Base64 of the envelope of the scope access key for the new device.
+    #[serde(default)]
+    pub envelope: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PairingDecided {
+    pub state: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceEnvelope {
+    pub grant_id: String,
+    pub access_epoch: u64,
+    #[serde(with = "b64")]
+    pub envelope: Vec<u8>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Envelopes {
+    pub envelopes: Vec<DeviceEnvelope>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceInfo {
+    pub device_id: String,
+    pub grant_id: String,
+    pub scope_id: String,
+    pub capabilities: u64,
+    pub access_epoch: u64,
+    /// current or revoked.
+    pub state: String,
+    /// The label, encrypted for the catalog key.
+    #[serde(with = "b64")]
+    pub label: Vec<u8>,
+    pub last_seen: Option<u64>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Devices {
+    pub devices: Vec<DeviceInfo>,
+}

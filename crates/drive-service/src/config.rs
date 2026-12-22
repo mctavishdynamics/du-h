@@ -98,6 +98,10 @@ pub struct Limits {
     pub transfer_budget_bytes: u64,
     /// How far a device signature time may be from the service clock.
     pub signature_skew_seconds: u64,
+    /// The lifetime of a pairing request.
+    pub pairing_seconds: u64,
+    /// The pending pairing requests that one vault may have.
+    pub pending_pairings: u64,
 }
 
 impl Default for Limits {
@@ -108,6 +112,8 @@ impl Default for Limits {
             paused_upload_grace_days: 30,
             transfer_budget_bytes: 1024 * 1024 * 1024,
             signature_skew_seconds: 300,
+            pairing_seconds: 600,
+            pending_pairings: 8,
         }
     }
 }

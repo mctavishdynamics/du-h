@@ -3,12 +3,14 @@
 //! content, names or previews.
 //!
 //! This build has the relay route, publication with its export to the
-//! recovery roots, and the storage adapter for server-local disks and S3.
+//! recovery roots, the relay of device pairing, and the storage adapter
+//! for server-local disks and S3.
 
 pub mod auth;
 pub mod catalog;
 pub mod config;
 pub mod db;
+pub mod devices;
 pub mod export;
 pub mod fault;
 pub mod problem;
@@ -231,6 +233,15 @@ pub fn router(state: SharedState) -> Router {
             "/uploads/{session}/segments/{index}",
             put(transfer::put_segment).layer(DefaultBodyLimit::max(segment_limit)),
         )
+        .route("/pairings", post(devices::create_pairing))
+        .route("/pairings/{request}", get(devices::get_pairing))
+        .route(
+            "/pairings/{request}/decision",
+            post(devices::decide_pairing),
+        )
+        .route("/vaults/{vault}/pairings", get(devices::list_pairings))
+        .route("/vaults/{vault}/envelopes", get(devices::get_envelopes))
+        .route("/vaults/{vault}/devices", get(devices::list_devices))
         .route("/uploads/{session}/receipts", get(transfer::query_receipts))
         .route("/uploads/{session}/manifest", post(transfer::put_manifest))
         .route("/uploads/{session}/cancel", post(transfer::cancel_upload))

@@ -120,6 +120,30 @@ CREATE TABLE IF NOT EXISTS device_nonces (
     expires_at TIMESTAMPTZ NOT NULL,
     PRIMARY KEY (device_id, nonce)
 );
+
+CREATE TABLE IF NOT EXISTS pairings (
+    request_id BYTEA PRIMARY KEY,
+    vault_id BYTEA NOT NULL REFERENCES vaults(vault_id),
+    device_id BYTEA NOT NULL,
+    signing_key BYTEA NOT NULL,
+    unwrap_recipient TEXT NOT NULL,
+    platform TEXT NOT NULL,
+    capabilities BIGINT NOT NULL,
+    state TEXT NOT NULL CHECK (state IN ('pending', 'approved', 'rejected')),
+    expires_at TIMESTAMPTZ NOT NULL,
+    decided_at TIMESTAMPTZ,
+    grant_id BYTEA,
+    access_epoch BIGINT,
+    envelope BYTEA
+);
+CREATE INDEX IF NOT EXISTS pairings_by_vault ON pairings (vault_id, state);
+
+CREATE TABLE IF NOT EXISTS devices_seen (
+    vault_id BYTEA NOT NULL,
+    device_id BYTEA NOT NULL,
+    last_seen TIMESTAMPTZ NOT NULL,
+    PRIMARY KEY (vault_id, device_id)
+);
 "#;
 
 pub async fn connect(url: &str) -> Result<PgPool, String> {

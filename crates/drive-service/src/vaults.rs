@@ -194,10 +194,18 @@ pub async fn authorize(
             .await
         {
             Ok(()) => {
+                sqlx::query(
+                    "INSERT INTO devices_seen (vault_id, device_id, last_seen) VALUES ($1, $2, now()) \
+                     ON CONFLICT (vault_id, device_id) DO UPDATE SET last_seen = now()",
+                )
+                .bind(index.vault.0.as_slice())
+                .bind(claim.device.0.as_slice())
+                .execute(&state.db)
+                .await?;
                 return Ok(Authorized {
                     account,
                     device: claim.device,
-                })
+                });
             }
             Err(e) => last = e,
         }

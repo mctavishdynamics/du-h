@@ -5,6 +5,7 @@
 //! The writer authenticates the head that it sees before each change and
 //! refuses a head that does not extend the head that it verified last.
 
+pub mod pairing;
 pub mod recovery;
 pub mod session;
 pub mod stage;

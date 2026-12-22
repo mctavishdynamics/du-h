@@ -366,6 +366,39 @@ impl Session {
         staged: &[StagedVersion],
         continuation: Option<Continuation>,
     ) -> Result<u64> {
+        self.commit_full(
+            predecessor_number,
+            predecessor,
+            operations,
+            staged,
+            continuation,
+            Vec::new(),
+        )
+    }
+
+    /// Signs the authority changes with the owner key and commits them in
+    /// one revision on the current head. Only an owner device can.
+    pub fn commit_authority(&mut self, changes: Vec<AuthorityChange>) -> Result<u64> {
+        let owner = self.keys.owner.as_ref().ok_or_else(|| {
+            ArchiveError::auth("only an owner device signs grants and revocations")
+        })?;
+        let authority = changes
+            .into_iter()
+            .map(|c| SignedAuthority::sign(c, owner))
+            .collect();
+        let (number, digest) = self.head();
+        self.commit_full(number, digest, Vec::new(), &[], None, authority)
+    }
+
+    fn commit_full(
+        &mut self,
+        predecessor_number: u64,
+        predecessor: Digest,
+        operations: Vec<Operation>,
+        staged: &[StagedVersion],
+        continuation: Option<Continuation>,
+        authority: Vec<SignedAuthority>,
+    ) -> Result<u64> {
         let vault = self.state.vault();
         let versions: Vec<Id> = operations
             .iter()
@@ -381,6 +414,7 @@ impl Session {
             operations,
             staged,
             continuation,
+            authority,
             &reservation,
             &self.keys.device,
             self.state.device(),
@@ -409,6 +443,7 @@ impl Session {
             operations,
             staged,
             continuation,
+            Vec::new(),
             &Reservation::local(),
             signer,
             signer_device,
@@ -424,6 +459,7 @@ impl Session {
         operations: Vec<Operation>,
         staged: &[StagedVersion],
         continuation: Option<Continuation>,
+        authority: Vec<SignedAuthority>,
         reservation: &Reservation,
         signer: &SigningKey,
         signer_device: Id,
@@ -454,7 +490,7 @@ impl Session {
             access_epoch: self.state.access_epoch,
             recovery_epoch: self.state.recovery_epoch,
             manifest_digests,
-            authority: Vec::new(),
+            authority,
             catalog_keys: Vec::new(),
             continuation,
             created_at: (self.clock)(),

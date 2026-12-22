@@ -710,7 +710,7 @@ fn history_damage_cases(out: &Path, base: &Base, cases: &mut Vec<Value>) -> Resu
     )?;
     granting.authority = vec![SignedAuthority::sign(
         AuthorityChange::Grant(grant),
-        &s.keys.owner,
+        s.keys.owner.as_ref().expect("an owner device"),
     )];
     let granting = granting.seal(&s.keys.device);
     s.store.put(&layout::new_record_key(&vault), &granting)?;

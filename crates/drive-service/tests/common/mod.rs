@@ -1,0 +1,373 @@
+#![allow(dead_code)]
+//! The test world of the service: a real PostgreSQL, a mock identity
+//! provider and the service as a child process. The tests run when
+//! `DRIVE_TEST_DATABASE_URL` names a database that may create databases,
+//! such as `postgres://postgres:dev@127.0.0.1:55432/postgres`; each test
+//! uses a fresh database. A mock identity provider signs the account
+//! sessions.
+
+use std::fs;
+use std::net::TcpListener as StdListener;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use drive_archive::crypto::SigningKey;
+use drive_archive::model::{OpKind, Operation};
+use drive_archive::Id;
+use drive_client::{create_vault, Session};
+use drive_remote::{Backoff, Failure, RemoteStore, VaultStore};
+use jsonwebtoken::{encode, Algorithm, EncodingKey, Header};
+use serde_json::json;
+
+pub const AUDIENCE: &str = "drive-test";
+
+pub fn admin_url() -> Option<String> {
+    std::env::var("DRIVE_TEST_DATABASE_URL").ok()
+}
+
+/// A fresh database on the test server.
+pub fn fresh_database(rt: &tokio::runtime::Runtime, admin: &str) -> String {
+    let name = format!("drive_test_{}", Id::random().hex());
+    rt.block_on(async {
+        let pool = sqlx::PgPool::connect(admin).await.expect("test database");
+        sqlx::query(&format!("CREATE DATABASE {name}"))
+            .execute(&pool)
+            .await
+            .expect("create database");
+    });
+    let base = admin.rsplit_once('/').expect("a database URL").0;
+    format!("{base}/{name}")
+}
+
+/// An identity provider that serves one Ed25519 key and signs tokens.
+pub struct Idp {
+    pub issuer: String,
+    pub key: SigningKey,
+}
+
+impl Idp {
+    pub fn start(rt: &tokio::runtime::Runtime) -> Self {
+        let key = SigningKey::generate();
+        let listener = StdListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let x = base64_url(&key.public());
+        let jwks = json!({"keys": [{"kty": "OKP", "crv": "Ed25519", "x": x, "kid": "k1", "alg": "EdDSA", "use": "sig"}]});
+        rt.spawn(async move {
+            let app = axum::Router::new().route(
+                "/jwks",
+                axum::routing::get(move || {
+                    let j = jwks.clone();
+                    async move { axum::Json(j) }
+                }),
+            );
+            let listener = tokio::net::TcpListener::from_std(listener).unwrap();
+            axum::serve(listener, app).await.unwrap();
+        });
+        Self {
+            issuer: format!("http://{addr}"),
+            key,
+        }
+    }
+
+    pub fn token(&self, subject: &str) -> String {
+        // PKCS#8 v1 of an Ed25519 seed.
+        let mut der = hex::decode("302e020100300506032b657004220420").unwrap();
+        der.extend_from_slice(&*self.key.seed());
+        let mut header = Header::new(Algorithm::EdDSA);
+        header.kid = Some("k1".into());
+        let now = drive_service::now();
+        let claims = json!({"iss": self.issuer, "sub": subject, "aud": AUDIENCE, "iat": now, "exp": now + 3600});
+        encode(&header, &claims, &EncodingKey::from_ed_der(&der)).unwrap()
+    }
+}
+
+pub fn base64_url(bytes: &[u8]) -> String {
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    use base64::Engine;
+    URL_SAFE_NO_PAD.encode(bytes)
+}
+
+pub fn config_text(listen: &str, db: &str, idp: &Idp, root: &Path) -> String {
+    format!(
+        "listen = \"{listen}\"\ndatabase = \"{db}\"\n\n[identity]\nissuer = \"{iss}\"\naudience = \"{AUDIENCE}\"\njwks_uri = \"{iss}/jwks\"\n\n[[targets]]\nkind = \"server-local\"\nid = \"local-1\"\nroot = \"{root}\"\n\n[limits]\nreservation_seconds = 2\npairing_seconds = 4\n",
+        iss = idp.issuer,
+        root = root.display()
+    )
+}
+
+pub fn free_port() -> u16 {
+    StdListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
+}
+
+/// The service as a child process, so that a test can kill it.
+pub struct Service {
+    pub child: Child,
+    pub url: String,
+    pub config: PathBuf,
+    pub log: PathBuf,
+}
+
+impl Service {
+    pub fn spawn(config: &Path, url: &str, log: &Path, faults: &str) -> Self {
+        let out = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(log)
+            .unwrap();
+        let child = Command::new(env!("CARGO_BIN_EXE_drive-service"))
+            .arg("--config")
+            .arg(config)
+            .env("DRIVE_FAULT_POINTS", faults)
+            .env("RUST_LOG", "warn")
+            .stdout(Stdio::null())
+            .stderr(out)
+            .spawn()
+            .expect("the service binary");
+        let s = Self {
+            child,
+            url: url.into(),
+            config: config.into(),
+            log: log.into(),
+        };
+        s.wait_ready();
+        s
+    }
+
+    pub fn wait_ready(&self) {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while Instant::now() < deadline {
+            if ureq::get(&format!("{}/healthz", self.url)).call().is_ok() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        panic!(
+            "the service did not start:\n{}",
+            fs::read_to_string(&self.log).unwrap_or_default()
+        );
+    }
+
+    /// Waits until the process ended by itself, at a fault point.
+    pub fn expect_exit(&mut self) -> i32 {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            if let Some(status) = self.child.try_wait().unwrap() {
+                return status.code().unwrap_or(-1);
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the service did not stop at the fault point"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    pub fn restart(&mut self, faults: &str) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        *self = Service::spawn(
+            &self.config.clone(),
+            &self.url.clone(),
+            &self.log.clone(),
+            faults,
+        );
+    }
+}
+
+impl Drop for Service {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// One test: a database, an identity provider, a service and a target.
+pub struct World {
+    pub _rt: tokio::runtime::Runtime,
+    pub idp: Idp,
+    pub dir: tempfile::TempDir,
+    pub target: PathBuf,
+    pub service: Service,
+}
+
+impl World {
+    pub fn new() -> Option<Self> {
+        let admin = admin_url()?;
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        let db = fresh_database(&rt, &admin);
+        let idp = Idp::start(&rt);
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("target");
+        let port = free_port();
+        let url = format!("http://127.0.0.1:{port}");
+        let config = dir.path().join("service.toml");
+        fs::write(
+            &config,
+            config_text(&format!("127.0.0.1:{port}"), &db, &idp, &target),
+        )
+        .unwrap();
+        let service = Service::spawn(&config, &url, &dir.path().join("service.log"), "");
+        Some(Self {
+            _rt: rt,
+            idp,
+            dir,
+            target,
+            service,
+        })
+    }
+
+    pub fn store(&self, subject: &str) -> RemoteStore {
+        let mut s = RemoteStore::new(&self.service.url, &self.idp.token(subject));
+        s.backoff = Backoff {
+            base: Duration::from_millis(50),
+            cap: Duration::from_millis(500),
+            attempts: 3,
+        };
+        s
+    }
+}
+
+pub fn clock() -> u64 {
+    drive_service::now()
+}
+
+/// Creates a vault through the service and opens a session of its device.
+pub fn new_vault(w: &World) -> (Session, drive_archive::kit::Kit, Id) {
+    let created = create_vault(&w.store("owner"), "test device", clock).expect("vault creation");
+    let state = created.state;
+    let vault = state.vault();
+    let seed: [u8; 32] = hex::decode(&state.device_seed).unwrap().try_into().unwrap();
+    let store = VaultStore {
+        remote: w.store("owner").with_device(state.device(), &seed),
+        vault,
+    };
+    let mut session = Session::open(Arc::new(store), state, clock).expect("open session");
+    session.segment_bytes = 1024 * 1024;
+    session.window_bytes = 64 * 1024;
+    (session, created.kit, vault)
+}
+
+/// A store of the vault's device, for raw requests.
+pub fn device_store(w: &World, session: &Session) -> RemoteStore {
+    let seed: [u8; 32] = hex::decode(&session.state.device_seed)
+        .unwrap()
+        .try_into()
+        .unwrap();
+    w.store("owner").with_device(session.state.device(), &seed)
+}
+
+pub fn add_file(session: &mut Session, name: &str, data: &[u8]) {
+    let staged = session
+        .stage_bytes(data, 1_700_000_000_000_000_000, name)
+        .expect("stage");
+    let id = Id::random();
+    let mut op = Operation::new(OpKind::CreateFile, id);
+    op.parent_id = Some(session.state.root());
+    op.name = Some(name.as_bytes().to_vec());
+    op.version_id = Some(staged.version_id);
+    op.manifest_digest = Some(staged.manifest_digest);
+    session.commit(vec![op], &[staged]).expect("commit");
+}
+
+pub fn sample(len: usize, marker: &str) -> Vec<u8> {
+    let mut out = Vec::with_capacity(len);
+    let mut x: u32 = 7;
+    while out.len() < len {
+        out.extend_from_slice(marker.as_bytes());
+        for _ in 0..61 {
+            x = x.wrapping_mul(1_103_515_245).wrapping_add(12345);
+            out.push((x >> 16) as u8);
+        }
+    }
+    out.truncate(len);
+    out
+}
+
+pub fn reader() -> PathBuf {
+    let dir = Path::new(env!("CARGO_BIN_EXE_drive-service"))
+        .parent()
+        .unwrap()
+        .to_path_buf();
+    let bin = dir.join("drive-recover");
+    if !bin.exists() {
+        let status = Command::new(env!("CARGO"))
+            .args([
+                "build",
+                "-q",
+                "-p",
+                "drive-recover",
+                "--bin",
+                "drive-recover",
+            ])
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
+    bin
+}
+
+/// Restores the vault from the recovery root alone, with the kit, and
+/// returns the restored bytes of `name`.
+pub fn restore_from_root(w: &World, kit: &drive_archive::kit::Kit, name: &str) -> Vec<u8> {
+    let kit_path = w
+        .dir
+        .path()
+        .join(format!("vault-{}.kit", Id::random().hex()));
+    fs::write(&kit_path, kit.render(None, None)).unwrap();
+    let out = w.dir.path().join(format!("restore-{}", Id::random().hex()));
+    let result = Command::new(reader())
+        .arg("restore")
+        .arg("--key-file")
+        .arg(&kit_path)
+        .arg("--source")
+        .arg(&w.target)
+        .arg("--output")
+        .arg(&out)
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "the reader failed: {}{}",
+        String::from_utf8_lossy(&result.stdout),
+        String::from_utf8_lossy(&result.stderr)
+    );
+    fs::read(out.join(name)).expect("restored file")
+}
+
+pub fn every_stored_byte(root: &Path) -> Vec<u8> {
+    let mut all = Vec::new();
+    pub fn walk(dir: &Path, all: &mut Vec<u8>) {
+        for e in fs::read_dir(dir).unwrap() {
+            let p = e.unwrap().path();
+            if p.is_dir() {
+                walk(&p, all);
+            } else {
+                all.extend(fs::read(&p).unwrap());
+            }
+        }
+    }
+    walk(root, &mut all);
+    all
+}
+
+pub fn contains(hay: &[u8], needle: &[u8]) -> bool {
+    hay.windows(needle.len()).any(|w| w == needle)
+}
+
+pub fn problem_code<T: std::fmt::Debug>(r: Result<T, Failure>) -> String {
+    match r {
+        Err(Failure::Problem(p)) => p.code,
+        other => panic!("expected a problem, got {other:?}"),
+    }
+}

@@ -524,6 +524,81 @@ impl Store for RemoteStore {
     }
 }
 
+/// The device protocol.
+impl RemoteStore {
+    /// Posts the pairing request of a new device. The store must sign as
+    /// that device, with the key of the request.
+    pub fn create_pairing(&self, req: &wire::CreatePairing) -> Result<wire::PairingCreated> {
+        self.json("POST", &Self::path("/pairings"), req)
+            .map_err(Failure::into_error)
+    }
+
+    pub fn get_pairing(&self, request: Id) -> Result<wire::PairingInfo> {
+        self.retrying(|| self.send("GET", &Self::path(&format!("/pairings/{request}")), &[]))
+            .map_err(Failure::into_error)
+    }
+
+    pub fn list_pairings(&self, vault: Id) -> Result<Vec<wire::PairingInfo>> {
+        let p: wire::Pairings = self
+            .retrying(|| {
+                self.send(
+                    "GET",
+                    &Self::path(&format!("/vaults/{vault}/pairings")),
+                    &[],
+                )
+            })
+            .map_err(Failure::into_error)?;
+        Ok(p.pairings)
+    }
+
+    /// Relays the decision of an owner device. A second decision fails.
+    pub fn decide_pairing(&self, request: Id, decision: &wire::DecidePairing) -> Result<String> {
+        let d: wire::PairingDecided = self
+            .json(
+                "POST",
+                &Self::path(&format!("/pairings/{request}/decision")),
+                decision,
+            )
+            .map_err(Failure::into_error)?;
+        Ok(d.state)
+    }
+
+    pub fn envelopes(&self, vault: Id) -> Result<Vec<wire::DeviceEnvelope>> {
+        let e: wire::Envelopes = self
+            .retrying(|| {
+                self.send(
+                    "GET",
+                    &Self::path(&format!("/vaults/{vault}/envelopes")),
+                    &[],
+                )
+            })
+            .map_err(Failure::into_error)?;
+        Ok(e.envelopes)
+    }
+
+    pub fn devices(&self, vault: Id) -> Result<Vec<wire::DeviceInfo>> {
+        let d: wire::Devices = self
+            .retrying(|| self.send("GET", &Self::path(&format!("/vaults/{vault}/devices")), &[]))
+            .map_err(Failure::into_error)?;
+        Ok(d.devices)
+    }
+}
+
+/// Converts a pairing request of the service for the client core.
+pub fn pairing_request(info: &wire::PairingInfo) -> Result<drive_client::pairing::PairingRequest> {
+    Ok(drive_client::pairing::PairingRequest {
+        request_id: Id::parse_hex(&info.request_id)?,
+        vault_id: Id::parse_hex(&info.vault_id)?,
+        device_id: Id::parse_hex(&info.device_id)?,
+        signing_key: hex::decode(&info.signing_key)
+            .ok()
+            .and_then(|b| b.try_into().ok())
+            .ok_or_else(|| ArchiveError::malformed("the request signing key"))?,
+        unwrap_recipient: info.unwrap_recipient.clone(),
+        capabilities: info.capabilities,
+    })
+}
+
 impl RemoteStore {
     /// A reader of the vault through the service.
     pub fn source_of(&self, vault: Id) -> Result<Box<dyn Source>> {
