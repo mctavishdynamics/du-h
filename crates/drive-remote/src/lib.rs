@@ -582,6 +582,36 @@ impl RemoteStore {
             .map_err(Failure::into_error)?;
         Ok(d.devices)
     }
+
+    /// The coverage of each storage target of the vault.
+    pub fn coverage(&self, vault: Id) -> Result<wire::Coverage> {
+        self.retrying(|| {
+            self.send(
+                "GET",
+                &Self::path(&format!("/vaults/{vault}/coverage")),
+                &[],
+            )
+        })
+        .map_err(Failure::into_error)
+    }
+
+    /// Records what this device found in a root through its own read path.
+    pub fn confirm_coverage(
+        &self,
+        vault: Id,
+        confirm: &wire::ConfirmCoverage,
+    ) -> Result<wire::Coverage> {
+        let body =
+            serde_json::to_vec(confirm).map_err(|e| ArchiveError::malformed(e.to_string()))?;
+        self.retrying(|| {
+            self.send(
+                "POST",
+                &Self::path(&format!("/vaults/{vault}/coverage/confirmations")),
+                &body,
+            )
+        })
+        .map_err(Failure::into_error)
+    }
 }
 
 /// Converts a pairing request of the service for the client core.

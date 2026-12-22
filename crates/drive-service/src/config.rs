@@ -13,7 +13,8 @@ pub struct Config {
     /// The PostgreSQL connection string, or the file that holds it.
     pub database: Secret,
     pub identity: Identity,
-    /// The storage targets. Every target holds a recovery root in v1.
+    /// The storage targets. The first is the primary; every target that is
+    /// not a replica is a recovery root of publication.
     pub targets: Vec<Target>,
     #[serde(default)]
     pub limits: Limits,
@@ -59,7 +60,13 @@ pub struct Identity {
 #[serde(deny_unknown_fields, tag = "kind", rename_all = "kebab-case")]
 pub enum Target {
     /// A directory on the server.
-    ServerLocal { id: String, root: PathBuf },
+    ServerLocal {
+        id: String,
+        root: PathBuf,
+        /// An asynchronous replica: never a recovery root of publication.
+        #[serde(default)]
+        replica: bool,
+    },
     /// A private S3-compatible bucket.
     S3 {
         id: String,
@@ -74,6 +81,9 @@ pub enum Target {
         /// capability report shows.
         #[serde(default)]
         conditional_writes: bool,
+        /// An asynchronous replica: never a recovery root of publication.
+        #[serde(default)]
+        replica: bool,
     },
 }
 
@@ -81,6 +91,12 @@ impl Target {
     pub fn id(&self) -> &str {
         match self {
             Target::ServerLocal { id, .. } | Target::S3 { id, .. } => id,
+        }
+    }
+
+    pub fn replica(&self) -> bool {
+        match self {
+            Target::ServerLocal { replica, .. } | Target::S3 { replica, .. } => *replica,
         }
     }
 }
@@ -126,6 +142,9 @@ impl Config {
             toml::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
         if config.targets.is_empty() {
             return Err("the configuration names no storage target".into());
+        }
+        if config.targets[0].replica() {
+            return Err("the first storage target is the primary and cannot be a replica".into());
         }
         let mut ids: Vec<&str> = config.targets.iter().map(Target::id).collect();
         ids.sort();

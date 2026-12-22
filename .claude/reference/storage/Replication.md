@@ -9,6 +9,8 @@ How ciphertext and recovery records are copied and moved between targets and fai
 - Copy ciphertext objects first and verify each exact copy, then the recovery records, then a complete checkpoint of coverage.
 - The replica is discoverable from its own root without the primary, through its [ReplicaInventory](../archive/ReplicaInventory.md#replica-inventory).
 - Restoration is tested with the whole primary location missing.
+- The first target is the primary: the relay stores objects and manifests there, and every recovery root receives each revision before it is visible. Every other target then receives, in revision order and after visibility, the objects and manifests that each revision references, then its record, each verified by a read back. Its coverage is the highest revision copied this way.
+- A target marked as a replica is not a recovery root of publication: publication never waits for it, and it receives a revision only after the revision's objects.
 
 ## Move
 

@@ -14,6 +14,7 @@ pub mod devices;
 pub mod export;
 pub mod fault;
 pub mod problem;
+pub mod replicate;
 pub mod storage;
 pub mod transfer;
 pub mod vaults;
@@ -117,6 +118,12 @@ pub struct AppState {
     pub oidc: auth::Oidc,
     /// The storage targets; the first is the primary target of objects.
     pub targets: Vec<Arc<dyn StorageAdapter>>,
+    /// For each target, whether it is an asynchronous replica.
+    pub replica: Vec<bool>,
+    /// The recovery roots of publication: every target that is not a
+    /// replica, the primary first.
+    pub roots: Vec<Arc<dyn StorageAdapter>>,
+    pub replicate_notify: Notify,
     pub limits: Limits,
     pub vaults: vaults::Vaults,
     pub export_notify: Notify,
@@ -142,17 +149,21 @@ pub async fn start(config: &Config) -> Result<SharedState, String> {
         .iter()
         .map(storage::open)
         .collect::<Result<Vec<_>, _>>()?;
-    if targets.len() > 1 {
-        tracing::warn!(
-            "objects go to the primary target {}; replication to the other targets is not built yet",
-            targets[0].target_id()
-        );
-    }
+    let replica: Vec<bool> = config.targets.iter().map(|t| t.replica()).collect();
+    let roots = targets
+        .iter()
+        .zip(&replica)
+        .filter(|(_, r)| !**r)
+        .map(|(t, _)| t.clone())
+        .collect();
     let budget = (config.limits.transfer_budget_bytes / 1024).max(1) as usize;
     let state = Arc::new(AppState {
         db,
         oidc: auth::Oidc::new(config.identity.clone()),
         targets,
+        replica,
+        roots,
+        replicate_notify: Notify::new(),
         limits: config.limits.clone(),
         vaults: vaults::Vaults::default(),
         export_notify: Notify::new(),
@@ -160,6 +171,7 @@ pub async fn start(config: &Config) -> Result<SharedState, String> {
         writes: Writes::default(),
     });
     export::reconcile(&state).await?;
+    replicate::reconcile(&state).await?;
     Ok(state)
 }
 
@@ -224,6 +236,11 @@ pub fn router(state: SharedState) -> Router {
             "/vaults/{vault}/commits/{operation}",
             get(catalog::commit_status),
         )
+        .route("/vaults/{vault}/coverage", get(replicate::get_coverage))
+        .route(
+            "/vaults/{vault}/coverage/confirmations",
+            post(replicate::confirm_coverage),
+        )
         .route("/vaults/{vault}/uploads", post(transfer::start_upload))
         .route(
             "/vaults/{vault}/objects/{object}",
@@ -257,6 +274,7 @@ pub fn router(state: SharedState) -> Router {
 pub async fn serve(config: Config) -> Result<(), String> {
     let state = start(&config).await?;
     tokio::spawn(export::worker(state.clone()));
+    tokio::spawn(replicate::worker(state.clone()));
     let listener = tokio::net::TcpListener::bind(&config.listen)
         .await
         .map_err(|e| format!("cannot listen on {}: {e}", config.listen))?;

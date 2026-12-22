@@ -205,6 +205,12 @@ pub struct World {
 
 impl World {
     pub fn new() -> Option<Self> {
+        Self::with_targets("")
+    }
+
+    /// A world whose service has more targets, as TOML `[[targets]]`
+    /// tables after the primary.
+    pub fn with_targets(extra: &str) -> Option<Self> {
         let admin = admin_url()?;
         let rt = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
@@ -218,11 +224,12 @@ impl World {
         let port = free_port();
         let url = format!("http://127.0.0.1:{port}");
         let config = dir.path().join("service.toml");
-        fs::write(
-            &config,
-            config_text(&format!("127.0.0.1:{port}"), &db, &idp, &target),
-        )
-        .unwrap();
+        let mut text = config_text(&format!("127.0.0.1:{port}"), &db, &idp, &target);
+        if !extra.is_empty() {
+            let at = text.find("\n[limits]").unwrap();
+            text.insert_str(at, &format!("\n{extra}"));
+        }
+        fs::write(&config, text).unwrap();
         let service = Service::spawn(&config, &url, &dir.path().join("service.log"), "");
         Some(Self {
             _rt: rt,
@@ -497,4 +504,86 @@ pub fn restore_all(w: &World, kit_path: &Path) -> PathBuf {
         String::from_utf8_lossy(&result.stderr)
     );
     out
+}
+
+/// A signature-checking S3 server (s3s-fs) for tests, when DRIVE_TEST_S3FS
+/// names its binary. Each bucket is a directory below `root`.
+pub struct S3Server {
+    child: Child,
+    pub endpoint: String,
+    pub root: PathBuf,
+    pub credentials: PathBuf,
+}
+
+pub const S3_ACCESS: &str = "AKDRIVETEST";
+pub const S3_SECRET: &str = "drive/test+secret";
+
+impl S3Server {
+    pub fn start(dir: &Path) -> Option<Self> {
+        let bin = std::env::var("DRIVE_TEST_S3FS").ok()?;
+        let root = dir.join("s3");
+        fs::create_dir_all(&root).unwrap();
+        let credentials = dir.join("aws-credentials");
+        fs::write(
+            &credentials,
+            format!(
+                "[drill]\naws_access_key_id = {S3_ACCESS}\naws_secret_access_key = {S3_SECRET}\n"
+            ),
+        )
+        .unwrap();
+        let port = free_port();
+        let child = Command::new(bin)
+            .args(["--host", "127.0.0.1", "--port", &port.to_string()])
+            .args(["--access-key", S3_ACCESS, "--secret-key", S3_SECRET])
+            .arg(&root)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("start s3s-fs");
+        for _ in 0..200 {
+            if std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        Some(Self {
+            child,
+            endpoint: format!("http://127.0.0.1:{port}"),
+            root,
+            credentials,
+        })
+    }
+
+    /// Creates a bucket and returns its directory.
+    pub fn bucket(&self, name: &str) -> PathBuf {
+        let dir = self.root.join(name);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// A `[[targets]]` table for the service.
+    pub fn target(&self, id: &str, bucket: &str, prefix: &str, replica: bool) -> String {
+        self.bucket(bucket);
+        format!(
+            "[[targets]]\nkind = \"s3\"\nid = \"{id}\"\nendpoint = \"{}\"\nregion = \"us-east-1\"\nbucket = \"{bucket}\"\nprefix = \"{prefix}\"\naccess_key = \"{S3_ACCESS}\"\nsecret_key = \"{S3_SECRET}\"\nreplica = {replica}\n",
+            self.endpoint
+        )
+    }
+
+    /// The reader's arguments and environment for an S3 source.
+    pub fn reader(&self, cmd: &mut Command) {
+        cmd.arg("--endpoint")
+            .arg(&self.endpoint)
+            .arg("--profile")
+            .arg("drill")
+            .env("AWS_SHARED_CREDENTIALS_FILE", &self.credentials)
+            .env("AWS_CONFIG_FILE", "/nonexistent");
+    }
+}
+
+impl Drop for S3Server {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
 }

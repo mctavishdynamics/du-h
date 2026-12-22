@@ -205,7 +205,7 @@ async fn insert_accepted(
 // -- Reads ------------------------------------------------------------------------
 
 /// Authorizes a read request of a device that holds `need`.
-async fn reader(
+pub(crate) async fn reader(
     state: &AppState,
     vault: Id,
     method: &Method,

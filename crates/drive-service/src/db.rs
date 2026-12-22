@@ -138,6 +138,36 @@ CREATE TABLE IF NOT EXISTS pairings (
 );
 CREATE INDEX IF NOT EXISTS pairings_by_vault ON pairings (vault_id, state);
 
+-- The copy of each vault to each target other than the primary: revisions
+-- 1..covered have their objects, manifests and records there. A
+-- confirmation is what a client found through its own read path.
+CREATE TABLE IF NOT EXISTS replica_progress (
+    vault_id BYTEA NOT NULL REFERENCES vaults(vault_id),
+    target_id TEXT NOT NULL,
+    covered BIGINT NOT NULL DEFAULT 0,
+    lease_epoch BIGINT NOT NULL DEFAULT 0,
+    lease_until TIMESTAMPTZ,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    last_error TEXT,
+    confirmed_number BIGINT,
+    confirmed_digest BYTEA,
+    confirmed_at TIMESTAMPTZ,
+    confirmed_device BYTEA,
+    confirmed_sampled BIGINT,
+    PRIMARY KEY (vault_id, target_id)
+);
+
+-- Every verified copy that the replicator wrote or found, by locator.
+CREATE TABLE IF NOT EXISTS replicas (
+    target_id TEXT NOT NULL,
+    key TEXT NOT NULL,
+    vault_id BYTEA NOT NULL,
+    length BIGINT NOT NULL,
+    digest BYTEA NOT NULL,
+    verified_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (target_id, key)
+);
+
 CREATE TABLE IF NOT EXISTS devices_seen (
     vault_id BYTEA NOT NULL,
     device_id BYTEA NOT NULL,

@@ -109,7 +109,7 @@ pub async fn verify_read_back(
 
 pub fn open(target: &Target) -> Result<Arc<dyn StorageAdapter>, String> {
     match target {
-        Target::ServerLocal { id, root } => Ok(Arc::new(LocalDisk::open(id, root)?)),
+        Target::ServerLocal { id, root, .. } => Ok(Arc::new(LocalDisk::open(id, root)?)),
         Target::S3 {
             id,
             endpoint,
@@ -119,6 +119,7 @@ pub fn open(target: &Target) -> Result<Arc<dyn StorageAdapter>, String> {
             access_key,
             secret_key,
             conditional_writes,
+            ..
         } => {
             let store = AmazonS3Builder::new()
                 .with_endpoint(endpoint)

@@ -378,3 +378,55 @@ pub struct DeviceInfo {
 pub struct Devices {
     pub devices: Vec<DeviceInfo>,
 }
+
+// -- coverage -------------------------------------------------------------------
+
+/// A client's confirmation of a root, through its own read path.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Confirmation {
+    pub number: u64,
+    pub digest: String,
+    /// Unix seconds.
+    pub at: u64,
+    pub device: String,
+    pub sampled: u64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TargetCoverage {
+    pub target_id: String,
+    /// `primary`, `root` (a recovery root of publication) or `replica`.
+    pub role: String,
+    pub kind: String,
+    pub location: String,
+    /// The highest revision whose records and objects the target holds.
+    pub covered: u64,
+    /// Visible revisions that the target does not cover yet.
+    pub lag: u64,
+    /// Objects of visible revisions that are still to copy.
+    pub pending_objects: u64,
+    pub pending_bytes: u64,
+    /// True until a client confirmed coverage through its own read path.
+    pub provisional: bool,
+    pub confirmed: Option<Confirmation>,
+    pub last_error: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Coverage {
+    /// The latest visible revision.
+    pub head: u64,
+    pub targets: Vec<TargetCoverage>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConfirmCoverage {
+    pub target_id: String,
+    pub number: u64,
+    pub digest: String,
+    pub sampled: u64,
+}

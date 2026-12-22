@@ -129,7 +129,7 @@ async fn export_one(state: &AppState, vault: Id, number: i64) -> Result<(), Stri
             ));
         }
     }
-    for target in &state.targets {
+    for target in &state.roots {
         if number == 1 {
             let bkey = layout::bootstrap_key(&vault);
             target
@@ -232,7 +232,7 @@ pub async fn reconcile(state: &AppState) -> Result<(), String> {
         let key: String = row.get(3);
         let len: i32 = row.get(4);
         let mut everywhere = true;
-        for target in &state.targets {
+        for target in &state.roots {
             if !verify_read_back(target.as_ref(), &key, len as u64, &digest)
                 .await
                 .map_err(|e| e.to_string())?
@@ -277,7 +277,7 @@ async fn bootstrap_everywhere(state: &AppState, vault: &[u8]) -> Result<bool, St
     let bytes: Vec<u8> = row.get(0);
     let digest = Digest::from_slice(&row.get::<Vec<u8>, _>(1)).map_err(|e| e.message)?;
     let id = Id::from_slice(vault).map_err(|e| e.message)?;
-    for target in &state.targets {
+    for target in &state.roots {
         if !verify_read_back(
             target.as_ref(),
             &layout::bootstrap_key(&id),
