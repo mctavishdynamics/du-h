@@ -9,6 +9,7 @@ pub mod access;
 pub mod media;
 pub mod pairing;
 pub mod recovery;
+pub mod search;
 pub mod session;
 pub mod stage;
 pub mod state;

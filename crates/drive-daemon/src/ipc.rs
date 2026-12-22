@@ -162,6 +162,7 @@ fn handle(daemon: &Daemon, req: &Value, token: &str) -> Value {
                 req["arg"].as_str(),
             ),
             "ls" => daemon.ls(text(req, "path")?),
+            "search" => daemon.search(text(req, "query")?, req["trash"].as_bool().unwrap_or(false)),
             "preview" => daemon.preview(
                 text(req, "path")?,
                 req["role"].as_str().unwrap_or("thumbnail"),

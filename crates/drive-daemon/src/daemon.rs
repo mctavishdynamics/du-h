@@ -115,6 +115,8 @@ pub struct Daemon {
     pairing: Mutex<Option<PendingPairing>>,
     /// Takes processing jobs when idle: the headless client.
     pub worker: std::sync::atomic::AtomicBool,
+    /// The local search index, in memory only, dropped on lock.
+    search: Mutex<Option<drive_client::search::SearchIndex>>,
 }
 
 /// A pairing request of this device. Its keys live only in memory until
@@ -143,6 +145,7 @@ impl Daemon {
         crate::media::clean_scratch(&paths.state);
         Ok(Arc::new(Self {
             worker: std::sync::atomic::AtomicBool::new(false),
+            search: Mutex::new(None),
             paths,
             journal: Mutex::new(journal),
             keys: Mutex::new(None),
@@ -303,6 +306,7 @@ impl Daemon {
     /// Lock evicts the keys and the decrypted catalog; work that needs
     /// them waits in the locked state.
     pub fn lock(&self) -> Result<Value, String> {
+        *self.search.lock().expect("search") = None;
         *self.session.lock().expect("session") = None;
         *self.keys.lock().expect("keys") = None;
         let mut j = self.journal.lock().expect("journal");
@@ -649,6 +653,31 @@ impl Daemon {
             }
             Ok(json!({ "revision": s.head().0 }))
         })
+    }
+
+    /// A local search over names and paths at the verified head. The query
+    /// never leaves this device.
+    pub fn search(&self, query: &str, include_trash: bool) -> Result<Value, String> {
+        let index = self.owner_session(|s, _| {
+            let mut cached = self.search.lock().expect("search");
+            if cached
+                .as_ref()
+                .is_none_or(|i| i.coverage().revision != s.catalog.revision)
+            {
+                *cached = Some(drive_client::search::SearchIndex::build(&s.catalog));
+            }
+            Ok(cached.clone().expect("built"))
+        })?;
+        let hits = index.query(query, include_trash, 200);
+        let c = index.coverage();
+        Ok(json!({
+            "query": query,
+            "results": hits.iter().map(|h| json!({
+                "path": h.path, "kind": if h.folder { "folder" } else { "file" }, "trashed": h.trashed,
+            })).collect::<Vec<_>>(),
+            "coverage": { "indexed": c.indexed, "total": c.total, "revision": c.revision,
+                          "complete": c.complete() },
+        }))
     }
 
     /// The children of a folder at the verified head, from the catalog.

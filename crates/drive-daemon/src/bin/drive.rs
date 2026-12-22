@@ -121,6 +121,14 @@ enum Command {
         #[arg(long)]
         out: PathBuf,
     },
+    /// Search names and paths on this device; the query never leaves it.
+    Search {
+        #[arg(required = true)]
+        terms: Vec<String>,
+        /// Include the trash.
+        #[arg(long)]
+        trash: bool,
+    },
     /// List a vault folder at the verified head.
     Ls {
         #[arg(default_value = "/")]
@@ -409,6 +417,10 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 json!({"op": "preview", "path": path, "role": role, "out": file}),
             )?)
         }
+        Command::Search { terms, trash } => out(ipc::call(
+            &paths,
+            json!({"op": "search", "query": terms.join(" "), "trash": trash}),
+        )?),
         Command::Ls { path } => out(ipc::call(&paths, json!({"op": "ls", "path": path}))?),
         Command::Mkdir { path } => out(ipc::call(
             &paths,
