@@ -1747,11 +1747,134 @@
       "after": [
         "service-api"
       ],
-      "state": "check",
-      "seen": {},
-      "adopted": {},
+      "state": "adopted",
+      "seen": {
+        "crates/drive-service/src/catalog.rs": "cc82a06b6ca2ff83",
+        "crates/drive-service/src/db.rs": "375cc12cc458b757",
+        "crates/drive-service/src/lib.rs": "e5098b0924792c32",
+        "crates/drive-service/src/main.rs": "47f4a20ea689adcf",
+        "crates/drive-service/src/restored.rs": "851dbb46e5877dd7",
+        "deploy/README.md": "acbb9cb47aac7e43",
+        "deploy/backup/backup.sh": "dfcda1fcbb1ef110",
+        "deploy/backup/restore.sh": "d09a382d5f55b373",
+        "desktop/src/app.rs": "ee2f6bf41426e638"
+      },
+      "adopted": {
+        "spec/operations/DatabaseOperations.pi#DatabaseOperations": {
+          "places": [
+            {
+              "path": "crates/drive-service/src/db.rs",
+              "symbol": "connect"
+            },
+            {
+              "path": "crates/drive-service/src/db.rs"
+            },
+            {
+              "path": "deploy/backup/backup.sh"
+            },
+            {
+              "path": "deploy/backup/backup.sh"
+            },
+            {
+              "path": "deploy/backup/backup.sh"
+            },
+            {
+              "path": "deploy/backup/restore.sh"
+            },
+            {
+              "path": "deploy/backup/restore.sh"
+            },
+            {
+              "path": "deploy/README.md"
+            },
+            {
+              "path": "crates/drive-service/src/restored.rs",
+              "symbol": "reconcile"
+            }
+          ],
+          "ground": "crates/drive-service/src/db.rs `connect` by the terms database, know, postgre, schema, sql, start, transaction"
+        },
+        "spec/service/ServiceSchema.pi#ServiceSchema": {
+          "places": [
+            {
+              "path": "crates/drive-service/src/db.rs",
+              "symbol": "SCHEMA"
+            },
+            {
+              "path": "crates/drive-service/src/db.rs"
+            },
+            {
+              "path": "crates/drive-service/src/db.rs"
+            },
+            {
+              "path": "crates/drive-service/src/db.rs"
+            },
+            {
+              "path": "crates/drive-service/src/db.rs"
+            },
+            {
+              "path": "crates/drive-service/src/db.rs"
+            },
+            {
+              "path": "crates/drive-service/src/db.rs"
+            },
+            {
+              "path": "crates/drive-service/src/db.rs"
+            },
+            {
+              "path": "crates/drive-service/src/db.rs"
+            },
+            {
+              "path": "crates/drive-service/src/db.rs"
+            },
+            {
+              "path": "crates/drive-service/src/db.rs"
+            },
+            {
+              "path": "crates/drive-service/src/db.rs"
+            },
+            {
+              "path": "crates/drive-service/src/db.rs"
+            },
+            {
+              "path": "crates/drive-service/src/db.rs"
+            },
+            {
+              "path": "crates/drive-service/src/db.rs"
+            },
+            {
+              "path": "crates/drive-service/src/db.rs"
+            },
+            {
+              "path": "crates/drive-service/src/db.rs",
+              "symbol": "connect"
+            },
+            {
+              "path": "crates/drive-service/src/db.rs"
+            },
+            {
+              "path": "crates/drive-service/src/db.rs",
+              "symbol": "SCHEMA_VERSION"
+            },
+            {
+              "path": "crates/drive-service/src/db.rs"
+            },
+            {
+              "path": "crates/drive-service/src/db.rs"
+            },
+            {
+              "path": "crates/drive-service/src/catalog.rs",
+              "symbol": "KEPT_BYTES"
+            },
+            {
+              "path": "crates/drive-service/src/catalog.rs"
+            }
+          ],
+          "ground": "crates/drive-service/src/db.rs `SCHEMA` by its name"
+        }
+      },
       "note": "",
-      "omitted": "",
+      "omitted": "Left out of the ServiceSchema declaration on purpose: the SQL table and column names, the types of the columns and the indexes that hold no rule, which the implementer chooses, as UploadSession does with its fields; the number of the advisory lock; the wording of each diagnostic of a start that cannot open the database, cannot start its transaction, cannot take the lock, cannot read or write the version and cannot apply the schema; the 16 connections of the pool, which the earlier area left to the connection; and the content of the JSON of the expected versions and of the segments of a manifest, which is the booking of the node and version identifiers that the reservation and the manifest already name. Left out of DatabaseOperations on purpose: the intervals and the retention count of the backups, the tool names age, zstd, rclone, pg_basebackup and pg_receivewal, the name of the replication slot, the thresholds of the health state, the value that the fence adds to a lease epoch, and the wording of each message, which the deployment area compares with the backup scripts.",
       "covered": [
         "spec/operations/DatabaseOperations.pi#DatabaseOperations",
         "spec/trust/ObservableMetadata.pi#ObservableMetadata"
@@ -4358,6 +4481,25 @@
       ],
       "difference": true,
       "at": "2026-12-23T21:32:18Z",
+      "fix": false,
+      "fixed": ""
+    },
+    {
+      "id": "q63",
+      "area": "service-database",
+      "text": "ObservableMetadata.visibleToService says that it is the complete list of the fields that the service, its database and the storage targets can see, and its rules say that a new field needs an entry there before it ships. The database of the service also keeps fields that the list does not name. These are the platform and the requested capabilities of a device in its pairing request, the output role of each published sidecar, which tells an image preview from a video poster and a playback proxy, and the short reason text of a deletion plan. The list says only that the existence of a playback proxy reveals that a version is a video.",
+      "evidence": "crates/drive-service/src/db.rs:132 pairings.platform TEXT; crates/drive-service/src/db.rs:134 pairings.capabilities BIGINT; crates/drive-service/src/db.rs:288 sidecars.role TEXT; crates/drive-service/src/db.rs:222 deletion_plans.reason TEXT; crates/drive-service/src/jobs.rs:399 the role of a sidecar is stored as text; crates/drive-daemon/src/maintenance.rs:150 the reason text of a plan; spec/trust/ObservableMetadata.pi:15 visibleToService; spec/trust/ObservableMetadata.pi:6 the rule that a new field needs an entry; spec/protocol/DeviceProtocol.pi:12 createPairing carries the platform and the capabilities",
+      "options": [
+        "ObservableMetadata is right: the list keeps its claim of completeness, and the service sees no media kind, no platform and no text from a client. The service stops keeping the output role, the platform and the requested capabilities in a readable form and finds the pieces of a proxy another way.",
+        "The code is right: ObservableMetadata.visibleToService adds the platform and the requested capabilities of a device, the output role of a sidecar with what it reveals about the kind of media of its version, and the short reason text of a deletion plan. ObservableMetadata.residualLeakage states that a derivative reveals the kind of its version."
+      ],
+      "answer": null,
+      "weight": "risk",
+      "declarations": [
+        "ObservableMetadata"
+      ],
+      "difference": true,
+      "at": "2026-12-23T21:35:54Z",
       "fix": false,
       "fixed": ""
     }
