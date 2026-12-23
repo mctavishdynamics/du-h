@@ -655,9 +655,6 @@
       "name": "snapshot-forged"
     },
     {
-      "name": "browser-restore-all",
-      "description": "A vault written by the browser build: every file, retained version and trashed file restores with exact bytes.",
-      "command": "restore",
       "args": [
         "--key-file",
         "archives/browser-history/vault.kit",
@@ -667,22 +664,22 @@
         "{output}",
         "--include-trash"
       ],
+      "command": "restore",
+      "description": "A vault written by the browser build: every file, retained version and trashed file restores with exact bytes.",
       "expect": {
         "exit": 0,
         "files": {
+          "Archive/todo (rev 3).md": "0817d1e287ac0aea0a61ff82fd37e5a79e9e2fb051ab7bd8813ced7e937a75e0",
           "Archive/todo.md": "edd978a6f89c97ea5d1ce1a5ab4611c64ad843ce0d4f8171cfd330dbe4699249",
           "Camera/beach.jpg": "9c8384fe0668ade72e3e2e12df28b85654d6132d42028aae01a77f1a6b152408",
           "Camera/empty.txt": "af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262",
-          "Archive/todo (rev 3).md": "0817d1e287ac0aea0a61ff82fd37e5a79e9e2fb051ab7bd8813ced7e937a75e0",
           "Restored trash/Ünïcödé café.txt": "ad0ef46cc6627bda2893c0f05bc388a2305f700d2e6d2b52c163546c2bacd018",
           "restore-name-map.json": null
         }
-      }
+      },
+      "name": "browser-restore-all"
     },
     {
-      "name": "browser-restore-current-only",
-      "description": "Current versions of a browser-written vault, without trash.",
-      "command": "restore",
       "args": [
         "--key-file",
         "archives/browser-history/vault.kit",
@@ -692,6 +689,8 @@
         "{output}",
         "--current-only"
       ],
+      "command": "restore",
+      "description": "Current versions of a browser-written vault, without trash.",
       "expect": {
         "exit": 0,
         "files": {
@@ -699,12 +698,10 @@
           "Camera/beach.jpg": "9c8384fe0668ade72e3e2e12df28b85654d6132d42028aae01a77f1a6b152408",
           "Camera/empty.txt": "af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262"
         }
-      }
+      },
+      "name": "browser-restore-current-only"
     },
     {
-      "name": "browser-verify-full",
-      "description": "Every byte of a browser-written vault authenticates.",
-      "command": "verify",
       "args": [
         "--key-file",
         "archives/browser-history/vault.kit",
@@ -712,24 +709,64 @@
         "archives/browser-history/store",
         "--full"
       ],
+      "command": "verify",
+      "description": "Every byte of a browser-written vault authenticates.",
       "expect": {
         "exit": 0
-      }
+      },
+      "name": "browser-verify-full"
     },
     {
-      "name": "browser-list",
-      "description": "The catalog of a browser-written vault lists without fetching originals.",
-      "command": "list",
       "args": [
         "--key-file",
         "archives/browser-history/vault.kit",
         "--source",
         "archives/browser-history/store"
       ],
+      "command": "list",
+      "description": "The catalog of a browser-written vault lists without fetching originals.",
       "expect": {
         "exit": 0,
         "stdoutContains": "beach.jpg"
-      }
+      },
+      "name": "browser-list"
+    },
+    {
+      "args": [
+        "--key-file",
+        "archives/keys/new.kit",
+        "--source",
+        "archives/keys/store",
+        "--output",
+        "{output}"
+      ],
+      "command": "restore",
+      "description": "Three access epochs. The kit of the second recovery key opens the versions and catalog keys from before it through supplementary envelopes.",
+      "expect": {
+        "exit": 0,
+        "files": {
+          "epoch 1.txt": "ec855b12c603927195019b8b85df949fff8ff468047bafb7d4ca59b9d533cb70",
+          "epoch 2.txt": "09e13f4064bfe62eb59a8ba99b2175e7c2e60e449bb9306156160fdda4faddd0",
+          "epoch 3.txt": "2a23c97ad85aa41a69d2646c94adfbadac2e48e8847f477426f6b58e4836859a"
+        }
+      },
+      "name": "keys-new-kit"
+    },
+    {
+      "args": [
+        "--key-file",
+        "archives/keys/vault.kit",
+        "--source",
+        "archives/keys/store",
+        "--output",
+        "{output}"
+      ],
+      "command": "restore",
+      "description": "The kit of a retired recovery key does not open the epoch that started without it, and the reader says so.",
+      "expect": {
+        "exit": 10
+      },
+      "name": "keys-retired-kit"
     }
   ],
   "format": "drive-reader-fixtures/1",

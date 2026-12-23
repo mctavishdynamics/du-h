@@ -47,7 +47,8 @@ export anchor Grants:
             owner trust anchor that the client pinned, its device keys equal the
             keys that pairing verified, and it has the keys of the current epoch
             of its scope. The keys of epochs that started after the grant reach
-            the device in later envelopes for the same grant. It refuses any other grant and shows the device as not
+            the device in later envelopes for the same grant. It refuses any
+            other grant and shows the device as not
             authorized.
         - An approval by the operator, a service flag or an account role is
             never a grant.

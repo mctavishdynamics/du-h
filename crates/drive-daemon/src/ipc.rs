@@ -162,6 +162,20 @@ fn handle(daemon: &Arc<Daemon>, req: &Value, token: &str) -> Value {
             "sign-out" => daemon.sign_out(),
             "vaults" => Ok(json!({ "vaults": crate::kept::list(&daemon.paths) })),
             "switch-vault" => daemon.switch(req["to"].as_str()),
+            "history" => daemon.history(),
+            "history-resolve" => {
+                daemon.resolve_history(text(req, "keep")?, &req["lost"], text(req, "confirm")?)
+            }
+            "recovery-key" => daemon.recovery_key(),
+            "recovery-key-begin" => {
+                daemon.begin_recovery_key(Path::new(text(req, "out")?), secret(req))
+            }
+            "recovery-key-finish" => {
+                daemon.finish_recovery_key(Path::new(text(req, "path")?), secret(req))
+            }
+            "recovery-key-cancel" => daemon.cancel_recovery_key(),
+            "ask-owner" => daemon.ask_owner(),
+            "owner-status" => daemon.owner_status(text(req, "request")?),
             "refresh-kit" => daemon.refresh_kit(
                 Path::new(text(req, "path")?),
                 Path::new(text(req, "out")?),
@@ -296,4 +310,11 @@ pub fn call(paths: &Paths, mut request: Value) -> Result<Value, String> {
             .unwrap_or("the daemon refused")
             .to_string())
     }
+}
+
+/// The passphrase of a request that can have one.
+fn secret(req: &Value) -> Option<SecretString> {
+    req["passphrase"]
+        .as_str()
+        .map(|p| SecretString::from(p.to_string()))
 }

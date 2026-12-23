@@ -998,6 +998,119 @@ impl Daemon {
         })
     }
 
+    fn vault_store(&self) -> Result<(VaultStore, drive_client::state::DeviceState), String> {
+        let state = {
+            let keys = self.keys.lock().expect("keys");
+            let k = keys.as_ref().ok_or("the device is locked")?;
+            k.contents.device.clone()
+        };
+        let store = VaultStore {
+            remote: self.device_remote()?,
+            vault: state.vault(),
+        };
+        Ok((store, state))
+    }
+
+    /// What the owner has to decide on a history that forks or lost its end.
+    pub fn history(&self) -> Result<Value, String> {
+        let (store, state) = self.vault_store()?;
+        drive_client::resolve::overview(&store, &state).map_err(|e| e.message)
+    }
+
+    /// Signs the decision of the owner, with the words that confirm it.
+    pub fn resolve_history(&self, keep: &str, lost: &Value, typed: &str) -> Result<Value, String> {
+        use drive_client::resolve::{resolve_history, Head};
+        let keep = drive_archive::Digest::parse_hex(keep).map_err(|e| e.message)?;
+        let lost = Head::of(lost).map_err(|e| e.message)?;
+        let (store, state) = self.vault_store()?;
+        let s = resolve_history(
+            Arc::new(store),
+            state,
+            drive_client::system_clock,
+            keep,
+            lost,
+            typed,
+        )
+        .map_err(|e| e.message)?;
+        let head = s.head().0;
+        self.with_keys(|k| {
+            k.contents.device = s.state.clone();
+            Ok(())
+        })?;
+        self.open_session()?;
+        Ok(json!({ "head": head }))
+    }
+
+    /// The recovery keys of the vault, and a change that is not finished.
+    pub fn recovery_key(&self) -> Result<Value, String> {
+        self.owner_session(|s, _| s.recovery_overview().map_err(|e| e.message))
+    }
+
+    /// Makes a new recovery key and writes its kit. The vault does not
+    /// change until the saved file was opened by [`Self::finish_recovery_key`].
+    pub fn begin_recovery_key(
+        &self,
+        out: &Path,
+        passphrase: Option<SecretString>,
+    ) -> Result<Value, String> {
+        self.owner_session(|s, remote| {
+            let c = remote.coverage(s.state.vault()).map_err(|e| e.message)?;
+            let at = c.targets.iter().map(|t| t.location.clone()).collect();
+            let kit = s.begin_recovery_change(at).map_err(|e| e.message)?;
+            write_kit(out, &kit, passphrase)?;
+            Ok(json!({ "kit": out.display().to_string(), "epoch": kit.recovery_epoch }))
+        })
+    }
+
+    /// Opens the saved new kit, covers the history with its key, restores
+    /// with it alone, and retires the old key. It goes on where an earlier
+    /// call stopped.
+    pub fn finish_recovery_key(
+        &self,
+        path: &Path,
+        passphrase: Option<SecretString>,
+    ) -> Result<Value, String> {
+        if self.owner_session(|s, _| Ok(s.state.recovery_change.is_some()))? {
+            let (kit, _) = read_kit(path, passphrase.clone())?;
+            self.owner_session(|s, _| s.test_recovery_kit(&kit).map_err(|e| e.message))?;
+        }
+        // In parts, so that transfers go on in between.
+        while self
+            .owner_session(|s, _| s.continue_recovery_change(50).map_err(|e| e.message))?
+            .outstanding
+            > 0
+        {}
+        let (kit, _) = read_kit(path, passphrase)?;
+        self.owner_session(|s, _| {
+            s.finish_recovery_change(Some(kit)).map_err(|e| e.message)?;
+            Ok(json!({ "recovery": "recovery-ready" }))
+        })
+    }
+
+    pub fn cancel_recovery_key(&self) -> Result<Value, String> {
+        self.owner_session(|s, _| {
+            s.cancel_recovery_change().map_err(|e| e.message)?;
+            Ok(json!({ "canceled": true }))
+        })
+    }
+
+    /// Asks an owner device to make this one an owner device too.
+    pub fn ask_owner(&self) -> Result<Value, String> {
+        self.owner_session(|s, remote| {
+            let (request, code, expires) =
+                drive_remote::ask_owner(s, remote, "linux").map_err(|e| e.message)?;
+            Ok(json!({ "request": request.hex(), "code": code, "expiresAt": expires }))
+        })
+    }
+
+    pub fn owner_status(&self, request: &str) -> Result<Value, String> {
+        let request = Id::parse_hex(request).map_err(|e| e.message)?;
+        self.owner_session(|s, remote| {
+            let state = drive_remote::owner_status(s, remote, request).map_err(|e| e.message)?;
+            Ok(json!({ "state": state }))
+        })
+    }
+
     /// Writes a new kit file with the key of a saved one and the present
     /// storage locations. The old file stays and keeps working.
     pub fn refresh_kit(

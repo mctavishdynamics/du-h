@@ -8,8 +8,12 @@ mod common;
 use std::sync::Arc;
 
 use common::*;
-use drive_archive::model::{caps, Bootstrap, OpKind, Operation};
-use drive_archive::Id;
+use drive_archive::crypto::Identity;
+use drive_archive::kit::{Kit, KitFile};
+use drive_archive::model::{
+    caps, Bootstrap, Envelope, KeyEnvelopeRecord, OpKind, Operation, RecipientKind,
+};
+use drive_archive::{Digest, Id};
 use drive_client::pairing::{complete_pairing, fingerprint, PairingKeys, PAIRABLE};
 use drive_client::Session;
 use drive_protocol as wire;
@@ -477,4 +481,107 @@ fn a_second_owner_device_replaces_a_lost_first_one() {
         "owner"
     );
     d.revoke_device(b.state.device()).unwrap();
+}
+
+#[test]
+fn a_new_recovery_key_replaces_a_lost_kit_through_the_service() {
+    let Some(w) = World::new() else {
+        eprintln!("skipped: DRIVE_TEST_DATABASE_URL is not set");
+        return;
+    };
+    let (mut a, old, vault) = new_vault(&w);
+    let contributor = caps::READ | caps::CONTRIBUTE;
+    let (_, b) = join(&w, &mut a, vault, contributor, None);
+    let (gone, _) = join(&w, &mut a, vault, contributor, None);
+    add_file(&mut a, "one.txt", b"first");
+    a.revoke_device(gone.device_id).unwrap();
+    add_file(&mut a, "two.txt", b"second");
+
+    let text = a.begin_recovery_change(vec![]).unwrap().render(None, None);
+    let new = || match Kit::parse(&text).unwrap() {
+        KitFile::Open(k) => k,
+        KitFile::Protected(_) => panic!("protected"),
+    };
+    a.test_recovery_kit(&new()).unwrap();
+    assert!(a.continue_recovery_change(1).unwrap().outstanding > 0);
+    // The page is opened again and goes on.
+    let mut a = owner_again(&w, &a);
+    while a.continue_recovery_change(2).unwrap().outstanding > 0 {}
+    a.finish_recovery_change(None).unwrap();
+    add_file(&mut a, "three.txt", b"third");
+    let files = [
+        ("one.txt", b"first".as_slice()),
+        ("two.txt", b"second"),
+        ("three.txt", b"third"),
+    ];
+    for (name, data) in files {
+        assert_eq!(restore_from_root(&w, &new(), name), data);
+    }
+
+    // The second reader restores the same with the new kit, and with the
+    // old one it does not write what came after it.
+    let go = w.dir.path().join("drive-recover-go");
+    let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../readers/go");
+    let built = std::process::Command::new("go")
+        .args(["build", "-o"])
+        .arg(&go)
+        .arg("./cmd/drive-recover-go")
+        .current_dir(source)
+        .status();
+    match built {
+        Ok(s) => assert!(s.success()),
+        Err(_) => return eprintln!("skipped: the Go reader, since Go is missing"),
+    }
+    let restore = |kit: &Kit, name: &str| {
+        let (key, out) = (
+            w.dir.path().join(format!("{name}.kit")),
+            w.dir.path().join(name),
+        );
+        std::fs::write(&key, kit.render(None, None)).unwrap();
+        let r = std::process::Command::new(&go)
+            .args(["restore", "--key-file"])
+            .arg(&key)
+            .arg("--source")
+            .arg(&w.target)
+            .arg("--output")
+            .arg(&out)
+            .output()
+            .unwrap();
+        (r.status.success(), out)
+    };
+    let (ok, out) = restore(&new(), "go-new");
+    assert!(ok);
+    for (name, data) in files {
+        assert_eq!(std::fs::read(out.join(name)).unwrap(), data);
+    }
+    let (ok, out) = restore(&old, "go-old");
+    assert!(!ok && !out.join("three.txt").exists());
+
+    // The service takes envelopes only of an owner device, for a pinned key
+    // and a record of the vault.
+    let record = |s: &Session, owner: Digest, epoch: u64| {
+        KeyEnvelopeRecord {
+            vault_id: vault,
+            owner_digest: owner,
+            envelope: Envelope::wrap(
+                &Identity::generate(),
+                RecipientKind::Recovery,
+                epoch,
+                &new().recovery_identity.recipient(),
+            ),
+            signer_device: s.state.device(),
+        }
+        .seal(&s.keys.device)
+    };
+    let put = |s: &Session, r: &[u8]| device_store(&w, s).put_record(vault, r);
+    let head = a.head().1;
+    put(&a, &record(&a, head, 2)).unwrap();
+    for (s, owner, epoch, why) in [
+        (&a, head, 9, "bindingMismatch"),
+        (&a, Digest::of(b"other"), 2, "bindingMismatch"),
+        (&b, head, 2, "grantDenied"),
+    ] {
+        let e = put(s, &record(s, owner, epoch)).unwrap_err();
+        assert!(e.message.contains(why), "{e}");
+    }
 }

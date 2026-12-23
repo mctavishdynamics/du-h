@@ -226,7 +226,7 @@ CREATE TABLE IF NOT EXISTS alerts (
 CREATE TABLE IF NOT EXISTS extra_records (
     vault_id BYTEA NOT NULL REFERENCES vaults(vault_id),
     digest BYTEA NOT NULL,
-    kind TEXT NOT NULL CHECK (kind IN ('snapshot', 'checkpoint')),
+    kind TEXT NOT NULL CHECK (kind IN ('snapshot', 'checkpoint', 'envelope')),
     number BIGINT NOT NULL,
     record_key TEXT NOT NULL,
     bytes BYTEA NOT NULL,
@@ -234,6 +234,12 @@ CREATE TABLE IF NOT EXISTS extra_records (
     stored_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     PRIMARY KEY (vault_id, digest)
 );
+
+-- Key envelopes too, since recovery keys can be replaced: their number is
+-- the head at which they arrived.
+ALTER TABLE extra_records DROP CONSTRAINT IF EXISTS extra_records_kind_check;
+ALTER TABLE extra_records ADD CONSTRAINT extra_records_kind_check
+    CHECK (kind IN ('snapshot', 'checkpoint', 'envelope'));
 
 -- Deletion plans of owner devices, with their dry run or last result.
 CREATE TABLE IF NOT EXISTS deletion_plans (

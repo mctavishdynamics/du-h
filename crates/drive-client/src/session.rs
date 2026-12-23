@@ -18,7 +18,7 @@ use drive_archive::{crypto, names, ArchiveError, Digest, Id, FORMAT_VERSION};
 use crate::epochs::{self, DeviceKeys, GrantEnvelope};
 use crate::state::{DeviceState, EpochKeys, Keys, RecoveryStatus};
 use crate::store::{Reservation, Store};
-use crate::{Clock, Result, PROBE_NAME, SYSTEM_FOLDER_NAME};
+use crate::{resolve, Clock, Result, PROBE_NAME, SYSTEM_FOLDER_NAME};
 
 /// What vault creation returns.
 pub struct Created {
@@ -317,6 +317,9 @@ impl Session {
             return Err(ArchiveError::invalid(
                 "the history of this vault forks; writing stops until an owner resolves the fork with a continuation",
             ));
+        }
+        if mode.at.is_none() {
+            resolve::check_end(&archive, &history)?;
         }
         let head = history
             .head()
@@ -652,6 +655,21 @@ impl Session {
         predecessor: Digest,
         change: Change,
     ) -> Result<u64> {
+        let epoch = change.epoch.map(|(e, _)| e.keys());
+        self.write_revision(predecessor_number, predecessor, change)?;
+        if let Some(keys) = epoch {
+            self.state.add_epoch(keys);
+        }
+        self.reload()?;
+        Ok(predecessor_number + 1)
+    }
+
+    fn write_revision(
+        &self,
+        predecessor_number: u64,
+        predecessor: Digest,
+        change: Change,
+    ) -> Result<Vec<u8>> {
         let vault = self.state.vault();
         if let Some(s) = &self.stopped {
             return Err(ArchiveError::invalid(format!(
@@ -702,7 +720,6 @@ impl Session {
         let reservation = self
             .store
             .reserve(vault, predecessor_number, predecessor, &versions)?;
-        let epoch = change.epoch.map(|(e, _)| e.keys());
         let bytes = self.build_revision(
             predecessor_number,
             predecessor,
@@ -712,11 +729,20 @@ impl Session {
             self.state.device(),
         )?;
         self.store.publish(vault, &reservation, &bytes)?;
-        if let Some(keys) = epoch {
-            self.state.add_epoch(keys);
-        }
-        self.reload()?;
-        Ok(predecessor_number + 1)
+        Ok(bytes)
+    }
+
+    /// Signs and writes a continuation on the head of this session, and
+    /// returns the digest of its revision. The session may show a chosen
+    /// branch, so it is not read again here.
+    pub(crate) fn publish_continuation(&mut self, continuation: Continuation) -> Result<Digest> {
+        let (number, digest) = self.head();
+        let change = Change {
+            continuation: Some(continuation),
+            ..Default::default()
+        };
+        let bytes = self.write_revision(number, digest, change)?;
+        Ok(Digest::of(&bytes))
     }
 
     /// Builds and signs a revision without writing it. Fixtures use it to

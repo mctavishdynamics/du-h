@@ -359,6 +359,15 @@ pub struct Envelopes {
     pub envelopes: Vec<DeviceEnvelope>,
 }
 
+/// A page of the supplementary recovery key envelopes of a vault.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KeyEnvelopes {
+    pub envelopes: Vec<RecordEntry>,
+    /// The key to ask for more after.
+    pub next: Option<String>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EnvelopesStored {

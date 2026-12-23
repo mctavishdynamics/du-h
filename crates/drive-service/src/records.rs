@@ -1,4 +1,5 @@
-//! putRecord: the snapshots and head checkpoints of owner devices. The
+//! putRecord: the snapshots, head checkpoints and supplementary recovery key
+//! envelopes of owner devices. The
 //! service checks what it can with public keys: the record type, the
 //! signature, a signer that holds manage, and the visible revision that the
 //! record names. It never writes or changes a snapshot; it stores the exact
@@ -6,20 +7,21 @@
 //! copies them to the other targets.
 
 use axum::body::Bytes as BodyBytes;
-use axum::extract::{OriginalUri, Path, State};
+use axum::extract::{OriginalUri, Path, Query, State};
 use axum::http::{HeaderMap, Method, StatusCode};
 use axum::Json;
 use bytes::Bytes;
-use drive_archive::model::{caps, Checkpoint, Snapshot};
+use drive_archive::model::{caps, Checkpoint, KeyEnvelopeRecord, RecipientKind, Snapshot};
 use drive_archive::record::{self, RecordType};
 use drive_archive::{layout, Digest, Id};
 use drive_protocol as wire;
+use serde::Deserialize;
 use sqlx::Row;
 
 use crate::problem::{Problem, Result};
 use crate::storage::verify_read_back;
 use crate::vaults::{authorize, index_of};
-use crate::{parse_id, path_and_query, SharedState};
+use crate::{parse_id, path_and_query, AppState, SharedState};
 
 fn refused(code: &'static str, message: impl Into<String>) -> Problem {
     Problem::new(StatusCode::UNPROCESSABLE_ENTITY, code, message)
@@ -77,6 +79,27 @@ pub async fn put_record(
                 c.signer_key,
             )
         }
+        RecordType::Envelope => {
+            let (e, signer_key) = KeyEnvelopeRecord::open(&req.record)
+                .map_err(|e| refused("signatureInvalid", format!("the envelope: {}", e.message)))?;
+            let pinned = &index.authority.recovery_pins;
+            if e.envelope.recipient_kind != RecipientKind::Recovery
+                || !pinned.contains_key(&e.envelope.recipient_epoch)
+                || !owns_key(&state, vault, &e.owner_digest).await?
+            {
+                return Err(refused(
+                    "bindingMismatch",
+                    "the envelope is not for a pinned recovery key and a record of this vault",
+                ));
+            }
+            (
+                "envelope",
+                index.accepted_number,
+                index.accepted_digest,
+                e.signer_device,
+                signer_key,
+            )
+        }
         other => {
             return Err(refused(
                 "bindingMismatch",
@@ -86,6 +109,7 @@ pub async fn put_record(
     };
     let vault_of = match frame.record_type {
         RecordType::Snapshot => Snapshot::open(&req.record).map(|s| s.snapshot.vault_id),
+        RecordType::Envelope => KeyEnvelopeRecord::open(&req.record).map(|e| e.0.vault_id),
         _ => Checkpoint::open(&req.record).map(|c| c.checkpoint.vault_id),
     }
     .map_err(|e| refused("signatureInvalid", e.message))?;
@@ -111,7 +135,7 @@ pub async fn put_record(
     .bind(number as i64)
     .fetch_optional(&state.db)
     .await?;
-    if known.as_deref() != Some(revision_digest.0.as_slice()) {
+    if kind != "envelope" && known.as_deref() != Some(revision_digest.0.as_slice()) {
         return Err(refused(
             "bindingMismatch",
             format!("revision {number} with this digest is not visible"),
@@ -172,6 +196,57 @@ pub async fn put_record(
             number,
         }),
     ))
+}
+
+/// Whether a record that can own a key is part of the vault.
+pub async fn owns_key(state: &AppState, vault: Id, digest: &Digest) -> Result<bool> {
+    let found: i64 = sqlx::query_scalar(
+        "SELECT (SELECT count(*) FROM revisions WHERE vault_id = $1 AND digest = $2) \
+         + (SELECT count(*) FROM manifests WHERE vault_id = $1 AND digest = $2)",
+    )
+    .bind(vault.0.as_slice())
+    .bind(digest.0.as_slice())
+    .fetch_one(&state.db)
+    .await?;
+    Ok(found > 0)
+}
+
+#[derive(Deserialize)]
+pub struct EnvelopesQuery {
+    after: Option<String>,
+}
+
+/// One page of the supplementary recovery key envelopes, by record key.
+pub async fn get_key_envelopes(
+    State(state): State<SharedState>,
+    Path(vault): Path<String>,
+    Query(q): Query<EnvelopesQuery>,
+    method: Method,
+    OriginalUri(uri): OriginalUri,
+    headers: HeaderMap,
+) -> Result<Json<wire::KeyEnvelopes>> {
+    const PAGE: usize = 2000;
+    let vault = parse_id(&vault)?;
+    crate::catalog::reader(&state, vault, &method, &uri, &headers, &[], caps::READ).await?;
+    let rows = sqlx::query(
+        "SELECT digest, record_key, bytes FROM extra_records WHERE vault_id = $1 \
+         AND kind = 'envelope' AND record_key > $2 ORDER BY record_key LIMIT $3",
+    )
+    .bind(vault.0.as_slice())
+    .bind(q.after.unwrap_or_default())
+    .bind(PAGE as i64)
+    .fetch_all(&state.db)
+    .await?;
+    let envelopes: Vec<_> = rows
+        .iter()
+        .map(|r| wire::RecordEntry {
+            digest: hex::encode(r.get::<Vec<u8>, _>(0)),
+            key: r.get(1),
+            bytes: r.get(2),
+        })
+        .collect();
+    let next = (envelopes.len() == PAGE).then(|| envelopes[PAGE - 1].key.clone());
+    Ok(Json(wire::KeyEnvelopes { envelopes, next }))
 }
 
 /// The extra records whose revision a target covers but that it does not

@@ -33,6 +33,11 @@ impl Shared {
         }
     }
 
+    /// Takes changes on this head from now on.
+    pub fn take_on(&self, head: Digest) {
+        *self.head.lock().unwrap() = Some(head);
+    }
+
     pub fn records(&self) -> usize {
         self.memory.objects().len()
     }

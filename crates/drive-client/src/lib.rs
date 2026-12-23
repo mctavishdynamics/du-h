@@ -10,6 +10,8 @@ pub mod epochs;
 pub mod media;
 pub mod pairing;
 pub mod recovery;
+pub mod resolve;
+pub mod rotation;
 pub mod search;
 pub mod session;
 pub mod stage;

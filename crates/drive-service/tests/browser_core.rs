@@ -9,6 +9,7 @@ mod common;
 use std::io::Read;
 
 use common::*;
+use drive_archive::kit::{Kit, KitFile};
 use serde_json::{json, Value};
 
 fn try_call(req: Value, input: &[u8]) -> Result<(Value, Vec<u8>), String> {
@@ -495,4 +496,90 @@ fn what_another_device_did_meanwhile_never_loses_a_file() {
         ["late (2).txt", "late.txt"]
     );
     other.close();
+}
+
+#[test]
+fn a_second_owner_page_takes_over_and_replaces_the_recovery_key() {
+    let Some(w) = World::new() else {
+        eprintln!("skipped: DRIVE_TEST_DATABASE_URL is not set");
+        return;
+    };
+    let connect = json!({"op": "connect", "base": w.service.url, "token": w.idp.token("owner")});
+    call(connect.clone());
+    call(json!({"op": "createVault", "label": "one"}));
+    let first = call(json!({"op": "vault"}));
+    assert_eq!(first["ownerDevices"], 1);
+    let root = first["root"].as_str().unwrap().to_string();
+    upload(&root, "a.txt", b"first", "ask").unwrap();
+
+    let b = Page::new();
+    b.call(connect.clone());
+    let asked = b.call(json!({"op": "pair", "label": "two", "owner": true}));
+    call(
+        json!({"op": "approvePairing", "request": asked["request"], "label": "two",
+                "code": asked["fingerprint"], "owner": true}),
+    );
+    assert_eq!(b.call(json!({"op": "pairStatus"}))["state"], "paired");
+    let state = b.call(json!({"op": "sealState", "passphrase": "unlock", "workFactor": 10}))
+        ["state"]
+        .clone();
+    assert_eq!(b.call(json!({"op": "vault"}))["ownerDevices"], 2);
+
+    // The second page removes the first. What it learned since its state
+    // was sealed is in the head mark, without the passphrase.
+    let me = call(json!({"op": "status"}))["deviceId"].clone();
+    b.call(json!({"op": "revokeDevice", "device": me}));
+    let mark = |p: &Page| p.ask(json!({"op": "sealHead"}), &[]).unwrap().1;
+    let first_mark = mark(&b);
+    b.close();
+    let open = |state: &Value, mark: &[u8]| {
+        let p = Page::new();
+        p.call(connect.clone());
+        let req = json!({"op": "openVault", "state": state, "passphrase": "unlock"});
+        p.ask(req, mark).unwrap();
+        p
+    };
+    let c = open(&state, &first_mark);
+    let mut other = first_mark.clone();
+    *other.last_mut().unwrap() ^= 1;
+    let p = Page::new();
+    p.call(connect.clone());
+    let req = json!({"op": "openVault", "state": state, "passphrase": "unlock"});
+    assert!(p.ask(req, &other).is_err());
+    assert!(try_call(json!({"op": "refresh"}), &[]).is_err());
+
+    // The passphrase of the stored state, before it is replaced.
+    let check = |pass: &str| {
+        c.ask(
+            json!({"op": "checkPassphrase", "state": state, "passphrase": pass}),
+            &[],
+        )
+    };
+    assert!(check("wrong").is_err());
+    check("unlock").unwrap();
+
+    // A new recovery key, with a page that closes half-way.
+    assert_eq!(c.call(json!({"op": "recoveryKey"}))["step"], "none");
+    let kit = c.call(json!({"op": "beginRecoveryKey", "locations": []}))["text"].clone();
+    assert!(c.ask(json!({"op": "continueRecoveryKey"}), &[]).is_err());
+    c.call(json!({"op": "testRecoveryKey", "kit": kit}));
+    let r = c.call(json!({"op": "continueRecoveryKey", "limit": 1}));
+    assert!(r["outstanding"].as_u64().unwrap() > 0, "{r}");
+    let later = mark(&c);
+    c.close();
+    let d = open(&state, &later);
+    assert_eq!(d.call(json!({"op": "recoveryKey"}))["step"], "cover");
+    while d.call(json!({"op": "continueRecoveryKey"}))["outstanding"] != 0 {}
+    d.call(json!({"op": "finishRecoveryKey"}));
+    let r = d.call(json!({"op": "recoveryKey"}));
+    assert_eq!((&r["step"], &r["outstanding"]), (&"none".into(), &0.into()));
+    assert_eq!(d.call(json!({"op": "vault"}))["recovery"], "recovery-ready");
+    let shown = d.call(json!({"op": "folder", "id": root}));
+    assert_eq!(names(&shown), ["a.txt"]);
+    assert_eq!(d.call(json!({"op": "history"}))["kind"], "none");
+    let saved = match Kit::parse(kit.as_str().unwrap()).unwrap() {
+        KitFile::Open(k) => k,
+        KitFile::Protected(_) => panic!("protected"),
+    };
+    assert_eq!(restore_from_root(&w, &saved, "a.txt"), b"first");
 }

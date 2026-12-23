@@ -519,6 +519,30 @@ fn a_rolled_back_history_is_a_security_warning() {
     d.cli(&["lock"]);
     d.cli(&["unlock", "--passphrase-file", &s(&pass)]);
     assert!(warned(), "{}", d.cli(&["status"]).1);
+
+    // The owner gives up the lost end. The service takes the continuation,
+    // and the vault takes changes again.
+    let r = d.cli(&["history"]).1;
+    assert_eq!(
+        (&r["kind"], &r["owner"]),
+        (&"lost".into(), &true.into()),
+        "{r}"
+    );
+    let choice = &r["choices"][0];
+    let keep = choice["keep"]["digest"].as_str().unwrap();
+    assert_ne!(d.cli(&["history", "--keep", keep, "--confirm", "yes"]).0, 0);
+    assert!(warned());
+    let words = choice["confirm"].as_str().unwrap();
+    let (code, r) = d.cli(&["history", "--keep", keep, "--confirm", words]);
+    assert_eq!(code, 0, "{r}");
+    assert!(!warned(), "{}", d.cli(&["status"]).1);
+    assert_eq!(d.cli(&["mkdir", "/Later"]).0, 0);
+    let listed = d.cli(&["ls", "/"]).1.to_string();
+    assert!(
+        listed.contains("Later") && !listed.contains("Seen"),
+        "{listed}"
+    );
+    assert_eq!(d.cli(&["history"]).1["kind"], "none");
 }
 
 #[test]
@@ -569,4 +593,22 @@ fn a_purge_takes_the_item_of_the_trash_and_not_the_live_one() {
     let (code, r) = d.cli(&["purge", "/a.txt", "--live", "--yes"]);
     assert_eq!((code, &r["was"]), (0, &"live".into()), "{r}");
     assert!(!listed(&d));
+
+    // The kit is lost: the owner makes a new recovery key.
+    fs::remove_file(&kit).unwrap();
+    save(&d, "again");
+    let new = s(&dir.join("new.kit"));
+    assert_eq!(d.cli(&["recovery-key"]).1["step"], "none");
+    let (code, r) = d.cli(&["recovery-key", "begin", "--out", &new]);
+    assert_eq!(code, 0, "{r}");
+    assert_eq!(d.cli(&["recovery-key"]).1["step"], "test");
+    let (code, r) = d.cli(&["recovery-key", "finish", &new]);
+    assert_eq!(code, 0, "{r}");
+    let r = d.cli(&["recovery-key"]).1;
+    assert_eq!((&r["step"], &r["outstanding"]), (&"none".into(), &0.into()));
+    let kit = match drive_archive::kit::Kit::parse(&fs::read_to_string(&new).unwrap()).unwrap() {
+        drive_archive::kit::KitFile::Open(k) => k,
+        _ => panic!("protected"),
+    };
+    assert_eq!(restore_from_root(&w, &kit, "a.txt"), b"again");
 }

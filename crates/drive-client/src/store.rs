@@ -99,6 +99,19 @@ pub trait Store: Send + Sync {
     /// The envelopes for the device that asks.
     fn envelopes(&self, vault: Id) -> Result<Vec<GrantEnvelope>>;
 
+    /// Writes a signed record other than a revision or a manifest.
+    fn publish_record(&self, vault: Id, record: &[u8]) -> Result<()> {
+        self.put(&layout::new_record_key(&vault), record)
+    }
+
+    /// A reader of the same storage root that also shows the supplementary
+    /// key envelopes, which a device has no use for. `fresh` reads them
+    /// again instead of trusting what this store saw or wrote before.
+    fn recovery_source(&self, fresh: bool) -> Result<Box<dyn Source>> {
+        let _ = fresh;
+        self.source()
+    }
+
     /// A reader of the same storage root.
     fn source(&self) -> Result<Box<dyn Source>>;
     /// The kind of the storage root, for the root hint of the first

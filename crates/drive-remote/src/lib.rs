@@ -144,6 +144,8 @@ pub struct RemoteStore {
     pub backoff: Backoff,
     /// What this store read of its vault.
     seen: Mutex<Option<Seen>>,
+    /// The supplementary recovery key envelopes, once they were read.
+    extra: Mutex<Option<BTreeMap<String, Arc<Vec<u8>>>>>,
 }
 
 impl RemoteStore {
@@ -170,6 +172,7 @@ impl RemoteStore {
             device: Mutex::new(None),
             backoff: Backoff::default(),
             seen: Mutex::new(None),
+            extra: Mutex::new(None),
         }
     }
 
@@ -484,6 +487,7 @@ impl RemoteStore {
                 })),
                 backoff: self.backoff,
                 seen: Mutex::new(None),
+                extra: Mutex::new(None),
             },
         })
     }
@@ -756,6 +760,37 @@ impl RemoteStore {
             )
         })
         .map_err(Failure::into_error)
+    }
+
+    /// The supplementary recovery key envelopes, by record key. They are
+    /// read once and then kept, unless `fresh` asks for them again.
+    fn key_envelopes(&self, vault: Id, fresh: bool) -> Result<BTreeMap<String, Arc<Vec<u8>>>> {
+        let mut kept = self.extra.lock().expect("extra");
+        if let (Some(k), false) = (kept.as_ref(), fresh) {
+            return Ok(k.clone());
+        }
+        let mut all = BTreeMap::new();
+        let mut after = String::new();
+        loop {
+            let page: wire::KeyEnvelopes = self
+                .retrying(|| {
+                    self.send(
+                        "GET",
+                        &Self::path(&format!("/vaults/{vault}/key-envelopes?after={after}")),
+                        &[],
+                    )
+                })
+                .map_err(Failure::into_error)?;
+            for e in page.envelopes {
+                all.insert(e.key, Arc::new(e.bytes));
+            }
+            match page.next {
+                Some(n) => after = n,
+                None => break,
+            }
+        }
+        *kept = Some(all.clone());
+        Ok(all)
     }
 
     /// Submits a signed deletion plan; the answer carries its dry run.
@@ -1130,6 +1165,20 @@ impl Store for VaultStore {
     }
     fn publish(&self, vault: Id, r: &Reservation, bytes: &[u8]) -> Result<()> {
         self.remote.publish(vault, r, bytes)
+    }
+    fn publish_record(&self, vault: Id, record: &[u8]) -> Result<()> {
+        let stored = self.remote.put_record(vault, record)?;
+        if let Some(seen) = self.remote.extra.lock().expect("extra").as_mut() {
+            seen.insert(stored.key, Arc::new(record.to_vec()));
+        }
+        Ok(())
+    }
+    fn recovery_source(&self, fresh: bool) -> Result<Box<dyn Source>> {
+        let mut source = self.remote.fetch(self.vault)?;
+        source
+            .objects
+            .extend(self.remote.key_envelopes(self.vault, fresh)?);
+        Ok(Box::new(source))
     }
     fn put_envelopes(&self, vault: Id, envelopes: &[GrantEnvelope]) -> Result<()> {
         self.remote.put_envelopes(vault, envelopes)

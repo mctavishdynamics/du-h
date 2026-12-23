@@ -80,6 +80,28 @@ enum Command {
         #[arg(long)]
         kit_passphrase_file: Option<PathBuf>,
     },
+    /// On an owner device: replace the recovery key, also when no kit is
+    /// left. Without a step it shows the keys and what is still to do.
+    RecoveryKey {
+        #[command(subcommand)]
+        step: Option<RecoveryKeyCommand>,
+    },
+    /// Show what there is to decide when the history of the vault forks or
+    /// lost its end. With --keep, sign the decision on an owner device.
+    History {
+        /// The digest of the end that stays, as shown.
+        #[arg(long, requires = "confirm")]
+        keep: Option<String>,
+        /// The words that confirm it, as shown, such as "abandon 12".
+        #[arg(long)]
+        confirm: Option<String>,
+        /// An end that only another device saw: its revision and digest, as
+        /// that device shows them under `last`.
+        #[arg(long, num_args = 2, value_names = ["REVISION", "DIGEST"])]
+        lost: Option<Vec<String>>,
+    },
+    /// Ask an owner device to make this device an owner device too.
+    BecomeOwner,
     /// Make a new kit file from a saved one, with the present storage
     /// locations. The key is the same and the old file keeps working.
     RefreshKit {
@@ -176,7 +198,8 @@ enum Command {
         code: String,
         #[arg(long)]
         label: String,
-        /// The capabilities to give; the default is what the device asked.
+        /// The capabilities to give; the default is what the device asked,
+        /// except to be an owner device. Give `owner` for that.
         #[arg(long)]
         capabilities: Option<String>,
     },
@@ -379,6 +402,28 @@ fn sign_in(
     }
 }
 
+#[derive(Subcommand)]
+enum RecoveryKeyCommand {
+    /// Make a new key and write its kit. Nothing else changes yet.
+    Begin {
+        /// The new kit file; nothing is overwritten.
+        #[arg(long)]
+        out: PathBuf,
+        /// The file that holds a passphrase to protect the kit with.
+        #[arg(long)]
+        kit_passphrase_file: Option<PathBuf>,
+    },
+    /// Open the saved new kit, make it cover all files, and retire the old
+    /// key. Run it again when it was interrupted.
+    Finish {
+        kit: PathBuf,
+        #[arg(long)]
+        kit_passphrase_file: Option<PathBuf>,
+    },
+    /// Give up a new key that is not in use yet.
+    Cancel,
+}
+
 fn capability_bits(text: &str) -> Result<u64, String> {
     use drive_archive::model::caps;
     let mut bits = 0;
@@ -388,6 +433,7 @@ fn capability_bits(text: &str) -> Result<u64, String> {
             "contribute" => caps::CONTRIBUTE,
             "derive" => caps::DERIVE,
             "verify" => caps::VERIFY,
+            "owner" => caps::ALL,
             other => return Err(format!("unknown capability {other}")),
         };
     }
@@ -519,6 +565,68 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 &paths,
                 json!({"op": "test-kit", "path": kit, "passphrase": pass}),
             )?)
+        }
+        Command::History {
+            keep: None,
+            lost: None,
+            ..
+        } => out(ipc::call(&paths, json!({"op": "history"}))?),
+        Command::History {
+            keep,
+            confirm,
+            lost,
+        } => {
+            let lost = match lost {
+                Some(l) => json!({
+                    "revision": l[0].parse::<u64>().map_err(|_| "the revision is a number")?,
+                    "digest": l[1],
+                }),
+                None => Value::Null,
+            };
+            out(ipc::call(
+                &paths,
+                json!({"op": "history-resolve", "keep": keep.ok_or("give --keep")?,
+                       "confirm": confirm.unwrap_or_default(), "lost": lost}),
+            )?)
+        }
+        Command::RecoveryKey { step } => {
+            let absolute = |p: &PathBuf| std::path::absolute(p).map_err(|e| e.to_string());
+            let pass = |f: Option<PathBuf>| f.map(|f| read_secret(&f)).transpose();
+            out(ipc::call(
+                &paths,
+                match step {
+                    None => json!({"op": "recovery-key"}),
+                    Some(RecoveryKeyCommand::Begin {
+                        out,
+                        kit_passphrase_file,
+                    }) => json!({"op": "recovery-key-begin", "out": absolute(&out)?,
+                                 "passphrase": pass(kit_passphrase_file)?}),
+                    Some(RecoveryKeyCommand::Finish {
+                        kit,
+                        kit_passphrase_file,
+                    }) => json!({"op": "recovery-key-finish", "path": absolute(&kit)?,
+                                 "passphrase": pass(kit_passphrase_file)?}),
+                    Some(RecoveryKeyCommand::Cancel) => json!({"op": "recovery-key-cancel"}),
+                },
+            )?)
+        }
+        Command::BecomeOwner => {
+            let r = ipc::call(&paths, json!({"op": "ask-owner"}))?;
+            eprintln!(
+                "On an owner device, approve this request as an owner device with the code {}",
+                r["code"].as_str().unwrap_or("")
+            );
+            loop {
+                let s = ipc::call(
+                    &paths,
+                    json!({"op": "owner-status", "request": r["request"]}),
+                )?;
+                match s["state"].as_str() {
+                    Some("pending") => std::thread::sleep(std::time::Duration::from_secs(2)),
+                    Some("owner") => return out(s),
+                    other => return Err(format!("the request is {}", other.unwrap_or("gone"))),
+                }
+            }
         }
         Command::RefreshKit {
             kit,

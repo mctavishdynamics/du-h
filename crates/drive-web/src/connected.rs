@@ -71,7 +71,7 @@ impl Connection {
         r
     }
 
-    fn device_remote(&self, device: Id, seed: &[u8; 32]) -> RemoteStore {
+    pub(crate) fn device_remote(&self, device: Id, seed: &[u8; 32]) -> RemoteStore {
         self.remote().with_device(device, seed)
     }
 }
