@@ -254,6 +254,24 @@ CREATE TABLE IF NOT EXISTS sidecars (
 );
 CREATE INDEX IF NOT EXISTS sidecars_by_version ON sidecars (vault_id, source_version);
 
+-- Sign-ins of the browser client that wait for the identity provider.
+CREATE TABLE IF NOT EXISTS sign_ins (
+    state_digest BYTEA PRIMARY KEY,
+    verifier TEXT NOT NULL,
+    nonce TEXT NOT NULL,
+    expires_at TIMESTAMPTZ NOT NULL
+);
+
+-- Web sessions, by the digest of the secret in the cookie: a copy of the
+-- database opens none.
+CREATE TABLE IF NOT EXISTS web_sessions (
+    digest BYTEA PRIMARY KEY,
+    account TEXT NOT NULL,
+    subject TEXT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    last_seen TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
 CREATE TABLE IF NOT EXISTS devices_seen (
     vault_id BYTEA NOT NULL,
     device_id BYTEA NOT NULL,

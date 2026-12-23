@@ -3,6 +3,9 @@ listen = "127.0.0.1:8080"
 database = { file = "/run/secrets/drive-database-url" }
 
 [identity]
+# The desktop signs in through the system browser: a public client with PKCE
+# that allows http://127.0.0.1 with any port as a redirect.
+# desktop_client_id = "drive-desktop"
 # The OpenID Connect provider that signs account sessions.
 issuer = "https://id.example.org"
 audience = "drive"
@@ -39,8 +42,10 @@ transfer_budget_bytes = 1073741824
 signature_skew_seconds = 300
 
 # The browser client, built with web/app (npm ci --ignore-scripts, npm run
-# build). The client identifier belongs to a public client of the identity
-# provider that signs in with PKCE and allows this address as a redirect.
+# build). The service signs the browser in itself: register it at the
+# identity provider with the redirect <public_url>/auth/callback.
 # [web]
 # root = "/usr/share/drive/web"
+# public_url = "https://drive.example"
 # client_id = "drive-web"
+# client_secret = { file = "/run/secrets/oidc-client-secret" }

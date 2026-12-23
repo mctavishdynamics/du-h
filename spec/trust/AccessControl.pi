@@ -19,7 +19,9 @@ export anchor AccessControl:
             loopback redirect. Refresh tokens rotate on use.
         web:
             Secure, HttpOnly, SameSite=Strict session cookies with CSRF
-            protection on every state-changing request.
+            protection on every state-changing request. The service runs the
+            authorization code flow with PKCE itself and binds it to the browser
+            that started it; its database keeps only a digest of each session.
         webIdleHours: 8
         webAbsoluteDays: 30
         desktopRefreshDays: 90

@@ -24,7 +24,7 @@ fn the_browser_client_works_end_to_end() {
         return;
     }
     let web = format!(
-        "pairing_seconds = 120\n\n[web]\nroot = \"{}\"\nclient_id = \"drive-web\"\n",
+        "pairing_seconds = 120\n\n[web]\nroot = \"{}\"\npublic_url = \"{{url}}\"\nclient_id = \"drive-web\"\nclient_secret = \"web secret\"\n",
         dist.canonicalize().unwrap().display()
     );
     let Some(w) = World::configured("", &web) else {

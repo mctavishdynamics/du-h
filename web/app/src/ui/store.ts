@@ -82,60 +82,42 @@ export function note(e: unknown) {
 
 // -- starting --------------------------------------------------------------------
 
-let renewTimer = 0;
-async function connect(token: string, expiresAt: number) {
-  await core.call("connect", { base: location.origin, token });
+let csrf = "";
+async function connect(): Promise<boolean> {
+  const proof = await auth.session();
+  if (!proof) return false;
+  csrf = proof;
+  await core.call("connect", { base: location.origin, csrf });
   setExpired(false);
-  clearTimeout(renewTimer);
-  renewTimer = window.setTimeout(
-    async () => {
-      const s = config && (await auth.renew(config));
-      if (s) await connect(s.token, s.expiresAt).catch(note);
-      else setExpired(true);
-    },
-    Math.min(2 ** 31 - 1, Math.max(1000, expiresAt - Date.now() - 60_000)),
-  );
+  return true;
 }
 
 export async function start() {
   setPhase("loading");
-  setProblem("");
+  setProblem(auth.failure());
   try {
     config = await auth.clientConfig();
+    void streams.register();
+    if (!(await connect())) {
+      setPhase("signin");
+      return;
+    }
   } catch {
     setPhase("unreachable");
-    return;
-  }
-  try {
-    await auth.finish(config);
-  } catch (e) {
-    setProblem(plain(e));
-    setPhase("signin");
-    return;
-  }
-  void streams.register();
-  const s = auth.current() ?? (await auth.renew(config));
-  if (!s) {
-    setPhase("signin");
-    return;
-  }
-  try {
-    await connect(s.token, s.expiresAt);
-  } catch (e) {
-    setProblem(plain(e));
-    setPhase("signin");
     return;
   }
   setPhase((await device.get()) ? "unlock" : "setup");
 }
 
-export async function signIn() {
-  setProblem("");
-  try {
-    await auth.signIn(config!);
-  } catch (e) {
-    setProblem(plain(e));
-  }
+export function signIn() {
+  if (!config?.webSignIn) return void setProblem("This service has no browser sign-in configured.");
+  auth.signIn();
+}
+
+/** Ends the account session. The keys stay protected in this browser. */
+export async function signOut() {
+  await auth.signOut(csrf);
+  await lock();
 }
 
 // -- the device ----------------------------------------------------------------------
@@ -193,13 +175,12 @@ export async function lock() {
     setPhase("loading");
   });
   for (const l of lockers) l();
-  const s = auth.current();
-  if (!s) {
-    setPhase("signin");
-    return;
+  try {
+    if (await connect()) setPhase((await device.get()) ? "unlock" : "setup");
+    else setPhase("signin");
+  } catch {
+    setPhase("unreachable");
   }
-  await connect(s.token, s.expiresAt);
-  setPhase((await device.get()) ? "unlock" : "setup");
 }
 
 const lockers = new Set<() => void>();

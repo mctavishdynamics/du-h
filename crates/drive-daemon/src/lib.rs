@@ -3,6 +3,7 @@
 //! the GUI are its clients over the local socket.
 
 pub mod access;
+pub mod account;
 pub mod daemon;
 pub mod ipc;
 pub mod journal;

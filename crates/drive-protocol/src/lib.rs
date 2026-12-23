@@ -17,6 +17,8 @@ pub mod headers {
     pub const TIME: &str = "drive-time";
     pub const NONCE: &str = "drive-nonce";
     pub const SIGNATURE: &str = "drive-signature";
+    /// The proof of a web session that a request comes from its own page.
+    pub const CSRF: &str = "drive-csrf";
 }
 
 /// The message that a device signs for one request: the method, the path

@@ -26,6 +26,7 @@ jsonwebtoken = "9"
 object_store = { version = "0.12", features = ["aws"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 serde.workspace = true
+sha2 = "0.10"
 serde_json.workspace = true
 sqlx = { version = "0.9", default-features = false, features = ["postgres", "runtime-tokio", "migrate", "json"] }
 tokio = { version = "1", features = ["full"] }
@@ -41,6 +42,5 @@ drive-recover = { path = "../drive-recover" }
 drive-daemon = { path = "../drive-daemon" }
 drive-web = { path = "../drive-web" }
 tempfile = "3"
-sha2 = "0.10"
 ureq = "2"
 rusqlite = { version = "0.39", features = ["bundled"] }

@@ -30,13 +30,25 @@ enum Command {
     },
     /// Show the state of the daemon, the vault and the jobs.
     Status,
+    /// Sign in to the account of a service with the system browser. It
+    /// identifies the account and never unlocks a vault.
+    SignIn {
+        #[arg(long)]
+        service: String,
+        /// Print the address instead of opening it.
+        #[arg(long)]
+        no_browser: bool,
+    },
+    /// End the account session on this computer. The keys stay protected.
+    SignOut,
     /// Create a vault through the service and export its recovery kit.
     CreateVault {
         #[arg(long)]
         service: String,
-        /// The file that holds the account session token.
+        /// A file with an account session, for scripts. Without it, the
+        /// session of `drive sign-in`.
         #[arg(long)]
-        token_file: PathBuf,
+        token_file: Option<PathBuf>,
         #[arg(long, default_value = "desktop")]
         label: String,
         /// The file that holds the local unlock passphrase.
@@ -85,7 +97,7 @@ enum Command {
         #[arg(long)]
         service: String,
         #[arg(long)]
-        token_file: PathBuf,
+        token_file: Option<PathBuf>,
         #[arg(long, default_value = "new device")]
         label: String,
         #[arg(long)]
@@ -235,6 +247,50 @@ fn wait(paths: &Paths, job: i64, timeout: Option<u64>, json_out: bool) -> Result
     }
 }
 
+fn absolute_file(file: Option<PathBuf>) -> Result<Option<PathBuf>, String> {
+    file.map(|f| std::fs::canonicalize(&f).map_err(|e| format!("{}: {e}", f.display())))
+        .transpose()
+}
+
+/// Signs in through the system browser and waits for the outcome.
+fn sign_in(
+    paths: &Paths,
+    service: &str,
+    no_browser: bool,
+    json_out: bool,
+) -> Result<ExitCode, String> {
+    let r = ipc::call(paths, json!({"op": "sign-in", "service": service}))?;
+    let url = r["url"].as_str().unwrap_or("").to_string();
+    let opened = !no_browser
+        && std::process::Command::new("xdg-open")
+            .arg(&url)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success());
+    if json_out {
+        println!("{r}");
+    } else if opened {
+        println!("Sign in with the browser window that opened.");
+    } else {
+        println!("Open this address in a browser on this computer:\n{url}");
+    }
+    loop {
+        std::thread::sleep(Duration::from_millis(500));
+        let a = ipc::call(paths, json!({"op": "status"}))?["account"].take();
+        if a["waiting"] == true {
+            continue;
+        }
+        return match a["error"].as_str() {
+            Some(e) => Err(e.to_string()),
+            None => {
+                print(&a, json_out);
+                Ok(ExitCode::SUCCESS)
+            }
+        };
+    }
+}
+
 fn capability_bits(text: &str) -> Result<u64, String> {
     use drive_archive::model::caps;
     let mut bits = 0;
@@ -311,10 +367,15 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
         } => out(ipc::call(
             &paths,
             json!({"op": "create-vault", "service": service,
-                   "tokenFile": std::fs::canonicalize(&token_file).map_err(|e| format!("{}: {e}", token_file.display()))?,
+                   "tokenFile": absolute_file(token_file)?,
                    "label": label, "passphrase": read_secret(&passphrase_file)?,
                    "kitOut": std::path::absolute(&kit_out).map_err(|e| e.to_string())?}),
         )?),
+        Command::SignIn {
+            service,
+            no_browser,
+        } => sign_in(&paths, &service, no_browser, cli.json),
+        Command::SignOut => out(ipc::call(&paths, json!({"op": "sign-out"}))?),
         Command::TestKit {
             kit,
             kit_passphrase_file,
@@ -384,7 +445,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
         } => out(ipc::call(
             &paths,
             json!({"op": "pair", "service": service,
-                   "tokenFile": std::fs::canonicalize(&token_file).map_err(|e| format!("{}: {e}", token_file.display()))?,
+                   "tokenFile": absolute_file(token_file)?,
                    "label": label, "passphrase": read_secret(&passphrase_file)?,
                    "capabilities": capability_bits(&capabilities)?}),
         )?),

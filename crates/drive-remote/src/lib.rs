@@ -131,6 +131,8 @@ impl Backoff {
 pub struct RemoteStore {
     base: String,
     token: String,
+    /// The CSRF proof of a web session, whose cookie the browser sends.
+    csrf: Option<String>,
     http: Arc<dyn Http>,
     device: Mutex<Option<DeviceKey>>,
     pub backoff: Backoff,
@@ -149,10 +151,19 @@ impl RemoteStore {
         Self {
             base: base.trim_end_matches('/').to_string(),
             token: token.to_string(),
+            csrf: None,
             http,
             device: Mutex::new(None),
             backoff: Backoff::default(),
         }
+    }
+
+    /// A store of a browser page that is signed in with a cookie: requests
+    /// carry the CSRF proof and no token.
+    pub fn with_web_session(base: &str, csrf: &str, http: Arc<dyn Http>) -> Self {
+        let mut s = Self::with_http(base, "", http);
+        s.csrf = Some(csrf.to_string());
+        s
     }
 
     /// Signs requests as `device` with its signing key.
@@ -179,7 +190,10 @@ impl RemoteStore {
         body_digest: &Digest,
     ) -> (String, Vec<(&'static str, String)>) {
         let mut head = vec![
-            ("authorization", format!("Bearer {}", self.token)),
+            match &self.csrf {
+                Some(c) => (headers::CSRF, c.clone()),
+                None => ("authorization", format!("Bearer {}", self.token)),
+            },
             (headers::PROTOCOL, "1".to_string()),
         ];
         match method {
@@ -395,6 +409,7 @@ impl RemoteStore {
             store: RemoteStore {
                 base: self.base.clone(),
                 token: self.token.clone(),
+                csrf: self.csrf.clone(),
                 http: self.http.clone(),
                 device: Mutex::new(self.device.lock().expect("device").as_ref().map(|d| {
                     DeviceKey {

@@ -90,7 +90,6 @@ struct Fields {
     code: Entity<TextInput>,
     label: Entity<TextInput>,
     service: Entity<TextInput>,
-    token: Entity<TextInput>,
     device: Entity<TextInput>,
     pass: Entity<TextInput>,
     again: Entity<TextInput>,
@@ -157,7 +156,6 @@ impl Drive {
             code: field("Code on the new device", "XXXXX XXXXX XXXXX XXXXX", false, cx),
             label: field("Name for the device", "", false, cx),
             service: field("Address of the service", "https://drive.example", false, cx),
-            token: field("Account session file", "/home/you/drive-token", false, cx),
             device: field("Name of this device", "", false, cx),
             pass: field("Unlock passphrase", "", true, cx),
             again: field("Repeat it", "", true, cx),
@@ -497,6 +495,29 @@ impl Drive {
         cx.notify();
     }
 
+    fn signed_in(&self, service: &str) -> bool {
+        let a = &self.status["account"];
+        a["signedIn"] == true && text(a, "service") == service.trim_end_matches('/')
+    }
+
+    /// Signs in through the system browser; the daemon takes the answer.
+    fn sign_in(&mut self, service: String, cx: &mut Context<Self>) {
+        if service.is_empty() {
+            self.error = "Enter the address of the service.".into();
+            return cx.notify();
+        }
+        self.error.clear();
+        self.ask(json!({"op": "sign-in", "service": service}), cx, |this, r, cx| match r {
+            Ok(v) => {
+                this.say("Sign in with the browser window that opened.", cx);
+                cx.open_url(text(&v, "url"));
+            }
+            Err(e) if this.phase == Phase::Open => this.say(ui::sentence(&e), cx),
+            Err(e) => this.error = ui::sentence(&e),
+        });
+        cx.notify();
+    }
+
     fn start_daemon(&mut self, cx: &mut Context<Self>) {
         // The daemon belongs to the user session, not to this window.
         let bin = std::env::current_exe()
@@ -518,11 +539,12 @@ impl Drive {
 
     fn enroll(&mut self, create: bool, cx: &mut Context<Self>) {
         let get = |f: &Entity<TextInput>| f.read(cx).text().trim().to_string();
-        let (service, token, label) =
-            (get(&self.fields.service), get(&self.fields.token), get(&self.fields.device));
+        let (service, label) = (get(&self.fields.service), get(&self.fields.device));
         let pass = self.fields.pass.read(cx).text();
-        self.error = if service.is_empty() || token.is_empty() || label.is_empty() {
+        self.error = if service.is_empty() || label.is_empty() {
             "Fill in every field.".into()
+        } else if !self.signed_in(&service) {
+            "Sign in to the service first.".into()
         } else if pass.chars().count() < 10 {
             "Use an unlock passphrase of at least 10 characters.".into()
         } else if pass != self.fields.again.read(cx).text() {
@@ -533,7 +555,7 @@ impl Drive {
         if !self.error.is_empty() {
             return cx.notify();
         }
-        let base = json!({"service": service, "tokenFile": token, "label": label, "passphrase": pass});
+        let base = json!({"service": service, "label": label, "passphrase": pass});
         if !create {
             self.busy = true;
             let mut request = base;
@@ -1214,9 +1236,21 @@ impl Drive {
                 step => {
                     let create = step == Setup::Create;
                     let f = &self.fields;
+                    let service = f.service.read(cx).text().trim().to_string();
+                    let account = self.status["account"].clone();
+                    let words = if self.signed_in(&service) {
+                        "You are signed in.".to_string()
+                    } else if account["waiting"] == true {
+                        "Waiting for the browser.".into()
+                    } else {
+                        account["error"].as_str().map(ui::sentence).unwrap_or_else(|| "Signing in opens your browser. It identifies your account and never unlocks your files.".into())
+                    };
                     self.card(t, if create { "Create a vault" } else { "Join your vault" }, vec![
                         self.field(t, "Address of the service", &f.service),
-                        self.field(t, "File with your account session", &f.token),
+                        row()
+                            .child(button(t, "sign-in", "Sign in", Kind::Plain, true, cx.listener(move |this, _, _, cx| this.sign_in(service.clone(), cx))))
+                            .child(div().flex_1().text_color(t.text_2).child(words))
+                            .into_any_element(),
                         self.field(t, "Name of this computer", &f.device),
                         self.field(t, "Unlock passphrase for this computer", &f.pass),
                         self.field(t, "Repeat it", &f.again),
@@ -1726,6 +1760,9 @@ impl Drive {
             div().child(if self.owner() { kit } else { "The owner device keeps the recovery kit of this vault." }).into_any_element(),
             row().when(self.owner(), |d| d.child(button(t, "test-kit", if self.busy { "Restoring the probe" } else { "Test a saved kit" }, Kind::Plain, !self.busy && self.online, cx.listener(|this, _, _, cx| this.test_kit(cx))))).into_any_element(),
             div().text_color(t.text_2).child(independent).into_any_element(),
+            heading("Account", 13.).into_any_element(),
+            div().text_color(t.text_2).child("Signing out ends the account session on this computer. Your keys stay protected here, and transfers wait until you sign in again.").into_any_element(),
+            row().child(button(t, "sign-out", "Sign out", Kind::Plain, self.status["account"]["signedIn"] == true, cx.listener(|this, _, _, cx| this.change(json!({"op": "sign-out"}), "You are signed out.", cx)))).into_any_element(),
             heading("About", 13.).into_any_element(),
             facts(t, vec![
                 ("Vault", text(v, "vaultId").into()),
@@ -1863,10 +1900,14 @@ impl Drive {
         )
     }
 
-    fn banner(&self, t: Theme) -> Option<El> {
+    fn banner(&self, t: Theme, cx: &mut Context<Self>) -> Option<El> {
         let failing = self.access.iter().find(|a| a["lastCheck"]["passed"] == false);
+        let ended = !self.online && self.status["account"]["signedIn"] != true;
+        let service = text(&self.status, "service").to_string();
         let (color, words) = if let Some(w) = self.status["securityWarning"].as_str() {
             (t.warning, format!("{}. Do not trust this service until you know why.", ui::sentence(w)))
+        } else if ended {
+            (t.pending, "The account session ended. Transfers wait until you sign in; the vault stays unlocked.".to_string())
         } else if !self.online {
             (t.pending, "The service is unreachable. Transfers wait and go on by themselves.".to_string())
         } else if let Some(a) = failing {
@@ -1874,7 +1915,9 @@ impl Drive {
         } else {
             return None;
         };
-        Some(div().id("banner").role(Role::Alert).aria_label(words.clone()).flex().items_center().gap(px(10.)).px(px(12.)).py(px(8.)).bg(color.opacity(0.12)).border_b_1().border_color(t.border).child(icon("warn", color)).child(words).into_any_element())
+        Some(div().id("banner").role(Role::Alert).aria_label(words.clone()).flex().items_center().gap(px(10.)).px(px(12.)).py(px(8.)).bg(color.opacity(0.12)).border_b_1().border_color(t.border).child(icon("warn", color)).child(div().flex_1().child(words))
+            .when(ended, |d| d.child(button(t, "sign-in-again", "Sign in", Kind::Plain, true, cx.listener(move |this, _, _, cx| this.sign_in(service.clone(), cx)))))
+            .into_any_element())
     }
 }
 
@@ -1949,7 +1992,7 @@ impl Render for Drive {
                 View::Settings => self.settings_page(t, cx),
             };
             div().size_full().flex().child(self.sidebar(t, cx))
-                .child(div().flex_1().min_w(px(0.)).h_full().flex().flex_col().children(self.banner(t)).child(view))
+                .child(div().flex_1().min_w(px(0.)).h_full().flex().flex_col().children(self.banner(t, cx)).child(view))
                 .into_any_element()
         } else {
             self.gate(t, cx)

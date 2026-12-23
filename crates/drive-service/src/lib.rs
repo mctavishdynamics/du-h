@@ -163,8 +163,8 @@ pub async fn start(config: &Config) -> Result<SharedState, String> {
         .collect();
     let budget = (config.limits.transfer_budget_bytes / 1024).max(1) as usize;
     let state = Arc::new(AppState {
+        oidc: auth::Oidc::new(config.identity.clone(), db.clone(), &config.limits),
         db,
-        oidc: auth::Oidc::new(config.identity.clone()),
         targets,
         replica,
         roots,
@@ -293,6 +293,7 @@ pub fn router(state: SharedState) -> Router {
     Router::new()
         .nest(drive_protocol::PREFIX, v1)
         .route("/healthz", get(health))
+        .merge(web::sign_in_routes())
         .with_state(state)
 }
 

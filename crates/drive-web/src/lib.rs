@@ -104,7 +104,12 @@ fn route(
         })
     };
     if op == "connect" {
-        let c = Connection::new(text(req, "base")?, text(req, "token")?, transport());
+        let c = Connection::new(
+            text(req, "base")?,
+            opt_text(req, "token").unwrap_or(""),
+            opt_text(req, "csrf"),
+            transport(),
+        );
         if let Some(Web {
             session: Some(s),
             service: Some(svc),

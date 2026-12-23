@@ -5,7 +5,7 @@ import type { Job } from "../core/types";
 import { Dialog, Icon, IconButton, State } from "./parts";
 import {
   active, attempt, change, clearFinished, core, coverage, dropSaved, epoch, forgetDevice, interrupted, jobs,
-  keepDevice, limit, limitUploads, loadCoverage, offline, openFolder, resumeSaved, say, setEpoch, vault,
+  keepDevice, limit, limitUploads, loadCoverage, offline, openFolder, resumeSaved, say, setEpoch, signOut, vault,
 } from "./store";
 import { left, plain, plural, size, when } from "./format";
 
@@ -441,7 +441,7 @@ export function Settings(p: { onMenu: () => void }) {
           <div><button class="btn" disabled={!pass()}>Change it</button></div>
         </form>
         <p class="dim">The vault locks when you choose Lock or close the tab.</p>
-        <div><button class="btn danger" onClick={() => setRemoving(true)}>Remove this device from the browser</button></div>
+        <div class="actions"><button class="btn" onClick={() => void signOut()}>Sign out of the account</button><button class="btn danger" onClick={() => setRemoving(true)}>Remove this device from the browser</button></div>
       </section>
       <section class="section">
         <h3>About</h3>

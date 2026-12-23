@@ -14,7 +14,7 @@ How people and devices authenticate to the service and how each operation is aut
 
 ```
 desktop: The desktop signs in through the system browser with PKCE and a loopback redirect. Refresh tokens rotate on use.
-web: Secure, HttpOnly, SameSite=Strict session cookies with CSRF protection on every state-changing request.
+web: Secure, HttpOnly, SameSite=Strict session cookies with CSRF protection on every state-changing request. The service runs the authorization code flow with PKCE itself and binds it to the browser that started it; its database keeps only a digest of each session.
 webIdleHours: 8
 webAbsoluteDays: 30
 desktopRefreshDays: 90

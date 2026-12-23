@@ -108,6 +108,14 @@ fn text<'a>(req: &'a Value, key: &str) -> Result<&'a str, String> {
         .ok_or_else(|| format!("the request needs {key}"))
 }
 
+/// A token file that a script names, or the session of the sign-in.
+fn token_file(daemon: &Daemon, req: &Value) -> std::path::PathBuf {
+    match req["tokenFile"].as_str() {
+        Some(f) => f.into(),
+        None => crate::account::token_file(&daemon.paths),
+    }
+}
+
 fn handle(daemon: &Arc<Daemon>, req: &Value, token: &str) -> Value {
     if req["v"].as_u64() != Some(IPC_VERSION) {
         return json!({"ok": false, "error": "updateNeeded", "message": "the client and the daemon speak different versions; update both", "version": IPC_VERSION});
@@ -129,7 +137,7 @@ fn handle(daemon: &Arc<Daemon>, req: &Value, token: &str) -> Value {
             "status" => daemon.status(),
             "create-vault" => daemon.create_vault(
                 text(req, "service")?,
-                Path::new(text(req, "tokenFile")?),
+                &token_file(daemon, req),
                 text(req, "label")?,
                 SecretString::from(text(req, "passphrase")?.to_string()),
                 Path::new(text(req, "kitOut")?),
@@ -140,6 +148,8 @@ fn handle(daemon: &Arc<Daemon>, req: &Value, token: &str) -> Value {
                 daemon.upload_beside(Path::new(text(req, "source")?), text(req, "dest")?)
             }
             "coverage" => daemon.coverage(),
+            "sign-in" => daemon.sign_in(text(req, "service")?),
+            "sign-out" => daemon.sign_out(),
             "test-kit" => daemon.test_kit(
                 Path::new(text(req, "path")?),
                 req["passphrase"]
@@ -154,7 +164,7 @@ fn handle(daemon: &Arc<Daemon>, req: &Value, token: &str) -> Value {
             "download" => daemon.download(text(req, "path")?, Path::new(text(req, "dest")?)),
             "pair" => daemon.pair(
                 text(req, "service")?,
-                Path::new(text(req, "tokenFile")?),
+                &token_file(daemon, req),
                 text(req, "label")?,
                 SecretString::from(text(req, "passphrase")?.to_string()),
                 req["capabilities"].as_u64().unwrap_or(3),

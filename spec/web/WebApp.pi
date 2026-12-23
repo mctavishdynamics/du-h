@@ -9,6 +9,7 @@ from ../interface/SettingsView import SettingsView
 from ../interface/TransferPanel import TransferPanel
 from ../interface/TrashView import TrashView
 from ../interface/VersionHistory import VersionHistory
+from ../trust/AccessControl import AccessControl
 from ../trust/EndpointTrust import EndpointTrust
 from ./BrowserLimits import BrowserLimits
 
@@ -41,8 +42,9 @@ export anchor WebApp:
         - A browser cannot reach storage without the service, so it never shows
             independent recovery or a backup as its own finding; it says what
             the service reports and which device confirmed it.
-        - The service can deliver the client and tells it the identity provider;
-            sign-in uses the authorization code flow with PKCE in the page.
+        - The service signs the browser in at the identity provider and keeps
+            the session of @{AccessControl} in the cookie. The page never
+            receives a token of the account.
         - Delivery follows @{EndpointTrust}.
         - Its limits are those of @{BrowserLimits}.
         - The layout responds from phone width to large screens.

@@ -29,9 +29,14 @@ pub struct Config {
 pub struct Web {
     /// The folder of the built assets.
     pub root: PathBuf,
-    /// The client identifier of the browser client at the identity
-    /// provider: a public client that signs in with PKCE.
+    /// The address of this deployment as a browser sees it. The identity
+    /// provider allows `<public_url>/auth/callback` as a redirect.
+    pub public_url: String,
+    /// The client identifier of the service at the identity provider.
     pub client_id: String,
+    /// The secret of a confidential client; PKCE is used either way.
+    #[serde(default)]
+    pub client_secret: Option<Secret>,
     /// The scopes that a sign-in asks for.
     #[serde(default = "default_scope")]
     pub scope: String,
@@ -66,6 +71,11 @@ impl Secret {
 pub struct Identity {
     pub issuer: String,
     pub audience: String,
+    /// The client identifier of the desktop: a public client that signs in
+    /// through the system browser with PKCE and a loopback redirect. Its
+    /// access tokens carry the audience above.
+    #[serde(default)]
+    pub desktop_client_id: Option<String>,
     /// The JWKS address. Without it, the service reads it from the
     /// discovery document of the issuer.
     #[serde(default)]
@@ -147,6 +157,10 @@ pub struct Limits {
     pub abandoned_staging_seconds: u64,
     /// The lifetime of a job lease; executors renew it during work.
     pub job_lease_seconds: u64,
+    /// A web session ends after this time without a request.
+    pub web_idle_seconds: u64,
+    /// A web session ends at the latest after this time.
+    pub web_absolute_seconds: u64,
 }
 
 impl Default for Limits {
@@ -162,6 +176,8 @@ impl Default for Limits {
             deletion_grace_seconds: 7 * 86400,
             abandoned_staging_seconds: 30 * 86400,
             job_lease_seconds: 60,
+            web_idle_seconds: 8 * 3600,
+            web_absolute_seconds: 30 * 86400,
         }
     }
 }

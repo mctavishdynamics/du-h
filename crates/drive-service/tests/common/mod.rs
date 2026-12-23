@@ -72,12 +72,19 @@ impl Idp {
     }
 
     pub fn token(&self, subject: &str) -> String {
-        issue(&self.issuer, &self.key, subject, None)
+        issue(&self.issuer, &self.key, subject, AUDIENCE, 3600, None)
     }
 }
 
 /// A signed session of the test identity provider.
-fn issue(issuer: &str, key: &SigningKey, subject: &str, nonce: Option<&str>) -> String {
+fn issue(
+    issuer: &str,
+    key: &SigningKey,
+    subject: &str,
+    audience: &str,
+    seconds: u64,
+    nonce: Option<&str>,
+) -> String {
     // PKCS#8 v1 of an Ed25519 seed.
     let mut der = hex::decode("302e020100300506032b657004220420").unwrap();
     der.extend_from_slice(&*key.seed());
@@ -85,16 +92,17 @@ fn issue(issuer: &str, key: &SigningKey, subject: &str, nonce: Option<&str>) -> 
     header.kid = Some("k1".into());
     let now = drive_service::now();
     let mut claims =
-        json!({"iss": issuer, "sub": subject, "aud": AUDIENCE, "iat": now, "exp": now + 3600});
+        json!({"iss": issuer, "sub": subject, "aud": audience, "iat": now, "exp": now + seconds});
     if let Some(n) = nonce {
         claims["nonce"] = json!(n);
     }
     encode(&header, &claims, &EncodingKey::from_ed_der(&der)).unwrap()
 }
 
-/// The authorization code flow with PKCE, for the browser client. It signs
-/// in the owner at once and checks what a provider checks: the redirect,
-/// the challenge and a code that works once.
+/// The authorization code flow with PKCE for two clients: the service
+/// itself (`drive-web`, with a secret) and the desktop (`drive-desktop`,
+/// public, loopback redirect, rotating refresh tokens). It signs in the
+/// owner at once and checks what a provider checks.
 mod signin {
     use std::collections::HashMap;
     use std::sync::{Arc, Mutex};
@@ -106,21 +114,22 @@ mod signin {
     use axum::{Json, Router};
     use drive_archive::crypto::SigningKey;
     use serde_json::json;
+    use sha2::Digest;
 
     type Params = HashMap<String, String>;
     struct Provider {
         issuer: String,
         key: SigningKey,
         codes: Mutex<HashMap<String, Params>>,
+        refresh: Mutex<HashMap<String, u64>>,
     }
-
-    const CORS: [(&str, &str); 1] = [("access-control-allow-origin", "*")];
 
     pub fn routes(issuer: String, key: SigningKey) -> Router {
         let p = Arc::new(Provider {
             issuer,
             key,
             codes: Mutex::default(),
+            refresh: Mutex::default(),
         });
         Router::new()
             .route("/.well-known/openid-configuration", get(discovery))
@@ -131,17 +140,23 @@ mod signin {
 
     async fn discovery(State(p): State<Arc<Provider>>) -> Response {
         let i = &p.issuer;
-        let d = json!({"issuer": i, "authorization_endpoint": format!("{i}/authorize"),
-                       "token_endpoint": format!("{i}/token"), "jwks_uri": format!("{i}/jwks")});
-        (CORS, Json(d)).into_response()
+        Json(
+            json!({"issuer": i, "authorization_endpoint": format!("{i}/authorize"),
+                    "token_endpoint": format!("{i}/token"), "jwks_uri": format!("{i}/jwks")}),
+        )
+        .into_response()
     }
 
     async fn authorize(State(p): State<Arc<Provider>>, Query(q): Query<Params>) -> Response {
-        if q["client_id"] != "drive-web"
-            || q["response_type"] != "code"
-            || q["code_challenge_method"] != "S256"
-            || !q["redirect_uri"].ends_with("/callback")
-        {
+        let known = match q["client_id"].as_str() {
+            "drive-web" => q["redirect_uri"].ends_with("/auth/callback"),
+            "drive-desktop" => {
+                q["redirect_uri"].starts_with("http://127.0.0.1:")
+                    && q["redirect_uri"].ends_with("/callback")
+            }
+            _ => false,
+        };
+        if !known || q["response_type"] != "code" || q["code_challenge_method"] != "S256" {
             return StatusCode::BAD_REQUEST.into_response();
         }
         let code = drive_archive::Id::random().hex();
@@ -150,31 +165,49 @@ mod signin {
         Redirect::to(&to).into_response()
     }
 
+    fn refused() -> Response {
+        let e = Json(json!({"error": "invalid_grant"}));
+        (StatusCode::BAD_REQUEST, e).into_response()
+    }
+
     async fn token(State(p): State<Arc<Provider>>, Form(f): Form<Params>) -> Response {
-        use base64::Engine;
-        let b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD;
-        let asked = p.codes.lock().unwrap().remove(&f["code"]);
-        let good = asked.filter(|q| {
-            let digest = sha2::Sha256::digest(f["code_verifier"].as_bytes());
-            q["redirect_uri"] == f["redirect_uri"] && q["code_challenge"] == b64.encode(digest)
-        });
-        use sha2::Digest;
-        match good {
-            Some(q) => {
-                let t = super::issue(&p.issuer, &p.key, "owner", Some(&q["nonce"]));
-                (
-                    CORS,
-                    Json(json!({"id_token": t, "access_token": "opaque", "token_type": "Bearer"})),
-                )
-                    .into_response()
+        let client = f["client_id"].clone();
+        let mut nonce = None;
+        let mut turn = 0;
+        if f["grant_type"] == "refresh_token" {
+            // Each refresh token works once.
+            match p.refresh.lock().unwrap().remove(&f["refresh_token"]) {
+                Some(n) => turn = n + 1,
+                None => return refused(),
             }
-            None => (
-                StatusCode::BAD_REQUEST,
-                CORS,
-                Json(json!({"error": "invalid_grant"})),
-            )
-                .into_response(),
+        } else {
+            use base64::Engine;
+            let b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD;
+            let asked = p.codes.lock().unwrap().remove(&f["code"]);
+            let digest = sha2::Sha256::digest(f["code_verifier"].as_bytes());
+            let good = asked.filter(|q| {
+                q["client_id"] == client
+                    && q["redirect_uri"] == f["redirect_uri"]
+                    && q["code_challenge"] == b64.encode(digest)
+                    && (client != "drive-web"
+                        || f.get("client_secret").map(String::as_str) == Some("web secret"))
+            });
+            match good {
+                Some(q) => nonce = Some(q["nonce"].clone()),
+                None => return refused(),
+            }
         }
+        let id = super::issue(&p.issuer, &p.key, "owner", &client, 3600, nonce.as_deref());
+        if client == "drive-web" {
+            return Json(json!({"id_token": id, "access_token": "opaque"})).into_response();
+        }
+        // The first token of a desktop is short, so that a test sees the
+        // renewal.
+        let seconds = if turn == 0 { 60 } else { 3600 };
+        let access = super::issue(&p.issuer, &p.key, "owner", super::AUDIENCE, seconds, None);
+        let next = drive_archive::Id::random().hex();
+        p.refresh.lock().unwrap().insert(next.clone(), turn);
+        Json(json!({"id_token": id, "access_token": access, "refresh_token": next})).into_response()
     }
 }
 
@@ -198,7 +231,7 @@ pub fn config_text(listen: &str, db: &str, idp: &Idp, root: &Path) -> String {
 
 pub fn config_with_targets(listen: &str, db: &str, idp: &Idp, targets: &str) -> String {
     format!(
-        "listen = \"{listen}\"\ndatabase = \"{db}\"\n\n[identity]\nissuer = \"{iss}\"\naudience = \"{AUDIENCE}\"\njwks_uri = \"{iss}/jwks\"\n\n{targets}\n[limits]\nreservation_seconds = 2\npairing_seconds = 4\n",
+        "listen = \"{listen}\"\ndatabase = \"{db}\"\n\n[identity]\nissuer = \"{iss}\"\naudience = \"{AUDIENCE}\"\njwks_uri = \"{iss}/jwks\"\ndesktop_client_id = \"drive-desktop\"\n\n{targets}\n[limits]\nreservation_seconds = 2\npairing_seconds = 4\n",
         iss = idp.issuer,
     )
 }
@@ -389,7 +422,7 @@ impl World {
             })
             .map(|l| format!("{l}\n"))
             .collect();
-        let text = format!("{text}{limits}");
+        let text = format!("{text}{}", limits.replace("{url}", &url));
         fs::write(&config, text).unwrap();
         let service = Service::spawn(&config, &url, &dir.path().join("service.log"), "");
         Some(Self {

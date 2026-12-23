@@ -30,19 +30,60 @@ pub struct Account {
 #[derive(Debug, Deserialize)]
 struct Claims {
     sub: String,
+    #[serde(default)]
+    nonce: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Discovery {
+    pub authorization_endpoint: String,
+    pub token_endpoint: String,
+    pub jwks_uri: String,
+}
+
+/// The cookie of a web session.
+pub const SESSION_COOKIE: &str = "drive_session";
+
+/// The value of a cookie of a request.
+pub fn cookie<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
+    headers
+        .get_all(axum::http::header::COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(';'))
+        .filter_map(|c| c.trim().split_once('='))
+        .find(|(k, _)| *k == name)
+        .map(|(_, v)| v)
+}
+
+/// The CSRF proof of a session. Only the page of this origin can read it,
+/// and it does not reveal the session.
+pub fn csrf_of(session: &str) -> String {
+    blake3::Hash::from(blake3::derive_key(
+        "drive web session csrf v1",
+        session.as_bytes(),
+    ))
+    .to_hex()
+    .to_string()
 }
 
 /// The verifier of account sessions.
 pub struct Oidc {
     config: Identity,
-    http: reqwest::Client,
+    db: PgPool,
+    idle: f64,
+    absolute: f64,
+    pub(crate) http: reqwest::Client,
     keys: RwLock<(HashMap<String, DecodingKey>, Option<Instant>)>,
 }
 
 impl Oidc {
-    pub fn new(config: Identity) -> Self {
+    pub fn new(config: Identity, db: PgPool, limits: &crate::config::Limits) -> Self {
         Self {
             config,
+            db,
+            idle: limits.web_idle_seconds as f64,
+            absolute: limits.web_absolute_seconds as f64,
             http: reqwest::Client::builder()
                 .timeout(Duration::from_secs(10))
                 .build()
@@ -59,20 +100,17 @@ impl Oidc {
         &self.config.audience
     }
 
-    async fn jwks_uri(&self) -> std::result::Result<String, String> {
-        if let Some(u) = &self.config.jwks_uri {
-            return Ok(u.clone());
-        }
-        #[derive(Deserialize)]
-        struct Discovery {
-            jwks_uri: String,
-        }
+    pub fn desktop_client(&self) -> Option<&str> {
+        self.config.desktop_client_id.as_deref()
+    }
+
+    /// The addresses of the identity provider.
+    pub async fn discovery(&self) -> std::result::Result<Discovery, String> {
         let url = format!(
             "{}/.well-known/openid-configuration",
             self.config.issuer.trim_end_matches('/')
         );
-        let d: Discovery = self
-            .http
+        self.http
             .get(&url)
             .send()
             .await
@@ -80,8 +118,14 @@ impl Oidc {
             .map_err(|e| format!("identity provider discovery: {e}"))?
             .json()
             .await
-            .map_err(|e| format!("identity provider discovery: {e}"))?;
-        Ok(d.jwks_uri)
+            .map_err(|e| format!("identity provider discovery: {e}"))
+    }
+
+    async fn jwks_uri(&self) -> std::result::Result<String, String> {
+        match &self.config.jwks_uri {
+            Some(u) => Ok(u.clone()),
+            None => Ok(self.discovery().await?.jwks_uri),
+        }
     }
 
     /// Fetches the keys again, at most once in 30 seconds.
@@ -119,13 +163,50 @@ impl Oidc {
         Ok(())
     }
 
-    /// Verifies the bearer token of a request.
+    /// The account of a request: from the bearer token of the desktop, or
+    /// from the session cookie of the browser client with its CSRF proof.
     pub async fn account(&self, headers: &HeaderMap) -> Result<Account> {
-        let token = headers
-            .get(axum::http::header::AUTHORIZATION)
-            .and_then(|v| v.to_str().ok())
-            .and_then(|v| v.strip_prefix("Bearer "))
+        if let Some(v) = headers.get(axum::http::header::AUTHORIZATION) {
+            let token = v
+                .to_str()
+                .ok()
+                .and_then(|v| v.strip_prefix("Bearer "))
+                .ok_or_else(|| Problem::unauthorized("the account session does not parse"))?;
+            return Ok(self.verify(token, &self.config.audience).await?.0);
+        }
+        let session = cookie(headers, SESSION_COOKIE)
             .ok_or_else(|| Problem::unauthorized("the request carries no account session"))?;
+        let proof = headers
+            .get(drive_protocol::headers::CSRF)
+            .map(|v| v.as_bytes())
+            .unwrap_or(b"");
+        if !same(proof, csrf_of(session).as_bytes()) {
+            return Err(Problem::unauthorized(
+                "the request does not prove that it comes from the client's page",
+            ));
+        }
+        self.web_session(session).await
+    }
+
+    /// The account of a web session that has not ended.
+    pub async fn web_session(&self, session: &str) -> Result<Account> {
+        let row: Option<(String, String)> = sqlx::query_as(
+            "UPDATE web_sessions SET last_seen = now() WHERE digest = $1 \
+             AND last_seen > now() - make_interval(secs => $2) \
+             AND created_at > now() - make_interval(secs => $3) RETURNING account, subject",
+        )
+        .bind(blake3::hash(session.as_bytes()).as_bytes().as_slice())
+        .bind(self.idle)
+        .bind(self.absolute)
+        .fetch_optional(&self.db)
+        .await?;
+        row.map(|(key, subject)| Account { key, subject })
+            .ok_or_else(|| Problem::unauthorized("the account session ended"))
+    }
+
+    /// Verifies a token of the identity provider for `audience`; also
+    /// returns its nonce.
+    pub async fn verify(&self, token: &str, audience: &str) -> Result<(Account, Option<String>)> {
         let header = decode_header(token)
             .map_err(|_| Problem::unauthorized("the account session does not parse"))?;
         let kid = header
@@ -142,20 +223,28 @@ impl Oidc {
         let key = key.ok_or_else(|| Problem::unauthorized("the account session key is unknown"))?;
         let mut validation = Validation::new(header.alg);
         validation.set_issuer(&[&self.config.issuer]);
-        validation.set_audience(&[&self.config.audience]);
+        validation.set_audience(&[audience]);
         validation.leeway = 30;
         let data = decode::<Claims>(token, &key, &validation)
             .map_err(|e| Problem::unauthorized(format!("the account session is not valid: {e}")))?;
-        Ok(Account {
-            key: format!("{}|{}", self.config.issuer, data.claims.sub),
-            subject: data.claims.sub,
-        })
+        Ok((
+            Account {
+                key: format!("{}|{}", self.config.issuer, data.claims.sub),
+                subject: data.claims.sub,
+            },
+            data.claims.nonce,
+        ))
     }
 
     /// The owner subject of a self-hosted deployment, when configured.
     pub fn owner_subject(&self) -> Option<&str> {
         self.config.owner_subject.as_deref()
     }
+}
+
+/// Compares two secrets in constant time.
+pub fn same(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).fold(0, |n, (x, y)| n | (x ^ y)) == 0
 }
 
 /// The device headers of a request, before verification.

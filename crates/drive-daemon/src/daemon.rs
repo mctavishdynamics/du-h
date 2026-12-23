@@ -119,6 +119,8 @@ pub struct Daemon {
     search: Mutex<Option<drive_client::search::SearchIndex>>,
     /// Opened manifests for the views of a window, dropped on lock.
     views: Mutex<drive_client::view::Views>,
+    /// The sign-in that waits for the browser, or how the last one went.
+    sign_in: Mutex<crate::account::SignIn>,
     /// Why the history of the vault cannot be trusted, until it verifies.
     warning: Mutex<Option<String>>,
     /// The local playback server, stopped on lock.
@@ -155,6 +157,7 @@ impl Daemon {
             views: Mutex::default(),
             player: Mutex::new(None),
             warning: Mutex::new(None),
+            sign_in: Mutex::default(),
             paths,
             journal: Mutex::new(journal),
             keys: Mutex::new(None),
@@ -628,6 +631,16 @@ impl Daemon {
         Ok(r)
     }
 
+    pub(crate) fn sign_in_state(&self) -> std::sync::MutexGuard<'_, crate::account::SignIn> {
+        self.sign_in.lock().expect("sign-in")
+    }
+
+    /// Opens the vault again on the next step, with the current token.
+    pub(crate) fn drop_session(&self) {
+        *self.session.lock().expect("session") = None;
+        self.wake();
+    }
+
     /// The session, for readers that hold it only briefly.
     pub(crate) fn session_ref(&self) -> &Mutex<Option<Session>> {
         &self.session
@@ -1030,6 +1043,7 @@ impl Daemon {
             "head": head,
             "jobs": counts,
             "independent": independent,
+            "account": self.account(),
             "securityWarning": *self.warning.lock().expect("warning"),
             "reviewed": false,
             "notice": "the protocol has not been externally reviewed; keep another copy of irreplaceable files",
@@ -1064,6 +1078,7 @@ impl Daemon {
                 }
             }
             if !ran {
+                self.renew_account();
                 self.access_due();
                 let (lock, cvar) = &self.wake;
                 let mut woken = lock.lock().expect("wake");

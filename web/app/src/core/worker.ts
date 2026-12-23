@@ -92,7 +92,8 @@ async function exchange(s: Signed, body: Uint8Array | null, signal?: AbortSignal
     body: body as BodyInit | null,
     signal,
     cache: "no-store",
-    credentials: "omit",
+    // The session cookie goes only to this origin.
+    credentials: "same-origin",
     redirect: "error",
   });
   if (!r.ok) {

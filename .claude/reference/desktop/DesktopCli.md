@@ -9,6 +9,7 @@ The command-line client of the desktop daemon, which exposes the same operations
 - It talks only to the daemon over [DaemonIpc](../protocol/DaemonIpc.md#daemon-ipc).
 - It queues uploads and downloads, lists and controls jobs, shows evidence, and waits for a job to finish when asked, with an exit status that distinguishes complete, failed and canceled.
 - Output can be human-readable or JSON lines.
+- It signs in to the account of a service through the system browser and signs out; scripts can name a file with an account session instead.
 - It tests a saved recovery kit, which must restore the probe from storage by itself before recovery counts as ready.
 - It lists folders and creates, renames, moves, trashes and restores entries, each as one signed revision; on an owner device it writes a snapshot and a head checkpoint.
 - It plays a file through the trusted playback layer: a loopback address with a random token that serves verified plaintext with seeking to a local player, and stops when the device locks.

@@ -42,20 +42,26 @@ pub const SEGMENT_BYTES: usize = 8 << 20;
 pub struct Connection {
     base: String,
     token: String,
+    /// A page signed in with a cookie sends its CSRF proof instead.
+    csrf: Option<String>,
     http: Arc<dyn Http>,
 }
 
 impl Connection {
-    pub fn new(base: &str, token: &str, http: Arc<dyn Http>) -> Self {
+    pub fn new(base: &str, token: &str, csrf: Option<&str>, http: Arc<dyn Http>) -> Self {
         Self {
             base: base.into(),
             token: token.into(),
+            csrf: csrf.map(Into::into),
             http,
         }
     }
 
     pub fn remote(&self) -> RemoteStore {
-        let mut r = RemoteStore::with_http(&self.base, &self.token, self.http.clone());
+        let mut r = match &self.csrf {
+            Some(c) => RemoteStore::with_web_session(&self.base, c, self.http.clone()),
+            None => RemoteStore::with_http(&self.base, &self.token, self.http.clone()),
+        };
         // A page answers quickly and says what failed; the owner retries.
         r.backoff = Backoff {
             base: Duration::from_millis(250),

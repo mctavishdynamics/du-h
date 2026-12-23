@@ -1,22 +1,11 @@
-// Sign-in at the identity provider with the authorization code flow and
-// PKCE. The session identifies an account; it never unlocks a vault. The
-// token stays in this tab.
+// The account session of the browser. The service signs in at the identity
+// provider and keeps the session in a cookie that no script can read; the
+// page holds only the proof that its requests come from this origin.
 
 export interface ClientConfig {
   issuer: string;
-  audience: string;
-  clientId: string | null;
-  scope: string | null;
+  webSignIn: boolean;
 }
-
-interface Session {
-  token: string;
-  refresh?: string;
-  expiresAt: number;
-}
-
-const KEY = "drive-session";
-const FLOW = "drive-sign-in";
 
 export async function clientConfig(): Promise<ClientConfig> {
   const r = await fetch("/v1/client-config");
@@ -24,118 +13,34 @@ export async function clientConfig(): Promise<ClientConfig> {
   return r.json();
 }
 
-interface Provider {
-  authorization_endpoint: string;
-  token_endpoint: string;
+/** The proof of the current session, or null when nobody is signed in. */
+export async function session(): Promise<string | null> {
+  const r = await fetch("/auth/session", { cache: "no-store" });
+  if (r.status === 401) return null;
+  if (!r.ok) throw new Error(`the service answered ${r.status}`);
+  return (await r.json()).csrf;
 }
 
-async function provider(issuer: string): Promise<Provider> {
-  const r = await fetch(`${issuer.replace(/\/$/, "")}/.well-known/openid-configuration`);
-  if (!r.ok) throw new Error(`the identity provider answered ${r.status}`);
-  return r.json();
+/** Leaves for the identity provider; the way back ends on this page. */
+export function signIn() {
+  location.assign("/auth/sign-in");
 }
 
-const text = (b: Uint8Array) =>
-  btoa(String.fromCharCode(...b)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-const random = () => text(crypto.getRandomValues(new Uint8Array(32)));
-
-function claims(token: string): Record<string, any> | null {
-  try {
-    const part = token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/");
-    return JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(part), (c) => c.charCodeAt(0))));
-  } catch {
-    return null;
-  }
+export async function signOut(csrf: string) {
+  await fetch("/auth/sign-out", { method: "POST", headers: { "drive-csrf": csrf } });
 }
 
-export function current(): Session | null {
-  const s = JSON.parse(sessionStorage.getItem(KEY) ?? "null") as Session | null;
-  return s && s.expiresAt > Date.now() + 5000 ? s : null;
-}
+const WORDS: Record<string, string> = {
+  refused: "The identity provider refused the sign-in.",
+  mismatch: "The sign-in came back in another browser than it started in. Try again.",
+  expired: "The sign-in took too long. Try again.",
+  failed: "The service could not finish the sign-in. Its log says why.",
+};
 
-export function signOut() {
-  sessionStorage.removeItem(KEY);
-}
-
-/** Leaves for the identity provider and comes back to /callback. */
-export async function signIn(c: ClientConfig) {
-  if (!c.clientId) throw new Error("this service has no browser sign-in configured");
-  const p = await provider(c.issuer);
-  const verifier = random();
-  const state = random();
-  const nonce = random();
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier));
-  sessionStorage.setItem(FLOW, JSON.stringify({ verifier, state, nonce }));
-  const q = new URLSearchParams({
-    response_type: "code",
-    client_id: c.clientId,
-    redirect_uri: `${location.origin}/callback`,
-    scope: c.scope ?? "openid",
-    state,
-    nonce,
-    code_challenge: text(new Uint8Array(digest)),
-    code_challenge_method: "S256",
-  });
-  location.assign(`${p.authorization_endpoint}?${q}`);
-}
-
-async function tokens(c: ClientConfig, form: Record<string, string>, nonce?: string) {
-  const p = await provider(c.issuer);
-  const r = await fetch(p.token_endpoint, {
-    method: "POST",
-    headers: { "content-type": "application/x-www-form-urlencoded" },
-    body: new URLSearchParams({ client_id: c.clientId!, ...form }),
-  });
-  const t = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(t.error_description ?? t.error ?? `the sign-in answered ${r.status}`);
-  if (nonce && t.id_token && claims(t.id_token)?.nonce !== nonce)
-    throw new Error("the sign-in answer belongs to another request");
-  // The service takes the token whose audience it is.
-  const fits = [t.access_token, t.id_token].find((x) => {
-    const aud = x && claims(x)?.aud;
-    return aud === c.audience || (Array.isArray(aud) && aud.includes(c.audience));
-  });
-  if (!fits) throw new Error("the identity provider gave no session for this service");
-  const exp = claims(fits)?.exp;
-  const s: Session = {
-    token: fits,
-    refresh: t.refresh_token ?? form.refresh_token,
-    expiresAt: exp ? exp * 1000 : Date.now() + (t.expires_in ?? 300) * 1000,
-  };
-  sessionStorage.setItem(KEY, JSON.stringify(s));
-  return s;
-}
-
-/** Finishes a sign-in on /callback. */
-export async function finish(c: ClientConfig): Promise<boolean> {
-  if (location.pathname !== "/callback") return false;
-  const q = new URLSearchParams(location.search);
-  const flow = JSON.parse(sessionStorage.getItem(FLOW) ?? "null");
-  sessionStorage.removeItem(FLOW);
+/** Why the last sign-in failed, once. */
+export function failure(): string {
+  const word = new URLSearchParams(location.search).get("signin");
+  if (!word) return "";
   history.replaceState(null, "", "/");
-  if (q.get("error")) throw new Error(q.get("error_description") ?? q.get("error")!);
-  if (!flow || q.get("state") !== flow.state)
-    throw new Error("the sign-in answer belongs to another request");
-  await tokens(
-    c,
-    {
-      grant_type: "authorization_code",
-      code: q.get("code") ?? "",
-      redirect_uri: `${location.origin}/callback`,
-      code_verifier: flow.verifier,
-    },
-    flow.nonce,
-  );
-  return true;
-}
-
-/** A fresh token before the old one ends, when the provider allows it. */
-export async function renew(c: ClientConfig): Promise<Session | null> {
-  const s = JSON.parse(sessionStorage.getItem(KEY) ?? "null") as Session | null;
-  if (!s?.refresh) return null;
-  try {
-    return await tokens(c, { grant_type: "refresh_token", refresh_token: s.refresh });
-  } catch {
-    return null;
-  }
+  return WORDS[word] ?? "The sign-in failed.";
 }
