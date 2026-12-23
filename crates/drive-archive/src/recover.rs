@@ -15,6 +15,8 @@ use crate::ErrorKind;
 /// outcomes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Finding {
+    /// The options name a branch or a revision that the vault does not have.
+    Usage,
     WrongKey,
     InsufficientAccess,
     UnsupportedFormat,
@@ -83,7 +85,7 @@ pub struct Opened {
 /// its findings as the error.
 pub fn open(kit: Kit, sources: Vec<Box<dyn Source>>, opts: &Options) -> Result<Opened, Findings> {
     let mut findings = Findings::default();
-    let archive = match Archive::load(sources, kit.vault_id, &kit.trust_anchor) {
+    let archive = match Archive::load_with_kit(sources, &kit) {
         Ok(a) => a,
         Err(f) => {
             let mut outs = Findings::default();
@@ -100,6 +102,14 @@ pub fn open(kit: Kit, sources: Vec<Box<dyn Source>>, opts: &Options) -> Result<O
         }
     };
     let pinned = archive.bootstrap.recovery_recipient.clone();
+    if let Some(e) = &archive.bootstrap_lost {
+        let finding = match finding_of(e.kind) {
+            // A bootstrap that the kit refuses is a damaged object here.
+            Finding::WrongKey => Finding::DamagedCiphertext,
+            f => f,
+        };
+        findings.add(finding, e.message.clone());
+    }
     for p in &archive.problems {
         if p.kind == ErrorKind::Unsupported {
             findings.add(
@@ -111,6 +121,15 @@ pub fn open(kit: Kit, sources: Vec<Box<dyn Source>>, opts: &Options) -> Result<O
             findings.add(
                 Finding::InsufficientAccess,
                 format!("{}: {}", p.source, p.message),
+            );
+        }
+        if p.lost {
+            findings.add(
+                Finding::DamagedCiphertext,
+                format!(
+                    "record {} is damaged in {} and no source holds a good copy: {}",
+                    p.key, p.source, p.message
+                ),
             );
         }
     }
@@ -146,6 +165,23 @@ pub fn open(kit: Kit, sources: Vec<Box<dyn Source>>, opts: &Options) -> Result<O
         return Err(findings);
     }
 
+    if history.branch_unknown {
+        let heads: Vec<String> = history
+            .branches
+            .iter()
+            .filter(|b| !b.abandoned)
+            .map(|b| format!("revision {} ({})", b.head_number, b.head_digest.hex()))
+            .collect();
+        findings.add(
+            Finding::Usage,
+            format!(
+                "--branch {} does not name one branch; give at least {} digits of the digest of one of the heads: {}",
+                opts.branch.as_deref().unwrap_or(""),
+                crate::history::MIN_BRANCH_DIGITS,
+                heads.join(", ")
+            ),
+        );
+    }
     if history.unresolved_fork {
         let branches: Vec<String> = history
             .branches
@@ -168,7 +204,7 @@ pub fn open(kit: Kit, sources: Vec<Box<dyn Source>>, opts: &Options) -> Result<O
             ),
         );
     }
-    if history.chain.is_empty() && !history.unresolved_fork {
+    if history.chain.is_empty() && !history.unresolved_fork && !history.branch_unknown {
         findings.add(
             Finding::MissingRevision,
             "no revision after the bootstrap verifies",
@@ -214,14 +250,26 @@ pub fn open(kit: Kit, sources: Vec<Box<dyn Source>>, opts: &Options) -> Result<O
         .recovery
         .push((kit.recovery_epoch, kit.recovery_identity.clone_identity()));
     if let Some(upto) = opts.revision {
-        if upto > history.head_number() {
+        // Never another state than the one that the owner asked for.
+        let head = history.head_number();
+        if upto > head && head > 0 {
+            let known = opts
+                .checkpoint
+                .and_then(|c| crate::model::Checkpoint::open(c).ok())
+                .filter(|c| c.checkpoint.vault_id == archive.bootstrap.vault_id)
+                .map_or(0, |c| c.checkpoint.number)
+                .max(history.highest_found);
             findings.add(
-                Finding::MissingRevision,
+                if known >= upto {
+                    Finding::MissingRevision
+                } else {
+                    Finding::Usage
+                },
                 format!(
-                    "revision {upto} is not in the verified history (head {})",
-                    history.head_number()
+                    "revision {upto} is not in the verified history; the highest available revision is {head}"
                 ),
             );
+            return Err(findings);
         }
     }
     let (catalog, stop) = archive.catalog(&history, &keyring, opts.revision);

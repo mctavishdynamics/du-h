@@ -142,11 +142,33 @@ func asciiUpper(s string) string {
 // WithSuffix inserts " ~N" before the extension.
 func WithSuffix(name string, n int) string {
 	base, ext := SplitExt(name)
-	return base + " ~" + strconv.Itoa(n) + ext
+	return join(base, " ~"+strconv.Itoa(n), ext)
 }
 
 // RetainedName is "<base> (rev N)<ext>".
 func RetainedName(name string, rev uint64) string {
 	base, ext := SplitExt(name)
-	return base + " (rev " + strconv.FormatUint(rev, 10) + ")" + ext
+	return join(base, " (rev "+strconv.FormatUint(rev, 10)+")", ext)
+}
+
+// maxBytes is the longest name that a volume takes.
+const maxBytes = 255
+
+// join makes one name of at most 255 bytes. The base gives up whole
+// characters from its end until one is left; after that the extension does.
+func join(base, suffix, ext string) string {
+	over := len(base) + len(suffix) + len(ext) - maxBytes
+	for over > 0 {
+		part := &base
+		_, n := utf8.DecodeLastRuneInString(base)
+		if n == len(base) {
+			part = &ext
+			if _, n = utf8.DecodeLastRuneInString(ext); n == 0 {
+				break
+			}
+		}
+		*part = (*part)[:len(*part)-n]
+		over -= n
+	}
+	return base + suffix + ext
 }

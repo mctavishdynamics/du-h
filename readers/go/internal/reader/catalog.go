@@ -69,7 +69,11 @@ func (a *Archive) Replay(h *History, upTo uint64) (*Catalog, error) {
 		}
 	}
 	if upTo != 0 && (c.At == nil || c.At.Number != upTo) {
-		return nil, Fail(Usage, "revision %d is not on the selected history (head %d)", upTo, h.Selected.Number)
+		o := Usage
+		if h.MaxNamed >= upTo {
+			o = MissingRevision
+		}
+		return nil, Fail(o, "revision %d is not in the verified history; the highest available revision is %d", upTo, h.Selected.Number)
 	}
 	if c.Root == nil {
 		return nil, Fail(MissingRevision, "the history creates no root")
@@ -328,9 +332,9 @@ func (c *Catalog) Lookup(path string) *Node {
 	for _, part := range splitPath(path) {
 		var next *Node
 		for _, k := range n.SortedChildren() {
-			if string(k.Name) == part {
+			// A live entry comes before one in trash with its name.
+			if string(k.Name) == part && (next == nil || next.Trashed && !k.Trashed) {
 				next = k
-				break
 			}
 		}
 		if next == nil {

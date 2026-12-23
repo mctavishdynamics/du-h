@@ -261,6 +261,14 @@ fn a_browser_uses_a_vault_behind_the_service() {
         ["Documents", "Leer.txt"]
     );
     call(json!({"op": "trashItem", "id": e}));
+    // A change that names no item, or the top folder, is an error.
+    let top = call(json!({"op": "folder"}))["id"].clone();
+    for op in ["purgeItem", "trashItem", "renameItem"] {
+        assert!(try_call(json!({"op": op, "name": "x"}), &[]).is_err());
+        assert!(try_call(json!({"op": op, "name": "x", "id": ""}), &[]).is_err());
+        assert!(try_call(json!({"op": op, "name": "x", "id": top}), &[]).is_err());
+    }
+    assert_eq!(names(&call(json!({"op": "folder"}))), ["Documents"]);
     call(json!({"op": "purgeItem", "id": e}));
     assert!(call(json!({"op": "trashList"}))["items"]
         .as_array()

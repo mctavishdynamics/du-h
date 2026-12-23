@@ -208,6 +208,7 @@ fn restore_resumes_from_durable_segments() {
         collision: drive_recover::destnames::CollisionPolicy::Skip,
         windows_names: false,
         salvage: false,
+        ignore_space: false,
     };
     let (report, outcomes) = drive_recover::restore::restore(&opened, &opts);
     assert!(outcomes.items.is_empty(), "{:?}", outcomes.items);
@@ -252,4 +253,17 @@ fn restore_resumes_from_durable_segments() {
     let (report, _) = drive_recover::restore::restore(&opened, &opts);
     assert_eq!(report.changes(), 0);
     assert_eq!(report.unchanged, 1);
+}
+
+#[test]
+fn new_and_renewed_kits_hold_the_bootstrap() {
+    let v = vault("kit-bootstrap");
+    let key = layout::bootstrap_key(&v.kit.vault_id);
+    let stored = fs::read(v.dir.join("store").join(key)).unwrap();
+    assert_eq!(v.kit.bootstrap.as_ref(), Some(&stored));
+    // A kit from before the field gets it when it is renewed.
+    let mut old = v.kit;
+    old.bootstrap = None;
+    let renewed = v.session.refresh_kit(old, vec!["/copy".into()]).unwrap();
+    assert_eq!(renewed.bootstrap, Some(stored));
 }

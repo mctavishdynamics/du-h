@@ -2,7 +2,7 @@
 //! from decrypted revision bodies. Readers validate the tree defensively,
 //! because an authorized writer can still write invalid data.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::crypto::{self, Identity};
 use crate::encoding::Encoder;
@@ -121,6 +121,8 @@ pub struct Catalog {
     pub anomalies: Vec<String>,
     /// The last revision that was applied.
     pub revision: u64,
+    /// Every version identifier that was ever used. A purge frees none.
+    used_versions: HashSet<Id>,
 }
 
 /// Why replay stopped before the requested revision.
@@ -283,6 +285,10 @@ impl Catalog {
     }
 
     fn apply_op(&mut self, number: u64, op: &Operation) -> std::result::Result<(), String> {
+        // Only its creation names the root.
+        if Some(op.node_id) == self.root && op.kind != OpKind::CreateRoot {
+            return Err("the root cannot change".into());
+        }
         match op.kind {
             OpKind::CreateRoot => {
                 if number != 1 || self.root.is_some() {
@@ -300,14 +306,15 @@ impl Catalog {
                 } else {
                     NodeKind::File
                 };
+                // Everything is checked before the node exists, so that a
+                // refused operation leaves nothing behind.
+                let version = match kind {
+                    NodeKind::Folder => None,
+                    NodeKind::File => Some(self.new_version(op, number)?),
+                };
                 self.insert_new(op, kind, parent, name, number)?;
-                if kind == NodeKind::File {
-                    let version = VersionEntry {
-                        version_id: op.version_id.ok_or("no version")?,
-                        manifest_digest: op.manifest_digest.ok_or("no manifest")?,
-                        revision: number,
-                        purged: false,
-                    };
+                if let Some(version) = version {
+                    self.used_versions.insert(version.version_id);
                     let node = self.nodes.get_mut(&op.node_id).expect("inserted");
                     node.versions.push(version);
                     node.current = Some(0);
@@ -315,24 +322,13 @@ impl Catalog {
                 }
             }
             OpKind::AddVersion => {
-                let version_id = op.version_id.ok_or("no version")?;
-                let digest = op.manifest_digest.ok_or("no manifest")?;
-                if self
-                    .nodes
-                    .values()
-                    .any(|n| n.versions.iter().any(|v| v.version_id == version_id))
-                {
-                    return Err("the version identifier is reused".into());
-                }
+                let version = self.new_version(op, number)?;
+                let version_id = version.version_id;
                 let node = self.file_mut(op.node_id)?;
-                node.versions.push(VersionEntry {
-                    version_id,
-                    manifest_digest: digest,
-                    revision: number,
-                    purged: false,
-                });
+                node.versions.push(version);
                 node.current = Some(node.versions.len() - 1);
                 node.current_since = number;
+                self.used_versions.insert(version_id);
             }
             OpKind::Rename => {
                 let name = op.name.clone().ok_or("no name")?;
@@ -357,16 +353,16 @@ impl Catalog {
                 });
             }
             OpKind::RestoreFromTrash => {
-                let new_parent = op.parent_id;
-                if let Some(p) = new_parent {
-                    self.require_folder(p)?;
+                let node = self.live_mut(op.node_id)?;
+                let trashed = node.trashed.as_ref().ok_or("the node is not in trash")?;
+                let parent = op.parent_id.unwrap_or(trashed.original_parent);
+                self.require_folder(parent)?;
+                if self.is_ancestor_or_self(op.node_id, parent) {
+                    return Err("the restore would make a folder its own descendant".into());
                 }
-                let node = self.nodes.get_mut(&op.node_id).ok_or("unknown node")?;
-                if node.purged {
-                    return Err("the node is purged".into());
-                }
-                let trashed = node.trashed.take().ok_or("the node is not in trash")?;
-                node.parent = new_parent.unwrap_or(trashed.original_parent);
+                let node = self.live_mut(op.node_id)?;
+                node.trashed = None;
+                node.parent = parent;
             }
             OpKind::RestoreVersion => {
                 let version_id = op.version_id.ok_or("no version")?;
@@ -429,6 +425,25 @@ impl Catalog {
         Ok(())
     }
 
+    /// The version that an operation adds. Its identifier must be new.
+    fn new_version(
+        &self,
+        op: &Operation,
+        number: u64,
+    ) -> std::result::Result<VersionEntry, String> {
+        let version_id = op.version_id.ok_or("no version")?;
+        let manifest_digest = op.manifest_digest.ok_or("no manifest")?;
+        if self.used_versions.contains(&version_id) {
+            return Err("the version identifier is reused".into());
+        }
+        Ok(VersionEntry {
+            version_id,
+            manifest_digest,
+            revision: number,
+            purged: false,
+        })
+    }
+
     fn insert_new(
         &mut self,
         op: &Operation,
@@ -470,9 +485,6 @@ impl Catalog {
     }
 
     fn live_mut(&mut self, id: Id) -> std::result::Result<&mut Node, String> {
-        if Some(id) == self.root {
-            return Err("the root cannot change".into());
-        }
         match self.nodes.get_mut(&id) {
             Some(n) if !n.purged => Ok(n),
             Some(_) => Err("the node is purged".into()),
@@ -577,6 +589,37 @@ impl Catalog {
         out
     }
 
+    /// The children of every folder, each in the order of
+    /// [`Catalog::children`], for a walk over the whole tree.
+    pub fn child_index(&self) -> HashMap<Id, Vec<&Node>> {
+        let mut out: HashMap<Id, Vec<&Node>> = HashMap::new();
+        for n in self.nodes.values().filter(|n| Some(n.id) != self.root) {
+            out.entry(n.parent).or_default().push(n);
+        }
+        for list in out.values_mut() {
+            list.sort_by(|a, b| a.name.cmp(&b.name).then(a.id.cmp(&b.id)));
+        }
+        out
+    }
+
+    /// The nodes of the reserved system area and everything below them.
+    pub fn system_area(&self) -> HashSet<Id> {
+        let index = self.child_index();
+        let mut work: Vec<Id> = self
+            .nodes
+            .values()
+            .filter(|n| n.is_system())
+            .map(|n| n.id)
+            .collect();
+        let mut out = HashSet::new();
+        while let Some(id) = work.pop() {
+            if out.insert(id) {
+                work.extend(index.get(&id).into_iter().flatten().map(|n| n.id));
+            }
+        }
+        out
+    }
+
     /// True when the node or one of its ancestors is in trash.
     pub fn in_trash(&self, id: Id) -> bool {
         let mut at = Some(id);
@@ -629,5 +672,140 @@ impl Catalog {
             at = child.id;
         }
         Some(at)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn id(n: u64) -> Id {
+        let mut b = [0u8; 16];
+        b[..8].copy_from_slice(&(n + 1).to_be_bytes());
+        Id(b)
+    }
+
+    fn op(kind: OpKind, node: Id, parent: Option<Id>, version: Option<Id>) -> Operation {
+        let mut op = Operation::new(kind, node);
+        op.parent_id = parent;
+        op.name = Some(b"name".to_vec());
+        op.version_id = version;
+        op.manifest_digest = version.map(|v| Digest::of(&v.0));
+        op
+    }
+
+    fn with_root() -> Catalog {
+        let mut c = Catalog::default();
+        c.apply_op(1, &op(OpKind::CreateRoot, id(0), None, None))
+            .unwrap();
+        c
+    }
+
+    #[test]
+    fn refused_operations_leave_the_tree_as_it_was() {
+        let mut c = with_root();
+        let root = id(0);
+        let (a, b, f) = (id(1), id(2), id(3));
+        c.apply_op(2, &op(OpKind::CreateFolder, a, Some(root), None))
+            .unwrap();
+        c.apply_op(3, &op(OpKind::CreateFolder, b, Some(a), None))
+            .unwrap();
+        c.apply_op(4, &op(OpKind::CreateFile, f, Some(a), Some(id(9))))
+            .unwrap();
+        c.apply_op(5, &op(OpKind::Trash, a, None, None)).unwrap();
+        let before = c.image();
+        let mut no_manifest = op(OpKind::CreateFile, id(4), Some(root), Some(id(10)));
+        no_manifest.manifest_digest = None;
+        for refused in [
+            op(OpKind::Purge, root, None, None),
+            op(OpKind::Trash, root, None, None),
+            op(OpKind::Move, root, Some(b), None),
+            op(OpKind::SetPlacement, root, None, None),
+            op(OpKind::CreateFile, id(4), Some(root), Some(id(9))),
+            op(OpKind::CreateFile, id(4), Some(root), None),
+            no_manifest,
+            op(OpKind::AddVersion, f, None, Some(id(9))),
+            op(OpKind::RestoreFromTrash, a, Some(b), None),
+            op(OpKind::RestoreFromTrash, a, Some(a), None),
+        ] {
+            assert!(c.apply_op(6, &refused).is_err(), "{refused:?}");
+            assert_eq!(c.image(), before, "{refused:?}");
+        }
+        // A purge does not free the identifier.
+        c.apply_op(7, &op(OpKind::Purge, a, None, None)).unwrap();
+        assert!(c
+            .apply_op(8, &op(OpKind::CreateFile, id(4), Some(root), Some(id(9))))
+            .is_err());
+        assert!(!c.nodes.contains_key(&id(4)));
+    }
+
+    #[test]
+    fn a_trashed_item_does_not_return_into_a_purged_folder() {
+        let mut c = with_root();
+        let (a, f) = (id(1), id(3));
+        c.apply_op(2, &op(OpKind::CreateFolder, a, Some(id(0)), None))
+            .unwrap();
+        c.apply_op(3, &op(OpKind::CreateFile, f, Some(a), Some(id(9))))
+            .unwrap();
+        c.apply_op(4, &op(OpKind::Trash, f, None, None)).unwrap();
+        c.apply_op(5, &op(OpKind::Move, f, Some(id(0)), None))
+            .unwrap();
+        c.apply_op(6, &op(OpKind::Purge, a, None, None)).unwrap();
+        assert!(c
+            .apply_op(7, &op(OpKind::RestoreFromTrash, f, None, None))
+            .is_err());
+        assert!(c.nodes[&f].trashed.is_some());
+    }
+
+    /// The cost of an added version does not grow with the vault. The bound
+    /// is wide enough for a busy machine and a build without optimization;
+    /// a scan of every version takes minutes here.
+    #[test]
+    fn the_system_area_is_found_in_one_walk() {
+        const N: u64 = 20_000;
+        let mut c = with_root();
+        let mut system = op(OpKind::CreateFolder, id(1), Some(id(0)), None);
+        system.flags = FLAG_SYSTEM;
+        c.apply_op(2, &system).unwrap();
+        c.apply_op(2, &op(OpKind::CreateFolder, id(2), Some(id(1)), None))
+            .unwrap();
+        for i in 3..N {
+            // Every other file is below the system folder, two levels down.
+            let parent = if i % 2 == 0 { 0 } else { 2 };
+            c.apply_op(
+                2,
+                &op(OpKind::CreateFile, id(i), Some(id(parent)), Some(id(i))),
+            )
+            .unwrap();
+        }
+        let started = std::time::Instant::now();
+        let area = c.system_area();
+        let took = started.elapsed();
+        println!("the system area of {N} nodes in {took:?}");
+        assert!(took.as_secs() < 2, "{took:?}");
+        assert!(area.contains(&id(1)) && area.contains(&id(3)) && !area.contains(&id(4)));
+        assert_eq!(
+            area.len() as u64,
+            2 + (3..N).filter(|i| i % 2 == 1).count() as u64
+        );
+    }
+
+    #[test]
+    fn adding_versions_does_not_scan_the_vault() {
+        const N: u64 = 20_000;
+        let mut c = with_root();
+        for i in 1..=N {
+            c.apply_op(2, &op(OpKind::CreateFile, id(i), Some(id(0)), Some(id(i))))
+                .unwrap();
+        }
+        let started = std::time::Instant::now();
+        for i in 1..=N {
+            c.apply_op(3, &op(OpKind::AddVersion, id(i), None, Some(id(N + i))))
+                .unwrap();
+        }
+        let took = started.elapsed();
+        println!("{N} added versions in {took:?}");
+        assert!(took.as_secs() < 5, "{took:?}");
+        assert!(c.nodes[&id(N)].versions.len() == 2);
     }
 }

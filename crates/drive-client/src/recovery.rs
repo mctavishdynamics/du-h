@@ -17,6 +17,7 @@ use crate::Result;
 /// The name of a finding, as pages and reports show it.
 pub fn finding_name(f: Finding) -> &'static str {
     match f {
+        Finding::Usage => "usage",
         Finding::WrongKey => "wrong-key",
         Finding::InsufficientAccess => "insufficient-access",
         Finding::UnsupportedFormat => "unsupported-format",
@@ -55,17 +56,7 @@ pub fn read_version(r: &Opened, version: &VersionEntry) -> Result<Vec<u8>> {
     let mut out = Vec::with_capacity(secret.size as usize);
     for (segment, segment_secret) in m.manifest.segments.iter().zip(&secret.segments) {
         let fetched = r.archive.fetch_segment(segment);
-        let Some(bytes) = fetched.bytes else {
-            return Err(match fetched.damaged.first() {
-                Some((source, why)) => ArchiveError::auth(format!(
-                    "segment {} is damaged in {source}: {why}",
-                    segment.object_id
-                )),
-                None => {
-                    ArchiveError::missing(format!("segment {} is in no source", segment.object_id))
-                }
-            });
-        };
+        let bytes = fetched.into_bytes(&segment.object_id)?;
         let plain = Archive::open_segment(&bytes, segment, segment_secret, &key)?;
         out.extend_from_slice(&plain);
     }

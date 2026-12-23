@@ -86,7 +86,7 @@ impl Outcomes {
         let first = items[0].0;
         println!("outcome: {first} (exit code {})", first.code());
         for (o, reason) in &items {
-            println!("  - {o}: {reason}");
+            println!("  - {o}: {}", crate::shown(reason));
         }
     }
 }

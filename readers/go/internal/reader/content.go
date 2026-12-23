@@ -227,7 +227,22 @@ type SegmentRead struct {
 	Plain    []byte
 	Source   int      // the source of the authentic copy, or -1
 	Missing  bool     // no source holds the object
-	Problems []string // damaged or unreadable copies, per replica
+	Problems []string // damaged copies, per replica
+
+	// Copies that could not be read. They may be good.
+	Unreadable []string
+}
+
+// Why returns the outcome and the reason when there is no authentic copy.
+// An object is damaged only when every copy was read and fails.
+func (s *SegmentRead) Why() (Outcome, string) {
+	switch {
+	case len(s.Unreadable) > 0:
+		return InsufficientAccess, "could not be read (" + s.Unreadable[0] + "); run the same command again"
+	case s.Missing:
+		return MissingObjects, "is in no source"
+	}
+	return DamagedCiphertext, "fails authentication in every source"
 }
 
 // OK reports whether an authentic copy was found.
@@ -244,7 +259,7 @@ func (a *Archive) FetchSegment(m *Manifest, i int, decrypt bool) *SegmentRead {
 		if err != nil {
 			if !errors.Is(err, fs.ErrNotExist) {
 				res.Missing = false
-				res.Problems = append(res.Problems, fmt.Sprintf("%s: cannot read object %x: %v", src.Path, s.Object, err))
+				res.Unreadable = append(res.Unreadable, fmt.Sprintf("%s: %v", src.Path, err))
 			}
 			continue
 		}

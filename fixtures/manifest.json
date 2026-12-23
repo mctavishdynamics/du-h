@@ -655,9 +655,6 @@
       "name": "snapshot-forged"
     },
     {
-      "name": "browser-restore-all",
-      "description": "A vault written by the browser build: every file, retained version and trashed file restores with exact bytes.",
-      "command": "restore",
       "args": [
         "--key-file",
         "archives/browser-history/vault.kit",
@@ -667,22 +664,22 @@
         "{output}",
         "--include-trash"
       ],
+      "command": "restore",
+      "description": "A vault written by the browser build: every file, retained version and trashed file restores with exact bytes.",
       "expect": {
         "exit": 0,
         "files": {
+          "Archive/todo (rev 3).md": "0817d1e287ac0aea0a61ff82fd37e5a79e9e2fb051ab7bd8813ced7e937a75e0",
           "Archive/todo.md": "edd978a6f89c97ea5d1ce1a5ab4611c64ad843ce0d4f8171cfd330dbe4699249",
           "Camera/beach.jpg": "9c8384fe0668ade72e3e2e12df28b85654d6132d42028aae01a77f1a6b152408",
           "Camera/empty.txt": "af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262",
-          "Archive/todo (rev 3).md": "0817d1e287ac0aea0a61ff82fd37e5a79e9e2fb051ab7bd8813ced7e937a75e0",
           "Restored trash/Ünïcödé café.txt": "ad0ef46cc6627bda2893c0f05bc388a2305f700d2e6d2b52c163546c2bacd018",
           "restore-name-map.json": null
         }
-      }
+      },
+      "name": "browser-restore-all"
     },
     {
-      "name": "browser-restore-current-only",
-      "description": "Current versions of a browser-written vault, without trash.",
-      "command": "restore",
       "args": [
         "--key-file",
         "archives/browser-history/vault.kit",
@@ -692,6 +689,8 @@
         "{output}",
         "--current-only"
       ],
+      "command": "restore",
+      "description": "Current versions of a browser-written vault, without trash.",
       "expect": {
         "exit": 0,
         "files": {
@@ -699,12 +698,10 @@
           "Camera/beach.jpg": "9c8384fe0668ade72e3e2e12df28b85654d6132d42028aae01a77f1a6b152408",
           "Camera/empty.txt": "af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262"
         }
-      }
+      },
+      "name": "browser-restore-current-only"
     },
     {
-      "name": "browser-verify-full",
-      "description": "Every byte of a browser-written vault authenticates.",
-      "command": "verify",
       "args": [
         "--key-file",
         "archives/browser-history/vault.kit",
@@ -712,24 +709,537 @@
         "archives/browser-history/store",
         "--full"
       ],
+      "command": "verify",
+      "description": "Every byte of a browser-written vault authenticates.",
       "expect": {
         "exit": 0
-      }
+      },
+      "name": "browser-verify-full"
     },
     {
-      "name": "browser-list",
-      "description": "The catalog of a browser-written vault lists without fetching originals.",
-      "command": "list",
       "args": [
         "--key-file",
         "archives/browser-history/vault.kit",
         "--source",
         "archives/browser-history/store"
       ],
+      "command": "list",
+      "description": "The catalog of a browser-written vault lists without fetching originals.",
       "expect": {
         "exit": 0,
         "stdoutContains": "beach.jpg"
-      }
+      },
+      "name": "browser-list"
+    },
+    {
+      "args": [
+        "--key-file",
+        "archives/history/vault.kit",
+        "--source",
+        "archives/damage-head-signature/store"
+      ],
+      "command": "inspect",
+      "description": "One bit of the signature of the newest revision is changed: a revision above the verified head is a gap.",
+      "expect": {
+        "exit": 21
+      },
+      "name": "damage-head-signature"
+    },
+    {
+      "args": [
+        "--key-file",
+        "archives/history/vault.kit",
+        "--source",
+        "archives/damage-head-frame/store"
+      ],
+      "command": "inspect",
+      "description": "The frame of the newest revision is broken, so nothing names its number: a damaged record is never passed over in silence.",
+      "expect": {
+        "exit": 22
+      },
+      "name": "damage-head-frame"
+    },
+    {
+      "args": [
+        "--key-file",
+        "archives/history/vault.kit",
+        "--source",
+        "archives/damage-head-frame/store",
+        "--source",
+        "archives/history/store"
+      ],
+      "command": "inspect",
+      "description": "The newest revision is damaged in one source and good in the other under the same key.",
+      "expect": {
+        "exit": 0
+      },
+      "name": "damage-head-one-replica"
+    },
+    {
+      "args": [
+        "--key-file",
+        "archives/history/vault.kit",
+        "--source",
+        "archives/damage-bootstrap/store",
+        "--source",
+        "archives/history/store"
+      ],
+      "command": "inspect",
+      "description": "The bootstrap is damaged in one of two sources; the good copy is used, in either order.",
+      "expect": {
+        "exit": 0
+      },
+      "name": "damage-bootstrap-one-replica"
+    },
+    {
+      "args": [
+        "--key-file",
+        "archives/history/vault.kit",
+        "--source",
+        "archives/history/store",
+        "--source",
+        "archives/damage-bootstrap/store"
+      ],
+      "command": "inspect",
+      "description": "The bootstrap is damaged in one of two sources; the good copy is used, in either order.",
+      "expect": {
+        "exit": 0
+      },
+      "name": "damage-bootstrap-second-replica"
+    },
+    {
+      "args": [
+        "--key-file",
+        "archives/history/vault.kit",
+        "--source",
+        "archives/damage-bootstrap/store"
+      ],
+      "command": "inspect",
+      "description": "The only copy of the bootstrap is damaged and the kit, an older one, holds none.",
+      "expect": {
+        "exit": 22
+      },
+      "name": "damage-bootstrap"
+    },
+    {
+      "args": [
+        "--key-file",
+        "archives/kit-with-bootstrap/vault.kit",
+        "--source",
+        "archives/kit-with-bootstrap/store",
+        "--output",
+        "{output}",
+        "--include-trash"
+      ],
+      "command": "restore",
+      "description": "The bootstrap object is lost. The copy in the kit stands in for it: every file restores, and the lost object is reported.",
+      "expect": {
+        "exit": 20,
+        "files": {
+          "Documents/empty.txt": "af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262",
+          "Documents/notes (rev 15).md": "f2e202663cdf40ff7daae80c512581c6c2b2bf52eb8995e85c2bc7b7cd8f8bfe",
+          "Documents/notes.md": "aed44669e5d86e5a5da41fb6a34b41871ee2885595513ef806e1d09406aa1c5a",
+          "Documents/small.txt": "8d90fcb9d4209aaf43267ec29414029ee80f774924ac38980b11cc019b93da6a",
+          "Photos/large.bin": "d7d402103b448ecb7527172828ed91ddfe34035dc02c473d2e9d6ee230b8295b",
+          "Restored trash/final report (rev 11).txt": "88602c6d6eb79b36f5532be75c2c3179aca0b4b9a5a13abf1d3e50c9acdd77cc",
+          "Restored trash/final report (rev 8).txt": "819e607df3a7221ee6a11120ed3ff23cb98d0950350ef8b2cad433ab36ec316d",
+          "Restored trash/final report.txt": "09ccf1c6b1d553731b27b83339bf9806ca78a8bcc2a227ef2ec052664d4e6702",
+          "restore-name-map.json": null
+        }
+      },
+      "name": "kit-with-bootstrap"
+    },
+    {
+      "args": [
+        "--key-file",
+        "archives/kit-with-bootstrap/vault.kit",
+        "--source",
+        "archives/names/store"
+      ],
+      "command": "inspect",
+      "description": "A kit with a bootstrap does not hide that the source holds another vault.",
+      "expect": {
+        "exit": 10
+      },
+      "name": "kit-with-bootstrap-wrong-source"
+    },
+    {
+      "args": [
+        "--key-file",
+        "archives/bootstrap-format-2/vault.kit",
+        "--source",
+        "archives/bootstrap-format-2/store"
+      ],
+      "command": "inspect",
+      "description": "The bootstrap names archive format 2.",
+      "expect": {
+        "exit": 12
+      },
+      "name": "bootstrap-format-2"
+    },
+    {
+      "args": [
+        "--key-file",
+        "archives/bootstrap-name-key-unknown/vault.kit",
+        "--source",
+        "archives/bootstrap-name-key-unknown/store"
+      ],
+      "command": "inspect",
+      "description": "The bootstrap names a name key version that no reader knows.",
+      "expect": {
+        "exit": 12
+      },
+      "name": "bootstrap-name-key-unknown"
+    },
+    {
+      "args": [
+        "--key-file",
+        "archives/history/vault.kit",
+        "--source",
+        "archives/history/store",
+        "--checkpoint",
+        "archives/checkpoint-damaged/head.checkpoint"
+      ],
+      "command": "inspect",
+      "description": "The checkpoint that the owner gave does not verify, so the check did not happen.",
+      "expect": {
+        "exit": 22
+      },
+      "name": "checkpoint-damaged"
+    },
+    {
+      "args": [
+        "--key-file",
+        "archives/history/vault.kit",
+        "--source",
+        "archives/history/store",
+        "--checkpoint",
+        "archives/checkpoint-other-vault/head.checkpoint"
+      ],
+      "command": "inspect",
+      "description": "The checkpoint that the owner gave is of another vault.",
+      "expect": {
+        "exit": 23
+      },
+      "name": "checkpoint-other-vault"
+    },
+    {
+      "args": [
+        "--key-file",
+        "archives/tree-root-operations/vault.kit",
+        "--source",
+        "archives/tree-root-operations/store",
+        "--output",
+        "{output}"
+      ],
+      "command": "restore",
+      "description": "A faulty client purges, trashes and moves the root and sets its placement. Each operation is skipped and counted.",
+      "expect": {
+        "exit": 0,
+        "files": {
+          "kept.txt": "619354140c6cbd02dbc004c504bbac11a276f439cb79c5ace6069d3e7a5400dc"
+        },
+        "stdoutContains": "4 catalog operations break a rule and were skipped"
+      },
+      "name": "tree-root-operations"
+    },
+    {
+      "args": [
+        "--key-file",
+        "archives/tree-reused-version/vault.kit",
+        "--source",
+        "archives/tree-reused-version/store",
+        "--output",
+        "{output}"
+      ],
+      "command": "restore",
+      "description": "One new file names no version and another the version of a file before it. Neither exists in the tree.",
+      "expect": {
+        "exit": 0,
+        "files": {
+          "first.txt": "dbada8e50433646218ab917906cb7d5402e83c34fcd9c2ef6fd9069d04fbb494",
+          "second.txt": "a74e619132c4c530d0d738f3cceddefaf06a79aad18b5be1a3bcbc054c1f3f84"
+        },
+        "stdoutContains": "2 catalog operations break a rule and were skipped"
+      },
+      "name": "tree-reused-version"
+    },
+    {
+      "args": [
+        "--key-file",
+        "archives/tree-restore-cycle/vault.kit",
+        "--source",
+        "archives/tree-restore-cycle/store",
+        "--output",
+        "{output}",
+        "--include-trash"
+      ],
+      "command": "restore",
+      "description": "A folder is restored from the trash into its own subfolder. The operation is skipped and the folder stays in the trash.",
+      "expect": {
+        "exit": 0,
+        "files": {
+          "Restored trash/A/precious.txt": "dfcda317290928fae6cb96ef1cc1fbd2be3551e0f6e73f1d8280c9bdeb94c954",
+          "restore-name-map.json": null
+        },
+        "stdoutContains": "1 catalog operation breaks a rule and was skipped"
+      },
+      "name": "tree-restore-cycle"
+    },
+    {
+      "args": [
+        "--key-file",
+        "archives/trash-nested/vault.kit",
+        "--source",
+        "archives/trash-nested/store",
+        "--output",
+        "{output}",
+        "--include-trash"
+      ],
+      "command": "restore",
+      "description": "Files were in the trash before their folder followed them. They come back at their place in the folder.",
+      "expect": {
+        "exit": 0,
+        "files": {
+          "Restored trash/A/B/deep.txt": "53ee0df288d4f5a6e3ffca5d41ecb6eaf0d3d50cf6441c362a7d0f3bf37728a0",
+          "Restored trash/A/f.txt": "74dba5dfc4518c85f7e9d69933a7008e7fccc9cb55633679aa96e47bcab19823",
+          "Restored trash/A/g.txt": "5c2807c82d4c1a750353a886c5a428856e2c5d4806d7261912f0ddf5d5c50bc1",
+          "restore-name-map.json": null
+        }
+      },
+      "name": "trash-nested"
+    },
+    {
+      "args": [
+        "--key-file",
+        "archives/history/vault.kit",
+        "--source",
+        "archives/history/store",
+        "--output",
+        "{output}",
+        "--path",
+        "/Photos",
+        "--include-trash"
+      ],
+      "command": "restore",
+      "description": "One folder with the trash: what was trashed in it or below it restores as well.",
+      "expect": {
+        "exit": 0,
+        "files": {
+          "Photos/large.bin": "d7d402103b448ecb7527172828ed91ddfe34035dc02c473d2e9d6ee230b8295b",
+          "Restored trash/final report (rev 11).txt": "88602c6d6eb79b36f5532be75c2c3179aca0b4b9a5a13abf1d3e50c9acdd77cc",
+          "Restored trash/final report (rev 8).txt": "819e607df3a7221ee6a11120ed3ff23cb98d0950350ef8b2cad433ab36ec316d",
+          "Restored trash/final report.txt": "09ccf1c6b1d553731b27b83339bf9806ca78a8bcc2a227ef2ec052664d4e6702",
+          "restore-name-map.json": null
+        }
+      },
+      "name": "trash-with-path"
+    },
+    {
+      "args": [
+        "--key-file",
+        "archives/history/vault.kit",
+        "--source",
+        "archives/history/store",
+        "--output",
+        "{output}",
+        "--current-only"
+      ],
+      "command": "restore",
+      "description": "A restore without the trash says that it left the trash out.",
+      "expect": {
+        "exit": 0,
+        "stdoutContains": "1 item in the trash was not restored; add --include-trash to restore it"
+      },
+      "name": "trash-left-out"
+    },
+    {
+      "args": [
+        "--key-file",
+        "archives/history/vault.kit",
+        "--source",
+        "archives/history/store",
+        "--output",
+        "{output}",
+        "--path",
+        "/Documents/notes.md",
+        "--version",
+        "15"
+      ],
+      "command": "restore",
+      "description": "One retained version by the number of its revision.",
+      "expect": {
+        "exit": 0,
+        "files": {
+          "notes (rev 15).md": "f2e202663cdf40ff7daae80c512581c6c2b2bf52eb8995e85c2bc7b7cd8f8bfe",
+          "restore-name-map.json": null
+        }
+      },
+      "name": "version-one"
+    },
+    {
+      "args": [
+        "--key-file",
+        "archives/history/vault.kit",
+        "--source",
+        "archives/history/store",
+        "--output",
+        "{output}",
+        "--path",
+        "/Documents/notes.md",
+        "--version",
+        "99"
+      ],
+      "command": "restore",
+      "description": "A version that the file does not have: nothing is created, and the message lists the revisions.",
+      "expect": {
+        "exit": 2,
+        "files": {},
+        "stdoutContains": "it has versions from revisions"
+      },
+      "name": "version-unknown"
+    },
+    {
+      "args": [
+        "--key-file",
+        "archives/history/vault.kit",
+        "--source",
+        "archives/history/store",
+        "--output",
+        "{output}",
+        "--version",
+        "15"
+      ],
+      "command": "restore",
+      "description": "A version without a file.",
+      "expect": {
+        "exit": 2,
+        "files": {},
+        "stdoutContains": "--version needs --path to name one file"
+      },
+      "name": "version-of-a-folder"
+    },
+    {
+      "args": [
+        "--key-file",
+        "archives/history/vault.kit",
+        "--source",
+        "archives/history/store",
+        "--output",
+        "{output}",
+        "--revision",
+        "99"
+      ],
+      "command": "restore",
+      "description": "A revision that nothing names: the reader never restores another state instead.",
+      "expect": {
+        "exit": 2,
+        "files": {},
+        "stdoutContains": "the highest available revision is 16"
+      },
+      "name": "revision-above-head"
+    },
+    {
+      "args": [
+        "--key-file",
+        "archives/history/vault.kit",
+        "--source",
+        "archives/history/store",
+        "--output",
+        "{output}",
+        "--branch",
+        "ffffffffffffffff"
+      ],
+      "command": "restore",
+      "description": "A branch that no head has, on a history without a fork.",
+      "expect": {
+        "exit": 2,
+        "files": {},
+        "stdoutContains": "of the digest of one"
+      },
+      "name": "branch-unknown"
+    },
+    {
+      "args": [
+        "--key-file",
+        "archives/names-reserved/vault.kit",
+        "--source",
+        "archives/names-reserved/store",
+        "--output",
+        "{output}",
+        "--include-trash"
+      ],
+      "command": "restore",
+      "description": "The vault holds entries with the names that the reader uses at the output root. They restore under mapped names.",
+      "expect": {
+        "exit": 0,
+        "files": {
+          ".drive-restore ~1/inside.txt": "9a43fad95aa95c24b9c3f656d1d9bc6d71bf5c3a1fe2180cb88ca5589be92f2b",
+          "Restored trash ~1/inside.txt": "25add7e390dcd1f25c876d2204ba9fcd427565ef776d0618c818da26fe329cb8",
+          "Restored trash/old.txt": "87b86a9f9e06007dc88bef0b92d8f046e2795cbdb25c211a4f2326570e2b820c",
+          "Unverified salvage ~1/inside.txt": "e82accd75266aeb4ed4877d7af7f8a87206600261605f6dd1a7eeb062ff3a508",
+          "restore-name-map ~1.json": "5db5d4a150bdb8321158d5d5952472b78e3df8ddc84a7fa3ac3ba905c7aa0aab",
+          "restore-name-map.json": null
+        }
+      },
+      "name": "names-reserved"
+    },
+    {
+      "args": [
+        "--key-file",
+        "archives/names-long-versions/vault.kit",
+        "--source",
+        "archives/names-long-versions/store",
+        "--output",
+        "{output}"
+      ],
+      "command": "restore",
+      "description": "Names of 255 bytes with a retained version: the base is cut at a character so that the suffix fits.",
+      "expect": {
+        "exit": 0,
+        "files": {
+          "nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn (rev 2).txt": "f3630a2e8303ba1d22103023c5b4b04ae2f8a595e6e53cf19e0b3ae27938def4",
+          "nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn.txt": "db0c9137d3e5e97ffca58d514e88bc1214afb854969ed187f471847d3cd64158",
+          "restore-name-map.json": null,
+          "ééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé (rev 4).text": "81be0ceae62d5aee4bb08520dff182e5399b4f1fcac70ed8f68ec971d9a20456",
+          "ééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé.text": "4459aedcac8463146f1439950489184c55e52d227466fb87ce839e6064c26ea5"
+        }
+      },
+      "name": "names-long-versions"
+    },
+    {
+      "args": [
+        "--key-file",
+        "archives/names-control/vault.kit",
+        "--source",
+        "archives/names-control/store"
+      ],
+      "command": "list",
+      "description": "A name with an escape sequence and a line break is listed with escapes.",
+      "expect": {
+        "exit": 0,
+        "stdoutContains": "a\\u{1b}[2K\\u{a}outcome: complete\\u{202e}.txt"
+      },
+      "name": "names-control"
+    },
+    {
+      "args": [
+        "--key-file",
+        "archives/names-control/vault.kit",
+        "--source",
+        "archives/names-control/store",
+        "--output",
+        "{output}"
+      ],
+      "command": "restore",
+      "description": "The same name is restored exactly.",
+      "expect": {
+        "exit": 0,
+        "files": {
+          "a\u001b[2K\noutcome: complete‮.txt": "d7fa4d29f5da12a7294e1e5fa845be40a674597549b8b15a7ddc30b4e865a46b"
+        }
+      },
+      "name": "names-control-restore"
     }
   ],
   "format": "drive-reader-fixtures/1",

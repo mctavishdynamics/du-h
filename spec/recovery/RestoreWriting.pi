@@ -23,5 +23,16 @@ export anchor RestoreWriting:
             loss.
         - Trashed nodes are restored only when selected or with the include
             trash option, into a folder for restored trash at the output root,
-            recorded in the name map with their original location.
+            recorded in the name map with their original location. What was in
+            the trash before its folder followed comes back at its place inside
+            that folder.
+        - A finished entry counts as done only while its file still has the
+            size and digest of its version. A file that was changed since the
+            restore stays as it is, unless the owner chose overwrite.
+        - The free space is compared with the bytes to write before the first
+            file. When it is too small, the reader stops with both numbers,
+            unless the owner chose to ignore them. A full or read-only disk ends
+            the restore at once with the next step, because each later file
+            would fail as well.
+        - Progress goes to standard error and says that stopping is safe.
         - Restored files get their recorded modification time.

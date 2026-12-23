@@ -5,10 +5,11 @@
 
 pub mod destnames;
 pub mod outcome;
+pub mod progress;
 pub mod restore;
 pub mod s3;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use age::secrecy::SecretString;
@@ -21,9 +22,10 @@ use drive_archive::kit::{self, Kit, KitFile};
 use drive_archive::model::ManifestSecret;
 use drive_archive::recover::{self, finding_of, Finding, Findings};
 use drive_archive::source::{LocalDir, Source};
-use drive_archive::{ArchiveError, Digest, ErrorKind};
+use drive_archive::{ArchiveError, Digest, ErrorKind, Id};
 
 use outcome::{Outcome, Outcomes};
+use progress::{Counted, Progress};
 
 /// The options that every command shares.
 #[derive(Clone, Debug, Default)]
@@ -49,6 +51,23 @@ pub struct Opened {
     pub freshness: String,
     pub outcomes: Outcomes,
     pub snapshots: Vec<drive_archive::snapshot::SnapshotReport>,
+}
+
+/// Text for the terminal. Names come from the vault, and a name may hold
+/// line breaks and control sequences: they are shown as escapes, so that no
+/// name can hide a line or write one.
+pub fn shown(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        let hidden = c.is_control()
+            || matches!(c, '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
+        if hidden {
+            out.push_str(&format!("\\u{{{:x}}}", c as u32));
+        } else {
+            out.push(c);
+        }
+    }
+    out
 }
 
 pub fn kind_outcome(kind: ErrorKind) -> Outcome {
@@ -117,13 +136,13 @@ pub fn open_sources(
     for spec in specs {
         if spec.starts_with("s3://") {
             match s3::S3Source::open(spec, s3) {
-                Ok(src) => out.push(Box::new(src)),
+                Ok(src) => out.push(Box::new(Counted::new(Box::new(src)))),
                 Err(e) => return Err((Outcome::InsufficientAccess, e.message)),
             }
             continue;
         }
         match LocalDir::open(spec) {
-            Ok(dir) => out.push(Box::new(dir)),
+            Ok(dir) => out.push(Box::new(Counted::new(Box::new(dir)))),
             Err(e) => return Err((Outcome::InsufficientAccess, e.message)),
         }
     }
@@ -174,6 +193,7 @@ fn outcomes_of(findings: Findings) -> Outcomes {
     for (f, reason) in findings.items {
         outcomes.add(
             match f {
+                Finding::Usage => Outcome::Usage,
                 Finding::WrongKey => Outcome::WrongKey,
                 Finding::InsufficientAccess => Outcome::InsufficientAccess,
                 Finding::UnsupportedFormat => Outcome::UnsupportedFormat,
@@ -293,10 +313,35 @@ pub fn inspect(o: &Opened) {
         println!("  records that recovery does not need: {}", list.join(", "));
     }
     for p in &a.problems {
-        println!("  damaged copy {} in {}: {}", p.key, p.source, p.message);
+        println!(
+            "  damaged copy {} in {}: {}",
+            shown(&p.key),
+            shown(&p.source),
+            shown(&p.message)
+        );
     }
     for anomaly in &o.catalog.anomalies {
-        println!("  catalog anomaly: {anomaly}");
+        println!("  catalog anomaly: {}", shown(anomaly));
+    }
+}
+
+/// Says that the tree differs from what was written, after every command
+/// that shows or uses it.
+pub fn print_skipped_operations(o: &Opened, all: bool) {
+    const SHOWN: usize = 10;
+    let skipped = &o.catalog.anomalies;
+    match skipped.len() {
+        0 => return,
+        1 => println!("1 catalog operation breaks a rule and was skipped"),
+        n => println!("{n} catalog operations break a rule and were skipped"),
+    }
+    if !all {
+        for a in skipped.iter().take(SHOWN) {
+            println!("  {}", shown(a));
+        }
+        if skipped.len() > SHOWN {
+            println!("  inspect lists all of them");
+        }
     }
 }
 
@@ -322,12 +367,13 @@ pub fn list(o: &Opened, include_system: bool) {
         "vault {} at revision {}",
         o.archive.bootstrap.vault_id, o.catalog.revision
     );
-    list_folder(o, root, 1, include_system, false);
+    let index = o.catalog.child_index();
+    list_folder(o, &index, root, 1, include_system, false);
     let trashed: Vec<&Node> = o
         .catalog
         .nodes
         .values()
-        .filter(|n| n.trashed.is_some() && !n.purged)
+        .filter(|n| n.trashed.is_some() && !n.purged && !o.catalog.in_trash(n.parent))
         .collect();
     if !trashed.is_empty() {
         println!("trash");
@@ -335,13 +381,13 @@ pub fn list(o: &Opened, include_system: bool) {
             let t = n.trashed.as_ref().expect("trashed");
             println!(
                 "  {}{}  (from {}, trashed at revision {})",
-                n.name_text(),
+                shown(&n.name_text()),
                 if n.kind == NodeKind::Folder { "/" } else { "" },
-                o.catalog.display_path(t.original_parent),
+                shown(&o.catalog.display_path(t.original_parent)),
                 t.revision
             );
             if n.kind == NodeKind::Folder {
-                list_folder(o, n.id, 2, include_system, true);
+                list_folder(o, &index, n.id, 2, include_system, true);
             }
         }
     }
@@ -349,13 +395,14 @@ pub fn list(o: &Opened, include_system: bool) {
 
 fn list_folder(
     o: &Opened,
-    folder: drive_archive::Id,
+    index: &HashMap<Id, Vec<&Node>>,
+    folder: Id,
     depth: usize,
     include_system: bool,
     inside_trash: bool,
 ) {
     let indent = "  ".repeat(depth);
-    for n in o.catalog.children(folder) {
+    for n in index.get(&folder).into_iter().flatten() {
         if n.purged || (n.trashed.is_some() && !inside_trash) || (n.is_system() && !include_system)
         {
             continue;
@@ -366,8 +413,8 @@ fn list_folder(
         };
         match n.kind {
             NodeKind::Folder => {
-                println!("{indent}{}/{marker}", n.name_text());
-                list_folder(o, n.id, depth + 1, include_system, inside_trash);
+                println!("{indent}{}/{marker}", shown(&n.name_text()));
+                list_folder(o, index, n.id, depth + 1, include_system, inside_trash);
             }
             NodeKind::File => {
                 let current = n.current_version();
@@ -381,7 +428,7 @@ fn list_folder(
                     .unwrap_or_default();
                 println!(
                     "{indent}{}  ({size}, revision {}){marker}",
-                    n.name_text(),
+                    shown(&n.name_text()),
                     current.map_or(0, |v| v.revision)
                 );
                 for v in n.retained_versions() {
@@ -409,19 +456,16 @@ pub fn selected_versions<'a>(
         None => None,
     };
     let mut out = Vec::new();
+    let system = if include_system {
+        HashSet::new()
+    } else {
+        o.catalog.system_area()
+    };
     for n in o.catalog.nodes.values() {
         if n.kind != NodeKind::File || n.purged {
             continue;
         }
-        if n.is_system() && !include_system {
-            continue;
-        }
-        if !include_system
-            && o.catalog
-                .nodes
-                .values()
-                .any(|s| s.is_system() && o.catalog.is_ancestor_or_self(s.id, n.id))
-        {
+        if system.contains(&n.id) {
             continue;
         }
         if let Some(s) = scope {
@@ -447,10 +491,14 @@ pub fn verify(o: &mut Opened, path: Option<&str>, full: bool, include_system: bo
             return out;
         }
     };
-    let (mut ok_objects, mut missing, mut damaged, mut ok_versions) =
-        (0usize, 0usize, 0usize, 0usize);
+    let (mut ok_objects, mut missing, mut damaged, mut unreadable, mut ok_versions) =
+        (0usize, 0usize, 0usize, 0usize, 0usize);
     let mut damaged_copies: BTreeMap<String, usize> = BTreeMap::new();
+    let mut unreadable_copies: BTreeMap<String, usize> = BTreeMap::new();
+    let mut progress = Progress::new("verified");
+    progress.total = Some((versions.len(), 0));
     for (node, v) in &versions {
+        progress.show(&o.catalog.display_path(node.id));
         let label = format!(
             "{} (revision {})",
             o.catalog.display_path(node.id),
@@ -490,11 +538,14 @@ pub fn verify(o: &mut Opened, path: Option<&str>, full: bool, include_system: bo
             for (source, _) in &fetch.damaged {
                 *damaged_copies.entry(source.clone()).or_default() += 1;
             }
-            match fetch.bytes {
+            for (source, _) in &fetch.unreadable {
+                *unreadable_copies.entry(source.clone()).or_default() += 1;
+            }
+            match &fetch.bytes {
                 Some(bytes) => {
                     ok_objects += 1;
                     if full {
-                        match Archive::open_segment(&bytes, seg, s, &key) {
+                        match Archive::open_segment(bytes, seg, s, &key) {
                             Ok(plain) => {
                                 whole.update(&plain);
                             }
@@ -509,24 +560,15 @@ pub fn verify(o: &mut Opened, path: Option<&str>, full: bool, include_system: bo
                         }
                     }
                 }
-                None if fetch.damaged.is_empty() => {
-                    version_ok = false;
-                    missing += 1;
-                    out.add(
-                        Outcome::MissingObjects,
-                        format!("{label}: segment object {} is in no source", seg.object_id),
-                    );
-                }
                 None => {
                     version_ok = false;
-                    damaged += 1;
-                    out.add(
-                        Outcome::DamagedCiphertext,
-                        format!(
-                            "{label}: segment object {} fails authentication in every source: {}",
-                            seg.object_id, fetch.damaged[0].1
-                        ),
-                    );
+                    let e = fetch.into_bytes(&seg.object_id).expect_err("no bytes");
+                    match e.kind {
+                        ErrorKind::Access => unreadable += 1,
+                        ErrorKind::Missing => missing += 1,
+                        _ => damaged += 1,
+                    }
+                    out.add(kind_outcome(e.kind), format!("{label}: {}", e.message));
                 }
             }
         }
@@ -537,17 +579,21 @@ pub fn verify(o: &mut Opened, path: Option<&str>, full: bool, include_system: bo
                 format!("{label}: the whole-file digest does not match"),
             );
         }
+        progress.add(secret.size);
         if version_ok {
             ok_versions += 1;
         }
     }
     println!(
-        "verified {ok_versions} of {} versions; {ok_objects} objects authenticate, {missing} missing, {damaged} damaged{}",
+        "verified {ok_versions} of {} versions; {ok_objects} objects authenticate, {missing} missing, {damaged} damaged, {unreadable} unreadable{}",
         versions.len(),
         if full { "; every byte read and checked" } else { "" }
     );
     for (source, count) in damaged_copies {
         println!("  {count} damaged copies in {source}");
+    }
+    for (source, count) in unreadable_copies {
+        println!("  {count} copies in {source} could not be read");
     }
     out
 }

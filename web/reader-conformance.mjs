@@ -24,6 +24,7 @@ const wasmPath =
 const { call } = await load(readFileSync(wasmPath));
 
 const EXIT = {
+  usage: 2,
   "wrong-key": 10,
   "insufficient-access": 11,
   "unsupported-format": 12,
@@ -100,6 +101,8 @@ function runCase(c) {
       (!f["current-only"] || v.current) &&
       (f.version === undefined || v.revision === f.version),
   );
+  // The commands refuse a version that the file does not have, or no file.
+  if (f.version !== undefined && (!f.path || !selected.length)) codes.push(EXIT.usage);
   if (reads) for (const v of selected) if (v.error) codes.push(EXIT[v.error.finding]);
   const got = codes.length ? Math.min(...codes) : 0;
   const want = c.expect.exit >= 30 ? 0 : c.expect.exit;

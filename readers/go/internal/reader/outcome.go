@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strings"
+	"unicode"
 )
 
 // Outcome is an exit code of section 14.
@@ -57,6 +59,20 @@ func (o Outcome) Name() string {
 		return "destination problem"
 	}
 	return fmt.Sprintf("outcome %d", int(o))
+}
+
+// Shown is text for the terminal. A name of the vault may hold line breaks
+// and control sequences; as escapes they cannot hide a line or write one.
+func Shown(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		if unicode.IsControl(r) || unicode.Is(unicode.Bidi_Control, r) || r == 0x2028 || r == 0x2029 {
+			fmt.Fprintf(&b, `\u{%x}`, r)
+		} else {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
 }
 
 // Failure is a fatal error with its outcome.

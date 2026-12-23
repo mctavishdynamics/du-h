@@ -52,6 +52,17 @@ func (a *Archive) CheckFreshness(h *History, savedPath string) {
 	type cand struct {
 		rec   *wire.Record
 		where string
+		given bool // by the owner, who asked for this check
+	}
+	// refuse notes a checkpoint of the archive that proves nothing. The one
+	// that the owner gave is an outcome: the check did not happen.
+	refuse := func(c cand, o Outcome, format string, args ...any) {
+		text := c.where + " " + fmt.Sprintf(format, args...)
+		if c.given {
+			a.Report.Add(o, "%s", text)
+		} else {
+			a.Notes = append(a.Notes, text+" and is ignored")
+		}
 	}
 	var cands []cand
 	if savedPath != "" {
@@ -61,11 +72,11 @@ func (a *Archive) CheckFreshness(h *History, savedPath string) {
 		} else if rec, err := wire.ParseRecord(raw); err != nil {
 			a.Report.AddErr(recordFail(err, "the checkpoint file"))
 		} else {
-			cands = append(cands, cand{rec, "saved checkpoint " + savedPath})
+			cands = append(cands, cand{rec, "saved checkpoint " + savedPath, true})
 		}
 	}
 	for _, st := range a.RecordsOfType(wire.TypeCheckpoint) {
-		cands = append(cands, cand{st.Rec, fmt.Sprintf("checkpoint record %x", st.Rec.Digest[:8])})
+		cands = append(cands, cand{st.Rec, fmt.Sprintf("checkpoint record %x", st.Rec.Digest[:8]), false})
 	}
 	var head *Revision
 	if h.Selected != nil {
@@ -79,26 +90,27 @@ func (a *Archive) CheckFreshness(h *History, savedPath string) {
 			if errors.As(err, &u) {
 				a.Report.Add(Unsupported, "%s: %v", c.where, err)
 			} else {
-				a.Notes = append(a.Notes, fmt.Sprintf("%s is invalid and ignored: %v", c.where, err))
+				refuse(c, DamagedCiphertext, "is invalid (%v)", err)
 			}
 			continue
 		}
 		body, _ := wire.ParseBody(c.rec.Body)
 		vid, _ := body.ID(1)
 		if vid != a.Boot.VaultID {
-			a.Notes = append(a.Notes, fmt.Sprintf("%s names another vault and is ignored", c.where))
+			refuse(c, Conflicting, "names another vault")
 			continue
 		}
 		if head == nil {
 			// Without a selected history the checkpoint can still show a gap.
 			if cp.Number > h.MaxNumber {
+				h.MaxNamed = max(h.MaxNamed, cp.Number)
 				a.Report.Add(MissingRevision, "%s names revision %d above the highest verified head %d: the sources lag or replay an old head", c.where, cp.Number, h.MaxNumber)
 			}
 			continue
 		}
 		au := head.Auth
 		if len(c.rec.Sigs) == 0 || au.SignerCaps(cp.Device, c.rec.Sigs[0].Key, head.Number, cp.Time)&CapManage == 0 || !c.rec.VerifySig(0) {
-			a.Notes = append(a.Notes, fmt.Sprintf("%s is not signed by an owner device of this history and is ignored", c.where))
+			refuse(c, DamagedCiphertext, "is not signed by an owner device of this history")
 			continue
 		}
 		seen := map[wire.Digest]bool{}
@@ -110,6 +122,7 @@ func (a *Archive) CheckFreshness(h *History, savedPath string) {
 			}
 		}
 		if cp.Number > head.Number {
+			h.MaxNamed = max(h.MaxNamed, cp.Number)
 			a.Report.Add(MissingRevision, "%s names revision %d (time %s) above the verified head %d: the sources lag or replay an old head", c.where, cp.Number, unixText(cp.Time), head.Number)
 			continue
 		}

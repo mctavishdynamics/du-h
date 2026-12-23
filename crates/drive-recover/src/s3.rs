@@ -7,7 +7,7 @@
 use std::collections::BTreeMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use drive_archive::error::{ArchiveError, Result};
 use drive_archive::source::{check_key, Source};
@@ -50,7 +50,12 @@ pub struct S3Options {
     pub addressing: Addressing,
     /// When set, these credentials instead of the profile.
     pub keys: Option<StaticKeys>,
+    /// How long one read is tried again while the storage does not answer.
+    pub patience: Duration,
 }
+
+/// Ten minutes: a restore over a home connection meets short outages.
+pub const PATIENCE: Duration = Duration::from_secs(600);
 
 impl Default for S3Options {
     fn default() -> Self {
@@ -60,6 +65,7 @@ impl Default for S3Options {
             profile: "default".into(),
             addressing: Addressing::Path,
             keys: None,
+            patience: PATIENCE,
         }
     }
 }
@@ -84,6 +90,7 @@ pub struct S3Source {
     region: String,
     creds: Credentials,
     agent: ureq::Agent,
+    patience: Duration,
 }
 
 fn access(msg: impl Into<String>) -> ArchiveError {
@@ -140,21 +147,35 @@ pub fn profile_keys(profile: &str) -> Result<StaticKeys> {
     })
 }
 
+/// Why a profile cannot be used. A person who never saw such a file gets an
+/// example of it.
+fn no_profile(why: String, profile: &str) -> ArchiveError {
+    eprintln!("The credential file looks like this, with your own read-only keys:\n");
+    eprintln!("[{profile}]");
+    eprintln!("aws_access_key_id = YOUR-ACCESS-KEY");
+    eprintln!("aws_secret_access_key = YOUR-SECRET-KEY");
+    eprintln!("region = YOUR-REGION\n");
+    access(why)
+}
+
 fn profile_settings(profile: &str) -> Result<(Credentials, BTreeMap<String, String>)> {
     let path = credentials_file().ok_or_else(|| {
         access("no credential profile file: set HOME or AWS_SHARED_CREDENTIALS_FILE")
     })?;
     let ini = read_ini(&path).ok_or_else(|| {
-        access(format!(
-            "cannot read the credential profile file {}",
-            path.display()
-        ))
+        no_profile(
+            format!("cannot read the credential file {}; create it with aws_access_key_id and aws_secret_access_key", path.display()),
+            profile,
+        )
     })?;
     let section = ini.get(profile).ok_or_else(|| {
-        access(format!(
-            "the profile {profile:?} is not in {}",
-            path.display()
-        ))
+        no_profile(
+            format!(
+                "the profile {profile:?} is not in {}; add it, or name another with --profile",
+                path.display()
+            ),
+            profile,
+        )
     })?;
     let get = |k: &str| section.get(k).filter(|v| !v.is_empty()).cloned();
     let creds = Credentials {
@@ -268,9 +289,12 @@ impl S3Source {
             region,
             creds,
             agent,
+            patience: opts.patience,
         };
-        // One small listing proves the credentials before any work.
-        source.list_page("archive/", None, 1)?;
+        // One small listing proves the address and the credentials before
+        // any work. A wrong address is named soon.
+        let soon = opts.patience.min(Duration::from_secs(20));
+        source.list_page("archive/", None, 1, soon)?;
         Ok(source)
     }
 
@@ -282,7 +306,9 @@ impl S3Source {
         }
     }
 
-    fn request(&self, path: &str, query: &[(String, String)]) -> Result<Option<ureq::Response>> {
+    /// One signed request. The signature carries the time, so each try signs
+    /// again.
+    fn signed(&self, path: &str, query: &[(String, String)]) -> ureq::Request {
         let mut query: Vec<(String, String)> = query
             .iter()
             .map(|(k, v)| (uri_encode(k, true), uri_encode(v, true)))
@@ -349,40 +375,117 @@ impl S3Source {
                 req = req.set(k, v);
             }
         }
-        let mut last = String::new();
-        for attempt in 0..3 {
-            if attempt > 0 {
-                std::thread::sleep(Duration::from_millis(250 << attempt));
+        req
+    }
+
+    /// Reads one response to its end. `Ok(None)` when the key does not
+    /// exist. An outage, a cut body, 429 and 5xx are tried again for
+    /// `patience`; a refusal is not.
+    fn fetch(
+        &self,
+        path: &str,
+        query: &[(String, String)],
+        limit: usize,
+        patience: Duration,
+        what: &str,
+    ) -> Result<Option<Vec<u8>>> {
+        let started = Instant::now();
+        let mut pause = Duration::from_millis(500);
+        loop {
+            let (why, asked) = match self.once(path, query, limit, what) {
+                Ok(done) => return done,
+                Err(again) => again,
+            };
+            let wait = match asked {
+                Some(asked) => asked,
+                None => jitter(pause),
+            };
+            pause = (pause * 2).min(MAX_PAUSE);
+            if started.elapsed() + wait > patience {
+                return Err(access(format!(
+                    "{}: cannot read {what}, tried for {} seconds: {why}",
+                    self.name,
+                    started.elapsed().as_secs()
+                )));
             }
-            match req.clone().call() {
-                Ok(resp) => return Ok(Some(resp)),
-                Err(ureq::Error::Status(404, _)) => return Ok(None),
-                Err(ureq::Error::Status(code @ (401 | 403), resp)) => {
-                    let body = resp.into_string().unwrap_or_default();
-                    return Err(access(format!(
-                        "{}: access refused ({code}): {}",
-                        self.name,
-                        xml_text(&body, "Code").unwrap_or_default()
-                    )));
-                }
-                Err(ureq::Error::Status(code, resp)) if code >= 500 || code == 429 => {
-                    last = format!("status {code}: {}", resp.into_string().unwrap_or_default());
-                }
-                Err(ureq::Error::Status(code, resp)) => {
-                    let body = resp.into_string().unwrap_or_default();
-                    return Err(access(format!(
-                        "{}: request refused ({code}): {}",
-                        self.name,
-                        xml_text(&body, "Code").unwrap_or(body)
-                    )));
-                }
-                Err(e) => last = e.to_string(),
-            }
+            eprintln!(
+                "{}: {what}: {why}; trying again in {:.1} seconds",
+                self.name,
+                wait.as_secs_f32()
+            );
+            std::thread::sleep(wait);
         }
-        Err(access(format!(
-            "{}: cannot reach storage: {last}",
-            self.name
-        )))
+    }
+
+    /// One try: a final result, or why to try again and the wait that the
+    /// server asked for.
+    #[allow(clippy::type_complexity)]
+    fn once(
+        &self,
+        path: &str,
+        query: &[(String, String)],
+        limit: usize,
+        what: &str,
+    ) -> std::result::Result<Result<Option<Vec<u8>>>, (String, Option<Duration>)> {
+        let resp = match self.signed(path, query).call() {
+            Ok(resp) if resp.status() == 200 => resp,
+            Ok(resp) | Err(ureq::Error::Status(_, resp)) => {
+                let code = resp.status();
+                let asked = resp
+                    .header("retry-after")
+                    .and_then(|v| v.trim().parse().ok())
+                    .map(Duration::from_secs);
+                let body = resp.into_string().unwrap_or_default();
+                let reason = xml_text(&body, "Code").unwrap_or_default();
+                return match code {
+                    404 => Ok(Ok(None)),
+                    401 | 403 => Ok(Err(access(format!(
+                        "{}: access refused ({code}): {reason}",
+                        self.name
+                    )))),
+                    408 | 429 | 500.. => {
+                        Err((format!("the storage answered {code} {reason}"), asked))
+                    }
+                    300..=399 => Ok(Err(access(format!(
+                        "{}: the bucket is at another endpoint or region ({code}): {reason}; check --endpoint and --region",
+                        self.name
+                    )))),
+                    _ => Ok(Err(access(format!(
+                        "{}: request refused ({code}): {reason}",
+                        self.name
+                    )))),
+                };
+            }
+            Err(e) => return Err((e.to_string(), None)),
+        };
+        let expected = resp
+            .header("content-length")
+            .and_then(|v| v.parse::<u64>().ok());
+        if let Some(len) = expected.filter(|len| *len > limit as u64) {
+            return Ok(Err(ArchiveError::malformed(format!(
+                "{what} has {len} bytes, more than the limit of {limit}"
+            ))));
+        }
+        let mut buf = Vec::with_capacity(expected.unwrap_or(0) as usize);
+        if let Err(e) = resp
+            .into_reader()
+            .take(limit as u64 + 1)
+            .read_to_end(&mut buf)
+        {
+            return Err((format!("the download was cut: {e}"), None));
+        }
+        if buf.len() > limit {
+            return Ok(Err(ArchiveError::malformed(format!(
+                "{what} grew beyond the limit of {limit}"
+            ))));
+        }
+        if expected.is_some_and(|len| len != buf.len() as u64) {
+            return Err((
+                format!("the download was cut after {} bytes", buf.len()),
+                None,
+            ));
+        }
+        Ok(Ok(Some(buf)))
     }
 
     fn list_page(
@@ -390,6 +493,7 @@ impl S3Source {
         prefix: &str,
         token: Option<&str>,
         max: u32,
+        patience: Duration,
     ) -> Result<(Vec<String>, Option<String>)> {
         let mut query = vec![
             ("list-type".to_string(), "2".to_string()),
@@ -399,17 +503,26 @@ impl S3Source {
         if let Some(t) = token {
             query.push(("continuation-token".into(), t.to_string()));
         }
-        let resp = self.request("/", &query)?.ok_or_else(|| {
-            access(format!(
-                "{}: the bucket {} does not exist",
-                self.name, self.bucket
-            ))
-        })?;
-        let mut body = String::new();
-        resp.into_reader()
-            .take(64 << 20)
-            .read_to_string(&mut body)
-            .map_err(|e| access(format!("{}: cannot read a listing: {e}", self.name)))?;
+        let started = Instant::now();
+        let body = loop {
+            let bytes = self
+                .fetch("/", &query, 64 << 20, patience, "a listing")?
+                .ok_or_else(|| {
+                    access(format!(
+                        "{}: the bucket {} does not exist",
+                        self.name, self.bucket
+                    ))
+                })?;
+            let body = String::from_utf8_lossy(&bytes).into_owned();
+            // A server that gives no length can cut a listing unnoticed.
+            if xml_is_whole(&body) {
+                break body;
+            }
+            if started.elapsed() > patience {
+                return Err(access(format!("{}: a listing is cut", self.name)));
+            }
+            std::thread::sleep(jitter(Duration::from_secs(1)));
+        };
         let mut keys = Vec::new();
         for item in xml_all(&body, "Contents") {
             if let Some(k) = xml_text(item, "Key") {
@@ -452,7 +565,7 @@ impl Source for S3Source {
         let mut out = Vec::new();
         let mut token: Option<String> = None;
         loop {
-            let (keys, next) = self.list_page(&prefix, token.as_deref(), 1000)?;
+            let (keys, next) = self.list_page(&prefix, token.as_deref(), 1000, self.patience)?;
             for key in keys {
                 let Some(rel) = key.strip_prefix(&strip) else {
                     continue;
@@ -479,31 +592,39 @@ impl Source for S3Source {
 
     fn get(&self, key: &str, limit: usize) -> Result<Option<Vec<u8>>> {
         check_key(key)?;
-        let Some(resp) = self.request(&format!("/{}", self.full_key(key)), &[])? else {
-            return Ok(None);
-        };
-        if let Some(len) = resp
-            .header("content-length")
-            .and_then(|v| v.parse::<u64>().ok())
-        {
-            if len > limit as u64 {
-                return Err(ArchiveError::malformed(format!(
-                    "object {key} has {len} bytes, more than the limit of {limit}"
-                )));
-            }
-        }
-        let mut buf = Vec::new();
-        resp.into_reader()
-            .take(limit as u64 + 1)
-            .read_to_end(&mut buf)
-            .map_err(|e| access(format!("{}: cannot read {key}: {e}", self.name)))?;
-        if buf.len() > limit {
-            return Err(ArchiveError::malformed(format!(
-                "object {key} grew beyond the limit of {limit}"
-            )));
-        }
-        Ok(Some(buf))
+        self.fetch(
+            &format!("/{}", self.full_key(key)),
+            &[],
+            limit,
+            self.patience,
+            &format!("object {key}"),
+        )
     }
+}
+
+/// The most time between two tries.
+const MAX_PAUSE: Duration = Duration::from_secs(60);
+
+/// Between half and all of `pause`, so that many readers do not return at
+/// the same moment.
+fn jitter(pause: Duration) -> Duration {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.subsec_nanos());
+    pause.mul_f64(0.5 + f64::from(nanos % 1000) / 2000.0)
+}
+
+/// True when the first element of `xml` is closed at its end.
+fn xml_is_whole(xml: &str) -> bool {
+    let root = xml.match_indices('<').find_map(|(i, _)| {
+        let rest = &xml[i + 1..];
+        let name: &str = rest
+            .split(|c: char| c.is_whitespace() || c == '>' || c == '/')
+            .next()?;
+        name.starts_with(|c: char| c.is_ascii_alphabetic())
+            .then_some(name)
+    });
+    root.is_some_and(|name| xml.trim_end().ends_with(&format!("</{name}>")))
 }
 
 fn hmac(key: &[u8], data: &[u8]) -> Vec<u8> {
@@ -601,6 +722,14 @@ mod tests {
             hex::encode(k_signing),
             "f4780e2d9f65fa895f9c67b32ce1baf0b0d8a43505a000a1a9e090d414db404d"
         );
+    }
+
+    #[test]
+    fn a_cut_listing_is_seen() {
+        let whole = "<?xml version=\"1.0\"?>\n<ListBucketResult xmlns=\"x\"><Name>b</Name></ListBucketResult>\n";
+        assert!(xml_is_whole(whole));
+        assert!(!xml_is_whole(&whole[..whole.len() - 8]));
+        assert!(!xml_is_whole(""));
     }
 
     #[test]

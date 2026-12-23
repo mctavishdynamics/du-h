@@ -29,6 +29,7 @@ type Kit struct {
 	FormatVersions []uint64
 	LocationHints  []string
 	CreatedAt      uint64
+	Bootstrap      []byte // the bootstrap record, nil in older kits
 }
 
 // LoadKit reads a kit file, and a passphrase file when the kit is protected.
@@ -101,7 +102,7 @@ func parseKitBody(b []byte) (*Kit, error) {
 	if err != nil {
 		return nil, bad(err)
 	}
-	if err := body.CheckKnown("kit body", 1, 2, 3, 4, 5, 6, 7, 8); err != nil {
+	if err := body.CheckKnown("kit body", 1, 2, 3, 4, 5, 6, 7, 8, 9); err != nil {
 		return nil, bad(err)
 	}
 	kf, err := body.U64(1)
@@ -146,6 +147,11 @@ func parseKitBody(b []byte) (*Kit, error) {
 	}
 	if k.CreatedAt, err = body.U64(8); err != nil {
 		return nil, bad(err)
+	}
+	if body.Has(9) {
+		if k.Bootstrap, err = body.Bytes(9); err != nil {
+			return nil, bad(err)
+		}
 	}
 	return k, nil
 }
