@@ -1,0 +1,247 @@
+//! Tasks of this repository, run as `cargo xtask <task>`.
+
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitCode, Stdio};
+use std::time::Duration;
+use std::{env, fs, thread};
+
+const USAGE: &str = "\
+Usage: cargo xtask <task>
+
+  install-desktop   Build the drive for this computer and install it for the
+                    current user: the command `drive`, its daemon as a systemd
+                    user service, and the window `drive-desktop`. Run it again
+                    to update.";
+
+/// The libraries that the window links, with their Arch packages.
+const LIBRARIES: [(&str, &str); 4] = [
+    ("freetype", "freetype2"),
+    ("xcb", "libxcb"),
+    ("xkbcommon", "libxkbcommon"),
+    ("xkbcommon-x11", "libxkbcommon-x11"),
+];
+
+const SERVICE: &str = "drive-daemon.service";
+
+fn main() -> ExitCode {
+    let args: Vec<String> = env::args().skip(1).collect();
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let result = match args[..] {
+        ["install-desktop"] => install_desktop(),
+        [] | ["help" | "--help" | "-h"] | ["install-desktop", "--help" | "-h"] => {
+            println!("{USAGE}");
+            Ok(())
+        }
+        _ => Err(format!("no such task: {}\n\n{USAGE}", args.join(" "))),
+    };
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("error: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn install_desktop() -> Result<(), String> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .ancestors()
+        .nth(2)
+        .expect("this crate is two folders below the root");
+    let home = env::var_os("HOME")
+        .map(PathBuf::from)
+        .filter(|h| h.is_absolute())
+        .ok_or("HOME is not set")?;
+    let xdg = |name: &str, default: &str| {
+        env::var_os(name)
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+            .unwrap_or_else(|| home.join(default))
+    };
+    let bin = home.join(".local/bin");
+    let data = xdg("XDG_DATA_HOME", ".local/share");
+    let units = xdg("XDG_CONFIG_HOME", ".config").join("systemd/user");
+
+    check_libraries(&root.join("target"))?;
+    // Both are built before anything is installed, so a failed build leaves
+    // the installed version whole.
+    let desktop = root.join("desktop");
+    let drive = build(root, &["-p", "drive-daemon"])?.join("drive");
+    let window = build(&desktop, &[])?.join("drive-desktop");
+
+    println!("Installing");
+    install(&drive, &bin.join("drive"), 0o755)?;
+    install(&window, &bin.join("drive-desktop"), 0o755)?;
+    install(
+        &root.join("deploy").join(SERVICE),
+        &units.join(SERVICE),
+        0o644,
+    )?;
+    install_menu_entry(
+        &root.join("deploy/drive.desktop"),
+        &data.join("applications/drive.desktop"),
+        &bin.join("drive-desktop"),
+    )?;
+    install(
+        &root.join("web/app/public/icon.svg"),
+        &data.join("icons/hicolor/scalable/apps/drive.svg"),
+        0o644,
+    )?;
+
+    start_daemon()?;
+
+    println!(
+        "\nInstalled. Open Drive from the menu of your desktop, or run `drive-desktop`.\n\
+         A window that was open keeps the old version until you open it again."
+    );
+    if !env::var_os("PATH").is_some_and(|p| env::split_paths(&p).any(|p| p == bin)) {
+        println!(
+            "Note: {} is not in your PATH. Add it to use the commands in a terminal.",
+            bin.display()
+        );
+    }
+    Ok(())
+}
+
+/// Finds a missing library now rather than at the end of a long build.
+fn check_libraries(target: &Path) -> Result<(), String> {
+    let probe = target.join("xtask-probe.so");
+    let mut missing = Vec::new();
+    for (library, package) in LIBRARIES {
+        let found = Command::new("cc")
+            .args(["-shared", "-o"])
+            .arg(&probe)
+            .arg(format!("-l{library}"))
+            .stderr(Stdio::null())
+            .status()
+            .map_err(|e| format!("cc, the C compiler that Rust links with: {e}"))?;
+        if !found.success() {
+            missing.push((library, package));
+        }
+    }
+    let _ = fs::remove_file(&probe);
+    if missing.is_empty() {
+        return Ok(());
+    }
+    let (libraries, packages): (Vec<_>, Vec<_>) = missing.into_iter().unzip();
+    Err(format!(
+        "the window needs libraries that are not installed: {}\n\
+         On Arch: sudo pacman -S --needed {}\n\
+         Elsewhere, install the development packages of the same libraries.",
+        libraries.join(", "),
+        packages.join(" ")
+    ))
+}
+
+/// Builds the workspace in `dir` and returns the folder of its programs.
+fn build(dir: &Path, args: &[&str]) -> Result<PathBuf, String> {
+    println!("Building in {}", dir.display());
+    let cargo = env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    // An explicit folder, so that a CARGO_TARGET_DIR of the user does not
+    // move the result.
+    let target = dir.join("target");
+    run(Command::new(cargo)
+        .current_dir(dir)
+        .args(["build", "--release", "--locked", "--target-dir"])
+        .arg(&target)
+        .args(args))?;
+    Ok(target.join("release"))
+}
+
+/// Puts a copy in place.
+fn install(from: &Path, to: &Path, mode: u32) -> Result<(), String> {
+    let content = fs::read(from).map_err(|e| format!("{}: {e}", from.display()))?;
+    write(&content, to, mode)
+}
+
+/// The menu entry names the program by its full path, because the folder is
+/// not in the PATH of every desktop session.
+fn install_menu_entry(from: &Path, to: &Path, program: &Path) -> Result<(), String> {
+    let entry = fs::read_to_string(from).map_err(|e| format!("{}: {e}", from.display()))?;
+    let entry = entry.replace(
+        "Exec=drive-desktop\n",
+        &format!("Exec=\"{}\"\n", program.display()),
+    );
+    write(entry.as_bytes(), to, 0o644)
+}
+
+/// Writes a file in one step: a running program keeps its old file.
+fn write(content: &[u8], to: &Path, mode: u32) -> Result<(), String> {
+    let context = |e: std::io::Error| format!("{}: {e}", to.display());
+    let folder = to.parent().expect("a path in a folder");
+    let name = to.file_name().expect("a file").to_string_lossy();
+    let part = folder.join(format!(".{name}.new"));
+    fs::create_dir_all(folder).map_err(context)?;
+    fs::write(&part, content).map_err(context)?;
+    fs::set_permissions(&part, fs::Permissions::from_mode(mode)).map_err(context)?;
+    fs::rename(&part, to).map_err(context)?;
+    println!("  {}", to.display());
+    Ok(())
+}
+
+/// Enables the daemon and starts the installed version of it.
+fn start_daemon() -> Result<(), String> {
+    if !quiet(&["show-environment"]) {
+        println!(
+            "Note: systemd does not run for this user, so the daemon was not started.\n\
+             Start it yourself with `drive daemon`."
+        );
+        return Ok(());
+    }
+    systemctl(&["daemon-reload"])?;
+    systemctl(&["enable", "--quiet", SERVICE])?;
+    let was_active = quiet(&["is-active", "--quiet", SERVICE]);
+    if !was_active && other_daemon() {
+        println!(
+            "Note: a `drive daemon` that you started yourself is still running, with the old\n\
+             version. Stop it, then run `systemctl --user start drive-daemon`."
+        );
+        return Ok(());
+    }
+    systemctl(&["restart", SERVICE])?;
+    // It ends at once when it cannot start.
+    thread::sleep(Duration::from_secs(1));
+    if !quiet(&["is-active", "--quiet", SERVICE]) {
+        return Err(
+            "the daemon was installed but does not run; see `journalctl --user -u drive-daemon`"
+                .into(),
+        );
+    }
+    println!(
+        "  daemon {}",
+        if was_active { "restarted" } else { "started" }
+    );
+    Ok(())
+}
+
+/// Whether a daemon answers on the socket, for example one started by hand.
+fn other_daemon() -> bool {
+    env::var_os("XDG_RUNTIME_DIR")
+        .is_some_and(|d| UnixStream::connect(Path::new(&d).join("drive/daemon.sock")).is_ok())
+}
+
+fn systemctl(args: &[&str]) -> Result<(), String> {
+    run(Command::new("systemctl").arg("--user").args(args))
+}
+
+/// Whether `systemctl --user` with these arguments succeeds.
+fn quiet(args: &[&str]) -> bool {
+    Command::new("systemctl")
+        .arg("--user")
+        .args(args)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+fn run(command: &mut Command) -> Result<(), String> {
+    let name = command.get_program().to_string_lossy().into_owned();
+    match command.status() {
+        Ok(s) if s.success() => Ok(()),
+        Ok(s) => Err(format!("{name} failed ({s})")),
+        Err(e) => Err(format!("{name}: {e}")),
+    }
+}

@@ -118,12 +118,13 @@ change that clients saw is lost, whatever the age of the backup. On a new server
 ## A computer
 
 ```sh
-cargo build --release -p drive-daemon                 # drive
-(cd desktop && cargo build --release)                 # drive-desktop, optional
-install -Dm755 target/release/drive desktop/target/release/drive-desktop -t ~/.local/bin
-install -Dm644 deploy/drive-daemon.service -t ~/.config/systemd/user
-systemctl --user enable --now drive-daemon
+cargo xtask install-desktop
 drive sign-in --service https://<host>
 ```
+
+The first command builds the drive and installs it for the current user: `drive` and
+`drive-desktop` in `~/.local/bin`, an entry in the menu, and the daemon as a systemd user
+service. To update, run `git pull` and the same command again. It restarts the daemon,
+which then resumes its transfers.
 
 Then open `drive-desktop`, or use `drive create-vault` and `drive pair`.

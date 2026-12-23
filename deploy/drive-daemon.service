@@ -1,5 +1,6 @@
-# The transfer daemon of one user. Install it as
-# ~/.config/systemd/user/drive-daemon.service, then
+# The transfer daemon of one user. `cargo xtask install-desktop` installs it. By
+# hand, copy it to
+# ~/.config/systemd/user/drive-daemon.service, then run
 #   systemctl --user enable --now drive-daemon
 [Unit]
 Description=Drive: keys and transfers of this user

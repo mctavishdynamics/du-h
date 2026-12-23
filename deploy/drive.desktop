@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Drive
+Comment=Your encrypted files
+Exec=drive-desktop
+Icon=drive
+Terminal=false
+Categories=Network;FileTransfer;
+StartupWMClass=drive

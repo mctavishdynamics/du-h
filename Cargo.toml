@@ -1,7 +1,7 @@
 [workspace]
 resolver = "2"
 exclude = ["desktop"]
-members = ["crates/drive-archive", "crates/drive-client", "crates/drive-writer", "crates/drive-recover", "crates/drive-web", "crates/drive-protocol", "crates/drive-service", "crates/drive-remote", "crates/drive-daemon"]
+members = ["crates/drive-archive", "crates/drive-client", "crates/drive-writer", "crates/drive-recover", "crates/drive-web", "crates/drive-protocol", "crates/drive-service", "crates/drive-remote", "crates/drive-daemon", "crates/xtask"]
 
 [workspace.package]
 version = "0.1.0"
