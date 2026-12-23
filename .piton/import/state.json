@@ -2123,10 +2123,12 @@
       "after": [
         "service-api"
       ],
-      "state": "check",
-      "seen": {},
+      "state": "failed",
+      "seen": {
+        "crates/drive-service/src/health.rs": "2fb9efe8bd13acfd"
+      },
       "adopted": {},
-      "note": "",
+      "note": "No declaration of this area can be adopted now: Observability is named by the two new differences q79 and q80, and Placement by q81. The code agrees with Observability on the whole watch and the whole alert: the service asks each target regularly whether it answers, with or without an alert address, and keeps the answer time, the failing time and the last error, which clients read in the coverage; it tells the owner when a target does not answer, when a copy to a target other than the primary failed, when the last complete check of a target is more than two days older than the week between checks, when a check repaired an object, and when a check found an object that no target holds; the lasting time is the configured one for a target that does not answer and six times it for a copy behind, while a loss and a late check are told at once; a repair is told once for each check that repaired an object; a problem repeats once a day, is said to be over only when the owner was told of it, and counts as sent only when the channel accepted it, and a refused message is tried again at the next pass; a message names a target and a count, and the address is stripped from every error before it is logged; the operator sends a test message, which a configuration without an address refuses; and the alert record holds the text, the time the problem began and the time the owner was told last. Observability gained what the code does and the declarations did not state: the watch with or without an address, the meaning of a copy that stays behind and of a check that does not finish with its two days, the lasting times of each problem, the repair that is told once at once, the end only of a problem that was told, the retry of a refused message, the message about the primary target, and the channel with its title and priorities. Left out on purpose: the wording of every message, such as `Drive: needs attention`, `Drive: resolved`, `Drive: damage repaired` and `Drive: test`, the text of the test message, and the sentence that the storage does not answer; the 20 seconds that the probe waits, the 60 seconds of the watch when there is no address and the tenth of the configured time between two passes, bounded between one and sixty seconds; the names Title, Priority and Tags of the channel and the values high, default, warning and white_check_mark; the SQL statements, the table and column names, and the internal shapes Res, e, Problem, problems, send, tell and test; and the channel name, which q79 and q80 leave open beside the two kinds of watching that the code does not have.",
       "omitted": "",
       "covered": [
         "spec/operations/Observability.pi#Observability"
@@ -4783,6 +4785,63 @@
       ],
       "difference": true,
       "at": "2026-12-23T22:00:36Z",
+      "fix": false,
+      "fixed": ""
+    },
+    {
+      "id": "q79",
+      "area": "service-alerts",
+      "text": "Observability.metrics names what the service measures: throughput per target, throttling, job age, time to preview, recovery export lag, independent coverage lag, verification age, replica lag, failed restores, free disk and capacity per target. The service measures none of them. No counter, histogram or timer exists in the service, its router serves /healthz and /protocol beside the protocol operations and no metric endpoint, and no log line is a measurement. What the service keeps per target is the time it answered, since when it fails, its last error, its last complete check and the progress and confirmation of its copies, which a client reads in the coverage. Which is right?",
+      "evidence": "spec/operations/Observability.pi:5; crates/drive-service/src/lib.rs:269 router, with /healthz at 338 and no metric route; crates/drive-service/src/health.rs:28 probe keeps only target_health; crates/drive-service/src/health.rs:56 problems() reads replica_progress and target_checks; crates/drive-service/src/replicate.rs:477 coverage_of reports lag, objects and bytes to copy and the last complete check; no match for `metric` in crates/ or deploy/",
+      "options": [
+        "Observability is right: the service measures the listed quantities and exposes them to the operator, as an endpoint or an exporter, for throughput per target, throttling, job age, time to preview, recovery export lag, coverage lag, verification age, replica lag, failed restores, free disk and capacity per target.",
+        "The code is right for v1: the service exposes no metrics. Observability.metrics drops the list, or states that the operator reads the lag, the coverage, the check results, the health of each target and the free disk of a target from the coverage, the owner console and the database."
+      ],
+      "answer": null,
+      "weight": "defect",
+      "declarations": [
+        "Observability"
+      ],
+      "difference": true,
+      "at": "2026-12-23T22:02:56Z",
+      "fix": false,
+      "fixed": ""
+    },
+    {
+      "id": "q80",
+      "area": "service-alerts",
+      "text": "Observability.alerts says that the backups, the containers and the server itself are watched from outside the service, and that the silence of the server is a message too. Nothing sends that message. The deployment has a health check of the service, of the database and of the backup container, and the backup script has a healthy test of its last round and its last base backup, which Docker and an operator can watch. No script, container or timer of the deployment sends a message to the alert address when the service, the backup or the server stays silent, and the deployment README tells the operator to watch from outside without a tool. Which is right?",
+      "evidence": "spec/operations/Observability.pi:45; deploy/Containerfile:33 HEALTHCHECK /healthz; deploy/compose.yaml:48 healthcheck of the database; deploy/backup/Containerfile:11 HEALTHCHECK backup.sh healthy; deploy/backup/backup.sh:140 healthy tests the last round and the last base backup; deploy/shared/README.md:73-86 names ntfy, the test command and the watch from outside, and no sender; crates/drive-service/src/health.rs:150 tell is the only sender of a message",
+      "options": [
+        "Observability is right: the deployment gains an outside watch, apart from the service, that sends a message to the alert address when the service stops answering, when a backup round or a base backup is late, and when the backup container reports itself unhealthy, and says when the problem is over.",
+        "The code is right for v1: the outside watch is the operator's own monitoring of the health checks and of the healthy test of the backup. Observability says that the deployment provides those checks and leaves the watch from outside and its message to the operator."
+      ],
+      "answer": null,
+      "weight": "risk",
+      "declarations": [
+        "Observability"
+      ],
+      "difference": true,
+      "at": "2026-12-23T22:02:56Z",
+      "fix": false,
+      "fixed": ""
+    },
+    {
+      "id": "q81",
+      "area": "service-alerts",
+      "text": "Placement.rules says that at 80 percent of a target's capacity in bytes or in objects the service alerts the owner and routes new versions to another configured target. No code counts the bytes or the objects of a target, refuses a route for capacity, or tells the owner of capacity. The only capacity limit the service holds is the quota of one vault, which the relay checks on an upload. The alerter of the service has four problems and a repair: a target that does not answer, a copy that stays behind, a check that does not finish, an object with no good copy, and a repair that was told. Which is right?",
+      "evidence": "spec/storage/Placement.pi:12 and spec/storage/Placement.pi:26; crates/drive-service/src/health.rs:56 problems() yields away, behind, lost and unchecked only; crates/drive-service/src/health.rs:193 the message of a repair; crates/drive-service/src/transfer.rs:108 the quota of a vault is the only capacity check; crates/drive-service/src/config.rs:188 the quota is 1099511627776 bytes; spec/storage/StorageTargets.pi:15 names the capacity limits that q62 already holds open",
+      "options": [
+        "Placement is right: the service counts the bytes and the objects of each target against the limits of StorageTargets, alerts the owner at Placement.thresholds.capacityAlertPercent, and routes new versions to another target.",
+        "The code is right for v1: capacity is not counted per target and no capacity alert exists. Placement drops the capacity threshold and its alert, or says that the quota of a vault is the only capacity limit that the service enforces."
+      ],
+      "answer": null,
+      "weight": "defect",
+      "declarations": [
+        "Placement"
+      ],
+      "difference": true,
+      "at": "2026-12-23T22:02:56Z",
       "fix": false,
       "fixed": ""
     }
