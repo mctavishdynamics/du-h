@@ -4720,6 +4720,102 @@
         }
       }
     },
+    "spec/storage/RetentionDefaults.pi#RetentionDefaults": {
+      "reached": true,
+      "snapshot": {
+        "key": "spec/storage/RetentionDefaults.pi#RetentionDefaults",
+        "keyword": "anchor",
+        "abstract": false,
+        "exported": true,
+        "bases": [],
+        "declared": {
+          "header": {
+            "keyword": "anchor",
+            "abstract": false,
+            "exported": true,
+            "alias": null,
+            "extends": []
+          },
+          "properties": {
+            "description": {
+              "value": {
+                "prose": "How long each kind of data is kept, defined separately for each kind."
+              }
+            },
+            "level": {
+              "value": {
+                "prose": "{RequirementLevels.startingDefault}"
+              }
+            },
+            "trashDays": {
+              "value": {
+                "prose": "30"
+              }
+            },
+            "retainedVersions": {
+              "value": {
+                "prose": "All versions are kept until the owner purges them or sets a per-folder limit."
+              }
+            },
+            "abandonedStagingDays": {
+              "value": {
+                "prose": "30"
+              }
+            },
+            "deletionGraceDays": {
+              "value": {
+                "prose": "7"
+              }
+            },
+            "backupRetentionDaysAfterPurge": {
+              "value": {
+                "prose": "30"
+              }
+            },
+            "providerVersions": {
+              "value": {
+                "prose": "Never relied on for recovery and never expired by blanket rules on live data."
+              }
+            },
+            "authorDefaults": {
+              "value": {
+                "prose": "Retained versions, the deletion grace and the backup retention after purge are author defaults; the trash period comes from the brief."
+              }
+            }
+          }
+        },
+        "resolved": {
+          "description": "How long each kind of data is kept, defined separately for each kind.",
+          "level": "starting default",
+          "trashDays": 30.0,
+          "retainedVersions": "All versions are kept until the owner purges them or sets a per-folder limit.",
+          "abandonedStagingDays": 30.0,
+          "deletionGraceDays": 7.0,
+          "backupRetentionDaysAfterPurge": 30.0,
+          "providerVersions": "Never relied on for recovery and never expired by blanket rules on live data.",
+          "authorDefaults": "Retained versions, the deletion grace and the backup retention after purge are author defaults; the trash period comes from the brief."
+        },
+        "owners": {
+          "abandonedStagingDays": "spec/storage/RetentionDefaults.pi#RetentionDefaults",
+          "authorDefaults": "spec/storage/RetentionDefaults.pi#RetentionDefaults",
+          "backupRetentionDaysAfterPurge": "spec/storage/RetentionDefaults.pi#RetentionDefaults",
+          "deletionGraceDays": "spec/storage/RetentionDefaults.pi#RetentionDefaults",
+          "description": "spec/storage/RetentionDefaults.pi#RetentionDefaults",
+          "level": "spec/storage/RetentionDefaults.pi#RetentionDefaults",
+          "providerVersions": "spec/storage/RetentionDefaults.pi#RetentionDefaults",
+          "retainedVersions": "spec/storage/RetentionDefaults.pi#RetentionDefaults",
+          "trashDays": "spec/storage/RetentionDefaults.pi#RetentionDefaults"
+        },
+        "relations": [
+          "reads spec/conventions/Conventions.pi#RequirementLevels.startingDefault"
+        ],
+        "fingerprints": {
+          "declared": "ba9499aa88b080fb",
+          "resolved": "46e74b12ef679dfb",
+          "dependencies": "946c2deb969ebece"
+        }
+      }
+    },
     "spec/trust/CapabilityMatrix.pi#CapabilityMatrix": {
       "reached": true,
       "snapshot": {

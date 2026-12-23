@@ -2021,11 +2021,46 @@
         "service-auth",
         "service-catalog"
       ],
-      "state": "check",
-      "seen": {},
-      "adopted": {},
+      "state": "adopted",
+      "seen": {
+        "crates/drive-client/src/view.rs": "55c952bc31737302",
+        "crates/drive-daemon/src/maintenance.rs": "99385bbccb426e52",
+        "crates/drive-service/src/config.rs": "a0952bf9f762cb39",
+        "crates/drive-service/src/gc.rs": "84898f31c5a1e34c"
+      },
+      "adopted": {
+        "spec/storage/RetentionDefaults.pi#RetentionDefaults": {
+          "places": [
+            {
+              "path": "crates/drive-service/src/config.rs",
+              "symbol": "Limits"
+            },
+            {
+              "path": "crates/drive-service/src/config.rs",
+              "symbol": "Limits"
+            },
+            {
+              "path": "crates/drive-service/src/gc.rs",
+              "symbol": "submit_plan"
+            },
+            {
+              "path": "crates/drive-service/src/gc.rs",
+              "symbol": "clean_staging"
+            },
+            {
+              "path": "crates/drive-daemon/src/maintenance.rs",
+              "symbol": "TRASH_DAYS"
+            },
+            {
+              "path": "crates/drive-client/src/view.rs",
+              "symbol": "TRASH_DAYS"
+            }
+          ],
+          "ground": "crates/drive-service/src/config.rs `Limits` by the terms abandoned, days, defaults, deletion, grace, limit, staging"
+        }
+      },
       "note": "",
-      "omitted": "",
+      "omitted": "GarbageCollection is named by four open differences, q73, q74, q75 and q76, so it is not adopted: the code agrees with it on the signature and capability of a plan, the dry run at submission, the revision that a plan must name, the locators that it keeps, the waiting for a replica and for a revision still being published, the plan that is stale, the halt of every plan of the vault, the lease with a raised epoch, the deletion at a target configured after the signature, the check of a target that deletes what a finished plan covers, and the removal of abandoned staging after the abandoned staging period and the checks before it. CatalogProtocol is named by the earlier q46, q48 and q51, and StorageAdapter by q58, q59, q60 and the new q76; the parts of both that this area holds agree with the code. Left out of the specification on purpose: the wording of every diagnostic of a plan, such as the revision that is not a visible revision, the object that a later revision references again, the snapshot that references it, the target that covers an earlier revision, the revision that is still being published, the locator that is no such target, not an object of this vault or not a stored object with that length and digest, the halt of the vault, and the deletion that failed; the half minute before a waiting plan is tried again, the ten minutes of a plan's lease, the two seconds between two passes of the worker, the page of a thousand staging attempts, and the message that another executor took the plan over; the names of the plan states as protocol strings; the SQL statements, the column names and the internal shapes Res, e, objects_of, plan_info, row_info, halted, finish, deleted_by_plan, session_is_named, PlanReport, PlanInfo, Plans, LocatorEntry, SubmitPlan, Found::Purged and the fault point after-delete. The rules that a stale plan halts deletion at once and that the check of a target never writes a purged object again rest on ServiceSchema.deletionLog and ServiceSchema.stagingRemoved.",
       "covered": [
         "spec/storage/GarbageCollection.pi#GarbageCollection",
         "spec/protocol/CatalogProtocol.pi#CatalogProtocol",
@@ -4629,6 +4664,84 @@
       ],
       "difference": true,
       "at": "2026-12-23T21:53:01Z",
+      "fix": false,
+      "fixed": ""
+    },
+    {
+      "id": "q73",
+      "area": "service-garbage-collection",
+      "text": "GarbageCollection.execution says that immediately before each deletion the service revalidates the head, every revision after the plan's revision, active sessions and reader leases, pending replica jobs, retained snapshots and shares. The service revalidates a plan once, when it takes it from the queue, and before each deletion it checks only that its lease epoch is still current. Its revalidation covers the plan's revision (that it is visible with the plan's digest), revisions still being published, the revision that each replica target covers, every revision after the plan's revision, the snapshots at or after it, and the receipts of the planned objects. Nothing reads active upload sessions, reader leases, pins or shares, and the service records no reader lease, no share and no pin of an object that a purge names. A revision committed while the plan is deleting is therefore not seen.",
+      "evidence": "crates/drive-service/src/gc.rs:414 run_plans revalidates once and then deletes; crates/drive-service/src/gc.rs:458 the lease epoch check before each deletion; crates/drive-service/src/gc.rs:71 validate (visible revision and digest, unsettled revisions, replica coverage, revisions after, snapshots at or after, receipts of the planned objects); crates/drive-service/src/db.rs:217 deletion_plans holds no reference to a session, lease, pin or share; spec/storage/GarbageCollection.pi:43",
+      "options": [
+        "GarbageCollection is right: the service revalidates before each deletion, and it records and checks active upload sessions, pins and reader leases, so that no object that any of them needs is deleted.",
+        "The code is right: the service revalidates a plan once when it takes it, checks only its lease epoch before each deletion, and revalidates the head, the revisions after the plan's revision, the snapshots at or after it, the replica coverage and the receipts of the planned objects. GarbageCollection states this; reader leases and shares come with the features that need them."
+      ],
+      "answer": null,
+      "weight": "risk",
+      "declarations": [
+        "GarbageCollection"
+      ],
+      "difference": true,
+      "at": "2026-12-23T21:56:54Z",
+      "fix": false,
+      "fixed": ""
+    },
+    {
+      "id": "q74",
+      "area": "service-garbage-collection",
+      "text": "GarbageCollection.execution says that a stale plan, an ambiguous reference or an unhealthy catalog halts all deletion and shows the reason, and that the last verified copy of a referenced object is never deleted. The service halts only on a stale plan. It finds the objects of a later revision or snapshot by joining the manifests of the revision with the receipts of their segments, so a manifest that the database does not index, or that has no stored receipt, contributes no object: the plan then deletes an object that the revision still references, and neither the dry run, nor the execution, nor listPlans says why. Nothing reads the health of the catalog before it deletes. The service also revalidates no revision at or before the plan's revision, so a plan that an owner device computes wrongly deletes the last copy of an object that those revisions reference.",
+      "evidence": "crates/drive-service/src/gc.rs:43 objects_of joins manifests with receipts; crates/drive-service/src/gc.rs:122 revisions after the plan and crates/drive-service/src/gc.rs:139 snapshots at or after it, with no reference to revisions at or before it; crates/drive-service/src/gc.rs:298 the only halt is a stale state; crates/drive-service/src/gc.rs:349 halted names the earliest stale plan alone; crates/drive-service/src/health.rs:56 problems never reaches deletion; spec/storage/GarbageCollection.pi:56",
+      "options": [
+        "GarbageCollection is right: an object whose reference cannot be resolved and a vault whose catalog is unhealthy halt all deletion with the reason in listPlans and in the owner console, and the service checks the planned objects against the plan's own revision and the revisions before it as well.",
+        "The code is right: the service trusts the owner device for the plan's revision and the revisions before it, keeps what a later revision or snapshot references through the receipts, halts on a stale plan alone, and reads no health of the catalog before it deletes. GarbageCollection states this."
+      ],
+      "answer": null,
+      "weight": "risk",
+      "declarations": [
+        "GarbageCollection"
+      ],
+      "difference": true,
+      "at": "2026-12-23T21:56:54Z",
+      "fix": false,
+      "fixed": ""
+    },
+    {
+      "id": "q75",
+      "area": "service-garbage-collection",
+      "text": "GarbageCollection.execution and Installation.leastPrivilege say that a separate restricted storage identity executes deletion plans and is used only for that. The service runs one process with one credential for each storage target, the same credential that writes, copies and checks, and the worker of deletion plans deletes through those adapters. The configuration names no second identity, and nothing binds a storage credential to deletion alone.",
+      "evidence": "crates/drive-service/src/gc.rs:469 the plan's deletion uses state.targets; crates/drive-service/src/storage.rs:547 S3Target::delete_exact_replica uses the bucket credential of its target; crates/drive-service/src/config.rs:111 Target carries one set of credentials and no deletion identity; deploy/docker-compose.yml names no second identity; spec/operations/Installation.pi:28",
+      "options": [
+        "The declarations are right: plan execution uses a separate storage identity that can delete and do nothing else, and the ordinary credentials of the service cannot delete an object.",
+        "The code is right for v1: the service holds the credentials of its targets and writes, copies, checks and deletes with them. GarbageCollection and Installation state that the execution of a plan is restricted to the service, which never deletes an object that no signed plan, no cleanup and no check of a target names."
+      ],
+      "answer": null,
+      "weight": "risk",
+      "declarations": [
+        "GarbageCollection",
+        "Installation"
+      ],
+      "difference": true,
+      "at": "2026-12-23T21:56:54Z",
+      "fix": false,
+      "fixed": ""
+    },
+    {
+      "id": "q76",
+      "area": "service-garbage-collection",
+      "text": "GarbageCollection.staging says that failed staging attempts are removed from an isolated staging namespace, and StorageAdapter.operations.deleteExactReplica says that the call deletes an object only for an executed deletion plan. The service stores a staged segment as an object of its vault under the objects prefix, at the same key a committed segment has, and the cleanup deletes it at every target with that same call. The check of a target deletes with the call what a finished plan covers, and the cleanup of staging deletes with it too. Nothing separates staging objects from committed objects but their random identifiers and the checks before the deletion.",
+      "evidence": "crates/drive-service/src/gc.rs:599 the cleanup computes layout::object_key(&vault, &object) and calls delete_exact_replica; crates/drive-archive/src/layout.rs:43 object_key under OBJECTS_PREFIX; crates/drive-service/src/check.rs:204 the check of a target calls delete_exact_replica for a purged key; crates/drive-service/src/storage.rs:89 the rule on the call; spec/storage/GarbageCollection.pi:70",
+      "options": [
+        "The declarations are right: staging ciphertext has its own namespace, the cleanup removes only from that namespace, and the deletion call serves an executed deletion plan alone.",
+        "The code is right: a staged segment is an object of its vault, the cleanup removes the object at its key from every target after the checks of GarbageCollection.staging, and the deletion call serves the execution of a plan, the cleanup of staging and the check of a target. The declarations state this."
+      ],
+      "answer": null,
+      "weight": "choice",
+      "declarations": [
+        "GarbageCollection",
+        "StorageAdapter"
+      ],
+      "difference": true,
+      "at": "2026-12-23T21:56:54Z",
       "fix": false,
       "fixed": ""
     }
