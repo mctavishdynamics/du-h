@@ -454,10 +454,17 @@ impl World {
     }
 
     fn admin(&self, sql: &[String]) {
+        self.run_sql(&admin_url().unwrap(), sql);
+    }
+
+    /// One statement in the database of the service.
+    pub fn sql(&self, sql: &str) {
+        self.run_sql(&self.db, &[sql.to_string()]);
+    }
+
+    fn run_sql(&self, url: &str, sql: &[String]) {
         self._rt.block_on(async {
-            let pool = sqlx::PgPool::connect(&admin_url().unwrap())
-                .await
-                .expect("test database");
+            let pool = sqlx::PgPool::connect(url).await.expect("test database");
             for q in sql {
                 sqlx::query(sqlx::AssertSqlSafe(q.clone()))
                     .execute(&pool)

@@ -17,7 +17,7 @@ export BACKUP_RECIPIENT BACKUP_REMOTE=/remote BACKUP_KEEP=2
 cat >"$tmp/test.yaml" <<YAML
 services:
   backup:
-    environment: { BACKUP_LOG_SECONDS: 3, BACKUP_EVERY_SECONDS: "\${EVERY:-86400}" }
+    environment: { BACKUP_LOG_SECONDS: 3, BACKUP_TEST_TRIES: 2, BACKUP_TEST_PAUSE: 1, BACKUP_EVERY_SECONDS: "\${EVERY:-86400}" }
     volumes: ["remote:/remote"]
   restore:
     volumes: ["remote:/remote"]
@@ -47,6 +47,9 @@ docker run --rm -u 0 --entrypoint chown -v drive-backup-test_remote:/remote driv
 c up -d --no-build database backup 2>/dev/null
 until_ok "the first base backup" 'c exec -T backup test -f /backups/last-round 2>/dev/null'
 until_ok "health" 'c exec -T backup backup.sh healthy'
+tested() { q "SELECT coalesce(problem, 'passed') FROM backup_tests WHERE finished_at IS NOT NULL ORDER BY started_at DESC LIMIT 1"; }
+is "the first backup was restored as a test" "$(tested)" passed
+is "nothing of the test is left" "$(c exec -T backup sh -c 'ls -A /dev/shm /var/tmp | grep -c restore-test' || true)" 0
 q "CREATE TABLE t (id serial, name text); INSERT INTO t (name) VALUES ('one'), ('two')"
 sleep 1.2; moment="$(q 'SELECT now()')"; sleep 1.2
 q "INSERT INTO t (name) VALUES ('three')"
@@ -74,7 +77,19 @@ restore "$moment" <"$tmp/key" 2>"$tmp/err" || { cat "$tmp/err"; exit 1; }
 c up -d --no-build database backup 2>/dev/null; until_ok "the database" 'q "SELECT 1" >/dev/null 2>&1'
 is "a point in time" "$(rows)" one,two
 until_ok "its base backup" 'c exec -T backup sh -c "ls /remote/base | grep -q _00000003"'
+# They go after the restore test of the newest.
+until_ok "the end of its restore test" '[ "$(c exec -T backup sh -c "ls /remote/base | wc -l")" -le 2 ]'
 is "old base backups go, here and there" "$(c exec -T backup sh -c 'ls /backups/base | wc -l; ls /remote/base | wc -l' | xargs)" "2 2"
+# A second place that takes nothing: the test fails and says why.
+own() { docker run --rm -u 0 --entrypoint chown -v drive-backup-test_remote:/remote drive-backup "$@"; }
+own root /remote /remote/base /remote/wal
+c exec -T backup rm /backups/last-base
+until_ok "a failed test" '[ "$(tested)" = "the backup cannot be copied to its second place" ]'
+own -R postgres /remote
+c exec -T backup rm /backups/last-base
+until_ok "a test that passes again" '[ "$(tested)" = passed ]'
+echo "ok   a failed restore test is recorded, and so is the next good one"
+
 q "INSERT INTO t (name) VALUES ('five')"
 n="$(sealed)"; until_ok "the log" '[ "$(sealed)" -gt '"$((n + 1))"' ]'
 

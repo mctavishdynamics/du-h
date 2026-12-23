@@ -113,6 +113,30 @@ async fn problems(state: &AppState) -> Res<Vec<Problem>> {
             });
         }
     }
+    // Without a row no backup of this kind is set up here.
+    let row = sqlx::query(
+        "SELECT (SELECT problem FROM backup_tests WHERE finished_at IS NOT NULL \
+                 ORDER BY finished_at DESC LIMIT 1), \
+           coalesce(max(finished_at) FILTER (WHERE problem IS NULL), min(started_at)) \
+             < now() - interval '2 days' \
+         FROM backup_tests",
+    )
+    .fetch_one(&state.db)
+    .await
+    .map_err(e)?;
+    if let Some(why) = row.get::<Option<String>, _>(0) {
+        out.push(Problem {
+            key: "backup-test".into(),
+            text: format!("The database backup could not be restored in its daily test: {why}."),
+            after: 0.0,
+        });
+    } else if row.get::<Option<bool>, _>(1).unwrap_or(false) {
+        out.push(Problem {
+            key: "backup-untested".into(),
+            text: "No restore test of the database backup has passed for two days.".into(),
+            after: 0.0,
+        });
+    }
     Ok(out)
 }
 

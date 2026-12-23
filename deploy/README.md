@@ -101,6 +101,21 @@ mistake and not after a lost disk. `rclone config` writes the account file, for 
 for an S3 bucket. `docker compose -f deploy/compose.yaml ps` shows `unhealthy` when
 backups are off or stopped working.
 
+After each daily backup the container restores it by itself into a throwaway database,
+from the second place where there is one, and reads all of it. With `[alerts]` in
+`service.toml` you get a message when that fails, or when no such test passed for two days:
+
+```sh
+docker compose -f deploy/compose.yaml logs backup | grep "restore test"
+```
+
+The test uses a key of its own, which exists only in memory while it runs. It cannot show
+that you still have yours. Try your key now and then; this changes nothing on the server:
+
+```sh
+age-keygen -y drive-backup.key        # must print the BACKUP_RECIPIENT of deploy/.env
+```
+
 To restore everything, or the state at a time, run one of these on your own computer. The
 key passes through and is never stored on the server:
 
