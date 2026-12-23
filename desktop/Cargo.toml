@@ -1,0 +1,28 @@
+# The desktop window has a workspace of its own: the rest of the drive
+# builds and tests without a graphics stack.
+[workspace]
+
+[package]
+name = "drive-desktop"
+description = "The desktop window of the drive. It controls the per-user daemon and holds no key and no transfer itself."
+version = "0.1.0"
+edition = "2024"
+license = "UNLICENSED"
+publish = false
+
+[[bin]]
+name = "drive-desktop"
+path = "src/main.rs"
+
+[dependencies]
+drive-daemon = { path = "../crates/drive-daemon" }
+anyhow = "1"
+base64 = "0.22"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+gpui = { version = "0.3.0", default-features = false, features = ["font-kit", "x11", "wayland"] }
+gpui_platform = { version = "0.3.0", default-features = false, features = ["font-kit", "x11", "wayland"] }
+serde_json = "1"
+unicode-segmentation = "1"
+
+[profile.dev.package."*"]
+opt-level = 1

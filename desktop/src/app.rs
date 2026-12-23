@@ -1,0 +1,1984 @@
+//! The surfaces of the window and what they ask of the daemon.
+
+use std::collections::{HashMap, HashSet};
+use std::ops::Range;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use base64::Engine;
+use drive_daemon::{ipc, paths::Paths};
+use gpui::{
+    AnyElement, App, Context, Entity, ExternalPaths, FocusHandle, FontWeight, Image, ImageFormat,
+    KeyBinding, KeyDownEvent, PathPromptOptions, Role, ScrollStrategy, SharedString,
+    UniformListScrollHandle, Window, actions, div, img, prelude::*, px, uniform_list,
+};
+use serde_json::{Value, json};
+
+use crate::input::{FieldEvent, TextInput};
+use crate::theme::Theme;
+use crate::ui::{self, Flag, Kind, Mark, button, icon, icon_button, text};
+
+actions!(drive, [NextField, PreviousField, Search, Cancel]);
+
+pub fn bind(cx: &mut App) {
+    cx.bind_keys([
+        KeyBinding::new("tab", NextField, None),
+        KeyBinding::new("shift-tab", PreviousField, None),
+        KeyBinding::new("ctrl-f", Search, None),
+        KeyBinding::new("escape", Cancel, None),
+    ]);
+}
+
+type Reply = Result<Value, String>;
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum View {
+    Files,
+    Transfers,
+    Trash,
+    Devices,
+    Storage,
+    Settings,
+}
+
+/// What the daemon said last.
+#[derive(Clone, PartialEq, Debug)]
+enum Phase {
+    Asking,
+    NoDaemon(String),
+    NoVault,
+    Locked,
+    Open,
+}
+
+#[derive(Clone, PartialEq)]
+enum Setup {
+    Choose,
+    Create,
+    Join,
+    Waiting { code: String },
+}
+
+/// An incoming file whose name is taken.
+#[derive(Clone)]
+struct Clash {
+    path: PathBuf,
+    dest: String,
+    existing: String,
+    same: bool,
+    folder: bool,
+}
+
+enum Modal {
+    NewFolder,
+    Rename { id: String, name: String },
+    Move { ids: Vec<String>, folders: Vec<Value> },
+    Versions { id: String, name: String, list: Vec<Value> },
+    Clashes { list: Vec<Clash>, all: bool },
+    Purge { id: String, name: String },
+    Approve { request: String, asks: String },
+    Revoke { device: String, label: String },
+    AddAccess,
+    Note { title: String, lines: Vec<String> },
+}
+
+struct Fields {
+    unlock: Entity<TextInput>,
+    search: Entity<TextInput>,
+    name: Entity<TextInput>,
+    code: Entity<TextInput>,
+    label: Entity<TextInput>,
+    service: Entity<TextInput>,
+    token: Entity<TextInput>,
+    device: Entity<TextInput>,
+    pass: Entity<TextInput>,
+    again: Entity<TextInput>,
+    source: Entity<TextInput>,
+    endpoint: Entity<TextInput>,
+}
+
+pub struct Drive {
+    paths: Arc<Paths>,
+    phase: Phase,
+    setup: Setup,
+    status: Value,
+    vault: Value,
+    view: View,
+    folder: String,
+    listing: Value,
+    entries: Vec<Value>,
+    found: Option<Value>,
+    facts: HashMap<String, Value>,
+    asked: HashSet<String>,
+    selected: HashSet<String>,
+    cursor: usize,
+    anchor: usize,
+    panel: bool,
+    pictures: HashMap<String, Option<Arc<Image>>>,
+    jobs: Vec<Value>,
+    trash: Vec<Value>,
+    devices: Vec<Value>,
+    pairings: Vec<Value>,
+    coverage: Value,
+    access: Vec<Value>,
+    plans: Value,
+    modal: Option<Modal>,
+    busy: bool,
+    error: String,
+    toast: String,
+    toast_count: usize,
+    online: bool,
+    head: u64,
+    /// The list takes the focus back when a dialog closed.
+    refocus: bool,
+    list: FocusHandle,
+    scroll: UniformListScrollHandle,
+    fields: Fields,
+}
+
+fn key(e: &Value) -> String {
+    format!("{}/{}", text(e, "id"), text(e, "version"))
+}
+
+fn is_folder(e: &Value) -> bool {
+    e["kind"] == "folder"
+}
+
+impl Drive {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let field = |label: &str, hint: &str, hidden, cx: &mut Context<Self>| {
+            cx.new(|cx| TextInput::new(label, hint, hidden, cx))
+        };
+        let fields = Fields {
+            unlock: field("Unlock passphrase", "", true, cx),
+            search: field("Search this vault", "Search this vault", false, cx),
+            name: field("Name", "", false, cx),
+            code: field("Code on the new device", "XXXXX XXXXX XXXXX XXXXX", false, cx),
+            label: field("Name for the device", "", false, cx),
+            service: field("Address of the service", "https://drive.example", false, cx),
+            token: field("Account session file", "/home/you/drive-token", false, cx),
+            device: field("Name of this device", "", false, cx),
+            pass: field("Unlock passphrase", "", true, cx),
+            again: field("Repeat it", "", true, cx),
+            source: field("Folder or bucket", "/mnt/copy or s3://bucket/prefix", false, cx),
+            endpoint: field("Storage endpoint", "https://fsn1.your-objectstorage.com", false, cx),
+        };
+        for (f, submit) in [
+            (&fields.unlock, Self::unlock as fn(&mut Self, &mut Window, &mut Context<Self>)),
+            (&fields.name, Self::confirm_name),
+            (&fields.search, |this, window, cx| window.focus(&this.list.clone(), cx)),
+        ] {
+            cx.subscribe_in(f, window, move |this, _, e: &FieldEvent, window, cx| {
+                if matches!(e, FieldEvent::Submitted) {
+                    submit(this, window, cx);
+                }
+            })
+            .detach();
+        }
+        cx.subscribe(&fields.search, |this, _, e: &FieldEvent, cx| {
+            if matches!(e, FieldEvent::Changed) {
+                this.run_search(cx);
+            }
+        })
+        .detach();
+        cx.observe_window_appearance(window, |_, _, cx| cx.notify()).detach();
+        let mut this = Self {
+            paths: Arc::new(Paths::from_env().unwrap_or(Paths {
+                state: PathBuf::new(),
+                runtime: PathBuf::new(),
+            })),
+            phase: Phase::Asking,
+            setup: Setup::Choose,
+            status: Value::Null,
+            vault: Value::Null,
+            view: View::Files,
+            folder: String::new(),
+            listing: Value::Null,
+            entries: Vec::new(),
+            found: None,
+            facts: HashMap::new(),
+            asked: HashSet::new(),
+            selected: HashSet::new(),
+            cursor: 0,
+            anchor: 0,
+            panel: false,
+            pictures: HashMap::new(),
+            jobs: Vec::new(),
+            trash: Vec::new(),
+            devices: Vec::new(),
+            pairings: Vec::new(),
+            coverage: Value::Null,
+            access: Vec::new(),
+            plans: Value::Null,
+            modal: None,
+            busy: false,
+            error: String::new(),
+            toast: String::new(),
+            toast_count: 0,
+            online: false,
+            head: 0,
+            refocus: false,
+            list: cx.focus_handle().tab_stop(true),
+            scroll: UniformListScrollHandle::new(),
+            fields,
+        };
+        this.watch(window, cx);
+        this
+    }
+
+    // -- the daemon --------------------------------------------------------------
+
+    /// One request beside the interface; `then` gets the answer.
+    fn ask(
+        &self,
+        request: Value,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, Reply, &mut Context<Self>) + 'static,
+    ) {
+        let paths = self.paths.clone();
+        cx.spawn(async move |this, cx| {
+            let reply = cx
+                .background_executor()
+                .spawn(async move { ipc::call(&paths, request) })
+                .await;
+            this.update(cx, |this, cx| {
+                then(this, reply, cx);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn view_of(&self, name: &str, params: Value, cx: &mut Context<Self>, then: impl FnOnce(&mut Self, Reply, &mut Context<Self>) + 'static) {
+        self.ask(json!({"op": "view", "view": name, "params": params}), cx, then);
+    }
+
+    /// Asks for the state and the jobs again and again, and for the history
+    /// twice a minute, since other devices may change the vault.
+    fn watch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        cx.spawn_in(window, async move |this, cx| {
+            let mut turn = 0u32;
+            loop {
+                let Ok(paths) = this.update(cx, |t, _| t.paths.clone()) else { return };
+                let (status, jobs) = cx
+                    .background_executor()
+                    .spawn(async move {
+                        (ipc::call(&paths, json!({"op": "status"})), ipc::call(&paths, json!({"op": "jobs"})))
+                    })
+                    .await;
+                let alive = this.update_in(cx, |this, window, cx| {
+                    this.absorb(status, jobs, window, cx);
+                    if this.phase == Phase::Open && turn % 30 == 29 {
+                        this.ask(json!({"op": "refresh"}), cx, |_, _, _| {});
+                    }
+                });
+                if alive.is_err() {
+                    return;
+                }
+                turn = turn.wrapping_add(1);
+                cx.background_executor().timer(Duration::from_millis(1000)).await;
+            }
+        })
+        .detach();
+    }
+
+    fn absorb(&mut self, status: Reply, jobs: Reply, window: &mut Window, cx: &mut Context<Self>) {
+        let was = self.phase.clone();
+        match status {
+            Err(e) => self.phase = Phase::NoDaemon(e),
+            Ok(s) => {
+                self.phase = if s["vault"].is_null() {
+                    Phase::NoVault
+                } else if s["locked"] == true {
+                    Phase::Locked
+                } else {
+                    Phase::Open
+                };
+                self.online = s["online"] == true;
+                let head = s["head"].as_u64().unwrap_or(self.head);
+                let moved = head != self.head;
+                self.head = head;
+                self.status = s;
+                if self.phase == Phase::Open && (moved || was != Phase::Open) {
+                    self.load(cx);
+                }
+            }
+        }
+        if let Ok(j) = jobs {
+            self.jobs = j["jobs"].as_array().cloned().unwrap_or_default();
+            self.jobs.reverse();
+        }
+        if self.phase != was {
+            match self.phase {
+                Phase::Locked => {
+                    self.forget();
+                    let f = self.fields.unlock.read(cx).focus_handle_of();
+                    window.focus(&f, cx);
+                }
+                Phase::Open => window.focus(&self.list.clone(), cx),
+                _ => self.forget(),
+            }
+        }
+        cx.notify();
+    }
+
+    /// Drops everything decrypted from the window.
+    fn forget(&mut self) {
+        self.vault = Value::Null;
+        self.listing = Value::Null;
+        self.entries.clear();
+        self.found = None;
+        self.facts.clear();
+        self.asked.clear();
+        self.selected.clear();
+        self.pictures.clear();
+        self.trash.clear();
+        self.devices.clear();
+        self.modal = None;
+        self.panel = false;
+        self.folder.clear();
+        self.head = 0;
+        self.view = View::Files;
+    }
+
+    /// Reads the state that the open surface shows.
+    fn load(&mut self, cx: &mut Context<Self>) {
+        self.view_of("vault", json!({}), cx, |this, r, _| {
+            if let Ok(v) = r {
+                this.vault = v;
+            }
+        });
+        self.load_folder(cx);
+        self.ask(json!({"op": "coverage"}), cx, |this, r, _| {
+            if let Ok(v) = r {
+                this.coverage = v;
+            }
+        });
+        self.ask(json!({"op": "access-list"}), cx, |this, r, _| {
+            if let Ok(v) = r {
+                this.access = v["paths"].as_array().cloned().unwrap_or_default();
+            }
+        });
+        self.load_page(cx);
+    }
+
+    fn load_page(&mut self, cx: &mut Context<Self>) {
+        match self.view {
+            View::Trash => self.view_of("trashList", json!({}), cx, |this, r, _| {
+                this.trash = r.ok().and_then(|v| v["items"].as_array().cloned()).unwrap_or_default();
+            }),
+            View::Devices => {
+                self.ask(json!({"op": "devices"}), cx, |this, r, _| {
+                    this.devices = r.ok().and_then(|v| v["devices"].as_array().cloned()).unwrap_or_default();
+                });
+                self.ask(json!({"op": "pairings"}), cx, |this, r, _| {
+                    this.pairings = r.ok().and_then(|v| v["pairings"].as_array().cloned()).unwrap_or_default();
+                });
+            }
+            View::Storage => self.ask(json!({"op": "gc-list"}), cx, |this, r, _| {
+                this.plans = r.unwrap_or(Value::Null);
+            }),
+            _ => {}
+        }
+    }
+
+    fn load_folder(&mut self, cx: &mut Context<Self>) {
+        let id = self.folder.clone();
+        self.view_of("folder", json!({"id": id}), cx, move |this, r, _| {
+            if this.folder != id {
+                return;
+            }
+            match r {
+                Ok(v) => {
+                    this.folder = text(&v, "id").to_string();
+                    this.entries = v["entries"].as_array().cloned().unwrap_or_default();
+                    this.entries.sort_by_key(|e| (!is_folder(e), text(e, "name").to_lowercase()));
+                    this.listing = v;
+                    this.error.clear();
+                    let last = this.entries.len().saturating_sub(1);
+                    this.cursor = this.cursor.min(last);
+                }
+                Err(e) if this.online => this.error = e,
+                Err(_) => {}
+            }
+        });
+    }
+
+    fn open_folder(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.view = View::Files;
+        self.folder = id.to_string();
+        self.selected.clear();
+        self.cursor = 0;
+        self.anchor = 0;
+        self.found = None;
+        self.fields.search.update(cx, |f, cx| {
+            if !f.text().is_empty() {
+                f.set("", None, cx)
+            }
+        });
+        self.load_folder(cx);
+        window.focus(&self.list.clone(), cx);
+        cx.notify();
+    }
+
+    fn go(&mut self, view: View, cx: &mut Context<Self>) {
+        self.view = view;
+        self.load_page(cx);
+        cx.notify();
+    }
+
+    fn say(&mut self, what: impl Into<String>, cx: &mut Context<Self>) {
+        self.toast = what.into();
+        self.toast_count += 1;
+        let mine = self.toast_count;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_secs(6)).await;
+            this.update(cx, |this, cx| {
+                if this.toast_count == mine {
+                    this.toast.clear();
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// One change; a failure is said and a success reads the state again.
+    fn change(&mut self, request: Value, done: impl Into<String>, cx: &mut Context<Self>) {
+        let done = done.into();
+        self.busy = true;
+        self.ask(request, cx, move |this, r, cx| {
+            this.busy = false;
+            match r {
+                Ok(_) => {
+                    this.refocus = this.modal.take().is_some();
+                    this.selected.clear();
+                    this.load(cx);
+                    if !done.is_empty() {
+                        this.say(done, cx);
+                    }
+                }
+                Err(e) => {
+                    if this.modal.is_some() {
+                        this.error = ui::sentence(&e);
+                    } else {
+                        this.say(ui::sentence(&e), cx);
+                    }
+                }
+            }
+        });
+        cx.notify();
+    }
+
+    fn view_change(view: &str, params: Value) -> Value {
+        json!({"op": "view", "view": view, "params": params})
+    }
+
+    // -- unlock and first launch ---------------------------------------------------
+
+    fn unlock(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        let pass = self.fields.unlock.read(cx).text();
+        if pass.is_empty() || self.busy {
+            return;
+        }
+        self.busy = true;
+        self.error.clear();
+        self.ask(json!({"op": "unlock", "passphrase": pass}), cx, |this, r, cx| {
+            this.busy = false;
+            match r {
+                Ok(_) => this.fields.unlock.update(cx, |f, cx| f.set("", None, cx)),
+                Err(e) => this.error = ui::sentence(&e),
+            }
+        });
+        cx.notify();
+    }
+
+    fn start_daemon(&mut self, cx: &mut Context<Self>) {
+        // The daemon belongs to the user session, not to this window.
+        let bin = std::env::current_exe()
+            .ok()
+            .and_then(|p| Some(p.parent()?.join("drive")))
+            .filter(|p| p.exists())
+            .unwrap_or_else(|| "drive".into());
+        let r = std::process::Command::new(bin)
+            .arg("daemon")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn();
+        if let Err(e) = r {
+            self.error = format!("The daemon did not start: {e}. Is the drive command installed?");
+        }
+        cx.notify();
+    }
+
+    fn enroll(&mut self, create: bool, cx: &mut Context<Self>) {
+        let get = |f: &Entity<TextInput>| f.read(cx).text().trim().to_string();
+        let (service, token, label) =
+            (get(&self.fields.service), get(&self.fields.token), get(&self.fields.device));
+        let pass = self.fields.pass.read(cx).text();
+        self.error = if service.is_empty() || token.is_empty() || label.is_empty() {
+            "Fill in every field.".into()
+        } else if pass.chars().count() < 10 {
+            "Use an unlock passphrase of at least 10 characters.".into()
+        } else if pass != self.fields.again.read(cx).text() {
+            "The two passphrases differ.".into()
+        } else {
+            String::new()
+        };
+        if !self.error.is_empty() {
+            return cx.notify();
+        }
+        let base = json!({"service": service, "tokenFile": token, "label": label, "passphrase": pass});
+        if !create {
+            self.busy = true;
+            let mut request = base;
+            request["op"] = json!("pair");
+            request["capabilities"] = json!(1 | 2 | 8);
+            self.ask(request, cx, |this, r, cx| {
+                this.busy = false;
+                match r {
+                    Ok(v) => {
+                        this.setup = Setup::Waiting { code: text(&v, "fingerprint").into() };
+                        this.poll_pairing(cx);
+                    }
+                    Err(e) => this.error = ui::sentence(&e),
+                }
+            });
+            return cx.notify();
+        }
+        let home = std::env::var("HOME").unwrap_or_else(|_| "/".into());
+        let chosen = cx.prompt_for_new_path(Path::new(&home), Some("drive-recovery-kit.txt"));
+        cx.spawn(async move |this, cx| {
+            let kit = match chosen.await {
+                Ok(Ok(Some(p))) => p,
+                Ok(Err(e)) => {
+                    this.update(cx, |this, cx| {
+                        this.error = format!("The file dialog did not open: {e}");
+                        cx.notify();
+                    })
+                    .ok();
+                    return;
+                }
+                _ => return,
+            };
+            this.update(cx, |this, cx| {
+                this.busy = true;
+                let mut request = base;
+                request["op"] = json!("create-vault");
+                request["kitOut"] = json!(kit);
+                this.ask(request, cx, move |this, r, _| {
+                    this.busy = false;
+                    match r {
+                        Ok(_) => {
+                            this.modal = Some(Modal::Note {
+                                title: "The vault is ready".into(),
+                                lines: vec![
+                                    format!("The recovery kit is at {}.", kit.display()),
+                                    "Keep it apart from this computer, with a second copy elsewhere. Without the kit and without an enrolled device nobody can restore the files, not the operator and not support.".into(),
+                                ],
+                            })
+                        }
+                        Err(e) => this.error = ui::sentence(&e),
+                    }
+                });
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn poll_pairing(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_secs(2)).await;
+                let Ok(paths) = this.update(cx, |t, _| t.paths.clone()) else { return };
+                let r = cx
+                    .background_executor()
+                    .spawn(async move { ipc::call(&paths, json!({"op": "pair-status"})) })
+                    .await;
+                let go_on = this.update(cx, |this, cx| {
+                    let state = r.as_ref().map(|v| text(v, "state").to_string());
+                    match state.as_deref() {
+                        Ok("pending") => return matches!(this.setup, Setup::Waiting { .. }),
+                        Ok("paired") => {}
+                        Ok("rejected") => this.error = "The owner device rejected this device.".into(),
+                        Ok(_) => this.error = "The request expired.".into(),
+                        Err(e) => this.error = ui::sentence(e),
+                    }
+                    this.setup = Setup::Choose;
+                    cx.notify();
+                    false
+                });
+                if !go_on.unwrap_or(false) {
+                    return;
+                }
+            }
+        })
+        .detach();
+    }
+
+    // -- files ------------------------------------------------------------------------
+
+    fn rows(&self) -> &[Value] {
+        match &self.found {
+            Some(f) => f["entries"].as_array().map_or(&[], |a| a.as_slice()),
+            None => &self.entries,
+        }
+    }
+
+    fn picked(&self) -> Vec<Value> {
+        self.rows().iter().filter(|e| self.selected.contains(text(e, "id"))).cloned().collect()
+    }
+
+    /// The vault path of an entry, for the operations of the daemon.
+    fn path_of(&self, e: &Value) -> String {
+        if let Some(p) = e["path"].as_str() {
+            return p.to_string();
+        }
+        let base = self.folder_path();
+        let name = text(e, "name");
+        if base == "/" { format!("/{name}") } else { format!("{base}/{name}") }
+    }
+
+    fn folder_path(&self) -> String {
+        let parts: Vec<&str> = self.listing["path"]
+            .as_array()
+            .map(|a| a.iter().map(|c| text(c, "name")).collect())
+            .unwrap_or_default();
+        format!("/{}", parts.join("/"))
+    }
+
+    fn can_write(&self) -> bool {
+        self.vault["contribute"] == true && self.online
+    }
+
+    fn owner(&self) -> bool {
+        self.vault["owner"] == true
+    }
+
+    fn run_search(&mut self, cx: &mut Context<Self>) {
+        let q = self.fields.search.read(cx).text();
+        if q.trim().is_empty() {
+            self.found = None;
+            return cx.notify();
+        }
+        self.cursor = 0;
+        self.selected.clear();
+        self.view = View::Files;
+        self.view_of("search", json!({"query": q}), cx, move |this, r, cx| {
+            // An answer to older text does not replace a newer one.
+            if this.fields.search.read(cx).text() == q {
+                this.found = r.ok();
+            }
+        });
+    }
+
+    /// Sizes and times of the rows in view.
+    fn want(&mut self, range: Range<usize>, cx: &mut Context<Self>) {
+        let rows: Vec<Value> = self
+            .rows()
+            .get(range.start.min(self.rows().len())..range.end.min(self.rows().len()))
+            .unwrap_or_default()
+            .iter()
+            .filter(|e| !is_folder(e) && !self.asked.contains(&key(e)))
+            .cloned()
+            .collect();
+        if rows.is_empty() {
+            return;
+        }
+        for e in &rows {
+            self.asked.insert(key(e));
+        }
+        let ids: Vec<&str> = rows.iter().map(|e| text(e, "id")).collect();
+        self.view_of("facts", json!({"ids": ids}), cx, {
+            let rows = rows.clone();
+            move |this, r, _| {
+                let Ok(v) = r else {
+                    for e in &rows {
+                        this.asked.remove(&key(e));
+                    }
+                    return;
+                };
+                for e in &rows {
+                    this.facts.insert(key(e), v[text(e, "id")].clone());
+                }
+            }
+        });
+        for e in rows.iter().filter(|e| !e["media"].is_null()) {
+            self.want_picture(e, "thumbnail", cx);
+        }
+    }
+
+    fn want_picture(&mut self, e: &Value, role: &'static str, cx: &mut Context<Self>) {
+        let id = format!("{}/{role}", key(e));
+        if self.pictures.contains_key(&id) {
+            return;
+        }
+        self.pictures.insert(id.clone(), None);
+        let request = json!({"op": "preview-data", "path": self.path_of(e), "role": role});
+        self.ask(request, cx, move |this, r, _| {
+            let picture = r.ok().and_then(|v| {
+                let format = match text(&v, "contentType") {
+                    "image/jpeg" => ImageFormat::Jpeg,
+                    "image/png" => ImageFormat::Png,
+                    "image/webp" => ImageFormat::Webp,
+                    _ => return None,
+                };
+                let bytes = base64::engine::general_purpose::STANDARD.decode(text(&v, "data")).ok()?;
+                Some(Arc::new(Image::from_bytes(format, bytes)))
+            });
+            this.pictures.insert(id, picture);
+        });
+    }
+
+    /// The evidence of the current version, each flag on its own.
+    fn evidence(&self, e: &Value) -> Vec<Flag> {
+        let revision = e["revision"].as_u64().unwrap_or(0);
+        let flag = |name, mark, text: String| Flag { name, mark, text };
+        let checks: Vec<(&Value, &Value)> = self
+            .access
+            .iter()
+            .filter(|a| !a["lastCheck"].is_null())
+            .map(|a| (a, &a["lastCheck"]))
+            .collect();
+        let good = checks.iter().find(|(_, c)| {
+            c["passed"] == true && c["expired"] != true && c["covered"].as_u64().unwrap_or(0) >= revision
+        });
+        let bad = checks.iter().find(|(_, c)| c["passed"] == false);
+        let role = |id: &str| {
+            self.coverage["targets"]
+                .as_array()
+                .and_then(|t| t.iter().find(|x| text(x, "targetId") == id))
+                .map(|x| text(x, "role").to_string())
+                .unwrap_or_default()
+        };
+        let copy = checks.iter().find(|(_, c)| {
+            c["passed"] == true
+                && c["covered"].as_u64().unwrap_or(0) >= revision
+                && !matches!(role(text(c, "confirmedTarget")).as_str(), "" | "primary")
+        });
+        let replicas: Vec<&Value> = self.coverage["targets"]
+            .as_array()
+            .map(|t| t.iter().filter(|x| text(x, "role") != "primary").collect())
+            .unwrap_or_default();
+        let picture = self.pictures.get(&format!("{}/thumbnail", key(e))).is_some_and(|p| p.is_some());
+        vec![
+            flag("Stored", Mark::Filled, "The service holds every segment, each with a receipt for its length and digest.".into()),
+            flag("Catalog committed", Mark::Filled, format!("Revision {revision} of the signed history names this version; this device verified it.")),
+            match (good, bad) {
+                (Some((a, c)), _) => flag("Independently recoverable", Mark::Filled, format!(
+                    "This computer read {} without the service and found everything up to revision {}, {}.",
+                    text(a, "source"), c["covered"], ui::when(c["at"].as_i64().unwrap_or(0)))),
+                (None, Some((a, c))) => flag("Independently recoverable", Mark::Failed, format!(
+                    "The check of {} failed: {}.", text(a, "source"),
+                    c["problem"].as_str().unwrap_or("an object is missing or damaged"))),
+                (None, None) if self.access.is_empty() => flag("Independently recoverable", Mark::Hollow,
+                    "No read path of your own is set up. Add one under Storage and copies.".into()),
+                (None, None) => flag("Independently recoverable", Mark::Pending,
+                    "The last check does not cover this version yet.".into()),
+            },
+            flag("Verified", Mark::Hollow, "Not read back in full on this computer.".into()),
+            match copy {
+                Some((a, c)) => flag("Backed up", Mark::Filled, format!(
+                    "This computer checked the copy at {} up to revision {}.", text(a, "source"), c["covered"])),
+                None if replicas.is_empty() => flag("Backed up", Mark::Hollow, "No second storage target is configured.".into()),
+                None => flag("Backed up", Mark::Pending, format!(
+                    "The service reports a copy at {}. It counts once this computer has checked it.",
+                    replicas.iter().map(|r| text(r, "targetId")).collect::<Vec<_>>().join(", "))),
+            },
+            flag("Preview ready", if picture { Mark::Filled } else { Mark::Hollow },
+                if picture { "An encrypted preview exists. It says nothing about integrity.".into() }
+                else if e["media"].is_null() { "This kind of file has no preview.".into() }
+                else { "No preview yet. The file itself is not affected.".into() }),
+        ]
+    }
+
+    fn open(&mut self, e: &Value, window: &mut Window, cx: &mut Context<Self>) {
+        if is_folder(e) {
+            self.open_folder(text(e, "id"), window, cx);
+        } else {
+            self.selected = HashSet::from([text(e, "id").to_string()]);
+            self.panel = true;
+            cx.notify();
+        }
+    }
+
+    fn upload_dialog(&mut self, folders: bool, cx: &mut Context<Self>) {
+        let chosen = cx.prompt_for_paths(PathPromptOptions {
+            files: !folders,
+            directories: folders,
+            multiple: true,
+            prompt: Some("Upload".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let r = chosen.await;
+            this.update(cx, |this, cx| match r {
+                Ok(Ok(Some(paths))) => this.upload(paths, cx),
+                Ok(Err(e)) => this.say(format!("The file dialog did not open: {e}"), cx),
+                _ => {}
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Checks every name first, makes the folders, queues what is free and
+    /// asks about the rest.
+    fn upload(&mut self, chosen: Vec<PathBuf>, cx: &mut Context<Self>) {
+        if !self.can_write() {
+            return self.say("The service is unreachable, or this device may not add files.", cx);
+        }
+        let paths = self.paths.clone();
+        let (id, dest) = (self.folder.clone(), self.folder_path());
+        self.busy = true;
+        cx.spawn(async move |this, cx| {
+            let (queued, clashes, problems) = cx
+                .background_executor()
+                .spawn(async move { queue(&paths, chosen, id, dest) })
+                .await;
+            this.update(cx, |this, cx| {
+                this.busy = false;
+                if queued > 0 {
+                    this.say(format!("{} queued.", ui::plural(queued, "upload")), cx);
+                }
+                if !clashes.is_empty() {
+                    this.modal = Some(Modal::Clashes { list: clashes, all: false });
+                } else if !problems.is_empty() {
+                    this.modal = Some(Modal::Note { title: "Some items were not uploaded".into(), lines: problems });
+                }
+                this.load(cx);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn resolve_clash(&mut self, choice: &'static str, cx: &mut Context<Self>) {
+        let Some(Modal::Clashes { list, all }) = &mut self.modal else { return };
+        let all = *all;
+        let take = |c: &Clash| choice != "newVersion" || !c.folder;
+        let mut now = vec![list.remove(0)];
+        if all {
+            let (go, stay): (Vec<_>, Vec<_>) = std::mem::take(list).into_iter().partition(take);
+            now.extend(go);
+            *list = stay;
+        }
+        if list.is_empty() {
+            self.modal = None;
+            self.refocus = true;
+        }
+        if choice != "skip" {
+            for c in now {
+                let mut r = json!({"op": "upload", "source": c.path, "dest": c.dest});
+                if choice == "keepBoth" {
+                    r["collision"] = json!("keepBoth");
+                }
+                self.ask(r, cx, |this, r, cx| {
+                    if let Err(e) = r {
+                        this.say(ui::sentence(&e), cx);
+                    }
+                });
+            }
+        }
+        cx.notify();
+    }
+
+    fn download(&mut self, cx: &mut Context<Self>) {
+        let files: Vec<String> =
+            self.picked().iter().filter(|e| !is_folder(e)).map(|e| self.path_of(e)).collect();
+        if files.is_empty() {
+            return;
+        }
+        let chosen = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Download here".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let r = chosen.await;
+            this.update(cx, |this, cx| match r {
+                Ok(Ok(Some(dir))) => {
+                    for f in files {
+                        this.ask(json!({"op": "download", "path": f, "dest": dir[0]}), cx, |this, r, cx| {
+                            if let Err(e) = r {
+                                this.say(ui::sentence(&e), cx);
+                            }
+                        });
+                    }
+                    this.say("Downloading. A file that exists there is never replaced.", cx);
+                }
+                Ok(Err(e)) => this.say(format!("The file dialog did not open: {e}"), cx),
+                _ => {}
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn ask_name(&mut self, modal: Modal, window: &mut Window, cx: &mut Context<Self>) {
+        let start = match &modal {
+            Modal::Rename { name, .. } => name.clone(),
+            _ => String::new(),
+        };
+        let stem = start.rfind('.').filter(|i| *i > 0).unwrap_or(start.len());
+        self.fields.name.update(cx, |f, cx| f.set(&start, Some(0..stem), cx));
+        self.modal = Some(modal);
+        self.error.clear();
+        let f = self.fields.name.read(cx).focus_handle_of();
+        window.focus(&f, cx);
+        cx.notify();
+    }
+
+    fn confirm_name(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        let name = self.fields.name.read(cx).text();
+        if name.is_empty() || self.busy {
+            return;
+        }
+        let request = match &self.modal {
+            Some(Modal::NewFolder) => Self::view_change("newFolder", json!({"id": self.folder, "name": name})),
+            Some(Modal::Rename { id, .. }) => Self::view_change("renameItem", json!({"id": id, "name": name})),
+            _ => return,
+        };
+        self.change(request, "", cx);
+    }
+
+    fn trash_picked(&mut self, cx: &mut Context<Self>) {
+        let list = self.picked();
+        let n = list.len();
+        for e in list {
+            let done = if n == 1 { format!("{} is in the trash.", text(&e, "name")) } else { format!("{n} items are in the trash.") };
+            self.change(Self::view_change("trashItem", json!({"id": e["id"]})), done, cx);
+        }
+    }
+
+    fn show_versions(&mut self, e: &Value, cx: &mut Context<Self>) {
+        let (id, name) = (text(e, "id").to_string(), text(e, "name").to_string());
+        self.view_of("versions", json!({"id": id}), cx, move |this, r, cx| match r {
+            Ok(v) => {
+                let list = v["versions"].as_array().cloned().unwrap_or_default();
+                this.modal = Some(Modal::Versions { id, name, list });
+            }
+            Err(e) => this.say(ui::sentence(&e), cx),
+        });
+    }
+
+    fn show_move(&mut self, cx: &mut Context<Self>) {
+        let ids: Vec<String> = self.selected.iter().cloned().collect();
+        self.view_of("folders", json!({}), cx, move |this, r, _| {
+            let all = r.ok().and_then(|v| v["folders"].as_array().cloned()).unwrap_or_default();
+            let mut folders = Vec::new();
+            fn add(all: &[Value], parent: &Value, depth: u64, skip: &[String], out: &mut Vec<Value>) {
+                for f in all.iter().filter(|f| &f["parent"] == parent) {
+                    if skip.iter().any(|s| s == text(f, "id")) {
+                        continue;
+                    }
+                    out.push(json!({"id": f["id"], "depth": depth, "name": if parent.is_null() { "Vault" } else { text(f, "name") }}));
+                    add(all, &f["id"], depth + 1, skip, out);
+                }
+            }
+            add(&all, &Value::Null, 0, &ids, &mut folders);
+            this.modal = Some(Modal::Move { ids, folders });
+        });
+    }
+
+    fn select(&mut self, i: usize, extend: bool, toggle: bool) {
+        let Some(id) = self.rows().get(i).map(|e| text(e, "id").to_string()) else { return };
+        if extend {
+            let (a, b) = (self.anchor.min(i), self.anchor.max(i));
+            self.selected = self.rows()[a..=b].iter().map(|e| text(e, "id").to_string()).collect();
+        } else if toggle {
+            if !self.selected.remove(&id) {
+                self.selected.insert(id);
+            }
+            self.anchor = i;
+        } else {
+            self.selected = HashSet::from([id]);
+            self.anchor = i;
+        }
+        self.cursor = i;
+    }
+
+    fn list_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let n = self.rows().len();
+        let m = e.keystroke.modifiers;
+        let to = match e.keystroke.key.as_str() {
+            "down" => Some(self.cursor + 1),
+            "up" => Some(self.cursor.saturating_sub(1)),
+            "home" => Some(0),
+            "end" => Some(n),
+            "pagedown" => Some(self.cursor + 15),
+            "pageup" => Some(self.cursor.saturating_sub(15)),
+            _ => None,
+        };
+        if let Some(to) = to {
+            if n > 0 {
+                let to = to.min(n - 1);
+                self.select(to, m.shift, false);
+                self.scroll.scroll_to_item(to, ScrollStrategy::Nearest);
+            }
+            cx.stop_propagation();
+            return cx.notify();
+        }
+        let at = self.rows().get(self.cursor).cloned();
+        match e.keystroke.key.as_str() {
+            "enter" => {
+                if let Some(e) = at {
+                    self.open(&e, window, cx);
+                }
+            }
+            "space" => {
+                self.select(self.cursor, false, false);
+                self.panel = !self.panel;
+            }
+            "f2" if self.can_write() && self.selected.len() == 1 => {
+                if let Some(e) = self.picked().first() {
+                    let modal = Modal::Rename { id: text(e, "id").into(), name: text(e, "name").into() };
+                    self.ask_name(modal, window, cx);
+                }
+            }
+            "delete" if self.can_write() => self.trash_picked(cx),
+            "backspace" => {
+                let path = self.listing["path"].as_array().cloned().unwrap_or_default();
+                if !path.is_empty() {
+                    let up = path.len().checked_sub(2).map_or(text(&self.vault, "root").to_string(), |i| text(&path[i], "id").to_string());
+                    self.open_folder(&up, window, cx);
+                }
+            }
+            "a" if m.control => self.selected = self.rows().iter().map(|e| text(e, "id").to_string()).collect(),
+            _ => return,
+        }
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    fn cancel(&mut self, _: &Cancel, window: &mut Window, cx: &mut Context<Self>) {
+        self.error.clear();
+        if self.modal.take().is_none() {
+            if self.found.is_some() {
+                self.fields.search.update(cx, |f, cx| f.set("", None, cx));
+            } else if self.panel {
+                self.panel = false;
+            } else {
+                self.selected.clear();
+            }
+        }
+        window.focus(&self.list.clone(), cx);
+        cx.notify();
+    }
+}
+
+/// Queues chosen files and folders below a vault folder. Folders are made
+/// first, so that empty ones are kept; links and special files are named.
+fn queue(paths: &Paths, chosen: Vec<PathBuf>, id: String, dest: String) -> (usize, Vec<Clash>, Vec<String>) {
+    let view = |name: &str, params: Value| ipc::call(paths, json!({"op": "view", "view": name, "params": params}));
+    let (mut queued, mut clashes, mut problems) = (0, Vec::new(), Vec::new());
+    let mut work = vec![(chosen, id, dest)];
+    while let Some((items, id, dest)) = work.pop() {
+        let mut named: Vec<(PathBuf, String)> = Vec::new();
+        for p in items {
+            match p.file_name().and_then(|n| n.to_str()) {
+                Some(n) => named.push((p.clone(), n.to_string())),
+                None => problems.push(format!("{}: the name is not valid text", p.display())),
+            }
+        }
+        let names: Vec<&str> = named.iter().map(|(_, n)| n.as_str()).collect();
+        let checked = match view("preflight", json!({"id": id, "names": names})) {
+            Ok(v) => v["names"].as_array().cloned().unwrap_or_default(),
+            Err(e) => {
+                problems.push(ui::sentence(&e));
+                continue;
+            }
+        };
+        for ((path, name), c) in named.into_iter().zip(checked) {
+            let meta = match std::fs::symlink_metadata(&path) {
+                Ok(m) => m,
+                Err(e) => {
+                    problems.push(format!("{name}: {e}"));
+                    continue;
+                }
+            };
+            let state = text(&c, "state");
+            let there = &c["existing"];
+            match state {
+                "invalid" => problems.push(format!("{name}: {}", text(&c, "reason"))),
+                "duplicate" => problems.push(format!("{name}: another chosen item has this name")),
+                _ if meta.is_dir() => {
+                    let inner = if state == "ok" {
+                        view("newFolder", json!({"id": id, "name": name})).map(|v| text(&v, "id").to_string())
+                    } else if state == "identical" && there["kind"] == "folder" {
+                        Ok(text(there, "id").to_string())
+                    } else {
+                        Err(format!("{} is in the way", text(there, "name")))
+                    };
+                    let list: Result<Vec<PathBuf>, String> = std::fs::read_dir(&path)
+                        .map_err(|e| e.to_string())
+                        .and_then(|d| d.map(|e| e.map(|e| e.path()).map_err(|e| e.to_string())).collect());
+                    match (inner, list) {
+                        (Ok(inner), Ok(list)) => {
+                            let to = if dest == "/" { format!("/{name}") } else { format!("{dest}/{name}") };
+                            work.push((list, inner, to));
+                        }
+                        (Err(e), _) | (_, Err(e)) => problems.push(format!("{name}: {e}")),
+                    }
+                }
+                _ if !meta.is_file() => problems.push(format!("{name}: a link or a special file is not uploaded")),
+                "ok" => match ipc::call(paths, json!({"op": "upload", "source": path, "dest": dest})) {
+                    Ok(_) => queued += 1,
+                    Err(e) => problems.push(format!("{name}: {e}")),
+                },
+                _ => clashes.push(Clash {
+                    path,
+                    dest: dest.clone(),
+                    existing: text(there, "name").into(),
+                    same: state == "identical",
+                    folder: there["kind"] == "folder",
+                }),
+            }
+        }
+    }
+    (queued, clashes, problems)
+}
+
+// -- what the window shows --------------------------------------------------------------------
+
+type El = AnyElement;
+type Handler = Box<dyn Fn(&gpui::ClickEvent, &mut Window, &mut App)>;
+
+impl Drive {
+    fn field(&self, t: Theme, label: &str, f: &Entity<TextInput>) -> El {
+        div().flex().flex_col().gap(px(4.)).child(div().text_color(t.text_2).child(label.to_string())).child(f.clone()).into_any_element()
+    }
+
+    fn card(&self, t: Theme, title: &str, body: Vec<El>) -> El {
+        div()
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                div()
+                    .w(px(500.))
+                    .p(px(26.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(14.))
+                    .rounded(px(10.))
+                    .border_1()
+                    .border_color(t.border)
+                    .bg(t.surface)
+                    .child(heading(title, 20.))
+                    .children(body)
+                    .when(!self.error.is_empty(), |d| d.child(div().id("error").role(Role::Alert).aria_label(self.error.clone()).text_color(t.failure).child(self.error.clone()))),
+            )
+            .into_any_element()
+    }
+
+    fn gate(&mut self, t: Theme, cx: &mut Context<Self>) -> El {
+        let line = |s: &str| div().text_color(t.text_2).child(s.to_string()).into_any_element();
+        match self.phase.clone() {
+            Phase::Asking => div().size_full().into_any_element(),
+            Phase::NoDaemon(_) => self.card(t, "The drive is not running", vec![
+                line("The background service of this computer keeps your keys and transfers. This window only controls it."),
+                row().child(button(t, "start", "Start it", Kind::Primary, true, cx.listener(|this, _, _, cx| this.start_daemon(cx)))).into_any_element(),
+            ]),
+            Phase::Locked => self.card(t, "Unlock", vec![
+                self.field(t, "Unlock passphrase", &self.fields.unlock),
+                row().child(button(t, "unlock", if self.busy { "Unlocking" } else { "Unlock" }, Kind::Primary, !self.busy, cx.listener(|this, _, w, cx| this.unlock(w, cx)))).into_any_element(),
+            ]),
+            _ => match self.setup.clone() {
+                Setup::Choose => self.card(t, "Set up this computer", vec![
+                    line("Create a vault, or join the one you already have."),
+                    line("The operator of the service sees your account, addresses, times and sizes. It never sees names, content, previews or keys."),
+                    line("The protocol has not had its external review. Keep another copy of files you cannot replace."),
+                    row()
+                        .child(button(t, "create", "Create a new vault", Kind::Primary, true, cx.listener(|this, _, _, cx| { this.setup = Setup::Create; this.error.clear(); cx.notify() })))
+                        .child(button(t, "join", "Join an existing vault", Kind::Plain, true, cx.listener(|this, _, _, cx| { this.setup = Setup::Join; this.error.clear(); cx.notify() })))
+                        .into_any_element(),
+                ]),
+                Setup::Waiting { code } => self.card(t, "Join your vault", vec![
+                    line("On a device that owns the vault, open Devices and type this code there."),
+                    div().id("code").role(Role::Label).aria_label(code.clone()).py(px(14.)).rounded(px(6.)).bg(t.sunken).flex().justify_center()
+                        .font_family("JetBrains Mono").text_size(px(20.)).child(code).into_any_element(),
+                    line("The code proves that the service did not put another key in between. Waiting for the owner device."),
+                    row().child(button(t, "back", "Cancel", Kind::Plain, true, cx.listener(|this, _, _, cx| { this.setup = Setup::Choose; cx.notify() }))).into_any_element(),
+                ]),
+                step => {
+                    let create = step == Setup::Create;
+                    let f = &self.fields;
+                    self.card(t, if create { "Create a vault" } else { "Join your vault" }, vec![
+                        self.field(t, "Address of the service", &f.service),
+                        self.field(t, "File with your account session", &f.token),
+                        self.field(t, "Name of this computer", &f.device),
+                        self.field(t, "Unlock passphrase for this computer", &f.pass),
+                        self.field(t, "Repeat it", &f.again),
+                        line(if create { "Next you choose where to save the recovery kit. The new vault is then restored once with the kit alone to prove that it works." } else { "This computer then shows a code for you to type on the owner device." }),
+                        row()
+                            .child(button(t, "go", if self.busy { "Working" } else if create { "Save the kit and create" } else { "Show the code" }, Kind::Primary, !self.busy, cx.listener(move |this, _, _, cx| this.enroll(create, cx))))
+                            .child(button(t, "back", "Back", Kind::Plain, true, cx.listener(|this, _, _, cx| { this.setup = Setup::Choose; this.error.clear(); cx.notify() })))
+                            .into_any_element(),
+                    ])
+                }
+            },
+        }
+    }
+
+    fn sidebar(&self, t: Theme, cx: &mut Context<Self>) -> El {
+        let live = self.jobs.iter().filter(|j| !matches!(text(j, "state"), "complete" | "canceled" | "failed")).count();
+        let stuck = self.jobs.iter().filter(|j| matches!(text(j, "state"), "blocked" | "failed")).count();
+        let count = if stuck > 0 { format!("{stuck} need you") } else if live > 0 { format!("{live} active") } else { String::new() };
+        let item = |id: &'static str, name: &'static str, label: &'static str, view: View, note: String, cx: &mut Context<Self>| {
+            let on = self.view == view;
+            let spoken = if note.is_empty() { label.to_string() } else { format!("{label}, {note}") };
+            nav(t, id, spoken, on)
+                .on_click(cx.listener(move |this, _, _, cx| this.go(view, cx)))
+                .child(icon(name, t.text))
+                .child(div().flex_1().child(label))
+                .child(div().text_color(t.text_2).text_size(px(12.)).child(note))
+        };
+        let root = text(&self.vault, "root").to_string();
+        let title = format!("Vault {}", text(&self.vault, "vaultId").get(..8).unwrap_or(""));
+        div()
+            .id("sidebar")
+            .role(Role::Navigation)
+            .aria_label("Vault")
+            .w(px(240.))
+            .flex_none()
+            .h_full()
+            .p(px(8.))
+            .flex()
+            .flex_col()
+            .gap(px(1.))
+            .bg(t.sunken)
+            .border_r_1()
+            .border_color(t.border)
+            .child(nav(t, "root", title.clone(), self.view == View::Files).font_weight(FontWeight::SEMIBOLD)
+                .on_click(cx.listener(move |this, _, w, cx| this.open_folder(&root, w, cx)))
+                .child(icon("storage", t.text)).child(title))
+            .when(self.owner() && self.vault["recovery"] != "recovery-ready", |d| {
+                d.child(nav(t, "kit", "Recovery kit not tested".into(), false).text_color(t.pending)
+                    .on_click(cx.listener(|this, _, _, cx| this.go(View::Settings, cx)))
+                    .child(icon("warn", t.pending)).child("Recovery kit not tested"))
+            })
+            .child(div().flex_1())
+            .child(item("nav-transfers", "transfers", "Transfers", View::Transfers, count, cx))
+            .child(item("nav-trash", "trash", "Trash", View::Trash, String::new(), cx))
+            .child(item("nav-storage", "storage", "Storage and copies", View::Storage, String::new(), cx))
+            .child(item("nav-devices", "devices", "Devices", View::Devices, String::new(), cx))
+            .child(item("nav-settings", "settings", "Settings", View::Settings, String::new(), cx))
+            .child(nav(t, "nav-lock", "Lock".into(), false)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.forget();
+                    this.ask(json!({"op": "lock"}), cx, |_, _, _| {});
+                }))
+                .child(icon("lock", t.text)).child("Lock"))
+            .into_any_element()
+    }
+
+    fn toolbar(&self, t: Theme, cx: &mut Context<Self>) -> El {
+        let write = self.can_write();
+        let picked = self.picked();
+        let mut crumbs = vec![("Vault".to_string(), text(&self.vault, "root").to_string())];
+        for c in self.listing["path"].as_array().into_iter().flatten() {
+            crumbs.push((text(c, "name").into(), text(c, "id").into()));
+        }
+        let last = crumbs.len() - 1;
+        let mut path = div().flex_1().min_w(px(0.)).flex().items_center().overflow_hidden();
+        for (i, (name, id)) in crumbs.into_iter().enumerate() {
+            if i > 0 {
+                path = path.child(div().text_color(t.text_2).child("/"));
+            }
+            path = path.child(
+                button(t, ("crumb", i), name, Kind::Quiet, true, cx.listener(move |this, _, w, cx| this.open_folder(&id, w, cx)))
+                    .px(px(5.))
+                    .when(i == last, |d| d.font_weight(FontWeight::SEMIBOLD))
+                    .when(i != last, |d| d.text_color(t.text_2)),
+            );
+        }
+        bar(t)
+            .child(path)
+            .when(!picked.is_empty() && picked.iter().all(|e| !is_folder(e)), |d| {
+                d.child(button(t, "download", "Download", Kind::Plain, self.online, cx.listener(|this, _, _, cx| this.download(cx))))
+            })
+            .when(!picked.is_empty() && write, |d| {
+                d.child(button(t, "move", "Move", Kind::Plain, true, cx.listener(|this, _, _, cx| this.show_move(cx))))
+                    .child(button(t, "trash", "Move to trash", Kind::Plain, true, cx.listener(|this, _, _, cx| this.trash_picked(cx))))
+            })
+            .child(button(t, "upload", "Upload files", Kind::Primary, write, cx.listener(|this, _, _, cx| this.upload_dialog(false, cx))))
+            .child(button(t, "upload-folder", "Upload folder", Kind::Plain, write, cx.listener(|this, _, _, cx| this.upload_dialog(true, cx))))
+            .child(button(t, "new-folder", "New folder", Kind::Plain, write, cx.listener(|this, _, w, cx| this.ask_name(Modal::NewFolder, w, cx))))
+            .child(div().w(px(190.)).child(self.fields.search.clone()))
+            .into_any_element()
+    }
+
+    fn files(&mut self, t: Theme, window: &Window, cx: &mut Context<Self>) -> El {
+        let n = self.rows().len();
+        let focused = self.list.is_focused(window);
+        let body: El = if !self.error.is_empty() && self.modal.is_none() {
+            state(t, &self.error).into_any_element()
+        } else if self.listing.is_null() {
+            div().p(px(12.)).flex().flex_col().gap(px(20.)).children((0..8).map(|_| div().h(px(10.)).w(px(260.)).rounded(px(4.)).bg(t.press()))).into_any_element()
+        } else if n == 0 {
+            state(t, if self.found.is_some() { "No name matches." } else { "This folder is empty. Drop files here, or use Upload files." }).into_any_element()
+        } else {
+            uniform_list("rows", n, cx.processor(move |this, range: Range<usize>, _, cx| {
+                this.want(range.clone(), cx);
+                range.map(|i| this.row(t, i, focused, cx)).collect::<Vec<_>>()
+            }))
+            .track_scroll(&self.scroll)
+            .flex_1()
+            .into_any_element()
+        };
+        let head = |s: &str| div().text_color(t.text_2).text_size(px(12.)).child(s.to_string());
+        div()
+            .id("files")
+            .role(Role::ListBox)
+            .aria_label(if self.found.is_some() { "Search results" } else { "Files" })
+            .track_focus(&self.list)
+            .on_key_down(cx.listener(Self::list_key))
+            .drag_over::<ExternalPaths>(move |s, _, _, _| s.bg(t.selected()))
+            .on_drop(cx.listener(|this, dropped: &ExternalPaths, _, cx| this.upload(dropped.0.to_vec(), cx)))
+            .flex_1()
+            .min_w(px(0.))
+            .h_full()
+            .flex()
+            .flex_col()
+            .when_some(self.found.as_ref(), |d, f| {
+                d.child(bar(t).child(div().flex_1().text_color(t.text_2).child(format!("{} on this device", if n == 1 { "1 match".into() } else { format!("{n} matches") })))
+                    .when(f["coverage"]["indexed"] != f["coverage"]["total"], |d| d.child("Some items are not indexed yet"))
+                    .child(button(t, "clear", "Clear search", Kind::Plain, true, cx.listener(|this, _, w, cx| this.cancel(&Cancel, w, cx)))))
+            })
+            .when(n > 0, |d| d.child(
+                columns().h(px(28.)).border_b_1().border_color(t.border)
+                    .child(div().flex_1().child(head("Name")))
+                    .child(div().w(px(84.)).child(head("Evidence")))
+                    .child(div().w(px(84.)).flex().justify_end().child(head("Size")))
+                    .child(div().w(px(150.)).flex().justify_end().child(head("Modified")))))
+            .child(body)
+            .into_any_element()
+    }
+
+    fn row(&self, t: Theme, i: usize, focused: bool, cx: &mut Context<Self>) -> El {
+        let e = &self.rows()[i];
+        let id = text(e, "id").to_string();
+        let on = self.selected.contains(&id);
+        let f = self.facts.get(&key(e));
+        let name = text(e, "name").to_string();
+        let folder = is_folder(e);
+        let flags = if folder { Vec::new() } else { self.evidence(e) };
+        let bytes = f.and_then(|f| f["size"].as_u64()).map(ui::size).unwrap_or_default();
+        let at = f.and_then(|f| f["mtimeMs"].as_i64()).map(|m| ui::time(m / 1000)).unwrap_or_default();
+        let worst = flags.iter().find(|f| f.mark == Mark::Failed).or(flags.iter().find(|f| f.mark == Mark::Pending));
+        let spoken = if folder { format!("Folder {name}") } else {
+            format!("{}. {name}, {bytes}, {at}", worst.map_or("Stored and committed".into(), |w| format!("{} {}", w.name, w.mark.word())))
+        };
+        let picture = self.pictures.get(&format!("{}/thumbnail", key(e))).cloned().flatten();
+        let entry = e.clone();
+        columns()
+            .id(("row", i))
+            .role(Role::ListBoxOption)
+            .aria_label(spoken)
+            .aria_selected(on)
+            .aria_position_in_set(i + 1)
+            .aria_size_of_set(self.rows().len())
+            .h(px(32.))
+            .w_full()
+            .border_1()
+            .border_color(if focused && self.cursor == i { t.accent } else { gpui::transparent_black() })
+            .when(on, |d| d.bg(t.selected()))
+            .when(!on, |d| d.hover(move |s| s.bg(t.hover())))
+            .on_click(cx.listener(move |this, c: &gpui::ClickEvent, w, cx| {
+                let m = c.modifiers();
+                this.select(i, m.shift, m.control);
+                w.focus(&this.list.clone(), cx);
+                if c.click_count() == 2 {
+                    this.open(&entry, w, cx);
+                }
+                cx.notify();
+            }))
+            .child(
+                div().flex_1().min_w(px(0.)).flex().items_center().gap(px(8.))
+                    .child(match picture {
+                        Some(p) => img(p).size(px(22.)).object_fit(gpui::ObjectFit::Cover).rounded(px(3.)).overflow_hidden().flex_none().into_any_element(),
+                        None => icon(if folder { "folder" } else { "file" }, t.text).into_any_element(),
+                    })
+                    .child(div().truncate().child(name))
+                    .when(self.found.is_some(), |d| {
+                        let p = text(e, "path");
+                        d.child(div().truncate().text_color(t.text_2).text_size(px(12.)).child(p[..p.len() - text(e, "name").len()].to_string()))
+                    })
+                    .when(e["similar"] == true, |d| d.child(div().px(px(5.)).rounded(px(4.)).border_1().border_color(t.pending).text_color(t.pending).text_size(px(11.)).child("similar names"))),
+            )
+            .child(div().w(px(84.)).child(ui::strip(t, &flags, false)))
+            .child(div().w(px(84.)).flex().justify_end().text_color(t.text_2).child(bytes))
+            .child(div().w(px(150.)).flex().justify_end().text_color(t.text_2).child(at))
+            .into_any_element()
+    }
+
+    fn side(&mut self, t: Theme, cx: &mut Context<Self>) -> El {
+        let picked = self.picked();
+        let one = (picked.len() == 1).then(|| picked[0].clone());
+        let title = one.as_ref().map_or("Preview".to_string(), |e| text(e, "name").into());
+        let mut body = div().id("side").overflow_y_scroll().flex_1().p(px(12.)).flex().flex_col().gap(px(14.));
+        match one.filter(|e| !is_folder(e)) {
+            None => body = body.child(div().text_color(t.text_2).child(if picked.len() > 1 { format!("{} items selected.", picked.len()) } else { "Select a file to see it here.".into() })),
+            Some(e) => {
+                let video = e["media"] == "video-poster";
+                let role = if video { "poster" } else { "preview" };
+                if !e["media"].is_null() {
+                    self.want_picture(&e, role, cx);
+                }
+                let picture = self.pictures.get(&format!("{}/{role}", key(&e))).cloned().flatten();
+                let flags = self.evidence(&e);
+                let f = self.facts.get(&key(&e)).cloned().unwrap_or(Value::Null);
+                let path = self.path_of(&e);
+                let entry = e.clone();
+                body = body
+                    .child(div().h(px(200.)).flex_none().rounded(px(6.)).bg(t.sunken).flex().items_center().justify_center().overflow_hidden().child(match picture {
+                        Some(p) => img(p).size_full().object_fit(gpui::ObjectFit::Contain).into_any_element(),
+                        None => div().p(px(16.)).text_color(t.text_2).child(if e["media"].is_null() { "This kind of file has no preview." } else { "Preview pending. The file itself is complete." }).into_any_element(),
+                    }))
+                    .child(row()
+                        .when(video, |d| d.child(button(t, "play", "Play", Kind::Plain, self.online, cx.listener(move |this, _, _, cx| {
+                            this.ask(json!({"op": "play", "path": path}), cx, |this, r, cx| match r {
+                                Ok(v) => cx.open_url(text(&v, "url")),
+                                Err(e) => this.say(ui::sentence(&e), cx),
+                            });
+                        }))))
+                        .child(button(t, "side-download", "Download", Kind::Plain, self.online, cx.listener(|this, _, _, cx| this.download(cx))))
+                        .child(button(t, "versions", "Versions", Kind::Plain, true, cx.listener(move |this, _, _, cx| this.show_versions(&entry, cx)))))
+                    .child(facts(t, vec![
+                        ("Size", f["size"].as_u64().map(ui::size).unwrap_or_default()),
+                        ("Modified", f["mtimeMs"].as_i64().map(|m| ui::when(m / 1000)).unwrap_or_default()),
+                        ("Revision", e["revision"].to_string()),
+                    ]))
+                    .child(heading("Evidence", 13.))
+                    .children(flags.iter().enumerate().map(|(i, f)| {
+                        div().flex().gap(px(8.))
+                            .child(div().pt(px(3.)).child(ui::glyph(t, i, f.mark, true, 13.)))
+                            .child(div().flex_1().min_w(px(0.)).flex().flex_col()
+                                .child(div().font_weight(FontWeight::SEMIBOLD).child(format!("{}: {}", f.name, f.mark.word())))
+                                .child(div().text_color(t.text_2).child(f.text.clone())))
+                    }));
+            }
+        }
+        div().id("panel").role(Role::Complementary).aria_label("Preview").w(px(340.)).flex_none().h_full().flex().flex_col().bg(t.surface).border_l_1().border_color(t.border)
+            .child(bar(t).child(div().flex_1().truncate().font_weight(FontWeight::SEMIBOLD).child(title))
+                .child(icon_button(t, "close-panel", "close", "Close the preview", cx.listener(|this, _, _, cx| { this.panel = false; cx.notify() }))))
+            .child(body)
+            .into_any_element()
+    }
+
+    fn page(&self, t: Theme, title: &str, actions: Vec<El>, body: Vec<El>) -> El {
+        div().flex_1().min_w(px(0.)).h_full().flex().flex_col()
+            .child(bar(t).child(div().flex_1().child(heading(title, 15.))).children(actions))
+            .child(div().id("page").overflow_y_scroll().flex_1().p(px(20.)).child(div().max_w(px(860.)).flex().flex_col().gap(px(12.)).children(body)))
+            .into_any_element()
+    }
+
+    /// Pauses, resumes or cancels one job.
+    fn job_op(what: &'static str, id: i64, cx: &mut Context<Self>) -> Handler {
+        Box::new(cx.listener(move |this, _, _, cx| {
+            this.ask(json!({"op": what, "job": id}), cx, |this, r, cx| {
+                if let Err(e) = r {
+                    this.say(ui::sentence(&e), cx)
+                }
+            })
+        }))
+    }
+
+    fn transfers(&self, t: Theme, cx: &mut Context<Self>) -> El {
+        let live = self.jobs.iter().any(|j| matches!(text(j, "state"), "queued" | "preparing" | "transferring" | "waitingForNetwork"));
+        let paused = self.jobs.iter().any(|j| text(j, "state") == "paused");
+        let mut actions = Vec::new();
+        if live {
+            actions.push(button(t, "pause-all", "Pause all", Kind::Plain, true, cx.listener(|this, _, _, cx| this.ask(json!({"op": "pause"}), cx, |_, _, _| {}))).into_any_element());
+        }
+        if paused {
+            actions.push(button(t, "resume-all", "Resume all", Kind::Plain, true, cx.listener(|this, _, _, cx| this.ask(json!({"op": "resume"}), cx, |_, _, _| {}))).into_any_element());
+        }
+        let mut body: Vec<El> = Vec::new();
+        if self.jobs.is_empty() {
+            body.push(div().text_color(t.text_2).child("No transfers. Drop files into a folder to upload them.").into_any_element());
+        }
+        for j in &self.jobs {
+            let id = j["job"].as_i64().unwrap_or(0);
+            let s = text(j, "state").to_string();
+            let (size, done) = (j["size"].as_u64().unwrap_or(0), j["confirmedBytes"].as_u64().unwrap_or(0));
+            let part = if s == "complete" { 1. } else if size > 0 { (done as f32 / size as f32).min(1.) } else { 0. };
+            let color = match s.as_str() { "failed" => t.failure, "blocked" | "waitingForNetwork" => t.pending, _ => t.text_2 };
+            let word = match s.as_str() {
+                "waitingForNetwork" => "Waiting for network".into(), "blocked" => "Needs you".into(), other => ui::sentence(other),
+            };
+            let reason = text(j, "reason");
+            let note = if reason.is_empty() { word } else { format!("{word}: {reason}") };
+            let name = j["name"].as_str().unwrap_or("Locked transfer").to_string();
+            let op = |what: &'static str, cx: &mut Context<Self>| Self::job_op(what, id, cx);
+            body.push(line(t)
+                .child(icon(if text(j, "direction") == "upload" { "upload" } else { "download" }, t.text))
+                .child(div().flex_1().min_w(px(0.)).flex().flex_col().child(div().truncate().child(name.clone())).child(div().text_size(px(12.)).text_color(color).child(note)))
+                .child(div().w(px(150.)).h(px(4.)).rounded(px(2.)).bg(t.press()).child(div().h_full().rounded(px(2.)).bg(t.accent).w(gpui::relative(part))))
+                .child(div().w(px(150.)).flex().justify_end().text_color(t.text_2).child(if part > 0. && part < 1. { format!("{} of {}", ui::size(done), ui::size(size)) } else { ui::size(size) }))
+                .child(div().w(px(130.)).flex().justify_end().gap(px(4.))
+                    .when(matches!(s.as_str(), "queued" | "preparing" | "transferring" | "waitingForNetwork"), |d| d.child(icon_button(t, ("pause", id as usize), "pause", format!("Pause {name}"), op("pause", cx))))
+                    .when(s == "paused", |d| d.child(icon_button(t, ("resume", id as usize), "play", format!("Resume {name}"), op("resume", cx))))
+                    .when(s == "blocked", |d| d.child(button(t, ("retry", id as usize), "Try again", Kind::Plain, true, op("resume", cx))))
+                    .when(!matches!(s.as_str(), "complete" | "canceled" | "failed" | "publishing"), |d| d.child(icon_button(t, ("cancel", id as usize), "close", format!("Cancel {name}"), op("cancel", cx)))))
+                .into_any_element());
+        }
+        if live {
+            body.push(div().text_color(t.text_2).text_size(px(12.)).child("Transfers go on when you close this window.").into_any_element());
+        }
+        self.page(t, "Transfers", actions, body)
+    }
+
+    fn trash_page(&self, t: Theme, cx: &mut Context<Self>) -> El {
+        let mut body: Vec<El> = Vec::new();
+        if self.trash.is_empty() {
+            body.push(div().text_color(t.text_2).child("The trash is empty.").into_any_element());
+        }
+        for (i, x) in self.trash.iter().enumerate() {
+            let (id, name) = (text(x, "id").to_string(), text(x, "name").to_string());
+            let left = x["daysLeft"].as_u64().unwrap_or(0);
+            let note = format!("From {}, {}; {}", if text(x, "from") == "/" { "the top of the vault" } else { text(x, "from") }, ui::when(x["at"].as_i64().unwrap_or(0)),
+                if left > 0 { format!("{} left", ui::plural(left as usize, "day")) } else { "past its 30 days".into() });
+            let (id2, name2) = (id.clone(), name.clone());
+            body.push(line(t)
+                .child(icon(if is_folder(x) { "folder" } else { "file" }, t.text))
+                .child(two(t, name.clone(), note))
+                .when(self.can_write(), |d| d.child(button(t, ("restore", i), "Restore", Kind::Plain, true, cx.listener(move |this, _, _, cx| {
+                    this.change(Self::view_change("untrashItem", json!({"id": id})), format!("{name} is back."), cx)
+                }))))
+                .when(self.owner(), |d| d.child(button(t, ("purge", i), "Purge", Kind::Danger, self.online, cx.listener(move |this, _, _, cx| {
+                    this.error.clear();
+                    this.modal = Some(Modal::Purge { id: id2.clone(), name: name2.clone() });
+                    cx.notify();
+                }))))
+                .into_any_element());
+        }
+        self.page(t, "Trash", vec![], body)
+    }
+
+    fn devices_page(&self, t: Theme, cx: &mut Context<Self>) -> El {
+        let mut body: Vec<El> = Vec::new();
+        if !self.pairings.is_empty() {
+            body.push(heading("Waiting for your approval", 13.).into_any_element());
+            for (i, a) in self.pairings.iter().enumerate() {
+                let (request, asks) = (text(a, "request").to_string(), can(text(a, "capabilities")));
+                let r2 = request.clone();
+                body.push(line(t)
+                    .child(two(t, format!("A new device ({})", text(a, "platform")), format!("Asks to {asks}; the request ends {}", ui::when(a["expiresAt"].as_i64().unwrap_or(0)))))
+                    .child(button(t, ("approve", i), "Type its code", Kind::Primary, true, cx.listener(move |this, _, w, cx| {
+                        this.error.clear();
+                        this.fields.code.update(cx, |f, cx| f.set("", None, cx));
+                        this.fields.label.update(cx, |f, cx| f.set("", None, cx));
+                        this.modal = Some(Modal::Approve { request: request.clone(), asks: asks.clone() });
+                        let f = this.fields.code.read(cx).focus_handle_of();
+                        w.focus(&f, cx);
+                        cx.notify();
+                    })))
+                    .child(button(t, ("reject", i), "Reject", Kind::Plain, true, cx.listener(move |this, _, _, cx| {
+                        this.change(json!({"op": "reject", "request": r2}), "The request was rejected.", cx)
+                    })))
+                    .into_any_element());
+            }
+        }
+        body.push(heading("Devices of this vault", 13.).into_any_element());
+        for (i, d) in self.devices.iter().enumerate() {
+            let me = d["thisDevice"] == true;
+            let current = text(d, "state") == "current";
+            let id = text(d, "device").to_string();
+            let label = d["label"].as_str().map_or(id.get(..8).unwrap_or("").to_string(), str::to_string);
+            let seen = d["lastSeen"].as_i64().map_or("never".into(), ui::when);
+            let shown = if me { format!("{label} (this computer)") } else { label.clone() };
+            body.push(line(t)
+                .child(two(t, shown, if current { format!("Can {}. Last seen {seen}", can(text(d, "capabilities"))) } else { "Removed".into() }))
+                .when(current && !me && self.owner(), |x| x.child(button(t, ("revoke", i), "Remove", Kind::Danger, self.online, cx.listener(move |this, _, _, cx| {
+                    this.error.clear();
+                    this.modal = Some(Modal::Revoke { device: id.clone(), label: label.clone() });
+                    cx.notify();
+                }))))
+                .into_any_element());
+        }
+        body.push(div().text_color(t.text_2).child(if self.owner() { "To add a device, open the drive on it and choose to join an existing vault." } else { "An owner device adds and removes devices." }).into_any_element());
+        let refresh = button(t, "again", "Refresh", Kind::Plain, true, cx.listener(|this, _, _, cx| this.load_page(cx))).into_any_element();
+        self.page(t, "Devices", vec![refresh], body)
+    }
+
+    fn storage_page(&self, t: Theme, cx: &mut Context<Self>) -> El {
+        let mut body: Vec<El> = vec![heading("Where the vault is stored", 13.).into_any_element()];
+        let targets = self.coverage["targets"].as_array().cloned().unwrap_or_default();
+        for x in &targets {
+            let lag = x["lag"].as_u64().unwrap_or(0) as usize;
+            let role = match text(x, "role") { "primary" => "primary", "root" => "recovery root", _ => "copy" };
+            let mut note = if lag == 0 { format!("Holds everything up to revision {}", x["covered"]) } else { format!("{} behind", ui::plural(lag, "revision")) };
+            if let Some(e) = x["lastError"].as_str() {
+                note += &format!(". {e}");
+            }
+            body.push(line(t).child(two(t, format!("{} ({role})", text(x, "targetId")), note)).into_any_element());
+        }
+        if targets.len() == 1 {
+            body.push(div().text_color(t.pending).child("There is only one copy. If this storage is lost, the files are lost with it.").into_any_element());
+        }
+        body.push(row().child(div().flex_1().child(heading("Your own read paths", 13.)))
+            .child(button(t, "check", if self.busy { "Checking" } else { "Check now" }, Kind::Plain, !self.busy && !self.access.is_empty(), cx.listener(|this, _, _, cx| {
+                this.busy = true;
+                this.ask(json!({"op": "access-check"}), cx, |this, r, cx| {
+                    this.busy = false;
+                    match r {
+                        Ok(v) => {
+                            let bad = v["checks"].as_array().is_some_and(|c| c.iter().any(|c| c["lastCheck"]["passed"] != true));
+                            this.say(if bad { "A check failed. The details are below." } else { "Every read path passed." }, cx);
+                        }
+                        Err(e) => this.say(ui::sentence(&e), cx),
+                    }
+                    this.load(cx);
+                });
+                cx.notify();
+            })))
+            .child(button(t, "add-access", "Add", Kind::Plain, true, cx.listener(|this, _, w, cx| {
+                this.error.clear();
+                this.modal = Some(Modal::AddAccess);
+                let f = this.fields.source.read(cx).focus_handle_of();
+                w.focus(&f, cx);
+                cx.notify();
+            }))).into_any_element());
+        body.push(div().text_color(t.text_2).child("A read path reaches the storage without the service. This computer checks it every week; the service never learns about it. Only such a check makes a file independently recoverable.").into_any_element());
+        for (i, a) in self.access.iter().enumerate() {
+            let c = &a["lastCheck"];
+            let name = text(a, "name").to_string();
+            let (note, bad) = if c.is_null() { ("Not checked yet".to_string(), false) } else if c["passed"] == true {
+                (format!("Passed {}: everything up to revision {}, {} objects read", ui::when(c["at"].as_i64().unwrap_or(0)), c["covered"], c["sampled"]), false)
+            } else {
+                (format!("Failed {}: {}", ui::when(c["at"].as_i64().unwrap_or(0)), c["problem"].as_str().unwrap_or("an object is missing or damaged")), true)
+            };
+            body.push(line(t).child(two(t, text(a, "source").to_string(), note).when(bad, |d| d.text_color(t.failure)))
+                .child(button(t, ("drop-access", i), "Remove", Kind::Plain, true, cx.listener(move |this, _, _, cx| this.change(json!({"op": "access-remove", "name": name}), "Removed.", cx))))
+                .into_any_element());
+        }
+        if self.owner() {
+            body.push(row().child(div().flex_1().child(heading("Deletion plans", 13.)))
+                .child(button(t, "plan", "Plan a cleanup", Kind::Plain, self.online && !self.busy, cx.listener(|this, _, _, cx| {
+                    this.ask(json!({"op": "gc-plan", "expireTrash": true}), cx, |this, r, cx| {
+                        match r {
+                            Ok(v) if v["plan"].is_null() => this.say("Nothing to delete.", cx),
+                            Ok(_) => this.say("The plan is signed. It runs after the waiting period.", cx),
+                            Err(e) => this.say(ui::sentence(&e), cx),
+                        }
+                        this.load_page(cx);
+                    });
+                }))).into_any_element());
+            body.push(div().text_color(t.text_2).child("A cleanup purges what was in the trash for 30 days, and deletes the data of purged files after a waiting period.").into_any_element());
+            if let Some(h) = self.plans["halted"].as_str() {
+                body.push(div().text_color(t.pending).child(ui::sentence(h)).into_any_element());
+            }
+            for (i, p) in self.plans["plans"].as_array().into_iter().flatten().enumerate() {
+                let n = p["report"]["delete"].as_array().map_or(0, Vec::len);
+                let s = text(p, "state");
+                let id = text(p, "planId").to_string();
+                body.push(line(t).child(two(t, format!("{}, {} ({s})", ui::plural(n, "object"), ui::size(p["report"]["bytes"].as_u64().unwrap_or(0))),
+                    if s == "pending" { format!("Runs {}", ui::when(p["executeAfter"].as_i64().unwrap_or(0))) } else { text(p, "reason").into() }))
+                    .when(matches!(s, "pending" | "stale"), |d| d.child(button(t, ("plan", i), "Cancel", Kind::Plain, true, cx.listener(move |this, _, _, cx| this.change(json!({"op": "gc-cancel", "plan": id}), "The plan was canceled.", cx)))))
+                    .into_any_element());
+            }
+        }
+        self.page(t, "Storage and copies", vec![], body)
+    }
+
+    fn test_kit(&mut self, cx: &mut Context<Self>) {
+        let chosen = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Test this kit".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let r = chosen.await;
+            this.update(cx, |this, cx| match r {
+                Ok(Ok(Some(p))) => this.change(json!({"op": "test-kit", "path": p[0]}), "The kit works: it restored a probe file from storage.", cx),
+                Ok(Err(e)) => this.say(format!("The file dialog did not open: {e}"), cx),
+                _ => {}
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn settings_page(&self, t: Theme, cx: &mut Context<Self>) -> El {
+        let v = &self.vault;
+        let kit = match text(v, "recovery") {
+            "recovery-ready" => "The kit was reopened and restored a probe file from storage.",
+            "kit-exported" => "A kit was saved but never tested.",
+            _ => "No kit was saved. If you lose this computer, the files are lost.",
+        };
+        let i = &self.status["independent"];
+        let independent = i["covered"].as_u64().map_or_else(|| ui::sentence(text(i, "reason")), |n| format!("This computer can restore everything up to revision {n} without the service."));
+        self.page(t, "Settings", vec![], vec![
+            heading("Recovery", 13.).into_any_element(),
+            div().child(if self.owner() { kit } else { "The owner device keeps the recovery kit of this vault." }).into_any_element(),
+            row().when(self.owner(), |d| d.child(button(t, "test-kit", if self.busy { "Restoring the probe" } else { "Test a saved kit" }, Kind::Plain, !self.busy && self.online, cx.listener(|this, _, _, cx| this.test_kit(cx))))).into_any_element(),
+            div().text_color(t.text_2).child(independent).into_any_element(),
+            heading("About", 13.).into_any_element(),
+            facts(t, vec![
+                ("Vault", text(v, "vaultId").into()),
+                ("This computer", text(v, "label").into()),
+                ("Service", text(&self.status, "service").into()),
+                ("Verified history", format!("Revision {}", self.head)),
+                ("Protocol", "Version 1, not externally reviewed. Keep another copy of files you cannot replace.".into()),
+            ]).into_any_element(),
+        ])
+    }
+
+    fn dialog(&self, t: Theme, cx: &mut Context<Self>) -> Option<El> {
+        let modal = self.modal.as_ref()?;
+        let cancel = |label: &'static str, cx: &mut Context<Self>| button(t, "modal-cancel", label, Kind::Plain, true, cx.listener(|this, _, w, cx| this.cancel(&Cancel, w, cx))).into_any_element();
+        let p = |s: String| div().child(s).into_any_element();
+        let dim = |s: &str| div().text_color(t.text_2).child(s.to_string()).into_any_element();
+        let busy = self.busy;
+        let (title, body, buttons): (String, Vec<El>, Vec<El>) = match modal {
+            Modal::NewFolder | Modal::Rename { .. } => {
+                let new = matches!(modal, Modal::NewFolder);
+                (if new { "New folder" } else { "Rename" }.into(), vec![self.fields.name.clone().into_any_element()],
+                 vec![cancel("Cancel", cx), button(t, "modal-ok", if new { "Create" } else { "Rename" }, Kind::Primary, !busy, cx.listener(|this, _, w, cx| this.confirm_name(w, cx))).into_any_element()])
+            }
+            Modal::Move { ids, folders } => (
+                format!("Move {}", ui::plural(ids.len(), "item")),
+                vec![div().id("folders").max_h(px(320.)).overflow_y_scroll().flex().flex_col().children(folders.iter().enumerate().map(|(i, f)| {
+                    let (to, ids) = (text(f, "id").to_string(), ids.clone());
+                    nav(t, ("to", i), format!("Move to {}", text(f, "name")), false)
+                        .pl(px(8. + 14. * f["depth"].as_f64().unwrap_or(0.) as f32))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            for id in &ids {
+                                this.change(Self::view_change("moveItem", json!({"id": id, "folder": to})), "Moved.", cx);
+                            }
+                        }))
+                        .child(icon("folder", t.text)).child(text(f, "name").to_string())
+                })).into_any_element()],
+                vec![cancel("Cancel", cx)],
+            ),
+            Modal::Versions { id, name, list } => (
+                format!("Versions of {name}"),
+                list.iter().enumerate().map(|(i, v)| {
+                    let req = Self::view_change("restoreItemVersion", json!({"id": id, "version": v["version"]}));
+                    let rev = v["revision"].as_u64().unwrap_or(0);
+                    line(t).child(two(t, ui::when(v["at"].as_i64().unwrap_or(0)), format!("Revision {rev} from {}{}", text(v, "device"),
+                        if v["purged"] == true { ", purged".into() } else { v["size"].as_u64().map(|n| format!(", {}", ui::size(n))).unwrap_or_default() })))
+                        .when(v["current"] == true, |d| d.child(div().font_weight(FontWeight::SEMIBOLD).child("Current")))
+                        .when(v["current"] != true && v["purged"] != true && self.can_write(), |d| d.child(button(t, ("version", i), "Make current", Kind::Plain, !busy, cx.listener(move |this, _, _, cx| {
+                            this.change(req.clone(), format!("The version of revision {rev} is current again. The history is kept."), cx)
+                        }))))
+                        .into_any_element()
+                }).collect(),
+                vec![cancel("Close", cx)],
+            ),
+            Modal::Clashes { list, all } => {
+                let c = &list[0];
+                let more = list.len() - 1;
+                let all = *all;
+                let pick = |id: &'static str, label: &'static str, how: &'static str, cx: &mut Context<Self>| button(t, id, label, Kind::Plain, true, cx.listener(move |this, _, _, cx| this.resolve_clash(how, cx))).into_any_element();
+                let mut buttons = vec![pick("skip", "Skip", "skip", cx), pick("both", "Keep both", "keepBoth", cx)];
+                if !c.folder {
+                    buttons.push(pick("version", "Add as new version", "newVersion", cx));
+                }
+                (if c.same { "This name is taken" } else { "These names look alike" }.into(), vec![
+                    facts(t, vec![("In the vault", c.existing.clone()), ("Incoming", c.path.display().to_string())]).into_any_element(),
+                    dim(if c.same { "The names are the same." } else { "The names differ only in case or in how accents are written." }),
+                    div().when(more > 0, |d| d.child(button(t, "all", format!("{} Do the same for {}", if all { "☑" } else { "☐" }, ui::plural(more, "more collision")), Kind::Quiet, true, cx.listener(|this, _, _, cx| {
+                        if let Some(Modal::Clashes { all, .. }) = &mut this.modal { *all = !*all }
+                        cx.notify();
+                    })))).into_any_element(),
+                ], buttons)
+            }
+            Modal::Purge { id, name } => {
+                let id = id.clone();
+                let done = format!("{name} was purged.");
+                (format!("Purge {name}?"), vec![
+                    p("This removes the item with everything in it and every version. It cannot be undone.".into()),
+                    dim("The encrypted data is deleted later through a signed deletion plan. Independent backups keep their copies until their own retention ends."),
+                ], vec![cancel("Keep it", cx), button(t, "modal-ok", if busy { "Purging" } else { "Purge for good" }, Kind::Danger, !busy, cx.listener(move |this, _, _, cx| {
+                    this.change(Self::view_change("purgeItem", json!({"id": id})), done.clone(), cx)
+                })).into_any_element()])
+            }
+            Modal::Approve { request, asks } => {
+                let request = request.clone();
+                ("Approve a new device".into(), vec![
+                    p("Look at the new device and type the code that it shows. If you did not start this yourself, reject the request.".into()),
+                    self.field(t, "Code on the new device", &self.fields.code),
+                    self.field(t, "Name for the device", &self.fields.label),
+                    dim(&format!("It will be able to {asks}. It can never approve devices or purge files.")),
+                ], vec![cancel("Cancel", cx), button(t, "modal-ok", if busy { "Approving" } else { "Approve" }, Kind::Primary, !busy, cx.listener(move |this, _, _, cx| {
+                    let (code, label) = (this.fields.code.read(cx).text(), this.fields.label.read(cx).text().trim().to_string());
+                    if label.is_empty() {
+                        this.error = "Give the device a name.".into();
+                        return cx.notify();
+                    }
+                    let done = format!("{label} may now open this vault.");
+                    this.error.clear();
+                    this.change(json!({"op": "approve", "request": request, "code": code, "label": label}), done, cx)
+                })).into_any_element()])
+            }
+            Modal::Revoke { device, label } => {
+                let device = device.clone();
+                let done = format!("{label} was removed.");
+                (format!("Remove {label}?"), vec![
+                    p("The service refuses the device from now on, and previews that it made are no longer shown.".into()),
+                    dim("It keeps what it already downloaded. If it was stolen while unlocked, assume that its owner could read what the vault held until now."),
+                ], vec![cancel("Keep it", cx), button(t, "modal-ok", if busy { "Removing" } else { "Remove" }, Kind::Danger, !busy, cx.listener(move |this, _, _, cx| {
+                    this.change(json!({"op": "revoke", "device": device}), done.clone(), cx)
+                })).into_any_element()])
+            }
+            Modal::AddAccess => ("Add a read path".into(), vec![
+                self.field(t, "A folder with a copy of the storage, or a bucket", &self.fields.source),
+                self.field(t, "Storage endpoint, for a bucket", &self.fields.endpoint),
+                dim("For a bucket, add it with the command drive access add, which copies read-only credentials from your credential file. A folder needs none."),
+            ], vec![cancel("Cancel", cx), button(t, "modal-ok", "Add", Kind::Primary, !busy, cx.listener(|this, _, _, cx| {
+                let source = this.fields.source.read(cx).text().trim().to_string();
+                if source.starts_with("s3://") {
+                    this.error = "Add a bucket with the command: drive access add NAME --source s3://... --endpoint ... --profile ...".into();
+                    return cx.notify();
+                }
+                this.error.clear();
+                this.change(json!({"op": "access-add", "name": source, "source": source}), "Added. Check it now to use it as evidence.", cx)
+            })).into_any_element()]),
+            Modal::Note { title, lines } => (title.clone(), lines.iter().map(|l| p(l.clone())).collect(), vec![cancel("Close", cx)]),
+        };
+        Some(
+            div().id("backdrop").occlude().absolute().inset_0().bg(gpui::black().opacity(0.4)).flex().items_center().justify_center()
+                .child(
+                    div().id("dialog").role(Role::Dialog).aria_label(title.clone()).occlude().w(px(500.)).max_h(gpui::relative(0.9)).p(px(20.)).flex().flex_col().gap(px(12.)).rounded(px(10.)).border_1().border_color(t.border).bg(t.surface).shadow_lg()
+                        .child(heading(&title, 15.))
+                        .children(body)
+                        .when(!self.error.is_empty(), |d| d.child(div().id("modal-error").role(Role::Alert).aria_label(self.error.clone()).text_color(t.failure).child(self.error.clone())))
+                        .child(div().flex().justify_end().gap(px(8.)).children(buttons)),
+                )
+                .into_any_element(),
+        )
+    }
+
+    fn banner(&self, t: Theme) -> Option<El> {
+        let failing = self.access.iter().find(|a| a["lastCheck"]["passed"] == false);
+        let (color, words) = if let Some(w) = self.status["securityWarning"].as_str() {
+            (t.warning, format!("{}. Do not trust this service until you know why.", ui::sentence(w)))
+        } else if !self.online {
+            (t.pending, "The service is unreachable. Transfers wait and go on by themselves.".to_string())
+        } else if let Some(a) = failing {
+            (t.failure, format!("The check of {} failed. See Storage and copies.", text(a, "source")))
+        } else {
+            return None;
+        };
+        Some(div().id("banner").role(Role::Alert).aria_label(words.clone()).flex().items_center().gap(px(10.)).px(px(12.)).py(px(8.)).bg(color.opacity(0.12)).border_b_1().border_color(t.border).child(icon("warn", color)).child(words).into_any_element())
+    }
+}
+
+/// The capabilities in words.
+fn can(list: &str) -> String {
+    list.split(',').map(|c| match c {
+        "contribute" => "add and change files", "manage" => "own the vault", "derive" => "make previews", "verify" => "verify files", other => other,
+    }).collect::<Vec<_>>().join(", ")
+}
+
+fn row() -> gpui::Div {
+    div().flex().flex_wrap().items_center().gap(px(8.))
+}
+
+fn columns() -> gpui::Div {
+    div().flex().items_center().gap(px(12.)).px(px(12.)).flex_none()
+}
+
+fn bar(t: Theme) -> gpui::Div {
+    div().h(px(44.)).flex_none().flex().items_center().gap(px(8.)).px(px(12.)).bg(t.surface).border_b_1().border_color(t.border)
+}
+
+fn line(t: Theme) -> gpui::Div {
+    div().flex().items_center().gap(px(12.)).min_h(px(40.)).py(px(5.)).border_b_1().border_color(t.border)
+}
+
+fn two(t: Theme, first: String, second: String) -> gpui::Div {
+    div().flex_1().min_w(px(0.)).flex().flex_col().child(div().truncate().child(first)).child(div().text_size(px(12.)).text_color(t.text_2).child(second))
+}
+
+fn heading(s: &str, px_size: f32) -> impl IntoElement {
+    div().id(SharedString::from(format!("h-{s}"))).role(Role::Heading).aria_label(s.to_string()).text_size(px(px_size)).font_weight(FontWeight::SEMIBOLD).child(s.to_string())
+}
+
+fn state(t: Theme, s: &str) -> gpui::Div {
+    div().flex_1().flex().items_center().justify_center().text_color(t.text_2).child(s.to_string())
+}
+
+fn facts(t: Theme, list: Vec<(&'static str, String)>) -> gpui::Div {
+    div().flex().flex_col().gap(px(4.)).children(list.into_iter().map(|(k, v)| {
+        div().flex().gap(px(12.)).child(div().w(px(110.)).flex_none().text_color(t.text_2).child(k)).child(div().flex_1().min_w(px(0.)).child(v))
+    }))
+}
+
+fn nav(t: Theme, id: impl Into<gpui::ElementId>, label: String, on: bool) -> gpui::Stateful<gpui::Div> {
+    div().id(id).role(Role::Button).aria_label(label).tab_stop(true).flex().flex_none().items_center().gap(px(8.)).h(px(28.)).px(px(8.)).rounded(px(6.)).border_1().border_color(gpui::transparent_black()).cursor_pointer()
+        .when(on, |d| d.bg(t.selected()))
+        .when(!on, |d| d.hover(move |s| s.bg(t.hover())))
+        .focus_visible(move |s| s.border_color(t.accent))
+}
+
+impl Render for Drive {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = Theme::of(window.appearance());
+        let open = self.phase == Phase::Open;
+        if std::mem::take(&mut self.refocus) && self.view == View::Files {
+            window.focus(&self.list.clone(), cx);
+        }
+        let body: El = if open {
+            let view = match self.view {
+                View::Files => {
+                    let files = self.files(t, window, cx);
+                    div().flex_1().min_w(px(0.)).h_full().flex().flex_col()
+                        .child(self.toolbar(t, cx))
+                        .child(div().flex_1().min_h(px(0.)).flex().child(files).when(self.panel, |d| d.child(self.side(t, cx))))
+                        .into_any_element()
+                }
+                View::Transfers => self.transfers(t, cx),
+                View::Trash => self.trash_page(t, cx),
+                View::Devices => self.devices_page(t, cx),
+                View::Storage => self.storage_page(t, cx),
+                View::Settings => self.settings_page(t, cx),
+            };
+            div().size_full().flex().child(self.sidebar(t, cx))
+                .child(div().flex_1().min_w(px(0.)).h_full().flex().flex_col().children(self.banner(t)).child(view))
+                .into_any_element()
+        } else {
+            self.gate(t, cx)
+        };
+        div()
+            .id("window")
+            .role(Role::Application)
+            .aria_label("Drive")
+            .relative()
+            .size_full()
+            .bg(t.background)
+            .text_color(t.text)
+            .font_family("Inter")
+            .text_size(px(13.))
+            .line_height(px(19.))
+            .on_action(cx.listener(|_, _: &NextField, window, cx| window.focus_next(cx)))
+            .on_action(cx.listener(|_, _: &PreviousField, window, cx| window.focus_prev(cx)))
+            .on_action(cx.listener(|this, _: &Search, window, cx| {
+                if this.phase == Phase::Open {
+                    let f = this.fields.search.read(cx).focus_handle_of();
+                    window.focus(&f, cx);
+                }
+            }))
+            .on_action(cx.listener(Self::cancel))
+            .child(body)
+            .children(self.dialog(t, cx))
+            .when(!self.toast.is_empty(), |d| {
+                d.child(div().absolute().bottom(px(18.)).left_0().right_0().flex().justify_center().child(
+                    div().id("toast").role(Role::Status).aria_label(self.toast.clone()).px(px(14.)).py(px(9.)).max_w(px(560.)).rounded(px(6.)).bg(t.text).text_color(t.background).shadow_lg().child(self.toast.clone())))
+            })
+    }
+}

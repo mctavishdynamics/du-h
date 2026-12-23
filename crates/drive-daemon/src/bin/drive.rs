@@ -46,6 +46,14 @@ enum Command {
         #[arg(long)]
         kit_out: PathBuf,
     },
+    /// Test a saved recovery kit: it must restore a probe from storage by
+    /// itself. Until then recovery is not ready.
+    TestKit {
+        kit: PathBuf,
+        /// The file that holds the passphrase of a protected kit.
+        #[arg(long)]
+        kit_passphrase_file: Option<PathBuf>,
+    },
     /// Unlock the device keys.
     Unlock {
         #[arg(long)]
@@ -307,6 +315,27 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                    "label": label, "passphrase": read_secret(&passphrase_file)?,
                    "kitOut": std::path::absolute(&kit_out).map_err(|e| e.to_string())?}),
         )?),
+        Command::TestKit {
+            kit,
+            kit_passphrase_file,
+        } => {
+            let kit = std::path::absolute(&kit).map_err(|e| e.to_string())?;
+            let pass = match kit_passphrase_file {
+                Some(f) => Some(
+                    std::fs::read_to_string(&f)
+                        .map_err(|e| format!("{}: {e}", f.display()))?
+                        .lines()
+                        .next()
+                        .unwrap_or("")
+                        .to_string(),
+                ),
+                None => None,
+            };
+            out(ipc::call(
+                &paths,
+                json!({"op": "test-kit", "path": kit, "passphrase": pass}),
+            )?)
+        }
         Command::Unlock { passphrase_file } => out(ipc::call(
             &paths,
             json!({"op": "unlock", "passphrase": read_secret(&passphrase_file)?}),

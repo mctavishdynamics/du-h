@@ -415,3 +415,61 @@ fn two_devices_pair_through_the_cli() {
     );
     assert!(!out.join("late.txt").exists());
 }
+
+/// A service that shows an older history is a security warning, never a
+/// network problem: while the device is open and after an unlock.
+#[test]
+fn a_rolled_back_history_is_a_security_warning() {
+    let Some(mut w) = World::new() else {
+        eprintln!("skipped: DRIVE_TEST_DATABASE_URL is not set");
+        return;
+    };
+    let bin = workspace_bin("drive-daemon", "drive");
+    let (token, pass) = (w.dir.path().join("token"), w.dir.path().join("pass"));
+    fs::write(&token, w.idp.token("owner")).unwrap();
+    fs::write(&pass, "rollback passphrase\n").unwrap();
+    let s = |p: &Path| p.display().to_string();
+    let d = DaemonProc::spawn(&bin, &w.dir.path().join("device"), "");
+    let (code, r) = d.cli(&[
+        "create-vault",
+        "--service",
+        &w.service.url,
+        "--token-file",
+        &s(&token),
+        "--passphrase-file",
+        &s(&pass),
+        "--kit-out",
+        &s(&w.dir.path().join("kit")),
+        "--label",
+        "desktop",
+    ]);
+    assert_eq!(code, 0, "{r}");
+    assert_eq!(d.cli(&["mkdir", "/Seen"]).0, 0);
+    assert!(d.cli(&["status"]).1["securityWarning"].is_null());
+
+    w.service.stop();
+    w._rt.block_on(async {
+        let pool = sqlx::PgPool::connect(&w.db).await.unwrap();
+        sqlx::query("DELETE FROM reservations")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("DELETE FROM revisions WHERE number = (SELECT max(number) FROM revisions)")
+            .execute(&pool)
+            .await
+            .unwrap();
+    });
+    w.service.restart("");
+    w.service.wait_ready();
+    let warned = || {
+        d.cli(&["status"]).1["securityWarning"]
+            .as_str()
+            .is_some_and(|m| m.contains("rolled back"))
+    };
+    // A change reads the history first and is refused.
+    assert_ne!(d.cli(&["mkdir", "/Later"]).0, 0);
+    assert!(warned(), "{}", d.cli(&["status"]).1);
+    d.cli(&["lock"]);
+    d.cli(&["unlock", "--passphrase-file", &s(&pass)]);
+    assert!(warned(), "{}", d.cli(&["status"]).1);
+}

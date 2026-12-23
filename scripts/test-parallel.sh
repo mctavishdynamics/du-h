@@ -17,7 +17,7 @@ python3 - "$out/build.json" "$@" >"$out/list" <<'PY'
 import json, os, sys
 want = sys.argv[2:]
 # The longest first, so that none of them starts last.
-slow = ["web_app", "drill", "conformance", "daemon", "media", "maintenance", "search", "playback"]
+slow = ["web_app", "desktop_app", "drill", "conformance", "daemon", "media", "maintenance", "search", "playback"]
 rows = []
 for line in open(sys.argv[1]):
     m = json.loads(line)

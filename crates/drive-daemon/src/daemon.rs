@@ -119,6 +119,8 @@ pub struct Daemon {
     search: Mutex<Option<drive_client::search::SearchIndex>>,
     /// Opened manifests for the views of a window, dropped on lock.
     views: Mutex<drive_client::view::Views>,
+    /// Why the history of the vault cannot be trusted, until it verifies.
+    warning: Mutex<Option<String>>,
     /// The local playback server, stopped on lock.
     pub(crate) player: Mutex<Option<crate::player::Player>>,
 }
@@ -152,6 +154,7 @@ impl Daemon {
             search: Mutex::new(None),
             views: Mutex::default(),
             player: Mutex::new(None),
+            warning: Mutex::new(None),
             paths,
             journal: Mutex::new(journal),
             keys: Mutex::new(None),
@@ -213,7 +216,29 @@ impl Daemon {
     }
 
     /// Opens the session from the unlocked state, when the service answers.
+    /// A history that was rolled back or replaced is kept as a warning: it
+    /// is never a network problem.
     fn open_session(&self) -> Result<(), String> {
+        let r = self.try_session();
+        self.judge(r.as_ref().map(|_| ()).map_err(String::as_str));
+        r
+    }
+
+    /// Keeps or clears the warning after a read of the history.
+    fn judge(&self, read: Result<(), &str>) {
+        let mut warning = self.warning.lock().expect("warning");
+        match read {
+            Ok(()) => *warning = None,
+            Err(e)
+                if e.contains("security warning") || e.contains("history of this vault forks") =>
+            {
+                *warning = Some(e.to_string());
+            }
+            Err(_) => {}
+        }
+    }
+
+    fn try_session(&self) -> Result<(), String> {
         let settings = self.settings()?;
         let state = {
             let keys = self.keys.lock().expect("keys");
@@ -594,7 +619,9 @@ impl Daemon {
         let s = session
             .as_mut()
             .ok_or("the service is not reachable; try again")?;
-        s.reload().map_err(|e| e.message)?;
+        let read = s.reload().map_err(|e| e.message);
+        self.judge(read.as_ref().map(|_| ()).map_err(String::as_str));
+        read?;
         let r = f(s, &remote)?;
         drop(session);
         self.save_state()?;
@@ -754,6 +781,31 @@ impl Daemon {
                 .as_mut()
                 .ok_or("the service is not reachable; try again")?,
         )
+    }
+
+    /// Proves a saved kit: it must open this vault and restore a probe from
+    /// storage by itself. Only then is recovery ready.
+    pub fn test_kit(&self, path: &Path, passphrase: Option<SecretString>) -> Result<Value, String> {
+        use drive_archive::kit::KitFile;
+        let text = fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let kit = match (Kit::parse(&text).map_err(|e| e.message)?, passphrase) {
+            (KitFile::Open(k), _) => k,
+            (protected, Some(p)) => protected.unlock(p).map_err(|e| e.message)?,
+            _ => return Err("the kit is protected; give its passphrase".into()),
+        };
+        self.owner_session(|s, _| {
+            s.check_kit(&kit).map_err(|e| e.message)?;
+            s.ensure_probe().map_err(|e| e.message)?;
+            drive_client::recovery::round_trip(
+                kit,
+                vec![s.store.source().map_err(|e| e.message)?],
+                &Session::probe_path(),
+                &s.probe_bytes(),
+            )
+            .map_err(|e| e.message)?;
+            s.state.status = drive_client::state::RecoveryStatus::RecoveryReady;
+            Ok(json!({ "recovery": "recovery-ready" }))
+        })
     }
 
     /// Reads the history again, for changes of other devices.
@@ -978,6 +1030,7 @@ impl Daemon {
             "head": head,
             "jobs": counts,
             "independent": independent,
+            "securityWarning": *self.warning.lock().expect("warning"),
             "reviewed": false,
             "notice": "the protocol has not been externally reviewed; keep another copy of irreplaceable files",
         }))

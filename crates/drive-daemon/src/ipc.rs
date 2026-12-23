@@ -140,6 +140,12 @@ fn handle(daemon: &Arc<Daemon>, req: &Value, token: &str) -> Value {
                 daemon.upload_beside(Path::new(text(req, "source")?), text(req, "dest")?)
             }
             "coverage" => daemon.coverage(),
+            "test-kit" => daemon.test_kit(
+                Path::new(text(req, "path")?),
+                req["passphrase"]
+                    .as_str()
+                    .map(|p| SecretString::from(p.to_string())),
+            ),
             "preview-data" => daemon.preview_data(
                 text(req, "path")?,
                 req["role"].as_str().unwrap_or("thumbnail"),

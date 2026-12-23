@@ -1,5 +1,6 @@
 [workspace]
 resolver = "2"
+exclude = ["desktop"]
 members = ["crates/drive-archive", "crates/drive-client", "crates/drive-writer", "crates/drive-recover", "crates/drive-web", "crates/drive-protocol", "crates/drive-service", "crates/drive-remote", "crates/drive-daemon"]
 
 [workspace.package]

@@ -1,0 +1,247 @@
+//! Small shared parts: icons, buttons, the evidence strip and wording.
+
+use gpui::{
+    App, ClickEvent, ElementId, FontWeight, Hsla, PathBuilder, Role, SharedString, Stateful,
+    Window, canvas, div, point, prelude::*, px, svg,
+};
+use serde_json::Value;
+
+use crate::theme::Theme;
+
+pub fn icon_path(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "folder" => "M1.8 4.2c0-.7.5-1.2 1.2-1.2h3l1.6 1.8H13c.7 0 1.2.5 1.2 1.2v6c0 .7-.5 1.2-1.2 1.2H3c-.7 0-1.2-.5-1.2-1.2z",
+        "file" => "M4 1.8h5l3.4 3.4v8c0 .6-.4 1-1 1H4.6c-.6 0-1-.4-1-1V2.8zM9 1.8v3.4h3.4",
+        "upload" => "M8 10.5V2.5M4.8 5.5 8 2.3l3.2 3.2M2.5 10.5v2c0 .6.4 1 1 1h9c.6 0 1-.4 1-1v-2",
+        "download" => "M8 2.5v8M4.8 7.5 8 10.7l3.2-3.2M2.5 10.5v2c0 .6.4 1 1 1h9c.6 0 1-.4 1-1v-2",
+        "plus" => "M8 3v10M3 8h10",
+        "trash" => "M2.5 4h11M6 4V2.5h4V4M4 4l.7 9.5h6.6L12 4M6.5 6.5V11M9.5 6.5V11",
+        "transfers" => "M5 13V3M2.5 5.5 5 3l2.5 2.5M11 3v10M8.5 10.5 11 13l2.5-2.5",
+        "devices" => "M2 3h9v7H2zM4 12.5h4M12 6h2.5v7.5H11V11",
+        "settings" => "M8 10.2A2.2 2.2 0 1 0 8 5.8a2.200 2.200 0 0 0 0 4.4M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2M3.4 3.4l1.400 1.400M11.200 11.200l1.400 1.400M12.600 3.400l-1.400 1.400M4.800 11.200l-1.400 1.400",
+        "storage" => "M2.500 4c0-1 2.500-1.800 5.500-1.800s5.500.8 5.500 1.800-2.500 1.800-5.500 1.800S2.500 5 2.500 4M2.500 4v8c0 1 2.500 1.800 5.500 1.800s5.500-.8 5.500-1.800V4M2.500 8c0 1 2.500 1.800 5.500 1.800s5.500-.8 5.500-1.800",
+        "lock" => "M3.500 7h9v6.500h-9zM5.500 7V5a2.500 2.500 0 0 1 5 0v2",
+        "close" => "M3.500 3.500l9 9M12.500 3.500l-9 9",
+        "pause" => "M5.500 3v10M10.500 3v10",
+        "play" => "M5 3l7.500 5L5 13z",
+        "warn" => "M8 2 14.500 13.500h-13zM8 6.500V10M8 11.900v.1",
+        _ => return None,
+    })
+}
+
+pub fn icon(name: &'static str, color: Hsla) -> impl IntoElement {
+    svg().path(name).size(px(16.)).flex_none().text_color(color)
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Kind {
+    Plain,
+    Primary,
+    Danger,
+    Quiet,
+}
+
+/// A button with a role, a name, keyboard focus and a visible focus ring.
+pub fn button(
+    t: Theme,
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    kind: Kind,
+    enabled: bool,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<gpui::Div> {
+    let label: SharedString = label.into();
+    let base = base_button(t, id, label.clone(), kind, enabled, on_click);
+    base.child(label)
+}
+
+pub fn icon_button(
+    t: Theme,
+    id: impl Into<ElementId>,
+    name: &'static str,
+    label: impl Into<SharedString>,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<gpui::Div> {
+    base_button(t, id, label.into(), Kind::Quiet, true, on_click)
+        .px(px(6.))
+        .child(icon(name, t.text))
+}
+
+fn base_button(
+    t: Theme,
+    id: impl Into<ElementId>,
+    label: SharedString,
+    kind: Kind,
+    enabled: bool,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<gpui::Div> {
+    let (bg, border, fg) = match kind {
+        Kind::Primary => (t.accent, t.accent, t.on_accent),
+        Kind::Danger => (t.surface, t.border, t.failure),
+        Kind::Plain => (t.surface, t.border, t.text),
+        Kind::Quiet => (gpui::transparent_black(), gpui::transparent_black(), t.text),
+    };
+    div()
+        .id(id)
+        .role(Role::Button)
+        .aria_label(label)
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .gap(px(6.))
+        .h(px(28.))
+        .px(px(12.))
+        .rounded(px(6.))
+        .border_1()
+        .border_color(border)
+        .bg(bg)
+        .text_color(fg)
+        .whitespace_nowrap()
+        .when(kind == Kind::Primary, |d| d.font_weight(FontWeight::SEMIBOLD))
+        .when(!enabled, |d| d.opacity(0.5))
+        .when(enabled, |d| {
+            d.tab_stop(true)
+                .cursor_pointer()
+                .hover(move |s| {
+                    if kind == Kind::Primary { s.opacity(0.9) } else { s.bg(t.press()) }
+                })
+                .focus_visible(move |s| s.border_color(t.accent))
+                .on_click(on_click)
+        })
+}
+
+// -- evidence -------------------------------------------------------------------------
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Mark {
+    Filled,
+    Hollow,
+    Pending,
+    Failed,
+}
+
+impl Mark {
+    pub fn word(self) -> &'static str {
+        match self {
+            Mark::Filled => "yes",
+            Mark::Hollow => "no",
+            Mark::Pending => "pending",
+            Mark::Failed => "failed",
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct Flag {
+    pub name: &'static str,
+    pub mark: Mark,
+    pub text: String,
+}
+
+/// The outline of each flag in a 12 by 12 box: a square, a circle, a
+/// diamond, a triangle, a hexagon and a bar.
+const SHAPES: [&[(f32, f32)]; 6] = [
+    &[(1.5, 1.5), (10.5, 1.5), (10.5, 10.5), (1.5, 10.5)],
+    &[],
+    &[(6., 0.8), (11.2, 6.), (6., 11.2), (0.8, 6.)],
+    &[(6., 1.), (11., 10.5), (1., 10.5)],
+    &[(3.5, 1.), (8.5, 1.), (11.5, 6.), (8.5, 11.), (3.5, 11.), (0.5, 6.)],
+    &[(1., 3.), (11., 3.), (11., 9.), (1., 9.)],
+];
+
+pub fn glyph(t: Theme, index: usize, mark: Mark, full: bool, side: f32) -> impl IntoElement {
+    let own = [t.stored, t.committed, t.recoverable, t.verified, t.backed_up, t.preview][index];
+    let color = match mark {
+        Mark::Failed => t.failure,
+        Mark::Pending => t.pending,
+        Mark::Filled if full => own,
+        Mark::Filled => t.text_2,
+        Mark::Hollow => t.text_2.opacity(0.6),
+    };
+    let solid = matches!(mark, Mark::Filled | Mark::Failed);
+    canvas(
+        |_, _, _| (),
+        move |bounds, _, window, _| {
+            let k = side / 12.;
+            let at = |x: f32, y: f32| bounds.origin + point(px(x * k), px(y * k));
+            let mut path = if solid { PathBuilder::fill() } else { PathBuilder::stroke(px(1.2)) };
+            if index == 1 {
+                let r = point(px(5. * k), px(5. * k));
+                path.move_to(at(1., 6.));
+                path.arc_to(r, px(0.), false, true, at(11., 6.));
+                path.arc_to(r, px(0.), false, true, at(1., 6.));
+            } else {
+                for (i, (x, y)) in SHAPES[index].iter().enumerate() {
+                    if i == 0 { path.move_to(at(*x, *y)) } else { path.line_to(at(*x, *y)) }
+                }
+            }
+            path.close();
+            if let Ok(p) = path.build() {
+                window.paint_path(p, color);
+            }
+        },
+    )
+    .size(px(side))
+    .flex_none()
+}
+
+pub fn strip(t: Theme, flags: &[Flag], full: bool) -> impl IntoElement {
+    div().flex().items_center().gap(px(3.)).children(
+        flags
+            .iter()
+            .enumerate()
+            .map(|(i, f)| glyph(t, i, f.mark, full, if full { 13. } else { 10. })),
+    )
+}
+
+// -- wording ------------------------------------------------------------------------------
+
+pub fn size(n: u64) -> String {
+    if n < 1024 {
+        return format!("{n} B");
+    }
+    let mut v = n as f64 / 1024.;
+    for unit in ["KiB", "MiB", "GiB"] {
+        if v < 1024. {
+            return if v >= 100. { format!("{v:.0} {unit}") } else { format!("{v:.1} {unit}") };
+        }
+        v /= 1024.;
+    }
+    format!("{v:.1} TiB")
+}
+
+pub fn time(seconds: i64) -> String {
+    use chrono::TimeZone;
+    match chrono::Local.timestamp_opt(seconds, 0) {
+        chrono::LocalResult::Single(t) if seconds > 0 => t.format("%-d %b %Y, %H:%M").to_string(),
+        _ => String::new(),
+    }
+}
+
+pub fn when(seconds: i64) -> String {
+    let d = chrono::Local::now().timestamp() - seconds;
+    let ago = match d {
+        i64::MIN..=-60 => format!("in {} min", -d / 60),
+        -59..60 => "just now".into(),
+        60..3600 => format!("{} min ago", d / 60),
+        3600..86400 => format!("{} h ago", d / 3600),
+        _ => format!("{} days ago", d / 86400),
+    };
+    format!("{} ({ago})", time(seconds))
+}
+
+pub fn plural(n: usize, one: &str) -> String {
+    if n == 1 { format!("1 {one}") } else { format!("{n} {one}s") }
+}
+
+pub fn text<'a>(v: &'a Value, key: &str) -> &'a str {
+    v[key].as_str().unwrap_or("")
+}
+
+/// The first letter in upper case, as a sentence.
+pub fn sentence(s: &str) -> String {
+    let s = s.strip_prefix("the service refused: ").unwrap_or(s);
+    let mut c = s.chars();
+    c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
+}

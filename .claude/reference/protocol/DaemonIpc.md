@@ -21,4 +21,5 @@ The local interface through which the desktop GUI and the CLI control the per-us
 
 - Every message carries a protocol version; a GUI and a daemon of different versions agree on one or show that an update is needed.
 - The daemon answers every request from its journal state; a closed GUI loses nothing.
-- Plaintext crosses the socket only to processes of the same user.
+- Plaintext crosses the socket only to processes of the same user. A preview crosses it in memory and is never written to disk for a window.
+- The status names a history that was rolled back or that forks as a security warning, apart from an unreachable service.
