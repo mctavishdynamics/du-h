@@ -108,7 +108,11 @@ async fn items_of(
     Ok(out)
 }
 
-pub(crate) async fn recorded(state: &AppState, target: &str, key: &str) -> std::result::Result<bool, String> {
+pub(crate) async fn recorded(
+    state: &AppState,
+    target: &str,
+    key: &str,
+) -> std::result::Result<bool, String> {
     let n: i64 =
         sqlx::query_scalar("SELECT count(*) FROM replicas WHERE target_id = $1 AND key = $2")
             .bind(target)
@@ -167,7 +171,33 @@ pub(crate) async fn read_source(
             Err(e) => last = format!("target {}: {e}", t.target_id()),
         }
     }
-    Err(last)
+    match from_database(state, item).await? {
+        Some(b) => Ok(b),
+        None => Err(last),
+    }
+}
+
+/// The bytes of a signed record that the database keeps too.
+async fn from_database(
+    state: &AppState,
+    item: &Item,
+) -> std::result::Result<Option<Bytes>, String> {
+    let kept: Vec<Vec<u8>> = sqlx::query_scalar(
+        "SELECT bytes FROM revisions WHERE digest = $1 AND record_key = $2 \
+         UNION ALL SELECT bytes FROM extra_records WHERE digest = $1 AND record_key = $2 \
+         UNION ALL SELECT bytes FROM manifests \
+           WHERE digest = $1 AND record_key = $2 AND bytes IS NOT NULL \
+         UNION ALL SELECT bootstrap FROM vaults WHERE bootstrap_digest = $1",
+    )
+    .bind(item.digest.0.as_slice())
+    .bind(&item.key)
+    .fetch_all(&state.db)
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(kept
+        .into_iter()
+        .find(|b| Digest::of(b) == item.digest)
+        .map(Bytes::from))
 }
 
 /// Copies one item to `target` and checks the copy.
@@ -452,6 +482,10 @@ pub async fn reconcile(state: &AppState) -> std::result::Result<(), String> {
 pub async fn worker(state: SharedState) {
     if state.targets.len() < 2 {
         return;
+    }
+    // Also after a panic, whose lease nobody holds.
+    if let Err(e) = reconcile(&state).await {
+        tracing::warn!("replication: {e}");
     }
     loop {
         state.round("replicate");

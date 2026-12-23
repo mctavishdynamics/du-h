@@ -35,6 +35,8 @@ export anchor Replication:
             when the medium refused it. Any other failure of one object is
             counted and reported, and the check goes on with the next. It ends
             early only when the target itself does not answer.
+        - A signed record that no target has whole comes back from the database,
+            which keeps its exact bytes.
         - The problem of one target never keeps another from its check.
         - When no target has the right bytes, the check reports the loss and
             changes nothing.

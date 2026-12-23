@@ -464,7 +464,10 @@ fn an_emptied_target_is_not_filled_and_does_not_stop_the_other_checks() {
     wait_covered(&w, &session, "first");
     wait_covered(&w, &session, "second");
     w.service.stop();
-    sql(&w, "UPDATE target_checks SET finished_at = now() - interval '8 days'");
+    sql(
+        &w,
+        "UPDATE target_checks SET finished_at = now() - interval '8 days'",
+    );
     // The disk is not mounted: an empty folder is in its place.
     fs::rename(&first, tmp.path().join("aside")).unwrap();
     fs::create_dir(&first).unwrap();
@@ -553,7 +556,10 @@ fn the_service_starts_without_its_second_root() {
     let dev = device_store(&w, &session);
     assert_eq!(dev.head(vault).unwrap().pending.len(), 1);
     // Back after days: the pause between tries has its limit.
-    sql(&w, "UPDATE export_jobs SET attempts = 2000, last_error = NULL, lease_until = NULL");
+    sql(
+        &w,
+        "UPDATE export_jobs SET attempts = 2000, last_error = NULL, lease_until = NULL",
+    );
     let pause = "SELECT last_error IS NOT NULL AND lease_until > now() + interval '250 seconds' FROM export_jobs";
     wait_for("the next try", || query(&w, pause) == "true");
 
@@ -597,5 +603,30 @@ fn a_loop_that_breaks_starts_again() {
     add_file(&mut session, "note.txt", b"a note");
     wait_covered(&w, &session, "copy");
     let log = fs::read_to_string(&w.service.log).unwrap();
-    assert!(log.contains("\"replicate\" broke and starts again"), "{log}");
+    assert!(
+        log.contains("\"replicate\" broke and starts again"),
+        "{log}"
+    );
+}
+
+/// The database has the signed records too, so one storage alone gets a
+/// damaged one back.
+#[test]
+fn a_damaged_record_comes_back_from_the_database() {
+    let Some(mut w) = World::new() else {
+        eprintln!("skipped: DRIVE_TEST_DATABASE_URL is not set");
+        return;
+    };
+    let (mut session, _kit, _vault) = new_vault(&w);
+    add_file(&mut session, "note.txt", b"a note");
+    w.service.stop();
+    let good = files_below(&w.target);
+    let key = |table: &str| query(&w, &format!("SELECT max(record_key) FROM {table}"));
+    for table in ["revisions", "manifests"] {
+        fs::write(w.target.join(key(table)), b"damaged").unwrap();
+    }
+    let (code, said) = check_target(&w, "local-1");
+    assert_eq!(code, 0, "{said}");
+    assert!(said.contains("2 repaired, 0 lost"), "{said}");
+    assert_eq!(files_below(&w.target), good);
 }
