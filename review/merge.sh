@@ -9,6 +9,7 @@ area="$1"
 [ -z "$(git -C "target/work/$area" status --porcelain -uno)" ] || { echo "$area has changes that are not committed"; exit 1; }
 [ -z "$(git status --porcelain -uno)" ] || { echo "the main checkout has changes that are not committed"; exit 1; }
 trailer="Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>"
+# After a conflict that was resolved and committed by hand, this does nothing.
 git merge --no-ff --no-edit -m "Merge the work on the review: $area" -m "$trailer" "review/$area"
 piton build | tail -1
 piton check | tail -1
