@@ -1161,10 +1161,12 @@
       "after": [
         "client-core-session"
       ],
-      "state": "check",
-      "seen": {},
+      "state": "adopted",
+      "seen": {
+        "crates/drive-client/src/pairing.rs": "1a68892b7fb04381"
+      },
       "adopted": {},
-      "note": "",
+      "note": "differs from the code: DevicePairing",
       "omitted": "",
       "covered": [
         "spec/keys/DevicePairing.pi#DevicePairing",
@@ -3516,6 +3518,66 @@
       ],
       "difference": true,
       "at": "2026-12-23T20:57:19Z",
+      "fix": false,
+      "fixed": ""
+    },
+    {
+      "id": "q37",
+      "area": "client-core-pairing",
+      "text": "Revocation.stopsAtOnce says the owner device rotates the access epoch of each affected scope on a revocation: it generates new scope access and catalog keys, wraps them for the remaining grants and the recovery recipient, and new versions use them. Nothing rotates an epoch. Vault creation sets the access epoch to 1, and every later grant, revision, catalog key envelope, version key envelope and device state carries the value that never changes. No writer writes a KeyEnvelopeRecord of another epoch, and no client writes a successor owner key either. A removed device therefore keeps the scope access key of the current epoch and decrypts versions written after the revocation revision whenever it obtains their ciphertext, while ThreatModel.removedMember says that a removed member cannot read versions written under a later access epoch. The desktop confirmation says that the removed device keeps what it already downloaded and assumes that it could read what the vault held until now, which is what the code does.",
+      "evidence": "crates/drive-client/src/pairing.rs:201 Session::revoke_device revokes grants and rotates nothing; crates/drive-client/src/session.rs:48 create_vault sets access_epoch = 1; crates/drive-client/src/pairing.rs:187 approve_pairing writes self.state.access_epoch into the grant; crates/drive-client/src/stage.rs:381 version key envelopes use self.state.access_epoch; crates/drive-archive/src/model.rs:1094 KeyEnvelopeRecord, which only readers open; desktop/src/app.rs:2101 the confirmation text; spec/trust/ThreatModel.pi:60 removedMember",
+      "options": [
+        "Revocation is right: a revocation rotates the access epoch of each affected scope, writes the new scope access and catalog keys wrapped for the remaining grants and the recovery recipient, and later versions use them. The client gains the rotation and the envelope records it writes.",
+        "The code is right for v1: a revocation records the revocation only and the access epoch never changes, so a removed device can still read versions written after the revocation revision while it holds the current epoch key. Revocation, ThreatModel and the confirmation text state this."
+      ],
+      "answer": null,
+      "weight": "risk",
+      "declarations": [
+        "Revocation"
+      ],
+      "difference": true,
+      "at": "2026-12-23T21:02:20Z",
+      "fix": false,
+      "fixed": ""
+    },
+    {
+      "id": "q38",
+      "area": "client-core-pairing",
+      "text": "Revocation.rules says the client asks a revoked device to delete its keys and caches when it next connects, and LockAndUnlock.distinctions.removeDevice says that on removal the device deletes its keys and caches. No client does that. A removed device keeps its device state, its keys, its keyring entry and its caches. Its requests fail with grantDenied and the daemon keeps the vault openable locally, a browser keeps its sealed state and its preview cache, and only the person can clear them with the browser's own action to remove this device from the browser, which runs without the device having been asked.",
+      "evidence": "crates/drive-remote/src/lib.rs:63 grantDenied becomes an auth error and nothing else; crates/drive-daemon/src/daemon.rs:304 Daemon::judge keeps a warning only; crates/drive-daemon/src/account.rs:277 sign_out removes the session and token files only; web/app/src/ui/store.ts:195 forgetDevice runs from the person's action alone; spec/keys/LockAndUnlock.pi:61 removeDevice",
+      "options": [
+        "The declarations are right: a client that learns from the service that its device was removed deletes its device state, its keyring entry and its caches, locks, and says that the vault removed this device. Native and browser clients gain it.",
+        "The code is right: nothing deletes the keys and caches of a removed device. The owner removes it on another device, and the removed device keeps its keys until the person clears them."
+      ],
+      "answer": null,
+      "weight": "risk",
+      "declarations": [
+        "Revocation",
+        "LockAndUnlock"
+      ],
+      "difference": true,
+      "at": "2026-12-23T21:02:24Z",
+      "fix": false,
+      "fixed": ""
+    },
+    {
+      "id": "q39",
+      "area": "client-core-pairing",
+      "text": "DevicePairing.steps says the pairing request carries the scope and the capabilities the new device asks for, and that the owner chooses the scope and capabilities in the approval. Actors defines an owner device as one whose grant holds manage over the whole vault and which holds a wrapped copy of the owner signing secret, KeyRoles says the owner signing secret exists on owner devices wrapped to each one's unwrapping key, DeviceLoss revokes a lost device and pairs a replacement, and the browser's settings say that without another owner device or the recovery kit nobody can open the files again. The code has exactly one device that holds the owner signing key: the client that created the vault, which keeps it in the device state that a local unlock passphrase protects, not wrapped to its unwrapping key. The request names no scope, the grant covers the scope of the owner device, and manage is refused: neither the command line nor the browser can ask for it, and the approval refuses it. The approval holds a non-empty set of the capabilities that the device asked for, and refuses one that the device did not ask for. The desktop window offers no choice and shows what the device asked for; the command-line client can narrow the set. No client writes a successor owner key.",
+      "evidence": "crates/drive-client/src/pairing.rs:32 PAIRABLE excludes manage; crates/drive-client/src/pairing.rs:164 approve_pairing refuses manage, a capability the device did not ask for and an empty set; crates/drive-client/src/session.rs:71 the first grant holds caps::ALL and is the only grant of an owner device; crates/drive-client/src/session.rs:165 create_vault is the only writer of owner_seed; crates/drive-client/src/state.rs:97 DeviceState::seal protects it with the unlock passphrase; crates/drive-daemon/src/bin/drive.rs:368 the command line names read, contribute, derive and verify only; desktop/src/app.rs:2084 the window shows what the device asked for; web/app/src/ui/Pages.tsx:498 the settings text about another owner device; spec/trust/Actors.pi:14 ownerDevice",
+      "options": [
+        "The declarations are right: the request names the scope and the capabilities the device asks for, the owner chooses them in the approval, manage is among the capabilities of the list, and when the owner gives manage the owner device wraps the owner signing secret to the new device's unwrapping key, so a vault can have several owner devices. The client, the window and the protocol gain it.",
+        "The code is right for v1: the device asks, the owner approves a non-empty set of those capabilities and never manage, and the grant covers the scope of the owner device. A vault has one owner device, the one that created the vault, which keeps the owner signing secret in its unlock-protected device state. DevicePairing, KeyRoles, Actors and DeviceLoss state this, and losing that device ends in the restored fresh vault of DeviceLoss.noOwnerDeviceSurvives.",
+        "The owner approves what the device asked for or less, and another device becomes an owner device only by a separate owner action that gives it manage and wraps the owner signing secret to its unwrapping key. The window keeps showing the capabilities that the device asked for."
+      ],
+      "answer": null,
+      "weight": "defect",
+      "declarations": [
+        "DevicePairing",
+        "KeyRoles"
+      ],
+      "difference": true,
+      "at": "2026-12-23T21:02:27Z",
       "fix": false,
       "fixed": ""
     }
