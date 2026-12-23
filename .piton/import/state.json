@@ -2091,10 +2091,13 @@
         "service-api",
         "service-storage"
       ],
-      "state": "check",
-      "seen": {},
+      "state": "failed",
+      "seen": {
+        "crates/drive-service/src/check.rs": "ee1d6f544911b41f",
+        "crates/drive-service/src/replicate.rs": "cc232d94dffc1be5"
+      },
       "adopted": {},
-      "note": "",
+      "note": "No declaration of this area can be adopted now: Replication is named by the two new differences q77 and q78, CatalogProtocol by the earlier q46, q48 and q51, and StorageTargets by q62. The code agrees with Replication on the whole copy: every target other than the first receives each visible revision in revision order and after visibility as its objects and manifests, the bootstrap with revision 1, then its revision record, each verified by a read back; one copy of a vault to a target runs at a time, a copy that stops is taken up again from the first item not verified, and the coverage of a target advances only when every item of a revision is verified; a snapshot or head checkpoint follows the coverage of the target; derivatives are copied outside the revision order and a purge deletes them at every target. It agrees on the whole check: a target without a complete check and then every seven days, the target compared as a whole with its digests, the repair from a target that has the right bytes with a read back, nothing written again that a purge deleted, no change and a reported loss when no target has the right bytes, and a target that shows none of its objects reported and not filled again by itself; the check of a target the owner names with the service stopped brings a new primary up to date and ends without a loss, and the former primary keeps its files when it leaves. It agrees on coverage: a target's coverage is provisional until a client confirms it, a confirmation is recorded as the client states it against a visible revision with its digest, and the service never confirms a replica on its own evidence. Replication gained what the code does and the declarations did not state: the three roles of a target, the bootstrap in the order of a copy, the resumption and the single copy, the snapshot or head checkpoint copied once the target covers its revision, the ten minutes and the unseen first revision that the check leaves out, the source order and the damaged copy removed before the write, the error of a target that does not answer because it may hold the only good copy, the bootstrap as the sign that a target still holds its objects, the replica target that was never checked, and the coverage that is provisional until a client confirms that revision or a later one. CatalogProtocol.getCoverage gained the visible head, whether coverage is provisional, and the digest, the device and the sampled count of the confirmation. Left out on purpose: the wording of every diagnostic, such as no target holds a key, a target that is damaged or missing a key, a key that did not read back, a manifest of a revision that is not stored, the check of a target the configuration does not name, a target that shows none of its objects, and a confirmed revision that is not this visible revision; the two seconds between passes of the replicator, the ten minutes between rounds of the check, the two minutes of a replica lease and the growth of its backoff, the four items compared at once, the 64 MiB of the largest record, and the count of purged items in the report of a check; the names of the roles as protocol strings; the SQL statements, the table and column names, and the internal shapes Item, items_of, recorded, record, read_source, copy_item, advance, copy_extra, copy_derivatives, forget, run_once, reconcile, role, coverage_of, Report, Kind, Found, wanted, purged, check_item, emptied, round and the fault points after-replica-write and before-coverage. The rule that the check of a target never writes a purged object again rests on ServiceSchema.deletionLog and the staging rules of GarbageCollection.",
       "omitted": "",
       "covered": [
         "spec/storage/Replication.pi#Replication",
@@ -4742,6 +4745,44 @@
       ],
       "difference": true,
       "at": "2026-12-23T21:56:54Z",
+      "fix": false,
+      "fixed": ""
+    },
+    {
+      "id": "q77",
+      "area": "service-replication",
+      "text": "Replication.copy says that the replica is discoverable from its own root without the primary, through its ReplicaInventory; ArchiveFormat says that every recovery root receives, with the bootstrap and each exported revision, the snapshots and the inventory; Placement says that placement records each object in the replica inventory. No code writes or reads an inventory record. The published format marks the kind as reserved and says that v1 writers write none, both readers count an inventory they find and ignore it, and a reader discovers a vault by its bootstrap object. The service writes the bootstrap, the manifests, the objects, the revision records, the snapshots, the head checkpoints and the derivatives of the covered history alone, so a replica restores without the primary because its root holds the archive layout of what it covers, not because of an inventory. Which is right?",
+      "evidence": "spec/storage/Replication.pi:11; spec/archive/ArchiveFormat.pi:35; spec/storage/Placement.pi:18; docs/ARCHIVE-FORMAT.md:101 (Replica inventory reserved; v1 writers write none); docs/ARCHIVE-FORMAT.md:106 (a reader counts an inventory and ignores it); crates/drive-archive/src/archive.rs:323 (RecordType::Inventory goes to ignored); readers/go/internal/reader/archive.go:264 (TypeInventory goes to Ignored); crates/drive-archive/src/archive.rs:114 and :69 (discovery by layout::BOOTSTRAP_PREFIX); crates/drive-service/src/replicate.rs:41 items_of (the items of a revision are its objects, its manifests, the bootstrap with revision 1 and the revision record); crates/drive-service/tests/replication.rs:101 a_replica_restores_without_the_primary",
+      "options": [
+        "Replication, ArchiveFormat and Placement are right: each root carries a signed replica inventory that names its target, the objects and the revision it covers, and a reader reads it to find objects across buckets and relocated copies. The format, the readers, the service and the client gain the inventory and stop treating the kind as reserved.",
+        "The code is right: v1 writers write no inventory record. A replica is a recovery root that holds the bootstrap, the manifests, the objects, the revision records, the snapshots, the head checkpoints and the derivatives of the history it covers, and a reader discovers it by its bootstrap and reads it as any other root. Replication, ArchiveFormat and Placement say this, and ReplicaInventory stays a record kind that no v1 writer writes."
+      ],
+      "answer": null,
+      "weight": "defect",
+      "declarations": [
+        "Replication"
+      ],
+      "difference": true,
+      "at": "2026-12-23T22:00:36Z",
+      "fix": false,
+      "fixed": ""
+    },
+    {
+      "id": "q78",
+      "area": "service-replication",
+      "text": "Replication.check says that every target is checked as a whole and that each object and record that the service knows is read there and compared with its digest. On a target other than the primary the check compares the revision records and the extra records, which are the snapshots and the head checkpoints, only up to the revision that the target covers, while it compares and copies the objects, the manifests, the derivatives and the bootstraps of every vault, however far the target covers. The reason the code gives is that a revision record on a target promises its objects, so the check does not put a revision record there before the replicator does, yet it does copy the objects and the manifests of revisions the target does not cover yet. Which is right?",
+      "evidence": "spec/storage/Replication.pi:35; crates/drive-service/src/check.rs:64 items (the receipts, the manifests, the sidecars and the bootstraps are taken for every vault; the revisions and the extra records are joined with replica_progress.covered, and use every revision on the primary); crates/drive-service/src/check.rs:88 the upto query; crates/drive-service/src/check.rs:59 the rule in the comment",
+      "options": [
+        "Replication is right: a check reads and compares every record and object that the service knows on every target, so a replica that is behind receives the revision records of the revisions it does not cover yet as well. The check drops the limit of the coverage on a target other than the primary.",
+        "The code is right: on a target other than the primary the check compares and repairs the revision records and the extra records of the revisions that the target covers, and every object, manifest, derivative and bootstrap of every vault. The replicator alone puts revision records on a replica. Replication states this."
+      ],
+      "answer": null,
+      "weight": "choice",
+      "declarations": [
+        "Replication"
+      ],
+      "difference": true,
+      "at": "2026-12-23T22:00:36Z",
       "fix": false,
       "fixed": ""
     }
