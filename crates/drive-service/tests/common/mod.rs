@@ -48,10 +48,16 @@ pub fn fresh_database(rt: &tokio::runtime::Runtime, admin: &str) -> String {
 pub struct Idp {
     pub issuer: String,
     pub key: SigningKey,
+    /// What it answers when asked for its keys: 0 its key, 1 no key, 2 an
+    /// error.
+    pub keys: Arc<std::sync::atomic::AtomicUsize>,
+    /// How often it was asked for its keys, and for its addresses.
+    pub asked: Arc<[std::sync::atomic::AtomicUsize; 2]>,
 }
 
 impl Idp {
     pub fn start(rt: &tokio::runtime::Runtime) -> Self {
+        use std::sync::atomic::{AtomicUsize, Ordering};
         let key = SigningKey::generate();
         let listener = StdListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
@@ -60,18 +66,39 @@ impl Idp {
         let jwks = json!({"keys": [{"kty": "OKP", "crv": "Ed25519", "x": x, "kid": "k1", "alg": "EdDSA", "use": "sig"}]});
         let issuer = format!("http://{addr}");
         let flow = signin::routes(issuer.clone(), SigningKey::from_seed(&key.seed()));
+        let keys = Arc::new(AtomicUsize::new(0));
+        let asked = Arc::new([AtomicUsize::new(0), AtomicUsize::new(0)]);
+        let (answer, counted, discovered) = (keys.clone(), asked.clone(), asked.clone());
         rt.spawn(async move {
             let app = flow.route(
                 "/jwks",
                 axum::routing::get(move || {
-                    let j = jwks.clone();
-                    async move { axum::Json(j) }
+                    counted[0].fetch_add(1, Ordering::SeqCst);
+                    let j = match answer.load(Ordering::SeqCst) {
+                        0 => Ok(jwks.clone()),
+                        1 => Ok(json!({"keys": []})),
+                        _ => Err(axum::http::StatusCode::INTERNAL_SERVER_ERROR),
+                    };
+                    async move { j.map(axum::Json) }
                 }),
             );
+            let app = app.layer(axum::middleware::from_fn(
+                move |r: axum::extract::Request, next: axum::middleware::Next| {
+                    if r.uri().path().starts_with("/.well-known/") {
+                        discovered[1].fetch_add(1, Ordering::SeqCst);
+                    }
+                    next.run(r)
+                },
+            ));
             let listener = tokio::net::TcpListener::from_std(listener).unwrap();
             axum::serve(listener, app).await.unwrap();
         });
-        Self { issuer, key }
+        Self {
+            issuer,
+            key,
+            keys,
+            asked,
+        }
     }
 
     pub fn token(&self, subject: &str) -> String {
@@ -901,12 +928,27 @@ pub fn leaving_client(w: &World, path: &'static str) -> String {
             let left = left.clone();
             std::thread::spawn(move || {
                 let mut buf = vec![0u8; 1 << 20];
-                while let Ok(n @ 1..) = client.read(&mut buf) {
-                    if server.write_all(&buf[..n]).is_err() {
-                        break;
+                let mut leaves = None;
+                loop {
+                    match client.read(&mut buf) {
+                        Ok(0) => break,
+                        Ok(n) => {
+                            if server.write_all(&buf[..n]).is_err() {
+                                break;
+                            }
+                            if contains(&buf[..n], path.as_bytes())
+                                && !left.swap(true, Ordering::SeqCst)
+                            {
+                                // The body may come in a later part.
+                                let wait = Some(Duration::from_millis(50));
+                                client.set_read_timeout(wait).unwrap();
+                                leaves = Some(Instant::now() + Duration::from_secs(1));
+                            }
+                        }
+                        Err(_) if leaves.is_some() => {}
+                        Err(_) => break,
                     }
-                    if contains(&buf[..n], path.as_bytes()) && !left.swap(true, Ordering::SeqCst) {
-                        std::thread::sleep(Duration::from_secs(1));
+                    if leaves.is_some_and(|at| Instant::now() >= at) {
                         let _ = client.shutdown(Shutdown::Both);
                         break;
                     }
@@ -924,8 +966,8 @@ pub fn session_at(w: &World, session: &Session, url: &str) -> Session {
         .unwrap()
         .try_into()
         .unwrap();
-    let mut remote = RemoteStore::new(url, &w.idp.token("owner"))
-        .with_device(session.state.device(), &seed);
+    let mut remote =
+        RemoteStore::new(url, &w.idp.token("owner")).with_device(session.state.device(), &seed);
     remote.backoff.attempts = 1;
     let store = VaultStore {
         remote,
@@ -938,12 +980,11 @@ pub fn session_at(w: &World, session: &Session, url: &str) -> Session {
 pub fn query(w: &World, sql: &str) -> String {
     w._rt.block_on(async {
         let pool = sqlx::PgPool::connect(&w.db).await.expect("test database");
-        let v: Option<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-            "SELECT ({sql})::text"
-        )))
-        .fetch_one(&pool)
-        .await
-        .expect("a query");
+        let v: Option<String> =
+            sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT ({sql})::text")))
+                .fetch_one(&pool)
+                .await
+                .expect("a query");
         v.unwrap_or_default()
     })
 }

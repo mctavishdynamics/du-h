@@ -6,6 +6,7 @@
 mod common;
 
 use std::fs;
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use common::*;
@@ -109,6 +110,14 @@ fn a_web_session_is_a_strict_cookie_with_a_proof() {
         assert!(body.contains("notFound"), "{path}: {body}");
     }
     assert_eq!(get(&format!("{u}/some/page"), "", None).0, 200);
+
+    // Three sign-ins began and two came back; the provider was asked for its
+    // addresses once. More than a thousand never wait at a time.
+    assert_eq!(get(&format!("{u}/auth/sign-in"), "", None).0, 303);
+    assert_eq!(w.idp.asked[1].load(Ordering::SeqCst), 1);
+    w.sql("INSERT INTO sign_ins SELECT int8send(n), '', '', now() + interval '1 minute' FROM generate_series(1, 1000) n");
+    assert_eq!(get(&format!("{u}/auth/sign-in"), "", None).0, 429);
+    w.sql("DELETE FROM sign_ins");
 
     // The database holds no usable session, and an idle one ends.
     let kept: Vec<Vec<u8>> = w._rt.block_on(async {
@@ -246,7 +255,8 @@ fn a_token_says_who_made_it_and_for_whom() {
     };
     assert_eq!(ask(&w.idp.token("owner")), "notFound");
     let now = clock();
-    let whole = serde_json::json!({"iss": w.idp.issuer, "aud": AUDIENCE, "sub": "owner", "exp": now + 600});
+    let whole =
+        serde_json::json!({"iss": w.idp.issuer, "aud": AUDIENCE, "sub": "owner", "exp": now + 600});
     assert_eq!(ask(&w.idp.sign(&whole)), "notFound");
     for claim in ["iss", "aud", "sub", "exp"] {
         let mut part = whole.clone();
@@ -256,4 +266,41 @@ fn a_token_says_who_made_it_and_for_whom() {
     let mut early = whole;
     early["nbf"] = serde_json::json!(now + 300);
     assert_eq!(ask(&w.idp.sign(&early)), "unauthorized");
+}
+
+/// A key that the provider took back stops counting, an outage of the
+/// provider signs nobody out, and a flood of unknown keys asks it once.
+#[test]
+fn the_keys_of_the_provider_are_asked_for_again() {
+    let Some(w) = World::configured("", "identity_keys_seconds = 1\n") else {
+        eprintln!("skipped: DRIVE_TEST_DATABASE_URL is not set");
+        return;
+    };
+    let (session, _kit, vault) = new_vault(&w);
+    let dev = device_store(&w, &session);
+    w.idp.keys.store(2, Ordering::SeqCst);
+    std::thread::sleep(Duration::from_millis(1500));
+    dev.head(vault).expect("an outage signs nobody out");
+    w.idp.keys.store(1, Ordering::SeqCst);
+    std::thread::sleep(Duration::from_millis(1500));
+    let path = format!("/v1/vaults/{vault}/head");
+    assert_eq!(
+        problem_code(dev.send::<Value>("GET", &path, &[])),
+        "unauthorized"
+    );
+
+    let Some(w) = World::new() else { return };
+    w.idp.keys.store(2, Ordering::SeqCst);
+    let token = w.idp.token("owner");
+    std::thread::scope(|s| {
+        for _ in 0..50 {
+            s.spawn(|| {
+                let store = drive_remote::RemoteStore::new(&w.service.url, &token)
+                    .with_device(drive_archive::Id::random(), &[7; 32]);
+                let code = problem_code(store.send::<Value>("GET", &path, &[]));
+                assert_eq!(code, "identityProviderUnavailable");
+            });
+        }
+    });
+    assert_eq!(w.idp.asked[0].load(Ordering::SeqCst), 1);
 }

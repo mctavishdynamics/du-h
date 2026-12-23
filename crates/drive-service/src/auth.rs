@@ -14,7 +14,7 @@ use jsonwebtoken::jwk::JwkSet;
 use jsonwebtoken::{decode, decode_header, DecodingKey, Validation};
 use serde::Deserialize;
 use sqlx::PgPool;
-use tokio::sync::RwLock;
+use tokio::sync::{Mutex, RwLock};
 
 use crate::config::Identity;
 use crate::problem::{Problem, Result};
@@ -53,7 +53,7 @@ fn since_arrival() -> u64 {
     now.saturating_sub(ARRIVED.try_with(|t| *t).unwrap_or(now))
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 pub struct Discovery {
     pub authorization_endpoint: String,
     pub token_endpoint: String,
@@ -86,6 +86,23 @@ pub fn csrf_of(session: &str) -> String {
     .to_string()
 }
 
+/// The signing keys of the identity provider, as it last gave them.
+#[derive(Default)]
+struct Keys {
+    map: HashMap<String, DecodingKey>,
+    /// When they arrived.
+    at: Option<Instant>,
+    /// When they were last asked for, and what went wrong then.
+    tried: Option<Instant>,
+    problem: Option<String>,
+}
+
+/// The shortest time between two questions for the keys.
+const ASK_AGAIN: Duration = Duration::from_secs(30);
+/// How long known keys count while the provider does not answer.
+const KEYS_LAST: Duration = Duration::from_secs(24 * 3600);
+const DISCOVERY_LASTS: Duration = Duration::from_secs(3600);
+
 /// The verifier of account sessions.
 pub struct Oidc {
     config: Identity,
@@ -93,7 +110,12 @@ pub struct Oidc {
     idle: f64,
     absolute: f64,
     pub(crate) http: reqwest::Client,
-    keys: RwLock<(HashMap<String, DecodingKey>, Option<Instant>)>,
+    keys: RwLock<Keys>,
+    /// How old the keys may be before they are asked for again.
+    fresh: Duration,
+    /// Held while the provider is asked, so that it is asked once.
+    asking: Mutex<()>,
+    discovered: Mutex<Option<(Discovery, Instant)>>,
 }
 
 impl Oidc {
@@ -107,7 +129,10 @@ impl Oidc {
                 .timeout(Duration::from_secs(10))
                 .build()
                 .expect("an HTTP client"),
-            keys: RwLock::new((HashMap::new(), None)),
+            keys: RwLock::default(),
+            fresh: Duration::from_secs(limits.identity_keys_seconds),
+            asking: Mutex::default(),
+            discovered: Mutex::default(),
         }
     }
 
@@ -123,8 +148,20 @@ impl Oidc {
         self.config.desktop_client_id.as_deref()
     }
 
-    /// The addresses of the identity provider.
+    /// The addresses of the identity provider, asked for once an hour.
     pub async fn discovery(&self) -> std::result::Result<Discovery, String> {
+        let mut kept = self.discovered.lock().await;
+        if let Some((d, at)) = kept.as_ref() {
+            if at.elapsed() < DISCOVERY_LASTS {
+                return Ok(d.clone());
+            }
+        }
+        let d = self.ask_discovery().await?;
+        *kept = Some((d.clone(), Instant::now()));
+        Ok(d)
+    }
+
+    async fn ask_discovery(&self) -> std::result::Result<Discovery, String> {
         let url = format!(
             "{}/.well-known/openid-configuration",
             self.config.issuer.trim_end_matches('/')
@@ -147,17 +184,32 @@ impl Oidc {
         }
     }
 
-    /// Fetches the keys again, at most once in 30 seconds.
-    async fn refresh(&self) -> std::result::Result<(), String> {
-        {
-            let keys = self.keys.read().await;
-            if keys
-                .1
-                .is_some_and(|t| t.elapsed() < Duration::from_secs(30))
-            {
-                return Ok(());
+    /// Asks for the keys again, unless that was tried a moment ago. Many
+    /// requests at once cause one question, also while it fails.
+    async fn refresh(&self) {
+        let _asking = self.asking.lock().await;
+        let pause = ASK_AGAIN.min(self.fresh);
+        let tried = self.keys.read().await.tried;
+        if tried.is_some_and(|t| t.elapsed() < pause) {
+            return;
+        }
+        let got = self.ask_keys().await;
+        let mut keys = self.keys.write().await;
+        keys.tried = Some(Instant::now());
+        match got {
+            Ok(map) => {
+                keys.map = map;
+                keys.at = keys.tried;
+                keys.problem = None;
+            }
+            Err(e) => {
+                tracing::warn!("{e}");
+                keys.problem = Some(e);
             }
         }
+    }
+
+    async fn ask_keys(&self) -> std::result::Result<HashMap<String, DecodingKey>, String> {
         let uri = self.jwks_uri().await?;
         let set: JwkSet = self
             .http
@@ -178,8 +230,33 @@ impl Oidc {
                 map.insert(kid, key);
             }
         }
-        *self.keys.write().await = (map, Some(Instant::now()));
-        Ok(())
+        Ok(map)
+    }
+
+    /// The key that a token names. A key that the provider took back stops
+    /// counting when the keys are asked for again; while the provider does
+    /// not answer, the known ones last a day.
+    async fn key(&self, kid: &str) -> Result<DecodingKey> {
+        let look = |keys: &Keys, limit: Duration| {
+            keys.map
+                .get(kid)
+                .filter(|_| keys.at.is_some_and(|t| t.elapsed() < limit))
+                .cloned()
+        };
+        if let Some(key) = look(&*self.keys.read().await, self.fresh) {
+            return Ok(key);
+        }
+        self.refresh().await;
+        let keys = self.keys.read().await;
+        match (look(&keys, KEYS_LAST), &keys.problem) {
+            (Some(key), _) => Ok(key),
+            (None, Some(e)) => Err(Problem::unavailable(
+                "identityProviderUnavailable",
+                e.clone(),
+                5,
+            )),
+            (None, None) => Err(Problem::unauthorized("the account session key is unknown")),
+        }
     }
 
     /// The account of a request: from the bearer token of the desktop, or
@@ -241,14 +318,7 @@ impl Oidc {
             .kid
             .clone()
             .ok_or_else(|| Problem::unauthorized("the account session names no key"))?;
-        let mut key = self.keys.read().await.0.get(&kid).cloned();
-        if key.is_none() {
-            self.refresh()
-                .await
-                .map_err(|e| Problem::unavailable("identityProviderUnavailable", e, 5))?;
-            key = self.keys.read().await.0.get(&kid).cloned();
-        }
-        let key = key.ok_or_else(|| Problem::unauthorized("the account session key is unknown"))?;
+        let key = self.key(&kid).await?;
         let mut validation = Validation::new(header.alg);
         validation.set_issuer(&[&self.config.issuer]);
         validation.set_audience(&[audience]);

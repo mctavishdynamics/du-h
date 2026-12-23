@@ -115,6 +115,9 @@ pub fn sign_in_routes() -> Router<SharedState> {
         .route("/auth/{*rest}", any(|| async { Problem::not_found() }))
 }
 
+/// The sign-ins that may wait for their return at once.
+const WAITING_SIGN_INS: i64 = 1000;
+
 fn secret() -> String {
     use base64::Engine;
     let mut b = [0u8; 32];
@@ -152,6 +155,17 @@ async fn sign_in(State(state): State<SharedState>) -> Result<Response> {
         .discovery()
         .await
         .map_err(|e| Problem::unavailable("identityProviderUnavailable", e, 5))?;
+    let waiting: i64 = sqlx::query_scalar("SELECT count(*) FROM sign_ins WHERE expires_at > now()")
+        .fetch_one(&state.db)
+        .await?;
+    if waiting >= WAITING_SIGN_INS {
+        return Err(Problem::new(
+            axum::http::StatusCode::TOO_MANY_REQUESTS,
+            "tooManySignIns",
+            "too many sign-ins wait at the identity provider; try again in a few minutes",
+        )
+        .retry(60));
+    }
     let (flow, verifier, nonce) = (secret(), secret(), secret());
     sqlx::query("DELETE FROM sign_ins WHERE expires_at < now()")
         .execute(&state.db)

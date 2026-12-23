@@ -24,6 +24,10 @@ export anchor AccessControl:
             protection on every state-changing request. The service runs the
             authorization code flow with PKCE itself and binds it to the browser
             that started it; its database keeps only a digest of each session.
+        keys:
+            The service asks the identity provider for its signing keys again
+            every ten minutes, so that a key it took back stops counting. While
+            the provider does not answer, the known keys last a day.
         webIdleHours: 8
         webAbsoluteDays: 30
         desktopRefreshDays: 90
