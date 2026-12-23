@@ -13,6 +13,11 @@ export anchor FileBrowser extends Surface:
         - A sidebar with vaults, the folder tree, transfers and trash at the
             top, and storage, devices, settings and lock at its foot, which an
             owner opens rarely; a recovery marker sits on a vault until its kit is verified.
+        - Back and Forward lead through folders, searches and surfaces to the row
+            that was selected, with buttons before the path, Alt with an arrow key
+            and the side buttons of the mouse. A lock clears the way.
+        - The path always shows the vault and the open folder; what is between
+            them folds into a menu when it is long.
         - A top bar with breadcrumbs, then upload, new folder and search. The
             view toggle and the filter, used less often, sit at its right end as
             quieter icon buttons with labels for assistive technology and
@@ -33,6 +38,12 @@ export anchor FileBrowser extends Surface:
             preflight that lists unsupported names, inaccessible entries, links,
             quota, duplicate selections and collisions before anything is sent;
             relative paths and empty folders are kept.
+        - While search results show, nothing can be added, and the results say
+            so: they are not one folder.
+        - An action reaches only selected items that are in view. Another query
+            or folder clears the selection.
+        - A moved item goes back with Undo in the message when all came from one
+            folder.
         - Dragging items onto a folder moves them as @{CatalogMutation}
             describes; a move to another scope or storage placement asks for
             confirmation.

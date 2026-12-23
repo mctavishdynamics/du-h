@@ -20,8 +20,13 @@ export anchor CollisionDialog extends Surface:
         newVersion:
             Adds the incoming file as a new version of the existing file. Not
             offered for folders.
+        cancelTheRest:
+            Drops every incoming item that is not decided yet, as Escape does,
+            and then names them.
         applyToAll: Applies the choice to the rest of the batch, explicitly.
     rules:
+        - What the same operation could not take, such as links, is named after
+            the last collision.
         - Nothing is chosen by default for a batch; the dialog waits.
         - For downloads and restores, the destination collision policy plays
             this role and never overwrites without an explicit choice.

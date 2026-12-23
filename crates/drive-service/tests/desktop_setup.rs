@@ -104,6 +104,14 @@ impl Computer {
             v.keys(&["Tab"]);
         }
         v.keys(&["Return"]);
+        if tabs == 1 {
+            // The smallest window: the form scrolls to its button.
+            v.resize(560, 400);
+            v.picture("21-small-top");
+            v.wheel(280, 200, 15);
+            v.picture("21-small-end");
+            v.resize(1180, 760);
+        }
         // The address has the focus; Enter there signs in.
         v.write(service);
         v.keys(&["Return"]);
@@ -202,6 +210,18 @@ fn a_new_computer_sets_up_and_moves_files_through_the_window() {
     });
     std::thread::sleep(Duration::from_millis(1500));
     a.v.picture("25-files");
+
+    // A name that is taken and a link in one drop: after the decision the
+    // link is named, since nothing else says that it is missing.
+    let link = files.join("shortcut");
+    std::os::unix::fs::symlink(&one, &link).unwrap();
+    drop_files(&a.v.display, (600, 500), &[&three, &link]);
+    std::thread::sleep(Duration::from_secs(2));
+    a.v.picture("25-taken");
+    a.v.keys(&["Tab", "Tab", "Return"]);
+    a.v.picture("25-left-out");
+    a.v.keys(&["Escape"]);
+    assert!(!a.names("/").iter().any(|n| n.starts_with("shortcut")));
 
     // The folder comes back through the dialog.
     let inbox = dir("in");

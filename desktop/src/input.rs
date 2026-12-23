@@ -6,13 +6,14 @@
 use std::ops::Range;
 
 use gpui::{
-    App, Bounds, ClipboardItem, Context, CursorStyle, ElementId, ElementInputHandler, Entity,
+    App, Bounds, ClipboardItem, ContentMask, Context, CursorStyle, ElementId, ElementInputHandler, Entity,
     EntityInputHandler, EventEmitter, FocusHandle, Focusable, GlobalElementId, KeyBinding,
     LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point,
     Role, ShapedLine, SharedString, Style, TextRun, UTF16Selection, UnderlineStyle, Window, actions,
     div, fill, point, prelude::*, px, relative, size,
 };
 use unicode_segmentation::*;
+use zeroize::Zeroizing;
 
 use crate::theme::Theme;
 
@@ -20,7 +21,7 @@ actions!(
     text_input,
     [
         Backspace, Delete, Left, Right, SelectLeft, SelectRight, SelectAll, Home, End, Paste, Cut,
-        Copy, Submit,
+        Copy, Submit, Undo, Redo,
     ]
 );
 
@@ -40,6 +41,9 @@ pub fn bind(cx: &mut App) {
         KeyBinding::new("ctrl-c", Copy, c),
         KeyBinding::new("ctrl-x", Cut, c),
         KeyBinding::new("enter", Submit, c),
+        KeyBinding::new("ctrl-z", Undo, c),
+        KeyBinding::new("ctrl-shift-z", Redo, c),
+        KeyBinding::new("ctrl-y", Redo, c),
     ]);
 }
 
@@ -51,11 +55,62 @@ pub enum FieldEvent {
 
 impl EventEmitter<FieldEvent> for TextInput {}
 
+/// The text and the selection before a change.
+type State = (String, Range<usize>);
+
+/// What the field said before. Letters typed in a row are one step.
+#[derive(Default)]
+struct History {
+    past: Vec<State>,
+    future: Vec<State>,
+    /// Where the letter typed last ended.
+    typed: Option<usize>,
+}
+
+impl History {
+    const MOST: usize = 100;
+
+    /// Notes that `new` replaces `range` of the text in `before`.
+    fn note(&mut self, before: State, range: &Range<usize>, new: &str) {
+        let letter = new.graphemes(true).count() == 1;
+        if !(letter && range.is_empty() && self.typed == Some(range.start)) {
+            self.past.push(before);
+            if self.past.len() > Self::MOST {
+                self.past.remove(0);
+            }
+        }
+        self.future.clear();
+        self.typed = letter.then_some(range.start + new.len());
+    }
+
+    fn step(&mut self, now: State, back: bool) -> Option<State> {
+        let (from, to) = if back { (&mut self.past, &mut self.future) } else { (&mut self.future, &mut self.past) };
+        let state = from.pop()?;
+        to.push(now);
+        self.typed = None;
+        Some(state)
+    }
+}
+
+/// How far a line is moved to the left, so that the caret is inside the
+/// field and no room stays empty at its end.
+fn scrolled(before: Pixels, caret: Pixels, line: Pixels, room: Pixels) -> Pixels {
+    let edge = px(2.);
+    let most = (line + edge - room).max(px(0.));
+    before.min(caret).max(caret + edge - room).min(most).max(px(0.))
+}
+
 pub struct TextInput {
     label: SharedString,
     hidden: bool,
     focus_handle: FocusHandle,
-    content: SharedString,
+    /// Overwritten when it changes: it may be a passphrase or a name.
+    content: Zeroizing<String>,
+    history: History,
+    /// How far the line is moved to the left.
+    scroll: Pixels,
+    /// Why what it says cannot be used, until it changes.
+    refused: SharedString,
     placeholder: SharedString,
     selected_range: Range<usize>,
     selection_reversed: bool,
@@ -71,7 +126,10 @@ impl TextInput {
             label: label.to_string().into(),
             hidden,
             focus_handle: cx.focus_handle().tab_stop(true),
-            content: "".into(),
+            content: Zeroizing::default(),
+            history: History::default(),
+            scroll: px(0.),
+            refused: "".into(),
             placeholder: placeholder.to_string().into(),
             selected_range: 0..0,
             selection_reversed: false,
@@ -92,10 +150,53 @@ impl TextInput {
 
     /// Replaces the text and selects `select`, or all of it.
     pub fn set(&mut self, text: &str, select: Option<Range<usize>>, cx: &mut Context<Self>) {
-        self.content = text.to_string().into();
+        self.content = Zeroizing::new(text.to_string());
+        self.history = History::default();
         self.selected_range = select.unwrap_or(0..text.len());
         self.selection_reversed = false;
         self.marked_range = None;
+        self.refused = "".into();
+        cx.emit(FieldEvent::Changed);
+        cx.notify();
+    }
+
+    /// Says under the field why its text cannot be used.
+    pub fn refuse(&mut self, why: &'static str, cx: &mut Context<Self>) {
+        self.refused = why.into();
+        cx.notify();
+    }
+
+    #[cfg(test)]
+    pub fn refused(&self) -> &str {
+        &self.refused
+    }
+
+    /// Leaves nothing of the text, not even for undo.
+    pub fn clear(&mut self, cx: &mut Context<Self>) {
+        self.last_layout = None;
+        self.history = History::default();
+        self.refused = "".into();
+        if !self.content.is_empty() {
+            self.set("", None, cx);
+        }
+    }
+
+    fn undo(&mut self, _: &Undo, window: &mut Window, cx: &mut Context<Self>) {
+        self.travel(true, window, cx);
+    }
+
+    fn redo(&mut self, _: &Redo, window: &mut Window, cx: &mut Context<Self>) {
+        self.travel(false, window, cx);
+    }
+
+    fn travel(&mut self, back: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let now = (self.content.to_string(), self.selected_range.clone());
+        let Some((text, selection)) = self.history.step(now, back) else { return };
+        self.content = Zeroizing::new(text);
+        self.selected_range = selection;
+        self.selection_reversed = false;
+        self.marked_range = None;
+        window.notify_text_input_changed(&self.focus_handle);
         cx.emit(FieldEvent::Changed);
         cx.notify();
     }
@@ -109,7 +210,7 @@ impl TextInput {
         if self.hidden {
             "•".repeat(self.content.chars().count()).into()
         } else {
-            self.content.clone()
+            self.content.to_string().into()
         }
     }
 
@@ -202,6 +303,7 @@ impl TextInput {
         cx: &mut Context<Self>,
     ) {
         self.is_selecting = true;
+        cx.notify();
         window.request_virtual_keyboard();
 
         if event.modifiers.shift {
@@ -278,7 +380,7 @@ impl TextInput {
         if position.y > bounds.bottom() {
             return self.content.len();
         }
-        self.from_shown(line.closest_index_for_x(position.x - bounds.left()))
+        self.from_shown(line.closest_index_for_x(position.x - bounds.left() + self.scroll))
     }
 
     fn select_to(&mut self, offset: usize, window: &Window, cx: &mut Context<Self>) {
@@ -331,6 +433,16 @@ impl TextInput {
 
     fn range_from_utf16(&self, range_utf16: &Range<usize>) -> Range<usize> {
         self.offset_from_utf16(range_utf16.start)..self.offset_from_utf16(range_utf16.end)
+    }
+
+    /// The text with `new` in place of `range`, made in one piece, so that
+    /// no part of it stays behind in memory.
+    fn replaced(&self, range: &Range<usize>, new: &str) -> Zeroizing<String> {
+        let mut out = Zeroizing::new(String::with_capacity(self.content.len() + new.len()));
+        out.push_str(&self.content[..range.start]);
+        out.push_str(new);
+        out.push_str(&self.content[range.end..]);
+        out
     }
 
     fn previous_boundary(&self, offset: usize) -> usize {
@@ -424,12 +536,14 @@ impl EntityInputHandler for TextInput {
             .or(self.marked_range.clone())
             .unwrap_or(self.selected_range.clone());
 
-        self.content =
-            (self.content[0..range.start].to_owned() + new_text + &self.content[range.end..])
-                .into();
+        if !self.hidden {
+            self.history.note((self.content.to_string(), self.selected_range.clone()), &range, new_text);
+        }
+        self.content = self.replaced(&range, new_text);
         self.selected_range = range.start + new_text.len()..range.start + new_text.len();
         self.selection_reversed = false;
         self.marked_range.take();
+        self.refused = "".into();
         window.notify_text_input_changed(&self.focus_handle);
         cx.emit(FieldEvent::Changed);
         cx.notify();
@@ -449,9 +563,11 @@ impl EntityInputHandler for TextInput {
             .or(self.marked_range.clone())
             .unwrap_or(self.selected_range.clone());
 
-        self.content =
-            (self.content[0..range.start].to_owned() + new_text + &self.content[range.end..])
-                .into();
+        // The first of a composition is what undo goes back to.
+        if !self.hidden && self.marked_range.is_none() {
+            self.history.note((self.content.to_string(), self.selected_range.clone()), &range, "");
+        }
+        self.content = self.replaced(&range, new_text);
         if !new_text.is_empty() {
             self.marked_range = Some(range.start..range.start + new_text.len());
         } else {
@@ -487,11 +603,11 @@ impl EntityInputHandler for TextInput {
         let range = self.range_from_utf16(&range_utf16);
         Some(Bounds::from_corners(
             point(
-                bounds.left() + last_layout.x_for_index(self.to_shown(range.start)),
+                bounds.left() - self.scroll + last_layout.x_for_index(self.to_shown(range.start)),
                 bounds.top(),
             ),
             point(
-                bounds.left() + last_layout.x_for_index(self.to_shown(range.end)),
+                bounds.left() - self.scroll + last_layout.x_for_index(self.to_shown(range.end)),
                 bounds.bottom(),
             ),
         ))
@@ -521,7 +637,7 @@ impl EntityInputHandler for TextInput {
         if last_layout.text != self.shown() {
             return None;
         }
-        let utf8_index = self.from_shown(last_layout.closest_index_for_x(line_point.x));
+        let utf8_index = self.from_shown(last_layout.closest_index_for_x(line_point.x + self.scroll));
         Some(self.offset_to_utf16(utf8_index))
     }
 }
@@ -534,6 +650,7 @@ struct PrepaintState {
     line: Option<ShapedLine>,
     cursor: Option<PaintQuad>,
     selection: Option<PaintQuad>,
+    scroll: Pixels,
 }
 
 impl Element for TextElement {
@@ -629,12 +746,14 @@ impl Element for TextElement {
             .shape_line(display_text, font_size, &runs, None);
 
         let cursor_pos = line.x_for_index(cursor);
+        let scroll = if input.content.is_empty() { px(0.) } else { scrolled(input.scroll, cursor_pos, line.width(), bounds.size.width) };
+        let left = bounds.left() - scroll;
         let (selection, cursor) = if selected_range.is_empty() {
             (
                 None,
                 Some(fill(
                     Bounds::new(
-                        point(bounds.left() + cursor_pos, bounds.top()),
+                        point(left + cursor_pos, bounds.top()),
                         size(px(1.5), bounds.bottom() - bounds.top()),
                     ),
                     theme.accent,
@@ -645,11 +764,11 @@ impl Element for TextElement {
                 Some(fill(
                     Bounds::from_corners(
                         point(
-                            bounds.left() + line.x_for_index(selected_range.start),
+                            left + line.x_for_index(selected_range.start),
                             bounds.top(),
                         ),
                         point(
-                            bounds.left() + line.x_for_index(selected_range.end),
+                            left + line.x_for_index(selected_range.end),
                             bounds.bottom(),
                         ),
                     ),
@@ -662,6 +781,7 @@ impl Element for TextElement {
             line: Some(line),
             cursor,
             selection,
+            scroll,
         }
     }
 
@@ -681,30 +801,36 @@ impl Element for TextElement {
             ElementInputHandler::new(bounds, self.input.clone()),
             cx,
         );
-        if let Some(selection) = prepaint.selection.take() {
-            window.paint_quad(selection)
-        }
         let line = prepaint.line.take().unwrap();
-        line.paint(
-            bounds.origin,
-            window.line_height(),
-            gpui::TextAlign::Left,
-            None,
-            window,
-            cx,
-        )
-        .unwrap();
+        let (selection, caret, scroll) = (prepaint.selection.take(), prepaint.cursor.take(), prepaint.scroll);
+        window.with_content_mask(Some(ContentMask { bounds }), |window| {
+            if let Some(selection) = selection {
+                window.paint_quad(selection)
+            }
+            let origin = point(bounds.left() - scroll, bounds.top());
+            line.paint(origin, window.line_height(), gpui::TextAlign::Left, None, window, cx).unwrap();
+            if focus_handle.is_focused(window)
+                && let Some(caret) = caret
+            {
+                window.paint_quad(caret);
+            }
+        });
 
-        if focus_handle.is_focused(window)
-            && let Some(cursor) = prepaint.cursor.take()
-        {
-            window.paint_quad(cursor);
-        }
-
-        self.input.update(cx, |input, _cx| {
+        let selecting = self.input.update(cx, |input, _cx| {
             input.last_layout = Some(line);
             input.last_bounds = Some(bounds);
+            input.scroll = scroll;
+            input.is_selecting
         });
+        // The pointer selects also past the edges of the field.
+        if selecting {
+            let input = self.input.clone();
+            window.on_mouse_event(move |e: &MouseMoveEvent, phase, window, cx| {
+                if phase == gpui::DispatchPhase::Bubble {
+                    input.update(cx, |input, cx| input.on_mouse_move(e, window, cx));
+                }
+            });
+        }
     }
 }
 
@@ -712,13 +838,16 @@ impl Render for TextInput {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = Theme::of(window.appearance());
         let focused = self.focus_handle.is_focused(window);
-        let value: SharedString = if self.hidden { "".into() } else { self.content.clone() };
+        let value: SharedString = if self.hidden { "".into() } else { self.content.to_string().into() };
         div()
             .id("field")
             .role(Role::TextInput)
             .aria_label(self.label.clone())
             .aria_value(value)
+            .aria_description(self.refused.clone())
             .flex()
+            .flex_col()
+            .gap(px(4.))
             .w_full()
             .key_context("TextInput")
             .track_focus(&self.focus_handle(cx))
@@ -736,10 +865,11 @@ impl Render for TextInput {
             .on_action(cx.listener(Self::paste))
             .on_action(cx.listener(Self::cut))
             .on_action(cx.listener(Self::copy))
+            .on_action(cx.listener(Self::undo))
+            .on_action(cx.listener(Self::redo))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
-            .on_mouse_move(cx.listener(Self::on_mouse_move))
             .child(
                 div()
                     .w_full()
@@ -748,17 +878,60 @@ impl Render for TextInput {
                     .py(px(5.))
                     .rounded(px(6.))
                     .border_1()
-                    .border_color(if focused { t.accent } else { t.border })
+                    .border_color(if !self.refused.is_empty() { t.failure } else if focused { t.accent } else { t.border })
                     .bg(t.surface)
                     .overflow_hidden()
                     .line_height(px(19.))
                     .child(TextElement { input: cx.entity() }),
             )
+            .when(!self.refused.is_empty(), |d| d.child(div().id("refused").role(Role::Alert).aria_label(self.refused.clone()).text_color(t.failure).child(self.refused.clone())))
     }
 }
 
 impl Focusable for TextInput {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus_handle.clone()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_caret_is_always_inside_the_field() {
+        let see = |before: f32, caret: f32| f32::from(scrolled(px(before), px(caret), px(1000.), px(200.)));
+        // At the end, then back to the left: the line moves only when the
+        // caret would leave the field.
+        assert_eq!(see(0., 1000.), 802.);
+        assert_eq!(see(802., 900.), 802.);
+        assert_eq!(see(802., 700.), 700.);
+        assert_eq!(see(700., 0.), 0.);
+        // A line that got short again fills the field.
+        assert_eq!(f32::from(scrolled(px(802.), px(100.), px(100.), px(200.))), 0.);
+    }
+
+    #[test]
+    fn undo_goes_back_in_steps_and_redo_returns() {
+        let mut h = History::default();
+        let mut text = String::from("photo.jpg");
+        let put = |h: &mut History, text: &mut String, range: Range<usize>, new: &str| {
+            h.note((text.clone(), range.clone()), &range, new);
+            text.replace_range(range, new);
+        };
+        // The stem is selected and typed over, letter by letter.
+        put(&mut h, &mut text, 0..5, "b");
+        put(&mut h, &mut text, 1..1, "a");
+        put(&mut h, &mut text, 2..2, "y");
+        assert_eq!(text, "bay.jpg");
+        put(&mut h, &mut text, 3..7, "");
+        let back = h.step((text, 3..3), true).unwrap();
+        assert_eq!(back.0, "bay.jpg");
+        let first = h.step(back, true).unwrap();
+        assert_eq!(first, ("photo.jpg".into(), 0..5));
+        assert!(h.step(first.clone(), true).is_none());
+        let again = h.step(first, false).unwrap();
+        assert_eq!(again.0, "bay.jpg");
+        assert_eq!(h.step(again, false).unwrap().0, "bay");
     }
 }

@@ -1,0 +1,490 @@
+//! What the file list holds: the folder or the matches of a search, the
+//! changes that show before they are saved, the order, and the selection.
+
+use std::collections::{HashMap, HashSet};
+
+use serde_json::{Value, json};
+
+use crate::ui::text;
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum By {
+    Name,
+    Size,
+    Time,
+}
+
+/// A change that shows at once, while the daemon saves it.
+pub enum Change {
+    Add { folder: String, id: String, name: String },
+    Rename { id: String, name: String },
+    /// Gone from the list, except from the folder that they went to.
+    Hide { ids: Vec<String>, to: Option<String> },
+}
+
+struct Edit {
+    number: usize,
+    change: Change,
+    /// Saved or refused: the next reading of the list replaces it.
+    done: bool,
+}
+
+pub fn key(e: &Value) -> String {
+    format!("{}/{}", text(e, "id"), text(e, "version"))
+}
+
+pub fn is_folder(e: &Value) -> bool {
+    e["kind"] == "folder"
+}
+
+pub struct List {
+    /// The folder that is open; empty for the top until it was read.
+    pub folder: String,
+    /// What the daemon said of it, null until then.
+    pub listing: Value,
+    /// Why it could not be read.
+    pub failed: String,
+    pub found: Option<Value>,
+    /// The rows as they show; see `arrange`.
+    pub rows: Vec<Value>,
+    edits: Vec<Edit>,
+    edit_count: usize,
+    pub sort: (By, bool),
+    pub facts: HashMap<String, Value>,
+    pub asked: HashSet<String>,
+    pub selected: HashSet<String>,
+    pub cursor: usize,
+    anchor: usize,
+    /// The row to select as soon as it is there, after Back.
+    pub wanted: Option<String>,
+}
+
+impl Default for List {
+    fn default() -> Self {
+        Self {
+            folder: String::new(),
+            listing: Value::Null,
+            failed: String::new(),
+            found: None,
+            rows: Vec::new(),
+            edits: Vec::new(),
+            edit_count: 0,
+            sort: (By::Name, false),
+            facts: HashMap::new(),
+            asked: HashSet::new(),
+            selected: HashSet::new(),
+            cursor: 0,
+            anchor: 0,
+            wanted: None,
+        }
+    }
+}
+
+/// Names in the order that people expect: without case, numbers by value.
+fn natural(name: &str) -> Vec<(u8, u64, String)> {
+    let mut out: Vec<(u8, u64, String)> = Vec::new();
+    for c in name.to_lowercase().chars() {
+        match (c.to_digit(10), out.last_mut()) {
+            (Some(d), Some((0, n, _))) => *n = n.saturating_mul(10).saturating_add(d as u64),
+            (Some(d), _) => out.push((0, d as u64, String::new())),
+            (None, Some((1, _, t))) => t.push(c),
+            (None, _) => out.push((1, 0, c.to_string())),
+        }
+    }
+    out
+}
+
+impl List {
+    /// Another folder: nothing of the one before stays, not even until the
+    /// answer comes.
+    pub fn open(&mut self, id: &str) {
+        self.folder = id.to_string();
+        self.listing = Value::Null;
+        self.failed.clear();
+        self.leave_search();
+        self.selected.clear();
+        (self.cursor, self.anchor) = (0, 0);
+        self.arrange();
+    }
+
+    /// True when the rows are those of the folder that is open.
+    pub fn ready(&self) -> bool {
+        !self.listing.is_null()
+    }
+
+    /// The answer about the folder `asked`; one about another is ignored.
+    pub fn read(&mut self, asked: &str, r: Result<Value, String>) {
+        if self.folder != asked {
+            return;
+        }
+        match r {
+            Ok(v) => {
+                self.folder = text(&v, "id").to_string();
+                self.listing = v;
+                self.failed.clear();
+                self.arrange();
+                self.go_to_wanted();
+            }
+            // What was read before still shows.
+            Err(e) => self.failed = e,
+        }
+        self.arrange();
+    }
+
+    fn go_to_wanted(&mut self) {
+        let row = self.wanted.as_ref().and_then(|id| self.rows.iter().position(|e| text(e, "id") == id));
+        if let Some(i) = row {
+            self.wanted = None;
+            self.select(i, false, false);
+        }
+    }
+
+    /// The query changed, so what was selected may be out of view.
+    pub fn search_changes(&mut self) {
+        if self.found.is_none() {
+            self.cursor = 0;
+        }
+        self.selected.clear();
+    }
+
+    pub fn leave_search(&mut self) {
+        if self.found.take().is_some() {
+            self.selected.clear();
+            self.arrange();
+        }
+    }
+
+    pub fn matches(&mut self, found: Value) {
+        self.found = Some(found);
+        self.arrange();
+        self.go_to_wanted();
+    }
+
+    /// The rows that show: the folder or the matches, with the changes that
+    /// are being saved, in the chosen order.
+    pub fn arrange(&mut self) {
+        let at = self.rows.get(self.cursor).map(|e| text(e, "id").to_string());
+        let source = self.found.as_ref().unwrap_or(&self.listing);
+        let mut rows = source["entries"].as_array().cloned().unwrap_or_default();
+        let here = self.found.is_none().then(|| text(&self.listing, "id"));
+        for e in &self.edits {
+            match &e.change {
+                Change::Add { folder, id, name } => {
+                    if here == Some(folder) && !rows.iter().any(|r| text(r, "name") == name) {
+                        rows.push(json!({"id": id, "name": name, "kind": "folder", "saving": true}));
+                    }
+                }
+                Change::Rename { id, name } => {
+                    for r in rows.iter_mut().filter(|r| text(r, "id") == id) {
+                        r["name"] = json!(name);
+                        r["saving"] = json!(true);
+                    }
+                }
+                Change::Hide { ids, to } => {
+                    if to.is_none() || (here.is_some() && here != to.as_deref()) {
+                        rows.retain(|r| !ids.iter().any(|i| i == text(r, "id")));
+                    }
+                }
+            }
+        }
+        if self.found.is_none() {
+            let (by, down) = self.sort;
+            let fact = |e: &Value| {
+                let f = self.facts.get(&key(e));
+                f.and_then(|f| f[if by == By::Size { "size" } else { "mtimeMs" }].as_i64()).unwrap_or(-1)
+            };
+            rows.sort_by_cached_key(|e| natural(text(e, "name")));
+            if by != By::Name {
+                rows.sort_by_cached_key(fact);
+            }
+            if down {
+                rows.reverse();
+            }
+            rows.sort_by_key(|e| !is_folder(e));
+        }
+        self.rows = rows;
+        let last = self.rows.len().saturating_sub(1);
+        self.cursor = at
+            .and_then(|id| self.rows.iter().position(|e| text(e, "id") == id))
+            .unwrap_or(self.cursor)
+            .min(last);
+        self.anchor = self.anchor.min(last);
+    }
+
+    pub fn sort_by(&mut self, by: By) {
+        let (was, down) = self.sort;
+        self.sort = (by, if was == by { !down } else { by != By::Name });
+        self.arrange();
+    }
+
+    /// Shows a change before it is saved; `edit_ended` takes its number.
+    pub fn edit(&mut self, change: Change) -> usize {
+        self.edit_count += 1;
+        self.edits.push(Edit { number: self.edit_count, change, done: false });
+        self.selected.clear();
+        self.arrange();
+        self.edit_count
+    }
+
+    pub fn edit_ended(&mut self, number: usize) {
+        for e in self.edits.iter_mut().filter(|e| e.number == number) {
+            e.done = true;
+        }
+    }
+
+    /// The saved changes that a reading of the list from now on contains.
+    pub fn saved_edits(&self) -> Vec<usize> {
+        self.edits.iter().filter(|e| e.done).map(|e| e.number).collect()
+    }
+
+    pub fn drop_edits(&mut self, saved: &[usize]) {
+        self.edits.retain(|e| !saved.contains(&e.number));
+    }
+
+    // -- the selection ------------------------------------------------------------
+
+    /// The selected items that are in view; no action reaches others.
+    pub fn picked(&self) -> Vec<Value> {
+        self.rows.iter().filter(|e| self.selected.contains(text(e, "id"))).cloned().collect()
+    }
+
+    /// The folder that holds all of these, if one does.
+    pub fn parent_of(&self, items: &[Value]) -> Option<String> {
+        let parent = |e: &Value| e["parent"].as_str().unwrap_or(&self.folder).to_string();
+        let first = parent(items.first()?);
+        items.iter().all(|e| parent(e) == first).then_some(first)
+    }
+
+    pub fn select(&mut self, i: usize, extend: bool, toggle: bool) {
+        let Some(id) = self.rows.get(i).map(|e| text(e, "id").to_string()) else { return };
+        if extend {
+            let (a, b) = (self.anchor.min(i), self.anchor.max(i));
+            self.selected = self.rows[a..=b].iter().map(|e| text(e, "id").to_string()).collect();
+        } else if toggle {
+            if !self.selected.remove(&id) {
+                self.selected.insert(id);
+            }
+            self.anchor = i;
+        } else {
+            self.selected = HashSet::from([id]);
+            self.anchor = i;
+        }
+        self.cursor = i;
+    }
+
+    pub fn select_all(&mut self) {
+        self.selected = self.rows.iter().map(|e| text(e, "id").to_string()).collect();
+    }
+
+    /// Where a key goes when `across` items stand beside each other; none
+    /// when it is not a key that moves. The first one selects the row under
+    /// the cursor and does not pass it by.
+    pub fn step(&self, key: &str, across: usize, grid: bool) -> Option<usize> {
+        let at = self.cursor;
+        let to = match key {
+            "down" => at + across,
+            "up" => at.checked_sub(across).unwrap_or(at),
+            "right" if grid => at + 1,
+            "left" if grid => at.saturating_sub(1),
+            "home" => return Some(0),
+            "end" => usize::MAX,
+            "pagedown" => at + 15,
+            "pageup" => at.saturating_sub(15),
+            _ => return None,
+        };
+        let arrow = matches!(key, "down" | "up" | "left" | "right");
+        Some(if arrow && self.selected.is_empty() { at } else { to.min(self.rows.len().saturating_sub(1)) })
+    }
+
+    // -- paths ----------------------------------------------------------------------
+
+    pub fn folder_path(&self) -> String {
+        let parts: Vec<&str> = self.listing["path"].as_array().map(|a| a.iter().map(|c| text(c, "name")).collect()).unwrap_or_default();
+        format!("/{}", parts.join("/"))
+    }
+
+    /// The vault path of an entry, for the operations of the daemon.
+    pub fn path_of(&self, e: &Value) -> String {
+        if let Some(p) = e["path"].as_str() {
+            return p.to_string();
+        }
+        let (base, name) = (self.folder_path(), text(e, "name"));
+        if base == "/" { format!("/{name}") } else { format!("{base}/{name}") }
+    }
+}
+
+/// The folders of the vault, with the way from each to those in it.
+#[derive(Default)]
+pub struct Folders {
+    all: Vec<Value>,
+    kids: HashMap<String, Vec<usize>>,
+    at: HashMap<String, usize>,
+}
+
+impl Folders {
+    pub fn new(all: Vec<Value>) -> Self {
+        let mut kids: HashMap<String, Vec<usize>> = HashMap::new();
+        for (i, f) in all.iter().enumerate() {
+            kids.entry(text(f, "parent").to_string()).or_default().push(i);
+        }
+        let at = all.iter().enumerate().map(|(i, f)| (text(f, "id").to_string(), i)).collect();
+        Self { all, kids, at }
+    }
+
+    /// The folders below `top` in the order of the tree, each with its depth
+    /// and whether it holds others. `open` says which show what they hold.
+    pub fn below(&self, top: &str, open: impl Fn(&str) -> bool) -> Vec<(&Value, usize, bool)> {
+        let mut out = Vec::new();
+        let kids = |id: &str| self.kids.get(id).map(Vec::as_slice).unwrap_or_default();
+        let mut work: Vec<(usize, usize)> = kids(top).iter().rev().map(|i| (*i, 0)).collect();
+        while let Some((i, depth)) = work.pop() {
+            let (f, id) = (&self.all[i], text(&self.all[i], "id"));
+            let has = !kids(id).is_empty();
+            out.push((f, depth, has));
+            if has && open(id) {
+                work.extend(kids(id).iter().rev().map(|i| (*i, depth + 1)));
+            }
+        }
+        out
+    }
+
+    /// The names and identifiers from below the top to this folder.
+    pub fn path(&self, id: &str) -> Vec<(String, String)> {
+        let mut out = Vec::new();
+        let mut at = id;
+        while let Some(f) = self.at.get(at).map(|i| &self.all[*i]) {
+            if text(f, "parent").is_empty() || out.len() > self.all.len() {
+                break;
+            }
+            out.push((text(f, "name").to_string(), at.to_string()));
+            at = text(f, "parent");
+        }
+        out.reverse();
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(id: &str, kind: &str) -> Value {
+        json!({"id": id, "name": id, "kind": kind, "version": "v"})
+    }
+
+    fn folder(id: &str, names: &[&str]) -> Value {
+        json!({"id": id, "path": [], "entries": names.iter().map(|n| entry(n, if n.starts_with('d') { "folder" } else { "file" })).collect::<Vec<_>>()})
+    }
+
+    fn list(names: &[&str]) -> List {
+        let mut l = List::default();
+        l.read("", Ok(folder("top", names)));
+        l
+    }
+
+    fn names(l: &List) -> Vec<&str> {
+        l.rows.iter().map(|e| text(e, "name")).collect()
+    }
+
+    #[test]
+    fn folders_come_first_and_numbers_count() {
+        let mut l = list(&["file 10", "File 9", "dir"]);
+        assert_eq!(names(&l), ["dir", "File 9", "file 10"]);
+        l.facts.insert("File 9/v".into(), json!({"size": 1}));
+        l.facts.insert("file 10/v".into(), json!({"size": 2}));
+        l.sort_by(By::Size);
+        assert_eq!(names(&l), ["dir", "file 10", "File 9"]);
+        l.sort_by(By::Size);
+        assert_eq!(names(&l), ["dir", "File 9", "file 10"]);
+    }
+
+    #[test]
+    fn an_action_reaches_only_what_is_in_view() {
+        let mut l = list(&["a", "b"]);
+        l.search_changes();
+        l.matches(json!({"entries": [{"id": "far", "name": "far", "parent": "x", "path": "/x/far"}]}));
+        l.select(0, false, false);
+        assert_eq!(l.picked().len(), 1);
+        assert_eq!(l.parent_of(&l.picked()).as_deref(), Some("x"));
+        l.leave_search();
+        assert!(l.selected.is_empty());
+        l.select(1, false, true);
+        assert_eq!(l.picked().iter().map(|e| text(e, "id")).collect::<Vec<_>>(), ["b"]);
+        assert_eq!(l.selected.len(), 1);
+        // Another query, too, takes the selection away.
+        l.search_changes();
+        assert!(l.selected.is_empty());
+    }
+
+    #[test]
+    fn an_opened_folder_shows_nothing_of_the_one_before() {
+        let mut l = list(&["a"]);
+        l.open("other");
+        assert!(!l.ready() && l.rows.is_empty());
+        // The late answer about the folder before is not of this one.
+        l.read("top", Ok(folder("top", &["a"])));
+        assert!(!l.ready());
+        l.read("other", Err("away".into()));
+        assert_eq!((l.ready(), l.failed.as_str()), (false, "away"));
+        l.read("other", Ok(folder("other", &["b"])));
+        assert_eq!((names(&l), l.failed.as_str()), (vec!["b"], ""));
+        // A later failure keeps the rows.
+        l.read("other", Err("away".into()));
+        assert_eq!(names(&l), ["b"]);
+    }
+
+    #[test]
+    fn a_change_shows_until_a_reading_contains_it() {
+        let mut l = list(&["a", "b"]);
+        let n = l.edit(Change::Hide { ids: vec!["a".into()], to: None });
+        assert_eq!(names(&l), ["b"]);
+        // A reading that began before the change was saved keeps it hidden.
+        let early = l.saved_edits();
+        l.edit_ended(n);
+        l.drop_edits(&early);
+        l.read("top", Ok(folder("top", &["a", "b"])));
+        assert_eq!(names(&l), ["b"]);
+        l.drop_edits(&l.saved_edits());
+        l.read("top", Ok(folder("top", &["b", "c"])));
+        assert_eq!(names(&l), ["b", "c"]);
+    }
+
+    #[test]
+    fn the_first_arrow_selects_the_row_under_the_cursor() {
+        let mut l = list(&["a", "b", "c"]);
+        let press = |l: &mut List, key: &str, extend| {
+            let to = l.step(key, 1, false).unwrap();
+            l.select(to, extend, false);
+            l.picked().iter().map(|e| text(e, "id").to_string()).collect::<String>()
+        };
+        assert_eq!(press(&mut l, "down", false), "a");
+        assert_eq!(press(&mut l, "down", false), "b");
+        assert_eq!(press(&mut l, "down", true), "bc");
+        assert_eq!(press(&mut l, "down", false), "c");
+        assert_eq!(press(&mut l, "home", false), "a");
+        assert_eq!(l.step("right", 1, false), None);
+        assert_eq!(l.step("end", 1, false), Some(2));
+    }
+
+    #[test]
+    fn the_tree_of_many_folders_is_fast() {
+        let mut all = vec![json!({"id": "top", "name": "", "parent": null})];
+        all.extend((0..5000).map(|n| json!({"id": format!("f{n}"), "name": format!("n{n}"), "parent": "top"})));
+        all.push(json!({"id": "deep", "name": "deep", "parent": "f1"}));
+        let f = Folders::new(all);
+        assert_eq!(f.path("deep"), [("n1".into(), "f1".into()), ("deep".into(), "deep".into())]);
+        assert!(f.path("top").is_empty());
+        // The best of ten, since a loaded machine may stop any one of them.
+        let once = || {
+            let start = std::time::Instant::now();
+            std::hint::black_box(f.below("top", |id| id == "f1"));
+            start.elapsed()
+        };
+        let took = (0..10).map(|_| once()).min().unwrap();
+        println!("5000 folders: {took:?}");
+        assert!(took < std::time::Duration::from_millis(if cfg!(debug_assertions) { 20 } else { 2 }), "{took:?}");
+        let rows = f.below("top", |id| id == "f1");
+        assert_eq!(rows.len(), 5001);
+        assert_eq!((rows[1].2, text(rows[2].0, "id"), rows[2].1), (true, "deep", 1));
+    }
+}

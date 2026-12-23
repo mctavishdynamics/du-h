@@ -24,6 +24,7 @@ pub fn icon_path(name: &str) -> Option<&'static str> {
         "storage" => "M2.500 4c0-1 2.500-1.800 5.500-1.800s5.500.8 5.500 1.800-2.500 1.800-5.500 1.800S2.500 5 2.500 4M2.500 4v8c0 1 2.500 1.800 5.500 1.800s5.500-.8 5.500-1.800V4M2.500 8c0 1 2.500 1.800 5.500 1.800s5.500-.8 5.500-1.800",
         "vault" => "M2.500 2.500h11v10h-11zM4.500 12.500V14M11.500 12.500V14M8 5a2.500 2.500 0 1 0 0 5 2.500 2.500 0 0 0 0-5M8 7.500h.01",
         "right" => "M6 3.500 10.500 8 6 12.500",
+        "left" => "M10 3.500 5.500 8 10 12.500",
         "down" => "M3.500 6 8 10.500 12.500 6",
         "lock" => "M3.500 7h9v6.500h-9zM5.500 7V5a2.500 2.500 0 0 1 5 0v2",
         "check" => "M3 8.500l3.200 3.200L13 4.800",
@@ -57,7 +58,7 @@ pub fn button(
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<gpui::Div> {
     let label: SharedString = label.into();
-    let base = base_button(t, id, label.clone(), kind, enabled, on_click);
+    let base = frame(t, id, label.clone(), kind, enabled, on_click);
     base.child(label)
 }
 
@@ -68,12 +69,15 @@ pub fn icon_button(
     label: impl Into<SharedString>,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<gpui::Div> {
-    base_button(t, id, label.into(), Kind::Quiet, true, on_click)
+    let label: SharedString = label.into();
+    frame(t, id, label.clone(), Kind::Quiet, true, on_click)
+        .tooltip(tip(label))
         .px(px(6.))
         .child(icon(name, t.text))
 }
 
-fn base_button(
+/// A button without its content.
+pub fn frame(
     t: Theme,
     id: impl Into<ElementId>,
     label: SharedString,
@@ -115,6 +119,29 @@ fn base_button(
                 .focus_visible(move |s| s.border_color(if kind == Kind::Primary { t.text } else { t.accent }))
                 .on_click(on_click)
         })
+}
+
+/// A few words beside the pointer.
+struct Tip(SharedString);
+
+impl gpui::Render for Tip {
+    fn render(&mut self, window: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+        let t = Theme::of(window.appearance());
+        div().pt(px(6.)).pl(px(8.)).child(
+            div().max_w(px(320.)).px(px(8.)).py(px(5.)).rounded(px(6.)).border_1().border_color(t.border).bg(t.surface).shadow_md()
+                .font_family("Inter").text_size(px(12.)).line_height(px(17.)).text_color(t.text).child(self.0.clone()),
+        )
+    }
+}
+
+pub fn tip(words: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> gpui::AnyView + 'static {
+    let words = words.into();
+    move |_, cx| cx.new(|_| Tip(words.clone())).into()
+}
+
+/// Why a button cannot be used now, on hover and for assistive technology.
+pub fn unless(d: Stateful<gpui::Div>, enabled: bool, why: &'static str) -> Stateful<gpui::Div> {
+    d.when(!enabled, |d| d.aria_description(why).tooltip(tip(why)))
 }
 
 /// A choice that is on or off.
@@ -236,7 +263,10 @@ pub fn strip(t: Theme, flags: &[Flag], full: bool) -> impl IntoElement {
         flags
             .iter()
             .enumerate()
-            .map(|(i, f)| glyph(t, i, f.mark, full, if full { 13. } else { 10. })),
+            .map(|(i, f)| {
+                let words = format!("{}: {}. {}", f.name, f.mark.word(), f.text);
+                div().id(("mark", i)).flex_none().tooltip(tip(words)).child(glyph(t, i, f.mark, full, if full { 13. } else { 10. }))
+            }),
     )
 }
 

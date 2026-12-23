@@ -29,6 +29,9 @@ fn c(hex: u32) -> Hsla {
 
 impl Theme {
     pub fn of(appearance: WindowAppearance) -> Self {
+        // For pictures of a build under development.
+        #[cfg(debug_assertions)]
+        let appearance = if std::env::var_os("DRIVE_DARK").is_some() { WindowAppearance::Dark } else { appearance };
         match appearance {
             WindowAppearance::Dark | WindowAppearance::VibrantDark => Self {
                 background: c(0x161615),
