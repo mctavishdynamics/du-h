@@ -1636,11 +1636,94 @@
       "after": [
         "service-api"
       ],
-      "state": "check",
-      "seen": {},
-      "adopted": {},
+      "state": "adopted",
+      "seen": {
+        "crates/drive-service/src/auth.rs": "7ba5cb68e23e363d",
+        "crates/drive-service/src/catalog.rs": "cc82a06b6ca2ff83",
+        "crates/drive-service/src/config.rs": "a0952bf9f762cb39",
+        "crates/drive-service/src/lib.rs": "e5098b0924792c32",
+        "crates/drive-service/src/main.rs": "47f4a20ea689adcf",
+        "crates/drive-service/src/storage.rs": "02df05b3e60124ab",
+        "crates/drive-service/src/web.rs": "2391132d0732cfde"
+      },
+      "adopted": {
+        "spec/operations/ServiceConfiguration.pi#ServiceConfiguration": {
+          "places": [
+            {
+              "path": "crates/drive-service/src/config.rs",
+              "symbol": "Config"
+            },
+            {
+              "path": "crates/drive-service/src/config.rs",
+              "symbol": "Config::load"
+            },
+            {
+              "path": "crates/drive-service/src/config.rs"
+            },
+            {
+              "path": "crates/drive-service/src/main.rs",
+              "symbol": "main"
+            },
+            {
+              "path": "crates/drive-service/src/config.rs",
+              "symbol": "Identity"
+            },
+            {
+              "path": "crates/drive-service/src/config.rs",
+              "symbol": "Web"
+            },
+            {
+              "path": "crates/drive-service/src/config.rs",
+              "symbol": "Alerts"
+            },
+            {
+              "path": "crates/drive-service/src/config.rs",
+              "symbol": "Target"
+            },
+            {
+              "path": "crates/drive-service/src/catalog.rs",
+              "symbol": "create_vault"
+            },
+            {
+              "path": "crates/drive-service/src/auth.rs"
+            },
+            {
+              "path": "crates/drive-service/src/web.rs",
+              "symbol": "redirect_uri"
+            },
+            {
+              "path": "crates/drive-service/src/storage.rs",
+              "symbol": "open"
+            },
+            {
+              "path": "crates/drive-service/src/config.rs",
+              "symbol": "Limits"
+            },
+            {
+              "path": "crates/drive-service/src/config.rs"
+            },
+            {
+              "path": "crates/drive-service/src/lib.rs",
+              "symbol": "start"
+            },
+            {
+              "path": "crates/drive-service/src/config.rs",
+              "symbol": "Secret::value"
+            },
+            {
+              "path": "crates/drive-service/src/config.rs",
+              "symbol": "Secret"
+            },
+            {
+              "path": "crates/drive-service/src/web.rs",
+              "symbol": "exchange"
+            }
+          ],
+          "ground": "crates/drive-service/src/config.rs `Config` by the terms alerts, database, defaults, identity, limits, listen, listens, secret, secrets, target, targets, web"
+        }
+      },
       "note": "",
-      "omitted": "",
+      "omitted": "Left out of Storage adapters and service configuration on purpose: the names of the settings, of the target kinds and of the section headings in the configuration file; the wording of every diagnostic, such as a configuration that cannot be read or does not parse, one that names no target, one whose first target is a replica, one whose targets share an identifier, and a secret file that cannot be read; the internal shapes Config, Alerts, Web, Secret, Identity, Target and Limits, the untagged form of a secret and the kind tag of a target; the default of openid for the scopes and the ten minutes of a pairing request, which AccessControl.webSignIn and DevicePairing already state; the timeout of the HTTP client that asks the identity provider; the log filter, the database pool and other tuning of the connection. The public address is stated with the browser client alone, because the service has no other place for it, and q61 records whether the backup destinations belong to this file. The three questions q58, q59 and q60 keep StorageAdapter from being adopted, q61 keeps Installation, and q62 keeps StorageTargets; q55 also still names Installation.",
       "covered": [
         "spec/protocol/StorageAdapter.pi#StorageAdapter",
         "spec/storage/StorageTargets.pi#StorageTargets",
@@ -4179,6 +4262,102 @@
       ],
       "difference": true,
       "at": "2026-12-23T21:28:26Z",
+      "fix": false,
+      "fixed": ""
+    },
+    {
+      "id": "q58",
+      "area": "service-storage",
+      "text": "StorageAdapter.localDisk says that a server-local target writes a temporary file in the same directory, syncs it, renames it into place, and syncs the directory, and the description builds the adapter on Apache object_store for S3 and local files. The code links the synced temporary file into place with a hard link instead of renaming it, so an existing key can never be replaced, then removes the temporary file and syncs the directory; it also reads the key first and reports the object as existing when the bytes are the same and as a conflict when they differ. Local files use the standard library (std::fs), and object_store is used for S3 only. The link is what keeps the rule that nothing overwrites a published object: a rename would replace an object that is already there. Which is right?",
+      "evidence": "crates/drive-service/src/storage.rs:183 write_new_file (read first, temporary file .tmp-<random> in the same directory, sync_all, hard_link into place, AlreadyExists returns Existing, remove temp, sync_dir); crates/drive-service/src/storage.rs:211 fs::hard_link; crates/drive-service/src/storage.rs:155 LocalDisk over std::fs; crates/drive-service/src/storage.rs:124 AmazonS3Builder; spec/protocol/StorageAdapter.pi:2; spec/protocol/StorageAdapter.pi:29",
+      "options": [
+        "StorageAdapter is right: a server-local target renames the synced temporary file into place and syncs the directory, and the interface is built on Apache object_store for local files too. The adapter gains a step that never replaces a published object and uses object_store for local files.",
+        "The code is right: the synced temporary file is linked into place, so a key that already exists is never replaced, and the same bytes are a success while other bytes are a conflict. Local files use the standard library and object_store serves S3 only. StorageAdapter states the link and the comparison instead of a rename.",
+        "Both: the interface serves S3 through object_store and local files through the standard library, and the local step keeps the explicit sync and link that the fault tests exercise, while the wording of the declaration drops the crate for local files and keeps the requirement that nothing overwrites a published object."
+      ],
+      "answer": null,
+      "weight": "risk",
+      "declarations": [
+        "StorageAdapter"
+      ],
+      "difference": true,
+      "at": "2026-12-23T21:32:00Z",
+      "fix": false,
+      "fixed": ""
+    },
+    {
+      "id": "q59",
+      "area": "service-storage",
+      "text": "StorageAdapter.operations.stat says that stat returns the length, the provider version and the checksum where available, and StorageTargets.capabilities says that a target without provider checksums is verified by read back. The code returns the length and the provider version only, and every verification reads the object back: a write is checked by reading the object again within its length and comparing the length and the digest, and the target check compares each object's digest the same way. No provider checksum is read or compared, so the safe path of read back is the only path. Which is right?",
+      "evidence": "crates/drive-service/src/storage.rs:54 ObjectStat carries length and version only; crates/drive-service/src/storage.rs:95 verify_read_back reads the object back within the length and compares the length and Digest::of; crates/drive-service/src/check.rs:224 the target check compares a read-back digest; spec/protocol/StorageAdapter.pi:12; spec/storage/StorageTargets.pi:27",
+      "options": [
+        "The declarations are right: stat returns the checksum that the provider reports where it reports one, and verification uses the provider checksum when it exists and reads back only when it does not.",
+        "The code is right: stat returns the length and the provider version, and every verification is a read back of the object against its length and digest. StorageAdapter drops the checksum from stat."
+      ],
+      "answer": null,
+      "weight": "choice",
+      "declarations": [
+        "StorageAdapter"
+      ],
+      "difference": true,
+      "at": "2026-12-23T21:32:10Z",
+      "fix": false,
+      "fixed": ""
+    },
+    {
+      "id": "q60",
+      "area": "service-storage",
+      "text": "StorageAdapter.operations.deleteExactReplica says that it deletes one object at one locator and provider version, only for an executed deletion plan. The code carries the provider version as a parameter and ignores it in both adapters: the local adapter removes the file, and the S3 adapter deletes the key without naming a version. Every caller passes no version, in the target check, in staging cleanup, in the replication repair and in the execution of a deletion plan, so a provider version that the plan names is never pinned at the provider. Which is right?",
+      "evidence": "crates/drive-service/src/storage.rs:91 the version parameter; crates/drive-service/src/storage.rs:355 LocalDisk deletes the path and ignores the version; crates/drive-service/src/storage.rs:547 S3Target calls store.delete without a version; crates/drive-service/src/check.rs:204, check.rs:254, check.rs:269; crates/drive-service/src/gc.rs:474, gc.rs:602; crates/drive-service/src/replicate.rs:403; spec/protocol/StorageAdapter.pi:22",
+      "options": [
+        "StorageAdapter is right: an exact deletion names the provider version, and a target with versions deletes that version only. The adapters and the callers pass the version the plan records.",
+        "The code is right: a deletion removes the key at its locator, and a provider version is never pinned. StorageAdapter states that deleteExactReplica deletes the object at one locator and key, and that a provider version belongs to the provider and its retention rules."
+      ],
+      "answer": null,
+      "weight": "risk",
+      "declarations": [
+        "StorageAdapter"
+      ],
+      "difference": true,
+      "at": "2026-12-23T21:32:13Z",
+      "fix": false,
+      "fixed": ""
+    },
+    {
+      "id": "q61",
+      "area": "service-storage",
+      "text": "Installation.configuration says that one configuration file holds, with the other settings, the backup destinations. The configuration file of the service has no backup setting. The backups run in their own container, which takes the destination of the second copy and the public key as environment variables of the deployment file (BACKUP_REMOTE, BACKUP_RECIPIENT), so the operator writes two files, the configuration of the service and the environment of the deployment. Which is right?",
+      "evidence": "crates/drive-service/src/config.rs:10 Config has listen, database, identity, targets, limits, web and alerts and no backup setting; deploy/backup/backup.sh:16 recipient and remote from BACKUP_RECIPIENT and BACKUP_REMOTE; deploy/README.md:94 the backup variables in deploy/.env; deploy/README.md:115 deploy/.env, deploy/service.toml and deploy/secrets are kept together; spec/operations/Installation.pi:19",
+      "options": [
+        "Installation is right: the one configuration file of the deployment names the backup destinations too, and the backup program reads them from it instead of from its environment.",
+        "The code is right: the service's configuration file holds the settings of ServiceConfiguration, and the deployment names the database backup destination, its key and its second place in the deployment's own files. Installation says that the deployment's configuration, not one file of the service, carries the backup destinations."
+      ],
+      "answer": null,
+      "weight": "choice",
+      "declarations": [
+        "Installation"
+      ],
+      "difference": true,
+      "at": "2026-12-23T21:32:15Z",
+      "fix": false,
+      "fixed": ""
+    },
+    {
+      "id": "q62",
+      "area": "service-storage",
+      "text": "StorageTargets.fields describes each storage target as a record with an availability (active, read-only, draining or retired), capacity limits in bytes and objects, and a capability report, and StorageTargets.capabilities says that each capability is a flag with the date it was tested. The code has no target record of that kind. A target exists only as an entry of the configuration file of the service, with an identifier, a kind, an endpoint or root, a bucket and prefix, credentials and a flag that marks it as a replica; the only capability the configuration names is whether the provider refuses a write to an existing key, which the operator states. The database keeps per target only its answers and errors, its last complete check, the copies it holds and the replica progress. No provider contract report, availability, capacity limit or tested date is produced or stored. Which is right?",
+      "evidence": "crates/drive-service/src/config.rs:111 Target (id, root, replica; id, endpoint, region, bucket, prefix, credentials, conditional_writes, replica); crates/drive-service/src/db.rs:147 replica_progress, db.rs:164 replicas, db.rs:175 target_checks, db.rs:187 target_health are the only per-target rows; crates/drive-service/src/lib.rs:162 start builds the targets, the replicas and the recovery roots from the configuration; crates/drive-service/src/transfer.rs:79 no target qualifies for direct transfers; spec/storage/StorageTargets.pi:9; spec/storage/StorageTargets.pi:22",
+      "options": [
+        "StorageTargets is right: each target has a stored record with its availability, its capacity limits and a capability report from the provider contract tests, and the optional routes and placement decisions follow the tested flags. The service gains the target records and the report.",
+        "The code is right: targets come from the configuration of the service, availability and capacity are not recorded per target, and the one capability that the service needs is stated by the operator. StorageTargets drops the record with availability, capacity limits and the capability report, and says that a target is an entry of ServiceConfiguration, that its capabilities are flags of that entry, and that the provider contract tests are a qualification activity outside the running service."
+      ],
+      "answer": null,
+      "weight": "defect",
+      "declarations": [
+        "StorageTargets"
+      ],
+      "difference": true,
+      "at": "2026-12-23T21:32:18Z",
       "fix": false,
       "fixed": ""
     }

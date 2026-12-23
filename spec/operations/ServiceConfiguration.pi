@@ -1,0 +1,90 @@
+from ../keys/DevicePairing import DevicePairing
+from ../media/ProcessingJobs import ProcessingJobs
+from ../protocol/StorageAdapter import StorageAdapter
+from ../storage/Replication import Replication
+from ../storage/RetentionDefaults import RetentionDefaults
+from ../storage/StorageTargets import StorageTargets
+from ../transfer/TransferDefaults import TransferDefaults
+from ../trust/AccessControl import AccessControl
+from ../web/WebApp import WebApp
+from ./Observability import Observability
+
+export anchor ServiceConfiguration:
+    description:
+        The one file that configures a deployment of the service: where it
+        listens, its database, its identity provider, its storage targets, its
+        limits, the browser client that it delivers and where it tells the
+        owner.
+    file:
+        - The operator writes one TOML file.
+        - A setting that the service does not know is an error, so that a
+            misspelt setting never becomes a silent default.
+    settings:
+        listen: The address that the service listens on, behind the TLS proxy.
+        database: The PostgreSQL connection string.
+        identityProvider:
+            - The OpenID Connect provider that signs account sessions: its
+                issuer, the audience of the access tokens of the desktop, the
+                client identifier of the desktop when the deployment has one,
+                and optionally the address of its signing keys, which replaces
+                the one in its discovery document. @{AccessControl} states how
+                the service verifies a token with them.
+            - The owner account of the deployment, by its subject at the
+                provider. Only that account creates vaults, and another account
+                that asks for one is refused with accountDenied. Without a named
+                owner, any account that signs in creates vaults.
+        targets:
+            - The storage targets of @{StorageTargets}, in order. The first is
+                the primary target of objects.
+            - Each target is a directory on the server with its root directory,
+                or an S3-compatible bucket with its endpoint, region, bucket, an
+                optional prefix and its credentials.
+            - A target is marked as a replica when it never counts as a recovery
+                root of publication, as @{Replication} states.
+            - An S3-compatible target states whether its provider refuses a
+                write to an existing key. Without that capability the adapter of
+                @{StorageAdapter} checks the key first.
+        limits:
+            - Settings that replace the starting defaults of the declarations
+                that own them: the lifetime of a reservation, the grace of a
+                paused upload and the transfer budget of the relay of
+                @{TransferDefaults}; the deletion grace and the abandoned
+                staging period of @{RetentionDefaults}; the lifetime of a
+                pairing request of @{DevicePairing}; and the idle and absolute
+                lifetimes of a web session of @{AccessControl}.
+            - The other settings are the bytes that one vault may store, how far
+                the time of a device signature may be from the arrival of its
+                request, the pending pairing requests that one vault may hold,
+                and the lifetime of a job lease of @{ProcessingJobs}.
+            - Without a value, the quota of a vault is 1099511627776 bytes, a
+                signature time may differ from the arrival by 300 seconds, a
+                vault holds 8 pending pairing requests, and a job lease lives 60
+                seconds.
+        webClient:
+            - The browser client of @{WebApp}, when the service delivers it: the
+                folder of the built assets, the public address of the deployment
+                as a browser sees it, the client identifier of the service at
+                the identity provider, the client secret of a confidential
+                client when there is one, and the scopes that a sign-in asks
+                for.
+            - The identity provider allows the callback of the service under the
+                public address as a redirect.
+            - A deployment that delivers no browser client names no public
+                address.
+        alerts:
+            - Where the service tells the owner what needs attention, as
+                @{Observability} states: the address of the channel, and how
+                long a problem must last before it becomes a message.
+            - The address is a secret. Without this setting the service sends no
+                message.
+    secrets:
+        - A secret is the content of a secret file that the configuration names,
+            or a value written in the file itself for a development deployment.
+            Whitespace around the content of a secret file does not count.
+        - The connection string of the database, the credentials of the storage
+            targets, the client secret of the web client and the address of the
+            alerts are secrets.
+    rules:
+        - The service refuses to start when the configuration names no storage
+            target, when the first target is marked as a replica, or when two
+            targets have the same identifier, and it says which.

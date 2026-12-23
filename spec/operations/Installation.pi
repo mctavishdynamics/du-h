@@ -1,5 +1,5 @@
-from ../storage/StorageTargets import StorageTargets
 from ./Observability import Observability
+from ./ServiceConfiguration import ServiceConfiguration
 
 export anchor Installation:
     description:
@@ -16,9 +16,8 @@ export anchor Installation:
             each target, and answers that it is unavailable when one of them
             fails.
     configuration:
-        - One configuration file with the public address, the identity provider,
-            the storage targets of @{StorageTargets}, quotas and the backup
-            destinations. Secrets come from separate secret files.
+        - One configuration file with the settings of @{ServiceConfiguration}
+            and the backup destinations.
         - No part of the service needs a client's or worker's keys to start.
     commands:
         - The same program runs the service and two operator commands, each with
