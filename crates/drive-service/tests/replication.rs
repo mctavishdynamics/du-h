@@ -12,6 +12,7 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 use common::*;
+use drive_archive::Id;
 use drive_protocol as wire;
 
 fn coverage(w: &World, session: &drive_client::Session) -> wire::Coverage {
@@ -226,4 +227,220 @@ fn a_frozen_mirror_restores_only_covered_history_and_converges() {
     wait_covered(&w, &session, "mirror");
     let (out, _) = restore_from_s3(&w, &s3, &kit, "s3://mirror");
     assert_eq!(fs::read(out.join("later.bin")).unwrap(), later);
+}
+
+/// Runs the check of one target as the owner does, with the service
+/// stopped. Returns its exit code and what it said.
+fn check_target(w: &World, id: &str) -> (i32, String) {
+    let out = Command::new(env!("CARGO_BIN_EXE_drive-service"))
+        .arg("--config")
+        .arg(&w.service.config)
+        .args(["check-target", id])
+        .env("RUST_LOG", "warn")
+        .output()
+        .unwrap();
+    (
+        out.status.code().unwrap_or(-1),
+        format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        ),
+    )
+}
+
+fn sql(w: &World, text: &str) {
+    w._rt.block_on(async {
+        let db = sqlx::PgPool::connect(&w.db).await.unwrap();
+        sqlx::raw_sql(sqlx::AssertSqlSafe(text.to_string()))
+            .execute(&db)
+            .await
+            .unwrap();
+    });
+}
+
+/// The stored files below a root, without the temporary ones.
+fn files_below(root: &Path) -> std::collections::BTreeMap<String, Vec<u8>> {
+    let mut out = std::collections::BTreeMap::new();
+    for d in walk_dirs(root) {
+        for f in fs::read_dir(&d).unwrap().flatten() {
+            let name = f
+                .path()
+                .strip_prefix(root)
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .to_string();
+            if f.file_type().unwrap().is_file() && name.starts_with("archive/") {
+                out.insert(name, fs::read(f.path()).unwrap());
+            }
+        }
+    }
+    out
+}
+
+/// Puts a derivative on the primary, as a worker's result is stored.
+fn plant_derivative(w: &World, vault: Id, version: Id, bytes: &[u8]) -> String {
+    let key = drive_archive::layout::new_sidecar_key(&vault, &version);
+    let path = w.target.join(&key);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, bytes).unwrap();
+    sql(
+        w,
+        &format!(
+            "INSERT INTO sidecars (vault_id, digest, source_version, record_key, signer_device, signer_key) \
+             VALUES ('\\x{}', '\\x{}', '\\x{}', '{key}', '\\x00', '\\x00')",
+            vault.hex(),
+            drive_archive::Digest::of(bytes).hex(),
+            version.hex()
+        ),
+    );
+    key
+}
+
+fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !done() {
+        assert!(Instant::now() < deadline, "timed out: {what}");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+#[test]
+fn a_check_repairs_a_target_and_a_replica_becomes_the_primary() {
+    let tmp = tempfile::tempdir().unwrap();
+    let Some(s3) = S3Server::start(tmp.path()) else {
+        eprintln!("skipped: DRIVE_TEST_S3FS is not set");
+        return;
+    };
+    let Some(mut w) = World::with_targets(&s3.target("bucket", "bucket", "", true)) else {
+        eprintln!("skipped: DRIVE_TEST_DATABASE_URL is not set");
+        return;
+    };
+    let (mut session, kit, vault) = new_vault(&w);
+    let big = sample(3 * 1024 * 1024 + 99, "big");
+    add_file(&mut session, "big.bin", &big);
+    add_file(&mut session, "note.txt", b"before the move");
+    let (kept, purged) = (Id::random(), Id::random());
+    let kept_key = plant_derivative(&w, vault, kept, b"a preview that stays");
+    let purged_key = plant_derivative(&w, vault, purged, b"a preview of a purged version");
+    let bucket = s3.root.join("bucket");
+    wait_covered(&w, &session, "bucket");
+    wait_for("derivatives reach the replica", || {
+        bucket.join(&kept_key).exists() && bucket.join(&purged_key).exists()
+    });
+    // A purge takes a derivative away from every target.
+    device_store(&w, &session)
+        .drop_derivatives(vault, &[purged])
+        .unwrap();
+    assert!(!w.target.join(&purged_key).exists());
+    assert!(!bucket.join(&purged_key).exists());
+
+    // Damage of three kinds on the replica is found and repaired.
+    w.service.stop();
+    let good = files_below(&w.target);
+    assert_eq!(files_below(&bucket), good);
+    let objects: Vec<&String> = good
+        .keys()
+        .filter(|k| k.starts_with("archive/objects/"))
+        .collect();
+    assert!(objects.len() >= 2);
+    fs::remove_file(bucket.join(objects[0])).unwrap();
+    let mut bytes = good[objects[1]].clone();
+    bytes[0] ^= 1;
+    fs::write(bucket.join(objects[1]), &bytes).unwrap();
+    fs::write(bucket.join(&kept_key), b"short").unwrap();
+    let (code, said) = check_target(&w, "bucket");
+    assert_eq!(code, 0, "{said}");
+    assert!(
+        said.contains("1 copied, 2 repaired, 0 lost"),
+        "the check said: {said}"
+    );
+    assert_eq!(files_below(&bucket), good);
+    let (_, said) = check_target(&w, "bucket");
+    assert!(said.contains("0 copied, 0 repaired, 0 lost"), "{said}");
+
+    // What no target has is a loss, not a success, and nothing is touched.
+    for root in [&w.target, &bucket] {
+        fs::write(root.join(objects[1]), &bytes).unwrap();
+    }
+    let (code, said) = check_target(&w, "bucket");
+    assert_eq!(code, 1, "{said}");
+    assert!(said.contains("1 lost"), "{said}");
+    assert_eq!(fs::read(bucket.join(objects[1])).unwrap(), bytes);
+    // While the other target cannot be read, nothing is called lost.
+    let other = w.target.join(objects[1]);
+    fs::set_permissions(&other, fs::Permissions::from_mode(0o000)).unwrap();
+    let (code, said) = check_target(&w, "bucket");
+    assert_eq!(code, 1, "{said}");
+    assert!(!said.contains("lost"), "{said}");
+    fs::set_permissions(&other, fs::Permissions::from_mode(0o644)).unwrap();
+    for root in [&w.target, &bucket] {
+        fs::write(root.join(objects[1]), &good[objects[1]]).unwrap();
+    }
+    assert_eq!(check_target(&w, "bucket").0, 0);
+    assert_eq!(check_target(&w, "nowhere").0, 1);
+
+    // The bucket becomes the primary, a second bucket its replica, and the
+    // former primary leaves the configuration with its files untouched.
+    let config = fs::read_to_string(&w.service.config).unwrap();
+    let from = config.find("[[targets]]").unwrap();
+    let to = config.find("\n[limits]").unwrap();
+    fs::write(
+        &w.service.config,
+        format!(
+            "{}{}\n{}{}",
+            &config[..from],
+            s3.target("bucket", "bucket", "", false),
+            s3.target("second", "second", "", true),
+            &config[to..]
+        ),
+    )
+    .unwrap();
+    w.service.restart("");
+    add_file(&mut session, "after.txt", b"after the move");
+    assert_eq!(
+        files_below(&w.target),
+        good,
+        "the old files stay as they were"
+    );
+    let c = wait_covered(&w, &session, "second");
+    assert_eq!(target(&c, "bucket").role, "primary");
+    assert!(c.targets.iter().all(|t| t.target_id != "local-1"));
+    let second = s3.root.join("second");
+    wait_for("the second bucket has everything", || {
+        files_below(&second) == files_below(&bucket)
+    });
+
+    // Without the old files, each bucket alone restores everything.
+    fs::remove_dir_all(&w.target).unwrap();
+    for source in ["s3://bucket", "s3://second"] {
+        let (out, _) = restore_from_s3(&w, &s3, &kit, source);
+        assert_eq!(fs::read(out.join("big.bin")).unwrap(), big);
+        assert_eq!(fs::read(out.join("note.txt")).unwrap(), b"before the move");
+        assert_eq!(fs::read(out.join("after.txt")).unwrap(), b"after the move");
+    }
+}
+
+#[test]
+fn an_emptied_target_is_reported_and_not_filled_again() {
+    let Some(mut w) = World::new() else {
+        eprintln!("skipped: DRIVE_TEST_DATABASE_URL is not set");
+        return;
+    };
+    let (mut session, _kit, _vault) = new_vault(&w);
+    add_file(&mut session, "note.txt", b"a note");
+    w.service.stop();
+    sql(&w, "DELETE FROM target_checks");
+    // The disk is not mounted: an empty folder is in its place.
+    let aside = w.dir.path().join("aside");
+    fs::rename(&w.target, &aside).unwrap();
+    fs::create_dir(&w.target).unwrap();
+    w.service.restart("");
+    wait_for("the report of the empty target", || {
+        fs::read_to_string(&w.service.log)
+            .unwrap()
+            .contains("shows none of its objects")
+    });
+    assert!(files_below(&w.target).is_empty());
 }

@@ -608,12 +608,12 @@ async fn delete_sidecars(
     rows: &[sqlx::postgres::PgRow],
 ) -> Result<()> {
     for r in rows {
-        // The object first: a stop in between is repeated by the next call.
-        state
-            .primary()
-            .delete_exact_replica(&r.get::<String, _>(1), None)
-            .await
-            .map_err(|e| Problem::unavailable("targetUnavailable", e.to_string(), 5))?;
+        // The copies first: a stop in between is repeated by the next call.
+        for target in &state.targets {
+            crate::replicate::forget(state, target.as_ref(), &r.get::<String, _>(1))
+                .await
+                .map_err(|e| Problem::unavailable("targetUnavailable", e, 5))?;
+        }
         sqlx::query("DELETE FROM sidecars WHERE vault_id = $1 AND digest = $2")
             .bind(vault.0.as_slice())
             .bind(r.get::<Vec<u8>, _>(0))

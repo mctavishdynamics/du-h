@@ -11,6 +11,19 @@ How ciphertext and recovery records are copied and moved between targets and fai
 - Restoration is tested with the whole primary location missing.
 - The first target is the primary: the relay stores objects and manifests there, and every recovery root receives each revision before it is visible. Every other target then receives, in revision order and after visibility, the objects and manifests that each revision references, then its record, each verified by a read back. Its coverage is the highest revision copied this way.
 - A target marked as a replica is not a recovery root of publication: publication never waits for it, and it receives a revision only after the revision's objects.
+- Derivatives are copied to every target too, outside the revision order. A purge deletes them at every target.
+
+## Check
+
+- Every target is checked as a whole when it is new and then every seven days. Each object and record that the service knows is read there and compared with its digest.
+- What is missing or damaged is written again from a target that has the right bytes and is read back. What a purge deleted is never written again.
+- When no target has the right bytes, the check reports the loss and changes nothing.
+- A target that had objects and now shows none of them is reported and not filled again by itself, since it can be a disk that is not mounted.
+
+## Primary
+
+- Another target becomes the primary when it is written first in the configuration. Before that, with the service stopped, a check of that target brings it up to date and ends without a loss.
+- The former primary can stay as a replica or leave the configuration. The service never deletes its files when it leaves.
 
 ## Move
 

@@ -52,3 +52,18 @@ A login link when no passkey works, valid once for an hour:
 ```sh
 docker exec duh-duh-id-1 /app/pocket-id one-time-access-token <user>
 ```
+
+## Changing the main storage
+
+The first `[[targets]]` in `service.toml` is the main storage; the others are copies of it.
+The service compares every target with its records once a week and repairs what is missing
+or damaged. To make a copy the main storage, stop the service, check that copy, and
+continue only if it ends with `0 lost`:
+
+```sh
+docker compose stop duh-service
+docker compose run --rm duh-service --config /etc/drive/service.toml check-target ID
+```
+
+Then put its table first in `service.toml`, without `replica = true`, and run
+`docker compose up -d`. A target that you take out keeps its files.

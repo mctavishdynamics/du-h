@@ -1,0 +1,352 @@
+//! The check of a whole target: every object and record that the database
+//! knows is read there and compared with its digest. What is missing or
+//! damaged is written again from a target that has the right bytes. The
+//! service checks every target in turn, and `drive-service check-target`
+//! does it at once, for example before that target becomes the primary.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use drive_archive::{layout, Digest, Id};
+use sqlx::Row;
+use tokio::task::JoinSet;
+
+use crate::replicate::{read_source, Item, RECORD_LIMIT};
+use crate::storage::{verify_read_back, StorageAdapter, StorageError};
+use crate::{AppState, SharedState};
+
+type Res<T> = std::result::Result<T, String>;
+
+const EVERY_DAYS: f64 = 7.0;
+/// Each item is in memory, whole, up to twice.
+const AT_ONCE: usize = 4;
+
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Report {
+    pub checked: u64,
+    /// Written because it was not there.
+    pub copied: u64,
+    /// Written again because the bytes were wrong.
+    pub repaired: u64,
+    /// No target has the right bytes.
+    pub lost: Vec<String>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Object,
+    Record,
+    Derivative,
+}
+
+enum Found {
+    Good,
+    Copied,
+    Repaired,
+    Lost,
+    /// It was deleted meanwhile.
+    Unwanted,
+}
+
+fn e(x: impl std::fmt::Display) -> String {
+    x.to_string()
+}
+
+/// Everything that belongs on a target. A target other than the primary has
+/// the revisions that it covers and no later one, since a revision record
+/// there promises its objects.
+async fn items(state: &AppState, target: &str, primary: bool) -> Res<Vec<(Id, Kind, Item)>> {
+    let mut out = Vec::new();
+    let rows = sqlx::query(
+        "SELECT s.vault_id, c.object_id, c.length, c.digest FROM receipts c \
+         JOIN upload_sessions s ON s.session_id = c.session_id \
+         WHERE NOT EXISTS (SELECT 1 FROM staging_removed r WHERE r.object_id = c.object_id)",
+    )
+    .fetch_all(&state.db)
+    .await
+    .map_err(e)?;
+    for r in rows {
+        let vault = Id::from_slice(&r.get::<Vec<u8>, _>(0)).map_err(e)?;
+        let object = Id::from_slice(&r.get::<Vec<u8>, _>(1)).map_err(e)?;
+        out.push((
+            vault,
+            Kind::Object,
+            Item {
+                key: layout::object_key(&vault, &object),
+                length: Some(r.get::<i64, _>(2) as u64),
+                digest: Digest::from_slice(&r.get::<Vec<u8>, _>(3)).map_err(e)?,
+            },
+        ));
+    }
+    let rows = sqlx::query(
+        "WITH upto AS (SELECT v.vault_id, CASE WHEN $2 THEN 9223372036854775807 ELSE \
+           coalesce((SELECT covered FROM replica_progress p \
+             WHERE p.vault_id = v.vault_id AND p.target_id = $1), 0) END AS n FROM vaults v) \
+         SELECT vault_id, record_key, digest, false FROM manifests \
+         UNION ALL SELECT vault_id, record_key, digest, true FROM sidecars \
+         UNION ALL SELECT r.vault_id, r.record_key, r.digest, false FROM revisions r \
+           JOIN upto u ON u.vault_id = r.vault_id WHERE r.state = 'visible' AND r.number <= u.n \
+         UNION ALL SELECT x.vault_id, x.record_key, x.digest, false FROM extra_records x \
+           JOIN upto u ON u.vault_id = x.vault_id WHERE x.number <= u.n",
+    )
+    .bind(target)
+    .bind(primary)
+    .fetch_all(&state.db)
+    .await
+    .map_err(e)?;
+    for r in rows {
+        out.push((
+            Id::from_slice(&r.get::<Vec<u8>, _>(0)).map_err(e)?,
+            if r.get(3) {
+                Kind::Derivative
+            } else {
+                Kind::Record
+            },
+            Item {
+                key: r.get(1),
+                length: None,
+                digest: Digest::from_slice(&r.get::<Vec<u8>, _>(2)).map_err(e)?,
+            },
+        ));
+    }
+    let rows = sqlx::query("SELECT vault_id, bootstrap_digest FROM vaults")
+        .fetch_all(&state.db)
+        .await
+        .map_err(e)?;
+    for r in rows {
+        let vault = Id::from_slice(&r.get::<Vec<u8>, _>(0)).map_err(e)?;
+        out.push((
+            vault,
+            Kind::Record,
+            Item {
+                key: layout::bootstrap_key(&vault),
+                length: None,
+                digest: Digest::from_slice(&r.get::<Vec<u8>, _>(1)).map_err(e)?,
+            },
+        ));
+    }
+    Ok(out)
+}
+
+/// False for what a plan, the cleanup or a purge deleted. It waits for a
+/// plan that is at work, which logs a deletion only after doing it.
+async fn wanted(state: &AppState, vault: Id, kind: Kind, item: &Item) -> Res<bool> {
+    if kind == Kind::Record {
+        return Ok(true);
+    }
+    if kind == Kind::Derivative {
+        let n: i64 = sqlx::query_scalar("SELECT count(*) FROM sidecars WHERE record_key = $1")
+            .bind(&item.key)
+            .fetch_one(&state.db)
+            .await
+            .map_err(e)?;
+        return Ok(n > 0);
+    }
+    loop {
+        let busy: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM deletion_plans WHERE vault_id = $1 AND state = 'executing' \
+             AND lease_until > now()",
+        )
+        .bind(vault.0.as_slice())
+        .fetch_one(&state.db)
+        .await
+        .map_err(e)?;
+        if busy == 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    let removed: i64 = sqlx::query_scalar("SELECT count(*) FROM staging_removed WHERE key = $1")
+        .bind(&item.key)
+        .fetch_one(&state.db)
+        .await
+        .map_err(e)?;
+    Ok(removed == 0 && !crate::gc::deleted_by_plan(state, &item.key).await?)
+}
+
+async fn check_item(
+    state: &AppState,
+    target: &dyn StorageAdapter,
+    vault: Id,
+    kind: Kind,
+    item: &Item,
+) -> Res<Found> {
+    let tid = target.target_id();
+    let at = |x: StorageError| format!("target {tid}: {}: {x}", item.key);
+    let there = match target
+        .read(&item.key, item.length.unwrap_or(RECORD_LIMIT))
+        .await
+    {
+        Ok(Some(b)) if Digest::of(&b) == item.digest => return Ok(Found::Good),
+        // Other bytes, or more of them than the object has.
+        Ok(Some(_)) | Err(StorageError::Conflict(_)) => true,
+        Ok(None) => false,
+        Err(x) => return Err(at(x)),
+    };
+    if !wanted(state, vault, kind, item).await? {
+        return Ok(Found::Unwanted);
+    }
+    let Ok(bytes) = read_source(state, tid, item).await else {
+        // A target that is away may have it: that is no loss.
+        for t in state.targets.iter().filter(|t| t.target_id() != tid) {
+            match t.read(&item.key, item.length.unwrap_or(RECORD_LIMIT)).await {
+                Ok(_) | Err(StorageError::Conflict(_)) => {}
+                Err(x) => return Err(format!("target {}: {}: {x}", t.target_id(), item.key)),
+            }
+        }
+        // A purge may have been faster than the search.
+        return Ok(if wanted(state, vault, kind, item).await? {
+            Found::Lost
+        } else {
+            Found::Unwanted
+        });
+    };
+    if there {
+        target
+            .delete_exact_replica(&item.key, None)
+            .await
+            .map_err(at)?;
+    }
+    let length = bytes.len() as u64;
+    target.write_new(&item.key, bytes).await.map_err(at)?;
+    if !verify_read_back(target, &item.key, length, &item.digest)
+        .await
+        .map_err(at)?
+    {
+        return Err(format!("target {tid}: {} did not read back", item.key));
+    }
+    // Never bring back what was deleted while this ran.
+    if !wanted(state, vault, kind, item).await? {
+        target
+            .delete_exact_replica(&item.key, None)
+            .await
+            .map_err(at)?;
+        return Ok(Found::Unwanted);
+    }
+    Ok(if there {
+        Found::Repaired
+    } else {
+        Found::Copied
+    })
+}
+
+/// Checks one target and repairs it. It ends with an error when a target
+/// cannot be reached; what was done until then stays done.
+pub async fn check_target(state: &SharedState, id: &str) -> Res<Report> {
+    let at = state
+        .targets
+        .iter()
+        .position(|t| t.target_id() == id)
+        .ok_or_else(|| format!("the configuration names no target {id}"))?;
+    let target = state.targets[at].clone();
+    let mut report = Report::default();
+    let mut left = items(state, id, at == 0).await?.into_iter();
+    let mut running = JoinSet::new();
+    loop {
+        while running.len() < AT_ONCE {
+            let Some((vault, kind, item)) = left.next() else {
+                break;
+            };
+            let (state, target): (SharedState, Arc<dyn StorageAdapter>) =
+                (state.clone(), target.clone());
+            running.spawn(async move {
+                let found = check_item(&state, target.as_ref(), vault, kind, &item).await;
+                (item.key, found)
+            });
+        }
+        let Some(done) = running.join_next().await else {
+            break;
+        };
+        let (key, found) = done.map_err(e)?;
+        report.checked += 1;
+        match found? {
+            Found::Good => {}
+            Found::Copied => report.copied += 1,
+            Found::Repaired => {
+                tracing::warn!("target {id}: {key} was damaged and is repaired");
+                report.repaired += 1;
+            }
+            Found::Lost => {
+                tracing::error!("target {id}: {key} is missing or damaged, and no target has it");
+                report.lost.push(key);
+            }
+            Found::Unwanted => report.checked -= 1,
+        }
+    }
+    sqlx::query(
+        "INSERT INTO target_checks (target_id, checked, copied, repaired, lost) \
+         VALUES ($1, $2, $3, $4, $5) ON CONFLICT (target_id) DO UPDATE SET finished_at = now(), \
+         checked = $2, copied = $3, repaired = $4, lost = $5",
+    )
+    .bind(id)
+    .bind(report.checked as i64)
+    .bind(report.copied as i64)
+    .bind(report.repaired as i64)
+    .bind(report.lost.len() as i64)
+    .execute(&state.db)
+    .await
+    .map_err(e)?;
+    Ok(report)
+}
+
+/// True when a target that had objects shows none of them: a disk that is
+/// not mounted, or an emptied bucket. Filling it without a word would hide
+/// that, or write below the mount point.
+async fn emptied(state: &AppState, at: usize, known: bool) -> Res<bool> {
+    if at > 0 && !known {
+        return Ok(false);
+    }
+    let vaults: Vec<Vec<u8>> =
+        sqlx::query_scalar("SELECT DISTINCT vault_id FROM manifests WHERE visible")
+            .fetch_all(&state.db)
+            .await
+            .map_err(e)?;
+    for v in &vaults {
+        let vault = Id::from_slice(v).map_err(e)?;
+        let folder = layout::bootstrap_key(&vault);
+        if state.targets[at].stat(&folder).await.map_err(e)?.is_some() {
+            return Ok(false);
+        }
+    }
+    Ok(!vaults.is_empty())
+}
+
+async fn round(state: &SharedState) -> Res<()> {
+    for (at, target) in state.targets.iter().enumerate() {
+        let id = target.target_id();
+        let age: Option<f64> = sqlx::query_scalar(
+            "SELECT extract(epoch FROM now() - finished_at)::float8 / 86400 \
+             FROM target_checks WHERE target_id = $1",
+        )
+        .bind(id)
+        .fetch_optional(&state.db)
+        .await
+        .map_err(e)?;
+        if age.is_some_and(|a| a < EVERY_DAYS) {
+            continue;
+        }
+        if emptied(state, at, age.is_some()).await? {
+            return Err(format!(
+                "target {id} shows none of its objects; it is not filled again by itself"
+            ));
+        }
+        let r = check_target(state, id).await?;
+        tracing::info!(
+            "target {id}: {} checked, {} copied, {} repaired, {} lost",
+            r.checked,
+            r.copied,
+            r.repaired,
+            r.lost.len()
+        );
+    }
+    Ok(())
+}
+
+pub async fn worker(state: SharedState) {
+    loop {
+        if let Err(x) = round(&state).await {
+            tracing::warn!("check of the targets: {x}");
+        }
+        tokio::time::sleep(Duration::from_secs(600)).await;
+    }
+}

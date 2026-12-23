@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use clap::Parser;
+use clap::{Parser, Subcommand};
 
 #[derive(Parser)]
 #[command(version, about = "The service of the drive")]
@@ -11,6 +11,17 @@ struct Args {
     /// The configuration file.
     #[arg(long, short)]
     config: PathBuf,
+    #[command(subcommand)]
+    command: Option<Command>,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Bring one target up to date and compare everything on it with its
+    /// digest; copy what is missing and repair what is damaged from the
+    /// other targets. Stop the service first. Do this before a target
+    /// becomes the first one in the configuration.
+    CheckTarget { id: String },
 }
 
 #[tokio::main]
@@ -29,6 +40,28 @@ async fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    if let Some(Command::CheckTarget { id }) = args.command {
+        return match drive_service::check_target(&config, &id).await {
+            Ok(r) => {
+                println!(
+                    "{id}: {} checked, {} copied, {} repaired, {} lost",
+                    r.checked,
+                    r.copied,
+                    r.repaired,
+                    r.lost.len()
+                );
+                if r.lost.is_empty() {
+                    ExitCode::SUCCESS
+                } else {
+                    ExitCode::FAILURE
+                }
+            }
+            Err(e) => {
+                eprintln!("drive-service: {e}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     match drive_service::serve(config).await {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {

@@ -291,12 +291,27 @@ impl Service {
             .stderr(out)
             .spawn()
             .expect("the service binary");
-        let s = Self {
+        let mut s = Self {
             child,
             url: url.into(),
             config: config.into(),
             log: log.into(),
         };
+        // A fault point can end the service before it was seen ready.
+        if !faults.is_empty() {
+            for _ in 0..20 {
+                if s.child.try_wait().unwrap().is_some() {
+                    return s;
+                }
+                if ureq::get(&format!("{}/healthz", s.url)).call().is_ok() {
+                    return s;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            if s.child.try_wait().unwrap().is_some() {
+                return s;
+            }
+        }
         s.wait_ready();
         s
     }

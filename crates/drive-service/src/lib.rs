@@ -8,6 +8,7 @@
 
 pub mod auth;
 pub mod catalog;
+pub mod check;
 pub mod config;
 pub mod db;
 pub mod devices;
@@ -183,6 +184,16 @@ pub async fn start(config: &Config) -> Result<SharedState, String> {
     Ok(state)
 }
 
+/// Copies the visible history to every target, then checks one of them.
+pub async fn check_target(config: &Config, id: &str) -> Result<check::Report, String> {
+    let state = start(config).await?;
+    if state.targets.iter().all(|t| t.target_id() != id) {
+        return Err(format!("the configuration names no target {id}"));
+    }
+    replicate::run_once(&state).await?;
+    check::check_target(&state, id).await
+}
+
 /// Refuses a request whose protocol versions this service does not speak.
 async fn versions(request: Request, next: Next) -> Response {
     if let Some(v) = request
@@ -316,6 +327,7 @@ pub async fn serve(config: Config) -> Result<(), String> {
     tokio::spawn(export::worker(state.clone()));
     tokio::spawn(replicate::worker(state.clone()));
     tokio::spawn(gc::worker(state.clone()));
+    tokio::spawn(check::worker(state.clone()));
     let listener = tokio::net::TcpListener::bind(&config.listen)
         .await
         .map_err(|e| format!("cannot listen on {}: {e}", config.listen))?;

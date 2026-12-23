@@ -168,6 +168,16 @@ CREATE TABLE IF NOT EXISTS replicas (
     PRIMARY KEY (target_id, key)
 );
 
+-- The last complete check of each target.
+CREATE TABLE IF NOT EXISTS target_checks (
+    target_id TEXT PRIMARY KEY,
+    finished_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    checked BIGINT NOT NULL,
+    copied BIGINT NOT NULL,
+    repaired BIGINT NOT NULL,
+    lost BIGINT NOT NULL
+);
+
 -- Signed records of owner devices other than revisions and manifests:
 -- snapshots and head checkpoints, in every recovery root.
 CREATE TABLE IF NOT EXISTS extra_records (

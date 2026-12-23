@@ -25,14 +25,14 @@ use crate::{fault, parse_id, path_and_query, AppState, SharedState};
 
 const LEASE_SECONDS: f64 = 120.0;
 /// The largest record; objects have their exact length from receipts.
-const RECORD_LIMIT: u64 = 64 * 1024 * 1024;
+pub(crate) const RECORD_LIMIT: u64 = 64 * 1024 * 1024;
 
 /// One object or record that a revision needs in a root.
-struct Item {
-    key: String,
+pub(crate) struct Item {
+    pub key: String,
     /// Known for objects; a record is checked by its digest alone.
-    length: Option<u64>,
-    digest: Digest,
+    pub length: Option<u64>,
+    pub digest: Digest,
 }
 
 /// The items that revision `number` of `vault` adds to a root, in the order
@@ -144,7 +144,7 @@ async fn record(
 
 /// Reads the exact bytes of an item from the first target that holds them,
 /// the primary first. A copy with other bytes never counts.
-async fn read_source(
+pub(crate) async fn read_source(
     state: &AppState,
     except: &str,
     item: &Item,
@@ -353,6 +353,64 @@ async fn copy_extra(
     Ok(())
 }
 
+/// Copies the derivatives that a target lacks. They follow no revision.
+async fn copy_derivatives(
+    state: &AppState,
+    vault: Id,
+    target: &Arc<dyn StorageAdapter>,
+) -> std::result::Result<(), String> {
+    let rows = sqlx::query(
+        "SELECT s.record_key, s.digest FROM sidecars s WHERE s.vault_id = $1 AND NOT EXISTS \
+         (SELECT 1 FROM replicas r WHERE r.target_id = $2 AND r.key = s.record_key) \
+         ORDER BY s.published_at",
+    )
+    .bind(vault.0.as_slice())
+    .bind(target.target_id())
+    .fetch_all(&state.db)
+    .await
+    .map_err(|e| e.to_string())?;
+    let mut first_error = None;
+    for r in rows {
+        let item = Item {
+            key: r.get(0),
+            length: None,
+            digest: Digest::from_slice(&r.get::<Vec<u8>, _>(1)).map_err(|e| e.message)?,
+        };
+        let copied = copy_item(state, target.as_ref(), vault, &item).await;
+        // A purge in the meantime wins over the copy.
+        let still: i64 = sqlx::query_scalar("SELECT count(*) FROM sidecars WHERE record_key = $1")
+            .bind(&item.key)
+            .fetch_one(&state.db)
+            .await
+            .map_err(|e| e.to_string())?;
+        if still == 0 {
+            forget(state, target.as_ref(), &item.key).await?;
+        } else if let Err(e) = copied {
+            first_error.get_or_insert(e);
+        }
+    }
+    first_error.map_or(Ok(()), Err)
+}
+
+/// Deletes a derivative at a target, also when it is not there.
+pub(crate) async fn forget(
+    state: &AppState,
+    target: &dyn StorageAdapter,
+    key: &str,
+) -> std::result::Result<(), String> {
+    let fail = |e: crate::storage::StorageError| format!("target {}: {e}", target.target_id());
+    if target.stat(key).await.map_err(fail)?.is_some() {
+        target.delete_exact_replica(key, None).await.map_err(fail)?;
+    }
+    sqlx::query("DELETE FROM replicas WHERE target_id = $1 AND key = $2")
+        .bind(target.target_id())
+        .bind(key)
+        .execute(&state.db)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
 /// Advances every vault on every target other than the primary.
 pub async fn run_once(state: &AppState) -> std::result::Result<(), String> {
     let vaults: Vec<Vec<u8>> = sqlx::query_scalar("SELECT vault_id FROM vaults ORDER BY vault_id")
@@ -367,6 +425,9 @@ pub async fn run_once(state: &AppState) -> std::result::Result<(), String> {
                 first_error.get_or_insert(e);
             }
             if let Err(e) = copy_extra(state, vault, target).await {
+                first_error.get_or_insert(e);
+            }
+            if let Err(e) = copy_derivatives(state, vault, target).await {
                 first_error.get_or_insert(e);
             }
         }
