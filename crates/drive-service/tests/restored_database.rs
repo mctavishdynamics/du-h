@@ -118,6 +118,14 @@ fn a_restored_service_continues_from_storage_without_a_fork_or_a_loss() {
     let lines = |log: &Path| fs::read_to_string(log).unwrap().lines().count();
     let before = lines(&w.service.log);
     w.service.stop();
+    // With no grace at all, the upload of the kit test could end between two
+    // of its steps.
+    let config = fs::read_to_string(&w.service.config).unwrap();
+    let config = config.replace(
+        "paused_upload_grace_days = 0",
+        "paused_upload_grace_days = 1",
+    );
+    fs::write(&w.service.config, config).unwrap();
     w.service.restart("");
     assert_eq!(lines(&w.service.log), before, "a quiet start");
     ok(&["test-kit", &s(&kit)]);
