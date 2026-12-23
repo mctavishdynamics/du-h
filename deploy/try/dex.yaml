@@ -1,0 +1,20 @@
+# The sign-in provider of try.sh: one account, owner@example.org with the
+# password "password". It is reachable from this computer only.
+issuer: http://dex.localhost:5556/dex
+storage: { type: memory }
+web: { http: 0.0.0.0:5556 }
+oauth2: { skipApprovalScreen: true }
+enablePasswordDB: true
+staticPasswords:
+  - email: owner@example.org
+    hash: "$2a$14$ULkbtgbdfQXyUGXME7bCbu7563hcJMBfUIHx7HzTkPfTRHbcrTFBq"
+    username: owner
+    userID: 5f7c4d0e-1d4b-4f43-9a39-0f3a5d1c8e21
+staticClients:
+  - id: drive-web
+    name: Drive in the browser
+    secret: only-for-trying-it-out
+    redirectURIs: ["http://localhost:8088/auth/callback"]
+  - id: drive-desktop
+    name: Drive on the desktop
+    public: true

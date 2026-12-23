@@ -4,6 +4,28 @@ The service stores ciphertext and coordinates clients. It never holds a key. The
 protocol and the archive format have not had their external review: keep another
 copy of files you cannot replace.
 
+## Docker on Arch
+
+```sh
+sudo pacman -S --needed docker docker-compose docker-buildx
+sudo systemctl enable --now docker.socket
+sudo usermod -aG docker "$USER"      # then log in again
+```
+
+Members of the `docker` group have the power of root on the computer. Without the
+last line, put `sudo` before the commands below. After a kernel update, reboot first:
+Docker needs modules that the old running kernel can no longer load.
+
+## Try it on this computer
+
+```sh
+deploy/try.sh          # http://localhost:8088, owner@example.org / password
+deploy/try.sh down     # stop it; `down -v` also deletes its data
+```
+
+It brings a sign-in provider of its own (Dex) and is reachable from this computer
+only.
+
 ## The service
 
 You need a host name, an OpenID Connect provider, and Docker with Compose.
@@ -12,19 +34,16 @@ You need a host name, an OpenID Connect provider, and Docker with Compose.
    - **web**: confidential, redirect `https://<host>/auth/callback`.
    - **desktop**: public, PKCE, redirect `http://127.0.0.1` with any port, scope
      `offline_access`. Its access tokens are JWTs with the audience of the service.
-2. In this folder:
+2. Prepare the files, then change what the script names:
 
    ```sh
-   echo "DRIVE_HOST=drive.example.org" > .env
-   cp service.toml.example service.toml      # change the marked values
-   umask 077
-   openssl rand -hex 32 | tr -d '\n' > secrets/database-password
-   printf 'postgres://drive:%s@database/drive' "$(cat secrets/database-password)" > secrets/database-url
-   printf '%s' 'the web client secret' > secrets/oidc-client-secret
-   chmod 644 secrets/database-url secrets/oidc-client-secret   # read by the service's own user
-   docker compose up -d --build
+   deploy/setup.sh drive.example.org
+   docker compose -f deploy/compose.yaml up -d --build
    ```
 
+   With a provider whose access tokens are not JWTs for the service, such as Dex, set
+   `audience` to the identifier of the desktop client: the desktop then uses its
+   identity token.
 3. `https://<host>/healthz` shows the database and each storage target.
 
 The browser client is at `https://<host>/`.

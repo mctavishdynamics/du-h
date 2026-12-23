@@ -1,0 +1,25 @@
+# Added to ../compose.yaml by try.sh. Paths are relative to deploy/.
+services:
+  caddy:
+    ports: !override ["127.0.0.1:8088:8088"]
+  service:
+    volumes:
+      - ./try/service.toml:/etc/drive/service.toml:ro
+    depends_on:
+      dex: { condition: service_started }
+  dex:
+    image: ghcr.io/dexidp/dex:v2.45.0
+    restart: unless-stopped
+    command: ["dex", "serve", "/etc/dex/config.yaml"]
+    volumes:
+      - ./try/dex.yaml:/etc/dex/config.yaml:ro
+    ports: ["127.0.0.1:5556:5556"]
+    networks:
+      # One address for the browser and for the service: browsers send
+      # every name below localhost to this computer.
+      front: { aliases: [dex.localhost] }
+
+secrets:
+  database-password: { file: ./try/secrets/database-password }
+  database-url: { file: ./try/secrets/database-url }
+  oidc-client-secret: { file: ./try/oidc-client-secret }
