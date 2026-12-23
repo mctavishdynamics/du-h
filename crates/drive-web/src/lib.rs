@@ -593,6 +593,7 @@ fn read(req: &Value) -> Result<Value> {
     let options = Options {
         branch: opt_text(req, "branch").map(str::to_string),
         revision: req["revision"].as_u64(),
+        from_snapshot: req["fromSnapshot"].as_u64(),
         checkpoint: checkpoint.as_deref(),
     };
     let r = match recover::open(kit, sources, &options) {

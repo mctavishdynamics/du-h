@@ -1447,6 +1447,7 @@ fn later_cases(out: &Path, cases: &mut Vec<Value>) -> Result<()> {
     tree_cases(&mut l)?;
     selection_cases(&mut l)?;
     name_cases(&mut l)?;
+    snapshot_start_cases(&mut l)?;
     Ok(())
 }
 
@@ -1943,5 +1944,162 @@ fn name_cases(l: &mut Later) -> Result<()> {
         );
         expect_files(c, &[(name, b"control\n")]);
     }
+    Ok(())
+}
+
+/// A history with a lost revision that starts from a snapshot (format
+/// section 17.1).
+fn snapshot_start_cases(l: &mut Later) -> Result<()> {
+    if !l.lacks("snapshot-bridges-gap") {
+        return Ok(());
+    }
+    // Each archive lacks one revision and holds the snapshot that `change`
+    // makes of the genuine one.
+    type Change = fn(&mut drive_archive::model::Snapshot);
+    let make = |l: &Later, name: &str, lost: u64, forger: bool, change: Change| -> Result<u64> {
+        let (dir, mut s) = l.vault(name)?;
+        let root = s.state.root();
+        let docs = folder(&mut s, root, b"Documents")?;
+        let a = create_file(&mut s, docs, b"a.txt", b"a 1\n", 1_700_000_100)?;
+        add_version(&mut s, a, b"a 2\n", 1_700_000_200)?;
+        create_file(&mut s, docs, b"old.txt", b"old\n", 1_700_000_300)?;
+        s.trash("/Documents/old.txt")?;
+        let number = s.head().0;
+        let mut snapshot = drive_archive::model::Snapshot::open(&s.snapshot()?)?.snapshot;
+        change(&mut snapshot);
+        let vault = s.state.vault();
+        let bytes = if forger {
+            snapshot.seal(&SigningKey::generate())
+        } else {
+            snapshot.seal(&s.keys.device)
+        };
+        s.store.put(&layout::new_record_key(&vault), &bytes)?;
+        create_file(&mut s, docs, b"later.txt", b"later\n", 1_700_000_400)?;
+        for path in &revision_files(&dir.join("store"), &vault)?[&lost] {
+            fs::remove_file(path)?;
+        }
+        Ok(number)
+    };
+    let files: [(&str, &[u8]); 4] = [
+        ("Documents/a (rev 3).txt", b"a 1\n"),
+        ("Documents/a.txt", b"a 2\n"),
+        ("Documents/later.txt", b"later\n"),
+        ("Restored trash/old.txt", b"old\n"),
+    ];
+    let restored = |c: &mut Value, n: u64| {
+        expect_files(c, &files);
+        c["expect"]["files"]["restore-name-map.json"] = Value::Null;
+        c["expect"]["stdoutContains"] = json!(format!(
+            "restored from the snapshot of revision {n}; history incomplete"
+        ));
+    };
+
+    let n = make(l, "snapshot-bridges-gap", 1, false, |_| {})?;
+    let from = n.to_string();
+    let start = ["--include-trash", "--from-snapshot", &from];
+    let (kit, store) = (
+        "snapshot-bridges-gap/vault.kit",
+        "snapshot-bridges-gap/store",
+    );
+    let c = l.push(
+        "snapshot-bridges-gap",
+        "restore",
+        kit,
+        &[store],
+        &start,
+        21,
+        "Revision 1 is lost. The restore starts at the snapshot that the owner names, follows the revision after it, and still says that the history is incomplete.",
+    );
+    restored(c, n);
+    let c = l.push(
+        "snapshot-offered-for-a-gap",
+        "restore",
+        kit,
+        &[store],
+        &[],
+        21,
+        "Revision 1 is lost. Without the option nothing is restored, and the message names the snapshot that can be used.",
+    );
+    c["expect"]["files"] = json!({});
+    c["expect"]["stdoutContains"] = json!(format!("--from-snapshot {n}"));
+    let c = l.push(
+        "snapshot-start-absent",
+        "restore",
+        kit,
+        &[store],
+        &["--from-snapshot", "3"],
+        2,
+        "No source holds a snapshot of the named revision.",
+    );
+    c["expect"]["files"] = json!({});
+
+    let n = make(l, "snapshot-without-key", 3, false, |s| {
+        s.key_envelope = None
+    })?;
+    let c = l.push(
+        "snapshot-without-key",
+        "restore",
+        "snapshot-without-key/vault.kit",
+        &["snapshot-without-key/store"],
+        &start,
+        21,
+        "A snapshot of an older writer has no envelope of its key. The key of revision 1 opens it, and revision 3 is lost.",
+    );
+    restored(c, n);
+
+    let refused: [(&str, bool, Change, &str); 4] = [
+        (
+            "snapshot-start-forged",
+            true,
+            |s| s.signer_device = Id::random(),
+            "The snapshot is signed by a device without a grant.",
+        ),
+        (
+            "snapshot-start-other-signer",
+            true,
+            |_| {},
+            "The snapshot names the owner device, and another key signed it.",
+        ),
+        (
+            "snapshot-start-less-authority",
+            false,
+            |s| {
+                s.authority.pop();
+                s.authority.insert(0, s.authority[0].clone());
+            },
+            "The authority entries of the snapshot do not follow from the trust anchor.",
+        ),
+        (
+            "snapshot-start-other-manifests",
+            false,
+            |s| {
+                s.manifest_digests.pop();
+            },
+            "The manifest list of the snapshot is not that of its image.",
+        ),
+    ];
+    for (name, forger, change, why) in refused {
+        make(l, name, 1, forger, change)?;
+        let c = l.push(
+            name,
+            "restore",
+            &format!("{name}/vault.kit"),
+            &[&format!("{name}/store")],
+            &start,
+            22,
+            &format!("{why} It is refused, and nothing is restored."),
+        );
+        c["expect"]["files"] = json!({});
+    }
+    let c = l.push(
+        "snapshot-start-not-needed",
+        "restore",
+        "snapshot/vault.kit",
+        &["snapshot/store"],
+        &["--from-snapshot", "23"],
+        2,
+        "The history is whole, so the option is refused.",
+    );
+    c["expect"]["files"] = json!({});
     Ok(())
 }

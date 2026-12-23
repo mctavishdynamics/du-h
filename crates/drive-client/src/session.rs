@@ -712,6 +712,12 @@ impl Session {
             authority,
             manifest_digests,
             image,
+            key_envelope: Some(Envelope::wrap(
+                &self.keys.catalog,
+                RecipientKind::Recovery,
+                self.state.recovery_epoch,
+                &crypto::Recipient::parse(&self.state.recovery_recipient)?,
+            )),
         }
         .seal(&self.keys.device))
     }

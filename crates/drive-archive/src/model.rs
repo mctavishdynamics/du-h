@@ -1205,6 +1205,8 @@ pub struct Snapshot {
     pub manifest_digests: Vec<Digest>,
     /// age ciphertext of the image body for the catalog key.
     pub image: Vec<u8>,
+    /// The catalog key for the recovery recipient. Older snapshots have none.
+    pub key_envelope: Option<Envelope>,
 }
 
 #[derive(Clone, Debug)]
@@ -1238,6 +1240,10 @@ impl Snapshot {
             )
             .list(9, self.manifest_digests.iter().map(|d| d.0.to_vec()))
             .bytes(10, &self.image);
+        // Not critical: readers of older versions ignore it.
+        if let Some(env) = &self.key_envelope {
+            e.optional_field(11, &env.encode());
+        }
         e.finish()
     }
 
@@ -1249,7 +1255,7 @@ impl Snapshot {
         let frame = record::parse(bytes)?;
         expect_type(&frame, RecordType::Snapshot)?;
         let f = decode(frame.body, "snapshot")?;
-        f.check_known(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10])?;
+        f.check_known(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11])?;
         let mut authority = Vec::new();
         for item in f.list(8)? {
             let a = f.nested(item, "snapshot authority entry")?;
@@ -1268,6 +1274,10 @@ impl Snapshot {
             authority,
             manifest_digests: encoding::digests(&f.list(9)?)?,
             image: f.bytes(10)?.to_vec(),
+            key_envelope: match f.get(11) {
+                Some(_) => Some(Envelope::decode(&f.nested_field(11, "snapshot envelope")?)?),
+                None => None,
+            },
         };
         let signer_key = frame.verify(0)?;
         Ok(OpenedSnapshot {

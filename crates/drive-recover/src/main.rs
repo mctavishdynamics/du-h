@@ -64,6 +64,10 @@ struct Common {
     /// Use the catalog at this revision instead of the head.
     #[arg(long, value_name = "N")]
     revision: Option<u64>,
+    /// Start at the snapshot of this revision, when an earlier revision is
+    /// lost. The reader says which snapshots can be used.
+    #[arg(long, value_name = "N")]
+    from_snapshot: Option<u64>,
     /// A saved head checkpoint, the only basis for a freshness claim.
     #[arg(long, value_name = "FILE")]
     checkpoint: Option<PathBuf>,
@@ -80,6 +84,7 @@ impl Common {
             sources: self.sources.clone(),
             branch: self.branch.clone(),
             revision: self.revision,
+            from_snapshot: self.from_snapshot,
             checkpoint: self.checkpoint.clone(),
             include_system: self.include_system,
             s3: drive_recover::s3::S3Options {

@@ -23,6 +23,7 @@ type Common struct {
 	Sources        []string
 	Branch         string
 	Revision       uint64
+	FromSnapshot   uint64
 	Checkpoint     string
 	IncludeSystem  bool
 }
@@ -48,7 +49,14 @@ func OpenSession(c Common, out io.Writer) (*Session, Outcome) {
 		fmt.Fprintf(out, "error: %s\n", Shown(err.Error()))
 		return nil, OutcomeOf(err)
 	}
-	h := a.VerifyHistory(c.Branch)
+	h, err := a.ChooseHistory(c.Branch, c.FromSnapshot)
+	if err == nil && h.Start != nil && c.Revision != 0 && c.Revision < h.Start.Number {
+		err = Fail(Usage, "the history starts at the snapshot of revision %d; --revision %d is before it", h.Start.Number, c.Revision)
+	}
+	if err != nil {
+		fmt.Fprintf(out, "error: %s\n", Shown(err.Error()))
+		return nil, OutcomeOf(err)
+	}
 	a.CheckFreshness(h, c.Checkpoint)
 	return &Session{A: a, H: h, Out: out}, Complete
 }

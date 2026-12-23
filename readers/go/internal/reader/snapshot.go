@@ -45,7 +45,7 @@ func (a *Archive) verifySnapshot(h *History, rec *wire.Record) (uint64, string, 
 	where := fmt.Sprintf("snapshot record %x", rec.Digest[:8])
 	body, err := wire.ParseBody(rec.Body)
 	if err == nil {
-		err = body.CheckKnown("snapshot", 1, 2, 3, 4, 5, 6, 7, 8, 9, 10)
+		err = body.CheckKnown("snapshot", 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11)
 	}
 	var vault, device, scope wire.ID
 	var number, created, epoch uint64
@@ -85,6 +85,10 @@ func (a *Archive) verifySnapshot(h *History, rec *wire.Record) (uint64, string, 
 	}
 	line := func(format string, args ...any) string {
 		return fmt.Sprintf("snapshot of revision %d ", number) + fmt.Sprintf(format, args...)
+	}
+
+	if h.Start != nil {
+		return number, line("is not applicable: the history starts at a snapshot"), true
 	}
 
 	// 1. The revision is on the selected history.

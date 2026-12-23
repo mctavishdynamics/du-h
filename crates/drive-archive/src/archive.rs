@@ -483,6 +483,41 @@ impl Archive {
         Catalog::replay(chain, &mut keys)
     }
 
+    /// Verifies the history that starts at a snapshot.
+    pub fn history_from(
+        &self,
+        start: &crate::snapshot::Start,
+        selector: &BranchSelector,
+    ) -> History {
+        let mut h = history::verify_from(
+            &self.bootstrap,
+            start.node.clone(),
+            &self.revisions,
+            selector,
+        );
+        h.highest_found = h.highest_found.max(self.highest_revision);
+        h
+    }
+
+    /// Replays the revisions after the snapshot that the history starts from.
+    pub fn catalog_from(
+        &self,
+        start: &crate::snapshot::Start,
+        history: &History,
+        keyring: &KeyRing,
+        upto: Option<u64>,
+    ) -> (Catalog, Option<ReplayStop>) {
+        let mut keys = CatalogKeys::new(keyring, &self.envelopes);
+        keys.insert(start.scope, start.epoch, start.key.clone_identity());
+        let later = history
+            .chain
+            .iter()
+            .map(|&i| &history.nodes[i])
+            .filter(|n| n.number > history.base && upto.is_none_or(|u| n.number <= u))
+            .map(|n| (&self.revisions[&n.digest], n.signer_caps));
+        start.catalog.clone().replay_on(later, &mut keys)
+    }
+
     /// Replays the whole selected chain, on the catalog of a session that
     /// already replayed it up to the revision with `digest`. The result is
     /// the one of [`Archive::catalog`]; a chain that does not pass that
@@ -524,7 +559,14 @@ impl Archive {
         })?;
         // A manifest that breaks a rule is damaged for a reader, not a
         // question of the history.
-        let node = history.at(committed_at).ok_or_else(|| {
+        // The authority at the snapshot that a history starts from also tells
+        // that of every revision before it.
+        let node = if committed_at <= history.base {
+            history.nodes.first()
+        } else {
+            history.at(committed_at)
+        }
+        .ok_or_else(|| {
             ArchiveError::auth(format!(
                 "revision {committed_at} is not in the verified history"
             ))
@@ -534,6 +576,7 @@ impl Archive {
         let time = self
             .revisions
             .get(&node.digest)
+            .filter(|_| committed_at > history.base)
             .map_or(0, |r| r.revision.created_at);
         let bits =
             node.state

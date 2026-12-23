@@ -596,6 +596,7 @@ conventions are part of conformance.
   nothing is read or written: the outcome is a missing revision (21) when a record or
   the given checkpoint names a number of n or more, else usage (2). The message names
   the highest available revision.
+- `--from-snapshot <n>` starts at a snapshot (section 17.1).
 - A selection that names nothing (`--path`, `--version`) is usage (2) and creates
   nothing in the output.
 - A restore without the trash says how many items it left there. The exit code stays.
@@ -620,8 +621,9 @@ A snapshot is an encrypted image of the whole namespace at one revision of the
 history, signed by an owner device, so that a later reader could start from it
 instead of replaying every revision. Version 1 prunes no history, so a reader
 always has the revisions that a snapshot reproduces: it verifies the snapshot
-against its own replay and reports the result. A snapshot never changes what a
-reader restores, and a snapshot that fails verification changes no exit code.
+against its own replay and reports the result. A snapshot changes what a reader
+restores only when the owner asks for it (section 17.1), and one that fails
+verification changes no exit code.
 
 Public part:
 
@@ -637,8 +639,10 @@ Public part:
 | 8 | authority: every authority entry of revisions 1 to N, in history order; each a body of 1 revision number (u64) and 2 the authority entry (body, section 6.1) | list of body |
 | 9 | manifest digests of every version in the image, in ascending byte order, without repeats | list of digest |
 | 10 | encrypted image: age ciphertext of the image body for the catalog key of (scope, access epoch) | bytes |
+| 11 | envelope of that catalog key for the recovery recipient (envelope body, section 6.2), *optional*, without the critical flag | body |
 
-The one signature is by the signer device. The image body:
+Field 11 came later; older snapshots do not have it. The one signature is by the
+signer device. The image body:
 
 | Tag | Field | Form |
 | --- | --- | --- |
@@ -677,6 +681,46 @@ A reader verifies a snapshot in this order and reports the first failure:
 
 A snapshot that passes is reported as matching the replay. One that fails is
 reported with its step and ignored.
+
+### 17.1 Restore from a snapshot
+
+One lost revision makes every later one unreachable. `--from-snapshot <N>` then
+starts the history at the snapshot of revision N. A reader never does this by itself.
+When the history has no unresolved fork, it checks every snapshot whose revision is
+above the verified head, and names each usable one as a missing revision, with the
+words `--from-snapshot N`. A snapshot is usable when all of this holds:
+
+1. Field 1 is the vault and N is above the verified head. When the sources hold
+   revision records of the vault with number N whose signature verifies, one of them
+   has the digest of field 3.
+2. The entries of field 8 have ascending revision numbers from 1 to N (equal numbers
+   may follow each other). The first is a grant of revision 1, and its scope is the
+   vault scope and equals field 6. Starting from the initial authority of section 7,
+   which the kit authenticates, every entry applies under rule 3 of section 7. The
+   entries up to the verified head equal those of the verified history.
+3. The signature verifies, and the signer holds manage after these entries at
+   revision N and the time of field 5.
+4. A key opens field 10: the one in field 11, or one of (field 6, field 7) in a
+   catalog key envelope of any revision record or in a key envelope record. A wrong
+   key can only fail to decrypt.
+5. The image is well formed: exactly one root; every other node names a folder of the
+   image as its parent, without a cycle; node and version ids are unique; the current
+   version is one of the versions; revision numbers are 1 to N. Encoded again, it gives
+   the same bytes, and its manifest digests equal field 9. The original parent of a
+   node in trash may be absent from the image.
+
+The history then starts with revision N as the snapshot describes it, and revisions
+after N continue from it under section 7. A manifest that a version of the image names
+is checked as always, with the authority at the revision that committed it; the expiry
+time of a grant is left out, because the time of that revision may be lost. The outcome
+always includes a missing revision (21) with the words `restored from the snapshot of
+revision N; history incomplete`. N at or below the verified head, N without any
+snapshot, and a history with an unresolved fork are usage (2). When no snapshot of revision N is usable, the outcome is
+damaged ciphertext (22), and usable ones with different images are conflicting
+histories (23); nothing is written then. `--revision` below N is usage (2).
+
+A snapshot proves what an owner device signed. When that device was removed after
+revision N, and the revision that says so is lost, no reader can tell.
 
 ## 18. Media sidecar (type 8)
 

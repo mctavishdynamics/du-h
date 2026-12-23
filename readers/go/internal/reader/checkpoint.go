@@ -126,6 +126,9 @@ func (a *Archive) CheckFreshness(h *History, savedPath string) {
 			a.Report.Add(MissingRevision, "%s names revision %d (time %s) above the verified head %d: the sources lag or replay an old head", c.where, cp.Number, unixText(cp.Time), head.Number)
 			continue
 		}
+		if h.Start != nil && cp.Number < h.Start.Number {
+			continue // before the snapshot, nothing is there to compare
+		}
 		var at *Revision
 		for _, r := range h.Chain {
 			if r.Number == cp.Number {

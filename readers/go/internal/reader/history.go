@@ -139,7 +139,8 @@ type Revision struct {
 	Auth     *Authority // authority after this revision
 	Ops      []*Op
 	Roots    []StorageRoot
-	BodyErr  error // the body could not be decrypted
+	BodyErr  error  // the body could not be decrypted
+	image    []byte // of a snapshot that stands for this revision
 }
 
 // StorageRoot is a storage root entry of the revision body.
@@ -264,11 +265,13 @@ type History struct {
 	Gaps       []string
 	Checkpoint []string
 	Fresh      bool
+	Start      *Revision // the snapshot that the history starts from, or nil
 }
 
 // VerifyHistory builds and verifies the revision tree (section 7).
-func (a *Archive) VerifyHistory(branch string) *History {
-	h := &History{Abandoned: map[wire.Digest]*Revision{}}
+// With start, the tree grows from the revision that a snapshot describes.
+func (a *Archive) VerifyHistory(branch string, start *Revision) *History {
+	h := &History{Abandoned: map[wire.Digest]*Revision{}, Start: start}
 	byPred := map[wire.Digest][]*Revision{}
 	for _, st := range a.RecordsOfType(wire.TypeRevision) {
 		r := parseRevision(st)
@@ -297,6 +300,10 @@ func (a *Archive) VerifyHistory(branch string) *History {
 		parent *Revision
 	}
 	queue := []item{{bootDigest, 0, initial, nil}}
+	if start != nil {
+		queue = []item{{start.Digest, start.Number, start.Auth, start}}
+		h.Verified = append(h.Verified, start)
+	}
 	for len(queue) > 0 {
 		it := queue[0]
 		queue = queue[1:]

@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::crypto::{self, Identity};
-use crate::encoding::Encoder;
+use crate::encoding::{decode, Encoder};
 use crate::error::{ArchiveError, Result};
 use crate::model::{
     caps, KeyEnvelopeRecord, OpKind, OpenedRevision, Operation, RecipientKind, RevisionBody,
@@ -172,6 +172,10 @@ impl<'a> CatalogKeys<'a> {
                 self.keys.insert((scope, epoch), id);
             }
         }
+    }
+
+    pub(crate) fn insert(&mut self, scope: Id, epoch: u64, key: Identity) {
+        self.keys.insert((scope, epoch), key);
     }
 
     /// The catalog key of a scope and access epoch, when learned.
@@ -576,6 +580,116 @@ impl Catalog {
         let mut body = Encoder::new();
         body.list(1, nodes);
         (body.finish(), digests.into_iter().collect())
+    }
+
+    /// The catalog of a snapshot image of revision `number`. Whatever a
+    /// replay could not have left, and every other encoding, is refused.
+    pub fn from_image(image: &[u8], number: u64) -> Result<Catalog> {
+        let bad = |m: &str| ArchiveError::malformed(format!("the image {m}"));
+        let in_range = |r: u64| (1..=number).contains(&r);
+        let mut c = Catalog {
+            revision: number,
+            ..Catalog::default()
+        };
+        let f = decode(image, "snapshot image")?;
+        f.check_known(&[1])?;
+        for item in f.list(1)? {
+            let n = f.nested(item, "snapshot node")?;
+            n.check_known(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10])?;
+            let id = n.id(1)?;
+            let kind = n.u64(2)?;
+            let (parent, name) = match kind {
+                1 => (id, Vec::new()),
+                2 | 3 => (n.id(3)?, n.bytes(4)?.to_vec()),
+                _ => return Err(ArchiveError::unsupported("a snapshot node of a new kind")),
+            };
+            if kind == 1 && c.root.replace(id).is_some() {
+                return Err(bad("has two roots"));
+            }
+            let mut versions = Vec::new();
+            for v in n.list(7)? {
+                let v = n.nested(v, "snapshot version")?;
+                v.check_known(&[1, 2, 3])?;
+                let entry = VersionEntry {
+                    version_id: v.id(1)?,
+                    manifest_digest: v.digest(2)?,
+                    revision: v.u64(3)?,
+                    purged: false,
+                };
+                if !in_range(entry.revision) || !c.used_versions.insert(entry.version_id) {
+                    return Err(bad("holds a version that no history gives"));
+                }
+                versions.push(entry);
+            }
+            let current = match n.get(8) {
+                None => None,
+                Some(_) => {
+                    let id = n.id(8)?;
+                    let at = versions.iter().position(|v| v.version_id == id);
+                    Some(at.ok_or_else(|| bad("names a current version that it lacks"))?)
+                }
+            };
+            let trashed = match n.get(9) {
+                None => None,
+                Some(_) => {
+                    let t = n.nested_field(9, "snapshot trash")?;
+                    t.check_known(&[1, 2])?;
+                    Some(Trashed {
+                        revision: t.u64(1)?,
+                        original_parent: t.id(2)?,
+                    })
+                }
+            };
+            if trashed.as_ref().is_some_and(|t| !in_range(t.revision)) {
+                return Err(bad("names a revision after its own"));
+            }
+            let node = Node {
+                id,
+                kind: if kind == 3 {
+                    NodeKind::File
+                } else {
+                    NodeKind::Folder
+                },
+                parent,
+                name,
+                flags: n.u64(5)?,
+                mtime_ns: match n.get(6) {
+                    Some(_) => Some(n.i64(6)?),
+                    None => None,
+                },
+                current_since: current.map_or(0, |i| versions[i].revision),
+                created_revision: versions.first().map_or(number, |v| v.revision),
+                versions,
+                current,
+                trashed,
+                purged: false,
+                placement: n.get(10).map(<[u8]>::to_vec),
+            };
+            if c.nodes.insert(id, node).is_some() {
+                return Err(bad("holds a node twice"));
+            }
+        }
+        let root = c.root.ok_or_else(|| bad("has no root"))?;
+        // Every node reaches the root through folders.
+        let mut reached = HashSet::from([root]);
+        for id in c.nodes.keys() {
+            let (mut at, mut way) = (*id, Vec::new());
+            while !reached.contains(&at) {
+                way.push(at);
+                let up = c.nodes[&at].parent;
+                if way.len() > c.nodes.len()
+                    || c.nodes.get(&up).is_none_or(|p| p.kind != NodeKind::Folder)
+                {
+                    return Err(bad("holds a node outside its tree"));
+                }
+                at = up;
+            }
+            reached.extend(way);
+        }
+        if c.image().0 != image {
+            return Err(bad("is not in its one encoding"));
+        }
+        Ok(c)
     }
 
     /// The children of a folder in the order of their name bytes.

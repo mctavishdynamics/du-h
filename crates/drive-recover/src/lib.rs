@@ -35,6 +35,7 @@ pub struct CommonOptions {
     pub sources: Vec<String>,
     pub branch: Option<String>,
     pub revision: Option<u64>,
+    pub from_snapshot: Option<u64>,
     pub checkpoint: Option<PathBuf>,
     pub include_system: bool,
     /// How `s3://` sources are reached.
@@ -198,6 +199,7 @@ fn open_with(opts: &CommonOptions, kit: Kit) -> Result<Opened, Outcomes> {
     let options = recover::Options {
         branch: opts.branch.clone(),
         revision: opts.revision,
+        from_snapshot: opts.from_snapshot,
         checkpoint: checkpoint.as_deref(),
     };
     let opened = recover::open(kit, sources, &options).map_err(outcomes_of)?;

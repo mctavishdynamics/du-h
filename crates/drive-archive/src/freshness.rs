@@ -93,6 +93,9 @@ pub fn freshness(archive: &Archive, history: &History, checkpoint: Option<&[u8]>
                 c.number
             ));
     }
+    if c.number < history.base {
+        return Freshness::plain(basic);
+    }
     let on_chain = history
         .chain
         .iter()
