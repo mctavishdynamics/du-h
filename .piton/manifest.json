@@ -27,6 +27,7 @@
     ".claude/reference/design/Theme.md",
     ".claude/reference/desktop/DesktopApp.md",
     ".claude/reference/desktop/DesktopCli.md",
+    ".claude/reference/desktop/KeptVaults.md",
     ".claude/reference/desktop/TransferDaemon.md",
     ".claude/reference/evidence/EvidenceStatus.md",
     ".claude/reference/interface/CollisionDialog.md",

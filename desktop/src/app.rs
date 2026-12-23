@@ -19,6 +19,9 @@ use crate::input::{FieldEvent, TextInput};
 use crate::theme::Theme;
 use crate::ui::{self, Flag, Kind, Mark, button, icon, icon_button, text};
 
+mod browse;
+use browse::{By, Edit, Menu, TILE};
+
 actions!(drive, [NextField, PreviousField, Search, Cancel]);
 
 pub fn bind(cx: &mut App) {
@@ -80,6 +83,8 @@ enum Modal {
     Approve { request: String, asks: String },
     Revoke { device: String, label: String },
     AddAccess,
+    /// Another server, or a vault that was set aside.
+    Leave { to: Option<Value> },
     Note { title: String, lines: Vec<String> },
 }
 
@@ -94,6 +99,7 @@ struct Fields {
     pass: Entity<TextInput>,
     again: Entity<TextInput>,
     source: Entity<TextInput>,
+    vault: Entity<TextInput>,
     endpoint: Entity<TextInput>,
     send: Entity<TextInput>,
     receive: Entity<TextInput>,
@@ -108,7 +114,16 @@ pub struct Drive {
     view: View,
     folder: String,
     listing: Value,
+    /// The rows as they show; see `arrange`.
     entries: Vec<Value>,
+    edits: Vec<Edit>,
+    edit_count: usize,
+    sort: (By, bool),
+    grid: bool,
+    menu: Option<Menu>,
+    menu_focus: FocusHandle,
+    /// The daemon starts again with another vault.
+    moving: Option<std::time::Instant>,
     found: Option<Value>,
     facts: HashMap<String, Value>,
     asked: HashSet<String>,
@@ -128,6 +143,8 @@ pub struct Drive {
     busy: bool,
     error: String,
     toast: String,
+    /// What takes back the change that the message names.
+    undo: Option<Value>,
     toast_count: usize,
     online: bool,
     head: u64,
@@ -172,6 +189,7 @@ impl Drive {
             device: field("Name of this device", "", false, cx),
             pass: field("Unlock passphrase", "", true, cx),
             again: field("Repeat it", "", true, cx),
+            vault: field("Name of the vault", "My files", false, cx),
             source: field("Folder or bucket", "/mnt/copy or s3://bucket/prefix", false, cx),
             endpoint: field("Storage endpoint", "https://fsn1.your-objectstorage.com", false, cx),
             send: field("Most to send, in MB per second", "No limit", false, cx),
@@ -189,6 +207,7 @@ impl Drive {
                 let service = this.fields.service.read(cx).text().trim().to_string();
                 this.sign_in(service, cx);
             }),
+            (&fields.vault, |this, _, cx| this.name_vault(cx)),
             (&fields.send, |this, _, cx| this.set_limits(cx)),
             (&fields.receive, |this, _, cx| this.set_limits(cx)),
             (&fields.search, |this, window, cx| window.focus(&this.list.clone(), cx)),
@@ -202,16 +221,19 @@ impl Drive {
         }
         cx.subscribe(&fields.search, |this, _, e: &FieldEvent, cx| {
             if matches!(e, FieldEvent::Changed) {
+                if !this.fields.search.read(cx).text().trim().is_empty() {
+                    this.view = View::Files;
+                }
                 this.run_search(cx);
             }
         })
         .detach();
         cx.observe_window_appearance(window, |_, _, cx| cx.notify()).detach();
+        let paths = Paths::from_env().unwrap_or(Paths { state: PathBuf::new(), runtime: PathBuf::new() });
+        let kept = std::fs::read(paths.state.join("window.json")).ok();
+        let grid = kept.and_then(|b| serde_json::from_slice::<Value>(&b).ok()).is_some_and(|v| v["grid"] == true);
         let mut this = Self {
-            paths: Arc::new(Paths::from_env().unwrap_or(Paths {
-                state: PathBuf::new(),
-                runtime: PathBuf::new(),
-            })),
+            paths: Arc::new(paths),
             phase: Phase::Asking,
             setup: Setup::Choose,
             status: Value::Null,
@@ -220,6 +242,13 @@ impl Drive {
             folder: String::new(),
             listing: Value::Null,
             entries: Vec::new(),
+            edits: Vec::new(),
+            edit_count: 0,
+            sort: (By::Name, false),
+            grid,
+            menu: None,
+            menu_focus: cx.focus_handle(),
+            moving: None,
             found: None,
             facts: HashMap::new(),
             asked: HashSet::new(),
@@ -239,6 +268,7 @@ impl Drive {
             busy: false,
             error: String::new(),
             toast: String::new(),
+            undo: None,
             toast_count: 0,
             online: false,
             head: 0,
@@ -313,8 +343,10 @@ impl Drive {
     fn absorb(&mut self, status: Reply, jobs: Reply, window: &mut Window, cx: &mut Context<Self>) {
         let was = self.phase.clone();
         match status {
+            Err(_) if self.moving.is_some_and(|at| at.elapsed() < Duration::from_secs(15)) => self.phase = Phase::Asking,
             Err(e) => self.phase = Phase::NoDaemon(e),
             Ok(s) => {
+                self.moving = None;
                 self.phase = if s["vault"].is_null() {
                     Phase::NoVault
                 } else if s["locked"] == true {
@@ -364,6 +396,10 @@ impl Drive {
         self.vault = Value::Null;
         self.listing = Value::Null;
         self.entries.clear();
+        self.edits.clear();
+        self.menu = None;
+        self.undo = None;
+        self.toast.clear();
         self.found = None;
         self.facts.clear();
         self.asked.clear();
@@ -421,25 +457,29 @@ impl Drive {
 
     fn load_folder(&mut self, cx: &mut Context<Self>) {
         let id = self.folder.clone();
-        self.view_of("folder", json!({"id": id}), cx, move |this, r, _| {
+        let saved = self.saved_edits();
+        self.view_of("folder", json!({"id": id}), cx, move |this, r, cx| {
+            this.drop_edits(&saved);
             if this.folder != id {
                 return;
             }
             match r {
                 Ok(v) => {
                     this.folder = text(&v, "id").to_string();
-                    this.entries = v["entries"].as_array().cloned().unwrap_or_default();
-                    this.entries.sort_by_key(|e| (!is_folder(e), text(e, "name").to_lowercase()));
                     this.listing = v;
                     // An open dialog keeps its own error.
                     if this.modal.is_none() {
                         this.error.clear();
                     }
-                    let last = this.entries.len().saturating_sub(1);
-                    this.cursor = this.cursor.min(last);
                 }
                 Err(e) if this.online => this.error = e,
                 Err(_) => {}
+            }
+            this.arrange();
+            this.want_all(cx);
+            // Matches are of the vault as it was; look again.
+            if this.found.is_some() {
+                this.run_search(cx);
             }
         });
     }
@@ -451,6 +491,7 @@ impl Drive {
         self.cursor = 0;
         self.anchor = 0;
         self.found = None;
+        self.arrange();
         self.fields.search.update(cx, |f, cx| {
             if !f.text().is_empty() {
                 f.set("", None, cx)
@@ -463,6 +504,10 @@ impl Drive {
 
     fn go(&mut self, view: View, cx: &mut Context<Self>) {
         self.view = view;
+        if view == View::Settings {
+            let name = text(&self.vault, "name").to_string();
+            self.fields.vault.update(cx, |f, cx| f.set(&name, None, cx));
+        }
         if matches!(view, View::Transfers | View::Settings) {
             for (f, name) in [(&self.fields.send, "upload"), (&self.fields.receive, "download")] {
                 let shown = self.status["limits"][name].as_u64().map_or(String::new(), megabytes);
@@ -474,7 +519,12 @@ impl Drive {
     }
 
     fn say(&mut self, what: impl Into<String>, cx: &mut Context<Self>) {
-        self.toast = what.into();
+        self.say_undo(what.into(), None, cx)
+    }
+
+    fn say_undo(&mut self, what: String, undo: Option<Value>, cx: &mut Context<Self>) {
+        self.toast = what;
+        self.undo = undo;
         self.toast_count += 1;
         let mine = self.toast_count;
         cx.spawn(async move |this, cx| {
@@ -482,6 +532,7 @@ impl Drive {
             this.update(cx, |this, cx| {
                 if this.toast_count == mine {
                     this.toast.clear();
+                    this.undo = None;
                     cx.notify();
                 }
             })
@@ -751,10 +802,7 @@ impl Drive {
     // -- files ------------------------------------------------------------------------
 
     fn rows(&self) -> &[Value] {
-        match &self.found {
-            Some(f) => f["entries"].as_array().map_or(&[], |a| a.as_slice()),
-            None => &self.entries,
-        }
+        &self.entries
     }
 
     fn picked(&self) -> Vec<Value> {
@@ -783,6 +831,14 @@ impl Drive {
         self.vault["contribute"] == true && self.online
     }
 
+    /// What the owner calls the vault.
+    fn title(&self) -> String {
+        match self.vault["name"].as_str() {
+            Some(n) => n.to_string(),
+            None => format!("Vault {}", text(&self.vault, "vaultId").get(..8).unwrap_or("")),
+        }
+    }
+
     fn owner(&self) -> bool {
         self.vault["owner"] == true
     }
@@ -791,29 +847,34 @@ impl Drive {
         let q = self.fields.search.read(cx).text();
         if q.trim().is_empty() {
             self.found = None;
+            self.arrange();
             return cx.notify();
         }
-        self.cursor = 0;
-        self.selected.clear();
-        self.view = View::Files;
+        if self.found.is_none() {
+            self.cursor = 0;
+            self.selected.clear();
+        }
         self.view_of("search", json!({"query": q}), cx, move |this, r, cx| {
             // An answer to older text does not replace a newer one.
             if this.fields.search.read(cx).text() == q {
                 this.found = r.ok();
+                this.arrange();
             }
         });
     }
 
-    /// Sizes and times of the rows in view.
+    /// Sizes, times and pictures of the rows in view.
     fn want(&mut self, range: Range<usize>, cx: &mut Context<Self>) {
-        let rows: Vec<Value> = self
-            .rows()
-            .get(range.start.min(self.rows().len())..range.end.min(self.rows().len()))
-            .unwrap_or_default()
-            .iter()
-            .filter(|e| !is_folder(e) && !self.asked.contains(&key(e)))
-            .cloned()
-            .collect();
+        let n = self.rows().len();
+        let rows = self.rows()[range.start.min(n)..range.end.min(n)].to_vec();
+        for e in rows.iter().filter(|e| !e["media"].is_null()) {
+            self.want_picture(e, "thumbnail", cx);
+        }
+        self.want_facts(rows, cx);
+    }
+
+    fn want_facts(&mut self, mut rows: Vec<Value>, cx: &mut Context<Self>) {
+        rows.retain(|e| !is_folder(e) && !self.asked.contains(&key(e)));
         if rows.is_empty() {
             return;
         }
@@ -833,11 +894,11 @@ impl Drive {
                 for e in &rows {
                     this.facts.insert(key(e), v[text(e, "id")].clone());
                 }
+                if this.sort.0 != By::Name {
+                    this.arrange();
+                }
             }
         });
-        for e in rows.iter().filter(|e| !e["media"].is_null()) {
-            self.want_picture(e, "thumbnail", cx);
-        }
     }
 
     fn want_picture(&mut self, e: &Value, role: &'static str, cx: &mut Context<Self>) {
@@ -925,6 +986,9 @@ impl Drive {
     }
 
     fn open(&mut self, e: &Value, window: &mut Window, cx: &mut Context<Self>) {
+        if e["saving"] == true && is_folder(e) {
+            return;
+        }
         if is_folder(e) {
             self.open_folder(text(e, "id"), window, cx);
         } else {
@@ -1062,28 +1126,6 @@ impl Drive {
         cx.notify();
     }
 
-    fn confirm_name(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-        let name = self.fields.name.read(cx).text();
-        if name.is_empty() || self.busy {
-            return;
-        }
-        let request = match &self.modal {
-            Some(Modal::NewFolder) => Self::view_change("newFolder", json!({"id": self.folder, "name": name})),
-            Some(Modal::Rename { id, .. }) => Self::view_change("renameItem", json!({"id": id, "name": name})),
-            _ => return,
-        };
-        self.change(request, "", cx);
-    }
-
-    fn trash_picked(&mut self, cx: &mut Context<Self>) {
-        let list = self.picked();
-        let n = list.len();
-        for e in list {
-            let done = if n == 1 { format!("{} is in the trash.", text(&e, "name")) } else { format!("{n} items are in the trash.") };
-            self.change(Self::view_change("trashItem", json!({"id": e["id"]})), done, cx);
-        }
-    }
-
     fn show_versions(&mut self, e: &Value, cx: &mut Context<Self>) {
         let (id, name) = (text(e, "id").to_string(), text(e, "name").to_string());
         self.view_of("versions", json!({"id": id}), cx, move |this, r, cx| match r {
@@ -1100,16 +1142,16 @@ impl Drive {
         self.view_of("folders", json!({}), cx, move |this, r, _| {
             let all = r.ok().and_then(|v| v["folders"].as_array().cloned()).unwrap_or_default();
             let mut folders = Vec::new();
-            fn add(all: &[Value], parent: &Value, depth: u64, skip: &[String], out: &mut Vec<Value>) {
+            fn add(all: &[Value], parent: &Value, depth: u64, skip: &[String], out: &mut Vec<Value>, top: &str) {
                 for f in all.iter().filter(|f| &f["parent"] == parent) {
                     if skip.iter().any(|s| s == text(f, "id")) {
                         continue;
                     }
-                    out.push(json!({"id": f["id"], "depth": depth, "name": if parent.is_null() { "Vault" } else { text(f, "name") }}));
-                    add(all, &f["id"], depth + 1, skip, out);
+                    out.push(json!({"id": f["id"], "depth": depth, "name": if parent.is_null() { top } else { text(f, "name") }}));
+                    add(all, &f["id"], depth + 1, skip, out, top);
                 }
             }
-            add(&all, &Value::Null, 0, &ids, &mut folders);
+            add(&all, &Value::Null, 0, &ids, &mut folders, &this.title());
             this.modal = Some(Modal::Move { ids, folders });
         });
     }
@@ -1134,9 +1176,12 @@ impl Drive {
     fn list_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let n = self.rows().len();
         let m = e.keystroke.modifiers;
+        let across = self.across(window);
         let to = match e.keystroke.key.as_str() {
-            "down" => Some(self.cursor + 1),
-            "up" => Some(self.cursor.saturating_sub(1)),
+            "down" => Some(self.cursor + across),
+            "up" => Some(self.cursor.checked_sub(across).unwrap_or(self.cursor)),
+            "right" if self.grid => Some(self.cursor + 1),
+            "left" if self.grid => Some(self.cursor.saturating_sub(1)),
             "home" => Some(0),
             "end" => Some(n),
             "pagedown" => Some(self.cursor + 15),
@@ -1147,7 +1192,7 @@ impl Drive {
             if n > 0 {
                 let to = to.min(n - 1);
                 self.select(to, m.shift, false);
-                self.scroll.scroll_to_item(to, ScrollStrategy::Nearest);
+                self.scroll.scroll_to_item(to / across, ScrollStrategy::Nearest);
             }
             cx.stop_propagation();
             return cx.notify();
@@ -1169,6 +1214,12 @@ impl Drive {
                     self.ask_name(modal, window, cx);
                 }
             }
+            "menu" | "f10" if e.keystroke.key == "menu" || m.shift => {
+                if self.selected.is_empty() {
+                    self.select(self.cursor, false, false);
+                }
+                self.open_actions(gpui::point(px(300.), px(110.)), window, cx);
+            }
             "delete" if self.can_write() => self.trash_picked(cx),
             "backspace" => {
                 let path = self.listing["path"].as_array().cloned().unwrap_or_default();
@@ -1186,6 +1237,10 @@ impl Drive {
 
     fn cancel(&mut self, _: &Cancel, window: &mut Window, cx: &mut Context<Self>) {
         self.error.clear();
+        if self.dismiss_menu() {
+            window.focus(&self.list.clone(), cx);
+            return cx.notify();
+        }
         if self.modal.take().is_none() {
             if self.found.is_some() {
                 self.fields.search.update(cx, |f, cx| f.set("", None, cx));
@@ -1196,7 +1251,6 @@ impl Drive {
             }
         }
         self.refocus = true;
-        let _ = window;
         cx.notify();
     }
 }
@@ -1310,7 +1364,7 @@ impl Drive {
     fn gate(&mut self, t: Theme, cx: &mut Context<Self>) -> El {
         let line = |s: &str| div().text_color(t.text_2).child(s.to_string()).into_any_element();
         match self.phase.clone() {
-            Phase::Asking => div().size_full().into_any_element(),
+            Phase::Asking => state(t, if self.moving.is_some() { "Setting this computer up again." } else { "" }).size_full().into_any_element(),
             Phase::NoDaemon(_) => self.card(t, "The drive is not running", vec![
                 line("The background service of this computer keeps your keys and transfers. This window only controls it."),
                 row().child(button(t, "start", "Start it", Kind::Primary, true, cx.listener(|this, _, _, cx| this.start_daemon(cx)))).into_any_element(),
@@ -1332,7 +1386,7 @@ impl Drive {
                     .into_any_element(),
             ]),
             _ => match self.setup.clone() {
-                Setup::Choose => self.card(t, "Set up this computer", vec![
+                Setup::Choose => self.card(t, "Set up this computer", [vec![
                     line("Create a vault, or join the one you already have."),
                     line("The operator of the service sees your account, addresses, times and sizes. It never sees names, content, previews or keys."),
                     line("The protocol has not had its external review. Keep another copy of files you cannot replace."),
@@ -1340,7 +1394,7 @@ impl Drive {
                         .child(button(t, "create", "Create a new vault", Kind::Primary, true, cx.listener(|this, _, w, cx| this.begin(Setup::Create, w, cx))))
                         .child(button(t, "join", "Join an existing vault", Kind::Plain, true, cx.listener(|this, _, w, cx| this.begin(Setup::Join, w, cx))))
                         .into_any_element(),
-                ]),
+                ], self.kept(t, cx)].into_iter().flatten().collect()),
                 Setup::Waiting { code } => self.card(t, "Join your vault", vec![
                     line("On a device that owns the vault, open Devices and enter this code there."),
                     div().id("code").role(Role::Label).aria_label(code.clone()).py(px(14.)).rounded(px(6.)).bg(t.sunken).flex().justify_center()
@@ -1402,7 +1456,7 @@ impl Drive {
                 .child(div().text_color(t.text_2).text_size(px(12.)).child(note))
         };
         let root = text(&self.vault, "root").to_string();
-        let title = format!("Vault {}", text(&self.vault, "vaultId").get(..8).unwrap_or(""));
+        let title = self.title();
         div()
             .id("sidebar")
             .role(Role::Navigation)
@@ -1443,7 +1497,7 @@ impl Drive {
     fn toolbar(&self, t: Theme, cx: &mut Context<Self>) -> El {
         let write = self.can_write();
         let picked = self.picked();
-        let mut crumbs = vec![("Vault".to_string(), text(&self.vault, "root").to_string())];
+        let mut crumbs = vec![(self.title(), text(&self.vault, "root").to_string())];
         for c in self.listing["path"].as_array().into_iter().flatten() {
             crumbs.push((text(c, "name").into(), text(c, "id").into()));
         }
@@ -1463,16 +1517,13 @@ impl Drive {
         bar(t)
             .child(path)
             .when(!picked.is_empty(), |d| {
-                d.child(button(t, "download", "Download", Kind::Plain, self.online, cx.listener(|this, _, _, cx| this.download(cx))))
+                let label = if picked.len() == 1 { "Actions".to_string() } else { format!("{} selected", picked.len()) };
+                d.child(button(t, "actions", label, Kind::Plain, true, cx.listener(|this, c: &gpui::ClickEvent, w, cx| this.open_actions(c.position() + gpui::point(px(-60.), px(20.)), w, cx))))
             })
-            .when(!picked.is_empty() && write, |d| {
-                d.child(button(t, "move", "Move", Kind::Plain, true, cx.listener(|this, _, _, cx| this.show_move(cx))))
-                    .child(button(t, "trash", "Move to trash", Kind::Plain, true, cx.listener(|this, _, _, cx| this.trash_picked(cx))))
-            })
-            .child(button(t, "upload", "Upload files", Kind::Primary, write, cx.listener(|this, _, _, cx| this.upload_dialog(false, cx))))
-            .child(button(t, "upload-folder", "Upload folder", Kind::Plain, write, cx.listener(|this, _, _, cx| this.upload_dialog(true, cx))))
+            .child(button(t, "upload", "Upload", Kind::Primary, write, cx.listener(|this, c: &gpui::ClickEvent, w, cx| this.open_upload(c.position() + gpui::point(px(-60.), px(20.)), w, cx))))
             .child(button(t, "new-folder", "New folder", Kind::Plain, write, cx.listener(|this, _, w, cx| this.ask_name(Modal::NewFolder, w, cx))))
             .child(div().w(px(190.)).child(self.fields.search.clone()))
+            .child(icon_button(t, "view", if self.grid { "list" } else { "grid" }, if self.grid { "Show as list" } else { "Show as grid" }, cx.listener(|this, _, _, cx| this.switch_grid(cx))))
             .into_any_element()
     }
 
@@ -1484,11 +1535,20 @@ impl Drive {
         } else if self.listing.is_null() {
             div().p(px(12.)).flex().flex_col().gap(px(20.)).children((0..8).map(|_| div().h(px(10.)).w(px(260.)).rounded(px(4.)).bg(t.press()))).into_any_element()
         } else if n == 0 {
-            state(t, if self.found.is_some() { "No name matches." } else { "This folder is empty. Drop files here, or use Upload files." }).into_any_element()
+            state(t, if self.found.is_some() { "No name matches." } else { "This folder is empty. Drop files here, or use Upload." }).into_any_element()
         } else {
-            uniform_list("rows", n, cx.processor(move |this, range: Range<usize>, _, cx| {
-                this.want(range.clone(), cx);
-                range.map(|i| this.row(t, i, focused, cx)).collect::<Vec<_>>()
+            let across = self.across(window);
+            let grid = self.grid;
+            uniform_list(if grid { "tiles" } else { "rows" }, n.div_ceil(across), cx.processor(move |this, range: Range<usize>, _, cx| {
+                let n = this.rows().len();
+                this.want(range.start * across..range.end * across, cx);
+                range.map(|r| if grid {
+                    div().h(px(TILE.1)).px(px(8.)).pt(px(8.)).flex().gap(px(8.))
+                        .children((r * across..((r + 1) * across).min(n)).map(|i| this.tile(t, i, focused, cx)))
+                        .into_any_element()
+                } else {
+                    this.row(t, r, focused, cx)
+                }).collect::<Vec<_>>()
             }))
             .track_scroll(&self.scroll)
             .flex_1()
@@ -1513,61 +1573,52 @@ impl Drive {
                     .when(f["coverage"]["indexed"] != f["coverage"]["total"], |d| d.child("Some items are not indexed yet"))
                     .child(button(t, "clear", "Clear search", Kind::Plain, true, cx.listener(|this, _, w, cx| this.cancel(&Cancel, w, cx)))))
             })
-            .when(n > 0, |d| d.child(
+            .when(n > 0 && !self.grid, |d| d.child(
                 columns().h(px(28.)).border_b_1().border_color(t.border)
-                    .child(div().flex_1().child(head("Name")))
+                    .child(div().flex_1().flex().child(self.sorter(t, "by-name", "Name", By::Name, cx)))
                     .child(div().w(px(84.)).child(head("Evidence")))
-                    .child(div().w(px(84.)).flex().justify_end().child(head("Size")))
-                    .child(div().w(px(150.)).flex().justify_end().child(head("Modified")))))
+                    .child(div().w(px(84.)).flex().justify_end().child(self.sorter(t, "by-size", "Size", By::Size, cx)))
+                    .child(div().w(px(150.)).flex().justify_end().child(self.sorter(t, "by-time", "Modified", By::Time, cx)))))
             .child(body)
             .into_any_element()
     }
 
+    /// What a screen reader says of an item: its worst state first.
+    fn spoken(&self, e: &Value, flags: &[Flag]) -> String {
+        let name = text(e, "name");
+        if is_folder(e) {
+            return format!("Folder {name}{}", if e["saving"] == true { ", saving" } else { "" });
+        }
+        let f = self.facts.get(&key(e));
+        let bytes = f.and_then(|f| f["size"].as_u64()).map(ui::size).unwrap_or_default();
+        let at = f.and_then(|f| f["mtimeMs"].as_i64()).map(|m| ui::time(m / 1000)).unwrap_or_default();
+        let worst = flags.iter().find(|f| f.mark == Mark::Failed).or(flags.iter().find(|f| f.mark == Mark::Pending));
+        format!("{}. {name}, {bytes}, {at}", worst.map_or("Stored and committed".into(), |w| format!("{} {}", w.name, w.mark.word())))
+    }
+
     fn row(&self, t: Theme, i: usize, focused: bool, cx: &mut Context<Self>) -> El {
         let e = &self.rows()[i];
-        let id = text(e, "id").to_string();
-        let on = self.selected.contains(&id);
         let f = self.facts.get(&key(e));
         let name = text(e, "name").to_string();
         let folder = is_folder(e);
         let flags = if folder { Vec::new() } else { self.evidence(e) };
         let bytes = f.and_then(|f| f["size"].as_u64()).map(ui::size).unwrap_or_default();
         let at = f.and_then(|f| f["mtimeMs"].as_i64()).map(|m| ui::time(m / 1000)).unwrap_or_default();
-        let worst = flags.iter().find(|f| f.mark == Mark::Failed).or(flags.iter().find(|f| f.mark == Mark::Pending));
-        let spoken = if folder { format!("Folder {name}") } else {
-            format!("{}. {name}, {bytes}, {at}", worst.map_or("Stored and committed".into(), |w| format!("{} {}", w.name, w.mark.word())))
-        };
         let picture = self.pictures.get(&format!("{}/thumbnail", key(e))).cloned().flatten();
-        let entry = e.clone();
-        columns()
-            .id(("row", i))
-            .role(Role::ListBoxOption)
-            .aria_label(spoken)
-            .aria_selected(on)
-            .aria_position_in_set(i + 1)
-            .aria_size_of_set(self.rows().len())
+        let spoken = self.spoken(e, &flags);
+        self.item(t, i, focused, spoken, cx)
+            .flex().items_center().gap(px(12.)).px(px(12.)).flex_none()
             .h(px(32.))
             .w_full()
-            .border_1()
-            .border_color(if focused && self.cursor == i { t.accent } else { gpui::transparent_black() })
-            .when(on, |d| d.bg(t.selected()))
-            .when(!on, |d| d.hover(move |s| s.bg(t.hover())))
-            .on_click(cx.listener(move |this, c: &gpui::ClickEvent, w, cx| {
-                let m = c.modifiers();
-                this.select(i, m.shift, m.control);
-                w.focus(&this.list.clone(), cx);
-                if c.click_count() == 2 {
-                    this.open(&entry, w, cx);
-                }
-                cx.notify();
-            }))
             .child(
                 div().flex_1().min_w(px(0.)).flex().items_center().gap(px(8.))
-                    .child(match picture {
+                    // Names start on one line, whether a picture or an icon is before them.
+                    .child(div().size(px(22.)).flex_none().flex().items_center().justify_center().child(match picture {
                         Some(p) => img(p).size(px(22.)).object_fit(gpui::ObjectFit::Cover).rounded(px(3.)).overflow_hidden().flex_none().into_any_element(),
                         None => icon(if folder { "folder" } else { "file" }, t.text).into_any_element(),
-                    })
+                    }))
                     .child(div().truncate().child(name))
+                    .when(e["saving"] == true, |d| d.child(div().text_color(t.text_2).text_size(px(12.)).child("Saving")))
                     .when(self.found.is_some(), |d| {
                         let p = text(e, "path");
                         d.child(div().truncate().text_color(t.text_2).text_size(px(12.)).child(p[..p.len() - text(e, "name").len()].to_string()))
@@ -1965,6 +2016,13 @@ impl Drive {
         .detach();
     }
 
+    fn name_vault(&mut self, cx: &mut Context<Self>) {
+        let name = self.fields.vault.read(cx).text().trim().to_string();
+        if !name.is_empty() && name != text(&self.vault, "name") {
+            self.change(Self::view_change("nameVault", json!({"name": name})), "The vault has its new name on every device.", cx)
+        }
+    }
+
     fn settings_page(&self, t: Theme, cx: &mut Context<Self>) -> El {
         let v = &self.vault;
         let kit = match text(v, "recovery") {
@@ -1974,13 +2032,21 @@ impl Drive {
         };
         let i = &self.status["independent"];
         let independent = i["covered"].as_u64().map_or_else(|| ui::sentence(text(i, "reason")), |n| format!("This computer can restore everything up to revision {n} without the service."));
-        self.page(t, "Settings", vec![], vec![
-            heading("Recovery", 13.).into_any_element(),
+        let mut body: Vec<El> = Vec::new();
+        if self.owner() {
+            body.push(heading("Vault", 13.).into_any_element());
+            body.push(row().items_end()
+                .child(div().w(px(320.)).child(self.field(t, "Name of the vault", &self.fields.vault)))
+                .child(button(t, "name-vault", "Save", Kind::Plain, self.online && !self.busy, cx.listener(|this, _, _, cx| this.name_vault(cx))))
+                .into_any_element());
+        }
+        body.extend([
+            section("Recovery").into_any_element(),
             div().child(if self.owner() { kit } else { "The owner device keeps the recovery kit of this vault." }).into_any_element(),
             row().when(self.owner(), |d| d.child(button(t, "test-kit", if self.busy { "Restoring the probe" } else { "Test a saved kit" }, Kind::Plain, !self.busy && self.online, cx.listener(|this, _, _, cx| this.test_kit(cx))))
                 .child(button(t, "renew-kit", "Renew a saved kit", Kind::Plain, !self.busy && self.online, cx.listener(|this, _, _, cx| this.renew_kit(cx))))).into_any_element(),
             div().text_color(t.text_2).child(independent).into_any_element(),
-            heading("Unlocking", 13.).into_any_element(),
+            section("Unlocking").into_any_element(),
             if self.has_keyring() || self.status["keyring"]["on"] == true {
                 let on = self.status["keyring"]["on"] == true;
                 ui::check(t, "keyring", "Unlock when I sign in to this computer", on, cx.listener(move |this, _, _, cx| {
@@ -1991,10 +2057,22 @@ impl Drive {
                 div().text_color(t.text_2).child("This session has no keyring, so the passphrase unlocks this computer.").into_any_element()
             },
             self.limits(t, cx),
-            heading("Account", 13.).into_any_element(),
+            section("Account").into_any_element(),
             div().text_color(t.text_2).child("Signing out ends the account session on this computer. Your keys stay protected here, and transfers wait until you sign in again.").into_any_element(),
-            row().child(button(t, "sign-out", "Sign out", Kind::Plain, self.status["account"]["signedIn"] == true, cx.listener(|this, _, _, cx| this.change(json!({"op": "sign-out"}), "You are signed out.", cx)))).into_any_element(),
-            heading("About", 13.).into_any_element(),
+            row().child(button(t, "sign-out", "Sign out", Kind::Plain, self.status["account"]["signedIn"] == true, cx.listener(|this, _, _, cx| this.change(json!({"op": "sign-out"}), "You are signed out.", cx))))
+                .child(button(t, "leave", "Use a different server", Kind::Plain, !self.busy, cx.listener(|this, _, _, cx| {
+                    this.error.clear();
+                    this.modal = Some(Modal::Leave { to: None });
+                    cx.notify();
+                }))).into_any_element(),
+        ]);
+        let kept = self.kept(t, cx);
+        if !kept.is_empty() {
+            body.push(section("Set aside on this computer").into_any_element());
+            body.extend(kept);
+        }
+        body.extend([
+            section("About").into_any_element(),
             facts(t, vec![
                 ("Vault", text(v, "vaultId").into()),
                 ("This computer", text(v, "label").into()),
@@ -2002,7 +2080,8 @@ impl Drive {
                 ("Verified history", format!("Revision {}", self.head)),
                 ("Protocol", "Version 1, not externally reviewed. Keep another copy of files you cannot replace.".into()),
             ]).into_any_element(),
-        ])
+        ]);
+        self.page(t, "Settings", vec![], body)
     }
 
     fn dialog(&self, t: Theme, cx: &mut Context<Self>) -> Option<El> {
@@ -2024,9 +2103,7 @@ impl Drive {
                     nav(t, ("to", i), format!("Move to {}", text(f, "name")), false)
                         .pl(px(8. + 14. * f["depth"].as_f64().unwrap_or(0.) as f32))
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            for id in &ids {
-                                this.change(Self::view_change("moveItem", json!({"id": id, "folder": to})), "Moved.", cx);
-                            }
+                            this.move_to(ids.clone(), to.clone(), cx)
                         }))
                         .child(icon("folder", t.text)).child(text(f, "name").to_string())
                 })).into_any_element()],
@@ -2116,6 +2193,21 @@ impl Drive {
                 this.error.clear();
                 this.change(json!({"op": "access-add", "name": source, "source": source}), "Added. Check it now to use it as evidence.", cx)
             })).into_any_element()]),
+            Modal::Leave { to } => {
+                let waiting = self.jobs.iter().filter(|j| !matches!(text(j, "state"), "complete" | "canceled" | "failed")).count();
+                let (title, go, target) = match to {
+                    None => ("Use a different server?".to_string(), "Set this vault aside", Value::Null),
+                    Some(v) => (format!("Go back to {}?", browse::kept_words(v).0), "Switch", v["id"].clone()),
+                };
+                (title, vec![
+                    p("This vault is locked and set aside on this computer with its keys. Nothing is deleted, here or on the server, and you can go back to it under Settings.".into()),
+                    p(match waiting {
+                        0 => "No transfer is running.".into(),
+                        n => format!("{} here and go on when you come back.", if n == 1 { "1 transfer stops".into() } else { format!("{n} transfers stop") }),
+                    }),
+                    dim("To open this vault again you need its unlock passphrase, so make sure that you know it."),
+                ], vec![cancel("Stay here", cx), button(t, "modal-ok", go, Kind::Primary, !busy, cx.listener(move |this, _, _, cx| this.switch(target.clone(), cx))).into_any_element()])
+            }
             Modal::Note { title, lines } => (title.clone(), lines.iter().map(|l| p(l.clone())).collect(), vec![cancel("Close", cx)]),
         };
         Some(
@@ -2177,6 +2269,11 @@ fn line(t: Theme) -> gpui::Div {
 
 fn two(t: Theme, first: String, second: String) -> gpui::Div {
     div().flex_1().min_w(px(0.)).flex().flex_col().child(div().truncate().child(first)).child(div().text_size(px(12.)).text_color(t.text_2).child(second))
+}
+
+/// A heading with room above it, so that sections stand apart.
+fn section(s: &str) -> gpui::Div {
+    div().pt(px(12.)).child(heading(s, 13.))
 }
 
 fn heading(s: &str, px_size: f32) -> impl IntoElement {
@@ -2254,9 +2351,16 @@ impl Render for Drive {
             .on_action(cx.listener(Self::cancel))
             .child(body)
             .children(self.dialog(t, cx))
+            .children(self.menu_view(t, window, cx))
             .when(!self.toast.is_empty(), |d| {
                 d.child(div().absolute().bottom(px(18.)).left_0().right_0().flex().justify_center().child(
-                    div().id("toast").role(Role::Status).aria_label(self.toast.clone()).px(px(14.)).py(px(9.)).max_w(px(560.)).rounded(px(6.)).bg(t.text).text_color(t.background).shadow_lg().child(self.toast.clone())))
+                    div().id("toast").role(Role::Status).aria_label(self.toast.clone()).px(px(14.)).py(px(9.)).max_w(px(560.)).rounded(px(6.)).bg(t.text).text_color(t.background).shadow_lg().flex().items_center().gap(px(12.)).child(self.toast.clone())
+                        .when_some(self.undo.clone(), |d, undo| d.child(
+                            button(t, "undo", "Undo", Kind::Plain, true, cx.listener(move |this, _, _, cx| {
+                                this.toast.clear();
+                                this.undo = None;
+                                this.change(undo.clone(), "", cx);
+                            })).text_color(t.text)))))
             })
     }
 }

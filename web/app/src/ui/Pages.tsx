@@ -407,6 +407,7 @@ const KIT: Record<string, string> = {
 };
 
 export function Settings(p: { onMenu: () => void }) {
+  const [name, setName] = createSignal(vault()?.name ?? "");
   const [pass, setPass] = createSignal("");
   const [error, setError] = createSignal("");
   const [note, setNote] = createSignal("");
@@ -443,6 +444,20 @@ export function Settings(p: { onMenu: () => void }) {
   };
   return (
     <Page title="Settings" onMenu={p.onMenu}>
+      <Show when={vault()?.owner}>
+        <section class="section">
+          <h3>Vault</h3>
+          <form class="actions" onSubmit={async (e) => {
+            e.preventDefault();
+            await attempt(async () => { await change("nameVault", { name: name() }); say("The vault has its new name on every device."); });
+          }}>
+            <label class="field grow">Name of the vault
+              <input class="input" value={name()} placeholder="My files" onInput={(e) => setName(e.currentTarget.value)} />
+            </label>
+            <button class="btn low" disabled={!name().trim() || name().trim() === vault()?.name}>Save</button>
+          </form>
+        </section>
+      </Show>
       <section class="section">
         <h3>Recovery</h3>
         <Show when={vault()?.owner} fallback={<p class="dim">The owner device keeps the recovery kit of this vault.</p>}>

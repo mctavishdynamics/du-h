@@ -47,6 +47,8 @@ export interface Entry {
   media: string | null;
   path?: string;
   parent?: string;
+  /** Shown before its change is saved. */
+  saving?: boolean;
 }
 
 export interface Folder {
@@ -76,6 +78,7 @@ export interface Vault {
   recoveryEpoch: number;
   recovery: "created" | "kit-exported" | "recovery-ready";
   root: string;
+  name: string | null;
   witnesses: number;
 }
 

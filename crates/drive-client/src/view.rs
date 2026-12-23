@@ -8,7 +8,7 @@ use std::collections::{HashMap, HashSet};
 
 use drive_archive::catalog::{Node, NodeKind, VersionEntry};
 use drive_archive::crypto::{self, Identity};
-use drive_archive::model::{caps, ManifestSecret, OpKind, Operation};
+use drive_archive::model::{caps, ManifestSecret, OpKind, Operation, FLAG_SYSTEM};
 use drive_archive::{names, ArchiveError, Digest, Id};
 use serde_json::{json, Value};
 
@@ -76,6 +76,7 @@ impl Views {
                     "recoveryEpoch": s.state.recovery_epoch,
                     "recovery": status_text(s.state.status),
                     "root": s.state.root().hex(),
+                    "name": vault_name(s).map(|n| n.name_text()),
                     "witnesses": h.state.witness_keys.len(),
                 })
             }
@@ -219,7 +220,14 @@ impl Views {
             "newFolder" => {
                 let folder = node(s, req)?.id;
                 let name = text(req, "name")?.to_string();
-                let id = Id::random();
+                // A client that shows the folder before it is saved names it.
+                let id = match opt_text(req, "newId") {
+                    Some(t) => Id::parse_hex(t)?,
+                    None => Id::random(),
+                };
+                if s.catalog.nodes.contains_key(&id) {
+                    return Err(ArchiveError::invalid("an item has this identifier already"));
+                }
                 let n = commit(s, &[], |s| {
                     s.check_name(folder, name.as_bytes(), None, &[])?;
                     let mut op = Operation::new(OpKind::CreateFolder, id);
@@ -228,6 +236,30 @@ impl Views {
                     Ok(op)
                 })?;
                 json!({ "id": id.hex(), "revision": n })
+            }
+            "nameVault" => {
+                if !has_caps(s, caps::MANAGE) {
+                    return Err(ArchiveError::invalid(
+                        "only an owner device names the vault",
+                    ));
+                }
+                let name = text(req, "name")?.trim().to_string();
+                names::check(name.as_bytes()).map_err(|p| ArchiveError::invalid(p.text()))?;
+                let fresh = Id::random();
+                let n = commit(s, &[], |s| {
+                    let mut op = match vault_name(s) {
+                        Some(n) => Operation::new(OpKind::Rename, n.id),
+                        None => {
+                            let mut op = Operation::new(OpKind::CreateFolder, fresh);
+                            op.parent_id = Some(s.state.system());
+                            op.flags = FLAG_SYSTEM;
+                            op
+                        }
+                    };
+                    op.name = Some(name.as_bytes().to_vec());
+                    Ok(op)
+                })?;
+                json!({ "revision": n })
             }
             "renameItem" => {
                 let id = node(s, req)?.id;
@@ -241,45 +273,63 @@ impl Views {
                 })?;
                 json!({ "revision": n })
             }
+            // One item or several: together they are one signed revision.
             "moveItem" => {
-                let id = node(s, req)?.id;
+                let ids = nodes(s, req)?;
                 let folder = node(s, &json!({ "id": text(req, "folder")? }))?.id;
-                let n = commit(s, &[], |s| {
-                    if s.catalog.is_ancestor_or_self(id, folder) {
-                        return Err(ArchiveError::invalid("a folder cannot move into itself"));
+                let n = commit_all(s, &[], |s| {
+                    let mut taken = HashSet::new();
+                    let mut ops = Vec::new();
+                    for id in &ids {
+                        if s.catalog.is_ancestor_or_self(*id, folder) {
+                            return Err(ArchiveError::invalid("a folder cannot move into itself"));
+                        }
+                        let name = s.catalog.nodes[id].name.clone();
+                        s.check_name(folder, &name, Some(*id), &[])?;
+                        alone(&mut taken, folder, &name)?;
+                        let mut op = Operation::new(OpKind::Move, *id);
+                        op.parent_id = Some(folder);
+                        ops.push(op);
                     }
-                    let name = s.catalog.nodes[&id].name.clone();
-                    s.check_name(folder, &name, Some(id), &[])?;
-                    let mut op = Operation::new(OpKind::Move, id);
-                    op.parent_id = Some(folder);
-                    Ok(op)
+                    Ok(ops)
                 })?;
                 json!({ "revision": n })
             }
             "trashItem" => {
-                let id = node(s, req)?.id;
-                let n = commit(s, &[], |_| Ok(Operation::new(OpKind::Trash, id)))?;
+                let ids = nodes(s, req)?;
+                let n = commit_all(s, &[], |_| {
+                    let op = |id: &Id| Operation::new(OpKind::Trash, *id);
+                    Ok(ids.iter().map(op).collect())
+                })?;
                 json!({ "revision": n })
             }
             "untrashItem" => {
-                let id = node(s, req)?.id;
-                let n = commit(s, &[], |s| {
-                    let n = &s.catalog.nodes[&id];
-                    let t = n
-                        .trashed
-                        .as_ref()
-                        .ok_or_else(|| ArchiveError::invalid("the item is not in the trash"))?;
-                    let home = t.original_parent;
-                    let gone = s.catalog.nodes.get(&home).is_none_or(|p| p.purged)
-                        || s.catalog.in_trash(home);
-                    // Its folder may be gone: then it returns to the top.
-                    let parent = if gone { s.state.root() } else { home };
-                    s.check_name(parent, &n.name, Some(id), &[])?;
-                    let mut op = Operation::new(OpKind::RestoreFromTrash, id);
-                    if gone {
-                        op.parent_id = Some(parent);
+                let ids = nodes(s, req)?;
+                let n = commit_all(s, &[], |s| {
+                    let mut taken = HashSet::new();
+                    let mut ops = Vec::new();
+                    for id in &ids {
+                        let n = &s.catalog.nodes[id];
+                        let t = n
+                            .trashed
+                            .as_ref()
+                            .ok_or_else(|| ArchiveError::invalid("the item is not in the trash"))?;
+                        let home = t.original_parent;
+                        // A folder that comes back in the same change is no
+                        // longer gone.
+                        let gone = s.catalog.nodes.get(&home).is_none_or(|p| p.purged)
+                            || (s.catalog.in_trash(home) && !ids.contains(&home));
+                        // Its folder may be gone: then it returns to the top.
+                        let parent = if gone { s.state.root() } else { home };
+                        s.check_name(parent, &n.name, Some(*id), &[])?;
+                        alone(&mut taken, parent, &n.name)?;
+                        let mut op = Operation::new(OpKind::RestoreFromTrash, *id);
+                        if gone {
+                            op.parent_id = Some(parent);
+                        }
+                        ops.push(op);
                     }
-                    Ok(op)
+                    Ok(ops)
                 })?;
                 json!({ "revision": n })
             }
@@ -343,6 +393,15 @@ pub fn times(s: &Session) -> HashMap<u64, (u64, Id)> {
         .collect()
 }
 
+/// The folder in the hidden system folder whose name is that of the vault.
+fn vault_name(s: &Session) -> Option<&Node> {
+    s.catalog
+        .children(s.state.system())
+        .into_iter()
+        .filter(|n| n.kind == NodeKind::Folder && n.is_system() && !n.purged && n.trashed.is_none())
+        .min_by_key(|n| (n.created_revision, n.id))
+}
+
 pub fn node<'a>(s: &'a Session, req: &Value) -> Result<&'a Node> {
     let id = match opt_text(req, "id") {
         Some(t) if !t.is_empty() => Id::parse_hex(t)?,
@@ -353,6 +412,35 @@ pub fn node<'a>(s: &'a Session, req: &Value) -> Result<&'a Node> {
         .get(&id)
         .filter(|n| !n.purged && !n.is_system())
         .ok_or_else(|| ArchiveError::missing("the item is no longer in the vault"))
+}
+
+/// The items that a request names, by `ids` or by one `id`.
+fn nodes(s: &Session, req: &Value) -> Result<Vec<Id>> {
+    let Some(list) = req["ids"].as_array() else {
+        return Ok(vec![node(s, req)?.id]);
+    };
+    let mut out = Vec::new();
+    for id in list {
+        let id = node(s, &json!({ "id": id.as_str().unwrap_or("-") }))?.id;
+        if !out.contains(&id) {
+            out.push(id);
+        }
+    }
+    if out.is_empty() {
+        return Err(ArchiveError::invalid("the request names no item"));
+    }
+    Ok(out)
+}
+
+/// Refuses two items of one change that would take the same name.
+fn alone(taken: &mut HashSet<(Id, String)>, parent: Id, name: &[u8]) -> Result<()> {
+    let name = String::from_utf8_lossy(name);
+    if taken.insert((parent, names::collision_key(&name))) {
+        return Ok(());
+    }
+    Err(ArchiveError::invalid(format!(
+        "name collision: two of the items are named {name} there"
+    )))
 }
 
 /// The version that a request names: by version id, else the current one.
@@ -419,10 +507,18 @@ pub fn commit(
     staged: &[StagedVersion],
     mut build: impl FnMut(&mut Session) -> Result<Operation>,
 ) -> Result<u64> {
+    commit_all(s, staged, |s| Ok(vec![build(s)?]))
+}
+
+fn commit_all(
+    s: &mut Session,
+    staged: &[StagedVersion],
+    mut build: impl FnMut(&mut Session) -> Result<Vec<Operation>>,
+) -> Result<u64> {
     let mut attempt = 0;
     loop {
-        let op = build(s)?;
-        match s.commit(vec![op], staged) {
+        let ops = build(s)?;
+        match s.commit(ops, staged) {
             Ok(n) => return Ok(n),
             Err(e) if e.message.contains("staleHead") && attempt < 3 => {
                 attempt += 1;

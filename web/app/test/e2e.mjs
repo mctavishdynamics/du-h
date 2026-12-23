@@ -305,6 +305,14 @@ try {
     await sleep(300);
     await shot(q, `15-${v.toLowerCase()}`);
   }
+  // The owner names the vault; the second browser reads the name.
+  await go(p, "Settings");
+  await field(p, "Name of the vault", "Family files");
+  await press(p, "Save");
+  await until("the name in the sidebar", () => p.$eval(".nav.vault", (e) => e.textContent.trim() === "Family files"));
+  await q.evaluate(() => dispatchEvent(new Event("online")));
+  await until("the name on the second browser", () => q.$eval(".nav.vault", (e) => e.textContent.trim() === "Family files"));
+  await shot(p, "21-settings");
   // The saved kit gets the present storage locations; the new file works.
   await go(p, "Settings");
   const [, renewIn] = await p.$$('input[type="file"]');
@@ -382,7 +390,7 @@ try {
   await p.setViewport({ width: 1280, height: 800 });
   await press(p, "Lock");
   await see(p, "Unlock passphrase");
-  if (await p.evaluate(() => document.documentElement.outerHTML.includes("Holiday"))) throw new Error("a name is on the locked page");
+  if (await p.evaluate(() => document.documentElement.outerHTML.match(/Holiday|Family files/))) throw new Error("a name is on the locked page");
   step("locked; no name is left on the page");
   if (problems.length) throw new Error(`the console shows problems:\n${[...new Set(problems)].join("\n")}`);
   console.log("E2E PASS");

@@ -41,6 +41,17 @@ enum Command {
     },
     /// End the account session on this computer. The keys stay protected.
     SignOut,
+    /// List the vaults that this computer set aside.
+    Vaults,
+    /// Set the vault of this computer aside, to use another server. Nothing
+    /// is deleted, and unfinished transfers go on when it comes back.
+    SetAside,
+    /// Go back to a vault that was set aside; the present one is set aside
+    /// in the same way.
+    UseVault {
+        /// As `drive vaults` shows it, or its beginning.
+        id: String,
+    },
     /// Create a vault through the service and export its recovery kit.
     CreateVault {
         #[arg(long)]
@@ -416,6 +427,20 @@ fn print(v: &Value, json_out: bool) {
     }
 }
 
+/// Switches and waits until the daemon answers again.
+fn switched(paths: &Paths, to: Value) -> Result<Value, String> {
+    ipc::call(paths, json!({"op": "switch-vault", "to": to}))?;
+    for _ in 0..100 {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        if let Ok(s) = ipc::call(paths, json!({"op": "status"})) {
+            return Ok(
+                json!({"vault": s["vault"], "service": s["service"], "locked": s["locked"]}),
+            );
+        }
+    }
+    Err("the daemon did not start again".into())
+}
+
 fn run(cli: Cli) -> Result<ExitCode, String> {
     let paths = Paths::from_env()?;
     let out = |v: Value| {
@@ -454,6 +479,23 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             no_browser,
         } => sign_in(&paths, &service, no_browser, cli.json),
         Command::SignOut => out(ipc::call(&paths, json!({"op": "sign-out"}))?),
+        Command::Vaults => out(ipc::call(&paths, json!({"op": "vaults"}))?),
+        Command::SetAside => out(switched(&paths, Value::Null)?),
+        Command::UseVault { id } => {
+            let r = ipc::call(&paths, json!({"op": "vaults"}))?;
+            let fits: Vec<&str> = r["vaults"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|v| v["id"].as_str())
+                .filter(|v| v.starts_with(&id))
+                .collect();
+            match fits[..] {
+                [one] => out(switched(&paths, json!(one))?),
+                [] => Err("no vault set aside starts like that; see `drive vaults`".into()),
+                _ => Err("several vaults start like that; give more of it".into()),
+            }
+        }
         Command::TestKit {
             kit,
             kit_passphrase_file,

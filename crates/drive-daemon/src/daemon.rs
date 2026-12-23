@@ -149,6 +149,8 @@ pub struct Daemon {
     use_keyring: AtomicBool,
     /// What the last look at the keyring found, and when.
     keyring: Mutex<(Option<Instant>, Option<crate::keyring::State>)>,
+    /// The vault is being set aside: no request changes anything now.
+    pub(crate) leaving: AtomicBool,
 }
 
 /// A pairing request of this device. Its keys live only in memory until
@@ -168,6 +170,7 @@ struct PendingPairing {
 impl Daemon {
     pub fn open(paths: Paths) -> Result<Arc<Self>, String> {
         paths.prepare()?;
+        crate::kept::finish(&paths)?;
         let mut journal = Journal::open(&paths.journal())?;
         // Every moving job reconciles after a restart; paused, locked and
         // blocked jobs keep their state.
@@ -207,6 +210,7 @@ impl Daemon {
             pairing: Mutex::new(None),
             use_keyring: AtomicBool::new(false),
             keyring: Mutex::default(),
+            leaving: AtomicBool::new(false),
         }))
     }
 
@@ -220,6 +224,11 @@ impl Daemon {
         let text = fs::read(self.paths.settings())
             .map_err(|_| "this device holds no vault; create or pair one".to_string())?;
         serde_json::from_slice(&text).map_err(|e| format!("settings: {e}"))
+    }
+
+    /// The vault of this computer, open or locked.
+    pub(crate) fn vault_id(&self) -> Option<String> {
+        self.settings().ok().map(|s| s.vault)
     }
 
     fn backoff() -> Backoff {
@@ -938,6 +947,7 @@ impl Daemon {
         ];
         const CHANGES: &[&str] = &[
             "newFolder",
+            "nameVault",
             "renameItem",
             "moveItem",
             "trashItem",
@@ -1242,6 +1252,7 @@ impl Daemon {
             "jobs": counts,
             "independent": independent,
             "account": self.account(),
+            "kept": crate::kept::list(&self.paths),
             "keyring": self.keyring_status(),
             "limits": self.line.limits(),
             "mostWorkers": MAX_WORKERS,

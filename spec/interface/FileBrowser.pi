@@ -19,6 +19,9 @@ export anchor FileBrowser extends Surface:
             tooltips.
         - The content area in grid or list; the @{PreviewPanel} opens at the
             side.
+        - The columns of the list sort by name, size and modified time, up or
+            down. Folders come first. A small picture takes the same place as an
+            icon, so that names start on one line.
         - The list shows name, evidence strip, size, modified time and transfer
             state. The grid shows thumbnails with the name and a compact
             evidence strip below.

@@ -43,6 +43,17 @@ Simple means fewer decisions and less duplication on each screen. It does not me
 
 A file with an active or stalled transfer shows its state of [TransferStates](../transfer/TransferStates.md#transfer-states) and, when stalled, its reason in the row itself, not only in the transfer panel.
 
+## Changes
+
+- A new folder, a rename, a move and a move to trash show at once, while the signed change is saved behind them. Until it is saved the item shows as being saved, and nothing says that it is committed.
+- What the device can check by itself, such as a taken name, is checked before the dialog closes.
+- A change that fails is taken back in view, with the reason. A window does not close silently while a change is being saved.
+- A list keeps its rows while it is read again.
+
+## Context Menu
+
+The secondary mouse button opens the actions of the selection where the pointer is. The same actions are behind one visible control, so nothing is only in the context menu.
+
 ## Surface States
 
 ```

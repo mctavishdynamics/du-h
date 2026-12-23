@@ -7,7 +7,7 @@ import { Devices, Settings, Storage, Transfers, Trash } from "./Pages";
 import { Icon } from "./parts";
 import {
   active, core, coverage, epoch, expired, folderId, interrupted, jobs, lock, offline, openFolder, phase, refresh,
-  refreshedAt, security, setView, signIn, start, toast, setToast, vault, view, type View,
+  refreshedAt, security, setView, signIn, start, title, toast, setToast, vault, view, type View,
 } from "./store";
 import { plural, size, time } from "./format";
 
@@ -45,6 +45,7 @@ function Tree(p: { onGo: () => void }) {
               </button>
             </Show>
             <button class="nav grow cut" onClick={() => (void openFolder(d.id), p.onGo())}>
+              <Icon name="folder" />
               <span class="cut">{d.name}</span>
             </button>
           </div>
@@ -80,7 +81,7 @@ function Sidebar(p: { open: boolean; onGo: () => void }) {
     <nav class={`sidebar ${p.open ? "open" : ""}`} aria-label="Vault">
       <button class="nav vault" aria-current={view() === "files" && folderId() === vault()!.root ? "page" : undefined} onClick={() => (void openFolder(vault()!.root), p.onGo())}>
         <Icon name="storage" />
-        <span class="cut">Vault {vault()!.vaultId.slice(0, 8)}</span>
+        <span class="cut">{title()}</span>
       </button>
       <Show when={vault()!.owner && vault()!.recovery !== "recovery-ready"}>
         <button class="nav stalled" onClick={() => go("settings")}>

@@ -1,3 +1,4 @@
+from ../desktop/KeptVaults import KeptVaults
 from ../deployment/DeploymentProfiles import DeploymentProfiles
 from ../keys/LockAndUnlock import LockAndUnlock
 from ../keys/RecoveryKeyRotation import RecoveryKeyRotation
@@ -10,6 +11,7 @@ export anchor SettingsView extends Surface:
         independent access and freshness witnesses.
     entry: Opened from the sidebar.
     sections:
+        vault: The name of the vault, for an owner device.
         recovery:
             Kit status, epochs and coverage of @{RecoveryKeyRotation}, export a
             new kit, test a kit offline, renew the storage locations of a saved
@@ -19,6 +21,9 @@ export anchor SettingsView extends Surface:
         caches: Size and budget of derivative caches, clear.
         independentAccess: The read path and checks of @{DeploymentProfiles}.
         witnesses: Pinned witness keys and the threshold of @{FreshnessWitness}.
+        account:
+            Sign out, and on the desktop use another server, as @{KeptVaults}
+            describes.
         about:
             Versions, protocol version, and the review status of the protocol.
     placement:

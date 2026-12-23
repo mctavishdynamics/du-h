@@ -107,6 +107,11 @@ impl Screen {
         self.act(&["mousemove", &x.to_string(), &y.to_string(), "click", "1"]);
     }
 
+    #[allow(dead_code)]
+    pub fn right_click(&self, x: i32, y: i32) {
+        self.act(&["mousemove", &x.to_string(), &y.to_string(), "click", "3"]);
+    }
+
     pub fn picture(&self, name: &str) {
         let Ok(dir) = std::env::var("SHOTS") else {
             return;

@@ -86,6 +86,7 @@ button { cursor: pointer; }
 .btn.danger { color: var(--failure); }
 .btn.quiet { background: none; border-color: transparent; }
 .btn.quiet:hover { background: var(--hover); }
+.btn.low { align-self: end; min-height: 30px; }
 .btn.icon { padding: 3px; width: 28px; }
 .btn[aria-pressed="true"] { background: var(--press); }
 .btn:disabled, .btn[aria-disabled="true"] { opacity: 0.5; cursor: default; }
@@ -149,6 +150,8 @@ svg.i { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor;
 .name { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .mark { font-size: 0.846rem; padding: 0 5px; border-radius: 4px; border: 1px solid currentColor; white-space: nowrap; }
 .mark.similar { color: var(--pending); }
+.item .name > svg.i:first-child { margin: 0 3px; }
+.saving { opacity: 0.65; }
 .thumb { width: 22px; height: 22px; border-radius: 3px; object-fit: cover; background: var(--sunken); flex: none; }
 .tile { position: absolute; width: 168px; height: 176px; padding: 8px; border-radius: var(--radius); user-select: none; }
 .tile:hover { background: var(--hover); }

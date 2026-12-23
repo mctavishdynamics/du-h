@@ -78,6 +78,19 @@ export anchor InteractionModel:
         A file with an active or stalled transfer shows its state of
         @{TransferStates} and, when stalled, its reason in the row itself, not
         only in the transfer panel.
+    changes:
+        - A new folder, a rename, a move and a move to trash show at once, while
+            the signed change is saved behind them. Until it is saved the item
+            shows as being saved, and nothing says that it is committed.
+        - What the device can check by itself, such as a taken name, is checked
+            before the dialog closes.
+        - A change that fails is taken back in view, with the reason. A window
+            does not close silently while a change is being saved.
+        - A list keeps its rows while it is read again.
+    contextMenu:
+        The secondary mouse button opens the actions of the selection where the
+        pointer is. The same actions are behind one visible control, so nothing
+        is only in the context menu.
     surfaceStates:
         loading: Skeleton rows in the layout of the content, never a blank view.
         empty: One sentence saying why it is empty and the action that fills it.

@@ -184,7 +184,8 @@ fn a_new_computer_sets_up_and_moves_files_through_the_window() {
     let one = put(files.join("letter ä.txt"), "a letter");
     let two = put(files.join("list.txt"), "a list");
     portal.pick(&[&one, &two]);
-    a.v.click(751, 42);
+    a.v.click(846, 42);
+    a.v.keys(&["Return"]);
     let q = portal.asked(&mut seen);
     assert!(q.multiple && !q.folders && !q.save);
     until("the uploads", || a.names("/").len() == 2);
@@ -209,7 +210,7 @@ fn a_new_computer_sets_up_and_moves_files_through_the_window() {
     a.v.keys(&["Home"]);
     std::thread::sleep(Duration::from_millis(500));
     a.v.picture("26-picked");
-    a.v.click(470, 42);
+    a.v.keys(&["shift+F10", "Down", "Return"]);
     let q = portal.asked(&mut seen);
     assert!(q.folders);
     until("the download", || {
