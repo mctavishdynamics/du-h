@@ -10,7 +10,8 @@ export anchor NodeNames:
     collisionKey:
         The name converted to Unicode Normalization Form C, then folded with
         Unicode simple case folding without any locale. It serves only to detect
-        collisions and never replaces the stored name.
+        collisions and to match a search query, and never replaces the stored
+        name.
     nameKeyVersion:
         The archive format records the Unicode version of the collision key. The
         first format version pins the version of the selected library when the

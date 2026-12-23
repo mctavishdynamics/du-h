@@ -1229,149 +1229,6 @@
         }
       }
     },
-    "spec/catalog/CatalogMutation.pi#CatalogMutation": {
-      "reached": true,
-      "snapshot": {
-        "key": "spec/catalog/CatalogMutation.pi#CatalogMutation",
-        "keyword": "anchor",
-        "abstract": false,
-        "exported": true,
-        "bases": [],
-        "declared": {
-          "header": {
-            "keyword": "anchor",
-            "abstract": false,
-            "exported": true,
-            "alias": null,
-            "extends": []
-          },
-          "properties": {
-            "description": {
-              "value": {
-                "prose": "How clients change the tree under encrypted names: each change is a predecessor-conditional operation that the client validates against decrypted state, and a stale one is rebased or surfaces a conflict."
-              }
-            },
-            "operations": {
-              "value": {
-                "item": {
-                  "prose": "Create a folder, add a file version, rename, move, move to trash, restore from trash, restore a version, purge and change a folder's placement policy."
-                }
-              }
-            },
-            "capabilities": {
-              "value": {
-                "parts": [
-                  {
-                    "item": {
-                      "prose": "Creating a folder or a file, adding a version, renaming, moving, moving to trash, restoring from trash and restoring a version need the contribute capability."
-                    }
-                  },
-                  {
-                    "item": {
-                      "prose": "Creating the root, purging and setting a placement policy need the manage capability."
-                    }
-                  }
-                ]
-              }
-            },
-            "rules": {
-              "value": {
-                "parts": [
-                  {
-                    "item": {
-                      "prose": "A writer authenticates the latest head that it can see, applies the operation to decrypted state, checks the rules of @{NodeNames} and @{Node}, and submits it against that head with a fresh operation identifier."
-                    }
-                  },
-                  {
-                    "item": {
-                      "prose": "When the head moved, the writer fetches and verifies the new revisions, applies its operation again to the new state and resubmits. It surfaces only real conflicts."
-                    }
-                  },
-                  {
-                    "item": {
-                      "prose": "When another device committed a new version of the same file since the version this writer started from, both are kept. The later version becomes a sibling named with the base name, a space, the words conflict from, the device label and the date in brackets, before the extension, and the client shows a conflict marker. No version is overwritten silently."
-                    }
-                  },
-                  {
-                    "item": {
-                      "prose": "A move that would make a folder its own descendant is refused."
-                    }
-                  },
-                  {
-                    "item": {
-                      "prose": "A move into another scope checks the capabilities of the writer in both scopes before the source is retired."
-                    }
-                  },
-                  {
-                    "item": {
-                      "prose": "A move into a folder with another storage placement changes the catalog at once. Existing objects stay where they are until placement moves them; new versions use the new placement."
-                    }
-                  },
-                  {
-                    "item": {
-                      "prose": "Compatible operations of one writer can go into one revision."
-                    }
-                  },
-                  {
-                    "item": {
-                      "prose": "Before it signs, a writer checks that its own grant holds the capability of every operation of the revision. The service cannot see operations, and every reader stops at a revision whose signer lacked one, so an unauthorized operation is refused on the device and never published."
-                    }
-                  },
-                  {
-                    "item": {
-                      "prose": "A reader rebuilds the tree from the verified revisions as @{CatalogReplay} states."
-                    }
-                  },
-                  {
-                    "item": {
-                      "prose": "The service enforces only opaque preconditions: the predecessor revision, the expected current version of a node and grants. It cannot sort or compare names."
-                    }
-                  }
-                ]
-              }
-            }
-          }
-        },
-        "resolved": {
-          "description": "How clients change the tree under encrypted names: each change is a predecessor-conditional operation that the client validates against decrypted state, and a stale one is rebased or surfaces a conflict.",
-          "operations": [
-            "Create a folder, add a file version, rename, move, move to trash, restore from trash, restore a version, purge and change a folder's placement policy."
-          ],
-          "capabilities": [
-            "Creating a folder or a file, adding a version, renaming, moving, moving to trash, restoring from trash and restoring a version need the contribute capability.",
-            "Creating the root, purging and setting a placement policy need the manage capability."
-          ],
-          "rules": [
-            "A writer authenticates the latest head that it can see, applies the operation to decrypted state, checks the rules of @{spec/names/NodeNames.pi#NodeNames} and @{spec/catalog/Node.pi#Node}, and submits it against that head with a fresh operation identifier.",
-            "When the head moved, the writer fetches and verifies the new revisions, applies its operation again to the new state and resubmits. It surfaces only real conflicts.",
-            "When another device committed a new version of the same file since the version this writer started from, both are kept. The later version becomes a sibling named with the base name, a space, the words conflict from, the device label and the date in brackets, before the extension, and the client shows a conflict marker. No version is overwritten silently.",
-            "A move that would make a folder its own descendant is refused.",
-            "A move into another scope checks the capabilities of the writer in both scopes before the source is retired.",
-            "A move into a folder with another storage placement changes the catalog at once. Existing objects stay where they are until placement moves them; new versions use the new placement.",
-            "Compatible operations of one writer can go into one revision.",
-            "Before it signs, a writer checks that its own grant holds the capability of every operation of the revision. The service cannot see operations, and every reader stops at a revision whose signer lacked one, so an unauthorized operation is refused on the device and never published.",
-            "A reader rebuilds the tree from the verified revisions as @{spec/catalog/CatalogReplay.pi#CatalogReplay} states.",
-            "The service enforces only opaque preconditions: the predecessor revision, the expected current version of a node and grants. It cannot sort or compare names."
-          ]
-        },
-        "owners": {
-          "capabilities": "spec/catalog/CatalogMutation.pi#CatalogMutation",
-          "description": "spec/catalog/CatalogMutation.pi#CatalogMutation",
-          "operations": "spec/catalog/CatalogMutation.pi#CatalogMutation",
-          "rules": "spec/catalog/CatalogMutation.pi#CatalogMutation"
-        },
-        "relations": [
-          "references spec/catalog/CatalogReplay.pi#CatalogReplay",
-          "references spec/catalog/Node.pi#Node",
-          "references spec/names/NodeNames.pi#NodeNames"
-        ],
-        "fingerprints": {
-          "declared": "f695b7df7b48c54b",
-          "resolved": "c4b355a84dbe6679",
-          "dependencies": "282861e88ad7647e"
-        }
-      }
-    },
     "spec/catalog/FileVersion.pi#FileVersion": {
       "reached": true,
       "snapshot": {
@@ -1563,85 +1420,6 @@
         }
       }
     },
-    "spec/catalog/Trash.pi#Trash": {
-      "reached": true,
-      "snapshot": {
-        "key": "spec/catalog/Trash.pi#Trash",
-        "keyword": "anchor",
-        "abstract": false,
-        "exported": true,
-        "bases": [],
-        "declared": {
-          "header": {
-            "keyword": "anchor",
-            "abstract": false,
-            "exported": true,
-            "alias": null,
-            "extends": []
-          },
-          "properties": {
-            "description": {
-              "value": {
-                "prose": "Deletion moves nodes to trash first. Trash keeps the node, its versions and its original place until restore, expiry or an explicit purge."
-              }
-            },
-            "rules": {
-              "value": {
-                "parts": [
-                  {
-                    "item": {
-                      "prose": "Moving to trash is a catalog revision; it removes the node from the live tree on every device at their next refresh."
-                    }
-                  },
-                  {
-                    "item": {
-                      "prose": "Restoring from trash returns the node to its original parent, or to the folder that the restore names. When that parent is gone or a sibling now has a colliding name, the collision dialog decides, with the same choices as an upload."
-                    }
-                  },
-                  {
-                    "item": {
-                      "prose": "Trash expires after the trash days of @{RetentionDefaults}. Expiry and purge both go through a signed deletion plan."
-                    }
-                  },
-                  {
-                    "item": {
-                      "prose": "A purge needs explicit confirmation that says it removes the version history, that independent backups keep their copies until their own retention ends, and that copies already held by others cannot be erased."
-                    }
-                  },
-                  {
-                    "item": {
-                      "prose": "The trash view distinguishes removed from the live tree, expired from managed history and retained on an independent backup."
-                    }
-                  }
-                ]
-              }
-            }
-          }
-        },
-        "resolved": {
-          "description": "Deletion moves nodes to trash first. Trash keeps the node, its versions and its original place until restore, expiry or an explicit purge.",
-          "rules": [
-            "Moving to trash is a catalog revision; it removes the node from the live tree on every device at their next refresh.",
-            "Restoring from trash returns the node to its original parent, or to the folder that the restore names. When that parent is gone or a sibling now has a colliding name, the collision dialog decides, with the same choices as an upload.",
-            "Trash expires after the trash days of @{spec/storage/RetentionDefaults.pi#RetentionDefaults}. Expiry and purge both go through a signed deletion plan.",
-            "A purge needs explicit confirmation that says it removes the version history, that independent backups keep their copies until their own retention ends, and that copies already held by others cannot be erased.",
-            "The trash view distinguishes removed from the live tree, expired from managed history and retained on an independent backup."
-          ]
-        },
-        "owners": {
-          "description": "spec/catalog/Trash.pi#Trash",
-          "rules": "spec/catalog/Trash.pi#Trash"
-        },
-        "relations": [
-          "references spec/storage/RetentionDefaults.pi#RetentionDefaults"
-        ],
-        "fingerprints": {
-          "declared": "464ff4d309d9e15d",
-          "resolved": "6661f254557f98fa",
-          "dependencies": "7a20da0078b44031"
-        }
-      }
-    },
     "spec/catalog/Vault.pi#Vault": {
       "reached": true,
       "snapshot": {
@@ -1785,6 +1563,180 @@
           "declared": "b85c704bf6e00dd0",
           "resolved": "98f1e89a78cc44b6",
           "dependencies": "bf9cd2baee149519"
+        }
+      }
+    },
+    "spec/interface/PreviewPanel.pi#PreviewPanel": {
+      "reached": true,
+      "snapshot": {
+        "key": "spec/interface/PreviewPanel.pi#PreviewPanel",
+        "keyword": "anchor",
+        "abstract": false,
+        "exported": true,
+        "bases": [
+          "spec/interface/Surface.pi#Surface"
+        ],
+        "declared": {
+          "header": {
+            "keyword": "anchor",
+            "abstract": false,
+            "exported": true,
+            "alias": null,
+            "extends": [
+              "Surface"
+            ]
+          },
+          "properties": {
+            "description": {
+              "value": {
+                "prose": "The side panel that shows one selected item: its preview or player, its evidence in full, its versions and its actions."
+              }
+            },
+            "entry": {
+              "value": {
+                "prose": "One item is selected and the panel is open."
+              }
+            },
+            "shows": {
+              "value": {
+                "parts": [
+                  {
+                    "item": {
+                      "prose": "The large preview, or the player of @{VideoPlayback} with quality and source or proxy shown."
+                    }
+                  },
+                  {
+                    "item": {
+                      "prose": "Each evidence flag with its time, replica and covered revision."
+                    }
+                  },
+                  {
+                    "item": {
+                      "prose": "Size, modified time, current version and number of retained versions, and any transfer in progress with its reason."
+                    }
+                  }
+                ]
+              }
+            },
+            "actions": {
+              "value": {
+                "item": {
+                  "prose": "Download, open version history, rename, move, trash and verify now."
+                }
+              }
+            },
+            "states": {
+              "value": {
+                "parts": [
+                  {
+                    "property": {
+                      "loading": {
+                        "value": {
+                          "prose": "The placeholder, then the preview."
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "property": {
+                      "empty": {
+                        "value": {
+                          "prose": "Nothing selected; the panel says to select an item."
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "property": {
+                      "partial": {
+                        "value": {
+                          "prose": "Preview pending, shown as such, with the reason, such as waiting for a capable device."
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "property": {
+                      "locked": {
+                        "value": {
+                          "prose": "Closes on lock."
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "property": {
+                      "offline": {
+                        "value": {
+                          "prose": "Cached preview if present; playback of uncached parts disabled."
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "property": {
+                      "denied": {
+                        "value": {
+                          "prose": "Outside the grant."
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "property": {
+                      "failed": {
+                        "value": {
+                          "prose": "Preview failed, with no effect on the file's integrity, said so."
+                        }
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "resolved": {
+          "description": "The side panel that shows one selected item: its preview or player, its evidence in full, its versions and its actions.",
+          "entry": "One item is selected and the panel is open.",
+          "rules": [
+            "It follows @{spec/design/InteractionModel.pi#InteractionModel} for restraint, evidence, keyboard, accessibility and the shared states, and says what each state shows here."
+          ],
+          "shows": [
+            "The large preview, or the player of @{spec/media/VideoPlayback.pi#VideoPlayback} with quality and source or proxy shown.",
+            "Each evidence flag with its time, replica and covered revision.",
+            "Size, modified time, current version and number of retained versions, and any transfer in progress with its reason."
+          ],
+          "actions": [
+            "Download, open version history, rename, move, trash and verify now."
+          ],
+          "states": {
+            "loading": "The placeholder, then the preview.",
+            "empty": "Nothing selected; the panel says to select an item.",
+            "partial": "Preview pending, shown as such, with the reason, such as waiting for a capable device.",
+            "locked": "Closes on lock.",
+            "offline": "Cached preview if present; playback of uncached parts disabled.",
+            "denied": "Outside the grant.",
+            "failed": "Preview failed, with no effect on the file's integrity, said so."
+          }
+        },
+        "owners": {
+          "actions": "spec/interface/PreviewPanel.pi#PreviewPanel",
+          "description": "spec/interface/PreviewPanel.pi#PreviewPanel",
+          "entry": "spec/interface/PreviewPanel.pi#PreviewPanel",
+          "rules": "spec/interface/Surface.pi#Surface",
+          "shows": "spec/interface/PreviewPanel.pi#PreviewPanel",
+          "states": "spec/interface/PreviewPanel.pi#PreviewPanel"
+        },
+        "relations": [
+          "inherits spec/interface/Surface.pi#Surface",
+          "references spec/design/InteractionModel.pi#InteractionModel",
+          "references spec/media/VideoPlayback.pi#VideoPlayback"
+        ],
+        "fingerprints": {
+          "declared": "613503ef6bbe7b3f",
+          "resolved": "2d7594f6c67c0997",
+          "dependencies": "b3656d3843ad1458"
         }
       }
     },
@@ -2220,183 +2172,6 @@
           "declared": "53b72ffbb5d1b90a",
           "resolved": "ddb230dd59879f4d",
           "dependencies": "bf9cd2baee149519"
-        }
-      }
-    },
-    "spec/names/NodeNames.pi#NodeNames": {
-      "reached": true,
-      "snapshot": {
-        "key": "spec/names/NodeNames.pi#NodeNames",
-        "keyword": "anchor",
-        "abstract": false,
-        "exported": true,
-        "bases": [],
-        "declared": {
-          "header": {
-            "keyword": "anchor",
-            "abstract": false,
-            "exported": true,
-            "alias": null,
-            "extends": []
-          },
-          "properties": {
-            "description": {
-              "value": {
-                "prose": "What a file or folder name is in the vault, which bytes identify it, and the collision key that detects names that look or fold alike."
-              }
-            },
-            "identity": {
-              "value": {
-                "prose": "A name is stored as the exact UTF-8 bytes that the user or the source gave, with its case and normalization form. Those bytes are its identity; restore to a file system that keeps bytes writes them unchanged."
-              }
-            },
-            "collisionKey": {
-              "value": {
-                "prose": "The name converted to Unicode Normalization Form C, then folded with Unicode simple case folding without any locale. It serves only to detect collisions and never replaces the stored name."
-              }
-            },
-            "nameKeyVersion": {
-              "value": {
-                "prose": "The archive format records the Unicode version of the collision key. The first format version pins the version of the selected library when the format freezes; a later format can change it only with a new nameKeyVersion, and readers keep each shipped one."
-              }
-            },
-            "limits": {
-              "value": {
-                "property": {
-                  "maximumNameBytes": {
-                    "value": {
-                      "prose": "255"
-                    }
-                  }
-                }
-              }
-            },
-            "rules": {
-              "value": {
-                "parts": [
-                  {
-                    "item": {
-                      "prose": "A name is valid UTF-8, is not empty, contains no slash and no NUL, and is not . or .. alone. It is at most the maximum name bytes."
-                    }
-                  },
-                  {
-                    "item": {
-                      "prose": "A source name that is not valid UTF-8 or breaks another rule is reported in the preflight of an upload; the user renames or skips that entry. Nothing is renamed silently."
-                    }
-                  },
-                  {
-                    "item": {
-                      "prose": "Two siblings never have the same bytes."
-                    }
-                  },
-                  {
-                    "item": {
-                      "prose": "Siblings whose collision keys are equal exist only when one upload brings both from a source folder that holds both, such as file.txt and FILE.txt from a Linux folder. Clients show such siblings with a similar names marker."
-                    }
-                  },
-                  {
-                    "item": {
-                      "prose": "Any other new name, rename or move whose collision key equals that of a sibling is a name collision and goes to the collision dialog."
-                    }
-                  },
-                  {
-                    "item": {
-                      "prose": "Clients validate names; the service cannot. An authorized writer can still write an invalid name, so a reader that restores refuses a node whose name breaks a rule, with its subtree, and reports the restore as incomplete."
-                    }
-                  },
-                  {
-                    "item": {
-                      "prose": "Symbolic links are not stored in v1. Upload preflight lists each link as skipped and never follows one."
-                    }
-                  },
-                  {
-                    "item": {
-                      "prose": "An entry that is neither a regular file nor a folder, such as a named pipe, a socket or a device, is listed as skipped by the upload preflight and never read."
-                    }
-                  }
-                ]
-              }
-            },
-            "fixtures": {
-              "value": {
-                "parts": [
-                  {
-                    "item": {
-                      "prose": "file.txt and FILE.txt in one folder."
-                    }
-                  },
-                  {
-                    "item": {
-                      "prose": "The NFC and the NFD spelling of one name, such as café, in one folder."
-                    }
-                  },
-                  {
-                    "item": {
-                      "prose": "The fullwidth Test：1.jpg next to Test:1.jpg."
-                    }
-                  },
-                  {
-                    "item": {
-                      "prose": "aux.c, NUL.tar.gz, COM¹, a name that ends with a period, and a:b."
-                    }
-                  },
-                  {
-                    "item": {
-                      "prose": "A name with the Turkish dotless and dotted i, to prove that the fold uses no locale."
-                    }
-                  }
-                ]
-              }
-            },
-            "level": {
-              "value": {
-                "prose": "The collision key and the sibling rule are author defaults that the format review confirms before the format freezes."
-              }
-            }
-          }
-        },
-        "resolved": {
-          "description": "What a file or folder name is in the vault, which bytes identify it, and the collision key that detects names that look or fold alike.",
-          "identity": "A name is stored as the exact UTF-8 bytes that the user or the source gave, with its case and normalization form. Those bytes are its identity; restore to a file system that keeps bytes writes them unchanged.",
-          "collisionKey": "The name converted to Unicode Normalization Form C, then folded with Unicode simple case folding without any locale. It serves only to detect collisions and never replaces the stored name.",
-          "nameKeyVersion": "The archive format records the Unicode version of the collision key. The first format version pins the version of the selected library when the format freezes; a later format can change it only with a new nameKeyVersion, and readers keep each shipped one.",
-          "limits": {
-            "maximumNameBytes": 255.0
-          },
-          "rules": [
-            "A name is valid UTF-8, is not empty, contains no slash and no NUL, and is not . or .. alone. It is at most the maximum name bytes.",
-            "A source name that is not valid UTF-8 or breaks another rule is reported in the preflight of an upload; the user renames or skips that entry. Nothing is renamed silently.",
-            "Two siblings never have the same bytes.",
-            "Siblings whose collision keys are equal exist only when one upload brings both from a source folder that holds both, such as file.txt and FILE.txt from a Linux folder. Clients show such siblings with a similar names marker.",
-            "Any other new name, rename or move whose collision key equals that of a sibling is a name collision and goes to the collision dialog.",
-            "Clients validate names; the service cannot. An authorized writer can still write an invalid name, so a reader that restores refuses a node whose name breaks a rule, with its subtree, and reports the restore as incomplete.",
-            "Symbolic links are not stored in v1. Upload preflight lists each link as skipped and never follows one.",
-            "An entry that is neither a regular file nor a folder, such as a named pipe, a socket or a device, is listed as skipped by the upload preflight and never read."
-          ],
-          "fixtures": [
-            "file.txt and FILE.txt in one folder.",
-            "The NFC and the NFD spelling of one name, such as café, in one folder.",
-            "The fullwidth Test：1.jpg next to Test:1.jpg.",
-            "aux.c, NUL.tar.gz, COM¹, a name that ends with a period, and a:b.",
-            "A name with the Turkish dotless and dotted i, to prove that the fold uses no locale."
-          ],
-          "level": "The collision key and the sibling rule are author defaults that the format review confirms before the format freezes."
-        },
-        "owners": {
-          "collisionKey": "spec/names/NodeNames.pi#NodeNames",
-          "description": "spec/names/NodeNames.pi#NodeNames",
-          "fixtures": "spec/names/NodeNames.pi#NodeNames",
-          "identity": "spec/names/NodeNames.pi#NodeNames",
-          "level": "spec/names/NodeNames.pi#NodeNames",
-          "limits": "spec/names/NodeNames.pi#NodeNames",
-          "nameKeyVersion": "spec/names/NodeNames.pi#NodeNames",
-          "rules": "spec/names/NodeNames.pi#NodeNames"
-        },
-        "relations": [],
-        "fingerprints": {
-          "declared": "1baed22f11bf8f87",
-          "resolved": "644b1a7a39c78058",
-          "dependencies": "4f53cda18c2baa0c"
         }
       }
     },
@@ -3372,6 +3147,152 @@
     }
   },
   "unconfirmed": {
+    "spec/catalog/CatalogMutation.pi#CatalogMutation": {
+      "key": "spec/catalog/CatalogMutation.pi#CatalogMutation",
+      "keyword": "anchor",
+      "abstract": false,
+      "exported": true,
+      "bases": [],
+      "declared": {
+        "header": {
+          "keyword": "anchor",
+          "abstract": false,
+          "exported": true,
+          "alias": null,
+          "extends": []
+        },
+        "properties": {
+          "description": {
+            "value": {
+              "prose": "How clients change the tree under encrypted names: each change is a predecessor-conditional operation that the client validates against decrypted state, and a stale one is rebased or surfaces a conflict."
+            }
+          },
+          "operations": {
+            "value": {
+              "item": {
+                "prose": "Create a folder, add a file version, rename, move, move to trash, restore from trash, restore a version, purge and change a folder's placement policy."
+              }
+            }
+          },
+          "capabilities": {
+            "value": {
+              "parts": [
+                {
+                  "item": {
+                    "prose": "Creating a folder or a file, adding a version, renaming, moving, moving to trash, restoring from trash and restoring a version need the contribute capability."
+                  }
+                },
+                {
+                  "item": {
+                    "prose": "Creating the root, purging and setting a placement policy need the manage capability."
+                  }
+                }
+              ]
+            }
+          },
+          "rules": {
+            "value": {
+              "parts": [
+                {
+                  "item": {
+                    "prose": "A writer authenticates the latest head that it can see, applies the operation to decrypted state, checks the rules of @{NodeNames} and @{Node}, and submits it against that head with a fresh operation identifier."
+                  }
+                },
+                {
+                  "item": {
+                    "prose": "When the head moved, the writer fetches and verifies the new revisions, applies its operation again to the new state and resubmits. It surfaces only real conflicts."
+                  }
+                },
+                {
+                  "item": {
+                    "prose": "When a change that carries a new version fails to commit, the writer reloads and looks for the manifest digest of that version in the verified catalog. A version with that digest means that the change was published, and the writer reports the revision that committed it instead of the failure."
+                  }
+                },
+                {
+                  "item": {
+                    "prose": "When another device committed a new version of the same file since the version this writer started from, both are kept. The later version becomes a sibling named with the base name, a space, the words conflict from, the device label and the date in brackets, before the extension, and the client shows a conflict marker. No version is overwritten silently."
+                  }
+                },
+                {
+                  "item": {
+                    "prose": "A move that would make a folder its own descendant is refused."
+                  }
+                },
+                {
+                  "item": {
+                    "prose": "A move into another scope checks the capabilities of the writer in both scopes before the source is retired."
+                  }
+                },
+                {
+                  "item": {
+                    "prose": "A move into a folder with another storage placement changes the catalog at once. Existing objects stay where they are until placement moves them; new versions use the new placement."
+                  }
+                },
+                {
+                  "item": {
+                    "prose": "Compatible operations of one writer can go into one revision."
+                  }
+                },
+                {
+                  "item": {
+                    "prose": "Before it signs, a writer checks that its own grant holds the capability of every operation of the revision. The service cannot see operations, and every reader stops at a revision whose signer lacked one, so an unauthorized operation is refused on the device and never published."
+                  }
+                },
+                {
+                  "item": {
+                    "prose": "A reader rebuilds the tree from the verified revisions as @{CatalogReplay} states."
+                  }
+                },
+                {
+                  "item": {
+                    "prose": "The service enforces only opaque preconditions: the predecessor revision, the expected current version of a node and grants. It cannot sort or compare names."
+                  }
+                }
+              ]
+            }
+          }
+        }
+      },
+      "resolved": {
+        "description": "How clients change the tree under encrypted names: each change is a predecessor-conditional operation that the client validates against decrypted state, and a stale one is rebased or surfaces a conflict.",
+        "operations": [
+          "Create a folder, add a file version, rename, move, move to trash, restore from trash, restore a version, purge and change a folder's placement policy."
+        ],
+        "capabilities": [
+          "Creating a folder or a file, adding a version, renaming, moving, moving to trash, restoring from trash and restoring a version need the contribute capability.",
+          "Creating the root, purging and setting a placement policy need the manage capability."
+        ],
+        "rules": [
+          "A writer authenticates the latest head that it can see, applies the operation to decrypted state, checks the rules of @{spec/names/NodeNames.pi#NodeNames} and @{spec/catalog/Node.pi#Node}, and submits it against that head with a fresh operation identifier.",
+          "When the head moved, the writer fetches and verifies the new revisions, applies its operation again to the new state and resubmits. It surfaces only real conflicts.",
+          "When a change that carries a new version fails to commit, the writer reloads and looks for the manifest digest of that version in the verified catalog. A version with that digest means that the change was published, and the writer reports the revision that committed it instead of the failure.",
+          "When another device committed a new version of the same file since the version this writer started from, both are kept. The later version becomes a sibling named with the base name, a space, the words conflict from, the device label and the date in brackets, before the extension, and the client shows a conflict marker. No version is overwritten silently.",
+          "A move that would make a folder its own descendant is refused.",
+          "A move into another scope checks the capabilities of the writer in both scopes before the source is retired.",
+          "A move into a folder with another storage placement changes the catalog at once. Existing objects stay where they are until placement moves them; new versions use the new placement.",
+          "Compatible operations of one writer can go into one revision.",
+          "Before it signs, a writer checks that its own grant holds the capability of every operation of the revision. The service cannot see operations, and every reader stops at a revision whose signer lacked one, so an unauthorized operation is refused on the device and never published.",
+          "A reader rebuilds the tree from the verified revisions as @{spec/catalog/CatalogReplay.pi#CatalogReplay} states.",
+          "The service enforces only opaque preconditions: the predecessor revision, the expected current version of a node and grants. It cannot sort or compare names."
+        ]
+      },
+      "owners": {
+        "capabilities": "spec/catalog/CatalogMutation.pi#CatalogMutation",
+        "description": "spec/catalog/CatalogMutation.pi#CatalogMutation",
+        "operations": "spec/catalog/CatalogMutation.pi#CatalogMutation",
+        "rules": "spec/catalog/CatalogMutation.pi#CatalogMutation"
+      },
+      "relations": [
+        "references spec/catalog/CatalogReplay.pi#CatalogReplay",
+        "references spec/catalog/Node.pi#Node",
+        "references spec/names/NodeNames.pi#NodeNames"
+      ],
+      "fingerprints": {
+        "declared": "114898b72da842c2",
+        "resolved": "27db25ccd9297bb6",
+        "dependencies": "573410a60cf82403"
+      }
+    },
     "spec/catalog/CatalogReplay.pi#CatalogReplay": {
       "key": "spec/catalog/CatalogReplay.pi#CatalogReplay",
       "keyword": "anchor",
@@ -3498,6 +3419,262 @@
         "declared": "3fe008221e516dbc",
         "resolved": "d185cc2a48cafada",
         "dependencies": "75e9cb1b0f6ceb14"
+      }
+    },
+    "spec/catalog/Trash.pi#Trash": {
+      "key": "spec/catalog/Trash.pi#Trash",
+      "keyword": "anchor",
+      "abstract": false,
+      "exported": true,
+      "bases": [],
+      "declared": {
+        "header": {
+          "keyword": "anchor",
+          "abstract": false,
+          "exported": true,
+          "alias": null,
+          "extends": []
+        },
+        "properties": {
+          "description": {
+            "value": {
+              "prose": "Deletion moves nodes to trash first. Trash keeps the node, its versions and its original place until restore, expiry or an explicit purge."
+            }
+          },
+          "rules": {
+            "value": {
+              "parts": [
+                {
+                  "item": {
+                    "prose": "Moving to trash is a catalog revision; it removes the node from the live tree on every device at their next refresh."
+                  }
+                },
+                {
+                  "item": {
+                    "prose": "Restoring from trash returns the node to its original parent, or to the folder that the restore names. When that parent is gone or a sibling now has a colliding name, the collision dialog decides, with the same choices as an upload."
+                  }
+                },
+                {
+                  "item": {
+                    "prose": "Trash expires after the trash days of @{RetentionDefaults}. Expiry and purge both go through a signed deletion plan."
+                  }
+                },
+                {
+                  "item": {
+                    "prose": "The days left of a trashed node count from the revision that moved it to trash, upward to whole days, and are zero after the trash days."
+                  }
+                },
+                {
+                  "item": {
+                    "prose": "A purge needs explicit confirmation that says it removes the version history, that independent backups keep their copies until their own retention ends, and that copies already held by others cannot be erased."
+                  }
+                },
+                {
+                  "item": {
+                    "prose": "The trash view distinguishes removed from the live tree, expired from managed history and retained on an independent backup."
+                  }
+                }
+              ]
+            }
+          }
+        }
+      },
+      "resolved": {
+        "description": "Deletion moves nodes to trash first. Trash keeps the node, its versions and its original place until restore, expiry or an explicit purge.",
+        "rules": [
+          "Moving to trash is a catalog revision; it removes the node from the live tree on every device at their next refresh.",
+          "Restoring from trash returns the node to its original parent, or to the folder that the restore names. When that parent is gone or a sibling now has a colliding name, the collision dialog decides, with the same choices as an upload.",
+          "Trash expires after the trash days of @{spec/storage/RetentionDefaults.pi#RetentionDefaults}. Expiry and purge both go through a signed deletion plan.",
+          "The days left of a trashed node count from the revision that moved it to trash, upward to whole days, and are zero after the trash days.",
+          "A purge needs explicit confirmation that says it removes the version history, that independent backups keep their copies until their own retention ends, and that copies already held by others cannot be erased.",
+          "The trash view distinguishes removed from the live tree, expired from managed history and retained on an independent backup."
+        ]
+      },
+      "owners": {
+        "description": "spec/catalog/Trash.pi#Trash",
+        "rules": "spec/catalog/Trash.pi#Trash"
+      },
+      "relations": [
+        "references spec/storage/RetentionDefaults.pi#RetentionDefaults"
+      ],
+      "fingerprints": {
+        "declared": "6cd5b8ae71a92cff",
+        "resolved": "61e84a9101976a99",
+        "dependencies": "7a20da0078b44031"
+      }
+    },
+    "spec/names/NodeNames.pi#NodeNames": {
+      "key": "spec/names/NodeNames.pi#NodeNames",
+      "keyword": "anchor",
+      "abstract": false,
+      "exported": true,
+      "bases": [],
+      "declared": {
+        "header": {
+          "keyword": "anchor",
+          "abstract": false,
+          "exported": true,
+          "alias": null,
+          "extends": []
+        },
+        "properties": {
+          "description": {
+            "value": {
+              "prose": "What a file or folder name is in the vault, which bytes identify it, and the collision key that detects names that look or fold alike."
+            }
+          },
+          "identity": {
+            "value": {
+              "prose": "A name is stored as the exact UTF-8 bytes that the user or the source gave, with its case and normalization form. Those bytes are its identity; restore to a file system that keeps bytes writes them unchanged."
+            }
+          },
+          "collisionKey": {
+            "value": {
+              "prose": "The name converted to Unicode Normalization Form C, then folded with Unicode simple case folding without any locale. It serves only to detect collisions and to match a search query, and never replaces the stored name."
+            }
+          },
+          "nameKeyVersion": {
+            "value": {
+              "prose": "The archive format records the Unicode version of the collision key. The first format version pins the version of the selected library when the format freezes; a later format can change it only with a new nameKeyVersion, and readers keep each shipped one."
+            }
+          },
+          "limits": {
+            "value": {
+              "property": {
+                "maximumNameBytes": {
+                  "value": {
+                    "prose": "255"
+                  }
+                }
+              }
+            }
+          },
+          "rules": {
+            "value": {
+              "parts": [
+                {
+                  "item": {
+                    "prose": "A name is valid UTF-8, is not empty, contains no slash and no NUL, and is not . or .. alone. It is at most the maximum name bytes."
+                  }
+                },
+                {
+                  "item": {
+                    "prose": "A source name that is not valid UTF-8 or breaks another rule is reported in the preflight of an upload; the user renames or skips that entry. Nothing is renamed silently."
+                  }
+                },
+                {
+                  "item": {
+                    "prose": "Two siblings never have the same bytes."
+                  }
+                },
+                {
+                  "item": {
+                    "prose": "Siblings whose collision keys are equal exist only when one upload brings both from a source folder that holds both, such as file.txt and FILE.txt from a Linux folder. Clients show such siblings with a similar names marker."
+                  }
+                },
+                {
+                  "item": {
+                    "prose": "Any other new name, rename or move whose collision key equals that of a sibling is a name collision and goes to the collision dialog."
+                  }
+                },
+                {
+                  "item": {
+                    "prose": "Clients validate names; the service cannot. An authorized writer can still write an invalid name, so a reader that restores refuses a node whose name breaks a rule, with its subtree, and reports the restore as incomplete."
+                  }
+                },
+                {
+                  "item": {
+                    "prose": "Symbolic links are not stored in v1. Upload preflight lists each link as skipped and never follows one."
+                  }
+                },
+                {
+                  "item": {
+                    "prose": "An entry that is neither a regular file nor a folder, such as a named pipe, a socket or a device, is listed as skipped by the upload preflight and never read."
+                  }
+                }
+              ]
+            }
+          },
+          "fixtures": {
+            "value": {
+              "parts": [
+                {
+                  "item": {
+                    "prose": "file.txt and FILE.txt in one folder."
+                  }
+                },
+                {
+                  "item": {
+                    "prose": "The NFC and the NFD spelling of one name, such as café, in one folder."
+                  }
+                },
+                {
+                  "item": {
+                    "prose": "The fullwidth Test：1.jpg next to Test:1.jpg."
+                  }
+                },
+                {
+                  "item": {
+                    "prose": "aux.c, NUL.tar.gz, COM¹, a name that ends with a period, and a:b."
+                  }
+                },
+                {
+                  "item": {
+                    "prose": "A name with the Turkish dotless and dotted i, to prove that the fold uses no locale."
+                  }
+                }
+              ]
+            }
+          },
+          "level": {
+            "value": {
+              "prose": "The collision key and the sibling rule are author defaults that the format review confirms before the format freezes."
+            }
+          }
+        }
+      },
+      "resolved": {
+        "description": "What a file or folder name is in the vault, which bytes identify it, and the collision key that detects names that look or fold alike.",
+        "identity": "A name is stored as the exact UTF-8 bytes that the user or the source gave, with its case and normalization form. Those bytes are its identity; restore to a file system that keeps bytes writes them unchanged.",
+        "collisionKey": "The name converted to Unicode Normalization Form C, then folded with Unicode simple case folding without any locale. It serves only to detect collisions and to match a search query, and never replaces the stored name.",
+        "nameKeyVersion": "The archive format records the Unicode version of the collision key. The first format version pins the version of the selected library when the format freezes; a later format can change it only with a new nameKeyVersion, and readers keep each shipped one.",
+        "limits": {
+          "maximumNameBytes": 255.0
+        },
+        "rules": [
+          "A name is valid UTF-8, is not empty, contains no slash and no NUL, and is not . or .. alone. It is at most the maximum name bytes.",
+          "A source name that is not valid UTF-8 or breaks another rule is reported in the preflight of an upload; the user renames or skips that entry. Nothing is renamed silently.",
+          "Two siblings never have the same bytes.",
+          "Siblings whose collision keys are equal exist only when one upload brings both from a source folder that holds both, such as file.txt and FILE.txt from a Linux folder. Clients show such siblings with a similar names marker.",
+          "Any other new name, rename or move whose collision key equals that of a sibling is a name collision and goes to the collision dialog.",
+          "Clients validate names; the service cannot. An authorized writer can still write an invalid name, so a reader that restores refuses a node whose name breaks a rule, with its subtree, and reports the restore as incomplete.",
+          "Symbolic links are not stored in v1. Upload preflight lists each link as skipped and never follows one.",
+          "An entry that is neither a regular file nor a folder, such as a named pipe, a socket or a device, is listed as skipped by the upload preflight and never read."
+        ],
+        "fixtures": [
+          "file.txt and FILE.txt in one folder.",
+          "The NFC and the NFD spelling of one name, such as café, in one folder.",
+          "The fullwidth Test：1.jpg next to Test:1.jpg.",
+          "aux.c, NUL.tar.gz, COM¹, a name that ends with a period, and a:b.",
+          "A name with the Turkish dotless and dotted i, to prove that the fold uses no locale."
+        ],
+        "level": "The collision key and the sibling rule are author defaults that the format review confirms before the format freezes."
+      },
+      "owners": {
+        "collisionKey": "spec/names/NodeNames.pi#NodeNames",
+        "description": "spec/names/NodeNames.pi#NodeNames",
+        "fixtures": "spec/names/NodeNames.pi#NodeNames",
+        "identity": "spec/names/NodeNames.pi#NodeNames",
+        "level": "spec/names/NodeNames.pi#NodeNames",
+        "limits": "spec/names/NodeNames.pi#NodeNames",
+        "nameKeyVersion": "spec/names/NodeNames.pi#NodeNames",
+        "rules": "spec/names/NodeNames.pi#NodeNames"
+      },
+      "relations": [],
+      "fingerprints": {
+        "declared": "710fcc37adbdec3a",
+        "resolved": "c0ab12a90747f472",
+        "dependencies": "4f53cda18c2baa0c"
       }
     }
   }

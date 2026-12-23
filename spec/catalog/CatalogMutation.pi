@@ -25,6 +25,11 @@ export anchor CatalogMutation:
         - When the head moved, the writer fetches and verifies the new
             revisions, applies its operation again to the new state and
             resubmits. It surfaces only real conflicts.
+        - When a change that carries a new version fails to commit, the writer
+            reloads and looks for the manifest digest of that version in the
+            verified catalog. A version with that digest means that the change
+            was published, and the writer reports the revision that committed it
+            instead of the failure.
         - When another device committed a new version of the same file since the
             version this writer started from, both are kept. The later version
             becomes a sibling named with the base name, a space, the words

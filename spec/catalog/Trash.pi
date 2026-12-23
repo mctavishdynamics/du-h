@@ -13,6 +13,8 @@ export anchor Trash:
             the same choices as an upload.
         - Trash expires after the trash days of @{RetentionDefaults}. Expiry and
             purge both go through a signed deletion plan.
+        - The days left of a trashed node count from the revision that moved it
+            to trash, upward to whole days, and are zero after the trash days.
         - A purge needs explicit confirmation that says it removes the version
             history, that independent backups keep their copies until their own
             retention ends, and that copies already held by others cannot be

@@ -479,27 +479,6 @@
         "readers/go/internal/names/names.go": "bde570473cd35420"
       },
       "adopted": {
-        "spec/catalog/CatalogMutation.pi#CatalogMutation": {
-          "places": [
-            {
-              "path": "crates/drive-archive/src/model.rs",
-              "symbol": "OpKind::needs"
-            },
-            {
-              "path": "crates/drive-archive/src/model.rs",
-              "symbol": "Operation"
-            },
-            {
-              "path": "crates/drive-archive/src/catalog.rs",
-              "symbol": "Catalog::apply"
-            },
-            {
-              "path": "crates/drive-archive/src/catalog.rs",
-              "symbol": "Catalog::apply_op"
-            }
-          ],
-          "ground": "crates/drive-archive/src/model.rs `OpKind::needs` by the terms contribute, create, creating, manage, need, placement, purge, purging, root"
-        },
         "spec/catalog/FileVersion.pi#FileVersion": {
           "places": [
             {
@@ -516,23 +495,6 @@
             }
           ],
           "ground": "crates/drive-archive/src/catalog.rs `Catalog::apply_op` by the terms current, digest, identifier, manifest, moves, node, original, purge, purged, retained, zero"
-        },
-        "spec/catalog/Trash.pi#Trash": {
-          "places": [
-            {
-              "path": "crates/drive-archive/src/catalog.rs",
-              "symbol": "Catalog::apply_op"
-            },
-            {
-              "path": "crates/drive-archive/src/catalog.rs",
-              "symbol": "Trashed"
-            },
-            {
-              "path": "crates/drive-archive/src/catalog.rs",
-              "symbol": "Catalog::in_trash"
-            }
-          ],
-          "ground": "crates/drive-archive/src/catalog.rs `Catalog::apply_op` by the terms already, folder, gone, live, moves, node, nodes, original, parent, purge, restoring, retained, trash, versions"
         },
         "spec/catalog/Vault.pi#Vault": {
           "places": [
@@ -552,27 +514,6 @@
             }
           ],
           "ground": "crates/drive-archive/src/catalog.rs `Catalog` by the terms node, root, roots"
-        },
-        "spec/names/NodeNames.pi#NodeNames": {
-          "places": [
-            {
-              "path": "crates/drive-client/src/stage.rs",
-              "symbol": "plan_listing"
-            },
-            {
-              "path": "crates/drive-client/src/session.rs",
-              "symbol": "Session::check_name"
-            },
-            {
-              "path": "crates/drive-writer/src/upload.rs",
-              "symbol": "preflight"
-            },
-            {
-              "path": "crates/drive-writer/src/upload.rs",
-              "symbol": "walk"
-            }
-          ],
-          "ground": "crates/drive-client/src/stage.rs `plan_listing` by the terms cannot, empty, entry, fold, folder, folding, invalid, listed, lists, preflight, rename, renames, sibling, siblings, skips"
         }
       },
       "note": "CatalogReplay cannot be adopted while q6 is open, because q6 names it. Every rule of CatalogReplay is in the code of both readers except three, which q6 records: the Rust reader purges the root instead of skipping the operation, it restores a node whose original parent is purged or absent instead of skipping, and it accepts a version identifier that a create-file operation reuses. Both readers agree with the opening rule, the order of replay, the stop at the first unreadable or invalid revision, the anomaly skip that keeps the other operations, the storage roots and the revision number, the root created once by revision 1, the parent folder, the cycle check, the trash and restore rules, the version restore with its manifest digest, the purge of versions and descendants, the placement on folders, and the exact name bytes. When the user answers q6, CatalogReplay and Node can be adopted with crates/drive-archive/src/catalog.rs Catalog::replay, Catalog::replay_on, open_body, Catalog::apply, Catalog::apply_op, Catalog::insert_new, Catalog::require_folder, Catalog::live_mut, Catalog::is_ancestor_or_self, and readers/go/internal/reader/catalog.go Catalog.apply.",
@@ -1116,11 +1057,27 @@
       "after": [
         "client-core-session"
       ],
-      "state": "check",
-      "seen": {},
-      "adopted": {},
-      "note": "",
-      "omitted": "",
+      "state": "adopted",
+      "seen": {
+        "crates/drive-client/src/view.rs": "55c952bc31737302"
+      },
+      "adopted": {
+        "spec/interface/PreviewPanel.pi#PreviewPanel": {
+          "places": [
+            {
+              "path": "crates/drive-client/src/view.rs",
+              "symbol": "Views::answer"
+            },
+            {
+              "path": "crates/drive-client/src/view.rs",
+              "symbol": "entry"
+            }
+          ],
+          "ground": "crates/drive-client/src/view.rs `Views::answer` by the terms current, entry, move, number, open, reason, rename, size, state, states, trash, versions"
+        }
+      },
+      "note": "differs from the code: CatalogReplay, CatalogMutation, Trash, NodeNames",
+      "omitted": "Every other declaration that this area covers is named by an open question of this comparison and is therefore not adopted: CatalogMutation (q25, q29, q31), Trash (q26, q32), NodeNames (q27, q30), LocalSearch and SearchView (q28), FileBrowser (q25, q30), CollisionDialog (q27), TrashView (q32) and VersionHistory (q33). The desktop window and the web application draw those screens and are compared in their own areas. Left out of the specification on purpose, as in the earlier areas: the JSON operation names and the field names of the view interface, which are the internal shape that the shared client gives its daemon and browser interfaces; the wording of each diagnostic, such as the request that needs a text field, an item that is not a folder, an item that is no longer in the vault, a version that is no longer retained, an original folder that is gone, and a name collision; and the internal helpers and values: the in-memory cache of opened manifest secrets and of the search index, the eight characters of a device identifier shown when no label is known, the conversion of the modification time from nanoseconds to milliseconds, the limit of 200 results of a query, the test of the service code `staleHead` as text, and the trash days constant of 30, which is the value of RetentionDefaults.trashDays and belongs there as one source. The derivative recipe identifier that an entry carries belongs to the media area.",
       "covered": [
         "spec/catalog/CatalogMutation.pi#CatalogMutation",
         "spec/catalog/Trash.pi#Trash",
@@ -3304,13 +3261,193 @@
       "at": "2026-12-23T20:45:01Z",
       "fix": false,
       "fixed": ""
+    },
+    {
+      "id": "q25",
+      "area": "client-core-views",
+      "text": "CatalogMutation.rules says that when another device committed a new version of the same file since the version this writer started from, both are kept: the later version becomes a sibling named with the base name, a space, the words `conflict from`, the device label and the date in brackets, before the extension. FileBrowser.behaviour says a client shows a conflict marker on such a sibling. The code detects no such case. An upload that finds a file of that name adds its version to the same node and the new version becomes current, in the shared upload plan, in the daemon's publish and in the daemon's upload job, and the earlier version stays in the version history of that node. No sibling is made and no conflict marker exists: the view marks a sibling only when it shares a collision key with another live sibling.",
+      "evidence": "crates/drive-client/src/view.rs:401 entry marks similar siblings only; crates/drive-client/src/stage.rs:469 upload_plan adds a version to the existing node; crates/drive-daemon/src/daemon.rs:1847 the same lookup at publish; crates/drive-client/src/view.rs:417 commit retries the operation on the head; spec/catalog/CatalogMutation.pi:33; spec/interface/FileBrowser.pi:40",
+      "options": [
+        "The declaration is right: a device that commits a new version of a file whose current version another device changed keeps both, the later one as a sibling named with the conflict name before the extension, and clients show a conflict marker. The upload paths, the views and both clients gain it.",
+        "The code is right: a new version of a file is added to the same node and becomes current, every earlier version stays in the version history, and no conflict sibling is made. CatalogMutation states that rule and FileBrowser has no conflict marker."
+      ],
+      "answer": null,
+      "weight": "defect",
+      "declarations": [
+        "CatalogMutation",
+        "FileBrowser"
+      ],
+      "difference": true,
+      "at": "2026-12-23T20:51:19Z",
+      "fix": false,
+      "fixed": ""
+    },
+    {
+      "id": "q26",
+      "area": "client-core-views",
+      "text": "Trash.rules says that a restore from trash returns the node to its original parent, or to the folder that the restore names, and that when that parent is gone or a sibling now has a colliding name, the collision dialog decides with the same choices as an upload. The shared view operation reads no folder to restore into. When the original parent is absent, purged or itself in trash, it returns the node to the vault root without a choice and says nothing about the move; a sibling with a colliding name makes the name check refuse the restore with an error that the clients show. The restore helper of the command line refuses instead when the original folder is gone and asks to restore it first. No client opens the collision dialog for a restore, and TrashView offers Restore only.",
+      "evidence": "crates/drive-client/src/view.rs:264 untrashItem returns to the root when the original parent is gone; crates/drive-client/src/view.rs:277 the name check refuses a collision; crates/drive-client/src/session.rs:612 restore_from_trash refuses a gone parent; web/app/src/ui/Pages.tsx:168 the Restore button; desktop/src/app.rs:1770 the Restore button; spec/catalog/Trash.pi:11; spec/interface/TrashView.pi:12",
+      "options": [
+        "The declaration is right: a restore names the folder to restore into or uses the original parent, and a gone parent or a colliding name goes to the collision dialog with the choices of an upload. The view operation, the command line and the clients gain it.",
+        "The code is right: a restore returns to the original parent, returns to the vault root when that parent is gone, and a colliding name is refused with a message. Trash states that rule, and the command line restore follows it too."
+      ],
+      "answer": null,
+      "weight": "defect",
+      "declarations": [
+        "Trash"
+      ],
+      "difference": true,
+      "at": "2026-12-23T20:51:35Z",
+      "fix": false,
+      "fixed": ""
+    },
+    {
+      "id": "q27",
+      "area": "client-core-views",
+      "text": "NodeNames.rules says that any other new name, rename or move whose collision key equals that of a sibling is a name collision and goes to the collision dialog. CollisionDialog is described as the dialog for uploads, moves, renames and restores from trash, and Trash says a colliding restore goes to it. In the code the shared name check refuses the name with an error that names both names, and the clients show that text. Only an upload opens a dialog, in the web application and in the desktop window, with the actions of CollisionDialog. A rename or a move that collides offers no choice: the person types another name or cancels, and no client opens the dialog for a restore from trash.",
+      "evidence": "crates/drive-client/src/session.rs:343 check_name refuses a collision; crates/drive-client/src/view.rs:232 renameItem and 244 moveItem; web/app/src/ui/Files.tsx:157 the dialog of uploads; desktop/src/app.rs:2050 the clash dialog of uploads; spec/interface/CollisionDialog.pi:4; spec/names/NodeNames.pi:33; spec/catalog/Trash.pi:11",
+      "options": [
+        "The declaration is right: a collision on a rename, a move or a restore from trash opens the collision dialog with the same actions as an upload. The shared layer reports the collision as a choice and the clients gain the dialog.",
+        "The code is right: a rename or a move that collides is refused with a message that names both names, and the dialog belongs to uploads alone. NodeNames, CollisionDialog and Trash state that rule."
+      ],
+      "answer": null,
+      "weight": "choice",
+      "declarations": [
+        "CollisionDialog",
+        "NodeNames"
+      ],
+      "difference": true,
+      "at": "2026-12-23T20:51:37Z",
+      "fix": false,
+      "fixed": ""
+    },
+    {
+      "id": "q28",
+      "area": "client-core-views",
+      "text": "LocalSearch declares a search over names, paths and fields extracted from content by an indexing job, with index fragments shared between devices as encrypted MediaSidecar records, a rebuild that starts from settings and runs in the background, and coverage that says how many items of a scope are indexed and whether a rebuild is running. ProcessingJobs names a searchIndex executor for that job, and SearchView has a partial state for an index below complete. The code builds an index over the decrypted names and paths only, in the memory of the client, when a search runs after the catalog revision changed. It has no content fields, no index job, no shared fragments and no rebuild; SettingsView has no section that offers one; and the indexed count of the coverage always equals its total, because the index holds every live node, so the partial state of SearchView cannot occur.",
+      "evidence": "crates/drive-client/src/search.rs:55 SearchIndex::build (indexed equals total); crates/drive-client/src/search.rs:94 SearchIndex::query over names and paths; crates/drive-client/src/view.rs:197 the search operation; crates/drive-client/src/media.rs:58 RECIPES has three recipes and no index fragment; web/app/src/ui/Files.tsx:668 the coverage line; spec/interface/SettingsView.pi:12 sections; spec/media/ProcessingJobs.pi:10; spec/media/LocalSearch.pi:7; spec/interface/SearchView.pi:14",
+      "options": [
+        "The declaration is right: clients index fields extracted from content through a searchIndex job, share the fragments as MediaSidecar records, offer a rebuild from settings, and report coverage that can be partial and whether a rebuild is running. The code, the settings view and the clients gain it.",
+        "The code is right for version 1: search covers the decrypted names and paths in the memory of an authorized client, built when the catalog revision changed, and the coverage counts the items that the index holds against the items of the scope. LocalSearch states that rule, SearchView has no partial state, and ProcessingJobs drops the index job."
+      ],
+      "answer": null,
+      "weight": "choice",
+      "declarations": [
+        "LocalSearch",
+        "SearchView"
+      ],
+      "difference": true,
+      "at": "2026-12-23T20:51:40Z",
+      "fix": false,
+      "fixed": ""
+    },
+    {
+      "id": "q29",
+      "area": "client-core-views",
+      "text": "CatalogMutation.rules says that when the head moved the writer fetches and verifies the new revisions, applies its operation again to the new state and resubmits, and that it surfaces only real conflicts. The shared view operation gives up after three retries: while the service answers `staleHead` and fewer than three retries were made, it reloads and builds the operation again, and then it returns that error, so a head that moves four times makes the change fail with a moved head instead of a conflict. The commit loop of the daemon has the same bound.",
+      "evidence": "crates/drive-client/src/view.rs:427 commit (attempt below three); crates/drive-daemon/src/daemon.rs:1881 the same loop; crates/drive-service/src/catalog.rs:476 the staleHead conflict; spec/catalog/CatalogMutation.pi:25",
+      "options": [
+        "The declaration is right: a writer applies its operation again on a moved head until it commits or meets a real conflict, and an error of a moved head never reaches the person. The views, the daemon and their callers keep retrying.",
+        "The code is right: a writer retries a moved head a small bounded number of times and then reports that the head moved, and CatalogMutation states that rule."
+      ],
+      "answer": null,
+      "weight": "choice",
+      "declarations": [
+        "CatalogMutation"
+      ],
+      "difference": true,
+      "at": "2026-12-23T20:51:42Z",
+      "fix": false,
+      "fixed": ""
+    },
+    {
+      "id": "q30",
+      "area": "client-core-views",
+      "text": "NodeNames.rules says that siblings whose collision keys are equal exist when one upload brings both from a source folder that holds both, such as file.txt and FILE.txt from a Linux folder. The upload plan of the shared core keeps the siblings of each listed entry so that such a pair passes the name check, and the local browser vault and the native writer use that plan. The connected browser and the desktop window instead ask the shared view preflight for the names of one source folder as one list, and the preflight marks the second name `duplicate` because it compares collision keys within the batch, so both refuse the pair as a duplicate selection.",
+      "evidence": "crates/drive-client/src/view.rs:301 preflight (batch insert of the collision key); crates/drive-client/src/stage.rs:107 plan_listing keeps the siblings and 477 check_name with them; crates/drive-web/src/lib.rs:461 plan_listing of the local vault; web/app/src/ui/Files.tsx:403 the group of one source folder and 415 duplicate; desktop/src/app.rs:1218 queue; spec/names/NodeNames.pi:28; spec/interface/FileBrowser.pi:30",
+      "options": [
+        "The declaration is right: the preflight tells a repeated selection from two names of one source folder that fold alike, and the connected browser and the desktop window allow such a pair from one source folder.",
+        "The code is right: the shared preflight refuses a batch that holds two names with one collision key as a duplicate, and only an upload plan accepts the pair. NodeNames states that rule and FileBrowser reports it as a duplicate selection."
+      ],
+      "answer": null,
+      "weight": "defect",
+      "declarations": [
+        "NodeNames",
+        "FileBrowser"
+      ],
+      "difference": true,
+      "at": "2026-12-23T20:51:45Z",
+      "fix": false,
+      "fixed": ""
+    },
+    {
+      "id": "q31",
+      "area": "client-core-views",
+      "text": "CatalogMutation.rules says that a writer applies the operation to decrypted state and checks the rules of NodeNames and Node, and Node.rules says that every node lies in a folder that exists and is not purged. The view operation that creates a folder and the one that moves a node accept any node identifier as the destination: they check the name against the children of that node and sign the operation without checking that the destination is a live folder or that it is not the root. The reader skips such an operation as a tree rule break, so the client reports a revision, and for a new folder an identifier of a folder that was never created, and a move that changes nothing. The helper of the command line checks the kind of the destination.",
+      "evidence": "crates/drive-client/src/view.rs:219 newFolder and 244 moveItem, against 84 the kind check of the folder operation; crates/drive-client/src/session.rs:585 move_to checks the kind; crates/drive-archive/src/catalog.rs:472 live_mut refuses the root; crates/drive-archive/src/catalog.rs:464 require_folder; spec/catalog/Node.pi:31; spec/archive/CatalogReplay.pi:33",
+      "options": [
+        "The declaration is right: before it signs, a writer refuses a new folder or a move whose destination is not a live folder, and any operation on the root, as the helper of the command line does. The view operations gain the check.",
+        "The code is right: a writer relies on the name check and on the replay that skips an operation whose parent is not a folder. CatalogMutation and Node state that a writer need not check the kind of the destination."
+      ],
+      "answer": null,
+      "weight": "defect",
+      "declarations": [
+        "CatalogMutation",
+        "Node"
+      ],
+      "difference": true,
+      "at": "2026-12-23T20:51:47Z",
+      "fix": false,
+      "fixed": ""
+    },
+    {
+      "id": "q32",
+      "area": "client-core-views",
+      "text": "TrashView.shows says that each trashed item shows whether independent backups still hold it, and Trash.rules says that the trash view distinguishes an item retained on an independent backup. The trash listing of the shared view carries the name, the kind, the original path, the trash time and the days left only, and neither client shows a backup state for an item. The purge confirmation says in general that copies at other storage targets stay until the signed deletion plan runs, from the count of targets that are not the primary.",
+      "evidence": "crates/drive-client/src/view.rs:180 trashList (id, name, kind, from, at, daysLeft); web/app/src/ui/Pages.tsx:153 copies() and 192 the purge text; desktop/src/app.rs:1756 trash_page; spec/interface/TrashView.pi:9; spec/catalog/Trash.pi:21",
+      "options": [
+        "The declaration is right: each trashed item shows whether an independent backup still holds it, and the view layer carries that fact to the clients.",
+        "The code is right: the trash view shows the days left, and the purge confirmation names the copies at other storage targets that stay until the deletion plan runs. TrashView and Trash state that rule."
+      ],
+      "answer": null,
+      "weight": "choice",
+      "declarations": [
+        "TrashView",
+        "Trash"
+      ],
+      "difference": true,
+      "at": "2026-12-23T20:51:49Z",
+      "fix": false,
+      "fixed": ""
+    },
+    {
+      "id": "q33",
+      "area": "client-core-views",
+      "text": "VersionHistory.shows says that restored versions name the version they came from, and VersionHistory.actions says a restore makes the version current through a new revision. In the code a restore makes an existing version current again and creates no version: the catalog records the current version and the revision that made it current, and the version list shows each version with the revision and device that committed it, its size, whether it is purged and whether it is current. Nothing records that a version was restored, or the version or revision it came from, and no client shows such a name.",
+      "evidence": "crates/drive-archive/src/catalog.rs:371 RestoreVersion sets the current index and the revision; crates/drive-client/src/view.rs:159 the versions operation (version, revision, at, device, size, purged, current); web/app/src/ui/Panel.tsx:166 Versions; desktop/src/app.rs:2038; spec/interface/VersionHistory.pi:10",
+      "options": [
+        "The declaration is right: a restored version names the version it came from, and the catalog, the views and the clients record and show the restore.",
+        "The code is right: a restore makes an older version current again by a new revision and keeps its original revision and device, and the version list marks the current version only. VersionHistory.shows states that rule."
+      ],
+      "answer": null,
+      "weight": "choice",
+      "declarations": [
+        "VersionHistory"
+      ],
+      "difference": true,
+      "at": "2026-12-23T20:51:51Z",
+      "fix": false,
+      "fixed": ""
     }
   ],
   "decisions": [],
   "linked": [],
   "exclusions": [],
   "loose": [
-    "spec/catalog/CatalogReplay.pi#CatalogReplay"
+    "spec/catalog/CatalogMutation.pi#CatalogMutation",
+    "spec/catalog/CatalogReplay.pi#CatalogReplay",
+    "spec/catalog/Trash.pi#Trash",
+    "spec/names/NodeNames.pi#NodeNames"
   ],
   "accepted": {},
   "reviewed": false,

@@ -10,6 +10,7 @@ export anchor VersionHistory extends Surface:
         - Each @{FileVersion} with its size, the device that wrote it, its
             revision and time, and its evidence strip; restored versions name
             the version they came from.
+        - The list runs from the newest version to the oldest.
     actions:
         - Restore makes the version current through a new revision; the text
             says that history is kept.
