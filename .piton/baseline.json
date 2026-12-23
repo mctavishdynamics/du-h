@@ -1,0 +1,315 @@
+{
+  "version": 2,
+  "note": "The Piton implementation baseline. Each entry of declarations is the specification content that a developer or an agent reported as implemented; each entry of unconfirmed is tracked with no claim either way. `piton baseline acknowledge` changes it; `piton baseline status` compares it with the current specification.",
+  "scope": {},
+  "declarations": {
+    "spec/archive/ArchiveRecord.pi#ArchiveRecord": {
+      "reached": true,
+      "snapshot": {
+        "key": "spec/archive/ArchiveRecord.pi#ArchiveRecord",
+        "keyword": "anchor",
+        "abstract": true,
+        "exported": true,
+        "bases": [],
+        "declared": {
+          "header": {
+            "keyword": "anchor",
+            "abstract": true,
+            "exported": true,
+            "alias": null,
+            "extends": []
+          },
+          "properties": {
+            "description": {
+              "value": {
+                "prose": "A kind of record that the archive stores in the same form on server disks and in S3. Each kind says what it binds and who can read it."
+              }
+            },
+            "recordType": {
+              "constraints": [
+                "string"
+              ]
+            },
+            "binds": {
+              "constraints": [
+                "string"
+              ]
+            },
+            "readableBy": {
+              "constraints": [
+                "string"
+              ]
+            },
+            "rules": {
+              "value": {
+                "parts": [
+                  {
+                    "item": {
+                      "prose": "A record starts with its record type and format version, which a reader checks before it decodes anything else."
+                    }
+                  },
+                  {
+                    "item": {
+                      "prose": "A reader bounds the size of a record, the count of its entries and the depth of its nesting before it allocates or decodes."
+                    }
+                  },
+                  {
+                    "item": {
+                      "prose": "A signature covers the exact encoded bytes and a context string of the record type, so that a record of one type can never pass as another."
+                    }
+                  },
+                  {
+                    "item": {
+                      "prose": "The digest of a record covers all of its bytes, its signatures included."
+                    }
+                  },
+                  {
+                    "item": {
+                      "prose": "An unknown field marked critical makes the record unreadable with a clear unsupported format error. An unknown field that is not critical is ignored and kept."
+                    }
+                  },
+                  {
+                    "item": {
+                      "prose": "A record never carries a name, a path, an extension, a MIME type, a plaintext digest or user metadata outside its encrypted part, and its storage object carries none in headers or tags."
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "resolved": {
+          "description": "A kind of record that the archive stores in the same form on server disks and in S3. Each kind says what it binds and who can read it.",
+          "rules": [
+            "A record starts with its record type and format version, which a reader checks before it decodes anything else.",
+            "A reader bounds the size of a record, the count of its entries and the depth of its nesting before it allocates or decodes.",
+            "A signature covers the exact encoded bytes and a context string of the record type, so that a record of one type can never pass as another.",
+            "The digest of a record covers all of its bytes, its signatures included.",
+            "An unknown field marked critical makes the record unreadable with a clear unsupported format error. An unknown field that is not critical is ignored and kept.",
+            "A record never carries a name, a path, an extension, a MIME type, a plaintext digest or user metadata outside its encrypted part, and its storage object carries none in headers or tags."
+          ]
+        },
+        "owners": {
+          "binds": "spec/archive/ArchiveRecord.pi#ArchiveRecord",
+          "description": "spec/archive/ArchiveRecord.pi#ArchiveRecord",
+          "readableBy": "spec/archive/ArchiveRecord.pi#ArchiveRecord",
+          "recordType": "spec/archive/ArchiveRecord.pi#ArchiveRecord",
+          "rules": "spec/archive/ArchiveRecord.pi#ArchiveRecord"
+        },
+        "relations": [],
+        "fingerprints": {
+          "declared": "7ca9ea19be67dd44",
+          "resolved": "ca2a28f2466e8df6",
+          "dependencies": "4f53cda18c2baa0c"
+        }
+      }
+    },
+    "spec/archive/FormatQualification.pi#FormatQualification": {
+      "reached": true,
+      "snapshot": {
+        "key": "spec/archive/FormatQualification.pi#FormatQualification",
+        "keyword": "anchor",
+        "abstract": false,
+        "exported": true,
+        "bases": [],
+        "declared": {
+          "header": {
+            "keyword": "anchor",
+            "abstract": false,
+            "exported": true,
+            "alias": null,
+            "extends": []
+          },
+          "properties": {
+            "description": {
+              "value": {
+                "prose": "The open choices of the archive format and their gates. The guarantees of the format are fixed; the container, signature encoding and sizes are chosen only from this evidence."
+              }
+            },
+            "level": {
+              "value": {
+                "prose": "{RequirementLevels.qualification}"
+              }
+            },
+            "candidates": {
+              "value": {
+                "parts": [
+                  {
+                    "property": {
+                      "container": {
+                        "value": {
+                          "prose": "Binary age v1, one fresh encryption operation per segment, with the version identity as an age recipient and the scope and recovery recipients wrapping it. The Rust age crate is pre-1.0 and documented as beta."
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "property": {
+                      "fallbackContainer": {
+                        "value": {
+                          "prose": "A reviewed framed format on the supported XChaCha20-Poly1305 APIs of libsodium, with an independent reader, if age fails a gate."
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "property": {
+                      "signature": {
+                        "value": {
+                          "prose": "Detached Ed25519 signatures over a canonical encoding, verified with strict rules: the public key and the point of the signature are canonical encodings and neither is a point of small order, the scalar is below the group order, and the cofactorless equation holds. A reader refuses every other signature. The choice is subject to protocol review."
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "property": {
+                      "encoding": {
+                        "value": {
+                          "prose": "A canonical deterministic binary encoding with explicit critical flags; the choice is open."
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "property": {
+                      "digest": {
+                        "value": {
+                          "prose": "BLAKE3 for record digests, plaintext segment digests, whole-file digests and window hashes. A digest of plaintext is computed on clients only."
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "property": {
+                      "algorithmIdentifier": {
+                        "value": {
+                          "prose": "age-v1-x25519;ed25519;blake3"
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "property": {
+                      "segmentBytes": {
+                        "value": {
+                          "prose": "33554432"
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "property": {
+                      "windowBytes": {
+                        "value": {
+                          "prose": "1048576"
+                        }
+                      }
+                    }
+                  }
+                ]
+              }
+            },
+            "gates": {
+              "value": {
+                "parts": [
+                  {
+                    "item": {
+                      "prose": "Native, browser and independent readers read identical fixtures byte for byte, in both directions of writer and reader."
+                    }
+                  },
+                  {
+                    "item": {
+                      "prose": "Randomness, key handling, failure semantics, range access, memory bounds, browser compatibility and maintenance are assessed and written down."
+                    }
+                  },
+                  {
+                    "item": {
+                      "prose": "Seek, truncation, substitution and reordering fixtures fail safely in every reader."
+                    }
+                  },
+                  {
+                    "item": {
+                      "prose": "An external review of the full protocol, including publication, pairing and grants, is finished."
+                    }
+                  }
+                ]
+              }
+            },
+            "decision": {
+              "value": {
+                "parts": [
+                  {
+                    "item": {
+                      "prose": "One production writer is selected before any migration of real data, in a written decision that names the evidence of each gate."
+                    }
+                  },
+                  {
+                    "item": {
+                      "prose": "Readers for every shipped version stay in every reader release."
+                    }
+                  },
+                  {
+                    "item": {
+                      "prose": "Until the external review is finished, setup and the about view say that the protocol has not been reviewed and that irreplaceable files need another copy."
+                    }
+                  }
+                ]
+              }
+            },
+            "excluded": {
+              "value": {
+                "item": {
+                  "prose": "Homegrown primitives, silent variants per client, and a server or operator identity as a recipient."
+                }
+              }
+            }
+          }
+        },
+        "resolved": {
+          "description": "The open choices of the archive format and their gates. The guarantees of the format are fixed; the container, signature encoding and sizes are chosen only from this evidence.",
+          "level": "open qualification",
+          "candidates": {
+            "container": "Binary age v1, one fresh encryption operation per segment, with the version identity as an age recipient and the scope and recovery recipients wrapping it. The Rust age crate is pre-1.0 and documented as beta.",
+            "fallbackContainer": "A reviewed framed format on the supported XChaCha20-Poly1305 APIs of libsodium, with an independent reader, if age fails a gate.",
+            "signature": "Detached Ed25519 signatures over a canonical encoding, verified with strict rules: the public key and the point of the signature are canonical encodings and neither is a point of small order, the scalar is below the group order, and the cofactorless equation holds. A reader refuses every other signature. The choice is subject to protocol review.",
+            "encoding": "A canonical deterministic binary encoding with explicit critical flags; the choice is open.",
+            "digest": "BLAKE3 for record digests, plaintext segment digests, whole-file digests and window hashes. A digest of plaintext is computed on clients only.",
+            "algorithmIdentifier": "age-v1-x25519;ed25519;blake3",
+            "segmentBytes": 33554432.0,
+            "windowBytes": 1048576.0
+          },
+          "gates": [
+            "Native, browser and independent readers read identical fixtures byte for byte, in both directions of writer and reader.",
+            "Randomness, key handling, failure semantics, range access, memory bounds, browser compatibility and maintenance are assessed and written down.",
+            "Seek, truncation, substitution and reordering fixtures fail safely in every reader.",
+            "An external review of the full protocol, including publication, pairing and grants, is finished."
+          ],
+          "decision": [
+            "One production writer is selected before any migration of real data, in a written decision that names the evidence of each gate.",
+            "Readers for every shipped version stay in every reader release.",
+            "Until the external review is finished, setup and the about view say that the protocol has not been reviewed and that irreplaceable files need another copy."
+          ],
+          "excluded": [
+            "Homegrown primitives, silent variants per client, and a server or operator identity as a recipient."
+          ]
+        },
+        "owners": {
+          "candidates": "spec/archive/FormatQualification.pi#FormatQualification",
+          "decision": "spec/archive/FormatQualification.pi#FormatQualification",
+          "description": "spec/archive/FormatQualification.pi#FormatQualification",
+          "excluded": "spec/archive/FormatQualification.pi#FormatQualification",
+          "gates": "spec/archive/FormatQualification.pi#FormatQualification",
+          "level": "spec/archive/FormatQualification.pi#FormatQualification"
+        },
+        "relations": [
+          "reads spec/conventions/Conventions.pi#RequirementLevels.qualification"
+        ],
+        "fingerprints": {
+          "declared": "cbc6f7d8befa9cd1",
+          "resolved": "8c505d3f6304ba92",
+          "dependencies": "946c2deb969ebece"
+        }
+      }
+    }
+  }
+}

@@ -41,11 +41,134 @@
         }
       ],
       "after": [],
-      "state": "check",
-      "seen": {},
-      "adopted": {},
+      "state": "adopted",
+      "seen": {
+        "crates/drive-archive/src/crypto.rs": "90b0b8ea9aca3c79",
+        "crates/drive-archive/src/encoding.rs": "c2537672ae911f38",
+        "crates/drive-archive/src/error.rs": "b36ea031a9a8639b",
+        "crates/drive-archive/src/ids.rs": "64fc4053166685c7",
+        "crates/drive-archive/src/lib.rs": "fdf00059c67d008b",
+        "crates/drive-archive/src/record.rs": "4a9dcd2bbd09c2f4"
+      },
+      "adopted": {
+        "spec/archive/ArchiveRecord.pi#ArchiveRecord": {
+          "places": [
+            {
+              "path": "crates/drive-archive/src/encoding.rs",
+              "symbol": "Encoder::field"
+            },
+            {
+              "path": "crates/drive-archive/src/encoding.rs",
+              "symbol": "Encoder::optional_field"
+            },
+            {
+              "path": "crates/drive-archive/src/encoding.rs",
+              "symbol": "decode_at"
+            },
+            {
+              "path": "crates/drive-archive/src/encoding.rs",
+              "symbol": "decode_list"
+            },
+            {
+              "path": "crates/drive-archive/src/encoding.rs",
+              "symbol": "check_known"
+            },
+            {
+              "path": "crates/drive-archive/src/record.rs",
+              "symbol": "peek"
+            },
+            {
+              "path": "crates/drive-archive/src/record.rs",
+              "symbol": "parse"
+            },
+            {
+              "path": "crates/drive-archive/src/record.rs",
+              "symbol": "context"
+            },
+            {
+              "path": "crates/drive-archive/src/record.rs"
+            },
+            {
+              "path": "crates/drive-archive/src/record.rs"
+            },
+            {
+              "path": "crates/drive-archive/src/record.rs"
+            },
+            {
+              "path": "crates/drive-archive/src/error.rs",
+              "symbol": "ErrorKind"
+            }
+          ],
+          "ground": "crates/drive-archive/src/encoding.rs `Encoder::field` by the terms critical, field, tags"
+        },
+        "spec/archive/FormatQualification.pi#FormatQualification": {
+          "places": [
+            {
+              "path": "crates/drive-archive/src/crypto.rs",
+              "symbol": "SigningKey"
+            },
+            {
+              "path": "crates/drive-archive/src/crypto.rs",
+              "symbol": "verify"
+            },
+            {
+              "path": "crates/drive-archive/src/crypto.rs",
+              "symbol": "Identity"
+            },
+            {
+              "path": "crates/drive-archive/src/crypto.rs",
+              "symbol": "Recipient"
+            },
+            {
+              "path": "crates/drive-archive/src/crypto.rs",
+              "symbol": "seal"
+            },
+            {
+              "path": "crates/drive-archive/src/crypto.rs",
+              "symbol": "open"
+            },
+            {
+              "path": "crates/drive-archive/src/crypto.rs",
+              "symbol": "seal_passphrase"
+            },
+            {
+              "path": "crates/drive-archive/src/crypto.rs",
+              "symbol": "open_passphrase"
+            },
+            {
+              "path": "crates/drive-archive/src/crypto.rs",
+              "symbol": "read_bounded"
+            },
+            {
+              "path": "crates/drive-archive/src/crypto.rs",
+              "symbol": "ALGORITHMS"
+            },
+            {
+              "path": "crates/drive-archive/src/crypto.rs",
+              "symbol": "MAX_SEGMENT_PLAINTEXT"
+            },
+            {
+              "path": "crates/drive-archive/src/ids.rs",
+              "symbol": "Id"
+            },
+            {
+              "path": "crates/drive-archive/src/ids.rs",
+              "symbol": "Digest"
+            },
+            {
+              "path": "crates/drive-archive/src/lib.rs",
+              "symbol": "FORMAT_VERSION"
+            },
+            {
+              "path": "crates/drive-archive/src/lib.rs",
+              "symbol": "READABLE_FORMAT_VERSIONS"
+            }
+          ],
+          "ground": "crates/drive-archive/src/crypto.rs `verify` by the terms archive, byte, canonical, ed25519, encoding, encodings, publication, signature, signatures, strict"
+        }
+      },
       "note": "",
-      "omitted": "",
+      "omitted": "The error message texts and the internal constants stay out of the specification. The texts are the wording of diagnostics that report the outcomes the declarations already fix: an unsupported format error that names the version or field, an authentication failure, a wrong key, a malformed record, and a plaintext over its limit. The specification states those outcomes and leaves the wording to the implementer. The remaining texts are assertions that can never fire for values the code makes itself. The constants are internal arithmetic and capacity hints: the pre-allocation of 512 bytes in seal, the 64 KiB age chunk and the 1024 divisor behind the ciphertext bound, the 16-byte header, 96-byte signature and 32-signature frame sizes, and the conversion of identifiers and digests from their byte length. The published format document carries the frame sizes and the ciphertext bound, which the declarations place there.",
       "covered": [
         "spec/archive/ArchiveRecord.pi#ArchiveRecord",
         "spec/archive/ArchiveFormat.pi#ArchiveFormat",
@@ -2165,7 +2288,27 @@
       ]
     }
   ],
-  "questions": [],
+  "questions": [
+    {
+      "id": "q1",
+      "area": "archive-format",
+      "text": "ArchiveFormat.layout says that object keys are random and opaque and unique per write attempt. The code writes the bootstrap record at a stable key that is the discovery prefix followed by the vault identifier in hex (crates/drive-archive/src/layout.rs bootstrap_key), so every root holds the bootstrap object under the same key, and every record, object and derivative key carries the vault identifier as a prefix. The published format document describes the same keys (docs/ARCHIVE-FORMAT.md, section 2). BootstrapRecord says the bootstrap is written once at vault creation and copied unchanged to every root, which the stable key serves. Which is right?",
+      "evidence": "crates/drive-archive/src/layout.rs:14 bootstrap_key; crates/drive-archive/src/layout.rs:24 new_record_key; docs/ARCHIVE-FORMAT.md:48",
+      "options": [
+        "The code is right: the bootstrap key is stable per vault, and only the record, object and sidecar keys are random per write attempt",
+        "The declaration is right: every object key, the bootstrap included, must be random and unique per write attempt"
+      ],
+      "answer": null,
+      "weight": "choice",
+      "declarations": [
+        "ArchiveFormat"
+      ],
+      "difference": true,
+      "at": "2026-12-23T20:08:34Z",
+      "fix": false,
+      "fixed": ""
+    }
+  ],
   "decisions": [],
   "linked": [],
   "exclusions": [],
