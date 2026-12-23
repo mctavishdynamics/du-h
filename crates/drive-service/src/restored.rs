@@ -302,7 +302,7 @@ async fn adopt_manifest(
     .map_err(e)?;
     let session = match begun {
         Some(s) => {
-            sqlx::query("UPDATE upload_sessions SET state = 'fenced' WHERE session_id = $1")
+            sqlx::query("UPDATE upload_sessions SET state = 'committed' WHERE session_id = $1")
                 .bind(&s)
                 .execute(&mut **tx)
                 .await
@@ -323,7 +323,7 @@ async fn adopt_manifest(
                 .collect();
             sqlx::query(
                 "INSERT INTO upload_sessions (session_id, vault_id, operation_id, device_id, \
-                 bounds, target_id, state) VALUES ($1, $2, $3, $4, $5, $6, 'fenced')",
+                 bounds, target_id, state) VALUES ($1, $2, $3, $4, $5, $6, 'committed')",
             )
             .bind(s.0.as_slice())
             .bind(vault.0.as_slice())
@@ -400,6 +400,11 @@ async fn gone(
     .execute(&mut **tx)
     .await
     .map_err(e)?;
+    sqlx::query("UPDATE receipts SET deleted_at = now() WHERE object_id = $1")
+        .bind(object.0.as_slice())
+        .execute(&mut **tx)
+        .await
+        .map_err(e)?;
     Ok(())
 }
 

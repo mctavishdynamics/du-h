@@ -321,6 +321,7 @@ pub fn router(state: SharedState) -> Router {
             get(catalog::commit_status),
         )
         .route("/vaults/{vault}/coverage", get(replicate::get_coverage))
+        .route("/vaults/{vault}/usage", get(transfer::get_usage))
         .route("/vaults/{vault}/record-uploads", post(records::put_record).layer(records()))
         .route("/vaults/{vault}/jobs", post(jobs::create_job))
         .route("/vaults/{vault}/jobs/offers", get(jobs::list_offers))
@@ -406,6 +407,7 @@ pub async fn serve(config: Config) -> Result<(), String> {
     tokio::spawn(export::worker(state.clone()));
     tokio::spawn(replicate::worker(state.clone()));
     tokio::spawn(gc::worker(state.clone()));
+    tokio::spawn(gc::staging_worker(state.clone()));
     tokio::spawn(check::worker(state.clone()));
     tokio::spawn(health::worker(state.clone()));
     tokio::spawn(tidy(state.clone()));

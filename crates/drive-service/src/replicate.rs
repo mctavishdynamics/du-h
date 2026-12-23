@@ -559,9 +559,11 @@ pub async fn coverage_of(state: &AppState, vault: Id) -> Result<wire::Coverage> 
             }),
         });
     }
+    let mut db = state.db.acquire().await?;
     Ok(wire::Coverage {
         head: head as u64,
         targets,
+        usage: Some(crate::transfer::usage_of(state, &mut db, vault).await?),
     })
 }
 

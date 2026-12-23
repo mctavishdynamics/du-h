@@ -338,7 +338,78 @@ const STEPS: &[&str] = &[
     r#"
 CREATE INDEX device_nonces_by_expiry ON device_nonces (expires_at);
 "#,
+    // 2: the end of an upload session after its commit, objects that are gone
+    // but keep their receipt, and what each vault stores as one number. The
+    // number follows the receipts by triggers, so that it is right whoever
+    // writes them. `removed` is false while an object of a failed upload
+    // still has to be deleted.
+    r#"
+ALTER TABLE upload_sessions DROP CONSTRAINT upload_sessions_state_check;
+ALTER TABLE upload_sessions ADD CONSTRAINT upload_sessions_state_check
+    CHECK (state IN ('open', 'fenced', 'expired', 'committed'));
+CREATE INDEX upload_sessions_open ON upload_sessions (vault_id) WHERE state = 'open';
+CREATE INDEX upload_sessions_ended ON upload_sessions (last_activity)
+    WHERE state IN ('fenced', 'expired');
+CREATE INDEX segment_attempts_lost ON segment_attempts (session_id) WHERE state <> 'won';
+CREATE INDEX manifests_by_session ON manifests (session_id);
+CREATE INDEX receipts_by_object ON receipts (object_id);
+ALTER TABLE receipts ADD COLUMN deleted_at TIMESTAMPTZ;
+ALTER TABLE staging_removed ADD COLUMN removed BOOLEAN NOT NULL DEFAULT true;
+CREATE INDEX staging_to_remove ON staging_removed (at) WHERE NOT removed;
+CREATE TABLE vault_usage (
+    vault_id BYTEA PRIMARY KEY REFERENCES vaults(vault_id),
+    stored_bytes BIGINT NOT NULL
+);
+CREATE FUNCTION count_receipts() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF TG_OP <> 'INSERT' THEN
+        INSERT INTO vault_usage (vault_id, stored_bytes)
+            SELECT s.vault_id, -sum(r.length) FROM old_rows r
+            JOIN upload_sessions s ON s.session_id = r.session_id
+            WHERE r.deleted_at IS NULL GROUP BY s.vault_id
+            ON CONFLICT (vault_id) DO UPDATE
+                SET stored_bytes = vault_usage.stored_bytes + EXCLUDED.stored_bytes;
+    END IF;
+    IF TG_OP <> 'DELETE' THEN
+        INSERT INTO vault_usage (vault_id, stored_bytes)
+            SELECT s.vault_id, sum(r.length) FROM new_rows r
+            JOIN upload_sessions s ON s.session_id = r.session_id
+            WHERE r.deleted_at IS NULL GROUP BY s.vault_id
+            ON CONFLICT (vault_id) DO UPDATE
+                SET stored_bytes = vault_usage.stored_bytes + EXCLUDED.stored_bytes;
+    END IF;
+    RETURN NULL;
+END $$;
+INSERT INTO vault_usage (vault_id, stored_bytes)
+    SELECT s.vault_id, sum(r.length) FROM receipts r
+    JOIN upload_sessions s ON s.session_id = r.session_id GROUP BY s.vault_id;
+CREATE TRIGGER count_new_receipts AFTER INSERT ON receipts
+    REFERENCING NEW TABLE AS new_rows
+    FOR EACH STATEMENT EXECUTE FUNCTION count_receipts();
+CREATE TRIGGER count_changed_receipts AFTER UPDATE ON receipts
+    REFERENCING OLD TABLE AS old_rows NEW TABLE AS new_rows
+    FOR EACH STATEMENT EXECUTE FUNCTION count_receipts();
+CREATE TRIGGER count_gone_receipts AFTER DELETE ON receipts
+    REFERENCING OLD TABLE AS old_rows
+    FOR EACH STATEMENT EXECUTE FUNCTION count_receipts();
+"#,
 ];
+
+/// Runs at every start: marks what a service without step 2 left unmarked,
+/// before the step or because an update went back for a while.
+const CATCH_UP: &str = r#"
+UPDATE upload_sessions s SET state = 'committed' WHERE s.state <> 'committed'
+    AND EXISTS (SELECT 1 FROM manifests m WHERE m.session_id = s.session_id AND m.visible);
+UPDATE receipts c SET deleted_at = r.at FROM staging_removed r
+    WHERE r.object_id = c.object_id AND c.deleted_at IS NULL;
+UPDATE receipts c SET deleted_at = d.at FROM (
+        SELECT decode(right(l.key, 32), 'hex') AS object_id, min(l.at) AS at FROM deletion_log l
+        LEFT JOIN deletion_plans p ON p.plan_id = l.plan_id
+        WHERE l.result IN ('deleted', 'absent')
+            AND (p.state = 'done' OR l.plan_id = decode(repeat('00', 16), 'hex'))
+        GROUP BY 1) d
+    WHERE d.object_id = c.object_id AND c.deleted_at IS NULL;
+"#;
 
 /// The version of this schema. A change that an older service cannot work
 /// with raises it; migrations only run forward.
@@ -381,13 +452,19 @@ pub async fn connect(url: &str) -> Result<PgPool, String> {
             .fetch_optional(&mut *tx)
             .await
             .map_err(|e| format!("schema step: {e}"))?;
-    let done: usize = done.map_or(Ok(0), |d| d.parse()).map_err(|_| "the schema step is not a number")?;
+    let done: usize = done
+        .map_or(Ok(0), |d| d.parse())
+        .map_err(|_| "the schema step is not a number")?;
     for (i, step) in STEPS.iter().enumerate().skip(done) {
         sqlx::raw_sql(*step)
             .execute(&mut *tx)
             .await
             .map_err(|e| format!("schema step {}: {e}", i + 1))?;
     }
+    sqlx::raw_sql(CATCH_UP)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| format!("cannot bring the records up to date: {e}"))?;
     if done < STEPS.len() {
         sqlx::query(
             "INSERT INTO service_state (name, value) VALUES ('schema_step', $1) \

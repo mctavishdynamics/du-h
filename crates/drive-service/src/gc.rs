@@ -14,7 +14,7 @@
 //! Failed staging attempts are removed separately, after the abandoned
 //! staging period and a fresh check that no accepted revision names them.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::time::Duration;
 
 use axum::body::Bytes as BodyBytes;
@@ -25,6 +25,7 @@ use drive_archive::model::{caps, Revision, Snapshot};
 use drive_archive::{layout, Digest, Id};
 use drive_protocol as wire;
 use drive_protocol::plan::DeletionPlan;
+use futures::TryStreamExt;
 use sqlx::Row;
 
 use crate::problem::{Problem, Result};
@@ -433,7 +434,15 @@ pub async fn run_plans(state: &AppState) -> Res<usize> {
         let plan_id: Vec<u8> = row.get(0);
         let plan = DeletionPlan::decode(&row.get::<Vec<u8>, _>(1)).map_err(|x| x.message)?;
         let epoch: i64 = row.get(2);
+        // No commit runs between this look and the mark on the receipts, and
+        // one that comes later is refused when it names a marked object.
+        let slot = state.vaults.slot(plan.vault_id);
+        let held = slot.lock().await;
         let report = validate(state, &plan).await?;
+        if report.stale.is_none() && report.waiting.is_none() {
+            mark_deleted(state, &report.delete).await?;
+        }
+        drop(held);
         if let Some(why) = &report.stale {
             tracing::warn!("deletion plan {} is stale: {why}", hex::encode(&plan_id));
             finish(state, &plan_id, epoch, "stale", &report, 0).await?;
@@ -511,6 +520,24 @@ pub async fn run_plans(state: &AppState) -> Res<usize> {
     }
 }
 
+/// Marks the receipts of the objects that a plan is about to delete. They
+/// leave the quota, and no commit can name them again.
+async fn mark_deleted(state: &AppState, delete: &[wire::LocatorEntry]) -> Res<()> {
+    let objects: BTreeSet<Vec<u8>> = delete
+        .iter()
+        .filter_map(|l| l.key.rsplit('/').next())
+        .filter_map(|o| hex::decode(o).ok())
+        .collect();
+    sqlx::query(
+        "UPDATE receipts SET deleted_at = now() WHERE object_id = ANY($1) AND deleted_at IS NULL",
+    )
+    .bind(objects.into_iter().collect::<Vec<_>>())
+    .execute(&state.db)
+    .await
+    .map_err(e)?;
+    Ok(())
+}
+
 async fn finish(
     state: &AppState,
     plan_id: &[u8],
@@ -547,111 +574,203 @@ pub async fn deleted_by_plan(state: &AppState, key: &str) -> Res<bool> {
     Ok(n > 0)
 }
 
-/// Removes failed staging attempts: objects of sessions that ended without
-/// a commit, or attempts that lost to another, after the abandoned staging
-/// period, when no accepted revision names a manifest of that session.
-pub async fn clean_staging(state: &AppState) -> Res<usize> {
-    let rows = sqlx::query(
-        "SELECT s.session_id, s.vault_id, a.object_id, a.length, a.digest, \
-           (a.state = 'retired') AS lost FROM segment_attempts a \
-         JOIN upload_sessions s ON s.session_id = a.session_id \
-         WHERE s.last_activity < now() - make_interval(secs => $1) \
-           AND (a.state = 'retired' OR s.state <> 'open') \
-           AND NOT EXISTS (SELECT 1 FROM staging_removed r WHERE r.object_id = a.object_id) \
-         LIMIT 1000",
-    )
-    .bind(state.limits.abandoned_staging_seconds as f64)
-    .fetch_all(&state.db)
-    .await
-    .map_err(e)?;
-    let mut removed = 0;
-    let mut named_cache: BTreeMap<Vec<u8>, bool> = BTreeMap::new();
-    for r in rows {
-        let session: Vec<u8> = r.get(0);
-        let vault = Id::from_slice(&r.get::<Vec<u8>, _>(1)).map_err(|x| x.message)?;
-        let object = Id::from_slice(&r.get::<Vec<u8>, _>(2)).map_err(|x| x.message)?;
-        let lost: bool = r.get(5);
-        // A winning attempt of a session whose manifest an accepted revision
-        // names is committed data, never staging.
-        if !lost {
-            let named = match named_cache.get(&session) {
-                Some(n) => *n,
-                None => {
-                    let n = session_is_named(state, vault, &session).await?;
-                    named_cache.insert(session.clone(), n);
-                    n
-                }
-            };
-            if named {
-                continue;
-            }
-        }
-        // A lost attempt's object is never in a receipt; check again.
-        let in_receipt: i64 =
-            sqlx::query_scalar("SELECT count(*) FROM receipts WHERE object_id = $1")
-                .bind(object.0.as_slice())
-                .fetch_one(&state.db)
-                .await
-                .map_err(e)?;
-        if lost && in_receipt > 0 {
-            continue;
-        }
-        let key = layout::object_key(&vault, &object);
-        for t in &state.targets {
-            if let Ok(Some(_)) = t.stat(&key).await {
-                t.delete_exact_replica(&key, None)
-                    .await
-                    .map_err(|x| format!("staging {key} at {}: {x}", t.target_id()))?;
-            }
-        }
-        sqlx::query("INSERT INTO staging_removed (object_id, vault_id, key) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING")
-            .bind(object.0.as_slice())
-            .bind(vault.0.as_slice())
-            .bind(&key)
-            .execute(&state.db)
-            .await
-            .map_err(e)?;
-        removed += 1;
-    }
-    Ok(removed)
+/// The digests of the manifests that the accepted revisions of a vault name.
+#[derive(Default)]
+struct Named {
+    upto: i64,
+    digests: HashSet<Vec<u8>>,
 }
 
-async fn session_is_named(state: &AppState, vault: Id, session: &[u8]) -> Res<bool> {
-    let manifests: Vec<Vec<u8>> =
-        sqlx::query_scalar("SELECT digest FROM manifests WHERE session_id = $1")
-            .bind(session)
-            .fetch_all(&state.db)
-            .await
-            .map_err(e)?;
-    if manifests.is_empty() {
-        return Ok(false);
-    }
-    let rows: Vec<Vec<u8>> = sqlx::query_scalar("SELECT bytes FROM revisions WHERE vault_id = $1")
+impl Named {
+    /// Takes in the revisions since the last call.
+    async fn read_on(&mut self, db: &mut sqlx::PgConnection, vault: Id) -> Res<()> {
+        let mut rows = sqlx::query(
+            "SELECT number, bytes FROM revisions WHERE vault_id = $1 AND number > $2 ORDER BY number",
+        )
         .bind(vault.0.as_slice())
+        .bind(self.upto)
+        .fetch(db);
+        while let Some(r) = rows.try_next().await.map_err(e)? {
+            let opened = Revision::open(&r.get::<Vec<u8>, _>(1)).map_err(|x| x.message)?;
+            let named = opened.revision.manifest_digests;
+            self.digests.extend(named.iter().map(|d| d.0.to_vec()));
+            self.upto = r.get(0);
+        }
+        Ok(())
+    }
+}
+
+/// How many ended sessions one look takes, the oldest first.
+const SESSIONS: i64 = 1000;
+
+/// Removes failed staging attempts after the abandoned staging period:
+/// attempts that lost to another, and the objects of sessions that ended
+/// without a commit. The database gives an object up first, in one
+/// transaction, and storage deletes it after that. A stop in between leaves
+/// an object that the next run deletes, never a file without its data.
+pub async fn clean_staging(state: &AppState) -> Res<usize> {
+    let old = state.limits.abandoned_staging_seconds as f64;
+    let mut named: BTreeMap<Id, Named> = BTreeMap::new();
+    loop {
+        let rows = sqlx::query(
+            "SELECT s.session_id, s.vault_id FROM upload_sessions s \
+             WHERE s.state IN ('fenced', 'expired') \
+               AND s.last_activity < now() - make_interval(secs => $1) \
+               AND EXISTS (SELECT 1 FROM segment_attempts a WHERE a.session_id = s.session_id \
+                 AND NOT EXISTS (SELECT 1 FROM staging_removed r WHERE r.object_id = a.object_id)) \
+             ORDER BY s.last_activity LIMIT $2",
+        )
+        .bind(old)
+        .bind(SESSIONS)
         .fetch_all(&state.db)
         .await
         .map_err(e)?;
-    for bytes in rows {
-        let r = Revision::open(&bytes).map_err(|x| x.message)?;
-        if r.revision
-            .manifest_digests
-            .iter()
-            .any(|d| manifests.iter().any(|m| m.as_slice() == d.0.as_slice()))
-        {
-            return Ok(true);
+        let mut moved = false;
+        for r in &rows {
+            let vault = Id::from_slice(&r.get::<Vec<u8>, _>(1)).map_err(|x| x.message)?;
+            let named = named.entry(vault).or_default();
+            moved |= give_up(state, vault, &r.get::<Vec<u8>, _>(0), named).await?;
+        }
+        if !moved || (rows.len() as i64) < SESSIONS {
+            break;
         }
     }
-    Ok(false)
+    // An attempt that lost, or that never ended, has no receipt.
+    sqlx::query(
+        "INSERT INTO staging_removed (object_id, vault_id, key, removed) \
+         SELECT a.object_id, s.vault_id, \
+           $2 || encode(s.vault_id, 'hex') || '/' || encode(a.object_id, 'hex'), false \
+         FROM segment_attempts a JOIN upload_sessions s ON s.session_id = a.session_id \
+         WHERE a.state <> 'won' AND (a.state = 'retired' OR s.state <> 'open') \
+           AND s.last_activity < now() - make_interval(secs => $1) \
+           AND NOT EXISTS (SELECT 1 FROM receipts c WHERE c.object_id = a.object_id) \
+         ON CONFLICT DO NOTHING",
+    )
+    .bind(old)
+    .bind(layout::OBJECTS_PREFIX)
+    .execute(&state.db)
+    .await
+    .map_err(e)?;
+    delete_given_up(state).await
 }
 
+/// Gives up the objects of an ended session, unless an accepted revision
+/// names its manifest. The lock of the vault keeps commits away meanwhile.
+/// False when nothing changed.
+async fn give_up(state: &AppState, vault: Id, session: &[u8], named: &mut Named) -> Res<bool> {
+    let slot = state.vaults.slot(vault);
+    let _held = slot.lock().await;
+    let mut tx = state.db.begin().await.map_err(e)?;
+    let ended: bool = sqlx::query_scalar(
+        "SELECT state IN ('fenced', 'expired') FROM upload_sessions WHERE session_id = $1 FOR UPDATE",
+    )
+    .bind(session)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(e)?;
+    if !ended {
+        return Ok(false);
+    }
+    named.read_on(&mut tx, vault).await?;
+    let manifests: Vec<(Vec<u8>, bool)> =
+        sqlx::query_as("SELECT digest, visible FROM manifests WHERE session_id = $1")
+            .bind(session)
+            .fetch_all(&mut *tx)
+            .await
+            .map_err(e)?;
+    if manifests.iter().any(|(d, _)| named.digests.contains(d)) {
+        // Its revision becomes visible soon, which marks the session.
+        return Ok(false);
+    }
+    sqlx::query(
+        "INSERT INTO staging_removed (object_id, vault_id, key, removed) \
+         SELECT o.object_id, $2, $3 || encode(o.object_id, 'hex'), false FROM ( \
+           SELECT object_id FROM segment_attempts WHERE session_id = $1 \
+           UNION SELECT object_id FROM receipts WHERE session_id = $1) o ON CONFLICT DO NOTHING",
+    )
+    .bind(session)
+    .bind(vault.0.as_slice())
+    .bind(format!("{}{}/", layout::OBJECTS_PREFIX, vault.hex()))
+    .execute(&mut *tx)
+    .await
+    .map_err(e)?;
+    for sql in [
+        "UPDATE receipts SET deleted_at = now() WHERE session_id = $1 AND deleted_at IS NULL",
+        "DELETE FROM manifests WHERE session_id = $1",
+    ] {
+        sqlx::query(sql)
+            .bind(session)
+            .execute(&mut *tx)
+            .await
+            .map_err(e)?;
+    }
+    tx.commit().await.map_err(e)?;
+    Ok(true)
+}
+
+/// Deletes the objects that the database gave up, at every target. What a
+/// target does not delete now is left for the next run. The order is random,
+/// so that a few objects that cannot be deleted never keep the rest.
+async fn delete_given_up(state: &AppState) -> Res<usize> {
+    let keys: Vec<String> =
+        sqlx::query_scalar("SELECT key FROM staging_removed WHERE NOT removed ORDER BY random()")
+            .fetch_all(&state.db)
+            .await
+            .map_err(e)?;
+    // How often each target failed in a row; after three it is left alone.
+    let mut failed = vec![0; state.targets.len()];
+    let mut problem = None;
+    let mut gone = Vec::new();
+    for key in &keys {
+        let mut everywhere = true;
+        for (t, failed) in state.targets.iter().zip(&mut failed) {
+            if *failed >= 3 {
+                everywhere = false;
+                continue;
+            }
+            let result = match t.stat(key).await {
+                Ok(Some(_)) => t.delete_exact_replica(key, None).await,
+                Ok(None) => Ok(()),
+                Err(x) => Err(x),
+            };
+            match result {
+                Ok(()) => *failed = 0,
+                Err(x) => {
+                    *failed += 1;
+                    everywhere = false;
+                    problem.get_or_insert(format!("target {}: {x}", t.target_id()));
+                }
+            }
+        }
+        if everywhere {
+            gone.push(key.clone());
+        }
+    }
+    sqlx::query("UPDATE staging_removed SET removed = true WHERE NOT removed AND key = ANY($1)")
+        .bind(&gone)
+        .execute(&state.db)
+        .await
+        .map_err(e)?;
+    problem.map_or(Ok(gone.len()), Err)
+}
+
+/// Runs the deletion plans whose grace is over.
 pub async fn worker(state: SharedState) {
     loop {
         if let Err(x) = run_plans(&state).await {
             tracing::warn!("deletion plans: {x}");
         }
+        tokio::time::sleep(Duration::from_secs(2)).await;
+    }
+}
+
+/// Runs the staging cleanup.
+pub async fn staging_worker(state: SharedState) {
+    let every = Duration::from_secs(state.limits.staging_cleanup_seconds.max(1));
+    loop {
         if let Err(x) = clean_staging(&state).await {
             tracing::warn!("staging cleanup: {x}");
         }
-        tokio::time::sleep(Duration::from_secs(2)).await;
+        tokio::time::sleep(every).await;
     }
 }

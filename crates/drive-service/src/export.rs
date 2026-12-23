@@ -16,6 +16,11 @@ use crate::{fault, AppState, SharedState};
 /// How long an exporter holds the lease of one job.
 const LEASE_SECONDS: f64 = 60.0;
 
+/// Digests as a parameter of a query.
+pub(crate) fn digest_list(digests: &[Digest]) -> Vec<Vec<u8>> {
+    digests.iter().map(|d| d.0.to_vec()).collect()
+}
+
 /// Exports every revision that has a job, then advances visibility. It
 /// returns the number of revisions exported.
 pub async fn run_once(state: &AppState) -> Result<usize, String> {
@@ -113,21 +118,20 @@ async fn export_one(state: &AppState, vault: Id, number: i64) -> Result<(), Stri
     }
     // The export binds what the revision needs: its manifests are stored.
     let opened = Revision::open(&bytes).map_err(|e| e.message)?;
-    for d in &opened.revision.manifest_digests {
-        let found: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM manifests WHERE vault_id = $1 AND digest = $2",
-        )
-        .bind(vault.0.as_slice())
-        .bind(d.0.as_slice())
-        .fetch_one(&state.db)
-        .await
-        .map_err(|e| e.to_string())?;
-        if found == 0 {
-            return Err(format!(
-                "manifest {} of the revision is not stored",
-                d.short()
-            ));
-        }
+    let needed = &opened.revision.manifest_digests;
+    let stored: Vec<Vec<u8>> =
+        sqlx::query_scalar("SELECT digest FROM manifests WHERE vault_id = $1 AND digest = ANY($2)")
+            .bind(vault.0.as_slice())
+            .bind(digest_list(needed))
+            .fetch_all(&state.db)
+            .await
+            .map_err(|e| e.to_string())?;
+    let stored: std::collections::HashSet<Vec<u8>> = stored.into_iter().collect();
+    if let Some(d) = needed.iter().find(|d| !stored.contains(d.0.as_slice())) {
+        return Err(format!(
+            "manifest {} of the revision is not stored",
+            d.short()
+        ));
     }
     for target in &state.roots {
         if number == 1 {
@@ -190,15 +194,21 @@ async fn advance_visible(state: &AppState) -> Result<(), String> {
             let opened = Revision::open(&bytes).map_err(|e| e.message)?;
             fault::point("before-visible");
             let mut tx = state.db.begin().await.map_err(|e| e.to_string())?;
-            for d in &opened.revision.manifest_digests {
-                sqlx::query(
-                    "UPDATE manifests SET visible = true WHERE vault_id = $1 AND digest = $2",
-                )
-                .bind(&vault)
-                .bind(d.0.as_slice())
-                .execute(&mut *tx)
-                .await
-                .map_err(|e| e.to_string())?;
+            // Their upload sessions are over: they reserve nothing and the
+            // staging cleanup never looks at them again.
+            let digests = digest_list(&opened.revision.manifest_digests);
+            for sql in [
+                "UPDATE manifests SET visible = true WHERE vault_id = $1 AND digest = ANY($2)",
+                "UPDATE upload_sessions SET state = 'committed' WHERE state <> 'committed' \
+                 AND session_id IN (SELECT session_id FROM manifests \
+                   WHERE vault_id = $1 AND digest = ANY($2))",
+            ] {
+                sqlx::query(sql)
+                    .bind(&vault)
+                    .bind(&digests)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(|e| e.to_string())?;
             }
             sqlx::query(
                 "UPDATE revisions SET state = 'visible', visible_at = now() \

@@ -2,6 +2,8 @@
 //! commits. A commit is accepted in one short transaction that stores the
 //! exact signed bytes and persists an export job.
 
+use std::collections::HashSet;
+
 use axum::body::Bytes;
 use axum::extract::{OriginalUri, Path, Query, State};
 use axum::http::{HeaderMap, Method, StatusCode, Uri};
@@ -427,6 +429,30 @@ async fn keep_manifest(state: &AppState, vault: Id, digest: &Digest, key: &str) 
     Ok(bytes.to_vec())
 }
 
+/// The most versions that one change may name.
+const MAX_LISTED: usize = 100_000;
+
+/// Which of `wanted`, values of a column of the manifests, have a manifest
+/// with every object still there. The objects of an upload that was cleaned
+/// up, or that a deletion plan takes, are not.
+async fn stored(
+    state: &AppState,
+    vault: Id,
+    column: &'static str,
+    wanted: &[Vec<u8>],
+) -> Result<HashSet<Vec<u8>>> {
+    let rows: Vec<Vec<u8>> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT m.{column} FROM manifests m WHERE m.vault_id = $1 AND m.{column} = ANY($2) \
+         AND NOT EXISTS (SELECT 1 FROM receipts r WHERE r.session_id = m.session_id \
+           AND r.deleted_at IS NOT NULL)"
+    )))
+    .bind(vault.0.as_slice())
+    .bind(wanted)
+    .fetch_all(&state.db)
+    .await?;
+    Ok(rows.into_iter().collect())
+}
+
 // -- reserve ------------------------------------------------------------------------
 
 pub async fn reserve(
@@ -503,20 +529,22 @@ pub async fn reserve(
     }
 
     // Every referenced version must be fully stored.
-    let mut missing = Vec::new();
-    for v in &req.versions {
-        let version = parse_id(v)?;
-        let found: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM manifests WHERE vault_id = $1 AND version_id = $2",
-        )
-        .bind(vault.0.as_slice())
-        .bind(version.0.as_slice())
-        .fetch_one(&state.db)
-        .await?;
-        if found == 0 {
-            missing.push(v.clone());
-        }
+    if req.versions.len() > MAX_LISTED {
+        return Err(Problem::bad_request("too many versions in one reservation"));
     }
+    let versions = req
+        .versions
+        .iter()
+        .map(|v| Ok(parse_id(v)?.0.to_vec()))
+        .collect::<Result<Vec<_>>>()?;
+    let stored = stored(&state, vault, "version_id", &versions).await?;
+    let missing: Vec<&String> = req
+        .versions
+        .iter()
+        .zip(&versions)
+        .filter(|(_, v)| !stored.contains(*v))
+        .map(|(v, _)| v)
+        .collect();
     if !missing.is_empty() {
         return Err(
             Problem::conflict("missingReceipts", "some versions are not fully stored")
@@ -666,20 +694,22 @@ pub async fn commit(
             "the revision does not bind this vault, reservation, operation, device and predecessor",
         ));
     }
-    for d in &rev.manifest_digests {
-        let found: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM manifests WHERE vault_id = $1 AND digest = $2",
+    if rev.manifest_digests.len() > MAX_LISTED {
+        return Err(Problem::bad_request("too many manifests in one revision"));
+    }
+    let named = crate::export::digest_list(&rev.manifest_digests);
+    let stored = stored(&state, vault, "digest", &named).await?;
+    let missing: Vec<String> = named
+        .iter()
+        .filter(|d| !stored.contains(*d))
+        .map(hex::encode)
+        .collect();
+    if !missing.is_empty() {
+        return Err(Problem::conflict(
+            "missingReceipts",
+            "some files of this change are not stored any more; upload them again",
         )
-        .bind(vault.0.as_slice())
-        .bind(d.0.as_slice())
-        .fetch_one(&state.db)
-        .await?;
-        if found == 0 {
-            return Err(binding_mismatch(format!(
-                "manifest {} has no stored record",
-                d.short()
-            )));
-        }
+        .with(json!({ "manifests": missing })));
     }
     let (next, signer_caps) = index.after(&opened).map_err(|e| {
         Problem::new(

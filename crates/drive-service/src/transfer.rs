@@ -95,26 +95,23 @@ pub async fn start_upload(
         return Ok((StatusCode::OK, Json(info.0)));
     }
     let requested: u64 = req.bounds.iter().sum();
-    // Stored bytes plus the unconfirmed part of open sessions.
-    let used: i64 = sqlx::query_scalar(
-        "SELECT coalesce((SELECT sum(r.length) FROM receipts r JOIN upload_sessions s \
-           ON s.session_id = r.session_id WHERE s.vault_id = $1), 0)::bigint \
-         + coalesce((SELECT sum(b) FROM upload_sessions s, unnest(s.bounds) b \
-           WHERE s.vault_id = $1 AND s.state = 'open'), 0)::bigint",
-    )
-    .bind(vault.0.as_slice())
-    .fetch_one(&state.db)
-    .await?;
-    if used as u64 + requested > state.limits.quota_bytes {
+    let session = Id::random();
+    let bounds: Vec<i64> = req.bounds.iter().map(|&b| b as i64).collect();
+    let mut tx = state.db.begin().await?;
+    // Two uploads that start at once each see the reservation of the other.
+    sqlx::query("SELECT 1 FROM vaults WHERE vault_id = $1 FOR NO KEY UPDATE")
+        .bind(vault.0.as_slice())
+        .execute(&mut *tx)
+        .await?;
+    let usage = usage_of(&state, &mut tx, vault).await?;
+    if usage.used_bytes + usage.reserved_bytes + requested > usage.quota_bytes {
         return Err(Problem::new(
             StatusCode::INSUFFICIENT_STORAGE,
             "quotaExceeded",
             "the upload does not fit in the quota of this vault",
         )
-        .with(json!({"quotaBytes": state.limits.quota_bytes, "usedBytes": used})));
+        .with(serde_json::to_value(usage).unwrap_or_default()));
     }
-    let session = Id::random();
-    let bounds: Vec<i64> = req.bounds.iter().map(|&b| b as i64).collect();
     sqlx::query(
         "INSERT INTO upload_sessions (session_id, vault_id, operation_id, device_id, bounds, \
          target_id, state) VALUES ($1, $2, $3, $4, $5, $6, 'open') \
@@ -126,12 +123,52 @@ pub async fn start_upload(
     .bind(who.device.0.as_slice())
     .bind(&bounds)
     .bind(state.primary().target_id())
-    .execute(&state.db)
+    .execute(&mut *tx)
     .await?;
+    tx.commit().await?;
     let (info, _) = session_by_operation(&state, vault, operation)
         .await?
         .ok_or_else(|| Problem::internal("an upload session disappeared"))?;
     Ok((StatusCode::CREATED, Json(info)))
+}
+
+/// What a vault stores, and what its open uploads may still store. An object
+/// that was purged or cleaned up is in neither.
+pub(crate) async fn usage_of(
+    state: &AppState,
+    db: &mut sqlx::PgConnection,
+    vault: Id,
+) -> Result<wire::Usage> {
+    let (used, reserved): (i64, i64) = sqlx::query_as(
+        "SELECT coalesce((SELECT stored_bytes FROM vault_usage WHERE vault_id = $1), 0), \
+         coalesce((SELECT sum(b.bound) FROM upload_sessions s, \
+             unnest(s.bounds) WITH ORDINALITY b (bound, n) \
+           WHERE s.vault_id = $1 AND s.state = 'open' AND NOT EXISTS (SELECT 1 FROM receipts r \
+             WHERE r.session_id = s.session_id AND r.segment_index = b.n - 1)), 0)::bigint",
+    )
+    .bind(vault.0.as_slice())
+    .fetch_one(db)
+    .await?;
+    Ok(wire::Usage {
+        used_bytes: used as u64,
+        reserved_bytes: reserved as u64,
+        quota_bytes: state.limits.quota_bytes,
+    })
+}
+
+/// The used and the free space of a vault, cheap enough to ask before each
+/// batch of uploads.
+pub async fn get_usage(
+    State(state): State<SharedState>,
+    Path(vault): Path<String>,
+    method: Method,
+    OriginalUri(uri): OriginalUri,
+    headers: HeaderMap,
+) -> Result<Json<wire::Usage>> {
+    let vault = parse_id(&vault)?;
+    crate::catalog::reader(&state, vault, &method, &uri, &headers, &[], caps::READ).await?;
+    let mut db = state.db.acquire().await?;
+    Ok(Json(usage_of(&state, &mut db, vault).await?))
 }
 
 async fn session_by_operation(
@@ -230,6 +267,27 @@ fn fenced(s: &SessionRow) -> Result<()> {
         return Err(Problem::conflict(
             "sessionFenced",
             format!("the upload session is {}", s.state),
+        ));
+    }
+    Ok(())
+}
+
+/// Locks a session until the end of the transaction and refuses when it is
+/// not open any more: a cancel then waits for the write, or the write sees
+/// the cancel.
+async fn still_open(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    s: &SessionRow,
+) -> Result<()> {
+    let now: String =
+        sqlx::query_scalar("SELECT state FROM upload_sessions WHERE session_id = $1 FOR SHARE")
+            .bind(s.id.0.as_slice())
+            .fetch_one(&mut **tx)
+            .await?;
+    if now != "open" {
+        return Err(Problem::conflict(
+            "sessionFenced",
+            format!("the upload session is {now}"),
         ));
     }
     Ok(())
@@ -422,6 +480,7 @@ pub async fn put_segment(
     }
 
     let mut tx = state.db.begin().await?;
+    still_open(&mut tx, &s).await?;
     let st: Option<String> = sqlx::query_scalar(
         "SELECT state FROM segment_attempts WHERE session_id = $1 AND segment_index = $2 \
          AND attempt_id = $3 FOR UPDATE",
@@ -453,7 +512,7 @@ pub async fn put_segment(
     .rows_affected();
     sqlx::query(
         "UPDATE segment_attempts SET state = CASE WHEN attempt_id = $3 AND $4 THEN 'won' \
-         ELSE 'retired' END WHERE session_id = $1 AND segment_index = $2",
+         ELSE 'retired' END WHERE session_id = $1 AND segment_index = $2 AND state <> 'won'",
     )
     .bind(session.0.as_slice())
     .bind(index as i64)
@@ -636,6 +695,8 @@ pub async fn put_manifest(
         ));
     }
     let segments: Vec<String> = m.segments.iter().map(|g| g.object_id.hex()).collect();
+    let mut tx = state.db.begin().await?;
+    still_open(&mut tx, &s).await?;
     sqlx::query(
         "INSERT INTO manifests (vault_id, digest, version_id, session_id, record_key, \
          stored_bytes, segments, bytes) VALUES ($1, $2, $3, $4, $5, $6, $7, $8) \
@@ -649,8 +710,9 @@ pub async fn put_manifest(
     .bind(stored as i64)
     .bind(serde_json::to_value(&segments).unwrap_or_default())
     .bind((bytes.len() <= crate::catalog::KEPT_BYTES).then_some(&bytes[..]))
-    .execute(&state.db)
+    .execute(&mut *tx)
     .await?;
+    tx.commit().await?;
     touch(&state, session).await?;
     let key: String =
         sqlx::query_scalar("SELECT record_key FROM manifests WHERE vault_id = $1 AND digest = $2")

@@ -174,6 +174,8 @@ pub struct Limits {
     /// The time after which the objects of a failed staging attempt are
     /// removed.
     pub abandoned_staging_seconds: u64,
+    /// The time between two runs of the staging cleanup.
+    pub staging_cleanup_seconds: u64,
     /// The lifetime of a job lease; executors renew it during work.
     pub job_lease_seconds: u64,
     /// A web session ends after this time without a request.
@@ -194,6 +196,7 @@ impl Default for Limits {
             pending_pairings: 8,
             deletion_grace_seconds: 7 * 86400,
             abandoned_staging_seconds: 30 * 86400,
+            staging_cleanup_seconds: 600,
             job_lease_seconds: 60,
             web_idle_seconds: 8 * 3600,
             web_absolute_seconds: 30 * 86400,

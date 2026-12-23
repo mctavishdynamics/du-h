@@ -894,6 +894,13 @@ impl RemoteStore {
         Ok(d.dropped)
     }
 
+    /// The used, reserved and allowed bytes of the vault.
+    pub fn usage(&self, vault: Id) -> Result<wire::Usage> {
+        let path = Self::path(&format!("/vaults/{vault}/usage"));
+        self.retrying(|| self.send("GET", &path, &[]))
+            .map_err(Failure::into_error)
+    }
+
     /// The coverage of each storage target of the vault.
     pub fn coverage(&self, vault: Id) -> Result<wire::Coverage> {
         self.retrying(|| {
