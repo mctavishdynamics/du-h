@@ -1,7 +1,6 @@
 export anchor BrowserLimits:
     description:
-        What a browser cannot promise, what the user sees when it fails, and how
-        a transfer moves to the desktop.
+        What a browser cannot promise, and what the user sees when it fails.
     limits:
         - Transfers pause when the tab closes, the browser exits, suspends the
             tab or evicts its storage. The transfer panel says so before a large
@@ -18,9 +17,7 @@ export anchor BrowserLimits:
         - A browser seals segments of 8 MiB, smaller than a desktop, because it
             holds several in memory at once. The size is an author default.
         - Browser storage is never the only copy of a key.
-    handoff:
-        - The web client offers Continue on desktop for an upload or download.
-            It passes an authorized transfer identifier through the service to
-            the user's desktop daemon, which asks the user to confirm and to
-            select the source, revalidates it, and continues with the same
-            session and receipts.
+    largeTransfers:
+        The web client recommends the desktop app for very large files, where a
+        transfer survives a restart. A transfer that began in the browser stays
+        there.

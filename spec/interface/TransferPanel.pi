@@ -25,7 +25,6 @@ export anchor TransferPanel extends Surface:
     actions:
         - The actions that the state of each @{TransferJob} allows, and change
             priority by keyboard or drag.
-        - In a browser, hand off to the desktop.
     states:
         empty: No transfers, with the hint to drop files anywhere.
         offline: Jobs show waiting for network.

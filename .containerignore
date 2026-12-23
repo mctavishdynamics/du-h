@@ -1,9 +1,0 @@
-**
-!Cargo.toml
-!Cargo.lock
-!crates
-!web/drive.mjs
-!web/drive.d.mts
-!web/app
-web/app/node_modules
-web/app/dist

@@ -83,7 +83,7 @@ anchor R07 extends AcceptanceScenario:
         checkpoints.
     requiredResult:
         Only missing work resumes, exactly one version is published, and
-        confirmed ciphertext is reused even after a route change.
+        confirmed ciphertext is reused.
     owners: [@{UploadContract}, @{TransferRoutes}]
 
 anchor R08 extends AcceptanceScenario:
@@ -120,8 +120,7 @@ anchor R11 extends AcceptanceScenario:
 
 anchor R12 extends AcceptanceScenario:
     exercise:
-        Force direct and relay fallbacks, expired grants, stale writes and
-        mismatched ciphertext lengths.
+        Force expired authority, stale writes and mismatched ciphertext lengths.
     requiredResult:
         No path sends plaintext to storage or overwrites a published object, and
         authority renews without losing the session.

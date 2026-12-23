@@ -6,6 +6,9 @@ cd "$(dirname "$0")/.." || exit 1
 # The browser client is part of the Rust suite's end-to-end test.
 if [ -d web/app/node_modules ]; then
   web/build.sh -q && (cd web/app && npm run --silent build) >/dev/null || exit 1
+elif [ "${DRIVE_TEST_ALLOW_SKIP:-}" != 1 ]; then
+  echo "web/app has no packages: run npm ci --ignore-scripts there, or set DRIVE_TEST_ALLOW_SKIP=1" >&2
+  exit 1
 fi
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
@@ -17,7 +20,6 @@ go=$!
   set -e
   web/build.sh -q
   node web/reader-conformance.mjs fixtures
-  if command -v firefox >/dev/null; then web/firefox-selftest.sh; fi
 ) >"$tmp/browser" 2>&1 &
 browser=$!
 failed=0

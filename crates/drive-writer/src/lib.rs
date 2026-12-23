@@ -1,8 +1,7 @@
-//! The native client-only writer of milestone 1: the client core with a
-//! local store, the system clock, files on disk and the device state in an
-//! encrypted file.
+//! Test support: the client core with a local store, the system clock and
+//! files on disk, for the reader fixtures and the round-trip test.
 
-pub mod state;
+pub use drive_client::state;
 pub mod store;
 pub mod upload;
 
