@@ -6,7 +6,12 @@ How a device keeps its private keys protected, unlocks them, and what a lock rem
 
 ## Native Device
 
-- Private keys of [KeyRoles](./KeyRoles.md#key-roles) are kept in the platform keystore. On Linux this is the Secret Service of the desktop session; without one, the keys are kept in a file encrypted with a key derived from a local unlock passphrase.
+- Private keys of [KeyRoles](./KeyRoles.md#key-roles) are kept in a file encrypted with a key derived from a local unlock passphrase. The passphrase always unlocks.
+- The platform keystore can unlock instead of the person. On Linux this is the Secret Service of the desktop session. It holds a random key, and a second file holds the passphrase sealed for that key. Neither the files nor the keystore entry open the keys alone.
+- The owner turns this on or off at any time while the device is unlocked. The setup in the window offers it, turned on, when the session has a keystore. A command line turns it on only when asked.
+- The daemon proves that the keystore gives the key back before it relies on it. A keystore that is missing, locked or changed leaves the passphrase as the way to unlock.
+- The daemon never makes the keystore ask the person anything unless the person just asked to unlock or to turn this on.
+- The device stays locked after the lock command until the person unlocks it, also when the daemon starts again in the same session of the operating system.
 - The default policy unlocks with the keystore when the operating system session starts and locks on the lock command, on sign-out of the operating system session and on removal of the device. Locking with the screen lock is an option, off by default.
 
 ## Browser Device

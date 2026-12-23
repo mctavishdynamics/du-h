@@ -21,6 +21,7 @@ pub fn icon_path(name: &str) -> Option<&'static str> {
         "settings" => "M8 10.2A2.2 2.2 0 1 0 8 5.8a2.200 2.200 0 0 0 0 4.4M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2M3.4 3.4l1.400 1.400M11.200 11.200l1.400 1.400M12.600 3.400l-1.400 1.400M4.800 11.200l-1.400 1.400",
         "storage" => "M2.500 4c0-1 2.500-1.800 5.500-1.800s5.500.8 5.500 1.800-2.500 1.800-5.500 1.800S2.500 5 2.500 4M2.500 4v8c0 1 2.500 1.800 5.500 1.800s5.500-.8 5.500-1.800V4M2.500 8c0 1 2.500 1.800 5.500 1.800s5.500-.8 5.500-1.800",
         "lock" => "M3.500 7h9v6.500h-9zM5.500 7V5a2.500 2.500 0 0 1 5 0v2",
+        "check" => "M3 8.500l3.200 3.200L13 4.800",
         "close" => "M3.500 3.500l9 9M12.500 3.500l-9 9",
         "pause" => "M5.500 3v10M10.500 3v10",
         "play" => "M5 3l7.500 5L5 13z",
@@ -109,6 +110,45 @@ fn base_button(
                 .focus_visible(move |s| s.border_color(if kind == Kind::Primary { t.text } else { t.accent }))
                 .on_click(on_click)
         })
+}
+
+/// A choice that is on or off.
+pub fn check(
+    t: Theme,
+    id: &'static str,
+    label: &'static str,
+    on: bool,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .role(Role::CheckBox)
+        .aria_label(label)
+        .aria_toggled(if on { gpui::accesskit::Toggled::True } else { gpui::accesskit::Toggled::False })
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .py(px(3.))
+        .rounded(px(6.))
+        .border_1()
+        .border_color(gpui::transparent_black())
+        .tab_index(0)
+        .cursor_pointer()
+        .focus_visible(move |s| s.border_color(t.accent))
+        .on_click(on_click)
+        .child(
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_center()
+                .size(px(16.))
+                .rounded(px(4.))
+                .border_1()
+                .border_color(if on { t.accent } else { t.text_2 })
+                .when(on, |d| d.bg(t.accent).child(icon("check", t.on_accent))),
+        )
+        .child(label)
 }
 
 // -- evidence -------------------------------------------------------------------------

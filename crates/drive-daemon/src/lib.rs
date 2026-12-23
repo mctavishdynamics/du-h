@@ -7,6 +7,7 @@ pub mod account;
 pub mod daemon;
 pub mod ipc;
 pub mod journal;
+pub mod keyring;
 pub mod keystore;
 pub mod maintenance;
 pub mod media;

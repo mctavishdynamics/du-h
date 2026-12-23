@@ -123,6 +123,10 @@ impl Unlocked {
         write_private(path, &sealed)
     }
 
+    pub(crate) fn passphrase(&self) -> &SecretString {
+        &self.passphrase
+    }
+
     pub fn journal_key(&self) -> Result<Identity, String> {
         Identity::parse(&self.contents.journal_key).map_err(|e| e.message)
     }

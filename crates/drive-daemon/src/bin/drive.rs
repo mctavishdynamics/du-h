@@ -57,6 +57,9 @@ enum Command {
         /// Where to export the recovery kit; keep it apart from this device.
         #[arg(long)]
         kit_out: PathBuf,
+        /// Unlock with the keyring of the desktop session from now on.
+        #[arg(long)]
+        keyring: bool,
     },
     /// Test a saved recovery kit: it must restore a probe from storage by
     /// itself. Until then recovery is not ready.
@@ -68,8 +71,17 @@ enum Command {
     },
     /// Unlock the device keys.
     Unlock {
+        /// With the keyring of the desktop session.
+        #[arg(long, conflicts_with = "passphrase_file")]
+        keyring: bool,
         #[arg(long)]
-        passphrase_file: PathBuf,
+        passphrase_file: Option<PathBuf>,
+    },
+    /// Let the keyring of the desktop session unlock this computer, or stop
+    /// that. The unlock passphrase always works.
+    Keyring {
+        #[arg(value_parser = ["on", "off"])]
+        state: String,
     },
     /// Lock the device keys.
     Lock,
@@ -123,6 +135,9 @@ enum Command {
         /// read, or read,contribute.
         #[arg(long, default_value = "read,contribute")]
         capabilities: String,
+        /// Unlock with the keyring of the desktop session from now on.
+        #[arg(long)]
+        keyring: bool,
     },
     /// On a new device: wait for the decision of the owner device.
     PairWait {
@@ -390,6 +405,8 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             d.worker.store(worker, std::sync::atomic::Ordering::Relaxed);
             let s = d.clone();
             std::thread::spawn(move || s.run_scheduler());
+            let k = d.clone();
+            std::thread::spawn(move || k.follow_keyring());
             ipc::serve(d)?;
             Ok(ExitCode::SUCCESS)
         }
@@ -400,11 +417,13 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             label,
             passphrase_file,
             kit_out,
+            keyring,
         } => out(ipc::call(
             &paths,
             json!({"op": "create-vault", "service": service,
                    "tokenFile": absolute_file(token_file)?,
                    "label": label, "passphrase": read_secret(&passphrase_file)?,
+                   "keyring": keyring,
                    "kitOut": std::path::absolute(&kit_out).map_err(|e| e.to_string())?}),
         )?),
         Command::SignIn {
@@ -433,9 +452,20 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 json!({"op": "test-kit", "path": kit, "passphrase": pass}),
             )?)
         }
-        Command::Unlock { passphrase_file } => out(ipc::call(
+        Command::Unlock {
+            passphrase_file,
+            keyring,
+        } => {
+            let request = match passphrase_file {
+                _ if keyring => json!({"op": "unlock-keyring"}),
+                Some(f) => json!({"op": "unlock", "passphrase": read_secret(&f)?}),
+                None => return Err("give --passphrase-file or --keyring".into()),
+            };
+            out(ipc::call(&paths, request)?)
+        }
+        Command::Keyring { state } => out(ipc::call(
             &paths,
-            json!({"op": "unlock", "passphrase": read_secret(&passphrase_file)?}),
+            json!({"op": "keyring", "on": state == "on"}),
         )?),
         Command::Lock => out(ipc::call(&paths, json!({"op": "lock"}))?),
         Command::Upload {
@@ -513,11 +543,13 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             label,
             passphrase_file,
             capabilities,
+            keyring,
         } => out(ipc::call(
             &paths,
             json!({"op": "pair", "service": service,
                    "tokenFile": absolute_file(token_file)?,
                    "label": label, "passphrase": read_secret(&passphrase_file)?,
+                   "keyring": keyring,
                    "capabilities": capability_bits(&capabilities)?}),
         )?),
         Command::PairWait { timeout } => {

@@ -137,6 +137,8 @@ pub struct Drive {
     /// The window itself: it has the focus while nothing inside has it, so
     /// that the keyboard works from the first moment.
     root: FocusHandle,
+    /// Setting up lets the keyring of the session unlock this computer.
+    keyring: bool,
     scroll: UniformListScrollHandle,
     fields: Fields,
 }
@@ -243,6 +245,7 @@ impl Drive {
             refocus: false,
             list: cx.focus_handle().tab_stop(true),
             root: cx.focus_handle(),
+            keyring: true,
             scroll: UniformListScrollHandle::new(),
             fields,
         };
@@ -633,7 +636,8 @@ impl Drive {
         if !self.error.is_empty() {
             return cx.notify();
         }
-        let base = json!({"service": service, "label": label, "passphrase": pass});
+        let base = json!({"service": service, "label": label, "passphrase": pass,
+            "keyring": self.keyring && self.has_keyring()});
         if !create {
             self.busy = true;
             let mut request = base;
@@ -683,6 +687,10 @@ impl Drive {
             .ok();
         })
         .detach();
+    }
+
+    fn has_keyring(&self) -> bool {
+        matches!(text(&self.status["keyring"], "state"), "open" | "locked")
     }
 
     /// Reopens the new kit from where it was saved: it must restore a
@@ -1309,7 +1317,19 @@ impl Drive {
             ]),
             Phase::Locked => self.card(t, "Unlock", vec![
                 self.field(t, "Unlock passphrase", &self.fields.unlock),
-                row().child(button(t, "unlock", if self.busy { "Unlocking" } else { "Unlock" }, Kind::Primary, !self.busy, cx.listener(|this, _, w, cx| this.unlock(w, cx)))).into_any_element(),
+                row().child(button(t, "unlock", if self.busy { "Unlocking" } else { "Unlock" }, Kind::Primary, !self.busy, cx.listener(|this, _, w, cx| this.unlock(w, cx))))
+                    .when(self.status["keyring"]["on"] == true && self.has_keyring(), |d| d.child(button(t, "unlock-keyring", "Unlock with the keyring", Kind::Plain, !self.busy, cx.listener(|this, _, _, cx| {
+                        this.busy = true;
+                        this.error.clear();
+                        this.ask(json!({"op": "unlock-keyring"}), cx, |this, r, _| {
+                            this.busy = false;
+                            if let Err(e) = r {
+                                this.error = ui::sentence(&e);
+                            }
+                        });
+                        cx.notify();
+                    }))))
+                    .into_any_element(),
             ]),
             _ => match self.setup.clone() {
                 Setup::Choose => self.card(t, "Set up this computer", vec![
@@ -1349,6 +1369,10 @@ impl Drive {
                         self.field(t, "Name of this computer", &f.device),
                         self.field(t, "Unlock passphrase for this computer", &f.pass),
                         self.field(t, "Repeat it", &f.again),
+                        div().when(self.has_keyring(), |d| d.child(ui::check(t, "keyring", "Unlock when I sign in to this computer", self.keyring, cx.listener(|this, _, _, cx| {
+                            this.keyring = !this.keyring;
+                            cx.notify();
+                        })))).into_any_element(),
                         line(if create { "Next you choose where to save the recovery kit. The new vault is then restored once with the kit alone to prove that it works." } else { "This computer then shows a code for you to type on the owner device." }),
                         row()
                             .child(button(t, "go", if self.busy { "Working" } else if create { "Save the kit and create" } else { "Show the code" }, Kind::Primary, !self.busy, cx.listener(move |this, _, _, cx| this.enroll(create, cx))))
@@ -1889,6 +1913,16 @@ impl Drive {
             div().child(if self.owner() { kit } else { "The owner device keeps the recovery kit of this vault." }).into_any_element(),
             row().when(self.owner(), |d| d.child(button(t, "test-kit", if self.busy { "Restoring the probe" } else { "Test a saved kit" }, Kind::Plain, !self.busy && self.online, cx.listener(|this, _, _, cx| this.test_kit(cx))))).into_any_element(),
             div().text_color(t.text_2).child(independent).into_any_element(),
+            heading("Unlocking", 13.).into_any_element(),
+            if self.has_keyring() || self.status["keyring"]["on"] == true {
+                let on = self.status["keyring"]["on"] == true;
+                ui::check(t, "keyring", "Unlock when I sign in to this computer", on, cx.listener(move |this, _, _, cx| {
+                    let done = if on { "From now on only the passphrase unlocks this computer." } else { "The keyring of your session unlocks this computer from now on." };
+                    this.change(json!({"op": "keyring", "on": !on}), done, cx)
+                })).into_any_element()
+            } else {
+                div().text_color(t.text_2).child("This session has no keyring, so the passphrase unlocks this computer.").into_any_element()
+            },
             self.limits(t, cx),
             heading("Account", 13.).into_any_element(),
             div().text_color(t.text_2).child("Signing out ends the account session on this computer. Your keys stay protected here, and transfers wait until you sign in again.").into_any_element(),

@@ -74,6 +74,15 @@ impl Paths {
     pub fn settings(&self) -> PathBuf {
         self.state.join("settings.json")
     }
+    /// What unlocks the keystore together with the keyring of the session.
+    pub fn keyring(&self) -> PathBuf {
+        self.state.join("keyring.json")
+    }
+    /// Is there after the lock command, so that the keyring does not undo
+    /// it. The runtime folder ends with the session of the system.
+    pub fn held(&self) -> PathBuf {
+        self.runtime.join("locked")
+    }
     pub fn limits(&self) -> PathBuf {
         self.state.join("limits.json")
     }

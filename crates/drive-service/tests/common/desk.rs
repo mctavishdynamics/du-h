@@ -299,3 +299,67 @@ pub fn drop_files(display: &str, at: (i16, i16), files: &[&Path]) {
         }
     }
 }
+
+/// The keyring of a session, with its own folder. `DRIVE_TEST_KEYRING`
+/// names the program, gnome-keyring-daemon.
+pub struct Keyring(Child);
+
+impl Keyring {
+    pub fn program() -> Option<String> {
+        std::env::var("DRIVE_TEST_KEYRING").ok()
+    }
+
+    /// `open` gives it the password of the person who signed in.
+    pub fn start(program: &str, bus: &Bus, home: &Path, open: bool) -> Self {
+        use std::io::Write;
+        use std::os::unix::fs::DirBuilderExt;
+        let run = home.join("keyring-run");
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&run)
+            .unwrap();
+        let mut c = Command::new(program);
+        c.args(["--foreground", "--components=secrets"]);
+        if open {
+            c.arg("--unlock");
+        }
+        let mut child = c
+            .env("HOME", home)
+            .env("XDG_RUNTIME_DIR", &run)
+            .env_remove("XDG_DATA_HOME")
+            .env("DBUS_SESSION_BUS_ADDRESS", &bus.address)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        if open {
+            stdin.write_all(b"the login password").unwrap();
+        }
+        drop(stdin);
+        // It is there when it owns its name.
+        let c = zbus::blocking::connection::Builder::address(bus.address.as_str())
+            .unwrap()
+            .build()
+            .unwrap();
+        let dbus = zbus::blocking::fdo::DBusProxy::new(&c).unwrap();
+        let end = Instant::now() + Duration::from_secs(10);
+        while !dbus
+            .name_has_owner("org.freedesktop.secrets".try_into().unwrap())
+            .unwrap()
+        {
+            assert!(Instant::now() < end, "the keyring did not start");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        Self(child)
+    }
+}
+
+impl Drop for Keyring {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}

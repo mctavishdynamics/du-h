@@ -136,6 +136,10 @@ pub struct Daemon {
     warning: Mutex<Option<String>>,
     /// The local playback server, stopped on lock.
     pub(crate) player: Mutex<Option<crate::player::Player>>,
+    /// Use the keyring when this computer has joined.
+    use_keyring: AtomicBool,
+    /// What the last look at the keyring found, and when.
+    keyring: Mutex<(Option<Instant>, Option<crate::keyring::State>)>,
 }
 
 /// A pairing request of this device. Its keys live only in memory until
@@ -188,6 +192,8 @@ impl Daemon {
             token: Arc::default(),
             faults: Faults::from_env(),
             pairing: Mutex::new(None),
+            use_keyring: AtomicBool::new(false),
+            keyring: Mutex::default(),
         }))
     }
 
@@ -330,6 +336,7 @@ impl Daemon {
         label: &str,
         passphrase: SecretString,
         kit_out: &Path,
+        keyring: bool,
     ) -> Result<Value, String> {
         if self.paths.keystore().exists() {
             return Err("this device already holds a vault".into());
@@ -360,15 +367,17 @@ impl Daemon {
             .expect("settings"),
         )?;
         *self.keys.lock().expect("keys") = Some(unlocked);
+        let keyring = keyring.then(|| self.set_keyring(true).err());
         self.open_session()?;
         Ok(
-            json!({ "vault": vault, "kit": kit_out.display().to_string(),
+            json!({ "vault": vault, "kit": kit_out.display().to_string(), "keyringProblem": keyring.flatten(),
                    "recovery": "created: export done; reopen the kit and verify it before you rely on it" }),
         )
     }
 
     pub fn unlock(&self, passphrase: SecretString) -> Result<Value, String> {
         let unlocked = Unlocked::open(&self.paths.keystore(), passphrase)?;
+        let _ = fs::remove_file(self.paths.held());
         *self.keys.lock().expect("keys") = Some(unlocked);
         {
             let mut j = self.journal.lock().expect("journal");
@@ -386,6 +395,7 @@ impl Daemon {
     /// Lock evicts the keys and the decrypted catalog; work that needs
     /// them waits in the locked state.
     pub fn lock(&self) -> Result<Value, String> {
+        write_private(&self.paths.held(), b"")?;
         self.stop_playing();
         *self.search.lock().expect("search") = None;
         *self.views.lock().expect("views") = Default::default();
@@ -399,6 +409,70 @@ impl Daemon {
             }
         }
         Ok(json!({ "locked": true }))
+    }
+
+    /// Unlocks with the keyring, which may ask the person to open it.
+    pub fn unlock_with_keyring(&self) -> Result<Value, String> {
+        self.unlock(crate::keyring::passphrase(&self.paths.keyring(), true)?)
+    }
+
+    /// Lets the keyring of the session unlock this computer, or stops that.
+    /// The passphrase always works.
+    pub fn set_keyring(&self, on: bool) -> Result<Value, String> {
+        if on {
+            let passphrase = {
+                let keys = self.keys.lock().expect("keys");
+                keys.as_ref()
+                    .ok_or("the device is locked")?
+                    .passphrase()
+                    .clone()
+            };
+            crate::keyring::keep(&self.paths.keyring(), &passphrase)?;
+            // The way back is proven before anybody relies on it.
+            if let Err(e) = crate::keyring::passphrase(&self.paths.keyring(), false) {
+                let _ = crate::keyring::forget(&self.paths.keyring());
+                return Err(e);
+            }
+        } else {
+            crate::keyring::forget(&self.paths.keyring())?;
+        }
+        Ok(json!({ "keyring": on }))
+    }
+
+    /// Unlocks at the start of a session as soon as its keyring is open. It
+    /// never causes a prompt, and never undoes the lock command.
+    pub fn follow_keyring(&self) {
+        loop {
+            if self.keys.lock().expect("keys").is_some() || self.paths.held().exists() {
+                return;
+            }
+            if self.paths.keyring().exists() {
+                if let Ok(p) = crate::keyring::passphrase(&self.paths.keyring(), false) {
+                    if self.paths.held().exists() {
+                        return;
+                    }
+                    if let Err(e) = self.unlock(p) {
+                        eprintln!("the keyring did not unlock the drive: {e}");
+                    }
+                    return;
+                }
+            }
+            std::thread::sleep(Duration::from_secs(5));
+        }
+    }
+
+    /// The keyring as last seen; a look that is old starts another.
+    fn keyring_status(self: &Arc<Self>) -> Value {
+        let mut k = self.keyring.lock().expect("keyring");
+        if k.0.is_none_or(|at| at.elapsed() > Duration::from_secs(15)) {
+            k.0 = Some(Instant::now());
+            let d = self.clone();
+            std::thread::spawn(move || {
+                let seen = crate::keyring::state();
+                d.keyring.lock().expect("keyring").1 = Some(seen);
+            });
+        }
+        json!({ "on": self.paths.keyring().exists(), "state": k.1.map(|s| s.word()) })
     }
 
     /// The coverage of each storage target, as the service states it.
@@ -585,6 +659,7 @@ impl Daemon {
         label: &str,
         passphrase: SecretString,
         capabilities: u64,
+        keyring: bool,
     ) -> Result<Value, String> {
         use drive_client::pairing::{fingerprint, PairingKeys};
         if self.paths.keystore().exists() {
@@ -628,6 +703,7 @@ impl Daemon {
             label: label.into(),
             code: code.clone(),
         });
+        self.use_keyring.store(keyring, Ordering::Relaxed);
         Ok(json!({
             "request": request.hex(),
             "fingerprint": code,
@@ -689,9 +765,13 @@ impl Daemon {
         *pending = None;
         drop(pending);
         *self.keys.lock().expect("keys") = Some(unlocked);
+        let problem = self
+            .use_keyring
+            .swap(false, Ordering::Relaxed)
+            .then(|| self.set_keyring(true).err());
         self.open_session()?;
         self.wake();
-        Ok(json!({ "state": "paired" }))
+        Ok(json!({ "state": "paired", "keyringProblem": problem.flatten() }))
     }
 
     pub(crate) fn owner_session<T>(
@@ -1109,7 +1189,7 @@ impl Daemon {
         Ok(json!({ "canceled": id }))
     }
 
-    pub fn status(&self) -> Result<Value, String> {
+    pub fn status(self: &Arc<Self>) -> Result<Value, String> {
         let settings = self.settings().ok();
         let locked = self.keys.lock().expect("keys").is_none();
         let independent = self.independent_status();
@@ -1129,6 +1209,7 @@ impl Daemon {
             "jobs": counts,
             "independent": independent,
             "account": self.account(),
+            "keyring": self.keyring_status(),
             "limits": self.line.limits(),
             "mostWorkers": MAX_WORKERS,
             // Not while a call asks the service about it.

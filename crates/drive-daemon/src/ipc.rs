@@ -141,8 +141,11 @@ fn handle(daemon: &Arc<Daemon>, req: &Value, token: &str) -> Value {
                 text(req, "label")?,
                 SecretString::from(text(req, "passphrase")?.to_string()),
                 Path::new(text(req, "kitOut")?),
+                req["keyring"] == true,
             ),
             "unlock" => daemon.unlock(SecretString::from(text(req, "passphrase")?.to_string())),
+            "unlock-keyring" => daemon.unlock_with_keyring(),
+            "keyring" => daemon.set_keyring(req["on"] == true),
             "lock" => daemon.lock(),
             "upload" if req["collision"] == "keepBoth" => {
                 daemon.upload_beside(Path::new(text(req, "source")?), text(req, "dest")?)
@@ -168,6 +171,7 @@ fn handle(daemon: &Arc<Daemon>, req: &Value, token: &str) -> Value {
                 text(req, "label")?,
                 SecretString::from(text(req, "passphrase")?.to_string()),
                 req["capabilities"].as_u64().unwrap_or(3),
+                req["keyring"] == true,
             ),
             "pair-status" => daemon.pair_status(),
             "pairings" => daemon.pairings(),

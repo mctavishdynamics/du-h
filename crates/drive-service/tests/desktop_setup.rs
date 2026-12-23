@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::time::Duration;
 
-use common::desk::{drop_files, Bus, Portal};
+use common::desk::{drop_files, Bus, Keyring, Portal};
 use common::screen::{until, Screen};
 use common::*;
 use serde_json::Value;
@@ -145,6 +145,7 @@ fn a_new_computer_sets_up_and_moves_files_through_the_window() {
     };
     let bus = Bus::start();
     let portal = Portal::start(&bus);
+    let ring = Keyring::program().map(|p| Keyring::start(&p, &bus, w.dir.path(), true));
     let mut seen = 0;
     let dir = |name: &str| {
         let p = w.dir.path().join(name);
@@ -172,6 +173,8 @@ fn a_new_computer_sets_up_and_moves_files_through_the_window() {
     assert!(fs::read_to_string(&kit).unwrap().len() > 100);
     std::thread::sleep(Duration::from_secs(4));
     a.v.picture("23-ready");
+    // The window offers the keyring, turned on.
+    assert_eq!(a.cli(&["status"])["keyring"]["on"], ring.is_some());
     a.v.keys(&["Escape"]);
     std::thread::sleep(Duration::from_millis(500));
     a.v.picture("24-empty");
