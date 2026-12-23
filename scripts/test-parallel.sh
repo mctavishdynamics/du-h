@@ -3,12 +3,32 @@
 # builds once, then starts the binaries from their package folders as cargo
 # does. JOBS sets how many run at once. Any arguments select binaries by
 # name. The result of each is one line; a failure prints its output.
+#
+# The desktop window is a workspace of its own. Without arguments, or with
+# one that names it, its own tests run first and it is built for the tests
+# on a virtual display. These need Xvfb, FFmpeg and xdotool (or
+# DRIVE_TEST_XDOTOOL); DRIVE_SKIP_DESKTOP=1 leaves the window out.
 set -e
 cd "$(dirname "$0")/.."
 cpus="$(nproc 2>/dev/null || echo 4)"
 jobs="${JOBS:-$((cpus / 2 > 6 ? 6 : (cpus / 2 < 2 ? 2 : cpus / 2)))}"
 out="$(mktemp -d)"
 trap 'rm -rf "$out"' EXIT
+case "${DRIVE_SKIP_DESKTOP:-0} $*" in
+  "0 " | "0 "*desktop*)
+    : "${DRIVE_TEST_XDOTOOL:=$(command -v xdotool || true)}"
+    for tool in Xvfb /usr/bin/ffmpeg "${DRIVE_TEST_XDOTOOL:-xdotool}"; do
+      command -v "$tool" >/dev/null || {
+        echo "the tests of the desktop window need $tool; DRIVE_SKIP_DESKTOP=1 leaves them out"; exit 1; }
+    done
+    window="${DRIVE_DESKTOP_TARGET:-$PWD/target/desktop}"
+    echo "the window: its own tests, then the build"
+    (cd desktop && CARGO_TARGET_DIR="$window" cargo test -q && CARGO_TARGET_DIR="$window" cargo build -q) || exit 1
+    # Always the window that was just built, never an older one.
+    DRIVE_TEST_DESKTOP="$window/debug/drive-desktop"
+    export DRIVE_TEST_XDOTOOL DRIVE_TEST_DESKTOP
+    ;;
+esac
 # The binaries that tests start as child processes.
 cargo build -q --workspace --bins
 cargo test -q --workspace --no-run --message-format json 2>"$out/build.log" >"$out/build.json" || {
@@ -35,9 +55,11 @@ PY
 export out DRIVE_TEST_BINS_BUILT=1
 tr '\t' '\n' <"$out/list" | xargs -d '\n' -n 3 -P "$jobs" sh -c '
   log="$out/$2.$$.log"; start=$(date +%s)
-  if (cd "$0" && "$1" -q) >"$log" 2>&1; then r=ok; else r=FAIL; touch "$out/failed"; fi
+  if (cd "$0" && "$1" -q --show-output) >"$log" 2>&1; then r=ok; else r=FAIL; touch "$out/failed"; fi
   n=$(grep -o "[0-9]* passed" "$log" | head -1)
   echo "$r $2: ${n:-no result}, $(($(date +%s) - start)) s"
   [ "$r" = ok ] || cat "$log"
 '
+skipped=$(cat "$out"/*.log | grep -c '^skipped:' || true)
+[ "$skipped" = 0 ] || { echo "$skipped tests did not run:"; cat "$out"/*.log | grep '^skipped:' | sort | uniq -c; }
 [ ! -e "$out/failed" ]
