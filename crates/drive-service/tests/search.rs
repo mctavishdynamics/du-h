@@ -88,8 +88,52 @@ fn search_finds_names_and_paths_locally() {
     assert_eq!(r["coverage"]["complete"], true, "{r}");
     assert_eq!(r["coverage"]["indexed"], 5);
 
+    // The views of a window, over the socket.
+    let paths_of = drive_daemon::paths::Paths {
+        state: w.dir.path().join("device/state"),
+        runtime: w.dir.path().join("device/run"),
+    };
+    let view = |name: &str, params: serde_json::Value| {
+        drive_daemon::ipc::call(
+            &paths_of,
+            serde_json::json!({"op": "view", "view": name, "params": params}),
+        )
+    };
+    let root = view("folder", serde_json::json!({})).unwrap();
+    let names: Vec<&str> = root["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["Holiday 2026", "Work"]);
+    let holiday = &root["entries"][0]["id"];
+    let inside = view("folder", serde_json::json!({"id": holiday})).unwrap();
+    let photo = inside["entries"][0]["id"].as_str().unwrap();
+    let facts = view("facts", serde_json::json!({"ids": [photo]})).unwrap();
+    assert_eq!(facts[photo]["size"], 18);
+    view(
+        "renameItem",
+        serde_json::json!({"id": photo, "name": "sea.jpg"}),
+    )
+    .unwrap();
+    assert_eq!(
+        view("trashList", serde_json::json!({})).unwrap()["items"][0]["name"],
+        "old notes.txt"
+    );
+    view(
+        "renameItem",
+        serde_json::json!({"id": photo, "name": "beach.jpg"}),
+    )
+    .unwrap();
+    assert!(
+        view("sealState", serde_json::json!({})).is_err(),
+        "only views are answered"
+    );
+
     // Locked: no search, and the index is gone from memory.
     ok(&["lock"]);
+    assert!(view("folder", serde_json::json!({})).is_err());
     let (code, r) = d.cli(&["search", "beach"]);
     assert_ne!(code, 0, "{r}");
     ok(&["unlock", "--passphrase-file", &s(&pass)]);

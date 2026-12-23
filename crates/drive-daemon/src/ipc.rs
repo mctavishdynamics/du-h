@@ -162,6 +162,8 @@ fn handle(daemon: &Arc<Daemon>, req: &Value, token: &str) -> Value {
                 req["arg"].as_str(),
             ),
             "ls" => daemon.ls(text(req, "path")?),
+            "view" => daemon.view(text(req, "view")?, &req["params"]),
+            "refresh" => daemon.refresh(),
             "play" => daemon.play(text(req, "path")?),
             "stop-playing" => {
                 daemon.stop_playing();

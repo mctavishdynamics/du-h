@@ -14,6 +14,7 @@ pub mod session;
 pub mod stage;
 pub mod state;
 pub mod store;
+pub mod view;
 
 pub use session::{create_vault, split_path, Created, Session, StagedVersion};
 pub use stage::{

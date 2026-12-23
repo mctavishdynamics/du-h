@@ -178,14 +178,6 @@ fn transport() -> Arc<dyn Http> {
     Arc::new(wasm::Worker)
 }
 
-fn status_text(status: RecoveryStatus) -> &'static str {
-    match status {
-        RecoveryStatus::Created => "created",
-        RecoveryStatus::KitExported => "kit-exported",
-        RecoveryStatus::RecoveryReady => "recovery-ready",
-    }
-}
-
 fn kind(k: ErrorKind) -> &'static str {
     match k {
         ErrorKind::Malformed => "malformed",
@@ -356,7 +348,7 @@ fn dispatch(web: &mut Option<Web>, req: &Value, clock: Clock) -> Result<Value> {
                 "deviceId": s.state.device_id,
                 "head": n,
                 "headDigest": d.hex(),
-                "recovery": status_text(s.state.status),
+                "recovery": drive_client::view::status_text(s.state.status),
             }))
         }
         "upload" => upload(session(web)?, req),

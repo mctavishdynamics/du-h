@@ -117,6 +117,8 @@ pub struct Daemon {
     pub worker: std::sync::atomic::AtomicBool,
     /// The local search index, in memory only, dropped on lock.
     search: Mutex<Option<drive_client::search::SearchIndex>>,
+    /// Opened manifests for the views of a window, dropped on lock.
+    views: Mutex<drive_client::view::Views>,
     /// The local playback server, stopped on lock.
     pub(crate) player: Mutex<Option<crate::player::Player>>,
 }
@@ -148,6 +150,7 @@ impl Daemon {
         Ok(Arc::new(Self {
             worker: std::sync::atomic::AtomicBool::new(false),
             search: Mutex::new(None),
+            views: Mutex::default(),
             player: Mutex::new(None),
             paths,
             journal: Mutex::new(journal),
@@ -311,6 +314,7 @@ impl Daemon {
     pub fn lock(&self) -> Result<Value, String> {
         self.stop_playing();
         *self.search.lock().expect("search") = None;
+        *self.views.lock().expect("views") = Default::default();
         *self.session.lock().expect("session") = None;
         *self.keys.lock().expect("keys") = None;
         let mut j = self.journal.lock().expect("journal");
@@ -662,6 +666,59 @@ impl Daemon {
             }
             Ok(json!({ "revision": s.head().0 }))
         })
+    }
+
+    /// One view of the vault or one change of its tree, as every client
+    /// shows it. A read answers from the verified catalog at once; a change
+    /// reads the head first and saves the device state after.
+    pub fn view(&self, op: &str, req: &Value) -> Result<Value, String> {
+        const READS: &[&str] = &[
+            "vault",
+            "folder",
+            "facts",
+            "folders",
+            "versions",
+            "trashList",
+            "search",
+            "preflight",
+        ];
+        const CHANGES: &[&str] = &[
+            "newFolder",
+            "renameItem",
+            "moveItem",
+            "trashItem",
+            "untrashItem",
+            "purgeItem",
+            "restoreItemVersion",
+        ];
+        let answer = |s: &mut Session| {
+            self.views
+                .lock()
+                .expect("views")
+                .answer(s, op, req)
+                .map_err(|e| e.message)?
+                .ok_or_else(|| format!("unknown view {op}"))
+        };
+        if CHANGES.contains(&op) {
+            return self.owner_session(|s, _| answer(s));
+        }
+        if !READS.contains(&op) {
+            return Err(format!("unknown view {op}"));
+        }
+        if self.keys.lock().expect("keys").is_none() {
+            return Err("the device is locked".into());
+        }
+        let mut session = self.session.lock().expect("session");
+        answer(
+            session
+                .as_mut()
+                .ok_or("the service is not reachable; try again")?,
+        )
+    }
+
+    /// Reads the history again, for changes of other devices.
+    pub fn refresh(&self) -> Result<Value, String> {
+        self.owner_session(|s, _| Ok(json!({ "head": s.head().0 })))
     }
 
     /// A local search over names and paths at the verified head. The query
