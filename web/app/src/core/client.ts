@@ -13,6 +13,8 @@ export class CoreError extends Error {
   }
 }
 
+const GONE = "the program of the page could not be loaded";
+
 type Waiting = { resolve(v: { ok: any; data?: Uint8Array }): void; reject(e: Error): void };
 type Listener = (m: FromWorker) => void;
 
@@ -21,6 +23,9 @@ export class Core {
   private waiting = new Map<number, Waiting>();
   private next = 1;
   private listeners = new Set<Listener>();
+  private dead: CoreError | null = null;
+  private asked = 0;
+  private slowTimer = 0;
 
   constructor() {
     this.worker.onmessage = (e: MessageEvent<FromWorker>) => {
@@ -30,13 +35,27 @@ export class Core {
         this.waiting.delete(m.id);
         if (m.error) w?.reject(new CoreError(m.error.kind, m.error.message));
         else w?.resolve({ ok: m.ok, data: m.data });
-      } else for (const l of this.listeners) l(m);
+      } else if (m.t === "dead") this.die("dead", GONE);
+      else if (m.t === "asked") this.wait(m.open);
+      else for (const l of this.listeners) l(m);
     };
-    this.worker.onerror = (e) => {
-      for (const w of this.waiting.values())
-        w.reject(new CoreError("error", e.message || "the core worker stopped"));
-      this.waiting.clear();
-    };
+    this.worker.onerror = (e) => this.die("dead", e.message || GONE);
+  }
+
+  /** Ends every request, and each one that comes later. */
+  private die(kind: string, message: string) {
+    this.dead ??= new CoreError(kind, message);
+    for (const w of this.waiting.values()) w.reject(this.dead);
+    this.waiting.clear();
+  }
+
+  /** Set by the page: whether the service lets it wait. */
+  onSlow: (slow: boolean) => void = () => {};
+  private wait(open: number) {
+    this.asked += open;
+    clearTimeout(this.slowTimer);
+    if (open < 0) this.onSlow(false);
+    if (this.asked) this.slowTimer = window.setTimeout(() => this.onSlow(true), 3000);
   }
 
   listen(l: Listener) {
@@ -51,6 +70,7 @@ export class Core {
   private ask(make: (id: number) => ToWorker, signal?: AbortSignal) {
     const id = this.next++;
     return new Promise<{ ok: any; data?: Uint8Array }>((resolve, reject) => {
+      if (this.dead) return reject(this.dead);
       if (signal?.aborted) return reject(new DOMException("aborted", "AbortError"));
       this.waiting.set(id, { resolve, reject });
       signal?.addEventListener("abort", () => {
@@ -100,8 +120,8 @@ export class Core {
 
   /** Ends the worker: its memory, with every key and plaintext, is gone. */
   end() {
+    clearTimeout(this.slowTimer);
     this.worker.terminate();
-    for (const w of this.waiting.values()) w.reject(new CoreError("locked", "the vault was locked"));
-    this.waiting.clear();
+    this.die("locked", "the vault was locked");
   }
 }

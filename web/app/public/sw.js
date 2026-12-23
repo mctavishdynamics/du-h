@@ -5,13 +5,20 @@
 
 self.addEventListener("install", () => self.skipWaiting());
 self.addEventListener("activate", (e) => e.waitUntil(self.clients.claim()));
+self.addEventListener("message", (e) => e.data === "claim" && e.waitUntil(self.clients.claim()));
 
 function ask(client, message) {
   return new Promise((resolve, reject) => {
     const c = new MessageChannel();
-    const timer = setTimeout(() => reject(new Error("the page did not answer")), message.wait ?? 60000);
+    const start = () => setTimeout(() => reject(new Error("the page did not answer")), message.wait ?? 60000);
+    let timer = start();
     c.port1.onmessage = (e) => {
       clearTimeout(timer);
+      // The page still reads the part: only silence ends the wait.
+      if (e.data.wait) {
+        timer = start();
+        return;
+      }
       if (e.data.error) reject(new Error(e.data.error));
       else resolve(e.data);
     };

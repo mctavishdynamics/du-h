@@ -4,12 +4,12 @@ import { batch, createMemo, createRoot, createSignal } from "solid-js";
 import { createStore, produce, reconcile } from "solid-js/store";
 import * as auth from "../core/auth";
 import { Core, CoreError } from "../core/client";
-import { device, savedUploads, type Device, type SavedUpload } from "../core/device";
+import { device, persist, savedUploads, type Device, type SavedUpload } from "../core/device";
 import * as streams from "../core/streams";
 import type { Collision, Entry, Facts, Folder, Job, Vault } from "../core/types";
 import { plain } from "./format";
 
-export type Phase = "loading" | "unreachable" | "signin" | "setup" | "unlock" | "kit" | "open";
+export type Phase = "loading" | "unreachable" | "updated" | "signin" | "setup" | "unlock" | "kit" | "open";
 export type View = "files" | "transfers" | "trash" | "devices" | "storage" | "settings";
 
 export interface Target {
@@ -43,14 +43,38 @@ export const [refreshedAt, setRefreshedAt] = createSignal(0);
 export const [expired, setExpired] = createSignal(false);
 export const [security, setSecurity] = createSignal("");
 export const [coverage, setCoverage] = createSignal<{ head: number; targets: Target[] } | null>(null);
-export const [interrupted, setInterrupted] = createSignal<SavedUpload[]>([]);
+/** An upload that did not end when its page closed. */
+export interface Interrupted {
+  job: string;
+  /** Unknown for records of an earlier version. */
+  name?: string;
+  folder: string;
+  /** The folders of the drop above the file. */
+  path: string[];
+  collision: Collision;
+  size: number;
+  mtimeMs: number;
+  /** The receipts so far; without them the upload starts anew. */
+  data?: Uint8Array;
+}
+export const [interrupted, setInterrupted] = createSignal<Interrupted[]>([]);
+/** The service lets a request wait. */
+export const [slow, setSlow] = createSignal(false);
+/** Whether the browser promised to keep the keys; null until it said so. */
+export const [persistent, setPersistent] = createSignal<boolean | null>(null);
+/** Counts the previews that this browser made for a version. */
+export const [remade, setRemade] = createStore<Record<string, number>>({});
+/** Counts what the owner opens, also when it is open already. */
+export const [visits, setVisits] = createSignal(0);
+/** Lock or sign out waits for an answer about work that is not finished. */
+export const [leaving, setLeaving] = createSignal<{ go: () => void; count: number; how: "Lock" | "Sign out" } | null>(null);
 /** Versions that this browser read back in this session. */
 export const [checked, setChecked] = createStore<Record<string, { at: number; ok: boolean }>>({});
 /** Which versions have a preview, once asked. */
 export const [previewed, setPreviewed] = createStore<Record<string, boolean>>({});
 export const [toast, setToast] = createSignal<{ text: string; undo?: () => void } | null>(null);
 /** Bytes per second that uploads may use; 0 is no limit. */
-export const [limit, setLimit] = createSignal(0);
+export const [limit, setLimit] = createSignal(Number(localStorage.getItem("upload-limit")) || 0);
 /** How many vaults the account had when this page connected. */
 export const [vaults, setVaults] = createSignal(0);
 /** Whether this browser still holds the kit, because it is not tested. */
@@ -102,10 +126,22 @@ export function note(e: unknown) {
   const m = (e as Error)?.message ?? "";
   if (/security warning|rolled back|history of this vault forks/.test(m)) setSecurity(m);
   else if (/account session/.test(m)) setExpired(true);
-  else if ((e as CoreError)?.kind === "access" || /unreachable/.test(m)) setOffline(true);
+  else if ((e as CoreError)?.kind === "network" || /unreachable|no answer from the service/.test(m)) setOffline(true);
 }
 
 // -- starting --------------------------------------------------------------------
+
+/** The page cannot reach the service, or its own files are gone because the
+ *  service has a newer version. A locked page then loads that by itself,
+ *  once, so that a lasting fault does not load it for ever. */
+function cannotStart(e: unknown) {
+  if ((e as CoreError)?.kind !== "dead") return setPhase("unreachable");
+  if (!sessionStorage.getItem("reloaded")) {
+    sessionStorage.setItem("reloaded", "1");
+    return location.reload();
+  }
+  setPhase("updated");
+}
 
 let csrf = "";
 async function connect(): Promise<boolean> {
@@ -115,6 +151,7 @@ async function connect(): Promise<boolean> {
   setVaults(proof.vaults);
   await core.call("connect", { base: location.origin, csrf });
   setExpired(false);
+  sessionStorage.removeItem("reloaded");
   return true;
 }
 
@@ -128,9 +165,8 @@ export async function start() {
       setPhase("signin");
       return;
     }
-  } catch {
-    setPhase("unreachable");
-    return;
+  } catch (e) {
+    return void cannotStart(e);
   }
   setPhase((await device.get()) ? "unlock" : "setup");
 }
@@ -141,9 +177,22 @@ export function signIn() {
 }
 
 /** Ends the account session. The keys stay protected in this browser. */
-export async function signOut() {
-  await auth.signOut(csrf);
-  await lock();
+export function signOut() {
+  leave(async () => {
+    await auth.signOut(csrf);
+    await lock();
+  }, "Sign out");
+}
+
+/** What ends when the vault locks: uploads, downloads and changes that are
+ *  being saved. */
+export const unfinished = () => active().length + gathering().length + edits().length;
+
+/** Leaves the open vault, after a question when that would end work. */
+export function leave(go: () => unknown, how: "Lock" | "Sign out" = "Lock") {
+  const count = unfinished();
+  if (count) setLeaving({ go: () => void go(), count, how });
+  else void go();
 }
 
 // -- the device ----------------------------------------------------------------------
@@ -155,21 +204,30 @@ async function untested() {
   return { kit: kit ?? undefined };
 }
 
+let promising = false;
+/** Asks the browser once per page to keep the keys when space is short. */
+function keepStorage() {
+  if (promising || persistent()) return;
+  promising = true;
+  // The person may be asked, and nothing waits for the answer.
+  void persist().then(setPersistent, () => setPersistent(false)).finally(() => (promising = false));
+}
+
 /** Keeps the device in this browser, sealed with the passphrase. */
 export async function keepDevice(passphrase: string) {
   const v = (await core.call("vault")) as Vault;
   const { state } = await core.call("sealState", { passphrase });
   const mark = (await core.callWith("sealHead")).data;
   await device.put({ vaultId: v.vaultId, label: v.label, state, mark, ...(await untested()) });
+  keepStorage();
 }
 
 /** Moves the rollback mark forward with the verified head, and keeps the
  *  recovery status with it. */
 export async function keepMark() {
-  const d = await device.get();
-  if (!d) return;
   const mark = (await core.callWith("sealHead")).data;
-  await device.put({ ...d, mark, ...(await untested()) });
+  // The sealed state stays as it is: the passphrase may change meanwhile.
+  await device.update({ mark, ...(await untested()) });
 }
 
 export async function unlock(passphrase: string) {
@@ -190,7 +248,8 @@ export async function enter() {
     setPhase("open");
   });
   history.replaceState(here(), "");
-  setInterrupted((await savedUploads.list()).filter((u) => u.vaultId === v.vaultId));
+  keepStorage();
+  await loadInterrupted(v.vaultId).catch(() => {});
   await Promise.all([loadFolder(), loadCoverage()]);
   await keepMark().catch(() => {});
 }
@@ -199,7 +258,6 @@ export async function enter() {
 export async function lock() {
   core.end();
   wire(new Core());
-  core.post({ t: "limit", bytesPerSecond: limit() });
   seen.clear();
   batch(() => {
     setVault(null);
@@ -209,6 +267,11 @@ export async function lock() {
     setJobs(reconcile({}));
     setChecked(reconcile({}));
     setPreviewed(reconcile({}));
+    setInterrupted([]);
+    setLeaving(null);
+    setSlow(false);
+    setToast(null);
+    setAnnounced("");
     setCoverage(null);
     setSecurity("");
     setPhase("loading");
@@ -217,8 +280,8 @@ export async function lock() {
   try {
     if (await connect()) setPhase((await device.get()) ? "unlock" : "setup");
     else setPhase("signin");
-  } catch {
-    setPhase("unreachable");
+  } catch (e) {
+    cannotStart(e);
   }
 }
 
@@ -295,6 +358,7 @@ export function go(to: View) {
 }
 
 export function openFolder(id: string) {
+  setVisits((n) => n + 1);
   const done = showFolder(id);
   went();
   return done;
@@ -359,6 +423,7 @@ export async function refresh() {
   refreshing = true;
   try {
     const r = await core.call("refresh");
+    if (offline()) core.post({ t: "nudge" });
     batch(() => {
       setOffline(false);
       setRefreshedAt(Date.now());
@@ -371,8 +436,45 @@ export async function refresh() {
   }
 }
 
+/** After an upload of this browser ended. While others run, the list is
+ *  read again at most once a second and everything else every ten: each
+ *  reading waits for the worker that seals the files. */
+let soonTimer = 0;
+let tailTimer = 0;
+let missed = false;
+let listAt = 0;
+let allAt = 0;
+function uploaded() {
+  if (soonTimer) return void (missed = true);
+  soonTimer = window.setTimeout(async () => {
+    missed = false;
+    try {
+      if (phase() !== "open") return;
+      if (!busy() || performance.now() - allAt >= 10_000) await changed();
+      else {
+        await loadFolder();
+        // What this reading leaves out follows, also when no upload ends.
+        tailTimer ||= window.setTimeout(() => ((tailTimer = 0), uploaded()), 10_000);
+      }
+    } catch (e) {
+      note(e);
+    } finally {
+      listAt = performance.now();
+      soonTimer = 0;
+      if (missed) uploaded();
+    }
+  }, busy() ? Math.max(0, listAt + 1000 - performance.now()) : 0);
+}
+/** Whether an upload moves, or soon does. */
+const busy = () =>
+  Object.values(jobs).some((j) => j.direction === "upload" && ["queued", "preparing", "transferring", "publishing"].includes(j.state));
+
 /** After a change of the vault by this browser or another device. */
 export async function changed() {
+  allAt = performance.now();
+  clearTimeout(tailTimer);
+  tailTimer = 0;
+  if (phase() !== "open") return;
   setEpoch((n) => n + 1);
   await Promise.all([
     loadFolder(),
@@ -415,33 +517,50 @@ export async function edit(map: Edit["map"], work: () => Promise<unknown>): Prom
 
 const files = new Map<string, File>();
 
+/** What a screen reader hears about transfers: each problem at once, and
+ *  what ended well together, at most every five seconds. */
+export const [announced, setAnnounced] = createSignal("");
+let fine: Job[] = [];
+let fineTimer = 0;
+function ended(before: Job["state"] | undefined, j: Job) {
+  if (before === j.state) return;
+  if (j.state === "failed" || j.state === "blocked") setAnnounced(`${j.name}: the ${j.direction} ${j.state === "failed" ? "failed" : "needs you"}. ${j.reason}`);
+  if (j.state !== "complete") return;
+  fine.push(j);
+  fineTimer ||= window.setTimeout(() => {
+    fineTimer = 0;
+    const l = fine;
+    fine = [];
+    if (phase() === "open") setAnnounced(l.length === 1 ? `${l[0].name}: the ${l[0].direction} is complete.` : `${l.length} transfers are complete.`);
+  }, 5000);
+}
+
 function wire(c: Core) {
   core = c;
   c.listen((m) => {
     if (m.t === "job") {
+      const before = jobs[m.job.id]?.state;
       setJobs(m.job.id, reconcile(m.job));
+      ended(before, m.job);
       if (["complete", "canceled"].includes(m.job.state)) files.delete(m.job.id);
     } else if (m.t === "saved") {
-      const v = vault();
-      if (m.data && v)
-        void savedUploads
-          .put({ job: m.job, vaultId: v.vaultId, data: m.data, size: m.size, mtimeMs: m.mtimeMs })
-          .catch(() => {});
-      else {
-        void savedUploads.remove(m.job).catch(() => {});
-        setInterrupted((l) => l.filter((u) => u.job !== m.job));
-      }
-    } else if (m.t === "changed") void changed().catch(note);
+      if (m.data) void savedUploads.progress(m.job, m.data).catch(() => {});
+      else forget([m.job]);
+    } else if (m.t === "previews") setRemade(m.version, (n) => (n ?? 0) + 1);
+    else if (m.t === "changed") uploaded();
   });
+  c.onSlow = setSlow;
+  c.post({ t: "limit", bytesPerSecond: limit() });
 }
 wire(core);
 
 export function limitUploads(bytesPerSecond: number) {
   setLimit(bytesPerSecond);
+  localStorage.setItem("upload-limit", String(bytesPerSecond));
   core.post({ t: "limit", bytesPerSecond });
 }
 
-const id = () => crypto.randomUUID();
+const id = (): string => crypto.randomUUID();
 
 export interface Incoming {
   file: File;
@@ -449,51 +568,114 @@ export interface Incoming {
   path: string[];
 }
 
-export function enqueue(
-  file: File,
-  target: string,
-  collision: Collision,
-  batchId: string,
-  name = file.name,
-) {
-  const job: Job = {
-    id: id(),
-    batch: batchId,
-    direction: "upload",
-    name,
-    folder: target,
-    state: "queued",
-    reason: "",
-    size: file.size,
-    done: 0,
-    retried: 0,
-    retries: 0,
-    speed: 0,
-  };
-  files.set(job.id, file);
-  setJobs(job.id, job);
-  core.upload(job, file, target, collision);
+/** A file on its way into a folder of the vault. */
+export interface Upload extends Incoming {
+  target: string;
+  collision: Collision;
 }
 
-/** Continues an upload that a reload interrupted, with the same file. */
-export async function resumeSaved(u: SavedUpload, file: File) {
-  if (file.size !== u.size) throw new Error("The chosen file has another size than the interrupted one.");
-  if (file.lastModified !== u.mtimeMs)
-    throw new Error("The chosen file changed since the upload started. Upload it as a new version instead.");
-  const job: Job = {
-    id: u.job, batch: u.job, direction: "upload", name: file.name, folder: "", state: "queued",
-    reason: "", size: file.size, done: 0, retried: 0, retries: 0, speed: 0,
-  };
-  setInterrupted((l) => l.filter((x) => x.job !== u.job));
-  files.set(job.id, file);
-  setJobs(job.id, job);
-  core.upload(job, file, "", "ask", u.data);
+const jobOf = (u: { file: File; target: string; name: string }, batchId: string, jobId = id()): Job => ({
+  id: jobId, batch: batchId, direction: "upload", name: u.name, folder: u.target, state: "queued",
+  reason: "", size: u.file.size, done: 0, retried: 0, retries: 0, speed: 0,
+});
+
+/** Files that are written down at once. */
+const NOTED = 200;
+
+/** Queues files. Each is written down for this device before it starts, so
+ *  that a page that closes leaves none without a trace. */
+export function enqueue(list: Upload[], batchId: string, jobIds: string[] = []) {
+  const vaultId = vault()?.vaultId;
+  if (!vaultId) return;
+  const made = list.map((u, i) => ({ u, job: jobOf({ ...u, name: u.file.name }, batchId, jobIds[i]) }));
+  batch(() => {
+    for (const { u, job } of made) {
+      files.set(job.id, u.file);
+      setJobs(job.id, job);
+    }
+  });
+  for (let i = 0; i < made.length; i += NOTED) {
+    const some = made.slice(i, i + NOTED);
+    const notes = some.map(({ u, job }) => ({
+      name: job.name, folder: u.target, path: u.path, collision: u.collision, size: u.file.size, mtimeMs: u.file.lastModified,
+    }));
+    void core
+      .call<{ sealed: string[] }>("sealNotes", { notes })
+      .then(({ sealed }) => savedUploads.add(some.map(({ job }, n) => ({ job: job.id, vaultId, note: sealed[n] }))))
+      .catch(() => {});
+    // The worker answers in order: the note comes before the upload ends.
+    for (const { u, job } of some) core.upload(job, u.file, u.target, u.collision);
+  }
 }
 
-export async function dropSaved(u: SavedUpload) {
-  await savedUploads.remove(u.job);
-  setInterrupted((l) => l.filter((x) => x.job !== u.job));
+async function loadInterrupted(vaultId: string) {
+  const list = (await savedUploads.list()).filter((u) => u.vaultId === vaultId);
+  if (!list.length) return void setInterrupted([]);
+  const { notes } = await core.call<{ notes: (Omit<Interrupted, "job" | "data"> | null)[] }>("openNotes", {
+    sealed: list.map((u) => u.note ?? ""),
+  });
+  setInterrupted(
+    list.flatMap((u: SavedUpload, i): Interrupted[] => {
+      const n = notes[i];
+      if (n) return [{ ...n, job: u.job, data: u.data }];
+      // An earlier version kept the receipts with size and time only.
+      if (!u.data) return [];
+      return [{ job: u.job, folder: "", path: [], collision: "ask", size: u.size ?? 0, mtimeMs: u.mtimeMs ?? 0, data: u.data }];
+    }),
+  );
 }
+
+/** Whether a chosen file is the one that was interrupted. */
+const matches = (u: Interrupted, f: File) =>
+  u.size === f.size && u.mtimeMs === f.lastModified && (!u.name || u.name === f.name);
+
+/** Continues interrupted uploads with the files that the owner chose
+ *  again. The answer is how many of the files belong to none of them. */
+export function resumeSaved(chosen: File[], of = interrupted()): number {
+  const left = [...of];
+  const go: { u: Interrupted; file: File }[] = [];
+  let unknown = 0;
+  for (const file of chosen) {
+    const inside = file.webkitRelativePath.split("/").slice(0, -1).join("/");
+    const fits = left.filter((u) => matches(u, file));
+    const u = fits.find((x) => inside && x.path.join("/") === inside) ?? fits[0];
+    if (!u) {
+      unknown++;
+      continue;
+    }
+    left.splice(left.indexOf(u), 1);
+    go.push({ u, file });
+  }
+  const taken = new Set(go.map((x) => x.u.job));
+  setInterrupted((l) => l.filter((x) => !taken.has(x.job)));
+  const batchId = id();
+  const anew = go.filter((x) => !x.u.data);
+  enqueue(anew.map(({ u, file }) => ({ file, path: u.path, target: u.folder, collision: u.collision })), batchId, anew.map((x) => x.u.job));
+  for (const { u, file } of go) {
+    if (!u.data) continue;
+    const job = jobOf({ file, target: u.folder, name: u.name ?? file.name }, batchId, u.job);
+    files.set(job.id, file);
+    setJobs(job.id, job);
+    core.upload(job, file, u.folder, u.collision, u.data);
+  }
+  return unknown;
+}
+
+/** Forgets what was written down about uploads. */
+export function forget(list: string[]) {
+  void savedUploads.remove(list).catch(() => {});
+  const gone = new Set(list);
+  if (interrupted().some((u) => gone.has(u.job))) setInterrupted((l) => l.filter((u) => !gone.has(u.job)));
+}
+
+/** Files that were chosen or dropped and are not in the queue yet. */
+export interface Gathering {
+  files: number;
+  folders: number;
+  made: number;
+  stop: () => void;
+}
+export const [gathering, setGathering] = createSignal<Gathering[]>([]);
 
 export async function download(e: { id: string; name: string }, version?: string) {
   const job: Job = {
@@ -502,14 +684,20 @@ export async function download(e: { id: string; name: string }, version?: string
   };
   setJobs(job.id, job);
   const started = performance.now();
-  const set = (p: Partial<Job>) => setJobs(job.id, p);
+  const set = (p: Partial<Job>) => {
+    const before = jobs[job.id]?.state;
+    // It may have been taken off the list, or the vault is locked.
+    if (!before) return;
+    setJobs(job.id, p);
+    ended(before, jobs[job.id]);
+  };
   try {
     const plan = await streams.download(
       core,
       e.id,
       version,
       (_, bytes) => {
-        const done = jobs[job.id].done + bytes;
+        const done = (jobs[job.id]?.done ?? 0) + bytes;
         set({ done, state: "transferring", speed: done / ((performance.now() - started) / 1000) });
       },
       (error) =>
@@ -527,24 +715,31 @@ export async function download(e: { id: string; name: string }, version?: string
 export const active = () =>
   Object.values(jobs).filter((j) => !["complete", "canceled", "failed"].includes(j.state));
 
+/** Clears what ended well. A failure stays until the owner dismisses it. */
 export function clearFinished() {
+  dismiss(Object.values(jobs).filter((j) => ["complete", "canceled"].includes(j.state)).map((j) => j.id));
+}
+
+/** Takes jobs that ended off the list. */
+export function dismiss(ids: string[]) {
   setJobs(
     produce((all) => {
-      for (const [k, j] of Object.entries(all))
-        if (["complete", "canceled", "failed"].includes(j.state)) delete all[k];
+      for (const k of ids) delete all[k];
     }),
   );
 }
 
-// The page asks again when it comes back and every half minute.
+// The page asks again when it comes back and every half minute, and more
+// often while the service does not answer.
+let ticks = 0;
 setInterval(() => {
-  if (document.visibilityState === "visible") void refresh();
-}, 30_000);
+  if (document.visibilityState === "visible" && (++ticks % 6 === 0 || offline())) void refresh();
+}, 5000);
 addEventListener("online", () => void refresh());
 addEventListener("offline", () => setOffline(true));
 document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "visible") void refresh();
 });
 addEventListener("beforeunload", (e) => {
-  if (edits().length || active().some((j) => j.direction === "upload")) e.preventDefault();
+  if (phase() === "open" && unfinished()) e.preventDefault();
 });

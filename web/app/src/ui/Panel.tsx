@@ -2,10 +2,11 @@
 
 import { createEffect, createResource, createSignal, For, on, onCleanup, Show } from "solid-js";
 import type { Entry } from "../core/types";
+import type { CoreError } from "../core/client";
 import * as streams from "../core/streams";
 import { Dialog, evidence, Glyph, IconButton, Loaded, State, Strip } from "./parts";
 import { Picture } from "./Files";
-import { attempt, change, checked, core, download, epoch, facts, key, offline, say, setChecked, vault, wantFacts } from "./store";
+import { attempt, change, checked, core, download, epoch, facts, key, note, offline, say, setChecked, vault, wantFacts } from "./store";
 import { plain, size, when } from "./format";
 
 const PLAYS = /\.(mp4|m4v|mov|webm|mkv|mp3|m4a|flac|ogg|opus|wav)$/i;
@@ -77,10 +78,18 @@ export function Panel(p: {
   onTrash: () => void;
 }) {
   const [state, setState] = createSignal("");
+  const [again, setAgain] = createSignal(0);
   const [playing, setPlaying] = createSignal(false);
   const [verifying, setVerifying] = createSignal(false);
   createEffect(on(() => p.entry?.version, () => (setPlaying(false), setState(""))));
   createEffect(() => p.entry && wantFacts([p.entry]));
+  // Another device makes the preview, and nothing tells when it is there.
+  createEffect(() => {
+    again();
+    if (state() !== "pending" || offline()) return;
+    const t = setTimeout(() => setAgain((n) => n + 1), 5000);
+    onCleanup(() => clearTimeout(t));
+  });
   const verify = async (e: Entry) => {
     setVerifying(true);
     try {
@@ -88,8 +97,15 @@ export function Panel(p: {
       setChecked(key(e), { at: r.at, ok: r.matches });
       say(r.matches ? `${e.name} matches the digest of its source.` : `${e.name} does not match the digest of its source.`);
     } catch (x) {
-      setChecked(key(e), { at: Date.now(), ok: false });
-      say(plain(x));
+      // Only what the storage holds counts against the file. A lost
+      // connection or a lock says nothing about it.
+      if ((x as CoreError).kind === "integrity") {
+        setChecked(key(e), { at: Date.now(), ok: false });
+        say(`${e.name} is damaged. ${plain(x)}.`);
+      } else if ((x as CoreError).kind !== "locked") {
+        note(x);
+        say(`The check could not finish: ${plain(x)}. Nothing is known against the file.`);
+      }
     }
     setVerifying(false);
   };
@@ -109,13 +125,16 @@ export function Panel(p: {
               <div class="show">
                 <Show when={playing()} fallback={
                   <Show when={e().media || PLAYS.test(e().name)} fallback={<p class="dim">This kind of file has no preview.</p>}>
-                    <Show when={state() === "ready" || state() === ""} fallback={
+                    {/* The picture stays, though out of sight: it asks again. */}
+                    <div class="held" hidden={!["ready", ""].includes(state())}>
+                      <Picture entry={e()} role={e().media === "video-poster" ? "poster" : "preview"} again={again()} onState={setState} />
+                    </div>
+                    <Show when={state() === "failed" || (state() === "pending" && e().media)}>
                       <p class="dim">
-                        {state() === "failed" ? "The preview failed. The file itself is not affected."
-                          : e().media ? "Preview pending: waiting for a device that can make it. The file itself is complete." : ""}
+                        {state() === "failed" ? "The preview could not be shown. The file itself is not affected."
+                          : "Preview pending: waiting for a device that can make it. The file itself is complete."}
                       </p>
-                    }>
-                      <Picture entry={e()} role={e().media === "video-poster" ? "poster" : "preview"} onState={(s) => setState(s === "none" ? "none" : s)} />
+                      <Show when={state() === "failed"}><button class="btn" onClick={() => setAgain((n) => n + 1)}>Try again</button></Show>
                     </Show>
                   </Show>
                 }>
@@ -194,7 +213,7 @@ export function Versions(p: { entry: Entry; onClose: () => void }) {
                 <span class="grow">
                   <span class="lead">{when(v.at * 1000)}</span>
                   <br />
-                  <span class="small dim">Revision {v.revision} from {v.device}{v.purged ? ", purged" : v.size === null ? ", unreadable" : `, ${size(v.size)}`}</span>
+                  <span class="small dim">Revision {v.revision} from {v.device}{v.purged ? ", deleted for good" : v.size === null ? ", unreadable" : `, ${size(v.size)}`}</span>
                 </span>
                 <Show when={v.current}><b>Current</b></Show>
                 <Show when={checked[`${p.entry.id}/${v.version}`]?.ok}><span class="small dim">verified</span></Show>

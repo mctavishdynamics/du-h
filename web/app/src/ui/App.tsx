@@ -1,13 +1,14 @@
 // The frame: sidebar, banners, the surfaces and the shared dialogs.
 
-import { createEffect, createMemo, createResource, createSignal, For, Match, onCleanup, onMount, Show, Switch } from "solid-js";
+import { createEffect, createMemo, createResource, createSignal, ErrorBoundary, For, Match, onCleanup, onMount, Show, Switch } from "solid-js";
 import { Files } from "./Files";
 import { Launch } from "./Launch";
 import { Devices, Settings, Storage, Transfers, Trash } from "./Pages";
+import { Asks } from "./intake";
 import { Icon } from "./parts";
 import {
-  active, core, coverage, epoch, expired, folderId, go, interrupted, jobs, lock, offline, openFolder, phase, refresh,
-  refreshedAt, security, signIn, start, title, toast, setToast, vault, view, type View,
+  active, announced, core, coverage, epoch, expired, folderId, gathering, go, interrupted, jobs, leave, limit, lock, offline, openFolder, phase, refresh,
+  refreshedAt, security, signIn, slow, start, title, toast, setToast, vault, view, type View,
 } from "./store";
 import { plural, size, time } from "./format";
 
@@ -105,7 +106,7 @@ function Sidebar(p: { open: boolean; onGo: () => void }) {
       </Show>
       <Item view="devices" icon="devices" label="Devices" />
       <Item view="settings" icon="settings" label="Settings" />
-      <button class="nav" onClick={() => void lock()}>
+      <button class="nav" onClick={() => leave(lock)}>
         <Icon name="lock" />
         Lock
       </button>
@@ -145,6 +146,12 @@ function Banners() {
           </button>
         </div>
       </Show>
+      <Show when={slow() && !offline() && !expired()}>
+        <div class="banner" role="status">
+          <Icon name="warn" />
+          <span class="grow">The service is slow to answer. What you open may take a moment.</span>
+        </div>
+      </Show>
       <Show when={failing()}>
         {(t) => (
           <div class="banner">
@@ -169,8 +176,25 @@ function Tray() {
   const list = active;
   const total = () => list().reduce((n, j) => n + j.size, 0);
   const done = () => list().reduce((n, j) => n + j.done, 0);
+  const first = () => gathering()[0];
   return (
-    <Show when={list().length && view() !== "transfers"}>
+    <>
+    <Show when={first()}>
+      <section class="tray" aria-label="Preparing">
+        <div class="line">
+          <span class="grow" role="status">
+            {first()!.files || first()!.folders
+              ? `Preparing ${plural(first()!.files, "file")}${first()!.folders ? ` in ${plural(first()!.folders, "folder")}` : ""}`
+              : "Reading what you chose"}
+          </span>
+          <button class="btn quiet" onClick={() => first()!.stop()}>Stop</button>
+        </div>
+        <Show when={first()!.folders}>
+          <span class="small dim">{first()!.made} of {plural(first()!.folders, "folder")} ready</span>
+        </Show>
+      </section>
+    </Show>
+    <Show when={!first() && list().length && view() !== "transfers"}>
       <section class="tray" aria-label="Transfers">
         <div class="line">
           <span class="grow cut">{list().length === 1 ? list()[0].name : plural(list().length, "transfer")}</span>
@@ -182,12 +206,22 @@ function Tray() {
           <i style={{ transform: `scaleX(${total() ? done() / total() : 0})` }} />
         </div>
         <span class="small dim">
-          {size(done())} of {size(total())}
+          {size(done())} of {size(total())}{limit() ? `, limited to ${size(limit())}/s` : ""}
         </span>
       </section>
     </Show>
+    </>
   );
 }
+
+/** A file that is dropped where nothing takes it would open in this tab,
+ *  which locks the vault. */
+function refuseDrops(e: DragEvent) {
+  if (e.defaultPrevented || !e.dataTransfer?.types.includes("Files")) return;
+  e.preventDefault();
+  e.dataTransfer.dropEffect = "none";
+}
+for (const t of ["dragover", "drop"] as const) addEventListener(t, refuseDrops);
 
 function Frame() {
   const [open, setOpen] = createSignal(false);
@@ -224,20 +258,22 @@ function Frame() {
         </Switch>
       </main>
       <Tray />
+      <Asks />
     </div>
   );
 }
 
-/** Says finished and failed transfers to assistive technology. */
-function Announcer() {
-  const text = () => {
-    const last = Object.values(jobs).filter((j) => ["complete", "failed", "blocked"].includes(j.state)).at(-1);
-    return last ? `${last.name}: ${last.direction} ${last.state}. ${last.reason}` : "";
-  };
+/** A fault of the page itself. */
+function Broken(p: { error: unknown }) {
   return (
-    <div class="sr" aria-live="polite">
-      {text()}
-    </div>
+    <main class="gate">
+      <div class="card" role="alert">
+        <h1>Something went wrong in this page</h1>
+        <p>Your files are not affected. After a reload, Transfers lists the uploads that did not complete.</p>
+        <details class="small dim"><summary>Details</summary><p class="mono">{String((p.error as Error)?.message ?? p.error)}</p></details>
+        <div class="actions"><button class="btn primary" onClick={() => location.reload()}>Reload</button></div>
+      </div>
+    </main>
   );
 }
 
@@ -252,10 +288,12 @@ export function App() {
   createEffect(() => (document.title = phase() === "open" ? `${TITLES[view()]} - Drive` : "Drive"));
   return (
     <>
-      <Show when={phase() === "open" && vault()} fallback={<Launch />}>
-        <Frame />
-      </Show>
-      <Announcer />
+      <ErrorBoundary fallback={(e) => <Broken error={e} />}>
+        <Show when={phase() === "open" && vault()} fallback={<Launch />}>
+          <Frame />
+        </Show>
+      </ErrorBoundary>
+      <div class="sr" aria-live="polite">{announced()}</div>
       <Show when={toast()}>
         {(t) => (
           <div class="toast" role="status">

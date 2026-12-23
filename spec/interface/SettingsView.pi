@@ -28,6 +28,10 @@ export anchor SettingsView extends Surface:
         account:
             Sign out, and on the desktop use another server, as @{KeptVaults}
             describes.
+        removeDevice:
+            Deletes the keys of this device after the owner typed its name. The
+            only owner device of a vault whose recovery kit is not tested is not
+            removed; the dialog leads to the kit instead.
         about:
             Versions, protocol version, and the review status of the protocol.
     placement:

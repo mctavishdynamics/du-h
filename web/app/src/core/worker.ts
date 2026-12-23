@@ -11,19 +11,38 @@ declare const self: DedicatedWorkerGlobalScope;
 
 const post = (m: FromWorker, transfer: Transferable[] = []) => self.postMessage(m, transfer);
 
+/** How long the service may be silent. After a silence the next requests
+ *  wait less, and the retries of the core that follow at once do not wait
+ *  again, so that the page is free soon. */
+const PATIENCE = 30_000;
+let silentAt = -Infinity;
+
 /** One blocking request: only a dedicated worker may send one. */
 function http(
   head: { method: string; url: string; headers: Record<string, string> },
   body: Uint8Array,
   limit: number,
 ) {
+  if (performance.now() - silentAt < 2000) throw new Error("no answer from the service");
   const x = new XMLHttpRequest();
   x.open(head.method, head.url, false);
   x.responseType = "arraybuffer";
+  x.timeout = silentAt > 0 ? PATIENCE / 3 : PATIENCE;
   for (const [k, v] of Object.entries(head.headers)) x.setRequestHeader(k, v);
-  x.send(head.method === "GET" ? null : (body as Uint8Array<ArrayBuffer>));
-  const answer = new Uint8Array(x.response ?? new ArrayBuffer(0));
+  const before = performance.now();
+  post({ t: "asked", open: 1 });
+  try {
+    x.send(head.method === "GET" ? null : (body as Uint8Array<ArrayBuffer>));
+  } catch {
+    // A refused connection may be back at the next try; silence is not.
+    if (performance.now() - before > 5000) silentAt = performance.now();
+    throw new Error("no answer from the service");
+  } finally {
+    post({ t: "asked", open: -1 });
+  }
   if (x.status === 0) throw new Error("no answer from the service");
+  silentAt = -Infinity;
+  const answer = new Uint8Array(x.response ?? new ArrayBuffer(0));
   if (answer.length > limit) throw new Error("the answer is larger than its limit");
   return { status: x.status, body: answer };
 }
@@ -43,17 +62,56 @@ const loading = (async () => {
 
 // -- small tools -----------------------------------------------------------------
 
+/** The owner canceled the upload. */
 class Stopped extends Error {}
+/** The owner paused it; it gives its places back and waits. */
+class Paused extends Error {}
+/** The service did not answer in time. */
+class Silent extends Error {
+  kind = "network";
+}
+/** What the storage holds is not what was stored. */
+class Damaged extends Error {
+  kind = "integrity";
+}
 
 const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
+/** A pause that ends early when the signal does. */
+const pauseOr = (ms: number, signal: AbortSignal) =>
+  new Promise<void>((done) => {
+    if (signal.aborted) return done();
+    const end = () => {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", end);
+      done();
+    };
+    const timer = setTimeout(end, ms);
+    signal.addEventListener("abort", end);
+  });
 
 /** At most `n` tasks at once. */
 class Slots {
   private waiting: (() => void)[] = [];
   constructor(private free: number) {}
-  async take() {
-    if (this.free > 0) this.free--;
-    else await new Promise<void>((r) => this.waiting.push(r));
+  /** True with a place, false when the signal ended the wait. */
+  take(signal: AbortSignal): Promise<boolean> {
+    if (signal.aborted) return Promise.resolve(false);
+    if (this.free > 0) {
+      this.free--;
+      return Promise.resolve(true);
+    }
+    return new Promise((done) => {
+      const go = () => {
+        signal.removeEventListener("abort", stop);
+        done(true);
+      };
+      const stop = () => {
+        this.waiting = this.waiting.filter((w) => w !== go);
+        done(false);
+      };
+      this.waiting.push(go);
+      signal.addEventListener("abort", stop, { once: true });
+    });
   }
   give() {
     const next = this.waiting.shift();
@@ -65,12 +123,15 @@ class Slots {
 /** The bytes per second that uploads may use; 0 is no limit. */
 let limit = 0;
 let budgetAt = 0;
-async function throttle(bytes: number) {
+async function throttle(bytes: number, signal: AbortSignal) {
   if (!limit) return;
   const now = performance.now();
-  budgetAt = Math.max(budgetAt, now) + (bytes / limit) * 1000;
-  const wait = budgetAt - now - (bytes / limit) * 1000;
-  if (wait > 0) await pause(wait);
+  const cost = (bytes / limit) * 1000;
+  const start = Math.max(budgetAt, now);
+  budgetAt = start + cost;
+  if (start > now) await pauseOr(start - now, signal);
+  // What is not sent after all leaves its time to others.
+  if (signal.aborted) budgetAt -= cost;
 }
 
 type Signed = { method: string; url: string; headers: Record<string, string> };
@@ -85,26 +146,119 @@ class Refused extends Error {
   }
 }
 
-async function exchange(s: Signed, body: Uint8Array | null, signal?: AbortSignal) {
-  const r = await fetch(s.url, {
-    method: s.method,
-    headers: s.headers,
-    body: body as BodyInit | null,
-    signal,
-    cache: "no-store",
-    // The session cookie goes only to this origin.
-    credentials: "same-origin",
-    redirect: "error",
-  });
-  if (!r.ok) {
-    const p = await r.json().catch(() => ({}));
-    throw new Refused(r.status, p.code ?? "http", p.title ?? `status ${r.status}`);
+/** The longest silence during a request that moves data. */
+const SILENCE = 60_000;
+
+/** One request beside the core. Data may take as long as it moves; only
+ *  silence ends the request. */
+async function exchange(s: Signed, body: Uint8Array | null, signal?: AbortSignal, silence = SILENCE) {
+  const { status, bytes } = body ? await send(s, body, signal, silence) : await receive(s, signal, silence);
+  if (status < 200 || status > 299) {
+    let p: { code?: string; title?: string } = {};
+    try {
+      p = JSON.parse(new TextDecoder().decode(bytes));
+    } catch {
+      // Something in between answered, not the service.
+    }
+    throw new Refused(status, p.code ?? "http", p.title ?? `status ${status}`);
   }
-  return new Uint8Array(await r.arrayBuffer());
+  return bytes;
 }
 
-const transient = (e: unknown) =>
-  e instanceof TypeError || (e instanceof Refused && (e.status === 429 || e.status >= 500));
+async function receive(s: Signed, signal: AbortSignal | undefined, silence: number) {
+  const c = new AbortController();
+  const stop = () => c.abort();
+  if (signal?.aborted) stop();
+  signal?.addEventListener("abort", stop);
+  let silent = false;
+  let timer = 0;
+  const heard = () => {
+    clearTimeout(timer);
+    timer = self.setTimeout(() => ((silent = true), c.abort()), silence);
+  };
+  heard();
+  try {
+    const r = await fetch(s.url, {
+      method: s.method,
+      headers: s.headers,
+      signal: c.signal,
+      cache: "no-store",
+      // The session cookie goes only to this origin.
+      credentials: "same-origin",
+      redirect: "error",
+    });
+    const parts: Uint8Array[] = [];
+    let length = 0;
+    const reader = r.body?.getReader();
+    for (;;) {
+      heard();
+      const next = await reader?.read();
+      if (!next || next.done) break;
+      parts.push(next.value);
+      length += next.value.length;
+    }
+    if (parts.length === 1) return { status: r.status, bytes: parts[0] };
+    const bytes = new Uint8Array(length);
+    let at = 0;
+    for (const p of parts) {
+      bytes.set(p, at);
+      at += p.length;
+    }
+    return { status: r.status, bytes };
+  } catch (e) {
+    throw silent ? new Silent("no answer from the service") : e;
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", stop);
+  }
+}
+
+/** Sends data. Only XMLHttpRequest tells that the data still moves. */
+function send(s: Signed, body: Uint8Array, signal: AbortSignal | undefined, silence: number) {
+  return new Promise<{ status: number; bytes: Uint8Array }>((resolve, reject) => {
+    const x = new XMLHttpRequest();
+    let timer = 0;
+    const finish = (end: () => void) => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", stop);
+      end();
+    };
+    const stop = () => finish(() => (x.abort(), reject(new DOMException("aborted", "AbortError"))));
+    const heard = () => {
+      clearTimeout(timer);
+      timer = self.setTimeout(() => finish(() => (x.abort(), reject(new Silent("no answer from the service")))), silence);
+    };
+    if (signal?.aborted) return stop();
+    signal?.addEventListener("abort", stop);
+    x.open(s.method, s.url);
+    x.responseType = "arraybuffer";
+    for (const [k, v] of Object.entries(s.headers)) x.setRequestHeader(k, v);
+    x.upload.onprogress = heard;
+    x.onload = () => finish(() => resolve({ status: x.status, bytes: new Uint8Array(x.response ?? new ArrayBuffer(0)) }));
+    x.onerror = () => finish(() => reject(new TypeError("the connection failed")));
+    heard();
+    x.send(body as Uint8Array<ArrayBuffer>);
+  });
+}
+
+/** A request about the state of the vault, whose wait the page tells. */
+async function control(s: Signed) {
+  post({ t: "asked", open: 1 });
+  try {
+    return await exchange(s, null, undefined, PATIENCE);
+  } finally {
+    post({ t: "asked", open: -1 });
+  }
+}
+
+/** No answer came from the service itself. */
+const away = (e: unknown) =>
+  e instanceof TypeError ||
+  e instanceof Silent ||
+  (e instanceof Refused && e.code === "http" && e.status >= 502) ||
+  /the service is unreachable/.test((e as Error)?.message ?? "");
+
+const transient = (e: unknown) => away(e) || (e instanceof Refused && (e.status === 429 || e.status >= 500));
 
 // -- uploads ---------------------------------------------------------------------
 
@@ -124,7 +278,10 @@ interface Running {
   next: number;
   confirmed: Set<number>;
   wanted: "run" | "pause" | "cancel";
+  /** Sealed segments that a pause kept from being sent. */
+  unsent: Map<number, { body: Uint8Array; plain: number }>;
   wake: (() => void)[];
+  /** Ends the waits and requests of the moment; a new one follows it. */
   abort: AbortController;
   started: number;
   moved: number;
@@ -140,14 +297,30 @@ function report(r: Running, state?: Job["state"], reason?: string) {
   post({ t: "job", job: { ...r.job } });
 }
 
-/** Stops here while the job is paused; throws when it is canceled. */
+function paused(r: Running) {
+  if (r.job.state === "paused") return;
+  report(r, "paused", r.upload ? "Paused here. The service keeps what it has for 30 days." : "Paused before it started.");
+}
+
+/** Waits while the job is paused; throws when it is canceled. It holds no
+ *  place meanwhile, so that other uploads go on. */
 async function gate(r: Running) {
   while (r.wanted === "pause") {
-    if (r.job.state !== "paused")
-      report(r, "paused", "Paused here. The service keeps what it has for 30 days.");
+    paused(r);
     await new Promise<void>((w) => r.wake.push(w));
   }
+  check(r);
+}
+
+/** Throws when the owner wants something else than going on. */
+function check(r: Running) {
   if (r.wanted === "cancel") throw new Stopped();
+  if (r.wanted === "pause") throw new Paused();
+}
+
+function halt(r: Running) {
+  r.abort.abort();
+  r.abort = new AbortController();
 }
 
 async function chunk(r: Running, index: number) {
@@ -164,51 +337,45 @@ class DriveErrorLike extends Error {
   kind = "invalid";
 }
 
-/** Sends sealed bytes until they have a receipt. */
-async function deliver(r: Running, index: number, first: Signed, body: Uint8Array, plain: number) {
-  let signed: Signed | null = first;
+/** Sends sealed bytes until they have a receipt, or a pause ends it. */
+async function deliver(r: Running, index: number, first: Signed | null, body: Uint8Array, plain: number) {
+  let signed = first;
+  const signal = r.abort.signal;
   for (let attempt = 0; ; attempt++) {
-    await gate(r);
     try {
+      await throttle(body.length, signal);
+      if (signal.aborted) return void r.unsent.set(index, { body, plain });
       // The same sealed bytes again need a fresh signature: the service
       // takes each one once.
       signed ??= core.call({ op: "uploadSign", upload: r.upload!, index }) as Signed;
-      await throttle(body.length);
       const sent: Signed = signed;
       signed = null;
-      const answer = await exchange(sent, body, r.abort.signal);
+      const answer = await exchange(sent, body, signal);
       const receipt = JSON.parse(new TextDecoder().decode(answer));
       const { data } = core.callWith({ op: "uploadConfirm", upload: r.upload!, index, receipt });
       r.saved = data;
       r.confirmed.add(index);
       r.job.done += plain;
       r.moved += plain;
-      post({
-        t: "saved",
-        job: r.job.id,
-        data: data.slice(),
-        name: r.job.name,
-        size: r.file.size,
-        mtimeMs: r.file.lastModified,
-      });
-      report(r, "transferring", "");
+      post({ t: "saved", job: r.job.id, data: data.slice() });
+      if (r.wanted === "run") report(r, "transferring", "");
+      else report(r);
       return;
     } catch (e) {
-      if (r.wanted === "cancel") throw new Stopped();
-      if (r.wanted === "pause") continue;
+      if (signal.aborted) return void r.unsent.set(index, { body, plain });
       if (!transient(e)) throw e;
       r.job.retries++;
       r.job.retried += plain;
       const wait = Math.min(30_000, 500 * 2 ** Math.min(attempt, 6));
       report(r, "waitingForNetwork", `The service did not answer; next try in ${Math.ceil(wait / 1000)} s.`);
-      await Promise.race([pause(wait), new Promise<void>((w) => r.wake.push(w))]);
+      await Promise.race([pauseOr(wait, signal), new Promise<void>((w) => r.wake.push(w))]);
     }
   }
 }
 
 async function transfer(r: Running) {
-  report(r, "preparing", r.saved ? "Checking the chosen file against what was sent." : "");
   if (!r.upload) {
+    report(r, "preparing", r.saved ? "Checking the chosen file against what was sent." : "");
     if (r.saved) {
       const { ok } = core.callWith({ op: "uploadResume" }, r.saved);
       if (ok.size !== r.file.size)
@@ -228,12 +395,34 @@ async function transfer(r: Running) {
       r.segmentBytes = s.segmentBytes;
     }
   }
+  // The first segment of this run may wait for a place.
+  if (r.job.state === "queued") report(r, "preparing", "");
   const count = Math.ceil(r.file.size / r.segmentBytes);
+  // The speed is that of this run: a pause does not count.
   r.started = performance.now();
+  r.moved = 0;
   const flying = new Set<Promise<void>>();
   let failed: unknown = null;
-  while (r.next < count && !failed) {
-    await gate(r);
+  /** Sends in the place that the caller took. */
+  const launch = (index: number, signed: Signed | null, body: Uint8Array, plain: number) => {
+    const p = deliver(r, index, signed, body, plain)
+      .catch((e) => {
+        failed ??= e;
+        halt(r);
+      })
+      .finally(() => {
+        segments.give();
+        flying.delete(p);
+      });
+    flying.add(p);
+  };
+  for (const [index, u] of [...r.unsent]) {
+    if (!(await segments.take(r.abort.signal))) break;
+    r.unsent.delete(index);
+    report(r, "transferring", "");
+    launch(index, null, u.body, u.plain);
+  }
+  while (r.next < count && !failed && r.wanted === "run") {
     const index = r.next;
     if (r.confirmed.has(index)) {
       const plain = await chunk(r, index);
@@ -243,37 +432,29 @@ async function transfer(r: Running) {
       report(r);
       continue;
     }
-    await segments.take();
+    if (!(await segments.take(r.abort.signal))) continue;
     let handed = false;
     try {
-      await gate(r);
       const plain = await chunk(r, index);
+      if (failed || r.wanted !== "run") continue;
       const { ok, data } = core.callWith({ op: "uploadSeal", upload: r.upload!, index }, plain);
       r.next++;
       report(r, "transferring", "");
       handed = true;
-      const size = plain.length;
-      const p = deliver(r, index, ok, data, size)
-        .catch((e) => {
-          failed ??= e;
-          r.abort.abort();
-          r.abort = new AbortController();
-        })
-        .finally(() => {
-          segments.give();
-          flying.delete(p);
-        });
-      flying.add(p);
+      launch(index, ok, data, plain.length);
     } finally {
       if (!handed) segments.give();
     }
   }
   await Promise.all(flying);
-  if (failed) throw failed;
+  if (failed && r.wanted !== "cancel") throw failed;
+  check(r);
+  // A pause that ended again at once.
+  if (r.next < count || r.unsent.size) throw new Paused();
 }
 
 async function publish(r: Running) {
-  await gate(r);
+  check(r);
   report(r, "publishing", "Saving recovery record");
   // Let the page paint before the core blocks.
   await pause(0);
@@ -283,21 +464,36 @@ async function publish(r: Running) {
 }
 
 async function runUpload(r: Running) {
-  await uploads.take();
   try {
-    if (!r.sealed) {
+    for (let silences = 0; ; ) {
       await gate(r);
-      await transfer(r);
-      r.sealed = true;
+      if (r.job.state !== "queued") report(r, "queued", "");
+      if (!(await uploads.take(r.abort.signal))) continue;
+      try {
+        if (!r.sealed) {
+          await transfer(r);
+          r.sealed = true;
+        }
+        const f = await publish(r);
+        post({ t: "saved", job: r.job.id, data: null });
+        report(r, "complete", "");
+        jobs.delete(r.job.id);
+        post({ t: "changed" });
+        if (f.media && f.id) await previews(r.file, f.id, f.version, f.media).catch(() => {});
+        return;
+      } catch (e) {
+        if (e instanceof Paused) continue;
+        if (!away(e) || r.wanted !== "run") throw e;
+      } finally {
+        uploads.give();
+      }
+      // The upload goes on by itself when the service is back.
+      const wait = Math.min(60_000, 5000 * 2 ** Math.min(silences++, 4));
+      report(r, "waitingForNetwork", "The service did not answer. The upload goes on when it does.");
+      await Promise.race([pauseOr(wait, r.abort.signal), new Promise<void>((w) => r.wake.push(w))]);
     }
-    const f = await publish(r);
-    post({ t: "saved", job: r.job.id, data: null, name: "", size: 0, mtimeMs: 0 });
-    report(r, "complete", "");
-    jobs.delete(r.job.id);
-    post({ t: "changed" });
-    if (f.media && f.id) await previews(r.file, f.id, f.version, f.media).catch(() => {});
   } catch (e) {
-    if (e instanceof Stopped) {
+    if (e instanceof Stopped || r.wanted === "cancel") {
       if (r.upload) {
         try {
           core.call({ op: "uploadCancel", upload: r.upload });
@@ -305,7 +501,7 @@ async function runUpload(r: Running) {
           // The session expires at the service by itself.
         }
       }
-      post({ t: "saved", job: r.job.id, data: null, name: "", size: 0, mtimeMs: 0 });
+      post({ t: "saved", job: r.job.id, data: null });
       jobs.delete(r.job.id);
       report(r, "canceled", "Nothing was published.");
       return;
@@ -316,10 +512,7 @@ async function runUpload(r: Running) {
     else if (/source changed/.test(m)) report(r, "blocked", m.replace(/^.*source changed/, "Source changed"));
     else if (/quotaExceeded/.test(m)) report(r, "blocked", "The vault's quota is full.");
     else if (e instanceof Refused && e.status === 401) report(r, "blocked", "The account session ended; sign in again.");
-    else if (/unreachable|no answer/.test(m)) report(r, "blocked", "The service is unreachable; try again.");
     else report(r, "failed", m);
-  } finally {
-    uploads.give();
   }
 }
 
@@ -342,6 +535,9 @@ async function previews(file: Blob, item: string, version: string, media: string
           const canvas = new OffscreenCanvas(w, h);
           const g = canvas.getContext("2d")!;
           g.imageSmoothingQuality = "high";
+          // JPEG has no transparency, which would turn black.
+          g.fillStyle = "#fff";
+          g.fillRect(0, 0, w, h);
           g.drawImage(picture, 0, 0, w, h);
           // A new encoding carries no EXIF and no position.
           const blob = await canvas.convertToBlob({ type: "image/jpeg", quality: 0.82 });
@@ -357,7 +553,7 @@ async function previews(file: Blob, item: string, version: string, media: string
           at += p.length;
         }
         core.callWith({ op: "publishPreviews", id: item, version, items }, all);
-        post({ t: "changed" });
+        post({ t: "previews", version });
         return;
       }
     } catch {
@@ -385,9 +581,19 @@ function remember(key: string, bytes: Uint8Array) {
   }
 }
 
-async function readSegment(item: string, version: string, index: number, signal?: AbortSignal, copy = false) {
+/** Opens what the storage sent. It is damaged when it does not open. */
+function opened(req: Record<string, unknown>, object: Uint8Array) {
+  try {
+    return core.callWith(req, object).data;
+  } catch (e) {
+    if (["access", "missing"].includes((e as DriveError).kind)) throw e;
+    throw new Damaged(`a part of the file is damaged in the storage: ${(e as Error).message}`);
+  }
+}
+
+async function readSegment(item: string, version: string, index: number, signal?: AbortSignal, copy = false, fresh = false) {
   const key = `${copy ? "copy/" : ""}${version}/${index}`;
-  const hit = cache.get(key);
+  const hit = !fresh && cache.get(key);
   if (hit) {
     remember(key, hit);
     return hit;
@@ -396,10 +602,12 @@ async function readSegment(item: string, version: string, index: number, signal?
     try {
       const s = core.call({ op: copy ? "pieceRequest" : "segmentRequest", id: item, version, index });
       const object = await exchange(s, null, signal);
-      const { data } = core.callWith({ op: copy ? "pieceOpen" : "segmentOpen", id: item, version, index }, object);
-      remember(key, data);
+      const data = opened({ op: copy ? "pieceOpen" : "segmentOpen", id: item, version, index }, object);
+      if (!fresh) remember(key, data);
       return data;
     } catch (e) {
+      if (e instanceof Refused && e.code === "objectMissing")
+        throw new Damaged("the storage no longer has a part of this file");
       if (signal?.aborted || !transient(e) || attempt >= 4) throw e;
       await pause(500 * 2 ** attempt);
     }
@@ -434,7 +642,7 @@ async function sidecar(item: string, version: string, role: string, signal: Abor
     // Its maker lost the right to it, or the copy is damaged.
     await c!.delete(name);
   }
-  await fetches.take();
+  if (!(await fetches.take(signal))) throw new DOMException("aborted", "AbortError");
   let list: Uint8Array;
   try {
     if (signal.aborted) throw new DOMException("aborted", "AbortError");
@@ -450,13 +658,13 @@ async function sidecar(item: string, version: string, role: string, signal: Abor
 
 /** Asks for the head beside the core, which works only when it moved. */
 async function refresh() {
-  const head = await exchange(core.call({ op: "headRequest" }), null);
+  const head = await control(core.call({ op: "headRequest" }));
   const { ok } = core.callWith({ op: "headSame" }, head);
   return ok.same ? { head: ok.head, changed: false } : core.call({ op: "refresh" });
 }
 
 async function coverage() {
-  const answer = await exchange(core.call({ op: "coverageRequest" }), null);
+  const answer = await control(core.call({ op: "coverageRequest" }));
   return JSON.parse(new TextDecoder().decode(answer));
 }
 
@@ -466,12 +674,12 @@ async function copyPlan(item: string, version: string, signal: AbortSignal) {
   return { ok: core.callWith({ op: "proxyPlan", id: item, version }, list).ok };
 }
 
-/** Reads the whole version back and compares its whole-file digest. */
+/** Reads the whole version back from the storage and compares its whole-file digest. */
 async function verify(item: string, version: string) {
   const plan = core.call({ op: "readPlan", id: item, version });
   const digest = core.call({ op: "verifyStart" }).verify;
   for (let i = 0; i < plan.segments.length; i++) {
-    const bytes = await readSegment(item, version, i);
+    const bytes = await readSegment(item, version, i, undefined, false, true);
     core.callWith({ op: "verifyUpdate", verify: digest }, bytes);
   }
   const end = core.call({ op: "verifyFinish", verify: digest, id: item, version });
@@ -481,12 +689,13 @@ async function verify(item: string, version: string) {
 // -- messages ------------------------------------------------------------------------
 
 function errorOf(e: unknown) {
-  const kind =
-    e instanceof Refused
+  const kind = away(e)
+    ? "network"
+    : e instanceof Refused
       ? e.status === 401 || e.status === 403
         ? "authentication"
         : "access"
-      : ((e as DriveError).kind ?? (e instanceof TypeError ? "access" : "error"));
+      : ((e as DriveError).kind ?? "error");
   return { kind, message: (e as Error).message ?? String(e) };
 }
 
@@ -531,6 +740,7 @@ self.onmessage = async (event: MessageEvent<ToWorker>) => {
         next: 0,
         confirmed: new Set(),
         wanted: "run",
+        unsent: new Map(),
         wake: [],
         abort: new AbortController(),
         started: 0,
@@ -549,24 +759,26 @@ self.onmessage = async (event: MessageEvent<ToWorker>) => {
       const stuck = r.job.state === "blocked" || r.job.state === "failed";
       r.wanted = m.t === "resume" ? "run" : m.t;
       if (m.t === "resume" && m.collision) r.collision = m.collision;
-      if (m.t !== "resume") {
-        r.abort.abort();
-        r.abort = new AbortController();
-      }
+      if (m.t !== "resume") halt(r);
+      if (m.t === "pause" && !stuck && r.job.state !== "publishing") paused(r);
       for (const w of r.wake.splice(0)) w();
       if (stuck && m.t !== "pause") {
         // The core hashes the file once in order, so a stuck upload starts
         // again from its saved state and keeps every receipt.
-        if (!r.sealed) {
+        if (!r.sealed && m.t === "resume") {
           r.upload = undefined;
           r.next = 0;
           r.confirmed.clear();
+          r.unsent.clear();
           r.job.done = 0;
         }
         void runUpload(r);
       }
       return;
     }
+    case "nudge":
+      for (const r of jobs.values()) if (r.job.state === "waitingForNetwork") for (const w of r.wake.splice(0)) w();
+      return;
     case "limit":
       limit = m.bytesPerSecond;
       return;
@@ -586,4 +798,7 @@ self.onmessage = async (event: MessageEvent<ToWorker>) => {
   }
 };
 
-loading.then(() => post({ t: "ready" }));
+loading.then(
+  () => post({ t: "ready" }),
+  () => post({ t: "dead" }),
+);

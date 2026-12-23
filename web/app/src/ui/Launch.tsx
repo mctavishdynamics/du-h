@@ -352,6 +352,7 @@ export function Unlock() {
   const [error, setError] = createSignal("");
   const [forget, setForget] = createSignal(false);
   const [label, setLabel] = createSignal("");
+  const [typed, setTyped] = createSignal("");
   void device.get().then((d) => setLabel(d?.label ?? ""));
   return (
     <Card title="Unlock">
@@ -388,9 +389,13 @@ export function Unlock() {
           Remove this device from the browser and pair it again from an owner device. If this browser is your only
           device, keep it: without another device or the recovery kit, the files are lost.
         </p>
+        <label class="field">
+          <span>Type <b>{label()}</b> to remove it</span>
+          <input class="input" autocomplete="off" spellcheck={false} value={typed()} onInput={(e) => setTyped(e.currentTarget.value)} />
+        </label>
         <div class="actions">
           <button class="btn" onClick={() => setForget(false)}>Keep it</button>
-          <button class="btn danger" onClick={() => void forgetDevice()}>Remove this device from the browser</button>
+          <button class="btn danger" disabled={!label() || typed().trim() !== label().trim()} onClick={() => void forgetDevice()}>Remove this device from the browser</button>
         </div>
       </Show>
     </Card>
@@ -410,6 +415,12 @@ export function Launch() {
         <Card title="The service is unreachable">
           <p class="dim">No answer from {location.host}. Your files are not affected.</p>
           <div class="actions"><button class="btn primary" onClick={() => void start()}>Try again</button></div>
+        </Card>
+      </Match>
+      <Match when={phase() === "updated"}>
+        <Card title="The app was updated">
+          <p class="dim">This page is from an earlier version whose files are gone. Your files and the keys in this browser are not affected.</p>
+          <div class="actions"><button class="btn primary" onClick={() => location.reload()}>Reload</button></div>
         </Card>
       </Match>
       <Match when={phase() === "signin"}>
