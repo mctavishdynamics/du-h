@@ -34,6 +34,8 @@ pub fn open_source(path: &AccessPath) -> Result<Box<dyn Source>, String> {
             } else {
                 Addressing::Path
             },
+            // The check runs again later; it does not hold up the client.
+            patience: std::time::Duration::from_secs(15),
             keys: match (&path.access_key, &path.secret_key) {
                 (Some(a), Some(s)) => Some(StaticKeys {
                     access_key: a.clone(),

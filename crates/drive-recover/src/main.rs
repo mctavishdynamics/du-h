@@ -51,6 +51,9 @@ struct Common {
     /// read-only credentials.
     #[arg(long, default_value = "default")]
     profile: String,
+    /// How long to try again when the storage does not answer, in seconds.
+    #[arg(long, value_name = "SECONDS", default_value_t = 600)]
+    retry_seconds: u64,
     /// Put the bucket in the host name instead of the path.
     #[arg(long)]
     virtual_hosted: bool,
@@ -89,6 +92,7 @@ impl Common {
                     drive_recover::s3::Addressing::Path
                 },
                 keys: None,
+                patience: std::time::Duration::from_secs(self.retry_seconds),
             },
         }
     }
@@ -211,6 +215,7 @@ fn run(command: Command) -> i32 {
         }
     };
     let base = std::mem::take(&mut opened.outcomes);
+    drive_recover::print_skipped_operations(&opened, matches!(command, Command::Inspect { .. }));
     match command {
         Command::Inspect { .. } => {
             drive_recover::inspect(&opened);
