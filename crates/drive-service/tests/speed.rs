@@ -166,11 +166,13 @@ fn find_records(root: &std::path::Path) -> std::path::PathBuf {
     panic!("no records below {}", root.display());
 }
 
-/// Prints how long a vault with 243 files takes, without a network.
+/// Prints how long a vault with DRIVE_FILES files takes, 243 if that is not
+/// set, without a network.
 /// `cargo test -p drive-service --test speed -- --ignored --nocapture`
 #[test]
 #[ignore = "a measurement"]
-fn times_of_a_vault_with_243_files() {
+fn times_of_a_vault_with_many_files() {
+    let files: usize = std::env::var("DRIVE_FILES").map_or(243, |n| n.parse().unwrap());
     let Some(w) = World::new() else { return };
     let (mut s, _kit, _) = new_vault(&w);
     let took = |what: &str, f: &mut dyn FnMut()| {
@@ -178,11 +180,15 @@ fn times_of_a_vault_with_243_files() {
         f();
         println!("{what}: {:.0} ms", t.elapsed().as_secs_f64() * 1e3);
     };
-    took("243 uploads", &mut || {
-        for i in 0..243 {
-            add_file(&mut s, &format!("file {i}.txt"), &sample(3000, "x"));
-        }
-    });
+    // In parts, to show whether one costs more in a larger vault.
+    for from in (0..files).step_by(100) {
+        let to = files.min(from + 100);
+        took(&format!("uploads {from} to {to}"), &mut || {
+            for i in from..to {
+                add_file(&mut s, &format!("file {i}.txt"), &sample(3000, "x"));
+            }
+        });
+    }
     took("open", &mut || drop(open(&w, &s, Arc::default())));
     took("refresh", &mut || s.reload().unwrap());
     took("new folder", &mut || {

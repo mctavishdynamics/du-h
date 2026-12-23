@@ -1,0 +1,1760 @@
+{
+ "F1-01": {
+  "is": "same",
+  "as": "F4-01",
+  "area": "keys"
+ },
+ "F1-02": {
+  "is": "same",
+  "as": "F4-01",
+  "area": "keys"
+ },
+ "F1-03": {
+  "is": "same",
+  "as": "F4-14",
+  "area": "keys"
+ },
+ "F1-04": {
+  "is": "open",
+  "area": "web"
+ },
+ "F1-05": {
+  "is": "open",
+  "area": "web"
+ },
+ "F1-06": {
+  "is": "same",
+  "as": "F4-16",
+  "area": "keys"
+ },
+ "F1-07": {
+  "is": "open",
+  "area": "web"
+ },
+ "F1-08": {
+  "is": "open",
+  "area": "daemon"
+ },
+ "F1-09": {
+  "is": "open",
+  "area": "web"
+ },
+ "F1-10": {
+  "is": "open",
+  "area": "web"
+ },
+ "F1-11": {
+  "is": "same",
+  "as": "F7-35",
+  "area": "web"
+ },
+ "F1-12": {
+  "is": "same",
+  "as": "F5-19",
+  "area": "daemon"
+ },
+ "F1-13": {
+  "is": "same",
+  "as": "F5-30",
+  "area": "daemon"
+ },
+ "F1-14": {
+  "is": "open",
+  "area": "daemon"
+ },
+ "F1-15": {
+  "is": "open",
+  "area": "web"
+ },
+ "F1-16": {
+  "is": "open",
+  "area": "daemon"
+ },
+ "F1-17": {
+  "is": "same",
+  "as": "F5-31",
+  "area": "daemon"
+ },
+ "F1-18": {
+  "is": "open",
+  "area": "service"
+ },
+ "F1-19": {
+  "is": "same",
+  "as": "F9-13",
+  "area": "service"
+ },
+ "F1-20": {
+  "is": "same",
+  "as": "F7-34",
+  "area": "web"
+ },
+ "F1-21": {
+  "is": "open",
+  "area": "web"
+ },
+ "F1-22": {
+  "is": "open",
+  "area": "daemon"
+ },
+ "F1-23": {
+  "is": "open",
+  "area": "daemon"
+ },
+ "F1-24": {
+  "is": "same",
+  "as": "F6-04",
+  "area": "readers"
+ },
+ "F1-25": {
+  "is": "open",
+  "area": "web"
+ },
+ "F1-26": {
+  "is": "open",
+  "area": "desktop"
+ },
+ "F1-27": {
+  "is": "same",
+  "as": "F4-15",
+  "area": "keys"
+ },
+ "F1-28": {
+  "is": "same",
+  "as": "F4-07",
+  "area": "keys"
+ },
+ "F1-29": {
+  "is": "same",
+  "as": "F8-62",
+  "area": "desktop"
+ },
+ "F1-30": {
+  "is": "open",
+  "area": "daemon"
+ },
+ "F1-31": {
+  "is": "same",
+  "as": "F8-41",
+  "area": "desktop"
+ },
+ "F1-32": {
+  "is": "open",
+  "area": "web"
+ },
+ "F1-33": {
+  "is": "open",
+  "area": "daemon"
+ },
+ "F1-34": {
+  "is": "same",
+  "as": "F4-26",
+  "area": "keys"
+ },
+ "F1-35": {
+  "is": "same",
+  "as": "F7-30",
+  "area": "web"
+ },
+ "F1-36": {
+  "is": "open",
+  "area": "web"
+ },
+ "F1-37": {
+  "is": "open",
+  "area": "web"
+ },
+ "F1-38": {
+  "is": "open",
+  "area": "ops"
+ },
+ "F1-39": {
+  "is": "same",
+  "as": "F7-44",
+  "area": "web"
+ },
+ "F1-40": {
+  "is": "open",
+  "area": "ops"
+ },
+ "F1-41": {
+  "is": "same",
+  "as": "F9-44",
+  "area": "ops"
+ },
+ "F1-42": {
+  "is": "open",
+  "area": "keys"
+ },
+ "F1-43": {
+  "is": "same",
+  "as": "F7-68",
+  "area": "ops"
+ },
+ "F1-44": {
+  "is": "open",
+  "area": "ops"
+ },
+ "F1-45": {
+  "is": "open",
+  "area": "ops"
+ },
+ "F1-46": {
+  "is": "open",
+  "area": "service"
+ },
+ "F1-47": {
+  "is": "open",
+  "area": "ops"
+ },
+ "F1-48": {
+  "is": "open",
+  "area": "ops"
+ },
+ "F1-49": {
+  "is": "open",
+  "area": "ops"
+ },
+ "F1-50": {
+  "is": "open",
+  "area": "ops"
+ },
+ "F2-01": {
+  "is": "open",
+  "area": "service"
+ },
+ "F2-02": {
+  "is": "open",
+  "area": "service"
+ },
+ "F2-03": {
+  "is": "same",
+  "as": "F3-19",
+  "area": "service"
+ },
+ "F2-04": {
+  "is": "open",
+  "area": "service"
+ },
+ "F2-05": {
+  "is": "open",
+  "area": "service"
+ },
+ "F2-06": {
+  "is": "same",
+  "as": "F3-03",
+  "area": "service"
+ },
+ "F2-07": {
+  "is": "same",
+  "as": "F3-04",
+  "area": "service"
+ },
+ "F2-08": {
+  "is": "open",
+  "area": "service"
+ },
+ "F2-09": {
+  "is": "open",
+  "area": "service"
+ },
+ "F2-10": {
+  "is": "open",
+  "area": "service"
+ },
+ "F2-11": {
+  "is": "open",
+  "area": "service"
+ },
+ "F2-12": {
+  "is": "open",
+  "area": "service"
+ },
+ "F2-13": {
+  "is": "open",
+  "area": "service"
+ },
+ "F2-14": {
+  "is": "open",
+  "area": "service"
+ },
+ "F2-15": {
+  "is": "open",
+  "area": "service"
+ },
+ "F2-16": {
+  "is": "same",
+  "as": "F3-05",
+  "area": "service"
+ },
+ "F2-17": {
+  "is": "same",
+  "as": "F9-10",
+  "area": "service"
+ },
+ "F2-18": {
+  "is": "same",
+  "as": "F9-11",
+  "area": "service"
+ },
+ "F2-19": {
+  "is": "same",
+  "as": "F9-13",
+  "area": "service"
+ },
+ "F2-20": {
+  "is": "open",
+  "area": "service"
+ },
+ "F2-21": {
+  "is": "open",
+  "area": "service"
+ },
+ "F2-22": {
+  "is": "open",
+  "area": "service"
+ },
+ "F2-23": {
+  "is": "same",
+  "as": "F3-11",
+  "area": "service"
+ },
+ "F2-24": {
+  "is": "open",
+  "area": "service"
+ },
+ "F2-25": {
+  "is": "open",
+  "area": "service"
+ },
+ "F2-26": {
+  "is": "open",
+  "area": "service"
+ },
+ "F2-27": {
+  "is": "open",
+  "area": "service"
+ },
+ "F2-28": {
+  "is": "open",
+  "area": "service"
+ },
+ "F2-29": {
+  "is": "open",
+  "area": "service"
+ },
+ "F2-30": {
+  "is": "open",
+  "area": "service"
+ },
+ "F2-31": {
+  "is": "open",
+  "area": "service"
+ },
+ "F2-32": {
+  "is": "open",
+  "area": "service"
+ },
+ "F2-33": {
+  "is": "open",
+  "area": "service"
+ },
+ "F2-34": {
+  "is": "open",
+  "area": "service"
+ },
+ "F3-01": {
+  "is": "open",
+  "area": "service"
+ },
+ "F3-02": {
+  "is": "open",
+  "area": "service"
+ },
+ "F3-03": {
+  "is": "open",
+  "area": "service"
+ },
+ "F3-04": {
+  "is": "open",
+  "area": "service"
+ },
+ "F3-05": {
+  "is": "open",
+  "area": "service"
+ },
+ "F3-06": {
+  "is": "open",
+  "area": "service"
+ },
+ "F3-07": {
+  "is": "open",
+  "area": "service"
+ },
+ "F3-08": {
+  "is": "open",
+  "area": "service"
+ },
+ "F3-09": {
+  "is": "same",
+  "as": "F9-13",
+  "area": "service"
+ },
+ "F3-10": {
+  "is": "open",
+  "area": "service"
+ },
+ "F3-11": {
+  "is": "open",
+  "area": "service"
+ },
+ "F3-12": {
+  "is": "open",
+  "area": "daemon"
+ },
+ "F3-13": {
+  "is": "open",
+  "area": "service"
+ },
+ "F3-14": {
+  "is": "open",
+  "area": "service"
+ },
+ "F3-15": {
+  "is": "open",
+  "area": "service"
+ },
+ "F3-16": {
+  "is": "open",
+  "area": "service"
+ },
+ "F3-17": {
+  "is": "open",
+  "area": "service"
+ },
+ "F3-18": {
+  "is": "open",
+  "area": "service"
+ },
+ "F3-19": {
+  "is": "open",
+  "area": "service"
+ },
+ "F3-20": {
+  "is": "same",
+  "as": "F9-10",
+  "area": "service"
+ },
+ "F3-21": {
+  "is": "open",
+  "area": "service"
+ },
+ "F3-22": {
+  "is": "open",
+  "area": "service"
+ },
+ "F3-23": {
+  "is": "open",
+  "area": "service"
+ },
+ "F3-24": {
+  "is": "open",
+  "area": "service"
+ },
+ "F3-25": {
+  "is": "open",
+  "area": "service"
+ },
+ "F3-26": {
+  "is": "open",
+  "area": "service"
+ },
+ "F3-27": {
+  "is": "open",
+  "area": "service"
+ },
+ "F3-28": {
+  "is": "open",
+  "area": "service"
+ },
+ "F4-01": {
+  "is": "open",
+  "area": "keys"
+ },
+ "F4-02": {
+  "is": "open",
+  "area": "keys"
+ },
+ "F4-03": {
+  "is": "open",
+  "area": "keys"
+ },
+ "F4-04": {
+  "is": "open",
+  "area": "keys"
+ },
+ "F4-05": {
+  "is": "open",
+  "area": "keys"
+ },
+ "F4-06": {
+  "is": "open",
+  "area": "keys"
+ },
+ "F4-07": {
+  "is": "open",
+  "area": "keys"
+ },
+ "F4-08": {
+  "is": "open",
+  "area": "readers"
+ },
+ "F4-09": {
+  "is": "open",
+  "area": "readers"
+ },
+ "F4-10": {
+  "is": "open",
+  "area": "readers"
+ },
+ "F4-11": {
+  "is": "open",
+  "area": "readers"
+ },
+ "F4-12": {
+  "is": "open",
+  "area": "keys"
+ },
+ "F4-13": {
+  "is": "open",
+  "area": "keys"
+ },
+ "F4-14": {
+  "is": "open",
+  "area": "keys"
+ },
+ "F4-15": {
+  "is": "open",
+  "area": "keys"
+ },
+ "F4-16": {
+  "is": "open",
+  "area": "keys"
+ },
+ "F4-17": {
+  "is": "open",
+  "area": "keys"
+ },
+ "F4-18": {
+  "is": "open",
+  "area": "keys"
+ },
+ "F4-19": {
+  "is": "open",
+  "area": "readers"
+ },
+ "F4-20": {
+  "is": "open",
+  "area": "keys"
+ },
+ "F4-21": {
+  "is": "open",
+  "area": "keys"
+ },
+ "F4-22": {
+  "is": "open",
+  "area": "keys"
+ },
+ "F4-23": {
+  "is": "open",
+  "area": "keys"
+ },
+ "F4-24": {
+  "is": "open",
+  "area": "readers"
+ },
+ "F4-25": {
+  "is": "open",
+  "area": "keys"
+ },
+ "F4-26": {
+  "is": "open",
+  "area": "keys"
+ },
+ "F4-27": {
+  "is": "open",
+  "area": "readers"
+ },
+ "F4-28": {
+  "is": "open",
+  "area": "keys"
+ },
+ "F4-29": {
+  "is": "open",
+  "area": "keys"
+ },
+ "F4-30": {
+  "is": "open",
+  "area": "keys"
+ },
+ "F4-31": {
+  "is": "open",
+  "area": "keys"
+ },
+ "F5-01": {
+  "is": "open",
+  "area": "daemon"
+ },
+ "F5-02": {
+  "is": "open",
+  "area": "daemon"
+ },
+ "F5-03": {
+  "is": "open",
+  "area": "daemon"
+ },
+ "F5-04": {
+  "is": "open",
+  "area": "daemon"
+ },
+ "F5-05": {
+  "is": "open",
+  "area": "daemon"
+ },
+ "F5-06": {
+  "is": "open",
+  "area": "daemon"
+ },
+ "F5-07": {
+  "is": "open",
+  "area": "daemon"
+ },
+ "F5-08": {
+  "is": "open",
+  "area": "daemon"
+ },
+ "F5-09": {
+  "is": "open",
+  "area": "daemon"
+ },
+ "F5-10": {
+  "is": "open",
+  "area": "daemon"
+ },
+ "F5-11": {
+  "is": "open",
+  "area": "daemon"
+ },
+ "F5-12": {
+  "is": "open",
+  "area": "daemon"
+ },
+ "F5-13": {
+  "is": "open",
+  "area": "daemon"
+ },
+ "F5-14": {
+  "is": "open",
+  "area": "daemon"
+ },
+ "F5-15": {
+  "is": "open",
+  "area": "daemon"
+ },
+ "F5-16": {
+  "is": "open",
+  "area": "daemon"
+ },
+ "F5-17": {
+  "is": "open",
+  "area": "daemon"
+ },
+ "F5-18": {
+  "is": "open",
+  "area": "daemon"
+ },
+ "F5-19": {
+  "is": "open",
+  "area": "daemon"
+ },
+ "F5-20": {
+  "is": "open",
+  "area": "daemon"
+ },
+ "F5-21": {
+  "is": "open",
+  "area": "daemon"
+ },
+ "F5-22": {
+  "is": "open",
+  "area": "daemon"
+ },
+ "F5-23": {
+  "is": "open",
+  "area": "daemon"
+ },
+ "F5-24": {
+  "is": "open",
+  "area": "daemon"
+ },
+ "F5-25": {
+  "is": "open",
+  "area": "daemon"
+ },
+ "F5-26": {
+  "is": "open",
+  "area": "daemon"
+ },
+ "F5-27": {
+  "is": "open",
+  "area": "daemon"
+ },
+ "F5-28": {
+  "is": "open",
+  "area": "daemon"
+ },
+ "F5-29": {
+  "is": "open",
+  "area": "daemon"
+ },
+ "F5-30": {
+  "is": "open",
+  "area": "daemon"
+ },
+ "F5-31": {
+  "is": "open",
+  "area": "daemon"
+ },
+ "F5-32": {
+  "is": "open",
+  "area": "daemon"
+ },
+ "F5-33": {
+  "is": "open",
+  "area": "daemon"
+ },
+ "F5-34": {
+  "is": "open",
+  "area": "daemon"
+ },
+ "F5-35": {
+  "is": "open",
+  "area": "daemon"
+ },
+ "F5-36": {
+  "is": "open",
+  "area": "daemon"
+ },
+ "F5-37": {
+  "is": "open",
+  "area": "daemon"
+ },
+ "F5-38": {
+  "is": "open",
+  "area": "daemon"
+ },
+ "F5-39": {
+  "is": "open",
+  "area": "daemon"
+ },
+ "F5-40": {
+  "is": "open",
+  "area": "daemon"
+ },
+ "F5-41": {
+  "is": "open",
+  "area": "daemon"
+ },
+ "F5-42": {
+  "is": "open",
+  "area": "daemon"
+ },
+ "F5-43": {
+  "is": "open",
+  "area": "daemon"
+ },
+ "F5-44": {
+  "is": "open",
+  "area": "daemon"
+ },
+ "F5-45": {
+  "is": "open",
+  "area": "daemon"
+ },
+ "F5-46": {
+  "is": "open",
+  "area": "daemon"
+ },
+ "F6-01": {
+  "is": "open",
+  "area": "readers"
+ },
+ "F6-02": {
+  "is": "open",
+  "area": "readers"
+ },
+ "F6-03": {
+  "is": "open",
+  "area": "readers"
+ },
+ "F6-04": {
+  "is": "open",
+  "area": "readers"
+ },
+ "F6-05": {
+  "is": "open",
+  "area": "readers"
+ },
+ "F6-06": {
+  "is": "open",
+  "area": "readers"
+ },
+ "F6-07": {
+  "is": "open",
+  "area": "readers"
+ },
+ "F6-08": {
+  "is": "open",
+  "area": "readers"
+ },
+ "F6-09": {
+  "is": "open",
+  "area": "readers"
+ },
+ "F6-10": {
+  "is": "open",
+  "area": "readers"
+ },
+ "F6-11": {
+  "is": "open",
+  "area": "readers"
+ },
+ "F6-12": {
+  "is": "open",
+  "area": "readers"
+ },
+ "F6-13": {
+  "is": "open",
+  "area": "readers"
+ },
+ "F6-14": {
+  "is": "open",
+  "area": "readers"
+ },
+ "F6-15": {
+  "is": "open",
+  "area": "readers"
+ },
+ "F6-16": {
+  "is": "open",
+  "area": "readers"
+ },
+ "F6-17": {
+  "is": "open",
+  "area": "readers"
+ },
+ "F6-18": {
+  "is": "open",
+  "area": "readers"
+ },
+ "F6-19": {
+  "is": "open",
+  "area": "readers"
+ },
+ "F6-20": {
+  "is": "open",
+  "area": "readers"
+ },
+ "F6-21": {
+  "is": "open",
+  "area": "readers"
+ },
+ "F6-22": {
+  "is": "open",
+  "area": "readers"
+ },
+ "F6-23": {
+  "is": "open",
+  "area": "readers"
+ },
+ "F6-24": {
+  "is": "open",
+  "area": "readers"
+ },
+ "F6-25": {
+  "is": "same",
+  "as": "F4-08",
+  "area": "readers"
+ },
+ "F6-26": {
+  "is": "same",
+  "as": "F4-10",
+  "area": "readers"
+ },
+ "F6-27": {
+  "is": "same",
+  "as": "F4-19",
+  "area": "readers"
+ },
+ "F6-28": {
+  "is": "open",
+  "area": "readers"
+ },
+ "F6-29": {
+  "is": "open",
+  "area": "readers"
+ },
+ "F6-30": {
+  "is": "open",
+  "area": "readers"
+ },
+ "F6-31": {
+  "is": "open",
+  "area": "readers"
+ },
+ "F6-32": {
+  "is": "open",
+  "area": "readers"
+ },
+ "F6-33": {
+  "is": "open",
+  "area": "readers"
+ },
+ "F6-34": {
+  "is": "open",
+  "area": "readers"
+ },
+ "F6-35": {
+  "is": "open",
+  "area": "readers"
+ },
+ "F6-36": {
+  "is": "open",
+  "area": "readers"
+ },
+ "F6-37": {
+  "is": "open",
+  "area": "readers"
+ },
+ "F6-38": {
+  "is": "open",
+  "area": "readers"
+ },
+ "F6-39": {
+  "is": "open",
+  "area": "readers"
+ },
+ "F6-40": {
+  "is": "open",
+  "area": "readers"
+ },
+ "F6-41": {
+  "is": "open",
+  "area": "readers"
+ },
+ "F6-42": {
+  "is": "open",
+  "area": "readers"
+ },
+ "F6-43": {
+  "is": "open",
+  "area": "readers"
+ },
+ "F6-44": {
+  "is": "open",
+  "area": "readers"
+ },
+ "F7-01": {
+  "is": "open",
+  "area": "web"
+ },
+ "F7-02": {
+  "is": "open",
+  "area": "web"
+ },
+ "F7-03": {
+  "is": "open",
+  "area": "web"
+ },
+ "F7-04": {
+  "is": "open",
+  "area": "web"
+ },
+ "F7-05": {
+  "is": "open",
+  "area": "web"
+ },
+ "F7-06": {
+  "is": "open",
+  "area": "web"
+ },
+ "F7-07": {
+  "is": "open",
+  "area": "web"
+ },
+ "F7-08": {
+  "is": "open",
+  "area": "web"
+ },
+ "F7-09": {
+  "is": "open",
+  "area": "web"
+ },
+ "F7-10": {
+  "is": "open",
+  "area": "web"
+ },
+ "F7-11": {
+  "is": "open",
+  "area": "web"
+ },
+ "F7-12": {
+  "is": "open",
+  "area": "web"
+ },
+ "F7-13": {
+  "is": "open",
+  "area": "web"
+ },
+ "F7-14": {
+  "is": "open",
+  "area": "web"
+ },
+ "F7-15": {
+  "is": "open",
+  "area": "web"
+ },
+ "F7-16": {
+  "is": "open",
+  "area": "web"
+ },
+ "F7-17": {
+  "is": "open",
+  "area": "web"
+ },
+ "F7-18": {
+  "is": "open",
+  "area": "web"
+ },
+ "F7-19": {
+  "is": "open",
+  "area": "web"
+ },
+ "F7-20": {
+  "is": "open",
+  "area": "web"
+ },
+ "F7-21": {
+  "is": "open",
+  "area": "web"
+ },
+ "F7-22": {
+  "is": "open",
+  "area": "web"
+ },
+ "F7-23": {
+  "is": "open",
+  "area": "web"
+ },
+ "F7-24": {
+  "is": "open",
+  "area": "web"
+ },
+ "F7-25": {
+  "is": "open",
+  "area": "web"
+ },
+ "F7-26": {
+  "is": "open",
+  "area": "web"
+ },
+ "F7-27": {
+  "is": "open",
+  "area": "web"
+ },
+ "F7-28": {
+  "is": "open",
+  "area": "web"
+ },
+ "F7-29": {
+  "is": "open",
+  "area": "web"
+ },
+ "F7-30": {
+  "is": "open",
+  "area": "web"
+ },
+ "F7-31": {
+  "is": "open",
+  "area": "web"
+ },
+ "F7-32": {
+  "is": "open",
+  "area": "web"
+ },
+ "F7-33": {
+  "is": "open",
+  "area": "web"
+ },
+ "F7-34": {
+  "is": "open",
+  "area": "web"
+ },
+ "F7-35": {
+  "is": "open",
+  "area": "web"
+ },
+ "F7-36": {
+  "is": "open",
+  "area": "web"
+ },
+ "F7-37": {
+  "is": "open",
+  "area": "web"
+ },
+ "F7-38": {
+  "is": "open",
+  "area": "web"
+ },
+ "F7-39": {
+  "is": "open",
+  "area": "web"
+ },
+ "F7-40": {
+  "is": "open",
+  "area": "web"
+ },
+ "F7-41": {
+  "is": "open",
+  "area": "web"
+ },
+ "F7-42": {
+  "is": "same",
+  "as": "F4-28",
+  "area": "keys"
+ },
+ "F7-43": {
+  "is": "open",
+  "area": "web"
+ },
+ "F7-44": {
+  "is": "open",
+  "area": "web"
+ },
+ "F7-45": {
+  "is": "open",
+  "area": "web"
+ },
+ "F7-46": {
+  "is": "open",
+  "area": "web"
+ },
+ "F7-47": {
+  "is": "open",
+  "area": "web"
+ },
+ "F7-48": {
+  "is": "open",
+  "area": "web"
+ },
+ "F7-49": {
+  "is": "open",
+  "area": "web"
+ },
+ "F7-50": {
+  "is": "open",
+  "area": "web"
+ },
+ "F7-51": {
+  "is": "open",
+  "area": "web"
+ },
+ "F7-52": {
+  "is": "open",
+  "area": "web"
+ },
+ "F7-53": {
+  "is": "open",
+  "area": "web"
+ },
+ "F7-54": {
+  "is": "open",
+  "area": "web"
+ },
+ "F7-55": {
+  "is": "open",
+  "area": "web"
+ },
+ "F7-56": {
+  "is": "open",
+  "area": "web"
+ },
+ "F7-57": {
+  "is": "open",
+  "area": "web"
+ },
+ "F7-58": {
+  "is": "open",
+  "area": "web"
+ },
+ "F7-59": {
+  "is": "open",
+  "area": "web"
+ },
+ "F7-60": {
+  "is": "same",
+  "as": "F1-10",
+  "area": "web"
+ },
+ "F7-61": {
+  "is": "open",
+  "area": "web"
+ },
+ "F7-62": {
+  "is": "open",
+  "area": "web"
+ },
+ "F7-63": {
+  "is": "open",
+  "area": "web"
+ },
+ "F7-64": {
+  "is": "open",
+  "area": "web"
+ },
+ "F7-65": {
+  "is": "open",
+  "area": "web"
+ },
+ "F7-66": {
+  "is": "open",
+  "area": "web"
+ },
+ "F7-67": {
+  "is": "same",
+  "as": "F9-43",
+  "area": "ops"
+ },
+ "F7-68": {
+  "is": "open",
+  "area": "ops"
+ },
+ "F8-01": {
+  "is": "open",
+  "area": "desktop"
+ },
+ "F8-02": {
+  "is": "open",
+  "area": "desktop"
+ },
+ "F8-03": {
+  "is": "open",
+  "area": "desktop"
+ },
+ "F8-04": {
+  "is": "open",
+  "area": "desktop"
+ },
+ "F8-05": {
+  "is": "open",
+  "area": "desktop"
+ },
+ "F8-06": {
+  "is": "open",
+  "area": "desktop"
+ },
+ "F8-07": {
+  "is": "open",
+  "area": "desktop"
+ },
+ "F8-08": {
+  "is": "open",
+  "area": "desktop"
+ },
+ "F8-09": {
+  "is": "open",
+  "area": "desktop"
+ },
+ "F8-10": {
+  "is": "open",
+  "area": "desktop"
+ },
+ "F8-11": {
+  "is": "open",
+  "area": "desktop"
+ },
+ "F8-12": {
+  "is": "open",
+  "area": "desktop"
+ },
+ "F8-13": {
+  "is": "open",
+  "area": "desktop"
+ },
+ "F8-14": {
+  "is": "open",
+  "area": "desktop"
+ },
+ "F8-15": {
+  "is": "open",
+  "area": "desktop"
+ },
+ "F8-16": {
+  "is": "open",
+  "area": "desktop"
+ },
+ "F8-17": {
+  "is": "open",
+  "area": "desktop"
+ },
+ "F8-18": {
+  "is": "open",
+  "area": "desktop"
+ },
+ "F8-19": {
+  "is": "open",
+  "area": "desktop"
+ },
+ "F8-20": {
+  "is": "open",
+  "area": "desktop"
+ },
+ "F8-21": {
+  "is": "open",
+  "area": "desktop"
+ },
+ "F8-22": {
+  "is": "open",
+  "area": "desktop"
+ },
+ "F8-23": {
+  "is": "open",
+  "area": "desktop"
+ },
+ "F8-24": {
+  "is": "open",
+  "area": "desktop"
+ },
+ "F8-25": {
+  "is": "open",
+  "area": "desktop"
+ },
+ "F8-26": {
+  "is": "open",
+  "area": "desktop"
+ },
+ "F8-27": {
+  "is": "open",
+  "area": "desktop"
+ },
+ "F8-28": {
+  "is": "open",
+  "area": "desktop"
+ },
+ "F8-29": {
+  "is": "open",
+  "area": "desktop"
+ },
+ "F8-30": {
+  "is": "open",
+  "area": "desktop"
+ },
+ "F8-31": {
+  "is": "open",
+  "area": "desktop"
+ },
+ "F8-32": {
+  "is": "open",
+  "area": "desktop"
+ },
+ "F8-33": {
+  "is": "open",
+  "area": "desktop"
+ },
+ "F8-34": {
+  "is": "open",
+  "area": "desktop"
+ },
+ "F8-35": {
+  "is": "open",
+  "area": "desktop"
+ },
+ "F8-36": {
+  "is": "open",
+  "area": "desktop"
+ },
+ "F8-37": {
+  "is": "same",
+  "as": "F5-27",
+  "area": "daemon"
+ },
+ "F8-38": {
+  "is": "open",
+  "area": "desktop"
+ },
+ "F8-39": {
+  "is": "open",
+  "area": "desktop"
+ },
+ "F8-40": {
+  "is": "open",
+  "area": "desktop"
+ },
+ "F8-41": {
+  "is": "open",
+  "area": "desktop"
+ },
+ "F8-42": {
+  "is": "open",
+  "area": "desktop"
+ },
+ "F8-43": {
+  "is": "open",
+  "area": "desktop"
+ },
+ "F8-44": {
+  "is": "open",
+  "area": "desktop"
+ },
+ "F8-45": {
+  "is": "open",
+  "area": "desktop"
+ },
+ "F8-46": {
+  "is": "open",
+  "area": "desktop"
+ },
+ "F8-47": {
+  "is": "open",
+  "area": "desktop"
+ },
+ "F8-48": {
+  "is": "open",
+  "area": "desktop"
+ },
+ "F8-49": {
+  "is": "open",
+  "area": "desktop"
+ },
+ "F8-50": {
+  "is": "open",
+  "area": "desktop"
+ },
+ "F8-51": {
+  "is": "open",
+  "area": "desktop"
+ },
+ "F8-52": {
+  "is": "open",
+  "area": "desktop"
+ },
+ "F8-53": {
+  "is": "open",
+  "area": "desktop"
+ },
+ "F8-54": {
+  "is": "open",
+  "area": "desktop"
+ },
+ "F8-55": {
+  "is": "open",
+  "area": "desktop"
+ },
+ "F8-56": {
+  "is": "open",
+  "area": "desktop"
+ },
+ "F8-57": {
+  "is": "open",
+  "area": "desktop"
+ },
+ "F8-58": {
+  "is": "open",
+  "area": "desktop"
+ },
+ "F8-59": {
+  "is": "open",
+  "area": "desktop"
+ },
+ "F8-60": {
+  "is": "open",
+  "area": "desktop"
+ },
+ "F8-61": {
+  "is": "open",
+  "area": "desktop"
+ },
+ "F8-62": {
+  "is": "open",
+  "area": "desktop"
+ },
+ "F8-63": {
+  "is": "open",
+  "area": "desktop"
+ },
+ "F8-64": {
+  "is": "open",
+  "area": "desktop"
+ },
+ "F8-65": {
+  "is": "open",
+  "area": "desktop"
+ },
+ "F8-66": {
+  "is": "open",
+  "area": "desktop"
+ },
+ "F8-67": {
+  "is": "open",
+  "area": "desktop"
+ },
+ "F8-68": {
+  "is": "open",
+  "area": "desktop"
+ },
+ "F8-69": {
+  "is": "open",
+  "area": "desktop"
+ },
+ "F8-70": {
+  "is": "open",
+  "area": "desktop"
+ },
+ "F8-71": {
+  "is": "open",
+  "area": "desktop"
+ },
+ "F8-72": {
+  "is": "open",
+  "area": "desktop"
+ },
+ "F8-73": {
+  "is": "open",
+  "area": "desktop"
+ },
+ "F8-74": {
+  "is": "open",
+  "area": "desktop"
+ },
+ "F8-75": {
+  "is": "open",
+  "area": "desktop"
+ },
+ "F8-76": {
+  "is": "open",
+  "area": "desktop"
+ },
+ "F8-77": {
+  "is": "open",
+  "area": "desktop"
+ },
+ "F9-01": {
+  "is": "open",
+  "area": "ops"
+ },
+ "F9-02": {
+  "is": "open",
+  "area": "ops"
+ },
+ "F9-03": {
+  "is": "open",
+  "area": "ops"
+ },
+ "F9-04": {
+  "is": "open",
+  "area": "service"
+ },
+ "F9-05": {
+  "is": "open",
+  "area": "service"
+ },
+ "F9-06": {
+  "is": "open",
+  "area": "ops"
+ },
+ "F9-07": {
+  "is": "open",
+  "area": "ops"
+ },
+ "F9-08": {
+  "is": "open",
+  "area": "ops"
+ },
+ "F9-09": {
+  "is": "open",
+  "area": "ops"
+ },
+ "F9-10": {
+  "is": "open",
+  "area": "service"
+ },
+ "F9-11": {
+  "is": "open",
+  "area": "service"
+ },
+ "F9-12": {
+  "is": "open",
+  "area": "service"
+ },
+ "F9-13": {
+  "is": "open",
+  "area": "service"
+ },
+ "F9-14": {
+  "is": "open",
+  "area": "ops"
+ },
+ "F9-15": {
+  "is": "open",
+  "area": "ops"
+ },
+ "F9-16": {
+  "is": "open",
+  "area": "service"
+ },
+ "F9-17": {
+  "is": "open",
+  "area": "ops"
+ },
+ "F9-18": {
+  "is": "open",
+  "area": "ops"
+ },
+ "F9-19": {
+  "is": "open",
+  "area": "ops"
+ },
+ "F9-20": {
+  "is": "open",
+  "area": "ops"
+ },
+ "F9-21": {
+  "is": "open",
+  "area": "ops"
+ },
+ "F9-22": {
+  "is": "open",
+  "area": "ops"
+ },
+ "F9-23": {
+  "is": "open",
+  "area": "ops"
+ },
+ "F9-24": {
+  "is": "open",
+  "area": "ops"
+ },
+ "F9-25": {
+  "is": "open",
+  "area": "ops"
+ },
+ "F9-26": {
+  "is": "open",
+  "area": "ops"
+ },
+ "F9-27": {
+  "is": "open",
+  "area": "ops"
+ },
+ "F9-28": {
+  "is": "open",
+  "area": "ops"
+ },
+ "F9-29": {
+  "is": "open",
+  "area": "ops"
+ },
+ "F9-30": {
+  "is": "open",
+  "area": "ops"
+ },
+ "F9-31": {
+  "is": "open",
+  "area": "ops"
+ },
+ "F9-32": {
+  "is": "open",
+  "area": "desktop"
+ },
+ "F9-33": {
+  "is": "open",
+  "area": "ops"
+ },
+ "F9-34": {
+  "is": "open",
+  "area": "ops"
+ },
+ "F9-35": {
+  "is": "open",
+  "area": "ops"
+ },
+ "F9-36": {
+  "is": "open",
+  "area": "service"
+ },
+ "F9-37": {
+  "is": "open",
+  "area": "daemon"
+ },
+ "F9-38": {
+  "is": "open",
+  "area": "ops"
+ },
+ "F9-39": {
+  "is": "open",
+  "area": "ops"
+ },
+ "F9-40": {
+  "is": "open",
+  "area": "ops"
+ },
+ "F9-41": {
+  "is": "open",
+  "area": "ops"
+ },
+ "F9-42": {
+  "is": "open",
+  "area": "ops"
+ },
+ "F9-43": {
+  "is": "open",
+  "area": "ops"
+ },
+ "F9-44": {
+  "is": "open",
+  "area": "ops"
+ },
+ "F9-45": {
+  "is": "open",
+  "area": "ops"
+ },
+ "F9-46": {
+  "is": "open",
+  "area": "ops"
+ },
+ "F9-47": {
+  "is": "open",
+  "area": "ops"
+ },
+ "F9-48": {
+  "is": "open",
+  "area": "ops"
+ },
+ "F9-49": {
+  "is": "open",
+  "area": "ops"
+ },
+ "F9-50": {
+  "is": "open",
+  "area": "ops"
+ },
+ "F9-51": {
+  "is": "open",
+  "area": "service"
+ },
+ "F9-52": {
+  "is": "same",
+  "as": "F2-33",
+  "area": "service"
+ }
+}
