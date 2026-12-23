@@ -202,7 +202,8 @@
         "crates/drive-archive/src/names.rs": "ea483956b504a448",
         "crates/drive-archive/src/record.rs": "4a9dcd2bbd09c2f4",
         "crates/drive-client/src/session.rs": "fd8f2a11075dba97",
-        "crates/drive-client/src/stage.rs": "948dece1846b2607"
+        "crates/drive-client/src/stage.rs": "948dece1846b2607",
+        "crates/drive-service/src/records.rs": "0b15167604c9f611"
       },
       "adopted": {
         "spec/archive/BootstrapRecord.pi#BootstrapRecord": {
@@ -251,11 +252,15 @@
         "spec/archive/HeadCheckpoint.pi#HeadCheckpoint": {
           "places": [
             {
-              "path": "crates/drive-client/src/session.rs",
-              "symbol": "Session::checkpoint"
+              "path": "crates/drive-service/src/records.rs",
+              "symbol": "put_record"
+            },
+            {
+              "path": "crates/drive-archive/src/model.rs",
+              "symbol": "Checkpoint::open"
             }
           ],
-          "ground": "crates/drive-client/src/session.rs `Session::checkpoint` by the value of recordType"
+          "ground": "crates/drive-service/src/records.rs `put_record` by the value of recordType"
         },
         "spec/archive/MediaSidecar.pi#MediaSidecar": {
           "places": [
@@ -1902,11 +1907,65 @@
         "service-api",
         "service-auth"
       ],
-      "state": "check",
-      "seen": {},
-      "adopted": {},
+      "state": "adopted",
+      "seen": {
+        "crates/drive-service/src/catalog.rs": "cc82a06b6ca2ff83",
+        "crates/drive-service/src/export.rs": "d17de206995d6909",
+        "crates/drive-service/src/records.rs": "0b15167604c9f611"
+      },
+      "adopted": {
+        "spec/publication/Publication.pi#Publication": {
+          "places": [
+            {
+              "path": "crates/drive-service/src/catalog.rs",
+              "symbol": "reserve"
+            },
+            {
+              "path": "crates/drive-service/src/catalog.rs",
+              "symbol": "commit"
+            },
+            {
+              "path": "crates/drive-service/src/catalog.rs",
+              "symbol": "insert_accepted"
+            },
+            {
+              "path": "crates/drive-service/src/catalog.rs",
+              "symbol": "settled"
+            },
+            {
+              "path": "crates/drive-service/src/catalog.rs",
+              "symbol": "create_vault"
+            },
+            {
+              "path": "crates/drive-service/src/export.rs",
+              "symbol": "export_one"
+            },
+            {
+              "path": "crates/drive-service/src/export.rs",
+              "symbol": "run_once"
+            },
+            {
+              "path": "crates/drive-service/src/export.rs",
+              "symbol": "advance_visible"
+            },
+            {
+              "path": "crates/drive-service/src/export.rs",
+              "symbol": "reconcile"
+            },
+            {
+              "path": "crates/drive-service/src/records.rs",
+              "symbol": "put_record"
+            },
+            {
+              "path": "crates/drive-service/src/records.rs",
+              "symbol": "pending_for"
+            }
+          ],
+          "ground": "crates/drive-service/src/catalog.rs `reserve` by the terms accept, accepted, accepts, active, bind, commit, current, digests, epoch, expected, expired, expires, exported, head, index, lifetime, manifest, number, operation, predecessor, readers, reads, receipt, receipts, reservation, revisions, row, stale, visible, writer"
+        }
+      },
       "note": "",
-      "omitted": "",
+      "omitted": "Left out of Publication and HeadCheckpoint on purpose: the wording of every diagnostic of the service, such as `a vault with this identifier exists`, `the first revision is not signed by an owner device`, `the reservation of this operation expired; reserve with a new operation`, `the previous revision is still being exported`, `the predecessor is not the current head; read the history again`, `some versions are not fully stored`, `another writer holds the reservation of this vault`, `this operation was committed with other bytes`, `the reservation is unknown or expired; reserve again`, `the reservation expired; the signature is never exported, reserve again`, `the reservation belongs to another operation or device`, `the revision does not bind this vault, reservation, operation, device and predecessor`, `manifest {} has no stored record`, `the signer holds no contribute grant`, `the reservation expired during the commit; reserve again`, `only the owner account of this deployment creates vaults`, `the stored revision does not match its digest`, `manifest {} of the revision is not stored`, `the bootstrap did not read back`, `the revision did not read back`, and the message that a record of another kind is not published this way. Left out too: the SQL statements and the names of the tables and columns, which ServiceSchema leaves to the implementer, and the reservation lifetime, which is the value of TransferDefaults.reservationLifetimeSeconds; the names of the kill points `after-accept`, `before-export`, `after-export` and `before-visible` that the crash tests arm, which are internal to the service; and the internal shape of the control of publication, the vault slot lock, the export job lease of 60 seconds and the backoff of a failed export.",
       "covered": [
         "spec/protocol/CatalogProtocol.pi#CatalogProtocol",
         "spec/publication/Publication.pi#Publication",
@@ -4500,6 +4559,26 @@
       ],
       "difference": true,
       "at": "2026-12-23T21:35:54Z",
+      "fix": false,
+      "fixed": ""
+    },
+    {
+      "id": "q64",
+      "area": "service-catalog",
+      "text": "ProtocolConventions.idempotency says that a repeated request with the same identifiers returns the original result. The service answers a repeated reserve or commit with the state the operation has now. A commit of an operation that was accepted returns the state of its revision at the time of the repeat, which may have moved from accepted to visible, and a commit of an operation whose reservation expired without acceptance answers reservationExpired. A reserve of an operation that already holds a reservation answers the same reservation with the time it has left, a reserve whose reservation expired unused answers reservationExpired, and a reserve of a consumed reservation answers the same identifier with no time left. Which is right?",
+      "evidence": "crates/drive-service/src/catalog.rs:437 the repeat of reserve by operation identifier; :448 an active or consumed reservation answers, an expired one is refused with reservationExpired; :581 the repeat of commit by operation identifier; :596 the state of the stored revision; :452 the remaining lifetime of the reservation; spec/protocol/ProtocolConventions.pi:28; spec/protocol/CatalogProtocol.pi:43 reserve and :55 commit",
+      "options": [
+        "The code is right: a repeat answers the state the operation has now. A commit returns the state that its revision reached and a reserve returns the reservation that exists while it is live; an operation whose reservation expired answers reservationExpired. ProtocolConventions.idempotency and CatalogProtocol state this.",
+        "The declaration is right: a repeat returns the result that the request first produced, so a repeated reserve answers its reservation and a repeated commit answers the state that was first given, whatever has happened since."
+      ],
+      "answer": null,
+      "weight": "choice",
+      "declarations": [
+        "ProtocolConventions",
+        "CatalogProtocol"
+      ],
+      "difference": true,
+      "at": "2026-12-23T21:39:42Z",
       "fix": false,
       "fixed": ""
     }

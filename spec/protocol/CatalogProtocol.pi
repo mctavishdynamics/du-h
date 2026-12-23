@@ -1,5 +1,6 @@
 from ../keys/VaultCreation import VaultCreation
 from ../publication/Publication import Publication
+from ../service/ServiceSchema import ServiceSchema
 from ./ProtocolConventions import ProtocolConventions
 
 export anchor CatalogProtocol:
@@ -10,12 +11,15 @@ export anchor CatalogProtocol:
         createVault:
             needs:
                 Operation identifier, the signed bootstrap record and the signed
-                first revision, from @{VaultCreation}.
+                first revision, from @{VaultCreation}. The first revision
+                carries this operation and no reservation.
             returns:
                 The vault with revision 1 accepted, or the existing result for a
                 repeat. The bootstrap goes to every recovery root through the
                 export of revision 1.
-            errors: vaultExists, signatureInvalid, bindingMismatch.
+            errors:
+                vaultExists, accountDenied, signatureInvalid, bindingMismatch,
+                grantDenied.
         getHead:
             returns:
                 The latest visible revision number and digest, and any accepted
@@ -32,7 +36,10 @@ export anchor CatalogProtocol:
                 The exact signed bytes. The service answers from a copy in its
                 database that matches the digest, so that a list of a thousand
                 files costs no request per file at the storage target. A copy
-                that is not there yet is read from the target once and kept.
+                that is not there yet is read from the target once and kept when
+                it matches the digest and is at most the size that
+                @{ServiceSchema.manifestCopyBytes} names. An identifier that the
+                service knows no stored record of is left out of the answer.
         reserve:
             needs:
                 Operation identifier, predecessor revision and digest, expected
@@ -53,8 +60,8 @@ export anchor CatalogProtocol:
                 for visible before it answers, so that a client seldom asks
                 again.
             errors:
-                reservationExpired, signatureInvalid, grantDenied,
-                bindingMismatch.
+                reservationExpired, operationConflict, signatureInvalid,
+                grantDenied, bindingMismatch.
         commitStatus:
             needs: Operation identifier.
             returns:
@@ -109,6 +116,17 @@ export anchor CatalogProtocol:
         - The service accepts a first revision only when it verifies against the
             bootstrap that travels with it, and the signed-in account that
             created the vault owns it.
+        - A reservation belongs to the operation and the device that made it. A
+            commit names that reservation and that operation, is signed by that
+            device, has the number after the reservation's predecessor and that
+            predecessor's digest, and names only manifests that the service
+            already holds. Anything else is a binding mismatch.
+        - getHead, getRevisions, getRecords, commitStatus, listPlans,
+            getCoverage and confirmCoverage need a current grant of the device
+            with the read capability; reserve and commit need contribute;
+            createVault, putRecord, submitPlan and cancelPlan need manage. A
+            device whose grant does not hold the capability that the operation
+            needs is refused with grantDenied.
         - A revision the service cannot export within a minute keeps the
             accepted state, and the client shows Saving recovery record.
         - Coverage that only the service recorded is provisional. A client shows
