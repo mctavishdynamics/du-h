@@ -640,5 +640,5 @@ fn a_dry_run_of_thousands_of_objects_is_quick() {
     let (bytes, sig) = second.sign(&theirs.keys.device);
     let refused = through.submit_plan(other, &bytes, &sig).unwrap_err();
     assert!(refused.message.contains("operationConflict"), "{refused:?}");
-    assert!(took < Duration::from_secs(4), "{took:?}");
+    assert!(took < Duration::from_secs(2), "{took:?}");
 }
