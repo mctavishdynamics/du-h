@@ -12,6 +12,7 @@ use std::sync::Arc;
 
 use age::secrecy::SecretString;
 use serde_json::{json, Value};
+use zeroize::Zeroizing;
 
 use crate::daemon::Daemon;
 use crate::paths::{write_private, Paths};
@@ -106,6 +107,15 @@ fn connection(daemon: Arc<Daemon>, stream: UnixStream, token: &str) {
     }
 }
 
+/// The folder of an upload: `destId` names the one that a window shows,
+/// `dest` is a path that a person typed.
+fn destination(daemon: &Daemon, req: &Value) -> Result<String, String> {
+    match req["destId"].as_str() {
+        Some(id) => daemon.folder_path(id),
+        None => text(req, "dest").map(str::to_string),
+    }
+}
+
 fn text<'a>(req: &'a Value, key: &str) -> Result<&'a str, String> {
     req[key]
         .as_str()
@@ -155,7 +165,7 @@ fn handle(daemon: &Arc<Daemon>, req: &Value, token: &str) -> Value {
             "keyring" => daemon.set_keyring(req["on"] == true),
             "lock" => daemon.lock(),
             "upload" if req["collision"] == "keepBoth" => {
-                daemon.upload_beside(Path::new(text(req, "source")?), text(req, "dest")?)
+                daemon.upload_beside(Path::new(text(req, "source")?), &destination(daemon, req)?)
             }
             "coverage" => daemon.coverage(),
             "sign-in" => daemon.sign_in(text(req, "service")?),
@@ -179,7 +189,7 @@ fn handle(daemon: &Arc<Daemon>, req: &Value, token: &str) -> Value {
                 text(req, "path")?,
                 req["role"].as_str().unwrap_or("thumbnail"),
             ),
-            "upload" => daemon.upload(Path::new(text(req, "source")?), text(req, "dest")?),
+            "upload" => daemon.upload(Path::new(text(req, "source")?), &destination(daemon, req)?),
             "download" => daemon.download(text(req, "path")?, Path::new(text(req, "dest")?)),
             "pair" => daemon.pair(
                 text(req, "service")?,
@@ -276,7 +286,14 @@ pub fn call(paths: &Paths, mut request: Value) -> Result<Value, String> {
             paths.socket().display()
         )
     })?;
-    writeln!(stream, "{request}").map_err(|e| e.to_string())?;
+    // A request may carry a passphrase: its text is overwritten after use.
+    let mut line = Zeroizing::new(Vec::with_capacity(16 * 1024));
+    serde_json::to_writer(&mut *line, &request).map_err(|e| e.to_string())?;
+    line.push(b'\n');
+    stream.write_all(&line).map_err(|e| e.to_string())?;
+    if let Value::String(s) = request["passphrase"].take() {
+        drop(Zeroizing::new(s));
+    }
     let mut line = String::new();
     BufReader::new(stream)
         .read_line(&mut line)

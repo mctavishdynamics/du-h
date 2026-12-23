@@ -14,6 +14,9 @@ export anchor DaemonIpc:
         - Browse decrypted folders, search the local index and read previews.
         - Queue uploads and downloads, pause, resume, cancel, set priority and
             bandwidth limits, pause all.
+        - An upload from a window names its folder by identifier, so that it goes
+            to the folder that was on screen, wherever the person is by then. The
+            command line names a path.
         - Subscribe to job and state events.
         - Device, recovery and settings actions that an owner device performs.
     rules:

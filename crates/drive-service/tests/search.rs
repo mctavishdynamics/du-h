@@ -126,6 +126,40 @@ fn search_finds_names_and_paths_locally() {
         serde_json::json!({"id": photo, "name": "beach.jpg"}),
     )
     .unwrap();
+
+    // An upload to a folder by its identifier goes there under its present
+    // name, and nowhere when the folder is gone.
+    view(
+        "renameItem",
+        serde_json::json!({"id": holiday, "name": "Holiday"}),
+    )
+    .unwrap();
+    let source = w.dir.path().join("dropped.txt");
+    std::fs::write(&source, "dropped").unwrap();
+    let drop_on = |id: &serde_json::Value| {
+        drive_daemon::ipc::call(
+            &paths_of,
+            serde_json::json!({"op": "upload", "source": source, "destId": id}),
+        )
+    };
+    let job = drop_on(holiday).unwrap()["job"].to_string();
+    ok(&["wait", &job]);
+    let inside = view("folder", serde_json::json!({"id": holiday})).unwrap();
+    assert!(inside["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|e| e["name"] == "dropped.txt"));
+    let gone = serde_json::json!("00000000000000000000000000000000");
+    assert_eq!(
+        drop_on(&gone).unwrap_err(),
+        "the folder is no longer in the vault"
+    );
+    view(
+        "renameItem",
+        serde_json::json!({"id": holiday, "name": "Holiday 2026"}),
+    )
+    .unwrap();
     assert!(
         view("sealState", serde_json::json!({})).is_err(),
         "only views are answered"

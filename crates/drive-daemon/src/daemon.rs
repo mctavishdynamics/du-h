@@ -513,6 +513,23 @@ impl Daemon {
         })
     }
 
+    /// The present path of a folder that is known by its identifier.
+    pub fn folder_path(&self, id: &str) -> Result<String, String> {
+        let id = Id::parse_hex(id).map_err(|e| e.message)?;
+        let session = self.session.lock().expect("session");
+        let s = session
+            .as_ref()
+            .ok_or("the service is not reachable; try again")?;
+        let live =
+            s.catalog.nodes.get(&id).is_some_and(|n| {
+                n.kind == NodeKind::Folder && !n.purged && !s.catalog.in_trash(id)
+            });
+        if !live {
+            return Err("the folder is no longer in the vault".into());
+        }
+        Ok(s.catalog.display_path(id))
+    }
+
     /// Queues an upload under another name when the folder already holds
     /// this one: `name (2).ext`.
     pub fn upload_beside(&self, source: &Path, dest: &str) -> Result<Value, String> {
