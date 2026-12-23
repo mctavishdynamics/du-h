@@ -284,5 +284,28 @@ fn forged_substituted_and_stale_pairings_are_refused() {
     std::thread::sleep(std::time::Duration::from_secs(5));
     let expired = decide(&owner_remote, &real_req.request_id, &approval).unwrap_err();
     assert!(expired.message.contains("expired"), "{}", expired.message);
-    let _ = &mut owner;
+
+    // An owner device grants nothing for it, and takes a grant back when the
+    // request ended before the service took the approval.
+    let live = |s: &drive_client::Session| {
+        let grants = &s.history.head().unwrap().state.grants;
+        grants.values().filter(|g| g.revoked_at.is_none()).count()
+    };
+    let before = live(&owner);
+    let id = Id::parse_hex(&real_req.request_id).unwrap();
+    let e = drive_remote::approve_pairing(&mut owner, &owner_remote, id, &real_code, "x", None);
+    assert!(e.unwrap_err().message.contains("expired"));
+    assert_eq!(live(&owner), before);
+
+    let late = PairingKeys::generate();
+    let (late_req, _, late_code) = ask(&w, &late, caps::READ);
+    let asked = pending(&owner_remote, vault, &late_req.request_id);
+    let approval = owner
+        .approve_pairing(&asked, &late_code, "late", caps::READ)
+        .unwrap();
+    assert_eq!(live(&owner), before + 1);
+    std::thread::sleep(std::time::Duration::from_secs(5));
+    let e = drive_remote::deliver_approval(&mut owner, &owner_remote, &asked, &approval);
+    assert!(e.unwrap_err().message.contains("expired"));
+    assert_eq!(live(&owner), before);
 }

@@ -6,6 +6,9 @@
 //! uses a fresh database. A mock identity provider signs the account
 //! sessions.
 
+pub mod desk;
+pub mod screen;
+
 use std::fs;
 use std::net::TcpListener as StdListener;
 use std::path::{Path, PathBuf};

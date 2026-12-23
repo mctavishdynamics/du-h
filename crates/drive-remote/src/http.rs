@@ -40,6 +40,7 @@ pub trait Meter: Send + Sync {
 }
 
 /// The bytes that pass a meter at once.
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 const PIECE: usize = 16 * 1024;
 
 /// The transport of a native client.
@@ -60,12 +61,14 @@ impl Native {
 }
 
 /// A body that asks the meter before each piece.
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 struct Metered<'a, R> {
     inner: R,
     up: bool,
     meter: Option<&'a dyn Meter>,
 }
 
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 impl<R: std::io::Read> std::io::Read for Metered<'_, R> {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         let Some(m) = self.meter else {

@@ -8,113 +8,12 @@
 mod common;
 
 use std::fs;
-use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
-use std::time::{Duration, Instant};
+use std::path::Path;
+use std::process::Command;
+use std::time::Duration;
 
+use common::screen::{until, Screen};
 use common::*;
-
-struct Screen {
-    display: String,
-    x: Child,
-    window: Child,
-    tool: String,
-}
-
-impl Drop for Screen {
-    fn drop(&mut self) {
-        for c in [&mut self.window, &mut self.x] {
-            let _ = c.kill();
-            let _ = c.wait();
-        }
-    }
-}
-
-impl Screen {
-    fn open(bin: &str, tool: &str, home: &Path) -> Self {
-        // The process number keeps displays of parallel tests apart.
-        let display = format!(":{}", 200 + std::process::id() % 700);
-        let x = Command::new("Xvfb")
-            .args([&display, "-screen", "0", "1280x800x24"])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap();
-        std::thread::sleep(Duration::from_secs(1));
-        let log = fs::File::create(home.join("window.log")).unwrap();
-        let window = Command::new(bin)
-            .env("DISPLAY", &display)
-            .env_remove("WAYLAND_DISPLAY")
-            .env("VK_ICD_FILENAMES", "/usr/share/vulkan/icd.d/lvp_icd.json")
-            .env("DRIVE_HOME", home)
-            .stdout(Stdio::null())
-            .stderr(log)
-            .spawn()
-            .unwrap();
-        let s = Self {
-            display,
-            x,
-            window,
-            tool: tool.into(),
-        };
-        std::thread::sleep(Duration::from_secs(4));
-        s
-    }
-
-    fn act(&self, args: &[&str]) {
-        let st = Command::new(&self.tool)
-            .env("DISPLAY", &self.display)
-            .args(args)
-            .status()
-            .unwrap();
-        assert!(st.success(), "{args:?}");
-        std::thread::sleep(Duration::from_millis(250));
-    }
-
-    fn keys(&self, keys: &[&str]) {
-        for k in keys {
-            self.act(&["key", "--clearmodifiers", k]);
-        }
-    }
-
-    fn write(&self, text: &str) {
-        self.act(&["type", "--delay", "15", text]);
-    }
-
-    fn click(&self, x: i32, y: i32) {
-        self.act(&["mousemove", &x.to_string(), &y.to_string(), "click", "1"]);
-    }
-
-    fn picture(&self, name: &str) {
-        let Ok(dir) = std::env::var("SHOTS") else {
-            return;
-        };
-        std::thread::sleep(Duration::from_millis(500));
-        let _ = Command::new("/usr/bin/ffmpeg")
-            .args([
-                "-loglevel",
-                "error",
-                "-y",
-                "-f",
-                "x11grab",
-                "-video_size",
-                "1280x800",
-                "-i",
-            ])
-            .arg(&self.display)
-            .args(["-frames:v", "1"])
-            .arg(PathBuf::from(dir).join(format!("desk-{name}.png")))
-            .status();
-    }
-}
-
-fn until(what: &str, mut f: impl FnMut() -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(20);
-    while !f() {
-        assert!(Instant::now() < deadline, "timed out: {what}");
-        std::thread::sleep(Duration::from_millis(200));
-    }
-}
 
 #[test]
 fn the_window_unlocks_browses_and_changes_the_vault() {

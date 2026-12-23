@@ -23,6 +23,7 @@ fingerprintCharacters: 20
 ## Rules
 
 - A pairing request expires after its lifetime and is consumed by one approval or one rejection. A second approval of the same request fails.
+- The owner device publishes no grant for a request that already ended. When the request ends after the grant was published and before the service took the approval, the owner device revokes the grant again and says that the request ended.
 - The owner device refuses a request whose keys do not produce the fingerprint that the owner confirmed, and shows a pairing failed message that says the codes did not match.
 - The new device refuses a grant whose device keys differ from its own, whose chain does not reach the trust anchor in its fingerprint, or whose epoch is not current, and shows that the pairing was not approved by an owner device.
 - Access approved only by the operator, an account role or a password reset is never accepted.

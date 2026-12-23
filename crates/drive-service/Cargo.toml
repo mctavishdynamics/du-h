@@ -44,3 +44,5 @@ drive-web = { path = "../drive-web" }
 tempfile = "3"
 ureq = "2"
 rusqlite = { version = "0.39", features = ["bundled"] }
+x11rb = "0.13"
+zbus = "5"

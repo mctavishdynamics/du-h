@@ -846,6 +846,73 @@ impl RemoteStore {
     }
 }
 
+/// Approves a pairing request on an owner device: checks that it still
+/// waits, publishes the grant and hands the envelope to the service.
+pub fn approve_pairing(
+    s: &mut Session,
+    remote: &RemoteStore,
+    request: Id,
+    code: &str,
+    label: &str,
+    capabilities: Option<u64>,
+) -> Result<Id> {
+    let info = remote.get_pairing(request)?;
+    if info.state != "pending" {
+        return Err(closed(&info.state));
+    }
+    let asked = pairing_request(&info)?;
+    let given = capabilities.unwrap_or(asked.capabilities & drive_client::pairing::PAIRABLE);
+    let approval = s.approve_pairing(&asked, code, label, given)?;
+    deliver_approval(s, remote, &asked, &approval)?;
+    Ok(approval.grant_id)
+}
+
+/// Hands an approval to the service. When the request ended before it
+/// arrived, the new device can never join with the grant, so the grant is
+/// revoked again.
+pub fn deliver_approval(
+    s: &mut Session,
+    remote: &RemoteStore,
+    asked: &drive_client::pairing::PairingRequest,
+    approval: &drive_client::pairing::Approval,
+) -> Result<()> {
+    let refused = match remote.decide_pairing(
+        asked.request_id,
+        &wire::DecidePairing {
+            decision: "approve".into(),
+            grant_id: Some(approval.grant_id.hex()),
+            access_epoch: Some(approval.access_epoch),
+            envelope: Some(wire::b64::encode(&approval.envelope)),
+        },
+    ) {
+        Ok(_) => return Ok(()),
+        Err(e) => e,
+    };
+    // An answer can be lost after the service took the decision.
+    let error = match remote.get_pairing(asked.request_id) {
+        Ok(i) if i.state == "approved" && i.grant_id == Some(approval.grant_id.hex()) => {
+            return Ok(())
+        }
+        Ok(i) if i.state != "pending" => closed(&i.state),
+        _ => refused,
+    };
+    s.revoke_device(asked.device_id).map_err(|e| {
+        ArchiveError::invalid(format!(
+            "{}; the device also could not be removed again ({}), remove it under Devices",
+            error.message, e.message
+        ))
+    })?;
+    Err(error)
+}
+
+fn closed(state: &str) -> ArchiveError {
+    ArchiveError::invalid(match state {
+        "expired" => "the request expired; start again on the new device",
+        "rejected" => "the request was rejected; start again on the new device",
+        _ => "the request was already approved",
+    })
+}
+
 /// Converts a pairing request of the service for the client core.
 pub fn pairing_request(info: &wire::PairingInfo) -> Result<drive_client::pairing::PairingRequest> {
     Ok(drive_client::pairing::PairingRequest {

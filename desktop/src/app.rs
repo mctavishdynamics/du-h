@@ -95,6 +95,8 @@ struct Fields {
     again: Entity<TextInput>,
     source: Entity<TextInput>,
     endpoint: Entity<TextInput>,
+    send: Entity<TextInput>,
+    receive: Entity<TextInput>,
 }
 
 pub struct Drive {
@@ -132,12 +134,21 @@ pub struct Drive {
     /// The list takes the focus back when a dialog closed.
     refocus: bool,
     list: FocusHandle,
+    /// The window itself: it has the focus while nothing inside has it, so
+    /// that the keyboard works from the first moment.
+    root: FocusHandle,
     scroll: UniformListScrollHandle,
     fields: Fields,
 }
 
 fn key(e: &Value) -> String {
     format!("{}/{}", text(e, "id"), text(e, "version"))
+}
+
+/// A limit as the fields show it.
+fn megabytes(n: u64) -> String {
+    let t = format!("{:.3}", n as f64 / 1e6);
+    t.trim_end_matches('0').trim_end_matches('.').to_string()
 }
 
 fn is_folder(e: &Value) -> bool {
@@ -161,10 +172,23 @@ impl Drive {
             again: field("Repeat it", "", true, cx),
             source: field("Folder or bucket", "/mnt/copy or s3://bucket/prefix", false, cx),
             endpoint: field("Storage endpoint", "https://fsn1.your-objectstorage.com", false, cx),
+            send: field("Most to send, in MB per second", "No limit", false, cx),
+            receive: field("Most to receive, in MB per second", "No limit", false, cx),
         };
         for (f, submit) in [
             (&fields.unlock, Self::unlock as fn(&mut Self, &mut Window, &mut Context<Self>)),
             (&fields.name, Self::confirm_name),
+            (&fields.again, |this, _, cx| {
+                if !this.busy {
+                    this.enroll(this.setup == Setup::Create, cx);
+                }
+            }),
+            (&fields.service, |this, _, cx| {
+                let service = this.fields.service.read(cx).text().trim().to_string();
+                this.sign_in(service, cx);
+            }),
+            (&fields.send, |this, _, cx| this.set_limits(cx)),
+            (&fields.receive, |this, _, cx| this.set_limits(cx)),
             (&fields.search, |this, window, cx| window.focus(&this.list.clone(), cx)),
         ] {
             cx.subscribe_in(f, window, move |this, _, e: &FieldEvent, window, cx| {
@@ -218,6 +242,7 @@ impl Drive {
             head: 0,
             refocus: false,
             list: cx.focus_handle().tab_stop(true),
+            root: cx.focus_handle(),
             scroll: UniformListScrollHandle::new(),
             fields,
         };
@@ -299,6 +324,12 @@ impl Drive {
                 let moved = head != self.head;
                 self.head = head;
                 self.status = s;
+                // A window that opens while this computer joins goes on.
+                let code = text(&self.status, "pairingCode").to_string();
+                if self.phase == Phase::NoVault && !code.is_empty() && was == Phase::Asking {
+                    self.setup = Setup::Waiting { code };
+                    self.poll_pairing(cx);
+                }
                 if self.phase == Phase::Open && (moved || was != Phase::Open) {
                     self.load(cx);
                 }
@@ -316,7 +347,10 @@ impl Drive {
                     window.focus(&f, cx);
                 }
                 Phase::Open => window.focus(&self.list.clone(), cx),
-                _ => self.forget(),
+                _ => {
+                    self.forget();
+                    window.focus(&self.root.clone(), cx);
+                }
             }
         }
         cx.notify();
@@ -394,7 +428,10 @@ impl Drive {
                     this.entries = v["entries"].as_array().cloned().unwrap_or_default();
                     this.entries.sort_by_key(|e| (!is_folder(e), text(e, "name").to_lowercase()));
                     this.listing = v;
-                    this.error.clear();
+                    // An open dialog keeps its own error.
+                    if this.modal.is_none() {
+                        this.error.clear();
+                    }
                     let last = this.entries.len().saturating_sub(1);
                     this.cursor = this.cursor.min(last);
                 }
@@ -423,6 +460,12 @@ impl Drive {
 
     fn go(&mut self, view: View, cx: &mut Context<Self>) {
         self.view = view;
+        if matches!(view, View::Transfers | View::Settings) {
+            for (f, name) in [(&self.fields.send, "upload"), (&self.fields.receive, "download")] {
+                let shown = self.status["limits"][name].as_u64().map_or(String::new(), megabytes);
+                f.update(cx, |f, cx| f.set(&shown, None, cx));
+            }
+        }
         self.load_page(cx);
         cx.notify();
     }
@@ -537,6 +580,41 @@ impl Drive {
         cx.notify();
     }
 
+    /// Starts creating or joining with what is known already filled in.
+    fn begin(&mut self, step: Setup, window: &mut Window, cx: &mut Context<Self>) {
+        self.setup = step;
+        self.error.clear();
+        let service = text(&self.status["account"], "service").to_string();
+        let name = std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or_default();
+        for (f, value) in [(&self.fields.service, service.as_str()), (&self.fields.device, name.trim())] {
+            f.update(cx, |f, cx| {
+                if f.text().is_empty() && !value.is_empty() {
+                    f.set(value, None, cx)
+                }
+            });
+        }
+        let f = self.fields.service.read(cx).focus_handle_of();
+        window.focus(&f, cx);
+        cx.notify();
+    }
+
+    /// Sets the limits that the two fields show; an empty one is none.
+    fn set_limits(&mut self, cx: &mut Context<Self>) {
+        let mut request = json!({"op": "limits"});
+        for (f, name) in [(self.fields.send.clone(), "upload"), (self.fields.receive.clone(), "download")] {
+            let t = f.read(cx).text().trim().replace(',', ".");
+            request[name] = match t.parse::<f64>() {
+                _ if t.is_empty() => Value::Null,
+                Ok(n) if n.is_finite() && n > 0. => json!((n * 1e6) as u64),
+                _ => return self.say(format!("{t} is not a number of megabytes per second."), cx),
+            };
+        }
+        self.ask(request, cx, |this, r, cx| match r {
+            Ok(_) => this.say("The limits are set.", cx),
+            Err(e) => this.say(ui::sentence(&e), cx),
+        });
+    }
+
     fn enroll(&mut self, create: bool, cx: &mut Context<Self>) {
         let get = |f: &Entity<TextInput>| f.read(cx).text().trim().to_string();
         let (service, label) = (get(&self.fields.service), get(&self.fields.device));
@@ -593,19 +671,11 @@ impl Drive {
                 let mut request = base;
                 request["op"] = json!("create-vault");
                 request["kitOut"] = json!(kit);
-                this.ask(request, cx, move |this, r, _| {
-                    this.busy = false;
-                    match r {
-                        Ok(_) => {
-                            this.modal = Some(Modal::Note {
-                                title: "The vault is ready".into(),
-                                lines: vec![
-                                    format!("The recovery kit is at {}.", kit.display()),
-                                    "Keep it apart from this computer, with a second copy elsewhere. Without the kit and without an enrolled device nobody can restore the files, not the operator and not support.".into(),
-                                ],
-                            })
-                        }
-                        Err(e) => this.error = ui::sentence(&e),
+                this.ask(request, cx, move |this, r, cx| match r {
+                    Ok(_) => this.prove_kit(kit, cx),
+                    Err(e) => {
+                        this.busy = false;
+                        this.error = ui::sentence(&e);
                     }
                 });
                 cx.notify();
@@ -613,6 +683,31 @@ impl Drive {
             .ok();
         })
         .detach();
+    }
+
+    /// Reopens the new kit from where it was saved: it must restore a
+    /// probe from storage by itself.
+    fn prove_kit(&mut self, kit: PathBuf, cx: &mut Context<Self>) {
+        { self.setup = Setup::Choose; self.refocus = true; }
+        for f in [&self.fields.pass, &self.fields.again] {
+            f.update(cx, |f, cx| f.set("", None, cx));
+        }
+        self.ask(json!({"op": "test-kit", "path": kit}), cx, move |this, r, cx| {
+            this.busy = false;
+            let (title, proof) = match r {
+                Ok(_) => ("The vault is ready", "The kit was opened again and restored a probe file from storage by itself.".to_string()),
+                Err(e) => ("The vault exists, but its kit did not pass", format!("{} Test it again under Settings before you rely on it.", ui::sentence(&e))),
+            };
+            this.modal = Some(Modal::Note {
+                title: title.into(),
+                lines: vec![
+                    format!("The recovery kit is at {}.", kit.display()),
+                    proof,
+                    "Keep it apart from this computer, with a second copy elsewhere. Without the kit and without an enrolled device nobody can restore the files, not the operator and not support.".into(),
+                ],
+            });
+            this.load(cx);
+        });
     }
 
     fn poll_pairing(&mut self, cx: &mut Context<Self>) {
@@ -633,7 +728,7 @@ impl Drive {
                         Ok(_) => this.error = "The request expired.".into(),
                         Err(e) => this.error = ui::sentence(e),
                     }
-                    this.setup = Setup::Choose;
+                    { this.setup = Setup::Choose; this.refocus = true; }
                     cx.notify();
                     false
                 });
@@ -914,8 +1009,7 @@ impl Drive {
     }
 
     fn download(&mut self, cx: &mut Context<Self>) {
-        let files: Vec<String> =
-            self.picked().iter().filter(|e| !is_folder(e)).map(|e| self.path_of(e)).collect();
+        let files: Vec<String> = self.picked().iter().map(|e| self.path_of(e)).collect();
         if files.is_empty() {
             return;
         }
@@ -1093,7 +1187,8 @@ impl Drive {
                 self.selected.clear();
             }
         }
-        window.focus(&self.list.clone(), cx);
+        self.refocus = true;
+        let _ = window;
         cx.notify();
     }
 }
@@ -1222,8 +1317,8 @@ impl Drive {
                     line("The operator of the service sees your account, addresses, times and sizes. It never sees names, content, previews or keys."),
                     line("The protocol has not had its external review. Keep another copy of files you cannot replace."),
                     row()
-                        .child(button(t, "create", "Create a new vault", Kind::Primary, true, cx.listener(|this, _, _, cx| { this.setup = Setup::Create; this.error.clear(); cx.notify() })))
-                        .child(button(t, "join", "Join an existing vault", Kind::Plain, true, cx.listener(|this, _, _, cx| { this.setup = Setup::Join; this.error.clear(); cx.notify() })))
+                        .child(button(t, "create", "Create a new vault", Kind::Primary, true, cx.listener(|this, _, w, cx| this.begin(Setup::Create, w, cx))))
+                        .child(button(t, "join", "Join an existing vault", Kind::Plain, true, cx.listener(|this, _, w, cx| this.begin(Setup::Join, w, cx))))
                         .into_any_element(),
                 ]),
                 Setup::Waiting { code } => self.card(t, "Join your vault", vec![
@@ -1231,7 +1326,7 @@ impl Drive {
                     div().id("code").role(Role::Label).aria_label(code.clone()).py(px(14.)).rounded(px(6.)).bg(t.sunken).flex().justify_center()
                         .font_family("JetBrains Mono").text_size(px(20.)).child(code).into_any_element(),
                     line("The code proves that the service did not put another key in between. Waiting for the owner device."),
-                    row().child(button(t, "back", "Cancel", Kind::Plain, true, cx.listener(|this, _, _, cx| { this.setup = Setup::Choose; cx.notify() }))).into_any_element(),
+                    row().child(button(t, "back", "Cancel", Kind::Plain, true, cx.listener(|this, _, _, cx| { { this.setup = Setup::Choose; this.refocus = true; } cx.notify() }))).into_any_element(),
                 ]),
                 step => {
                     let create = step == Setup::Create;
@@ -1257,7 +1352,7 @@ impl Drive {
                         line(if create { "Next you choose where to save the recovery kit. The new vault is then restored once with the kit alone to prove that it works." } else { "This computer then shows a code for you to type on the owner device." }),
                         row()
                             .child(button(t, "go", if self.busy { "Working" } else if create { "Save the kit and create" } else { "Show the code" }, Kind::Primary, !self.busy, cx.listener(move |this, _, _, cx| this.enroll(create, cx))))
-                            .child(button(t, "back", "Back", Kind::Plain, true, cx.listener(|this, _, _, cx| { this.setup = Setup::Choose; this.error.clear(); cx.notify() })))
+                            .child(button(t, "back", "Back", Kind::Plain, true, cx.listener(|this, _, _, cx| { { this.setup = Setup::Choose; this.refocus = true; } this.error.clear(); cx.notify() })))
                             .into_any_element(),
                     ])
                 }
@@ -1339,7 +1434,7 @@ impl Drive {
         }
         bar(t)
             .child(path)
-            .when(!picked.is_empty() && picked.iter().all(|e| !is_folder(e)), |d| {
+            .when(!picked.is_empty(), |d| {
                 d.child(button(t, "download", "Download", Kind::Plain, self.online, cx.listener(|this, _, _, cx| this.download(cx))))
             })
             .when(!picked.is_empty() && write, |d| {
@@ -1529,6 +1624,16 @@ impl Drive {
         }))
     }
 
+    fn prioritize(id: i64, to: i64, cx: &mut Context<Self>) -> Handler {
+        Box::new(cx.listener(move |this, _, _, cx| {
+            this.ask(json!({"op": "priority", "job": id, "priority": to}), cx, |this, r, cx| {
+                if let Err(e) = r {
+                    this.say(ui::sentence(&e), cx)
+                }
+            })
+        }))
+    }
+
     fn transfers(&self, t: Theme, cx: &mut Context<Self>) -> El {
         let live = self.jobs.iter().any(|j| matches!(text(j, "state"), "queued" | "preparing" | "transferring" | "waitingForNetwork"));
         let paused = self.jobs.iter().any(|j| text(j, "state") == "paused");
@@ -1553,7 +1658,15 @@ impl Drive {
                 "waitingForNetwork" => "Waiting for network".into(), "blocked" => "Needs you".into(), other => ui::sentence(other),
             };
             let reason = text(j, "reason");
-            let note = if reason.is_empty() { word } else { format!("{word}: {reason}") };
+            let mut note = if reason.is_empty() { word } else { format!("{word}: {reason}") };
+            let speed = j["bytesPerSecond"].as_u64().unwrap_or(0);
+            if s == "transferring" && speed > 0 {
+                note += &format!(", {} per second, {} left", ui::size(speed), ui::lasts(size.saturating_sub(done) / speed));
+            }
+            let first = j["priority"].as_i64().unwrap_or(0);
+            if first != 0 && !matches!(s.as_str(), "complete" | "canceled" | "failed") {
+                note += if first > 0 { ". Goes first" } else { ". Goes last" };
+            }
             let name = j["name"].as_str().unwrap_or("Locked transfer").to_string();
             let op = |what: &'static str, cx: &mut Context<Self>| Self::job_op(what, id, cx);
             body.push(line(t)
@@ -1561,7 +1674,12 @@ impl Drive {
                 .child(div().flex_1().min_w(px(0.)).flex().flex_col().child(div().truncate().child(name.clone())).child(div().text_size(px(12.)).text_color(color).child(note)))
                 .child(div().w(px(150.)).h(px(4.)).rounded(px(2.)).bg(t.press()).child(div().h_full().rounded(px(2.)).bg(t.accent).w(gpui::relative(part))))
                 .child(div().w(px(150.)).flex().justify_end().text_color(t.text_2).child(if part > 0. && part < 1. { format!("{} of {}", ui::size(done), ui::size(size)) } else { ui::size(size) }))
-                .child(div().w(px(130.)).flex().justify_end().gap(px(4.))
+                .child(div().w(px(150.)).flex().justify_end().gap(px(4.))
+                    .when(!matches!(s.as_str(), "complete" | "canceled" | "failed" | "publishing") && self.jobs.len() > 1, |d| {
+                        let set = |to: i64, cx: &mut Context<Self>| Self::prioritize(id, to, cx);
+                        d.when(first < 1, |d| d.child(button(t, ("first", id as usize), "↑", Kind::Quiet, true, set(first + 1, cx)).aria_label(format!("{name} goes earlier")).px(px(6.))))
+                            .when(first > -1, |d| d.child(button(t, ("later", id as usize), "↓", Kind::Quiet, true, set(first - 1, cx)).aria_label(format!("{name} goes later")).px(px(6.))))
+                    })
                     .when(matches!(s.as_str(), "queued" | "preparing" | "transferring" | "waitingForNetwork"), |d| d.child(icon_button(t, ("pause", id as usize), "pause", format!("Pause {name}"), op("pause", cx))))
                     .when(s == "paused", |d| d.child(icon_button(t, ("resume", id as usize), "play", format!("Resume {name}"), op("resume", cx))))
                     .when(s == "blocked", |d| d.child(button(t, ("retry", id as usize), "Try again", Kind::Plain, true, op("resume", cx))))
@@ -1571,7 +1689,18 @@ impl Drive {
         if live {
             body.push(div().text_color(t.text_2).text_size(px(12.)).child("Transfers go on when you close this window.").into_any_element());
         }
+        body.push(self.limits(t, cx));
         self.page(t, "Transfers", actions, body)
+    }
+
+    fn limits(&self, t: Theme, cx: &mut Context<Self>) -> El {
+        div().pt(px(12.)).flex().flex_col().gap(px(8.))
+            .child(heading("Speed limits", 13.))
+            .child(row().items_end()
+                .child(div().w(px(220.)).child(self.field(t, "Most to send, in MB per second", &self.fields.send)))
+                .child(div().w(px(220.)).child(self.field(t, "Most to receive, in MB per second", &self.fields.receive)))
+                .child(button(t, "limits", "Set", Kind::Plain, true, cx.listener(|this, _, _, cx| this.set_limits(cx)))))
+            .into_any_element()
     }
 
     fn trash_page(&self, t: Theme, cx: &mut Context<Self>) -> El {
@@ -1760,6 +1889,7 @@ impl Drive {
             div().child(if self.owner() { kit } else { "The owner device keeps the recovery kit of this vault." }).into_any_element(),
             row().when(self.owner(), |d| d.child(button(t, "test-kit", if self.busy { "Restoring the probe" } else { "Test a saved kit" }, Kind::Plain, !self.busy && self.online, cx.listener(|this, _, _, cx| this.test_kit(cx))))).into_any_element(),
             div().text_color(t.text_2).child(independent).into_any_element(),
+            self.limits(t, cx),
             heading("Account", 13.).into_any_element(),
             div().text_color(t.text_2).child("Signing out ends the account session on this computer. Your keys stay protected here, and transfers wait until you sign in again.").into_any_element(),
             row().child(button(t, "sign-out", "Sign out", Kind::Plain, self.status["account"]["signedIn"] == true, cx.listener(|this, _, _, cx| this.change(json!({"op": "sign-out"}), "You are signed out.", cx)))).into_any_element(),
@@ -1963,7 +2093,7 @@ fn facts(t: Theme, list: Vec<(&'static str, String)>) -> gpui::Div {
 }
 
 fn nav(t: Theme, id: impl Into<gpui::ElementId>, label: String, on: bool) -> gpui::Stateful<gpui::Div> {
-    div().id(id).role(Role::Button).aria_label(label).tab_stop(true).flex().flex_none().items_center().gap(px(8.)).h(px(28.)).px(px(8.)).rounded(px(6.)).border_1().border_color(gpui::transparent_black()).cursor_pointer()
+    div().id(id).role(Role::Button).aria_label(label).tab_index(0).flex().flex_none().items_center().gap(px(8.)).h(px(28.)).px(px(8.)).rounded(px(6.)).border_1().border_color(gpui::transparent_black()).cursor_pointer()
         .when(on, |d| d.bg(t.selected()))
         .when(!on, |d| d.hover(move |s| s.bg(t.hover())))
         .focus_visible(move |s| s.border_color(t.accent))
@@ -1973,8 +2103,11 @@ impl Render for Drive {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = Theme::of(window.appearance());
         let open = self.phase == Phase::Open;
-        if std::mem::take(&mut self.refocus) && self.view == View::Files {
-            window.focus(&self.list.clone(), cx);
+        if std::mem::take(&mut self.refocus) {
+            let to = if open && self.view == View::Files { &self.list } else { &self.root };
+            window.focus(&to.clone(), cx);
+        } else if window.focused(cx).is_none() {
+            window.focus(&self.root.clone(), cx);
         }
         let body: El = if open {
             let view = match self.view {
@@ -1999,6 +2132,7 @@ impl Render for Drive {
         };
         div()
             .id("window")
+            .track_focus(&self.root)
             .role(Role::Application)
             .aria_label("Drive")
             .relative()

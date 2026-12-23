@@ -772,23 +772,13 @@ pub fn dispatch(
         // The owner types the code that the new device shows; the core
         // compares it with the code of the request it received.
         "approvePairing" => {
-            let request = Id::parse_hex(text(req, "request")?)?;
-            let info = svc.remote.get_pairing(request)?;
-            let asked = drive_remote::pairing_request(&info)?;
-            let a = s.approve_pairing(
-                &asked,
+            drive_remote::approve_pairing(
+                s,
+                &svc.remote,
+                Id::parse_hex(text(req, "request")?)?,
                 text(req, "code")?,
                 text(req, "label")?,
-                asked.capabilities & PAIRABLE,
-            )?;
-            svc.remote.decide_pairing(
-                request,
-                &wire::DecidePairing {
-                    decision: "approve".into(),
-                    grant_id: Some(a.grant_id.hex()),
-                    access_epoch: Some(a.access_epoch),
-                    envelope: Some(wire::b64::encode(&a.envelope)),
-                },
+                None,
             )?;
             json!({ "state": "approved" })
         }

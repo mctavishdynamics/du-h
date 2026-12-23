@@ -101,12 +101,12 @@ fn base_button(
         .when(kind == Kind::Primary, |d| d.font_weight(FontWeight::SEMIBOLD))
         .when(!enabled, |d| d.opacity(0.5))
         .when(enabled, |d| {
-            d.tab_stop(true)
+            d.tab_index(0)
                 .cursor_pointer()
                 .hover(move |s| {
                     if kind == Kind::Primary { s.opacity(0.9) } else { s.bg(t.press()) }
                 })
-                .focus_visible(move |s| s.border_color(t.accent))
+                .focus_visible(move |s| s.border_color(if kind == Kind::Primary { t.text } else { t.accent }))
                 .on_click(on_click)
         })
 }
@@ -196,6 +196,15 @@ pub fn strip(t: Theme, flags: &[Flag], full: bool) -> impl IntoElement {
 }
 
 // -- wording ------------------------------------------------------------------------------
+
+/// A time to go, roughly.
+pub fn lasts(seconds: u64) -> String {
+    match seconds {
+        0..=59 => "under a minute".into(),
+        60..=5399 => plural((seconds as usize).div_ceil(60), "minute"),
+        _ => plural((seconds as usize).div_ceil(3600), "hour"),
+    }
+}
 
 pub fn size(n: u64) -> String {
     if n < 1024 {

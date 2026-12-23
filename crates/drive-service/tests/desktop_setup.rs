@@ -1,0 +1,245 @@
+//! A new computer from an empty home to its first files, only through the
+//! desktop window: it starts the daemon, signs in with the browser, saves
+//! and proves the kit through the file dialogs, uploads and downloads
+//! through them and by dropping files, and a second computer joins. Needs
+//! what `desktop_app` needs, and dbus-daemon.
+
+mod common;
+
+use std::fs;
+use std::path::PathBuf;
+use std::process::Command;
+use std::time::Duration;
+
+use common::desk::{drop_files, Bus, Portal};
+use common::screen::{until, Screen};
+use common::*;
+use serde_json::Value;
+
+struct Computer {
+    home: PathBuf,
+    drive: PathBuf,
+    v: Screen,
+}
+
+impl Computer {
+    /// A session with nothing set up: `drive` is on the path and notes its
+    /// process, and the browser follows a sign-in at once.
+    fn new(w: &World, name: &str, bin: &str, tool: &str, bus: &Bus) -> Self {
+        use std::os::unix::fs::PermissionsExt;
+        let home = w.dir.path().join(name);
+        let path = home.join("bin");
+        fs::create_dir_all(&path).unwrap();
+        let drive = workspace_bin("drive-daemon", "drive");
+        for (tool, text) in [
+            (
+                "drive",
+                format!(
+                    "echo $$ > {}/pid; exec {} \"$@\"",
+                    home.display(),
+                    drive.display()
+                ),
+            ),
+            (
+                "xdg-open",
+                format!(
+                    "echo \"$1\" >> {}/opened; exec curl -sfL -o /dev/null \"$1\"",
+                    home.display()
+                ),
+            ),
+        ] {
+            let p = path.join(tool);
+            fs::write(&p, format!("#!/bin/sh\n{text}\n")).unwrap();
+            fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let paths = format!("{}:/usr/bin:/bin", path.display());
+        let user = home.display().to_string();
+        let v = Screen::open_with(
+            bin,
+            tool,
+            &home,
+            &[
+                ("PATH", &paths),
+                ("HOME", &user),
+                ("DBUS_SESSION_BUS_ADDRESS", &bus.address),
+                ("DRIVE_TEST_KDF_LOG_N", "10"),
+                ("DRIVE_SEGMENT_BYTES", "1048576"),
+                ("DRIVE_BACKOFF_MS", "50"),
+            ],
+        );
+        Self { home, drive, v }
+    }
+
+    fn cli(&self, args: &[&str]) -> Value {
+        let out = Command::new(&self.drive)
+            .arg("--json")
+            .args(args)
+            .env("DRIVE_HOME", &self.home)
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout);
+        serde_json::from_str(text.lines().last().unwrap_or("null")).unwrap_or(Value::Null)
+    }
+
+    fn names(&self, path: &str) -> Vec<String> {
+        self.cli(&["ls", path])["entries"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .map(|e| e["name"].as_str().unwrap().into())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// From the start to the filled form of creating or joining.
+    fn fill(&self, service: &str, tabs: usize, passphrase: &str) {
+        let v = &self.v;
+        v.picture("20-no-daemon");
+        v.keys(&["Tab", "Return"]);
+        until("the daemon", || self.cli(&["status"])["protocol"] == 1);
+        std::thread::sleep(Duration::from_millis(1500));
+        v.picture("21-choose");
+        for _ in 0..tabs {
+            v.keys(&["Tab"]);
+        }
+        v.keys(&["Return"]);
+        // The address has the focus; Enter there signs in.
+        v.write(service);
+        v.keys(&["Return"]);
+        until("the sign-in", || {
+            self.cli(&["status"])["account"]["signedIn"] == true
+        });
+        std::thread::sleep(Duration::from_millis(1500));
+        // Past the button and the name, which is filled in already.
+        v.keys(&["Tab", "Tab", "Tab"]);
+        v.write(passphrase);
+        v.keys(&["Tab"]);
+        v.write(passphrase);
+        v.picture("22-form");
+        v.keys(&["Return"]);
+    }
+}
+
+impl Drop for Computer {
+    fn drop(&mut self) {
+        // The daemon outlives its window; this one is the test's own.
+        if let Ok(pid) = fs::read_to_string(self.home.join("pid")) {
+            let _ = Command::new("kill").arg(pid.trim()).status();
+        }
+    }
+}
+
+#[test]
+fn a_new_computer_sets_up_and_moves_files_through_the_window() {
+    let (Ok(bin), Ok(tool)) = (
+        std::env::var("DRIVE_TEST_DESKTOP"),
+        std::env::var("DRIVE_TEST_XDOTOOL"),
+    ) else {
+        eprintln!("skipped: DRIVE_TEST_DESKTOP or DRIVE_TEST_XDOTOOL is not set");
+        return;
+    };
+    let Some(w) = World::configured("", "pairing_seconds = 600\n") else {
+        eprintln!("skipped: DRIVE_TEST_DATABASE_URL is not set");
+        return;
+    };
+    let bus = Bus::start();
+    let portal = Portal::start(&bus);
+    let mut seen = 0;
+    let dir = |name: &str| {
+        let p = w.dir.path().join(name);
+        fs::create_dir_all(&p).unwrap();
+        p
+    };
+    let put = |p: PathBuf, text: &str| {
+        fs::write(&p, text).unwrap();
+        p
+    };
+
+    let a = Computer::new(&w, "first", &bin, &tool, &bus);
+    let kit = dir("safe").join("my kit.txt");
+    portal.pick(&[]);
+    a.fill(&w.service.url, 1, "first passphrase");
+    // Cancel in the dialog keeps the form; the second try goes through.
+    let q = portal.asked(&mut seen);
+    assert!(q.save && q.name.as_deref() == Some("drive-recovery-kit.txt"));
+    std::thread::sleep(Duration::from_secs(1));
+    assert!(a.cli(&["status"])["vault"].is_null());
+    portal.pick(&[&kit]);
+    a.v.keys(&["Return"]);
+    portal.asked(&mut seen);
+    until("the vault", || !a.cli(&["status"])["vault"].is_null());
+    assert!(fs::read_to_string(&kit).unwrap().len() > 100);
+    std::thread::sleep(Duration::from_secs(4));
+    a.v.picture("23-ready");
+    a.v.keys(&["Escape"]);
+    std::thread::sleep(Duration::from_millis(500));
+    a.v.picture("24-empty");
+
+    // Two files through the dialog, then a folder.
+    let files = dir("files");
+    let one = put(files.join("letter ä.txt"), "a letter");
+    let two = put(files.join("list.txt"), "a list");
+    portal.pick(&[&one, &two]);
+    a.v.click(751, 42);
+    let q = portal.asked(&mut seen);
+    assert!(q.multiple && !q.folders && !q.save);
+    until("the uploads", || a.names("/").len() == 2);
+    let trip = dir("Trip");
+    fs::create_dir(trip.join("Day 1")).unwrap();
+    put(trip.join("Day 1/plan.txt"), "walk");
+
+    // A folder and a file by dropping them on the list.
+    let three = put(files.join("dropped file.txt"), "dropped");
+    drop_files(&a.v.display, (600, 400), &[&trip, &three]);
+    until("the drop", || {
+        a.names("/").contains(&"dropped file.txt".to_string())
+            && a.names("/Trip/Day 1") == ["plan.txt"]
+    });
+    std::thread::sleep(Duration::from_millis(1500));
+    a.v.picture("25-files");
+
+    // The folder comes back through the dialog.
+    let inbox = dir("in");
+    portal.pick(&[&inbox]);
+    a.v.click(600, 400);
+    a.v.keys(&["Home"]);
+    std::thread::sleep(Duration::from_millis(500));
+    a.v.picture("26-picked");
+    a.v.click(470, 42);
+    let q = portal.asked(&mut seen);
+    assert!(q.folders);
+    until("the download", || {
+        fs::read(inbox.join("Trip/Day 1/plan.txt")).is_ok_and(|b| b == b"walk")
+    });
+
+    // A second computer joins with its code, typed on the first.
+    let b = Computer::new(&w, "second", &bin, &tool, &bus);
+    b.fill(&w.service.url, 2, "second passphrase");
+    until("the request", || {
+        a.cli(&["pairings"])["pairings"]
+            .as_array()
+            .is_some_and(|p| p.len() == 1)
+    });
+    std::thread::sleep(Duration::from_secs(1));
+    b.v.picture("27-code");
+    let code = b.cli(&["status"])["pairingCode"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    a.v.click(100, 612 + 3 * 29);
+    std::thread::sleep(Duration::from_secs(1));
+    a.v.picture("28-asks");
+    a.v.click(1038, 138);
+    a.v.write(&code);
+    a.v.keys(&["Tab"]);
+    a.v.write("second computer");
+    a.v.picture("29-typed");
+    a.v.keys(&["Tab", "Tab", "Return"]);
+    until("the second computer", || {
+        b.cli(&["status"])["head"].is_number()
+    });
+    until("its files", || b.names("/Trip/Day 1") == ["plan.txt"]);
+    std::thread::sleep(Duration::from_secs(2));
+    b.v.picture("30-joined");
+}

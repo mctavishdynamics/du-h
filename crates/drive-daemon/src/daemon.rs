@@ -148,6 +148,8 @@ struct PendingPairing {
     settings: Settings,
     passphrase: SecretString,
     label: String,
+    /// The fingerprint that the owner types on another device.
+    code: String,
 }
 
 impl Daemon {
@@ -624,6 +626,7 @@ impl Daemon {
             settings,
             passphrase,
             label: label.into(),
+            code: code.clone(),
         });
         Ok(json!({
             "request": request.hex(),
@@ -756,22 +759,14 @@ impl Daemon {
     ) -> Result<Value, String> {
         let request = Id::parse_hex(request).map_err(|e| e.message)?;
         self.owner_session(|s, remote| {
-            let info = remote.get_pairing(request).map_err(|e| e.message)?;
-            let req = drive_remote::pairing_request(&info).map_err(|e| e.message)?;
-            let caps = if capabilities == 0 { req.capabilities & drive_client::pairing::PAIRABLE } else { capabilities };
-            let approval = s.approve_pairing(&req, code, label, caps).map_err(|e| e.message)?;
-            let state = remote
-                .decide_pairing(
-                    request,
-                    &drive_protocol::DecidePairing {
-                        decision: "approve".into(),
-                        grant_id: Some(approval.grant_id.hex()),
-                        access_epoch: Some(approval.access_epoch),
-                        envelope: Some(drive_protocol::b64::encode(&approval.envelope)),
-                    },
-                )
+            let caps = (capabilities != 0).then_some(capabilities);
+            let device = remote
+                .get_pairing(request)
+                .map_err(|e| e.message)?
+                .device_id;
+            let grant = drive_remote::approve_pairing(s, remote, request, code, label, caps)
                 .map_err(|e| e.message)?;
-            Ok(json!({ "state": state, "device": info.device_id, "grant": approval.grant_id.hex() }))
+            Ok(json!({ "state": "approved", "device": device, "grant": grant.hex() }))
         })
     }
 
@@ -1136,6 +1131,8 @@ impl Daemon {
             "account": self.account(),
             "limits": self.line.limits(),
             "mostWorkers": MAX_WORKERS,
+            // Not while a call asks the service about it.
+            "pairingCode": self.pairing.try_lock().ok().and_then(|p| Some(p.as_ref()?.code.clone())),
             "securityWarning": *self.warning.lock().expect("warning"),
             "reviewed": false,
             "notice": "the protocol has not been externally reviewed; keep another copy of irreplaceable files",
