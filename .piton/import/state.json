@@ -1987,10 +1987,12 @@
         "service-api",
         "service-auth"
       ],
-      "state": "check",
-      "seen": {},
+      "state": "adopted",
+      "seen": {
+        "crates/drive-service/src/jobs.rs": "b6a60555affbcc1c"
+      },
       "adopted": {},
-      "note": "",
+      "note": "differs from the code: ProcessingJobs, JobProtocol",
       "omitted": "",
       "covered": [
         "spec/protocol/JobProtocol.pi#JobProtocol",
@@ -4608,6 +4610,25 @@
       ],
       "difference": true,
       "at": "2026-12-23T21:49:27Z",
+      "fix": false,
+      "fixed": ""
+    },
+    {
+      "id": "q72",
+      "area": "service-jobs",
+      "text": "ProcessingJobs.rules says that a result is refused when its lease epoch is stale, its recipe is older than the current one, its source version was superseded, or its device was revoked before submission. The service refuses a result only for a lease epoch or a job state that no longer allows it (stale), for a device or a signer of a sidecar that lost derive (grantDenied), and for a sidecar that names another vault, another signer or another job key, or a source version and manifest digest that it does not store (bindingMismatch). No code refuses a result for its recipe or for a newer version of the same node: an older version keeps its own derivatives. What refuses an outdated recipe is the client, which shows no derivative whose recipe is older than the version in DerivativeRecipes, as the same anchor states further down. JobProtocol.submitResult carries the same sentence for the service, and q53 asks about it there. Which is right?",
+      "evidence": "crates/drive-service/src/jobs.rs:429 stale only when the lease epoch, the holder or the job state refuses the result; crates/drive-service/src/jobs.rs:349 grantDenied for a signer that lost derive; crates/drive-service/src/jobs.rs:366 bindingMismatch for a source version and manifest digest that is not stored; crates/drive-service/src/jobs.rs:438 no check of the recipe, its version or a newer version of the node; crates/drive-client/src/media.rs:268 check_sidecar refuses an outdated or unknown recipe; crates/drive-client/src/media.rs:239 a derivative of an older version is still shown for that version; spec/media/ProcessingJobs.pi:50",
+      "options": [
+        "The code is right: a result is refused for its lease or its job state, for the derive grant of its device and of the signer of each sidecar, and for a source version and manifest that is not stored. A client shows no derivative of an outdated recipe, and the derivatives of an older version stay valid for that version. ProcessingJobs states this.",
+        "The declaration is right: the service refuses a result whose recipe is older than the current one and whose source version was superseded, and gains those checks."
+      ],
+      "answer": null,
+      "weight": "choice",
+      "declarations": [
+        "ProcessingJobs"
+      ],
+      "difference": true,
+      "at": "2026-12-23T21:53:01Z",
       "fix": false,
       "fixed": ""
     }
