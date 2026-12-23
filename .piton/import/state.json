@@ -712,70 +712,45 @@
       "state": "adopted",
       "seen": {
         "crates/drive-archive/src/source.rs": "27e6be6a3b06878d",
+        "crates/drive-client/src/recovery.rs": "f9101c4cc5a1a559",
+        "crates/drive-daemon/src/daemon.rs": "c180c5038bba6956",
         "crates/drive-recover/Cargo.toml": "b880ba0fc86ea3e4",
         "crates/drive-recover/src/lib.rs": "73fac4bf3e9334e3",
         "crates/drive-recover/src/main.rs": "6cbc5b6c50abfaf2",
         "crates/drive-recover/src/restore.rs": "026c267ec96b0e78",
         "crates/drive-recover/src/s3.rs": "0613f028b960e240",
-        "crates/drive-service/tests/drill.rs": "c23ceceed7abce94"
+        "crates/drive-service/tests/drill.rs": "c23ceceed7abce94",
+        "crates/drive-web/src/lib.rs": "5c4862fb2a03c487"
       },
       "adopted": {
         "spec/recovery/RecoveryReader.pi#RecoveryReader": {
           "places": [
             {
-              "path": "crates/drive-recover/Cargo.toml"
+              "path": "crates/drive-client/src/recovery.rs",
+              "symbol": "open_clean"
             },
             {
-              "path": "crates/drive-recover/src/main.rs",
-              "symbol": "Cli"
+              "path": "crates/drive-client/src/recovery.rs",
+              "symbol": "read_version"
             },
             {
-              "path": "crates/drive-recover/src/main.rs",
-              "symbol": "Common"
+              "path": "crates/drive-client/src/recovery.rs",
+              "symbol": "finding_name"
             },
             {
-              "path": "crates/drive-recover/src/lib.rs",
-              "symbol": "read_kit"
+              "path": "crates/drive-client/src/recovery.rs",
+              "symbol": "round_trip"
             },
             {
-              "path": "crates/drive-recover/src/lib.rs",
-              "symbol": "open_sources"
+              "path": "crates/drive-web/src/lib.rs",
+              "symbol": "read"
             },
             {
-              "path": "crates/drive-recover/src/lib.rs",
-              "symbol": "open"
-            },
-            {
-              "path": "crates/drive-recover/src/lib.rs",
-              "symbol": "inspect"
-            },
-            {
-              "path": "crates/drive-recover/src/s3.rs",
-              "symbol": "S3Source::open"
-            },
-            {
-              "path": "crates/drive-recover/src/s3.rs",
-              "symbol": "profile_settings"
-            },
-            {
-              "path": "crates/drive-recover/src/s3.rs"
-            },
-            {
-              "path": "crates/drive-recover/src/s3.rs"
-            },
-            {
-              "path": "crates/drive-recover/src/s3.rs"
-            },
-            {
-              "path": "crates/drive-archive/src/source.rs",
-              "symbol": "Source"
-            },
-            {
-              "path": "crates/drive-service/tests/drill.rs",
-              "symbol": "operator_loss_drill"
+              "path": "crates/drive-daemon/src/daemon.rs",
+              "symbol": "Daemon::test_kit"
             }
           ],
-          "ground": "crates/drive-recover/Cargo.toml by the value of workingName"
+          "ground": "crates/drive-client/src/recovery.rs `open_clean` by the terms findings, kit, open, recover, source, sources"
         }
       },
       "note": "",
@@ -1195,11 +1170,14 @@
         "client-core-session",
         "archive-reading"
       ],
-      "state": "check",
-      "seen": {},
+      "state": "adopted",
+      "seen": {
+        "crates/drive-client/src/access.rs": "d04b5b1c6696cbe1",
+        "crates/drive-client/src/recovery.rs": "f9101c4cc5a1a559"
+      },
       "adopted": {},
       "note": "",
-      "omitted": "",
+      "omitted": "DeploymentProfiles, VaultCreation and EvidenceStatus are not adopted in this area, because q40, q41 and q42 are open. The wording stays out of the specification, as in the earlier areas: the texts that the client reader prints and joins into its error, such as the reader round trip that failed, the path the kit does not show, a version with no version entry, a damaged or missing segment, and the version that does not match its whole-file digest. The internal shape stays out too: that the browser reader gives each finding as a pair of a name and a message, and that open_clean joins the findings with a semicolon. Left out of the area on purpose: the number of objects one check samples and the seed that shifts the sample between checks, which are internal choices of the check that DeploymentProfiles leaves as a sample; and the hour after which a failed check runs again, which is an internal retry of the daemon.",
       "covered": [
         "spec/deployment/DeploymentProfiles.pi#DeploymentProfiles",
         "spec/evidence/EvidenceStatus.pi#EvidenceStatus",
@@ -3578,6 +3556,68 @@
       ],
       "difference": true,
       "at": "2026-12-23T21:02:27Z",
+      "fix": false,
+      "fixed": ""
+    },
+    {
+      "id": "q40",
+      "area": "client-core-access-recovery",
+      "text": "DeploymentProfiles lists five ways to deploy the drive, and its rules require that the owner confirms a text that says recovery depends on the operator before a weaker profile is used. VaultCreation.steps says the owner chooses the deployment and the storage targets that hold recovery roots. FirstLaunch.steps says the client gives the read path and runs the first check, or explains the weaker guarantee and asks for confirmation. The code has no deployment profile. The desktop and the browser ask for the service, a device name and a passphrase, and then create the vault (desktop/src/app.rs:621 enroll, web/app/src/ui/Launch.tsx:196 createVault). The storage targets of a vault are entries in the configuration of the service (crates/drive-service/src/config.rs:18). The owner adds a read path later, in the settings of the desktop or with drive access add (crates/drive-daemon/src/access.rs:89). No client explains a weaker guarantee or asks the owner to confirm one. The desktop only says that there is one copy when the service has one target (desktop/src/app.rs:1855), and that no read path is set up (desktop/src/app.rs:906). Which is right?",
+      "evidence": "spec/deployment/DeploymentProfiles.pi:18 profiles and :46 rules; spec/keys/VaultCreation.pi:10 steps; spec/interface/FirstLaunch.pi. Code: desktop/src/app.rs:621 enroll asks for service, label and passphrase only; web/app/src/ui/Launch.tsx:196 Setup calls createVault with a label; crates/drive-service/src/config.rs:18 Config.targets; crates/drive-daemon/src/access.rs:89 access_add; desktop/src/app.rs:1855 one copy, :906 no read path; crates/drive-daemon/src/daemon.rs:353 create_vault.",
+      "options": [
+        "The declarations are right: creation asks the owner for the deployment profile and the storage targets that hold recovery roots. When the profile has an independent path, the owner gives it and the client runs the first check. Otherwise the client explains the weaker guarantee and asks the owner to confirm it. Both clients gain the step.",
+        "The code is right for v1: the deployment profile is the way the operator installs the service, and the storage targets of the vault are entries in the service configuration. The owner adds a read path later in the client. DeploymentProfiles, VaultCreation.steps and FirstLaunch.steps stop asking the client for a profile, for targets or for a confirmation."
+      ],
+      "answer": null,
+      "weight": "defect",
+      "declarations": [
+        "DeploymentProfiles",
+        "VaultCreation",
+        "FirstLaunch"
+      ],
+      "difference": true,
+      "at": "2026-12-23T21:06:59Z",
+      "fix": false,
+      "fixed": ""
+    },
+    {
+      "id": "q41",
+      "area": "client-core-access-recovery",
+      "text": "VaultCreation.steps says the client runs the code of RecoveryReader against the recovery root with only the reopened kit and archive read access, and compares the restored bytes. It says also that the desktop runs the bundled reader as a separate process, and a browser runs the same reader core built to WebAssembly. In the code the round trip opens the store that holds the vault (crates/drive-client/src/recovery.rs:82 round_trip). In a vault behind the service that store reads through the service with the session of the device: the daemon gives s.store.source() to the round trip (crates/drive-daemon/src/daemon.rs:980) and the browser does the same (crates/drive-web/src/lib.rs:330). RemoteStore::source_of returns a source that reads the vault through the service (crates/drive-remote/src/lib.rs:1012). Only the client-only writer gives a local directory and writes that the reader restored the probe with only the kit and the store (crates/drive-writer/src/main.rs:340). No desktop starts the drive-recover binary; every client calls drive_archive::recover::open in its own process. Which is right?",
+      "evidence": "spec/keys/VaultCreation.pi:10 steps: the round trip against the recovery root with only the reopened kit and archive read access, and the desktop runs the bundled reader as a separate process. Code: crates/drive-client/src/recovery.rs:82 round_trip; crates/drive-daemon/src/daemon.rs:975 test_kit passes s.store.source(); crates/drive-web/src/lib.rs:330 verifyKit; crates/drive-remote/src/lib.rs:1012 source_of; crates/drive-writer/src/main.rs:340 verify_kit with a local directory; no client starts the drive-recover binary.",
+      "options": [
+        "VaultCreation is right in both parts: the round trip reads a recovery root through a path that does not use the service, with the kit alone, and the desktop starts the bundled drive-recover binary as a separate process. The desktop gains a read path for the round trip and the process boundary.",
+        "VaultCreation is right about the source and free about the process: the round trip must read the recovery root with the kit alone, not the service, and the desktop can run the reader core in its own process as the browser does. VaultCreation drops the separate process and keeps the read path.",
+        "The code is right: the round trip opens the store that holds the vault with the kit alone. Behind the service that store is the read API of the service with the session of the device. The reader core runs in the process of each client. VaultCreation states this."
+      ],
+      "answer": null,
+      "weight": "risk",
+      "declarations": [
+        "VaultCreation"
+      ],
+      "difference": true,
+      "at": "2026-12-23T21:07:02Z",
+      "fix": false,
+      "fixed": ""
+    },
+    {
+      "id": "q42",
+      "area": "client-core-access-recovery",
+      "text": "EvidenceStatus.completion says an upload is complete when it is stored, catalog committed and independently recoverable. It says that waiting for independent coverage is a pending state of the transfer, with the lag, and that an upload in a deployment profile without an independent path is complete at catalog commit and shows as service-dependent. TransferJob.transitions and TransferStates.publishing say the same: publishing waits for independent coverage, and complete means that the evidence is present. The code completes an upload job as soon as the service accepts the commit. The daemon completes the job directly after publish (crates/drive-daemon/src/daemon.rs:2169 finish_upload and crates/drive-daemon/src/daemon.rs:2183 finish). The browser reports complete directly after uploadFinish (web/app/src/core/worker.ts:295). Nothing waits for the coverage of an independent path on a transfer. The independent evidence appears later, in the evidence of the version only (desktop/src/app.rs:875, web/app/src/ui/parts.tsx:199). Which is right?",
+      "evidence": "spec/evidence/EvidenceStatus.pi:59 completion; spec/transfer/TransferJob.pi:22 transitions; spec/transfer/TransferStates.pi publishing and complete. Code: crates/drive-daemon/src/daemon.rs:2169 finish_upload calls finish, :2183 finish calls journal.complete; crates/drive-daemon/src/journal.rs:501 Journal::complete; web/app/src/core/worker.ts:295 report(r, \"complete\", \"\") after publish; desktop/src/app.rs:875 and web/app/src/ui/parts.tsx:199 compute independent coverage of a version only.",
+      "options": [
+        "The declarations are right: an upload stays in publishing until the independent check covers the version, shows the lag, and then becomes complete. In a profile without an independent path that the owner accepted, it completes at catalog commit and shows as service-dependent. The daemon and the browser gain the wait.",
+        "The code is right for v1: an upload is complete when the service accepts the commit, and independent coverage is a separate flag of the version that follows later. EvidenceStatus.completion, TransferJob.transitions and TransferStates stop making completion wait for independent coverage."
+      ],
+      "answer": null,
+      "weight": "defect",
+      "declarations": [
+        "EvidenceStatus",
+        "TransferJob",
+        "TransferStates"
+      ],
+      "difference": true,
+      "at": "2026-12-23T21:07:05Z",
       "fix": false,
       "fixed": ""
     }
