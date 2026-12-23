@@ -1,0 +1,137 @@
+# The drive on a server that already has a proxy on ports 80 and 443, with
+# Pocket ID as its sign-in. README.md here says how to set it up;
+# `cargo xtask deploy` copies this file to the server and updates it.
+#
+# Networks: PostgreSQL is on `internal` only. The drive and Pocket ID are also
+# on `edge`, where the proxy reaches them. Nothing is published on the host.
+# Service names on `edge` are unique, because the network is shared.
+name: duh
+
+x-logging: &logging
+  driver: json-file
+  options: { max-size: "50m", max-file: "3" }
+
+services:
+  duh-service:
+    image: drive-service:${DRIVE_VERSION:?set DRIVE_VERSION in .env}
+    pull_policy: never
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    volumes:
+      - ./service.toml:/etc/drive/service.toml:ro
+      - objects:/var/lib/drive/objects
+    secrets: [database-url, oidc-client-secret]
+    networks: [edge, internal]
+    # Sign-in is on this server: straight to its Caddy, whatever the DNS says.
+    extra_hosts: ["${ID_HOST}:host-gateway"]
+    depends_on:
+      duh-database: { condition: service_healthy }
+    logging: *logging
+
+  duh-database:
+    image: postgres:17
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: drive
+      POSTGRES_DB: drive
+      POSTGRES_PASSWORD_FILE: /run/secrets/database-password
+    # Log that the backup has not fetched yet stays, up to this size.
+    command: ["postgres", "-c", "max_slot_wal_keep_size=4GB", "-c", "wal_keep_size=256MB"]
+    volumes:
+      - database:/var/lib/postgresql/data
+      - database-socket:/var/run/postgresql
+    secrets: [database-password]
+    networks: [internal]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U drive -d drive"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    logging: *logging
+
+  duh-id:
+    image: ghcr.io/pocket-id/pocket-id:v3.3.0@sha256:61e663242502fd0db1207219b3837ac08e6cfa3b82c5391b22852a5fd758aa75
+    restart: unless-stopped
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      APP_URL: https://${ID_HOST:?set ID_HOST in .env}
+      ENCRYPTION_KEY_FILE: /run/secrets/pocket-id-key
+      # The addresses of `edge`, where the shared Caddy is.
+      TRUST_PROXY: ${EDGE_SUBNET:?set EDGE_SUBNET in .env}
+      ANALYTICS_DISABLED: "true"
+      # Only set for the first start, by hand. An empty value turns it off.
+      STATIC_API_KEY: ${POCKET_ID_BOOTSTRAP_KEY:-}
+    volumes:
+      - id-data:/app/data
+    tmpfs: ["/app/cache:uid=65532,gid=65532"]
+    secrets: [pocket-id-key]
+    networks: [edge]
+    labels:
+      # Stopped while edge-backup archives the volumes, for a consistent copy.
+      - docker-volume-backup.stop-during-backup=true
+    logging: *logging
+
+  # Encrypted backups of PostgreSQL into the volume `backups`: a base backup
+  # each day and its log all the time. Whatever copies the volumes of this
+  # server elsewhere takes `backups` and `objects`, never the live `database`.
+  backup:
+    image: drive-backup:${DRIVE_VERSION}
+    pull_policy: never
+    restart: unless-stopped
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    environment: &backup-environment
+      BACKUP_RECIPIENT: ${BACKUP_RECIPIENT:-}
+      BACKUP_KEEP: ${BACKUP_KEEP:-7}
+    volumes:
+      - database-socket:/var/run/postgresql
+      - backup-log:/wal
+      - backups:/backups
+    networks: [internal]
+    depends_on:
+      duh-database: { condition: service_healthy }
+    logging: *logging
+
+  # Only restore.sh runs this.
+  restore:
+    image: drive-backup:${DRIVE_VERSION}
+    pull_policy: never
+    profiles: [restore]
+    entrypoint: ["restore.sh"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    environment: *backup-environment
+    tmpfs: ["/tmp:mode=1777"]
+    volumes:
+      - database:/var/lib/postgresql/data
+      - database-socket:/var/run/postgresql
+      - before-restore:/before-restore
+      - backup-log:/wal
+      - backups:/backups
+    secrets: [database-password]
+    networks: [internal]
+
+networks:
+  edge: { external: true }
+  internal: { internal: true }
+
+volumes:
+  # Ciphertext only.
+  objects:
+  database:
+  id-data:
+  database-socket:
+  # The log as it arrives, and the encrypted backups.
+  backup-log:
+  backups:
+  # Databases that a restore replaced.
+  before-restore:
+
+secrets:
+  database-password: { file: ./secrets/database-password }
+  database-url: { file: ./secrets/database-url }
+  oidc-client-secret: { file: ./secrets/oidc-client-secret }
+  pocket-id-key: { file: ./secrets/pocket-id-key }

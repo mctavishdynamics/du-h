@@ -7,13 +7,21 @@ use std::process::{Command, ExitCode, Stdio};
 use std::time::Duration;
 use std::{env, fs, thread};
 
+mod deploy;
+
 const USAGE: &str = "\
 Usage: cargo xtask <task>
 
   install-desktop   Build the drive for this computer and install it for the
                     current user: the command `drive`, its daemon as a systemd
                     user service, and the window `drive-desktop`. Run it again
-                    to update.";
+                    to update.
+
+  deploy <server>:<folder>
+                    Build the committed version of the service and update a
+                    server that runs deploy/shared, over ssh. When the new
+                    version does not become healthy, the server goes back to
+                    the version before.";
 
 /// The libraries that the window links, with their Arch packages.
 const LIBRARIES: [(&str, &str); 4] = [
@@ -30,6 +38,7 @@ fn main() -> ExitCode {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let result = match args[..] {
         ["install-desktop"] => install_desktop(),
+        ["deploy", to] => deploy::deploy(root(), to),
         [] | ["help" | "--help" | "-h"] | ["install-desktop", "--help" | "-h"] => {
             println!("{USAGE}");
             Ok(())
@@ -45,11 +54,15 @@ fn main() -> ExitCode {
     }
 }
 
-fn install_desktop() -> Result<(), String> {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+fn root() -> &'static Path {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
         .ancestors()
         .nth(2)
-        .expect("this crate is two folders below the root");
+        .expect("this crate is two folders below the root")
+}
+
+fn install_desktop() -> Result<(), String> {
+    let root = root();
     let home = env::var_os("HOME")
         .map(PathBuf::from)
         .filter(|h| h.is_absolute())

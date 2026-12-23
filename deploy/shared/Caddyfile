@@ -1,0 +1,19 @@
+du-h.com {
+  header Strict-Transport-Security "max-age=31536000"
+  request_body {
+    max_size 72MB
+  }
+  reverse_proxy duh-service:8080 {
+    flush_interval -1
+    transport http {
+      dial_timeout 10s
+      response_header_timeout 5m
+      read_timeout 30m
+      write_timeout 30m
+    }
+  }
+}
+
+id.du-h.com {
+  reverse_proxy duh-id:1411
+}
