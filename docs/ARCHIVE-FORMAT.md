@@ -505,7 +505,11 @@ outcome is insufficient access: the copy there may be good.
 ## 15. Restore output
 
 - A restore of one path (`--path`) writes the selected folder or file at the output
-  root under its own name.
+  root under its own name. With the trash included, it also restores the trashed
+  items whose original folder is the selected folder or below it.
+- `--version N` with `--path` of a file restores only the version that revision N
+  committed. The current version keeps the name of the file, a retained one gets its
+  name of the next rule.
 - Retained versions restore next to the current version as `<base> (rev N)<ext>`,
   where N is the revision that first committed the version, also when a version
   restore made it current again later, and `<ext>` starts at the last period that is
@@ -514,6 +518,14 @@ outcome is insufficient access: the copy there may be good.
   trash gets an entry there, unless its folder is also in trash, directly or through
   a folder above: then it restores at its place inside that folder, with everything
   else that the folder holds.
+- The reader keeps these names at the output root for itself: `.drive-restore`,
+  `restore-name-map.json`, `Unverified salvage` and, when trash is included,
+  `Restored trash`. A vault entry with such a name collides: it gets ` ~N`, whatever
+  the collision policy, and an entry in the name map.
+- A suffix never makes a name longer than 255 bytes. When base, suffix and extension
+  do not fit, the base loses whole characters from its end, down to one; when that is
+  not enough, the extension loses characters from its end. The rule of section 13 for
+  valid names is checked on the stored name only.
 - Names that collide on the destination, or break its rules, get written names:
   under Windows rules each of `< > : " / \ | ? *` and controls 1–31 becomes `_`; a
   final character that is a period or a space becomes `_` (only that character); a reserved base name (`CON PRN AUX NUL
@@ -525,7 +537,10 @@ outcome is insufficient access: the copy there may be good.
   normalization-insensitive: two entries collide when their collision keys (section
   13) are equal. Collisions inside the restored set always get ` ~N`. A collision
   with an entry that already exists in the output follows the collision policy,
-  which skips by default.
+  which skips by default. What an earlier run of the reader wrote for the same
+  version is not such an entry while its size and digest are right. When they are
+  not, the file was changed since: it stays, the restore is incomplete, and only the
+  overwrite policy replaces it.
 - `restore-name-map.json` at the output root lists every entry whose written path is
   not its original name, retained versions and restored trash included. It is
   written only when it has entries:
@@ -563,7 +578,21 @@ conventions are part of conformance.
   that has no terminal exits with 2.
 - `--source <dir>` is repeatable. Each source is a storage root or a replica of one.
 - `--branch <hex>` follows, at a fork, the branch whose path from the bootstrap holds
-  a revision whose digest starts with these hex digits. The fixtures use 16 digits.
+  a revision whose digest starts with these hex digits. At least 8 digits are needed,
+  and they must select exactly one of the heads that no continuation abandoned.
+  Otherwise the outcome is usage (2), also without a fork, and the message lists the
+  heads.
+- `--revision <n>` reads the catalog as revision n left it. When n is above the head,
+  nothing is read or written: the outcome is a missing revision (21) when a record or
+  the given checkpoint names a number of n or more, else usage (2). The message names
+  the highest available revision.
+- A selection that names nothing (`--path`, `--version`) is usage (2) and creates
+  nothing in the output.
+- A restore without the trash says how many items it left there. The exit code stays.
+- In everything a reader prints, control characters (C0, C1 and DEL), line and
+  paragraph separators and bidirectional controls in names are escaped as `\u{1b}`,
+  with the code point in hex. Written names, the name map and the catalog export stay
+  exact.
 - `--checkpoint <file>` names a saved head checkpoint (section 11). The owner asked
   for this check, so its failure is an outcome: damaged ciphertext when the
   checkpoint does not verify or is not by an owner device, conflicting histories when

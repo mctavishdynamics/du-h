@@ -225,11 +225,25 @@ pub struct History {
     pub rejected: Vec<Rejected>,
     /// The highest revision number of any record that names this vault.
     pub highest_found: u64,
+    /// The branch that the caller named does not select exactly one of the
+    /// remaining heads. Nothing is selected then.
+    pub branch_unknown: bool,
 }
+
+/// The fewest hex digits that name a branch.
+pub const MIN_BRANCH_DIGITS: usize = 8;
 
 impl History {
     pub fn head(&self) -> Option<&TreeNode> {
         self.chain.last().map(|&i| &self.nodes[i])
+    }
+
+    /// The verified revision with this number on the selected chain, which
+    /// starts at revision 1.
+    pub fn at(&self, number: u64) -> Option<&TreeNode> {
+        let index = usize::try_from(number.checked_sub(1)?).ok()?;
+        let node = &self.nodes[*self.chain.get(index)?];
+        (node.number == number).then_some(node)
     }
 
     pub fn head_number(&self) -> u64 {
@@ -368,6 +382,7 @@ pub fn verify(
         .filter(|&i| !abandoned_digests.contains(&(nodes[i].number, nodes[i].digest)))
         .collect();
     let mut unresolved_fork = false;
+    let mut branch_unknown = false;
     let selected = match (live.len(), selector) {
         (0, _) if leaves.is_empty() => None,
         (0, _) => {
@@ -377,7 +392,7 @@ pub fn verify(
         }
         (_, BranchSelector::Digest(prefix)) => {
             let prefix = prefix.to_lowercase();
-            let matching: Vec<usize> = leaves
+            let matching: Vec<usize> = live
                 .iter()
                 .copied()
                 .filter(|&leaf| {
@@ -386,15 +401,12 @@ pub fn verify(
                         .any(|&n| nodes[n].digest.hex().starts_with(&prefix))
                 })
                 .collect();
-            if matching.len() == 1 {
+            if matching.len() == 1 && prefix.len() >= MIN_BRANCH_DIGITS {
                 Some(matching[0])
             } else {
                 unresolved_fork = live.len() > 1;
-                if live.len() == 1 {
-                    Some(live[0])
-                } else {
-                    None
-                }
+                branch_unknown = true;
+                None
             }
         }
         (1, _) => Some(live[0]),
@@ -411,6 +423,7 @@ pub fn verify(
         unresolved_fork,
         rejected,
         highest_found,
+        branch_unknown,
     }
 }
 

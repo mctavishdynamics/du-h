@@ -202,6 +202,27 @@ pub fn split_extension(name: &str) -> (&str, &str) {
     }
 }
 
+/// The longest name that file systems take, in bytes.
+pub const MAX_NAME: usize = 255;
+
+/// `base`, `suffix` and `ext` in one name of at most 255 bytes (format
+/// section 15): the base loses characters from its end, down to one, then
+/// the extension does.
+pub fn fit(base: &str, suffix: &str, ext: &str) -> String {
+    let (mut base, mut ext) = (base, ext);
+    let cut = |s: &str| s.char_indices().next_back().map_or(0, |(at, _)| at);
+    while base.len() + suffix.len() + ext.len() > MAX_NAME {
+        if cut(base) > 0 {
+            base = &base[..cut(base)];
+        } else if !ext.is_empty() {
+            ext = &ext[..cut(ext)];
+        } else {
+            break;
+        }
+    }
+    format!("{base}{suffix}{ext}")
+}
+
 /// Assigns written names in one destination folder.
 pub struct FolderNames<'p> {
     probe: &'p Probe,
@@ -242,15 +263,36 @@ impl<'p> FolderNames<'p> {
         }
     }
 
+    /// Keeps names of the program itself from every entry.
+    pub fn reserve<'n>(&mut self, names: impl IntoIterator<Item = &'n str>) {
+        for n in names {
+            self.used.insert(self.probe.key(n));
+        }
+    }
+
     /// Assigns the name for an entry. Callers present entries in the order
     /// of their stored name bytes, so two runs give the same names.
     pub fn assign(
         &mut self,
         wanted: &str,
-        mut reason: Option<String>,
+        reason: Option<String>,
         policy: CollisionPolicy,
         mergeable: bool,
     ) -> Assigned {
+        self.assign_again(wanted, reason, policy, mergeable, None)
+    }
+
+    /// As [`FolderNames::assign`], for an entry that an earlier run wrote
+    /// under the name `mine`: that name is free for it.
+    pub fn assign_again(
+        &mut self,
+        wanted: &str,
+        mut reason: Option<String>,
+        policy: CollisionPolicy,
+        mergeable: bool,
+        mine: Option<&str>,
+    ) -> Assigned {
+        let mine = mine.map(|m| self.probe.key(m));
         let mut name = wanted.to_string();
         if self.probe.windows_rules() {
             let mapped = windows_name(&name);
@@ -262,7 +304,7 @@ impl<'p> FolderNames<'p> {
         let mut overwrite = false;
         let key = self.probe.key(&name);
         let taken_here = self.used.contains(&key);
-        let taken_user = self.user.contains(&key);
+        let taken_user = self.user.contains(&key) && mine.as_ref() != Some(&key);
         if taken_here || (taken_user && !mergeable) {
             if !taken_here && taken_user {
                 match policy {
@@ -276,9 +318,11 @@ impl<'p> FolderNames<'p> {
                 let (base, ext) = (base.to_string(), ext.to_string());
                 let mut n = 1;
                 loop {
-                    let candidate = format!("{base} ~{n}{ext}");
+                    let candidate = fit(&base, &format!(" ~{n}"), &ext);
                     let k = self.probe.key(&candidate);
-                    if !self.used.contains(&k) && !self.user.contains(&k) {
+                    if !self.used.contains(&k)
+                        && (!self.user.contains(&k) || mine.as_ref() == Some(&k))
+                    {
                         name = candidate;
                         break;
                     }
@@ -309,6 +353,23 @@ mod tests {
         assert_eq!(windows_name("ends."), "ends_");
         assert_eq!(windows_name("Test\u{ff1a}1.jpg"), "Test\u{ff1a}1.jpg");
         assert_eq!(windows_name("auxiliary"), "auxiliary");
+    }
+
+    #[test]
+    fn long_names_fit() {
+        let ascii = format!("{}.txt", "n".repeat(251));
+        let (base, ext) = split_extension(&ascii);
+        assert_eq!(
+            fit(base, " (rev 7)", ext),
+            format!("{} (rev 7).txt", "n".repeat(243))
+        );
+        // Whole characters only.
+        let name = fit(&"\u{e9}".repeat(125), " ~1", ".text");
+        assert_eq!(name, format!("{} ~1.text", "\u{e9}".repeat(123)));
+        // An extension that leaves no room is cut as well.
+        let name = fit("ab", " ~1", &format!(".{}", "x".repeat(252)));
+        assert_eq!(name, format!("a ~1.{}", "x".repeat(250)));
+        assert_eq!(fit("a", " ~1", ".b"), "a ~1.b");
     }
 
     #[test]

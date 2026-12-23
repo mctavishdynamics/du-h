@@ -1350,6 +1350,7 @@ impl Later<'_> {
 
     /// Adds a case that runs `command` with the kit and the stores of the
     /// named archives, given as paths below `archives`.
+    #[allow(clippy::too_many_arguments)]
     fn push(
         &mut self,
         name: &str,
@@ -1444,6 +1445,8 @@ fn later_cases(out: &Path, cases: &mut Vec<Value>) -> Result<()> {
     bootstrap_cases(&mut l)?;
     checkpoint_cases(&mut l)?;
     tree_cases(&mut l)?;
+    selection_cases(&mut l)?;
+    name_cases(&mut l)?;
     Ok(())
 }
 
@@ -1755,6 +1758,190 @@ fn tree_cases(l: &mut Later) -> Result<()> {
             ],
         );
         c["expect"]["files"]["restore-name-map.json"] = Value::Null;
+    }
+    Ok(())
+}
+
+/// Selections of the history archive, right and wrong ones.
+fn selection_cases(l: &mut Later) -> Result<()> {
+    if !l.lacks("trash-with-path") {
+        return Ok(());
+    }
+    let all = l
+        .cases
+        .iter()
+        .find(|c| c["name"] == "history-restore-all")
+        .ok_or("history")?["expect"]["files"]
+        .clone();
+    let pick = |names: &[(&str, &str)]| {
+        let map: BTreeMap<&str, &Value> =
+            names.iter().map(|(to, from)| (*to, &all[*from])).collect();
+        json!(map)
+    };
+    let (kit, stores) = ("history/vault.kit", &["history/store"][..]);
+    let trash = [
+        "Restored trash/final report.txt",
+        "Restored trash/final report (rev 8).txt",
+        "Restored trash/final report (rev 11).txt",
+    ];
+    let mut files: Vec<(&str, &str)> = trash.iter().map(|t| (*t, *t)).collect();
+    files.push(("Photos/large.bin", "Photos/large.bin"));
+    files.push(("restore-name-map.json", "restore-name-map.json"));
+    l.push(
+        "trash-with-path",
+        "restore",
+        kit,
+        stores,
+        &["--path", "/Photos", "--include-trash"],
+        0,
+        "One folder with the trash: what was trashed in it or below it restores as well.",
+    )["expect"]["files"] = pick(&files);
+    l.push(
+        "trash-left-out",
+        "restore",
+        kit,
+        stores,
+        &["--current-only"],
+        0,
+        "A restore without the trash says that it left the trash out.",
+    )["expect"]["stdoutContains"] =
+        json!("1 item in the trash was not restored; add --include-trash to restore it");
+    l.push(
+        "version-one",
+        "restore",
+        kit,
+        stores,
+        &["--path", "/Documents/notes.md", "--version", "15"],
+        0,
+        "One retained version by the number of its revision.",
+    )["expect"]["files"] = pick(&[
+        ("notes (rev 15).md", "Documents/notes (rev 15).md"),
+        ("restore-name-map.json", "restore-name-map.json"),
+    ]);
+    for (name, extra, says, desc) in [
+        (
+            "version-unknown",
+            &["--path", "/Documents/notes.md", "--version", "99"][..],
+            "it has versions from revisions",
+            "A version that the file does not have: nothing is created, and the message lists the revisions.",
+        ),
+        (
+            "version-of-a-folder",
+            &["--version", "15"][..],
+            "--version needs --path to name one file",
+            "A version without a file.",
+        ),
+        (
+            "revision-above-head",
+            &["--revision", "99"][..],
+            "the highest available revision is 16",
+            "A revision that nothing names: the reader never restores another state instead.",
+        ),
+        (
+            "branch-unknown",
+            &["--branch", "ffffffffffffffff"][..],
+            "of the digest of one",
+            "A branch that no head has, on a history without a fork.",
+        ),
+    ] {
+        let c = l.push(name, "restore", kit, stores, extra, 2, desc);
+        c["expect"]["files"] = json!({});
+        c["expect"]["stdoutContains"] = json!(says);
+    }
+    Ok(())
+}
+
+fn name_cases(l: &mut Later) -> Result<()> {
+    const AT: i64 = 1_700_000_000;
+    if l.lacks("names-reserved") {
+        let (_, mut s) = l.vault("names-reserved")?;
+        let root = s.state.root();
+        let mut files: BTreeMap<String, Value> = BTreeMap::new();
+        for (name, written) in [
+            (".drive-restore", ".drive-restore ~1"),
+            ("Restored trash", "Restored trash ~1"),
+            ("Unverified salvage", "Unverified salvage ~1"),
+        ] {
+            let dir = folder(&mut s, root, name.as_bytes())?;
+            create_file(&mut s, dir, b"inside.txt", name.as_bytes(), AT)?;
+            files.insert(format!("{written}/inside.txt"), json!(b3(name.as_bytes())));
+        }
+        create_file(&mut s, root, b"restore-name-map.json", b"mine\n", AT)?;
+        files.insert("restore-name-map ~1.json".into(), json!(b3(b"mine\n")));
+        create_file(&mut s, root, b"old.txt", b"old\n", AT)?;
+        s.trash("/old.txt")?;
+        files.insert("Restored trash/old.txt".into(), json!(b3(b"old\n")));
+        files.insert("restore-name-map.json".into(), Value::Null);
+        l.push(
+            "names-reserved",
+            "restore",
+            "names-reserved/vault.kit",
+            &["names-reserved/store"],
+            &["--include-trash"],
+            0,
+            "The vault holds entries with the names that the reader uses at the output root. They restore under mapped names.",
+        )["expect"]["files"] = json!(files);
+    }
+    if l.lacks("names-long-versions") {
+        let (_, mut s) = l.vault("names-long-versions")?;
+        let root = s.state.root();
+        let mut files: BTreeMap<String, Value> = BTreeMap::new();
+        // Revisions: 1 root, then two for each file.
+        for (i, (name, cut)) in [
+            (
+                format!("{}.txt", "n".repeat(251)),
+                format!("{} (rev 2).txt", "n".repeat(243)),
+            ),
+            (
+                format!("{}.text", "\u{e9}".repeat(125)),
+                format!("{} (rev 4).text", "\u{e9}".repeat(121)),
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let old = format!("old {i}\n");
+            let new = format!("new {i}\n");
+            let node = create_file(&mut s, root, name.as_bytes(), old.as_bytes(), AT)?;
+            add_version(&mut s, node, new.as_bytes(), AT + 60)?;
+            files.insert(name, json!(b3(new.as_bytes())));
+            files.insert(cut, json!(b3(old.as_bytes())));
+        }
+        files.insert("restore-name-map.json".into(), Value::Null);
+        l.push(
+            "names-long-versions",
+            "restore",
+            "names-long-versions/vault.kit",
+            &["names-long-versions/store"],
+            &[],
+            0,
+            "Names of 255 bytes with a retained version: the base is cut at a character so that the suffix fits.",
+        )["expect"]["files"] = json!(files);
+    }
+    if l.lacks("names-control") {
+        let (_, mut s) = l.vault("names-control")?;
+        let root = s.state.root();
+        let name = "a\u{1b}[2K\noutcome: complete\u{202e}.txt";
+        create_file(&mut s, root, name.as_bytes(), b"control\n", AT)?;
+        l.push(
+            "names-control",
+            "list",
+            "names-control/vault.kit",
+            &["names-control/store"],
+            &[],
+            0,
+            "A name with an escape sequence and a line break is listed with escapes.",
+        )["expect"]["stdoutContains"] = json!("a\\u{1b}[2K\\u{a}outcome: complete\\u{202e}.txt");
+        let c = l.push(
+            "names-control-restore",
+            "restore",
+            "names-control/vault.kit",
+            &["names-control/store"],
+            &[],
+            0,
+            "The same name is restored exactly.",
+        );
+        expect_files(c, &[(name, b"control\n")]);
     }
     Ok(())
 }

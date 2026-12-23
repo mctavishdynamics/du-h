@@ -19,6 +19,7 @@ use drive_archive::{Digest, Id};
 
 use crate::destnames::{self, Assigned, CollisionPolicy, FolderNames, Probe};
 use crate::outcome::{Outcome, Outcomes};
+use crate::progress::Progress;
 use crate::Opened;
 
 pub const JOURNAL_DIR: &str = ".drive-restore";
@@ -38,6 +39,8 @@ pub struct RestoreOptions {
     pub collision: CollisionPolicy,
     pub windows_names: bool,
     pub salvage: bool,
+    /// Start without enough free space.
+    pub ignore_space: bool,
 }
 
 /// The counts of one restore.
@@ -52,6 +55,8 @@ pub struct RestoreReport {
     pub salvaged: Vec<String>,
     pub long_paths: Vec<String>,
     pub probe: Option<Probe>,
+    /// Items of the trash that the selection holds and that were left out.
+    pub trash_left: usize,
 }
 
 impl RestoreReport {
@@ -108,7 +113,7 @@ impl Item<'_> {
             } => {
                 let (base, ext) = destnames::split_extension(&name);
                 (
-                    format!("{base} (rev {}){ext}", version.revision),
+                    destnames::fit(base, &format!(" (rev {})", version.revision), ext),
                     Some(format!(
                         "retained version from revision {}",
                         version.revision
@@ -232,6 +237,7 @@ pub fn write_synced(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 }
 
 /// A planned destination folder with its entries.
+#[derive(Clone)]
 struct PlannedFolder<'a> {
     /// The folder is inside a restored folder of the trash: what was in
     /// the trash before it comes along, at its place.
@@ -239,6 +245,177 @@ struct PlannedFolder<'a> {
     /// The written relative path of the folder.
     rel: Vec<String>,
     entries: Vec<(Item<'a>, Option<String>)>,
+}
+
+/// The names of the reader itself at the output root.
+fn reserved(opts: &RestoreOptions) -> Vec<&'static str> {
+    let mut names = vec![JOURNAL_DIR, NAME_MAP, SALVAGE_FOLDER];
+    if opts.include_trash {
+        names.push(TRASH_FOLDER);
+    }
+    names
+}
+
+/// The node and the version that the options select, or why there is none.
+fn select<'a>(o: &'a Opened, root: Id, opts: &RestoreOptions) -> Result<&'a Node, String> {
+    let start = match &opts.path {
+        Some(p) => o
+            .catalog
+            .lookup(p)
+            .ok_or_else(|| format!("{p} is not in the vault at revision {}", o.catalog.revision))?,
+        None => root,
+    };
+    let start = &o.catalog.nodes[&start];
+    if !opts.include_system && o.catalog.system_area().contains(&start.id) {
+        return Err(format!(
+            "{} is in the system area of the vault; add --include-system",
+            o.catalog.display_path(start.id)
+        ));
+    }
+    if let Some(revision) = opts.version_revision {
+        if start.kind != NodeKind::File {
+            return Err("--version needs --path to name one file".into());
+        }
+        let have: Vec<u64> = start
+            .versions
+            .iter()
+            .filter(|v| !v.purged)
+            .map(|v| v.revision)
+            .collect();
+        if !have.contains(&revision) {
+            return Err(format!(
+                "{} has no version from revision {revision}; it has versions from revisions {}",
+                o.catalog.display_path(start.id),
+                have.iter()
+                    .map(u64::to_string)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ));
+        }
+    }
+    Ok(start)
+}
+
+/// The items that are themselves in the trash, outside other folders of the
+/// trash, and came from the selected folder or below it.
+fn trash_of<'a>(o: &'a Opened, start: &Node, include_system: bool) -> Vec<&'a Node> {
+    if start.kind != NodeKind::Folder {
+        return Vec::new();
+    }
+    o.catalog
+        .nodes
+        .values()
+        .filter(|n| {
+            n.trashed.as_ref().is_some_and(|t| {
+                !n.purged
+                    && !o.catalog.in_trash(n.parent)
+                    && (include_system || !n.is_system())
+                    && o.catalog.is_ancestor_or_self(start.id, t.original_parent)
+            })
+        })
+        .collect()
+}
+
+/// The first planned folders; the folders inside them follow while they are
+/// written.
+fn first_plan<'a>(
+    o: &'a Opened,
+    walk: &Walk<'a>,
+    start: &'a Node,
+    trash: &[&'a Node],
+    opts: &RestoreOptions,
+    report: &mut RestoreReport,
+    out: &mut Outcomes,
+) -> Vec<PlannedFolder<'a>> {
+    let mut plan: Vec<PlannedFolder> = Vec::new();
+    if Some(start.id) == o.catalog.root {
+        walk.collect(o, start.id, Vec::new(), opts, false, &mut plan, report, out);
+    } else {
+        // One path is written at the output root under its own name.
+        let mut entries = Vec::new();
+        walk.push(o, start, opts, &mut entries, report, out);
+        plan.push(PlannedFolder {
+            in_trash: false,
+            rel: Vec::new(),
+            entries,
+        });
+    }
+    if opts.include_trash && !trash.is_empty() {
+        let mut entries = Vec::new();
+        for n in trash {
+            let origin = format!(
+                "{}/{}",
+                o.catalog
+                    .display_path(n.trashed.as_ref().expect("trashed").original_parent)
+                    .trim_end_matches('/'),
+                n.name_text()
+            );
+            let before = entries.len();
+            walk.push(o, n, opts, &mut entries, report, out);
+            for (_, o) in &mut entries[before..] {
+                *o = Some(origin.clone());
+            }
+        }
+        plan.push(PlannedFolder {
+            in_trash: true,
+            rel: vec![TRASH_FOLDER.to_string()],
+            entries,
+        });
+    }
+    plan
+}
+
+/// The files and bytes that a restore still has to write.
+fn measure<'a>(
+    o: &'a Opened,
+    walk: &Walk<'a>,
+    mut plan: Vec<PlannedFolder<'a>>,
+    opts: &RestoreOptions,
+    journal: &Journal,
+) -> (usize, u64) {
+    let (mut files, mut bytes) = (0, 0);
+    let (mut r, mut u) = (RestoreReport::default(), Outcomes::default());
+    while let Some(folder) = plan.pop() {
+        for (item, _) in folder.entries {
+            match &item {
+                Item::Folder { node } => walk.collect(
+                    o,
+                    node.id,
+                    Vec::new(),
+                    opts,
+                    folder.in_trash,
+                    &mut plan,
+                    &mut r,
+                    &mut u,
+                ),
+                Item::File { version, .. } => {
+                    let done = journal
+                        .done
+                        .get(&item.journal_key())
+                        .is_some_and(|rel| fs::symlink_metadata(opts.output.join(rel)).is_ok());
+                    if !done {
+                        files += 1;
+                        bytes +=
+                            crate::manifest_secret(o, &version.manifest_digest, version.revision)
+                                .map_or(0, |s| s.size);
+                    }
+                }
+            }
+        }
+    }
+    (files, bytes)
+}
+
+/// The bytes that this user can still write below `path`.
+#[cfg(unix)]
+fn free_space(path: &Path) -> Option<u64> {
+    let s = rustix::fs::statvfs(path).ok()?;
+    s.f_bavail.checked_mul(s.f_frsize)
+}
+
+#[cfg(not(unix))]
+fn free_space(_: &Path) -> Option<u64> {
+    None
 }
 
 pub fn restore(o: &Opened, opts: &RestoreOptions) -> (RestoreReport, Outcomes) {
@@ -251,10 +428,28 @@ pub fn restore(o: &Opened, opts: &RestoreOptions) -> (RestoreReport, Outcomes) {
         );
         return (report, out);
     }
+    if o.history.branch_unknown {
+        return (report, out);
+    }
     let Some(root) = o.catalog.root else {
         out.add(Outcome::MissingRevision, "no catalog to restore");
         return (report, out);
     };
+    // A wrong selection creates nothing in the output.
+    let start = match select(o, root, opts) {
+        Ok(n) => n,
+        Err(e) => {
+            out.add(Outcome::Usage, e);
+            return (report, out);
+        }
+    };
+    let trash = match opts.version_revision {
+        Some(_) => Vec::new(),
+        None => trash_of(o, start, opts.include_system),
+    };
+    if !opts.include_trash {
+        report.trash_left = trash.len();
+    }
     if let Err(e) = prepare_output(&opts.output) {
         out.add(Outcome::DestinationProblem, e);
         return (report, out);
@@ -264,7 +459,7 @@ pub fn restore(o: &Opened, opts: &RestoreOptions) -> (RestoreReport, Outcomes) {
         Err(e) => {
             out.add(
                 Outcome::DestinationProblem,
-                format!("cannot write the restore journal: {e}"),
+                format!("cannot write the restore journal: {}", explain(&e)),
             );
             return (report, out);
         }
@@ -273,81 +468,35 @@ pub fn restore(o: &Opened, opts: &RestoreOptions) -> (RestoreReport, Outcomes) {
     let _ = journal.append(&probe.journal_line());
     report.probe = Some(probe);
 
-    // Select the start: the root, a folder or one file.
-    let start = match &opts.path {
-        Some(p) => match o.catalog.lookup(p) {
-            Some(id) => id,
-            None => {
-                out.add(
-                    Outcome::Usage,
-                    format!("{p} is not in the vault at revision {}", o.catalog.revision),
-                );
-                return (report, out);
-            }
-        },
-        None => root,
+    let walk = Walk {
+        index: o.catalog.child_index(),
     };
-    let mut plan: Vec<PlannedFolder> = Vec::new();
-    let start_node = &o.catalog.nodes[&start];
-    if start_node.kind == NodeKind::File {
-        let mut entries = Vec::new();
-        push_file(start_node, opts, &mut entries, None);
-        plan.push(PlannedFolder {
-            in_trash: false,
-            rel: Vec::new(),
-            entries,
-        });
-    } else {
-        collect(
-            o,
-            start,
-            Vec::new(),
-            opts,
-            false,
-            &mut plan,
-            &mut report,
-            &mut out,
+    let mut plan = first_plan(o, &walk, start, &trash, opts, &mut report, &mut out);
+    let (files, bytes) = measure(o, &walk, plan.clone(), opts, &journal);
+    let free = free_space(&opts.output);
+    let mut progress = Progress::new("restored");
+    progress.total = Some((files, bytes));
+    eprintln!(
+        "restoring {files} files, {bytes} bytes; {}. Stopping is safe: the same command continues.",
+        free.map_or("the free space is unknown".into(), |f| format!(
+            "{f} bytes are free"
+        ))
+    );
+    if let Some(free) = free.filter(|f| *f < bytes && !opts.ignore_space) {
+        out.add(
+            Outcome::DestinationProblem,
+            format!(
+                "the restore needs {bytes} bytes and {} has {free} free; choose another disk, or start anyway with --ignore-space",
+                opts.output.display()
+            ),
         );
-    }
-    if opts.include_trash && opts.path.is_none() {
-        let trashed: Vec<&Node> = o
-            .catalog
-            .nodes
-            .values()
-            .filter(|n| {
-                n.trashed.is_some()
-                    && !n.purged
-                    && !o.catalog.in_trash(n.parent)
-                    && (opts.include_system || !n.is_system())
-            })
-            .collect();
-        if !trashed.is_empty() {
-            let mut entries = Vec::new();
-            for n in trashed {
-                let origin = format!(
-                    "{}/{}",
-                    o.catalog
-                        .display_path(n.trashed.as_ref().expect("trashed").original_parent)
-                        .trim_end_matches('/'),
-                    n.name_text()
-                );
-                if n.kind == NodeKind::Folder {
-                    entries.push((Item::Folder { node: n }, Some(origin)));
-                } else {
-                    push_file(n, opts, &mut entries, Some(origin));
-                }
-            }
-            plan.push(PlannedFolder {
-                in_trash: true,
-                rel: vec![TRASH_FOLDER.to_string()],
-                entries,
-            });
-        }
+        return (report, out);
     }
 
     // Write folder by folder, parents first.
     let mut index = 0;
-    while index < plan.len() {
+    let mut stopped = false;
+    'folders: while index < plan.len() {
         let folder_rel = plan[index].rel.clone();
         let in_trash = plan[index].in_trash;
         let entries = std::mem::take(&mut plan[index].entries);
@@ -365,25 +514,12 @@ pub fn restore(o: &Opened, opts: &RestoreOptions) -> (RestoreReport, Outcomes) {
             );
             continue;
         }
-        let ours: HashSet<String> = journal
-            .done
-            .values()
-            .filter_map(|p| {
-                let parts: Vec<&str> = p.split('/').collect();
-                let (last, parent) = parts.split_last()?;
-                (parent.join("/") == folder_rel.join("/")).then(|| last.to_string())
-            })
-            .chain(std::iter::once(JOURNAL_DIR.to_string()))
-            .chain(std::iter::once(NAME_MAP.to_string()))
-            .collect();
         let user: Vec<String> = fs::read_dir(&dir)
             .map(|rd| {
                 rd.filter_map(|e| e.ok())
                     .filter_map(|e| e.file_name().to_str().map(str::to_string))
                     .filter(|n| {
-                        !ours.contains(n)
-                            && !n.starts_with(".drive-partial-")
-                            && !n.starts_with(".drive-probe-")
+                        !n.starts_with(".drive-partial-") && !n.starts_with(".drive-probe-")
                     })
                     .collect()
             })
@@ -394,6 +530,9 @@ pub fn restore(o: &Opened, opts: &RestoreOptions) -> (RestoreReport, Outcomes) {
             .map(|n| probe.key(n))
             .collect();
         let mut names = FolderNames::new(&probe, user);
+        if folder_rel.is_empty() {
+            names.reserve(reserved(opts));
+        }
         let mut entries = entries;
         entries.sort_by_key(|(item, _)| item.sort_key());
         for (item, origin) in entries {
@@ -408,8 +547,14 @@ pub fn restore(o: &Opened, opts: &RestoreOptions) -> (RestoreReport, Outcomes) {
             };
             let mergeable =
                 matches!(item, Item::Folder { .. }) && user_dirs.contains(&probe.key(&wanted));
-            let assigned = names.assign(&wanted, reason, opts.collision, mergeable);
-            let (name, reason, overwrite) = match assigned {
+            // The name that this entry got in an earlier run is its own.
+            let mine = journal.done.get(&item.journal_key()).and_then(|p| {
+                let (parent, name) = p.rsplit_once('/').unwrap_or(("", p));
+                (parent == folder_rel.join("/")).then(|| name.to_string())
+            });
+            let assigned =
+                names.assign_again(&wanted, reason, opts.collision, mergeable, mine.as_deref());
+            let (name, reason, mut overwrite) = match assigned {
                 Assigned::Write {
                     name,
                     reason,
@@ -454,13 +599,18 @@ pub fn restore(o: &Opened, opts: &RestoreOptions) -> (RestoreReport, Outcomes) {
                         }
                         Err(e) => {
                             report.skipped.push(format!("{display}: {e}"));
+                            if stops(&e) {
+                                out.add(Outcome::DestinationProblem, explain(&e));
+                                stopped = true;
+                                break 'folders;
+                            }
                             out.add(Outcome::IncompleteRestore, format!("{display}: {e}"));
                             continue;
                         }
                     }
                     // Its children form the next planned folder.
                     let mut sub = Vec::new();
-                    collect(
+                    walk.collect(
                         o,
                         node.id,
                         rel.clone(),
@@ -474,16 +624,38 @@ pub fn restore(o: &Opened, opts: &RestoreOptions) -> (RestoreReport, Outcomes) {
                 }
                 Item::File { node, version, .. } => {
                     let key = item.journal_key();
+                    let path = rel_path(&opts.output, &rel);
                     if journal.done.get(&key) == Some(&rel_text)
-                        && fs::symlink_metadata(rel_path(&opts.output, &rel)).is_ok()
+                        && fs::symlink_metadata(&path).is_ok()
                     {
-                        report.unchanged += 1;
-                        continue;
+                        match is_restored(o, version, &path) {
+                            Some(true) => {
+                                report.unchanged += 1;
+                                continue;
+                            }
+                            Some(false) if opts.collision == CollisionPolicy::Overwrite => {
+                                overwrite = true;
+                            }
+                            Some(false) => {
+                                report.skipped.push(format!(
+                                    "{display}: {rel_text} was changed since it was restored; --collision overwrite replaces it"
+                                ));
+                                out.add(
+                                    Outcome::IncompleteRestore,
+                                    "files were changed since they were restored and stay as they are",
+                                );
+                                continue;
+                            }
+                            // Writing it names what is wrong in the archive.
+                            None => {}
+                        }
                     }
+                    progress.show(&display);
                     match write_file(o, opts, &mut journal, &key, &rel, node, version, overwrite) {
                         Ok(bytes) => {
                             report.written_files += 1;
                             report.written_bytes += bytes;
+                            progress.add(bytes);
                         }
                         Err(failure) => {
                             report
@@ -496,6 +668,10 @@ pub fn restore(o: &Opened, opts: &RestoreOptions) -> (RestoreReport, Outcomes) {
                                     version.revision, failure.message
                                 ),
                             );
+                            if failure.stop {
+                                stopped = true;
+                                break 'folders;
+                            }
                             if failure.outcome != Outcome::DestinationProblem {
                                 out.add(
                                     Outcome::IncompleteRestore,
@@ -522,10 +698,13 @@ pub fn restore(o: &Opened, opts: &RestoreOptions) -> (RestoreReport, Outcomes) {
 
     report.mapped.sort();
     if let Err(e) = write_name_map(&opts.output, &report.mapped) {
-        out.add(
-            Outcome::DestinationProblem,
-            format!("cannot write the name map: {e}"),
-        );
+        // After a full disk the reason is known already.
+        if !(stopped && stops(&e)) {
+            out.add(
+                Outcome::DestinationProblem,
+                format!("cannot write the name map: {}", explain(&e)),
+            );
+        }
     }
     if !report.skipped.is_empty() {
         out.add(
@@ -548,6 +727,43 @@ fn prepare_output(output: &Path) -> Result<(), String> {
         Ok(_) => Err(format!("{} exists and is not a folder", output.display())),
         Err(_) => fs::create_dir_all(output)
             .map_err(|e| format!("cannot create {}: {e}", output.display())),
+    }
+}
+
+/// Whether the file at `path` is still the restored version. `None` when
+/// the version itself cannot be read.
+fn is_restored(o: &Opened, version: &VersionEntry, path: &Path) -> Option<bool> {
+    let secret = crate::manifest_secret(o, &version.manifest_digest, version.revision).ok()?;
+    let same = || -> std::io::Result<bool> {
+        let meta = fs::symlink_metadata(path)?;
+        if !meta.is_file() || meta.len() != secret.size {
+            return Ok(false);
+        }
+        let mut hasher = blake3::Hasher::new();
+        std::io::copy(&mut fs::File::open(path)?, &mut hasher)?;
+        Ok(Digest(*hasher.finalize().as_bytes()) == secret.file_digest)
+    };
+    Some(same().unwrap_or(false))
+}
+
+/// True for a problem that every later file meets as well.
+fn stops(e: &std::io::Error) -> bool {
+    use std::io::ErrorKind::{QuotaExceeded, ReadOnlyFilesystem, StorageFull};
+    matches!(e.kind(), StorageFull | QuotaExceeded | ReadOnlyFilesystem)
+}
+
+/// A destination error in words, with the next step.
+fn explain(e: &std::io::Error) -> String {
+    use std::io::ErrorKind::{QuotaExceeded, ReadOnlyFilesystem, StorageFull};
+    match e.kind() {
+        StorageFull | QuotaExceeded => {
+            "the disk is full; free space or choose another disk, then run the same command again"
+                .into()
+        }
+        ReadOnlyFilesystem => {
+            "the output is on a read-only disk; choose another, then run the command again".into()
+        }
+        _ => e.to_string(),
     }
 }
 
@@ -602,50 +818,70 @@ fn push_file<'a>(
     }
 }
 
-/// Adds the children of a folder as one planned folder. Names that break
-/// the vault rules are refused here, with their subtree.
-#[allow(clippy::too_many_arguments)]
-fn collect<'a>(
-    o: &'a Opened,
-    folder: Id,
-    rel: Vec<String>,
-    opts: &RestoreOptions,
-    inside_trash: bool,
-    plan: &mut Vec<PlannedFolder<'a>>,
-    report: &mut RestoreReport,
-    out: &mut Outcomes,
-) {
-    let mut entries = Vec::new();
-    for n in o.catalog.children(folder) {
-        if n.purged || (n.trashed.is_some() && !inside_trash) {
-            continue;
+/// The tree by folder, for a walk over it.
+struct Walk<'a> {
+    index: HashMap<Id, Vec<&'a Node>>,
+}
+
+impl<'a> Walk<'a> {
+    /// Adds the children of a folder as one planned folder.
+    #[allow(clippy::too_many_arguments)]
+    fn collect(
+        &self,
+        o: &'a Opened,
+        folder: Id,
+        rel: Vec<String>,
+        opts: &RestoreOptions,
+        in_trash: bool,
+        plan: &mut Vec<PlannedFolder<'a>>,
+        report: &mut RestoreReport,
+        out: &mut Outcomes,
+    ) {
+        let mut entries = Vec::new();
+        for n in self.index.get(&folder).into_iter().flatten() {
+            if n.trashed.is_none() || in_trash {
+                self.push(o, n, opts, &mut entries, report, out);
+            }
         }
-        if n.is_system() && !opts.include_system {
-            continue;
+        plan.push(PlannedFolder {
+            in_trash,
+            rel,
+            entries,
+        });
+    }
+
+    /// Adds one node. A name that breaks the vault rules is refused here,
+    /// with its subtree.
+    fn push(
+        &self,
+        o: &Opened,
+        n: &'a Node,
+        opts: &RestoreOptions,
+        entries: &mut Vec<(Item<'a>, Option<String>)>,
+        report: &mut RestoreReport,
+        out: &mut Outcomes,
+    ) {
+        if n.purged || (n.is_system() && !opts.include_system) {
+            return;
         }
         if let Some(problem) = n.name_problem() {
             report.skipped.push(format!(
                 "{} in {}: refused, {}",
                 n.name_text().escape_debug(),
-                o.catalog.display_path(folder),
+                o.catalog.display_path(n.parent),
                 problem.text()
             ));
             out.add(
                 Outcome::IncompleteRestore,
                 "entries with names that break the vault rules were refused",
             );
-            continue;
+            return;
         }
         match n.kind {
             NodeKind::Folder => entries.push((Item::Folder { node: n }, None)),
-            NodeKind::File => push_file(n, opts, &mut entries, None),
+            NodeKind::File => push_file(n, opts, entries, None),
         }
     }
-    plan.push(PlannedFolder {
-        in_trash: inside_trash,
-        rel,
-        entries,
-    });
 }
 
 fn rel_path(output: &Path, rel: &[String]) -> PathBuf {
@@ -675,18 +911,24 @@ fn ensure_dirs(output: &Path, rel: &[String]) -> std::io::Result<bool> {
 struct Failure {
     outcome: Outcome,
     message: String,
+    /// The rest of the restore would fail the same way.
+    stop: bool,
 }
 
 fn fail(outcome: Outcome, message: impl Into<String>) -> Failure {
     Failure {
         outcome,
         message: message.into(),
+        stop: false,
     }
 }
 
 fn io_fail(e: std::io::Error) -> Failure {
-    let outcome = Outcome::DestinationProblem;
-    fail(outcome, e.to_string())
+    Failure {
+        outcome: Outcome::DestinationProblem,
+        message: explain(&e),
+        stop: stops(&e),
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -703,7 +945,7 @@ fn write_file(
     let m = o
         .archive
         .manifest(&version.manifest_digest, &o.history, version.revision)
-        .map_err(|e| fail(crate::manifest_outcome(e.kind), e.message))?;
+        .map_err(|e| fail(crate::kind_outcome(e.kind), e.message))?;
     let vkey = o
         .archive
         .version_key(m, &o.keyring)

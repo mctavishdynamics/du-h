@@ -2,7 +2,7 @@
 //! from decrypted revision bodies. Readers validate the tree defensively,
 //! because an authorized writer can still write invalid data.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::crypto::{self, Identity};
 use crate::encoding::Encoder;
@@ -589,6 +589,37 @@ impl Catalog {
         out
     }
 
+    /// The children of every folder, each in the order of
+    /// [`Catalog::children`], for a walk over the whole tree.
+    pub fn child_index(&self) -> HashMap<Id, Vec<&Node>> {
+        let mut out: HashMap<Id, Vec<&Node>> = HashMap::new();
+        for n in self.nodes.values().filter(|n| Some(n.id) != self.root) {
+            out.entry(n.parent).or_default().push(n);
+        }
+        for list in out.values_mut() {
+            list.sort_by(|a, b| a.name.cmp(&b.name).then(a.id.cmp(&b.id)));
+        }
+        out
+    }
+
+    /// The nodes of the reserved system area and everything below them.
+    pub fn system_area(&self) -> HashSet<Id> {
+        let index = self.child_index();
+        let mut work: Vec<Id> = self
+            .nodes
+            .values()
+            .filter(|n| n.is_system())
+            .map(|n| n.id)
+            .collect();
+        let mut out = HashSet::new();
+        while let Some(id) = work.pop() {
+            if out.insert(id) {
+                work.extend(index.get(&id).into_iter().flatten().map(|n| n.id));
+            }
+        }
+        out
+    }
+
     /// True when the node or one of its ancestors is in trash.
     pub fn in_trash(&self, id: Id) -> bool {
         let mut at = Some(id);
@@ -729,6 +760,36 @@ mod tests {
     /// The cost of an added version does not grow with the vault. The bound
     /// is wide enough for a busy machine and a build without optimization;
     /// a scan of every version takes minutes here.
+    #[test]
+    fn the_system_area_is_found_in_one_walk() {
+        const N: u64 = 20_000;
+        let mut c = with_root();
+        let mut system = op(OpKind::CreateFolder, id(1), Some(id(0)), None);
+        system.flags = FLAG_SYSTEM;
+        c.apply_op(2, &system).unwrap();
+        c.apply_op(2, &op(OpKind::CreateFolder, id(2), Some(id(1)), None))
+            .unwrap();
+        for i in 3..N {
+            // Every other file is below the system folder, two levels down.
+            let parent = if i % 2 == 0 { 0 } else { 2 };
+            c.apply_op(
+                2,
+                &op(OpKind::CreateFile, id(i), Some(id(parent)), Some(id(i))),
+            )
+            .unwrap();
+        }
+        let started = std::time::Instant::now();
+        let area = c.system_area();
+        let took = started.elapsed();
+        println!("the system area of {N} nodes in {took:?}");
+        assert!(took.as_secs() < 2, "{took:?}");
+        assert!(area.contains(&id(1)) && area.contains(&id(3)) && !area.contains(&id(4)));
+        assert_eq!(
+            area.len() as u64,
+            2 + (3..N).filter(|i| i % 2 == 1).count() as u64
+        );
+    }
+
     #[test]
     fn adding_versions_does_not_scan_the_vault() {
         const N: u64 = 20_000;

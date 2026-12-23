@@ -30,13 +30,13 @@ common options:
   --key-file <path>          the recovery kit (key material is accepted only as a file)
   --passphrase-file <path>   the passphrase of a protected kit
   --source <dir>             a storage root; repeatable
-  --branch <hex>             a digest or revision id prefix that names a branch of a fork
+  --branch <hex>             8 or more digits of the digest of one head of a fork
   --revision <n>             list, verify or restore the catalog at revision n
   --checkpoint <path>        a saved head checkpoint
   --include-system           include the reserved system area
 restore options:
-  --output <dir> --path </a/b> --version <hex> --current-only --include-trash
-  --collision skip|keep-both|overwrite --windows-names --salvage
+  --output <dir> --path </a/b> --version <revision> --current-only --include-trash
+  --collision skip|keep-both|overwrite --windows-names --salvage --ignore-space
 verify options:
   --path </a/b> --full
 `
@@ -74,12 +74,13 @@ func run(args []string, stdout, stderr io.Writer) int {
 	case "restore":
 		fs.StringVar(&opt.Output, "output", "", "")
 		fs.StringVar(&opt.Path, "path", "", "")
-		fs.StringVar(&opt.Version, "version", "", "")
+		fs.Uint64Var(&opt.Version, "version", 0, "")
 		fs.BoolVar(&opt.CurrentOnly, "current-only", false, "")
 		fs.BoolVar(&opt.IncludeTrash, "include-trash", false, "")
 		fs.StringVar(&opt.Collision, "collision", "skip", "")
 		fs.BoolVar(&opt.WindowsNames, "windows-names", false, "")
 		fs.BoolVar(&opt.Salvage, "salvage", false, "")
+		fs.BoolVar(&opt.IgnoreSpace, "ignore-space", false, "")
 	case "verify":
 		fs.StringVar(&path, "path", "", "")
 		fs.BoolVar(&full, "full", false, "")

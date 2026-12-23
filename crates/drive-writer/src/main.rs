@@ -388,6 +388,7 @@ fn verify_kit(
         collision: CollisionPolicy::Skip,
         windows_names: false,
         salvage: false,
+        ignore_space: false,
     };
     let (report, outcomes) = drive_recover::restore::restore(&opened, &opts);
     let restored = fs::read(out.join(PROBE_NAME));

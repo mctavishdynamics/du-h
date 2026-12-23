@@ -34,17 +34,20 @@ const (
 	partialStart = ".drive-partial-"
 )
 
+const progressEvery = 10 * time.Second
+
 // RestoreOptions are the options of the restore command.
 type RestoreOptions struct {
 	Output        string
 	Path          string
-	Version       string
+	Version       uint64 // the committing revision of one version
 	CurrentOnly   bool
 	IncludeTrash  bool
 	IncludeSystem bool
 	Collision     string // skip, keep-both, overwrite
 	WindowsNames  bool
 	Salvage       bool
+	IgnoreSpace   bool
 }
 
 // Probe is what the destination probe found.
@@ -101,11 +104,23 @@ type restorer struct {
 	bytes   uint64
 	same    int
 	skipped []string
+	total   uint64
+	shown   time.Time
+	left    int   // items of the trash that were left out
+	full    error // the write error that every later file meets as well
 	out     io.Writer
 }
 
 // Restore writes the selected entries into the output directory.
 func (a *Archive) Restore(cat *Catalog, opt RestoreOptions, out io.Writer) {
+	r := &restorer{a: a, cat: cat, opt: opt, out: out,
+		done: map[string]journalLine{}, dirs: map[string]bool{}, segs: map[string]int{}}
+	// A wrong selection creates nothing in the output.
+	top, err := r.plan()
+	if err != nil {
+		a.Report.AddErr(err)
+		return
+	}
 	if err := os.MkdirAll(opt.Output, 0o755); err != nil {
 		a.Report.Add(DestinationProblem, "cannot create the output %s: %v", opt.Output, err)
 		return
@@ -116,30 +131,87 @@ func (a *Archive) Restore(cat *Catalog, opt RestoreOptions, out io.Writer) {
 		return
 	}
 	defer root.Close()
-	r := &restorer{a: a, cat: cat, opt: opt, root: root, out: out,
-		done: map[string]journalLine{}, dirs: map[string]bool{}, segs: map[string]int{}}
+	r.root = root
 	if err := r.openJournal(); err != nil {
 		a.Report.Add(DestinationProblem, "cannot write the restore journal: %v", err)
 		return
 	}
 	defer r.journal.Close()
 	r.runProbe()
-	top, err := r.plan()
-	if err != nil {
-		a.Report.AddErr(err)
-		return
-	}
 	r.assign(top, true)
+	need := r.need(top)
+	if free, ok := freeSpace(opt.Output); ok {
+		r.total = need
+		fmt.Fprintf(os.Stderr, "restore: %d bytes to write, %d bytes free; stopping is safe, the same command continues\n", need, free)
+		if free < need && !opt.IgnoreSpace {
+			a.Report.Add(DestinationProblem, "the restore needs %d bytes and %s has %d free; choose another disk, or start anyway with --ignore-space", need, opt.Output, free)
+			return
+		}
+	}
 	r.write(top)
 	r.writeNameMap()
 	for _, s := range r.skipped {
-		fmt.Fprintf(out, "skipped: %s\n", s)
+		fmt.Fprintf(out, "skipped: %s\n", Shown(s))
 	}
 	for _, m := range r.nameMap {
-		fmt.Fprintf(out, "mapped: %q -> %s (%s)\n", m["originalName"], m["writtenPath"], m["reason"])
+		fmt.Fprintf(out, "mapped: %q -> %s (%s)\n", m["originalName"], Shown(m["writtenPath"]), Shown(m["reason"]))
+	}
+	if r.left == 1 {
+		fmt.Fprintln(out, "1 item in the trash was not restored; add --include-trash to restore it")
+	} else if r.left > 1 {
+		fmt.Fprintf(out, "%d items in the trash were not restored; add --include-trash to restore them\n", r.left)
 	}
 	fmt.Fprintf(out, "restore: %d files written (%d bytes), %d unchanged, %d skipped, %d mapped names; %d changes\n",
 		r.files, r.bytes, r.same, len(r.skipped), len(r.nameMap), r.changes)
+}
+
+// need counts the bytes of the files that are not there yet.
+func (r *restorer) need(d *destDir) uint64 {
+	var sum uint64
+	for _, e := range d.entries {
+		if e.folder {
+			sum += r.need(e.sub)
+			continue
+		}
+		if r.mine(e.rel, e) {
+			if _, err := r.root.Lstat(e.rel); err == nil {
+				continue
+			}
+		}
+		if m, err := r.a.LoadManifest(e.version); err == nil {
+			sum += m.Size
+		}
+	}
+	return sum
+}
+
+// mine reports whether an earlier run wrote this entry at rel.
+func (r *restorer) mine(rel string, e *entry) bool {
+	if e.folder {
+		return r.dirs[rel]
+	}
+	j, ok := r.done[rel]
+	return ok && j.Version == hex.EncodeToString(e.version.ID[:])
+}
+
+// writeFailed records a problem of the destination with one entry. An
+// entry that is not written makes the restore incomplete.
+func (r *restorer) writeFailed(rel, what string, err error) {
+	if stopsRestore(err) {
+		r.full = err
+		if !diskFull(err) {
+			r.a.Report.Add(DestinationProblem, "the output is on a read-only disk; choose another, then run the command again")
+		} else {
+			r.a.Report.Add(DestinationProblem, "the disk is full; free space or choose another disk, then run the same command again")
+		}
+	} else {
+		r.a.Report.Add(DestinationProblem, "%s: %s: %v", rel, what, err)
+	}
+	r.notRestored(rel)
+}
+
+func (r *restorer) notRestored(rel string) {
+	r.a.Report.Add(IncompleteRestore, "%s was not restored", rel)
 }
 
 // ---- journal ----
@@ -277,20 +349,31 @@ func (r *restorer) plan() (*destDir, error) {
 			return nil, Fail(Usage, "--path %s names no entry at revision %d", r.opt.Path, c.At.Number)
 		}
 	}
-	if r.opt.Version != "" {
+	if inSystem(sel) && !r.opt.IncludeSystem {
+		return nil, Fail(Usage, "%s is in the system area of the vault; add --include-system", sel.Path())
+	}
+	if r.opt.Version != 0 {
 		if sel.Folder {
-			return nil, Fail(Usage, "--version needs --path to name a file")
+			return nil, Fail(Usage, "--version needs --path to name one file")
 		}
-		var v *Version
-		for _, x := range sel.Versions {
-			if strings.HasPrefix(hex.EncodeToString(x.ID[:]), strings.ToLower(r.opt.Version)) && !x.Purged {
-				v = x
+		var have []string
+		for _, v := range sel.Versions {
+			if v.Purged {
+				continue
+			}
+			if v.Committed.Number != r.opt.Version {
+				have = append(have, fmt.Sprint(v.Committed.Number))
+				continue
+			}
+			if v == sel.Current {
+				top.entries = append(top.entries, r.fileEntry(sel, v, sel.Name, ""))
+			} else {
+				r.addRetained(top, sel, v, "")
 			}
 		}
-		if v == nil {
-			return nil, Fail(Usage, "--version %s names no retained version of %s", r.opt.Version, sel.Path())
+		if len(top.entries) == 0 {
+			return nil, Fail(Usage, "%s has no version from revision %d; it has versions from revisions %s", sel.Path(), r.opt.Version, strings.Join(have, ", "))
 		}
-		top.entries = append(top.entries, r.fileEntry(sel, v, sel.Name, ""))
 		return top, nil
 	}
 	if sel.Root {
@@ -300,29 +383,34 @@ func (r *restorer) plan() (*destDir, error) {
 	} else {
 		r.addNode(top, sel, true)
 	}
-	if r.opt.IncludeTrash {
-		trash := &entry{stored: []byte(trashFolder), folder: true, synth: true, sub: &destDir{}}
-		for _, id := range sortedNodeIDs(c) {
-			n := c.Nodes[id]
-			if !n.Trashed || n.Purged || n.Parent.InTrash() {
-				continue // inside a trashed folder, it comes with that folder
-			}
-			if n.System && !r.opt.IncludeSystem {
-				continue
-			}
-			if !sel.Root && !isBelow(n.TrashParent, sel) && n != sel {
-				continue
-			}
-			if n == sel {
-				continue // restored at its place
-			}
-			r.addTrashed(trash.sub, n)
+	trash := &entry{stored: []byte(trashFolder), folder: true, synth: true, sub: &destDir{}}
+	for _, id := range sortedNodeIDs(c) {
+		n := c.Nodes[id]
+		if !n.Trashed || n.Purged || n.Parent.InTrash() {
+			continue // inside a trashed folder, it comes with that folder
 		}
-		if len(trash.sub.entries) > 0 {
-			top.entries = append(top.entries, trash)
+		if n.System && !r.opt.IncludeSystem || !isBelow(n.TrashParent, sel) {
+			continue
 		}
+		if !r.opt.IncludeTrash {
+			r.left++
+			continue
+		}
+		r.addTrashed(trash.sub, n)
+	}
+	if len(trash.sub.entries) > 0 {
+		top.entries = append(top.entries, trash)
 	}
 	return top, nil
+}
+
+func inSystem(n *Node) bool {
+	for q := n; q != nil; q = q.Parent {
+		if q.System {
+			return true
+		}
+	}
+	return false
 }
 
 func sortedNodeIDs(c *Catalog) []wire.ID {
@@ -386,15 +474,19 @@ func (r *restorer) addNodeWith(d *destDir, n *Node, origLoc string) {
 	}
 	if !r.opt.CurrentOnly {
 		for _, v := range n.Retained() {
-			name := []byte(names.RetainedName(string(n.Name), v.Committed.Number))
-			e := r.fileEntry(n, v, name, origLoc)
-			e.reason = fmt.Sprintf("retained version of revision %d", v.Committed.Number)
-			if e.origPath == "" {
-				e.origPath = n.Path()
-			}
-			d.entries = append(d.entries, e)
+			r.addRetained(d, n, v, origLoc)
 		}
 	}
+}
+
+func (r *restorer) addRetained(d *destDir, n *Node, v *Version, origLoc string) {
+	name := []byte(names.RetainedName(string(n.Name), v.Committed.Number))
+	e := r.fileEntry(n, v, name, origLoc)
+	e.reason = fmt.Sprintf("retained version of revision %d", v.Committed.Number)
+	if e.origPath == "" {
+		e.origPath = n.Path()
+	}
+	d.entries = append(d.entries, e)
 }
 
 func joinDisplay(dir string, name []byte) string {
@@ -426,6 +518,10 @@ func (r *restorer) assign(d *destDir, isRoot bool) {
 		for _, n := range []string{journalDir, nameMapFile, salvageDir} {
 			assigned[r.key(n)] = true
 		}
+		// The trash folder is an entry itself and gets its name first.
+		if r.opt.IncludeTrash {
+			assigned[r.key(trashFolder)] = true
+		}
 	}
 	if f, err := r.openDir(d.rel); err == nil {
 		list, _ := f.Readdir(-1)
@@ -436,9 +532,6 @@ func (r *restorer) assign(d *destDir, isRoot bool) {
 				continue
 			}
 			if strings.HasPrefix(fi.Name(), partialStart) {
-				continue
-			}
-			if _, ours := r.done[rel]; ours && fi.Mode().IsRegular() {
 				continue
 			}
 			if r.dirs[rel] && fi.IsDir() {
@@ -464,13 +557,24 @@ func (r *restorer) assign(d *destDir, isRoot bool) {
 			}
 		}
 		k := r.key(cand)
-		if ex, ok := exist[k]; ok {
+		ex, ok := exist[k]
+		if e.synth {
+			if ok && !ex.dir {
+				r.skip(fmt.Sprintf("%s: an existing entry %q is in the way", disp, ex.name))
+				continue
+			}
+			e.written, e.rel = cand, path.Join(d.rel, cand)
+			kept = append(kept, e)
+			continue
+		}
+		// What an earlier run wrote for this entry is not in its way.
+		if ok && !r.mine(path.Join(d.rel, ex.name), e) {
 			switch {
 			case e.folder && ex.dir && ex.name == cand:
 				// Merge into the existing folder of the same name.
 			case r.opt.Collision == "keep-both":
 				reasons = append(reasons, "collides with an existing entry")
-				cand, k = r.free(cand, assigned, exist)
+				cand, k = r.free(cand, assigned, exist, d.rel, e)
 			case r.opt.Collision == "overwrite" && !e.folder && !ex.dir && ex.name == cand:
 				// Overwrite is checked again at write time.
 			default:
@@ -480,7 +584,7 @@ func (r *restorer) assign(d *destDir, isRoot bool) {
 		}
 		if assigned[k] {
 			reasons = append(reasons, "collides with another restored name")
-			cand, k = r.free(cand, assigned, exist)
+			cand, k = r.free(cand, assigned, exist, d.rel, e)
 		}
 		assigned[k] = true
 		e.written = cand
@@ -521,11 +625,12 @@ func (r *restorer) assign(d *destDir, isRoot bool) {
 	}
 }
 
-func (r *restorer) free(cand string, assigned map[string]bool, exist map[string]existing) (string, string) {
+func (r *restorer) free(cand string, assigned map[string]bool, exist map[string]existing, dir string, e *entry) (string, string) {
 	for n := 1; ; n++ {
 		c := names.WithSuffix(cand, n)
 		k := r.key(c)
-		if _, ex := exist[k]; !assigned[k] && !ex {
+		ex, taken := exist[k]
+		if !assigned[k] && (!taken || r.mine(path.Join(dir, ex.name), e)) {
 			return c, k
 		}
 	}
@@ -577,6 +682,9 @@ func (r *restorer) openDir(rel string) (*os.File, error) {
 
 func (r *restorer) write(d *destDir) {
 	for _, e := range d.entries {
+		if r.full != nil {
+			return
+		}
 		if e.folder {
 			if err := r.checkNoLink(e.rel); err != nil {
 				r.skip(fmt.Sprintf("%s: %v", e.rel, err))
@@ -590,7 +698,7 @@ func (r *restorer) write(d *destDir) {
 				continue
 			default:
 				if err := r.root.Mkdir(e.rel, 0o755); err != nil {
-					r.a.Report.Add(DestinationProblem, "cannot create folder %s: %v", e.rel, err)
+					r.writeFailed(e.rel, "cannot create the folder", err)
 					continue
 				}
 				r.changes++
@@ -623,12 +731,22 @@ func (r *restorer) writeFile(e *entry) {
 	m, err := r.a.LoadManifest(v)
 	if err != nil {
 		r.a.Report.Add(OutcomeOf(err), "%s: %v", e.rel, err)
+		r.notRestored(e.rel)
 		return
 	}
 	vhex := hex.EncodeToString(v.ID[:])
+	// A sign of life for a long restore, on standard error.
+	if time.Since(r.shown) > progressEvery {
+		r.shown = time.Now()
+		fmt.Fprintf(os.Stderr, "restore: %d files, %d of %d bytes; now %s\n", r.files, r.bytes, r.total, Shown(e.rel))
+	}
 	if fi, err := r.root.Lstat(e.rel); err == nil {
 		if j, ok := r.done[e.rel]; ok && j.Version == vhex && fi.Mode().IsRegular() && uint64(fi.Size()) == m.Size && r.sameDigest(e.rel, m.FileDigest) {
 			r.same++
+			return
+		}
+		if r.mine(e.rel, e) && r.opt.Collision != "overwrite" {
+			r.skip(fmt.Sprintf("%s: changed since it was restored; --collision overwrite replaces it", e.rel))
 			return
 		}
 		if !(r.opt.Collision == "overwrite" && fi.Mode().IsRegular()) {
@@ -639,18 +757,24 @@ func (r *restorer) writeFile(e *entry) {
 	partial := path.Join(dir, partialStart+vhex)
 	f, ck, start, err := r.openPartial(partial, m)
 	if err != nil {
-		r.a.Report.Add(DestinationProblem, "%s: cannot write the partial file: %v", e.rel, err)
+		r.writeFailed(e.rel, "cannot write the partial file", err)
 		return
 	}
 	fail := func(o Outcome, format string, args ...any) {
 		f.Close()
 		_ = r.root.Remove(partial)
 		r.a.Report.Add(o, "%s: %s", e.rel, fmt.Sprintf(format, args...))
+		r.notRestored(e.rel)
+	}
+	failWrite := func(what string, err error) {
+		f.Close()
+		_ = r.root.Remove(partial)
+		r.writeFailed(e.rel, what, err)
 	}
 	for i := start; i < len(m.Segments); i++ {
 		sr := r.a.FetchSegment(m, i, true)
 		for _, p := range sr.Problems {
-			fmt.Fprintf(r.out, "damaged copy: %s\n", p)
+			fmt.Fprintf(r.out, "damaged copy: %s\n", Shown(p))
 		}
 		pt := sr.Plain
 		if !sr.OK() {
@@ -659,6 +783,7 @@ func (r *restorer) writeFile(e *entry) {
 				// The next run continues after the durable segments.
 				f.Close()
 				r.a.Report.Add(o, "%s: segment %d (object %x) %s", e.rel, i, m.Segments[i].Object, why)
+				r.notRestored(e.rel)
 				return
 			}
 			fail(o, "segment %d (object %x) %s", i, m.Segments[i].Object, why)
@@ -675,11 +800,11 @@ func (r *restorer) writeFile(e *entry) {
 			return
 		}
 		if _, err := f.Write(pt); err != nil {
-			fail(DestinationProblem, "cannot write: %v", err)
+			failWrite("cannot write", err)
 			return
 		}
 		if err := f.Sync(); err != nil {
-			fail(DestinationProblem, "cannot sync: %v", err)
+			failWrite("cannot sync", err)
 			return
 		}
 		r.log(journalLine{T: "segment", Path: partial, Version: vhex, Segments: i + 1})
@@ -692,7 +817,7 @@ func (r *restorer) writeFile(e *entry) {
 		return
 	}
 	if err := f.Sync(); err != nil {
-		fail(DestinationProblem, "cannot sync: %v", err)
+		failWrite("cannot sync", err)
 		return
 	}
 	f.Close()
@@ -701,7 +826,7 @@ func (r *restorer) writeFile(e *entry) {
 	_ = r.root.Chtimes(partial, t, t)
 	if err := r.placeNoReplace(partial, e.rel); err != nil {
 		_ = r.root.Remove(partial)
-		r.a.Report.Add(DestinationProblem, "%s: cannot rename the verified file into place: %v", e.rel, err)
+		r.writeFailed(e.rel, "cannot rename the verified file into place", err)
 		return
 	}
 	r.syncDir(dir)
@@ -760,7 +885,7 @@ func (r *restorer) openPartial(partial string, m *Manifest) (*os.File, *Checker,
 				if good == k {
 					if err := f.Truncate(off); err == nil {
 						if _, err := f.Seek(off, io.SeekStart); err == nil {
-							fmt.Fprintf(r.out, "resume: %s continues after %d durable segments\n", partial, k)
+							fmt.Fprintf(r.out, "resume: %s continues after %d durable segments\n", Shown(partial), k)
 							return f, ck, k, nil
 						}
 					}
@@ -835,7 +960,7 @@ func (r *restorer) salvage(e *entry, m *Manifest) {
 		_, _ = f.Write(pt[:m.Segments[i].PtLen])
 	}
 	_ = f.Sync()
-	fmt.Fprintf(r.out, "salvage: unverified bytes of %s written to %s; they are NOT verified\n", e.rel, rel)
+	fmt.Fprintf(r.out, "salvage: unverified bytes of %s written to %s; they are NOT verified\n", Shown(e.rel), Shown(rel))
 	r.changes++
 }
 

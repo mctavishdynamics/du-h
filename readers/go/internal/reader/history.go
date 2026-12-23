@@ -260,6 +260,7 @@ type History struct {
 	Selected   *Revision // selected head, nil on an unresolved fork
 	Chain      []*Revision
 	MaxNumber  uint64
+	MaxNamed   uint64 // the highest number that any record names
 	Gaps       []string
 	Checkpoint []string
 	Fresh      bool
@@ -349,6 +350,11 @@ func (a *Archive) VerifyHistory(branch string) *History {
 			h.Remaining = append(h.Remaining, hd)
 		}
 	}
+	for _, r := range h.All {
+		if r.ParseErr == nil && r.Number > h.MaxNamed {
+			h.MaxNamed = r.Number
+		}
+	}
 	// Gaps: any record that names a revision number above the highest
 	// verified branch head.
 	for _, r := range h.All {
@@ -379,23 +385,18 @@ func (a *Archive) VerifyHistory(branch string) *History {
 	case len(h.Remaining) > 0 && branch != "":
 		var match []*Revision
 		for _, hd := range h.Remaining {
-			if branchMatches(hd, branch) {
+			if len(branch) >= minBranchDigits && branchMatches(hd, branch) {
 				match = append(match, hd)
 			}
 		}
 		if len(match) == 1 {
 			h.Selected = match[0]
-		} else if len(match) == 0 {
-			a.Report.Add(Usage, "--branch %s names no remaining branch head", branch)
-		} else {
-			a.Report.Add(Usage, "--branch %s names %d branch heads; give more digits", branch, len(match))
+			break
 		}
+		a.Report.Add(Usage, "--branch %s names %d of the remaining branch heads; give at least %d digits of the digest of one: %s",
+			branch, len(match), minBranchDigits, headList(h.Remaining))
 	case len(h.Remaining) > 1:
-		var names []string
-		for _, hd := range h.Remaining {
-			names = append(names, fmt.Sprintf("revision %d digest %s", hd.Number, hex.EncodeToString(hd.Digest[:])))
-		}
-		a.Report.Add(Conflicting, "fork: %d branch heads remain (%s); name one with --branch", len(h.Remaining), strings.Join(names, "; "))
+		a.Report.Add(Conflicting, "fork: %d branch heads remain (%s); name one with --branch", len(h.Remaining), headList(h.Remaining))
 	case len(h.Verified) > 0:
 		a.Report.Add(Conflicting, "every branch head is abandoned by a continuation")
 	}
@@ -411,12 +412,23 @@ func (a *Archive) VerifyHistory(branch string) *History {
 	return h
 }
 
-// branchMatches matches a head by a hex prefix of its digest or its id, or
-// a revision of its chain by digest prefix.
+// minBranchDigits is the fewest hex digits that --branch takes.
+const minBranchDigits = 8
+
+func headList(heads []*Revision) string {
+	var l []string
+	for _, hd := range heads {
+		l = append(l, fmt.Sprintf("revision %d digest %s", hd.Number, hex.EncodeToString(hd.Digest[:])))
+	}
+	return strings.Join(l, "; ")
+}
+
+// branchMatches matches a head, or a revision of its chain, by a hex
+// prefix of the digest.
 func branchMatches(hd *Revision, sel string) bool {
 	sel = strings.ToLower(sel)
 	for r := hd; r != nil; r = r.Parent {
-		if strings.HasPrefix(hex.EncodeToString(r.Digest[:]), sel) || strings.HasPrefix(hex.EncodeToString(r.ID[:]), sel) {
+		if strings.HasPrefix(hex.EncodeToString(r.Digest[:]), sel) {
 			return true
 		}
 	}

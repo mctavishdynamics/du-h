@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"unicode"
 
 	"lukechampine.com/blake3"
 )
@@ -129,6 +130,9 @@ func TestConformance(t *testing.T) {
 			text := string(combined)
 			if exit != c.Expect.Exit {
 				t.Errorf("exit %d, want %d\n%s", exit, c.Expect.Exit, text)
+			}
+			if strings.ContainsFunc(text, func(r rune) bool { return r != '\n' && unicode.IsControl(r) }) {
+				t.Errorf("control characters in the output\n%q", text)
 			}
 			if s := c.Expect.StdoutContains; s != "" && !strings.Contains(text, s) {
 				t.Errorf("output lacks %q\n%s", s, text)

@@ -522,16 +522,13 @@ impl Archive {
         let m = self.manifests.get(digest).ok_or_else(|| {
             ArchiveError::missing(format!("manifest {} is in no source", digest.short()))
         })?;
-        let node = history
-            .chain
-            .iter()
-            .map(|&i| &history.nodes[i])
-            .find(|n| n.number == committed_at)
-            .ok_or_else(|| {
-                ArchiveError::invalid(format!(
-                    "revision {committed_at} is not in the verified history"
-                ))
-            })?;
+        // A manifest that breaks a rule is damaged for a reader, not a
+        // question of the history.
+        let node = history.at(committed_at).ok_or_else(|| {
+            ArchiveError::auth(format!(
+                "revision {committed_at} is not in the verified history"
+            ))
+        })?;
         // The expiry time of a grant is checked against the revision that
         // commits the version.
         let time = self
@@ -542,14 +539,14 @@ impl Archive {
             node.state
                 .capabilities(m.manifest.signer_device, &m.signer_key, committed_at, time);
         if bits & caps::CONTRIBUTE == 0 {
-            return Err(ArchiveError::invalid(format!(
+            return Err(ArchiveError::auth(format!(
                 "manifest {} is signed by device {} without a contribute grant at revision {committed_at}",
                 digest.short(),
                 m.manifest.signer_device
             )));
         }
         if m.manifest.vault_id != self.bootstrap.vault_id {
-            return Err(ArchiveError::invalid("manifest names another vault"));
+            return Err(ArchiveError::auth("manifest names another vault"));
         }
         Ok(m)
     }

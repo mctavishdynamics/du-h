@@ -39,12 +39,12 @@ type Session struct {
 func OpenSession(c Common, out io.Writer) (*Session, Outcome) {
 	kit, err := LoadKit(c.KeyFile, c.PassphraseFile)
 	if err != nil {
-		fmt.Fprintf(out, "error: %v\n", err)
+		fmt.Fprintf(out, "error: %s\n", Shown(err.Error()))
 		return nil, OutcomeOf(err)
 	}
 	a, err := Open(kit, c.Sources)
 	if err != nil {
-		fmt.Fprintf(out, "error: %v\n", err)
+		fmt.Fprintf(out, "error: %s\n", Shown(err.Error()))
 		return nil, OutcomeOf(err)
 	}
 	h := a.VerifyHistory(c.Branch)
@@ -55,10 +55,10 @@ func OpenSession(c Common, out io.Writer) (*Session, Outcome) {
 // Finish prints notes and every outcome, and returns the exit outcome.
 func (s *Session) Finish() Outcome {
 	for _, n := range s.A.Notes {
-		fmt.Fprintf(s.Out, "note: %s\n", n)
+		fmt.Fprintf(s.Out, "note: %s\n", Shown(n))
 	}
 	for _, l := range s.A.Report.Lines() {
-		fmt.Fprintf(s.Out, "outcome: %s\n", l)
+		fmt.Fprintf(s.Out, "outcome: %s\n", Shown(l))
 	}
 	o := s.A.Report.Exit()
 	fmt.Fprintf(s.Out, "result: %s (exit %d)\n", o.Name(), int(o))
@@ -157,7 +157,7 @@ func Inspect(c Common, out io.Writer) Outcome {
 	}
 	if h.Selected != nil {
 		for _, sr := range h.Selected.rootsOnChain(h) {
-			fmt.Fprintf(out, "storage root: %x %s %s\n", sr.Target, sr.Kind, sr.Hint)
+			fmt.Fprintf(out, "storage root: %x %s %s\n", sr.Target, Shown(sr.Kind), Shown(sr.Hint))
 		}
 	}
 	for k, n := range a.Ignored {
@@ -259,19 +259,19 @@ func (s *Session) listNode(n *Node, c Common, trash bool) {
 			mark = " [invalid name: " + why + "; not restorable]"
 		}
 		if trash && n.Trashed {
-			mark += fmt.Sprintf(" [in trash since revision %d, from %s]", n.TrashedAt, n.TrashParent.Path())
+			mark += fmt.Sprintf(" [in trash since revision %d, from %s]", n.TrashedAt, Shown(n.TrashParent.Path()))
 		}
 		if n.System {
 			mark += " [system]"
 		}
 		if n.Folder {
-			fmt.Fprintf(s.Out, "folder  %s%s\n", n.Path(), mark)
+			fmt.Fprintf(s.Out, "folder  %s%s\n", Shown(n.Path()), mark)
 		} else {
 			cur := "no current version"
 			if n.Current != nil {
 				cur = s.versionText(n.Current)
 			}
-			fmt.Fprintf(s.Out, "file    %s  %s%s\n", n.Path(), cur, mark)
+			fmt.Fprintf(s.Out, "file    %s  %s%s\n", Shown(n.Path()), cur, mark)
 			for _, v := range n.Retained() {
 				fmt.Fprintf(s.Out, "  retained %s\n", s.versionText(v))
 			}
@@ -325,7 +325,7 @@ func Verify(c Common, path string, full bool, out io.Writer) Outcome {
 				for i := range m.Segments {
 					sr := s.A.FetchSegment(m, i, full)
 					for _, p := range sr.Problems {
-						fmt.Fprintf(out, "damaged copy: %s\n", p)
+						fmt.Fprintf(out, "damaged copy: %s\n", Shown(p))
 					}
 					if !sr.OK() {
 						good = false
@@ -401,7 +401,7 @@ func RestoreCmd(c Common, opt RestoreOptions, out io.Writer) Outcome {
 		return s.Finish()
 	}
 	cat := s.catalog(c)
-	if cat != nil {
+	if cat != nil && !s.A.Report.Has(Usage) {
 		opt.IncludeSystem = c.IncludeSystem
 		s.A.Restore(cat, opt, out)
 	}

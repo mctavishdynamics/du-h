@@ -7,7 +7,7 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 use drive_recover::destnames::CollisionPolicy;
 use drive_recover::outcome::{Outcome, Outcomes};
 use drive_recover::restore::{self, RestoreOptions};
-use drive_recover::CommonOptions;
+use drive_recover::{shown, CommonOptions};
 
 #[derive(Parser)]
 #[command(
@@ -142,7 +142,8 @@ enum Command {
         /// Restore only this vault path: a folder or one file.
         #[arg(long)]
         path: Option<String>,
-        /// Restore only the version committed at this revision.
+        /// Restore only the version committed at this revision. --path names
+        /// its file.
         #[arg(long, value_name = "REVISION")]
         version: Option<u64>,
         /// Restore only current versions.
@@ -158,6 +159,10 @@ enum Command {
         /// to Windows later.
         #[arg(long)]
         windows_names: bool,
+        /// Start even when the output has less free space than the restore
+        /// needs.
+        #[arg(long)]
+        ignore_space: bool,
         /// Also write what can be read of damaged versions into a separate
         /// folder, named as unverified.
         #[arg(long)]
@@ -239,6 +244,7 @@ fn run(command: Command) -> i32 {
             collision,
             windows_names,
             salvage,
+            ignore_space,
             ..
         } => {
             let opts = RestoreOptions {
@@ -255,6 +261,7 @@ fn run(command: Command) -> i32 {
                 },
                 windows_names,
                 salvage,
+                ignore_space,
             };
             let (report, more) = restore::restore(&opened, &opts);
             print_restore(&opened, &report);
@@ -290,19 +297,26 @@ fn print_restore(opened: &drive_recover::Opened, report: &restore::RestoreReport
     );
     for m in &report.mapped {
         println!(
-            "  mapped: {} <- {:?} ({})",
-            m.written_path,
-            String::from_utf8_lossy(&m.original_name),
-            m.reason
+            "  mapped: {} <- {} ({})",
+            shown(&m.written_path),
+            shown(&String::from_utf8_lossy(&m.original_name)),
+            shown(&m.reason)
         );
     }
     for s in &report.skipped {
-        println!("  not restored: {s}");
+        println!("  not restored: {}", shown(s));
     }
     for s in &report.salvaged {
-        println!("  salvaged, unverified: {s}");
+        println!("  salvaged, unverified: {}", shown(s));
     }
     for p in &report.long_paths {
-        println!("  warning: path longer than 260 characters: {p}");
+        println!("  warning: path longer than 260 characters: {}", shown(p));
+    }
+    match report.trash_left {
+        0 => {}
+        1 => println!("  1 item in the trash was not restored; add --include-trash to restore it"),
+        n => println!(
+            "  {n} items in the trash were not restored; add --include-trash to restore them"
+        ),
     }
 }

@@ -17,6 +17,7 @@ use crate::Result;
 /// The name of a finding, as pages and reports show it.
 pub fn finding_name(f: Finding) -> &'static str {
     match f {
+        Finding::Usage => "usage",
         Finding::WrongKey => "wrong-key",
         Finding::InsufficientAccess => "insufficient-access",
         Finding::UnsupportedFormat => "unsupported-format",

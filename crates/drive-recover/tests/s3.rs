@@ -263,7 +263,7 @@ fn an_unreadable_local_object_is_insufficient_access() {
         fs::create_dir_all(to.parent().unwrap()).unwrap();
         fs::copy(from.join(k), &to).unwrap();
         if k.starts_with("archive/objects") {
-            fs::set_permissions(&to, fs::Permissions::from_mode(0)).unwrap();
+            fs::set_permissions(&to, fs::Permissions::from_mode(0o000)).unwrap();
         }
     }
     let r = Command::new(env!("CARGO_BIN_EXE_drive-recover"))

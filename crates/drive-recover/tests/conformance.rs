@@ -103,6 +103,9 @@ fn run_case(case: &Value, s3: Option<&S3Server>) -> Result<(), String> {
     if code != Some(want) {
         return Err(format!("exit {code:?}, expected {want}\n{stdout}"));
     }
+    if stdout.chars().any(|c| c.is_control() && c != '\n') {
+        return Err(format!("control characters in the output\n{stdout:?}"));
+    }
     if let Some(text) = expect["stdoutContains"].as_str() {
         if !stdout.contains(text) {
             return Err(format!("output does not contain {text:?}\n{stdout}"));

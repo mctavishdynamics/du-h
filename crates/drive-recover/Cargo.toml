@@ -24,6 +24,9 @@ hmac = "0.12"
 sha2 = "0.10"
 ureq = "2"
 
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["fs"] }
+
 [dev-dependencies]
 serde_json.workspace = true
 blake3.workspace = true

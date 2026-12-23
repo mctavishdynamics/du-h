@@ -103,6 +103,7 @@ func (a *Archive) CheckFreshness(h *History, savedPath string) {
 		if head == nil {
 			// Without a selected history the checkpoint can still show a gap.
 			if cp.Number > h.MaxNumber {
+				h.MaxNamed = max(h.MaxNamed, cp.Number)
 				a.Report.Add(MissingRevision, "%s names revision %d above the highest verified head %d: the sources lag or replay an old head", c.where, cp.Number, h.MaxNumber)
 			}
 			continue
@@ -121,6 +122,7 @@ func (a *Archive) CheckFreshness(h *History, savedPath string) {
 			}
 		}
 		if cp.Number > head.Number {
+			h.MaxNamed = max(h.MaxNamed, cp.Number)
 			a.Report.Add(MissingRevision, "%s names revision %d (time %s) above the verified head %d: the sources lag or replay an old head", c.where, cp.Number, unixText(cp.Time), head.Number)
 			continue
 		}

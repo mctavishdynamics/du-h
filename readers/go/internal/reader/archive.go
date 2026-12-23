@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"filippo.io/age"
 
@@ -355,12 +356,17 @@ func (a *Archive) loadRecords(s *Source, vault string) {
 		}
 		return
 	}
+	fmt.Fprintf(os.Stderr, "loading %d records of %s\n", len(ents), Shown(s.Path))
+	shown := time.Now()
 	for _, e := range ents {
 		name := e.Name()
 		if strings.HasPrefix(name, ".") || !e.Type().IsRegular() {
 			continue
 		}
-		s.Listed++
+		if s.Listed++; time.Since(shown) > progressEvery {
+			shown = time.Now()
+			fmt.Fprintf(os.Stderr, "loaded %d of %d records of %s\n", s.Listed, len(ents), Shown(s.Path))
+		}
 		raw, err := os.ReadFile(filepath.Join(dir, name))
 		if err != nil {
 			a.Report.Add(InsufficientAccess, "cannot read record %s in %s: %v", name, s.Path, err)
