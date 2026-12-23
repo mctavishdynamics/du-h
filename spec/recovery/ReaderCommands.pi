@@ -6,7 +6,8 @@ export anchor ReaderCommands:
         does:
             Finds the bootstrap at the discovery prefix, checks the trust anchor
             and format, verifies history across all sources, and reports roots,
-            revisions, recovery epochs, coverage per root, lag, gaps and forks.
+            revisions, recovery epochs, coverage per root, lag, gaps and forks,
+            and the count of records that recovery does not need.
         ends: After the report; succeeds when one valid history was found.
     list:
         does:

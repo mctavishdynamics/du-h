@@ -737,51 +737,15 @@
         "spec/keys/RecoveryKit.pi#RecoveryKit": {
           "places": [
             {
-              "path": "crates/drive-archive/src/kit.rs",
-              "symbol": "Kit::render"
-            },
-            {
-              "path": "crates/drive-archive/src/kit.rs",
-              "symbol": "Kit::encode"
-            },
-            {
-              "path": "crates/drive-archive/src/kit.rs",
-              "symbol": "Kit::decode"
-            },
-            {
-              "path": "crates/drive-archive/src/kit.rs",
-              "symbol": "Kit::parse"
-            },
-            {
-              "path": "crates/drive-archive/src/kit.rs",
-              "symbol": "KitFile::unlock"
-            },
-            {
-              "path": "crates/drive-archive/src/crypto.rs",
-              "symbol": "open_passphrase"
-            },
-            {
-              "path": "crates/drive-client/src/session.rs",
-              "symbol": "create_vault"
-            },
-            {
-              "path": "crates/drive-client/src/session.rs",
-              "symbol": "Session::refresh_kit"
-            },
-            {
-              "path": "crates/drive-daemon/src/daemon.rs",
-              "symbol": "write_kit"
+              "path": "readers/go/internal/reader/kit.go",
+              "symbol": "LoadKit"
             },
             {
               "path": "readers/go/internal/reader/kit.go",
               "symbol": "parseKitBody"
-            },
-            {
-              "path": "readers/go/internal/reader/kit.go",
-              "symbol": "LoadKit"
             }
           ],
-          "ground": "crates/drive-archive/src/kit.rs `Kit::render` by the terms anyone, apart, base64, block, body, cannot, checksum, copies, copy, creation, date, devices, encoding, encrypted, encryption, enrolled, epoch, ever, formats, holds, included, kept, kit, matched, offline, open, opens, operator, passphrase, places, protect, protected, protection, protects, reading, reads, ready, recovered, restores, secret, separate, source, standard, support, whoever, working"
+          "ground": "readers/go/internal/reader/kit.go `LoadKit` by the terms base64, block, body, cannot, case, checksum, damaged, decrypted, encoding, fails, identity, kit, know, knows, matched, mistyped, open, opens, passphrase, payload, protect, protected, protection, protects, raw, reading, reads, ready, recovered, unsupported, valid, wrong"
         }
       },
       "note": "",
@@ -972,11 +936,75 @@
       "after": [
         "recovery-kit"
       ],
-      "state": "check",
-      "seen": {},
-      "adopted": {},
+      "state": "adopted",
+      "seen": {
+        "readers/go/cmd/drive-recover-go/main.go": "e0491fbadd6c62c1",
+        "readers/go/conformance_test.go": "62dfed31cfbd90c3",
+        "readers/go/go.mod": "d51bd12a2d583c01",
+        "readers/go/internal/names/names.go": "bde570473cd35420",
+        "readers/go/internal/names/names_test.go": "3d79dd9350c6817d",
+        "readers/go/internal/reader/archive.go": "9dd271121ea0ea7b",
+        "readers/go/internal/reader/catalog.go": "5f22c40b771298f1",
+        "readers/go/internal/reader/commands.go": "6826c8a37bdbab0c",
+        "readers/go/internal/reader/nofollow_other.go": "c122e610127844c3",
+        "readers/go/internal/reader/nofollow_unix.go": "3aa9bb06550f02af",
+        "readers/go/internal/reader/outcome.go": "b963754f0315b5af",
+        "readers/go/internal/reader/restore.go": "c672f90f13594fa2",
+        "readers/go/internal/wire/record.go": "d5080a6e7b190f8f"
+      },
+      "adopted": {
+        "spec/recovery/ReaderConformance.pi#ReaderConformance": {
+          "places": [
+            {
+              "path": "readers/go/cmd/drive-recover-go/main.go"
+            },
+            {
+              "path": "readers/go/internal/reader/outcome.go"
+            },
+            {
+              "path": "readers/go/go.mod"
+            },
+            {
+              "path": "readers/go/internal/names/names.go",
+              "symbol": "CollisionKey"
+            },
+            {
+              "path": "readers/go/internal/wire/record.go",
+              "symbol": "ParseRecord"
+            },
+            {
+              "path": "readers/go/internal/reader/commands.go",
+              "symbol": "RestoreCmd"
+            },
+            {
+              "path": "readers/go/internal/reader/restore.go",
+              "symbol": "openPartial"
+            },
+            {
+              "path": "readers/go/internal/reader/restore.go",
+              "symbol": "writeNameMap"
+            },
+            {
+              "path": "readers/go/conformance_test.go",
+              "symbol": "TestConformance"
+            },
+            {
+              "path": "readers/go/conformance_test.go"
+            },
+            {
+              "path": "readers/go/conformance_test.go",
+              "symbol": "checkNameMap"
+            },
+            {
+              "path": "readers/go/internal/names/names_test.go",
+              "symbol": "TestWindowsName"
+            }
+          ],
+          "ground": "readers/go/internal/wire/record.go `ParseRecord` by the terms archives, binaries, byte, head, records, segment, segments, truncated, versions"
+        }
+      },
       "note": "",
-      "omitted": "",
+      "omitted": "The Go reader's own texts stay out of the specification, as in the earlier areas: the usage text, the lines that inspect, list, verify and restore print, and the reason text of each outcome. The internal values stay out too: the bounds of a record body and a segment, the 32-signature limit, the read bound of the manifest, and the journal file of the Go reader.",
       "covered": [
         "spec/recovery/ReaderConformance.pi#ReaderConformance",
         "spec/recovery/RecoveryReader.pi#RecoveryReader",
@@ -3040,6 +3068,121 @@
       ],
       "difference": true,
       "at": "2026-12-23T20:32:26Z",
+      "fix": false,
+      "fixed": ""
+    },
+    {
+      "id": "q13",
+      "area": "second-reader-go",
+      "text": "A saved head checkpoint that fails to verify or names another vault. ReaderFindings.findings says that a checkpoint that does not verify is damaged ciphertext, and that one which names another vault or another revision at its number is conflicting histories. The Rust reader reports those findings: its freshness check opens the saved checkpoint and maps a failed open to damaged ciphertext and another vault to conflicting histories, so the command ends with 22 or 23. The Go reader records a note and ignores the checkpoint in both cases, so the outcome of the rest of the work decides the exit code, which is 0 when the history and the restore are sound.",
+      "evidence": "crates/drive-archive/src/freshness.rs:54 Checkpoint::open failure gives Damaged; crates/drive-archive/src/freshness.rs:65 another vault gives Conflict; crates/drive-archive/src/recover.rs:247 maps both to findings; readers/go/internal/reader/checkpoint.go:76 a checkpoint whose body does not parse is a note; readers/go/internal/reader/checkpoint.go:88 a checkpoint of another vault is a note; readers/go/internal/reader/checkpoint.go:100 a signature or signer that does not verify is a note; spec/recovery/ReaderFindings.pi:27",
+      "options": [
+        "The declaration is right: a saved checkpoint that does not verify is a damaged ciphertext finding, and one that names another vault is a conflicting histories finding, with the exit code each implies. The Go reader gains both.",
+        "The Go reader is right: a saved checkpoint that does not verify, or that names another vault, is a note and is ignored, and the rest of the command decides the outcome. ReaderFindings states that rule and the Rust reader follows."
+      ],
+      "answer": null,
+      "weight": "defect",
+      "declarations": [
+        "ReaderFindings"
+      ],
+      "difference": true,
+      "at": "2026-12-23T20:35:43Z",
+      "fix": false,
+      "fixed": ""
+    },
+    {
+      "id": "q14",
+      "area": "second-reader-go",
+      "text": "Which checkpoint proves freshness. HistoryVerification.claims.reader says the reader claims the latest visible verified revision unless a checkpoint proves more, and RecoveryReader.inputs and ReaderCommands.interface name one saved head checkpoint, given as a file. The Rust reader takes only the file that the owner gives with the option. A checkpoint record that the records area holds is loaded, and it never supports the claim. The Go reader also takes every checkpoint record of the records area as a candidate, so an owner who gives no checkpoint still hears that the head is current when such a record carries the witness cosignatures of the threshold.",
+      "evidence": "crates/drive-archive/src/freshness.rs:46 reads only the saved bytes; crates/drive-archive/src/archive.rs:299 loads checkpoint records of the records area; crates/drive-archive/src/recover.rs:245 passes only the saved checkpoint; readers/go/internal/reader/checkpoint.go:67 appends every checkpoint record of the records area as a candidate; readers/go/internal/reader/checkpoint.go:127 sets the freshness claim when the cosignatures reach the threshold; spec/publication/HistoryVerification.pi:80; spec/recovery/RecoveryReader.pi:18; spec/recovery/ReaderCommands.pi:54",
+      "options": [
+        "The Rust reader is right: only the checkpoint that the owner saved and gave with the option proves freshness, and a checkpoint record of the storage never supports the claim. ReaderCommands and HistoryVerification state it, and the Go reader follows.",
+        "The Go reader is right: the saved checkpoint and any checkpoint record that the sources hold are candidates, so the claim rests on the strongest checkpoint that is available. ReaderCommands and HistoryVerification state it, and the Rust reader follows."
+      ],
+      "answer": null,
+      "weight": "choice",
+      "declarations": [
+        "ReaderCommands",
+        "HistoryVerification"
+      ],
+      "difference": true,
+      "at": "2026-12-23T20:35:46Z",
+      "fix": false,
+      "fixed": ""
+    },
+    {
+      "id": "q15",
+      "area": "second-reader-go",
+      "text": "A selected revision above the verified head. ReaderFindings.findings says a selected revision above the verified head is a missing revision. The Rust reader records that finding, so the command ends with 21. The Go reader applies the chain of the selected history up to the number, finds that the chain ends earlier, and answers that the revision is not on the selected history with the usage outcome, 2.",
+      "evidence": "crates/drive-archive/src/recover.rs:216 adds MissingRevision when the selected number is above the head; readers/go/internal/reader/catalog.go:71 Fail(Usage) when the chain does not reach the selected number; readers/go/cmd/drive-recover-go/main.go:110 reads the option; spec/recovery/ReaderFindings.pi:27",
+      "options": [
+        "The declaration is right: a selected revision above the verified head is a missing revision, and the Go reader gains that outcome.",
+        "The Go reader is right: a selected revision that the selected history does not reach is a usage error, and ReaderFindings states that rule and the Rust reader follows."
+      ],
+      "answer": null,
+      "weight": "defect",
+      "declarations": [
+        "ReaderFindings"
+      ],
+      "difference": true,
+      "at": "2026-12-23T20:35:48Z",
+      "fix": false,
+      "fixed": ""
+    },
+    {
+      "id": "q16",
+      "area": "second-reader-go",
+      "text": "The recovery epoch of the kit at an unresolved fork. ReaderFindings.opening says the kit opens only its own recovery epoch: its recipient is the one that the history pins for the epoch of the kit at the verified head, or the recipient that the bootstrap pins for the bootstrap epoch, and otherwise the finding is a wrong key and nothing is left to read. The Rust reader checks the pin before it judges the fork, with the state of the single head or, at a fork, the state of the bootstrap, and it stops with 10. The Go reader checks the pin only when it has selected one branch head, so at an unresolved fork it reports conflicting histories, 23, and no wrong key.",
+      "evidence": "crates/drive-archive/src/recover.rs:126 the pin check runs before the fork check with the head state or the bootstrap state and returns Err; crates/drive-archive/src/recover.rs:149 the fork check follows it; readers/go/internal/reader/history.go:402 checkKitPin runs only when a branch head was selected; readers/go/internal/reader/history.go:398 an unresolved fork adds conflicting histories; readers/go/internal/reader/history.go:426 checkKitPin; spec/recovery/ReaderFindings.pi:9",
+      "options": [
+        "The declaration is right: the reader checks that the kit opens the recovery epoch that its history pins before it judges the fork, and a foreign kit ends the command with the wrong key outcome. The Go reader gains the check.",
+        "The Go reader is right: at an unresolved fork the reader has no single history to judge the kit against, so it reports conflicting histories and nothing about the key. ReaderFindings states that rule and the Rust reader follows."
+      ],
+      "answer": null,
+      "weight": "defect",
+      "declarations": [
+        "ReaderFindings"
+      ],
+      "difference": true,
+      "at": "2026-12-23T20:35:50Z",
+      "fix": false,
+      "fixed": ""
+    },
+    {
+      "id": "q17",
+      "area": "second-reader-go",
+      "text": "The passphrase file. ReaderCommands.interface says that the first line of the file named by the passphrase option is the passphrase. The Rust reader takes the first line. The Go reader removes one trailing line break from the whole file and uses everything that remains, so a file with a further line, or a passphrase followed by two line breaks, gives it another passphrase and the wrong key outcome.",
+      "evidence": "crates/drive-recover/src/lib.rs:90 text.lines().next(); readers/go/internal/reader/kit.go:69 reads the whole file and trims one trailing line break; readers/go/internal/reader/kit.go:73 builds the passphrase; spec/recovery/ReaderCommands.pi:54",
+      "options": [
+        "The declaration is right: the reader takes the first line of the passphrase file, and the Go reader gains that rule.",
+        "The Go reader is right: the reader takes the whole file and ignores one trailing line break, and ReaderCommands states that rule and the Rust reader follows."
+      ],
+      "answer": null,
+      "weight": "defect",
+      "declarations": [
+        "ReaderCommands"
+      ],
+      "difference": true,
+      "at": "2026-12-23T20:35:52Z",
+      "fix": false,
+      "fixed": ""
+    },
+    {
+      "id": "q18",
+      "area": "second-reader-go",
+      "text": "Which nodes the catalog export holds. ReaderCommands.exportCatalog says the file holds the recovered catalog, without content, and ReaderCommands.options leaves the reserved system area out of the listing, the verification and the restore unless the owner asks for it. The Rust reader leaves the root node out, and leaves the nodes of the system area out unless the owner asked for it. The Go reader writes the root as a node of kind root and writes every node of the system area with a system flag, whatever the owner asked for. The fields of the file itself are a separate open question.",
+      "evidence": "crates/drive-recover/src/lib.rs:562 skips the root and the system nodes unless include_system; readers/go/internal/reader/commands.go:430 writes every node that is not purged; readers/go/internal/reader/commands.go:435 copies the system flag; readers/go/internal/reader/commands.go:439 writes the root kind; spec/recovery/ReaderCommands.pi:37; spec/recovery/ReaderCommands.pi:43",
+      "options": [
+        "The Rust reader is right: the export leaves the root out and leaves the reserved system area out unless the owner asked for it, and ReaderCommands states for the export the same rule as for the other commands.",
+        "The Go reader is right: the export holds every node of the catalog, the root and the system area included, marked so that an import can rebuild the whole tree. ReaderCommands states that rule."
+      ],
+      "answer": null,
+      "weight": "choice",
+      "declarations": [
+        "ReaderCommands"
+      ],
+      "difference": true,
+      "at": "2026-12-23T20:35:55Z",
       "fix": false,
       "fixed": ""
     }

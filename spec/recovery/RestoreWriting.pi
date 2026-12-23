@@ -15,6 +15,9 @@ export anchor RestoreWriting:
         - An existing user file is never overwritten. The collision policy is
             skip by default; keep both writes a mapped name; overwrite needs an
             explicit option.
+        - A restored folder whose name equals a folder that the output already
+            holds is merged into it. The restored entries go into the existing
+            folder, and the folder itself is not mapped.
         - Retained versions restore next to the current one under a name with
             the revision number, through the name map, unless only the current
             versions were selected.

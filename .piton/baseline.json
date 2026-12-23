@@ -2713,6 +2713,134 @@
         }
       }
     },
+    "spec/recovery/ReaderConformance.pi#ReaderConformance": {
+      "reached": true,
+      "snapshot": {
+        "key": "spec/recovery/ReaderConformance.pi#ReaderConformance",
+        "keyword": "anchor",
+        "abstract": false,
+        "exported": true,
+        "bases": [],
+        "declared": {
+          "header": {
+            "keyword": "anchor",
+            "abstract": false,
+            "exported": true,
+            "alias": null,
+            "extends": []
+          },
+          "properties": {
+            "description": {
+              "value": {
+                "prose": "What makes recovery independent of this product's own code: a published format, a second reader written independently, and fixtures that every reader passes."
+              }
+            },
+            "publication": {
+              "value": {
+                "parts": [
+                  {
+                    "item": {
+                      "prose": "The complete @{ArchiveFormat} is published: layout, field definitions, discovery, empty files, key and signing records, revision rules, version negotiation, error handling and fixtures."
+                    }
+                  },
+                  {
+                    "item": {
+                      "prose": "An offline distribution keeps the reader binaries, their checksums, build instructions, the format document and sample archives."
+                    }
+                  }
+                ]
+              }
+            },
+            "secondReader": {
+              "value": {
+                "parts": [
+                  {
+                    "item": {
+                      "prose": "A second minimal reader is maintained as an independent implementation. It lists, verifies and restores current and retained versions; it need not resume or map names beyond the basic rules."
+                    }
+                  },
+                  {
+                    "item": {
+                      "prose": "It is written in Go, using the Go reference age implementation if age is selected, so that it shares no code with the Rust reader."
+                    }
+                  }
+                ]
+              }
+            },
+            "fixtures": {
+              "value": {
+                "parts": [
+                  {
+                    "item": {
+                      "prose": "Archives written by native and browser writers, read by every reader."
+                    }
+                  },
+                  {
+                    "item": {
+                      "prose": "Damage fixtures: a changed byte, a truncated segment, reordered and substituted segments, a missing object, a missing revision, a replayed old head, a fork and a tampered signed name."
+                    }
+                  },
+                  {
+                    "item": {
+                      "prose": "Name fixtures of the vault name rules."
+                    }
+                  },
+                  {
+                    "item": {
+                      "prose": "One manifest of cases that every reader runs with the same command names and the same arguments."
+                    }
+                  },
+                  {
+                    "item": {
+                      "prose": "Hostile path fixtures: traversal, absolute names and symbolic link escapes."
+                    }
+                  }
+                ]
+              }
+            },
+            "level": {
+              "value": {
+                "prose": "The language of the second reader is an author default."
+              }
+            }
+          }
+        },
+        "resolved": {
+          "description": "What makes recovery independent of this product's own code: a published format, a second reader written independently, and fixtures that every reader passes.",
+          "publication": [
+            "The complete @{spec/archive/ArchiveFormat.pi#ArchiveFormat} is published: layout, field definitions, discovery, empty files, key and signing records, revision rules, version negotiation, error handling and fixtures.",
+            "An offline distribution keeps the reader binaries, their checksums, build instructions, the format document and sample archives."
+          ],
+          "secondReader": [
+            "A second minimal reader is maintained as an independent implementation. It lists, verifies and restores current and retained versions; it need not resume or map names beyond the basic rules.",
+            "It is written in Go, using the Go reference age implementation if age is selected, so that it shares no code with the Rust reader."
+          ],
+          "fixtures": [
+            "Archives written by native and browser writers, read by every reader.",
+            "Damage fixtures: a changed byte, a truncated segment, reordered and substituted segments, a missing object, a missing revision, a replayed old head, a fork and a tampered signed name.",
+            "Name fixtures of the vault name rules.",
+            "One manifest of cases that every reader runs with the same command names and the same arguments.",
+            "Hostile path fixtures: traversal, absolute names and symbolic link escapes."
+          ],
+          "level": "The language of the second reader is an author default."
+        },
+        "owners": {
+          "description": "spec/recovery/ReaderConformance.pi#ReaderConformance",
+          "fixtures": "spec/recovery/ReaderConformance.pi#ReaderConformance",
+          "level": "spec/recovery/ReaderConformance.pi#ReaderConformance",
+          "publication": "spec/recovery/ReaderConformance.pi#ReaderConformance",
+          "secondReader": "spec/recovery/ReaderConformance.pi#ReaderConformance"
+        },
+        "relations": [
+          "references spec/archive/ArchiveFormat.pi#ArchiveFormat"
+        ],
+        "fingerprints": {
+          "declared": "40c84b84d0249320",
+          "resolved": "f72af951d8527af1",
+          "dependencies": "f0e81d2c6690017c"
+        }
+      }
+    },
     "spec/recovery/ReaderFindings.pi#ReaderFindings": {
       "reached": true,
       "snapshot": {
