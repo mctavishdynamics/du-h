@@ -1,0 +1,35 @@
+# Copy to deploy/service.toml and change the marked values.
+listen = "0.0.0.0:8080"
+database = { file = "/run/secrets/database-url" }
+
+[identity]
+issuer = "https://id.example.org"          # change
+audience = "drive"                          # change: the audience of desktop access tokens
+desktop_client_id = "drive-desktop"         # change
+owner_subject = "your-subject"              # change: your subject at the provider
+
+[web]
+root = "/usr/share/drive/web"
+public_url = "https://drive.example.org"    # change
+client_id = "drive-web"                     # change
+client_secret = { file = "/run/secrets/oidc-client-secret" }
+
+# The first target is the primary.
+[[targets]]
+kind = "server-local"
+id = "server-disk"
+root = "/var/lib/drive/objects"
+
+# A second copy in another failure domain. Put its keys into secret files,
+# name them in compose.yaml, and keep read-only keys of your own for the
+# independent check of the desktop.
+# [[targets]]
+# kind = "s3"
+# id = "second-copy"
+# endpoint = "https://fsn1.your-objectstorage.com"
+# region = "fsn1"
+# bucket = "drive-copy"
+# prefix = "vault"
+# access_key = { file = "/run/secrets/s3-access-key" }
+# secret_key = { file = "/run/secrets/s3-secret-key" }
+# replica = true

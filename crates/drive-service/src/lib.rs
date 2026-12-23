@@ -308,5 +308,24 @@ pub async fn serve(config: Config) -> Result<(), String> {
         .map_err(|e| format!("cannot listen on {}: {e}", config.listen))?;
     tracing::info!("listening on {}", config.listen);
     let app = web::with_client(router(state), &config)?;
-    axum::serve(listener, app).await.map_err(|e| e.to_string())
+    let serving = axum::serve(listener, app).with_graceful_shutdown(asked_to_stop());
+    tokio::select! {
+        r = async { serving.await } => r.map_err(|e| e.to_string()),
+        // Requests get some time to end. What they leave open is safe:
+        // clients and jobs reconcile after any stop.
+        () = async {
+            asked_to_stop().await;
+            tokio::time::sleep(std::time::Duration::from_secs(8)).await;
+        } => Ok(()),
+    }
+}
+
+/// Ends when the system asks the process to stop.
+async fn asked_to_stop() {
+    use tokio::signal::unix::{signal, SignalKind};
+    let mut term = signal(SignalKind::terminate()).expect("a signal handler");
+    tokio::select! {
+        _ = term.recv() => {}
+        _ = tokio::signal::ctrl_c() => {}
+    }
 }

@@ -1,0 +1,66 @@
+# The self-hosted drive: the service, PostgreSQL and Caddy. Set it up as
+# deploy/README.md says, then: docker compose -f deploy/compose.yaml up -d
+name: drive
+
+services:
+  caddy:
+    image: docker.io/library/caddy:2
+    restart: unless-stopped
+    ports: ["80:80", "443:443", "443:443/udp"]
+    environment:
+      DRIVE_HOST: ${DRIVE_HOST:?set DRIVE_HOST in deploy/.env}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+    networks: [front]
+    depends_on:
+      service: { condition: service_healthy }
+
+  service:
+    image: drive-service
+    build: { context: .., dockerfile: deploy/Containerfile }
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    volumes:
+      - ./service.toml:/etc/drive/service.toml:ro
+      - objects:/var/lib/drive/objects
+    secrets: [database-url, oidc-client-secret]
+    networks: [front, back]
+    depends_on:
+      database: { condition: service_healthy }
+
+  database:
+    image: docker.io/library/postgres:17
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: drive
+      POSTGRES_DB: drive
+      POSTGRES_PASSWORD_FILE: /run/secrets/database-password
+    volumes:
+      - database:/var/lib/postgresql/data
+    secrets: [database-password]
+    networks: [back]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U drive -d drive"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+networks:
+  front:
+  # The database is reachable by the service alone.
+  back: { internal: true }
+
+volumes:
+  caddy-data:
+  database:
+  # The server-local storage target. Copy it, or add a second target: one
+  # disk is one copy.
+  objects:
+
+secrets:
+  database-password: { file: ./secrets/database-password }
+  database-url: { file: ./secrets/database-url }
+  oidc-client-secret: { file: ./secrets/oidc-client-secret }

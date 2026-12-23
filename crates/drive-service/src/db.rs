@@ -280,6 +280,10 @@ CREATE TABLE IF NOT EXISTS devices_seen (
 );
 "#;
 
+/// The version of this schema. A change that an older service cannot work
+/// with raises it; migrations only run forward.
+pub const SCHEMA_VERSION: i32 = 1;
+
 pub async fn connect(url: &str) -> Result<PgPool, String> {
     let pool = PgPoolOptions::new()
         .max_connections(16)
@@ -295,10 +299,30 @@ pub async fn connect(url: &str) -> Result<PgPool, String> {
         .execute(&mut *tx)
         .await
         .map_err(|e| format!("schema lock: {e}"))?;
+    sqlx::raw_sql("CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL)")
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| format!("schema version: {e}"))?;
+    let found: Option<i32> = sqlx::query_scalar("SELECT max(version) FROM schema_version")
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|e| format!("schema version: {e}"))?;
+    if let Some(v) = found.filter(|v| *v > SCHEMA_VERSION) {
+        return Err(format!(
+            "the database has schema version {v}, and this service knows only version {SCHEMA_VERSION}; run a newer service"
+        ));
+    }
     sqlx::raw_sql(SCHEMA)
         .execute(&mut *tx)
         .await
         .map_err(|e| format!("cannot apply the schema: {e}"))?;
+    if found != Some(SCHEMA_VERSION) {
+        sqlx::query("INSERT INTO schema_version (version) VALUES ($1)")
+            .bind(SCHEMA_VERSION)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| format!("schema version: {e}"))?;
+    }
     tx.commit()
         .await
         .map_err(|e| format!("cannot commit the schema: {e}"))?;

@@ -1,0 +1,18 @@
+# The transfer daemon of one user. Install it as
+# ~/.config/systemd/user/drive-daemon.service, then
+#   systemctl --user enable --now drive-daemon
+[Unit]
+Description=Drive: keys and transfers of this user
+
+[Service]
+ExecStart=%h/.local/bin/drive daemon
+Restart=on-failure
+RestartSec=2
+NoNewPrivileges=yes
+UMask=0077
+LockPersonality=yes
+# Keys and plaintext never go into a core dump.
+LimitCORE=0
+
+[Install]
+WantedBy=default.target

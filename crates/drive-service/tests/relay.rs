@@ -310,3 +310,37 @@ fn publication_survives_a_crash_at_every_point() {
         assert_eq!(restore_from_root(&w, &kit, &name), data, "{point}");
     }
 }
+
+/// A stop on request is quick and clean, and a database of a newer service
+/// is refused.
+#[test]
+fn the_service_stops_cleanly_and_refuses_a_newer_schema() {
+    let Some(mut w) = World::new() else {
+        eprintln!("skipped: DRIVE_TEST_DATABASE_URL is not set");
+        return;
+    };
+    w.service.wait_ready();
+    let pid = w.service.child.id().to_string();
+    let asked = Instant::now();
+    assert!(std::process::Command::new("kill")
+        .arg(&pid)
+        .status()
+        .unwrap()
+        .success());
+    assert_eq!(w.service.expect_exit(), 0);
+    assert!(asked.elapsed() < Duration::from_secs(9));
+    w._rt.block_on(async {
+        let pool = sqlx::PgPool::connect(&w.db).await.unwrap();
+        sqlx::query("INSERT INTO schema_version (version) VALUES (999)")
+            .execute(&pool)
+            .await
+            .unwrap();
+    });
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_drive-service"))
+        .arg("--config")
+        .arg(&w.service.config)
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("schema version 999"));
+}

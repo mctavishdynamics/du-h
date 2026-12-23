@@ -1,0 +1,32 @@
+# TLS and the way in. Bodies stream through; the service bounds and checks
+# them itself.
+{$DRIVE_HOST} {
+	header Strict-Transport-Security "max-age=31536000"
+	request_body {
+		max_size 72MB
+	}
+	reverse_proxy service:8080 {
+		flush_interval -1
+		transport http {
+			dial_timeout 10s
+			response_header_timeout 5m
+			read_timeout 30m
+			write_timeout 30m
+		}
+	}
+	log {
+		output stderr
+		format filter {
+			# Session cookies and tokens stay out of the log.
+			request>headers>Cookie delete
+			request>headers>Authorization delete
+			request>headers>Drive-Csrf delete
+			request>headers>Drive-Signature delete
+			resp_headers>Set-Cookie delete
+			request>uri query {
+				delete code
+				delete state
+			}
+		}
+	}
+}
