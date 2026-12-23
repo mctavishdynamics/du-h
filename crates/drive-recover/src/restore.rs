@@ -972,7 +972,7 @@ fn set_folder_times(o: &Opened, opts: &RestoreOptions, journal: &Journal) {
     }
 }
 
-fn write_name_map(output: &Path, mapped: &[MapEntry]) -> std::io::Result<()> {
+pub fn write_name_map(output: &Path, mapped: &[MapEntry]) -> std::io::Result<()> {
     let path = output.join(NAME_MAP);
     if mapped.is_empty() && fs::symlink_metadata(&path).is_err() {
         return Ok(());

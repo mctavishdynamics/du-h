@@ -294,7 +294,13 @@ pub fn router(state: SharedState) -> Router {
         .nest(drive_protocol::PREFIX, v1)
         .route("/healthz", get(health))
         .merge(web::sign_in_routes())
+        .layer(middleware::from_fn(arrival))
         .with_state(state)
+}
+
+/// Notes when a request arrived, before its body is read.
+async fn arrival(request: Request, next: Next) -> Response {
+    auth::ARRIVED.scope(now(), next.run(request)).await
 }
 
 /// Serves until the process ends.

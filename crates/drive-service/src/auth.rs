@@ -34,6 +34,23 @@ struct Claims {
     nonce: Option<String>,
 }
 
+tokio::task_local! {
+    /// When the headers of the request that this task answers arrived, in
+    /// Unix seconds.
+    pub static ARRIVED: u64;
+}
+
+/// The longest time that a request body may take. On a slow line a segment
+/// needs minutes, so sessions and signatures are judged by the time at
+/// which their request arrived.
+const BODY_SECONDS: u64 = 3600;
+
+/// How long ago the request arrived.
+fn since_arrival() -> u64 {
+    let now = crate::now();
+    now.saturating_sub(ARRIVED.try_with(|t| *t).unwrap_or(now))
+}
+
 #[derive(Debug, Deserialize)]
 pub struct Discovery {
     pub authorization_endpoint: String,
@@ -224,7 +241,7 @@ impl Oidc {
         let mut validation = Validation::new(header.alg);
         validation.set_issuer(&[&self.config.issuer]);
         validation.set_audience(&[audience]);
-        validation.leeway = 30;
+        validation.leeway = 30 + since_arrival().min(BODY_SECONDS);
         let data = decode::<Claims>(token, &key, &validation)
             .map_err(|e| Problem::unauthorized(format!("the account session is not valid: {e}")))?;
         Ok((
@@ -297,7 +314,8 @@ impl DeviceClaim {
         now: u64,
         skew: u64,
     ) -> Result<()> {
-        if self.time.abs_diff(now) > skew {
+        let waited = since_arrival();
+        if waited > BODY_SECONDS || self.time.abs_diff(now - waited) > skew {
             return Err(Problem::unauthorized(
                 "the signature time is too far from the service clock",
             ));
@@ -323,7 +341,7 @@ impl DeviceClaim {
         )
         .bind(self.device.0.as_slice())
         .bind(&self.nonce)
-        .bind((2 * skew) as f64)
+        .bind((2 * skew + BODY_SECONDS) as f64)
         .execute(db)
         .await?
         .rows_affected();

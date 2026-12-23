@@ -74,6 +74,9 @@ impl Paths {
     pub fn settings(&self) -> PathBuf {
         self.state.join("settings.json")
     }
+    pub fn limits(&self) -> PathBuf {
+        self.state.join("limits.json")
+    }
 }
 
 /// Writes a file readable by the user only, through a synced temporary

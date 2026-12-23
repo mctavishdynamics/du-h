@@ -82,14 +82,32 @@ enum Command {
         #[arg(long)]
         wait: bool,
     },
-    /// Queue the download of the current version of a vault file into a
-    /// local folder.
+    /// Queue the download of a vault file, or of everything in a vault
+    /// folder, into a local folder.
     Download {
         path: String,
         #[arg(default_value = ".")]
         dest: PathBuf,
         #[arg(long)]
         wait: bool,
+    },
+    /// Show or change the limits of all transfers on this computer.
+    Limit {
+        /// The most to send, such as 500K or 2M per second; none removes it.
+        #[arg(long)]
+        upload: Option<String>,
+        /// The most to receive.
+        #[arg(long)]
+        download: Option<String>,
+        /// Segments in transfer at once.
+        #[arg(long)]
+        workers: Option<u64>,
+    },
+    /// Change which waiting or running job goes first.
+    Priority {
+        job: i64,
+        #[arg(value_parser = ["high", "normal", "low"])]
+        level: String,
     },
     /// On a new device: ask to join the vault of the account. It shows the
     /// code to type on an owner device.
@@ -245,6 +263,24 @@ fn wait(paths: &Paths, job: i64, timeout: Option<u64>, json_out: bool) -> Result
         }
         std::thread::sleep(Duration::from_millis(200));
     }
+}
+
+/// Bytes per second from text such as 500K, 2M or 1.5M; none is no limit.
+fn rate(text: &str) -> Result<Option<u64>, String> {
+    if text == "none" {
+        return Ok(None);
+    }
+    let (n, unit) = match text.char_indices().last() {
+        Some((i, 'K' | 'k')) => (&text[..i], 1u64 << 10),
+        Some((i, 'M' | 'm')) => (&text[..i], 1 << 20),
+        Some((i, 'G' | 'g')) => (&text[..i], 1 << 30),
+        _ => (text, 1),
+    };
+    n.parse::<f64>()
+        .ok()
+        .filter(|n| n.is_finite() && *n > 0.)
+        .map(|n| Some((n * unit as f64) as u64))
+        .ok_or_else(|| format!("{text} is not a rate such as 500K, 2M or none"))
 }
 
 fn absolute_file(file: Option<PathBuf>) -> Result<Option<PathBuf>, String> {
@@ -429,12 +465,47 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 &paths,
                 json!({"op": "download", "path": path, "dest": dest}),
             )?;
-            let job = r["job"].as_i64().ok_or("no job")?;
-            if w {
-                wait(&paths, job, None, cli.json)
-            } else {
-                out(r)
+            if !w {
+                return out(r);
             }
+            if let Some(job) = r["job"].as_i64() {
+                return wait(&paths, job, None, cli.json);
+            }
+            let mut last = ExitCode::SUCCESS;
+            for job in r["jobs"].as_array().into_iter().flatten() {
+                let code = wait(&paths, job.as_i64().ok_or("no job")?, None, cli.json)?;
+                if code != ExitCode::SUCCESS {
+                    last = code;
+                }
+            }
+            Ok(last)
+        }
+        Command::Limit {
+            upload,
+            download,
+            workers,
+        } => {
+            let mut r = json!({"op": "limits"});
+            for (name, v) in [("upload", upload), ("download", download)] {
+                if let Some(v) = v {
+                    r[name] = json!(rate(&v)?);
+                }
+            }
+            if let Some(n) = workers {
+                r["workers"] = json!(n);
+            }
+            out(ipc::call(&paths, r)?["limits"].take())
+        }
+        Command::Priority { job, level } => {
+            let priority = match level.as_str() {
+                "high" => 1,
+                "low" => -1,
+                _ => 0,
+            };
+            out(ipc::call(
+                &paths,
+                json!({"op": "priority", "job": job, "priority": priority}),
+            )?)
         }
         Command::Pair {
             service,

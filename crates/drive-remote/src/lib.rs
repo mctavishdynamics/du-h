@@ -115,9 +115,11 @@ impl Default for Backoff {
 }
 
 impl Backoff {
-    fn delay(&self, attempt: u32, retry_after: Option<u64>) -> Duration {
+    pub fn delay(&self, attempt: u32, retry_after: Option<u64>) -> Duration {
         let exp = self.base.saturating_mul(1 << attempt.min(16));
-        let d = exp.min(self.cap);
+        // Full jitter: clients that failed together do not return together.
+        let share = u16::from_le_bytes([Id::random().0[0], Id::random().0[1]]);
+        let d = exp.min(self.cap).mul_f64((f64::from(share) + 1.) / 65536.);
         match retry_after {
             Some(s) => d
                 .max(Duration::from_secs(s))
@@ -130,7 +132,9 @@ impl Backoff {
 /// A store behind the drive service.
 pub struct RemoteStore {
     base: String,
-    token: String,
+    /// The account session. A store and its sources share it, so that a
+    /// renewed one also serves a transfer that already runs.
+    token: Arc<Mutex<String>>,
     /// The CSRF proof of a web session, whose cookie the browser sends.
     csrf: Option<String>,
     http: Arc<dyn Http>,
@@ -146,11 +150,17 @@ impl RemoteStore {
         Self::with_http(base, token, Arc::new(http::Native::default()))
     }
 
+    /// A store whose bytes a meter paces and counts.
+    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+    pub fn metered(base: &str, token: &str, meter: Arc<dyn http::Meter>) -> Self {
+        Self::with_http(base, token, Arc::new(http::Native::metered(meter)))
+    }
+
     /// A store over a transport of the platform.
     pub fn with_http(base: &str, token: &str, http: Arc<dyn Http>) -> Self {
         Self {
             base: base.trim_end_matches('/').to_string(),
-            token: token.to_string(),
+            token: Arc::new(Mutex::new(token.to_string())),
             csrf: None,
             http,
             device: Mutex::new(None),
@@ -164,6 +174,14 @@ impl RemoteStore {
         let mut s = Self::with_http(base, "", http);
         s.csrf = Some(csrf.to_string());
         s
+    }
+
+    /// Puts the account session into `place` and reads it there before each
+    /// request, so that a renewed one also serves transfers that run.
+    pub fn share_token(mut self, place: Arc<Mutex<String>>) -> Self {
+        *place.lock().expect("token") = self.token.lock().expect("token").clone();
+        self.token = place;
+        self
     }
 
     /// Signs requests as `device` with its signing key.
@@ -192,7 +210,10 @@ impl RemoteStore {
         let mut head = vec![
             match &self.csrf {
                 Some(c) => (headers::CSRF, c.clone()),
-                None => ("authorization", format!("Bearer {}", self.token)),
+                None => ("authorization", {
+                    let token = self.token.lock().expect("token");
+                    format!("Bearer {}", *token)
+                }),
             },
             (headers::PROTOCOL, "1".to_string()),
         ];

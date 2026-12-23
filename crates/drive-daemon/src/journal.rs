@@ -29,6 +29,7 @@ CREATE TABLE IF NOT EXISTS jobs (
     manifest_digest BLOB,
     revision INTEGER,
     segments_sent INTEGER NOT NULL DEFAULT 0,
+    priority INTEGER NOT NULL DEFAULT 0,
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL
 );
@@ -99,6 +100,8 @@ pub struct Job {
     pub manifest_digest: Option<Digest>,
     pub revision: Option<u64>,
     pub segments_sent: u64,
+    /// 1 before the others, 0 normal, -1 after the others.
+    pub priority: i64,
 }
 
 #[derive(Clone, Debug)]
@@ -175,6 +178,18 @@ impl Journal {
         conn.execute_batch("PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON;")
             .map_err(sql)?;
         conn.execute_batch(SCHEMA).map_err(sql)?;
+        // Journals of older versions have no priorities.
+        let known: bool = conn
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM pragma_table_info('jobs') WHERE name = 'priority')",
+                [],
+                |r| r.get(0),
+            )
+            .map_err(sql)?;
+        if !known {
+            conn.execute_batch("ALTER TABLE jobs ADD COLUMN priority INTEGER NOT NULL DEFAULT 0")
+                .map_err(sql)?;
+        }
         Ok(Self { conn })
     }
 
@@ -281,11 +296,12 @@ impl Journal {
             manifest_digest: digest(r.get(9)?),
             revision: r.get::<_, Option<i64>>(10)?.map(|v| v as u64),
             segments_sent: r.get::<_, i64>(11)? as u64,
+            priority: r.get(12)?,
         })
     }
 
     const JOB_COLUMNS: &'static str = "id, operation_id, direction, state, reason, meta, size, \
-        version_id, session_id, manifest_digest, revision, segments_sent";
+        version_id, session_id, manifest_digest, revision, segments_sent, priority";
 
     pub fn job(&self, job: i64) -> Sql<Option<Job>> {
         self.conn
@@ -310,21 +326,34 @@ impl Journal {
         rows.collect::<rusqlite::Result<Vec<_>>>().map_err(sql)
     }
 
-    /// The next job that can run: the oldest one in a moving state.
-    pub fn next_runnable(&self) -> Sql<Option<Job>> {
-        self.conn
-            .query_row(
-                &format!(
-                    "SELECT {} FROM jobs WHERE state IN ('queued', 'preparing', 'transferring', \
-                     'reconciling', 'publishing', 'waitingForNetwork') ORDER BY \
-                     CASE state WHEN 'queued' THEN 1 ELSE 0 END, id LIMIT 1",
-                    Self::JOB_COLUMNS
-                ),
-                [],
-                Self::job_of,
+    /// The jobs that can run, in the order in which they get their turn: by
+    /// priority, then the ones that started, then the oldest.
+    pub fn runnable(&self) -> Sql<Vec<(i64, i64)>> {
+        let mut st = self
+            .conn
+            .prepare(
+                "SELECT id, priority FROM jobs WHERE state IN ('queued', 'preparing', \
+                 'transferring', 'reconciling', 'publishing', 'waitingForNetwork') ORDER BY \
+                 priority DESC, CASE state WHEN 'queued' THEN 1 ELSE 0 END, id",
             )
-            .optional()
-            .map_err(sql)
+            .map_err(sql)?;
+        let rows = st
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .map_err(sql)?;
+        rows.collect::<rusqlite::Result<Vec<_>>>().map_err(sql)
+    }
+
+    /// Changes the priority of a job that has not ended.
+    pub fn set_priority(&mut self, job: i64, priority: i64) -> Sql<bool> {
+        let n = self
+            .conn
+            .execute(
+                "UPDATE jobs SET priority = ?2 WHERE id = ?1 AND state NOT IN \
+                 ('complete', 'canceled', 'failed')",
+                params![job, priority],
+            )
+            .map_err(sql)?;
+        Ok(n == 1)
     }
 
     /// Records a state; the interface sees it only after this.

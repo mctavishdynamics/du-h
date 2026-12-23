@@ -223,6 +223,13 @@ fn handle(daemon: &Arc<Daemon>, req: &Value, token: &str) -> Value {
             "job" => daemon.job(req["job"].as_i64().ok_or("the request needs job")?),
             "pause" => daemon.pause(req["job"].as_i64()),
             "resume" => daemon.resume(req["job"].as_i64()),
+            "limits" => daemon.set_limits(req),
+            "priority" => daemon.set_priority(
+                req["job"].as_i64().ok_or("the request needs job")?,
+                req["priority"]
+                    .as_i64()
+                    .ok_or("the request needs priority")?,
+            ),
             "cancel" => daemon.cancel(req["job"].as_i64().ok_or("the request needs job")?),
             other => Err(format!("unknown operation {other}")),
         }

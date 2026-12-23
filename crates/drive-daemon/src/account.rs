@@ -315,8 +315,8 @@ impl Daemon {
                 if let Err(e) = keep(&self.paths, s, &a, now()) {
                     eprintln!("account: {e}");
                 }
-                // The open session holds the old token.
-                self.drop_session();
+                // Open sessions and running transfers go on with it.
+                self.use_token();
             }
             Err(e) if e == "invalid_grant" => {
                 let _ = self.sign_out();

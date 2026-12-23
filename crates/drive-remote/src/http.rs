@@ -27,10 +27,57 @@ pub trait Http: Send + Sync {
     fn sleep(&self, time: Duration);
 }
 
+/// Paces and counts the bytes of a [`Native`] transport, and can end its
+/// exchanges.
+pub trait Meter: Send + Sync {
+    /// Waits until `bytes` more may move, sent when `up`. False ends the
+    /// exchange.
+    fn pass(&self, up: bool, bytes: usize) -> bool;
+    /// Pauses between attempts end early when this is true.
+    fn stopped(&self) -> bool;
+    /// The status of an answer, or none when no answer came.
+    fn answered(&self, status: Option<u16>);
+}
+
+/// The bytes that pass a meter at once.
+const PIECE: usize = 16 * 1024;
+
 /// The transport of a native client.
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 pub struct Native {
     agent: ureq::Agent,
+    meter: Option<std::sync::Arc<dyn Meter>>,
+}
+
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+impl Native {
+    pub fn metered(meter: std::sync::Arc<dyn Meter>) -> Self {
+        Self {
+            meter: Some(meter),
+            ..Self::default()
+        }
+    }
+}
+
+/// A body that asks the meter before each piece.
+struct Metered<'a, R> {
+    inner: R,
+    up: bool,
+    meter: Option<&'a dyn Meter>,
+}
+
+impl<R: std::io::Read> std::io::Read for Metered<'_, R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let Some(m) = self.meter else {
+            return self.inner.read(buf);
+        };
+        let most = buf.len().min(PIECE);
+        let n = self.inner.read(&mut buf[..most])?;
+        if n > 0 && !m.pass(self.up, n) {
+            return Err(std::io::Error::other("the transfer was stopped"));
+        }
+        Ok(n)
+    }
 }
 
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
@@ -43,6 +90,7 @@ impl Default for Native {
                 // A redirect would send the account session elsewhere.
                 .redirects(0)
                 .build(),
+            meter: None,
         }
     }
 }
@@ -55,18 +103,43 @@ impl Http for Native {
         for (k, v) in r.headers {
             req = req.set(k, v);
         }
+        let meter = self.meter.as_deref();
+        if meter.is_some_and(|m| m.stopped()) {
+            return Err("the transfer was stopped".into());
+        }
         let result = if r.method == "GET" {
             req.call()
+        } else if meter.is_some() {
+            // With its length named, the body is not sent in chunks.
+            req.set("content-length", &r.body.len().to_string())
+                .send(Metered {
+                    inner: r.body,
+                    up: true,
+                    meter,
+                })
         } else {
             req.send_bytes(r.body)
         };
         let resp = match result {
             Ok(resp) | Err(ureq::Error::Status(_, resp)) => resp,
-            Err(ureq::Error::Transport(t)) => return Err(t.to_string()),
+            Err(ureq::Error::Transport(t)) => {
+                if let Some(m) = meter {
+                    m.answered(None);
+                }
+                return Err(t.to_string());
+            }
         };
         let status = resp.status();
+        if let Some(m) = meter {
+            m.answered(Some(status));
+        }
         let mut body = Vec::new();
-        resp.into_reader()
+        let reader = Metered {
+            inner: resp.into_reader(),
+            up: false,
+            meter,
+        };
+        reader
             .take(r.limit as u64 + 1)
             .read_to_end(&mut body)
             .map_err(|e| format!("the answer broke off: {e}"))?;
@@ -83,6 +156,16 @@ impl Http for Native {
     }
 
     fn sleep(&self, time: Duration) {
-        std::thread::sleep(time);
+        let Some(m) = &self.meter else {
+            return std::thread::sleep(time);
+        };
+        let end = std::time::Instant::now() + time;
+        while !m.stopped() {
+            let left = end.saturating_duration_since(std::time::Instant::now());
+            if left.is_zero() {
+                return;
+            }
+            std::thread::sleep(left.min(Duration::from_millis(50)));
+        }
     }
 }

@@ -6,17 +6,18 @@ use std::collections::HashMap;
 use std::fs;
 use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use age::secrecy::SecretString;
-use drive_archive::catalog::NodeKind;
+use drive_archive::catalog::{Catalog, Node, NodeKind, VersionEntry};
 use drive_archive::crypto::Identity;
 use drive_archive::kit::Kit;
 use drive_archive::model::{OpKind, Operation, SegmentRef, SegmentSecret};
 use drive_archive::{ArchiveError, ErrorKind, Id};
 use drive_client::{seal_segment, Session, SourceHasher, StagedVersion};
+use drive_remote::http::Meter;
 use drive_remote::{Backoff, RemoteStore, VaultStore};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -24,6 +25,7 @@ use serde_json::{json, Value};
 use crate::journal::{Fingerprint, Job, Journal, Meta, TERMINAL};
 use crate::keystore::Unlocked;
 use crate::paths::{write_private, Paths};
+use crate::schedule::{Interactive, JobMeter, Limits, Line, MAX_JOBS, MAX_WORKERS, SLOWEST};
 
 /// How the daemon reaches the service. The account session token is read
 /// from its file on every use.
@@ -109,7 +111,16 @@ pub struct Daemon {
     session: Mutex<Option<Session>>,
     wake: (Mutex<bool>, Condvar),
     segment_bytes: usize,
-    workers: usize,
+    /// The line that all transfers share, with the limits of the user.
+    line: Arc<Line>,
+    /// The jobs that run now, each with its meter.
+    running: Mutex<HashMap<i64, Arc<JobMeter>>>,
+    /// Failed attempts of waiting jobs and the time of the next one.
+    retry: Mutex<HashMap<i64, (u32, Instant)>>,
+    /// The service did not answer the last time.
+    down: AtomicBool,
+    /// The account session that open stores read before each request.
+    token: Arc<Mutex<String>>,
     faults: Faults,
     /// The pairing that this new device asked for, until it ends.
     pairing: Mutex<Option<PendingPairing>>,
@@ -151,6 +162,10 @@ impl Daemon {
             .and_then(|v| v.parse().ok())
             .unwrap_or(drive_archive::crypto::MAX_SEGMENT_PLAINTEXT);
         crate::media::clean_scratch(&paths.state);
+        let limits = match fs::read(paths.limits()) {
+            Ok(b) => serde_json::from_slice(&b).map_err(|e| format!("limits: {e}"))?,
+            Err(_) => Limits::default(),
+        };
         Ok(Arc::new(Self {
             worker: std::sync::atomic::AtomicBool::new(false),
             search: Mutex::new(None),
@@ -164,7 +179,11 @@ impl Daemon {
             session: Mutex::new(None),
             wake: (Mutex::new(false), Condvar::new()),
             segment_bytes,
-            workers: 4,
+            line: Line::new(limits),
+            running: Mutex::default(),
+            retry: Mutex::default(),
+            down: AtomicBool::new(false),
+            token: Arc::default(),
             faults: Faults::from_env(),
             pairing: Mutex::new(None),
         }))
@@ -196,10 +215,14 @@ impl Daemon {
         }
     }
 
+    fn read_token(settings: &Settings) -> Result<String, String> {
+        fs::read_to_string(&settings.token_file)
+            .map(|t| t.trim().to_string())
+            .map_err(|e| format!("the account session {}: {e}", settings.token_file.display()))
+    }
+
     fn remote(settings: &Settings, device: Option<(Id, [u8; 32])>) -> Result<RemoteStore, String> {
-        let token = fs::read_to_string(&settings.token_file)
-            .map_err(|e| format!("the account session {}: {e}", settings.token_file.display()))?;
-        let mut r = RemoteStore::new(&settings.service, token.trim());
+        let mut r = RemoteStore::new(&settings.service, &Self::read_token(settings)?);
         r.backoff = Self::backoff();
         Ok(match device {
             Some((id, seed)) => r.with_device(id, &seed),
@@ -207,7 +230,23 @@ impl Daemon {
         })
     }
 
+    /// The service as this device, for interactive work.
     pub(crate) fn device_remote(&self) -> Result<RemoteStore, String> {
+        self.metered_remote(Arc::new(Interactive(self.line.clone())))
+    }
+
+    /// Reads a renewed account session for every open store.
+    pub(crate) fn use_token(&self) {
+        let file = self.settings().map(|s| s.token_file);
+        if let Some(t) = file.ok().and_then(|f| fs::read_to_string(f).ok()) {
+            *self.token.lock().expect("token") = t.trim().to_string();
+        }
+    }
+
+    fn metered_remote(
+        &self,
+        meter: Arc<dyn drive_remote::http::Meter>,
+    ) -> Result<RemoteStore, String> {
         let settings = self.settings()?;
         let keys = self.keys.lock().expect("keys");
         let k = keys.as_ref().ok_or("the device is locked")?;
@@ -215,7 +254,12 @@ impl Daemon {
             .ok()
             .and_then(|b| b.try_into().ok())
             .ok_or("the device seed")?;
-        Self::remote(&settings, Some((k.contents.device.device(), seed)))
+        let token = Self::read_token(&settings)?;
+        let mut r = RemoteStore::metered(&settings.service, &token, meter)
+            .share_token(self.token.clone())
+            .with_device(k.contents.device.device(), &seed);
+        r.backoff = Self::backoff();
+        Ok(r)
     }
 
     /// Opens the session from the unlocked state, when the service answers.
@@ -349,6 +393,7 @@ impl Daemon {
         for job in j.jobs()? {
             if crate::journal::RESUMABLE.contains(&job.state.as_str()) || job.state == "queued" {
                 j.set_state(job.id, "locked", "the device is locked")?;
+                self.stop_job(job.id);
             }
         }
         Ok(json!({ "locked": true }))
@@ -437,8 +482,8 @@ impl Daemon {
         Ok(json!({ "job": id }))
     }
 
-    /// Queues the download of the current version of a vault file into a
-    /// local folder. The version is pinned and its manifest authenticated
+    /// Queues the download of a file, or of everything in a folder, into a
+    /// local folder. Each version is pinned and its manifest authenticated
     /// now, before anything is scheduled.
     pub fn download(&self, vault_path: &str, dest: &Path) -> Result<Value, String> {
         let journal_key = {
@@ -451,47 +496,80 @@ impl Daemon {
         if !dest.is_dir() {
             return Err(format!("{} is not a folder", dest.display()));
         }
-        let session = self.session.lock().expect("session");
-        let s = session
-            .as_ref()
-            .ok_or("the service is not reachable; try again")?;
-        let id = s.resolve(vault_path).map_err(|e| e.message)?;
-        let node = &s.catalog.nodes[&id];
-        if node.kind != NodeKind::File {
-            return Err(format!("{vault_path} is not a file"));
+        let (node, plan) = {
+            let session = self.session.lock().expect("session");
+            let s = session
+                .as_ref()
+                .ok_or("the service is not reachable; try again")?;
+            let id = s.resolve(vault_path).map_err(|e| e.message)?;
+            let node = s.catalog.nodes[&id].clone();
+            let plan = match node.kind {
+                NodeKind::Folder => Some(plan_folder(&s.catalog, &node, &dest)?),
+                NodeKind::File => None,
+            };
+            (node, plan)
+        };
+        let Some(plan) = plan else {
+            let version = node.current_version().ok_or("the file has no version")?;
+            let name = node.name_text();
+            let job = self.queue_version(&journal_key, vault_path, &name, version, &dest)?;
+            self.wake();
+            return Ok(json!({ "job": job }));
+        };
+        for d in &plan.folders {
+            fs::create_dir(d).map_err(|e| format!("{}: {e}", d.display()))?;
         }
-        let version = node
-            .current_version()
-            .ok_or("the file has no version")?
-            .clone();
-        let (secret, _) = version_secret(s, &version.manifest_digest, version.revision)?;
-        let name = node.name_text();
+        let top = &plan.folders[0];
+        if !plan.mapped.is_empty() {
+            drive_recover::restore::write_name_map(top, &plan.mapped)
+                .map_err(|e| format!("the name map: {e}"))?;
+        }
+        let mut jobs = Vec::new();
+        for f in &plan.files {
+            jobs.push(self.queue_version(&journal_key, &f.path, &f.name, &f.version, &f.folder)?);
+        }
+        self.wake();
+        Ok(json!({ "folder": top, "jobs": jobs, "renamed": plan.mapped.len() }))
+    }
+
+    fn queue_version(
+        &self,
+        journal_key: &Identity,
+        vault_path: &str,
+        name: &str,
+        version: &VersionEntry,
+        dest: &Path,
+    ) -> Result<i64, String> {
+        let secret = {
+            let session = self.session.lock().expect("session");
+            let s = session
+                .as_ref()
+                .ok_or("the service is not reachable; try again")?;
+            version_secret(s, &version.manifest_digest, version.revision)?.0
+        };
         let plain: Vec<(u64, drive_archive::Digest)> = secret
             .segments
             .iter()
             .map(|g| (g.plaintext_length, g.plaintext_digest))
             .collect();
         let sealed = Journal::seal_meta(
-            &journal_key,
+            journal_key,
             &Meta {
                 source: vault_path.into(),
                 dest: dest.display().to_string(),
-                name,
+                name: name.into(),
                 fingerprint: Fingerprint::default(),
                 revision: version.revision,
             },
         );
-        drop(session);
-        let job = self.journal.lock().expect("journal").add_download(
+        self.journal.lock().expect("journal").add_download(
             Id::random(),
             &sealed,
             secret.size,
             version.version_id,
             &version.manifest_digest,
             &plain,
-        )?;
-        self.wake();
-        Ok(json!({ "job": job }))
+        )
     }
 
     // -- Pairing ---------------------------------------------------------------
@@ -906,6 +984,13 @@ impl Daemon {
             .expect("keys")
             .as_ref()
             .and_then(|k| k.journal_key().ok());
+        let speeds: HashMap<i64, u64> = self
+            .running
+            .lock()
+            .expect("running")
+            .iter()
+            .map(|(id, m)| (*id, m.speed()))
+            .collect();
         let j = self.journal.lock().expect("journal");
         let mut out = Vec::new();
         for job in j.jobs()? {
@@ -921,6 +1006,8 @@ impl Daemon {
                 "dest": meta.as_ref().map(|m| m.dest.clone()),
                 "size": job.size,
                 "confirmedBytes": j.confirmed_bytes(job.id)?,
+                "bytesPerSecond": speeds.get(&job.id),
+                "priority": job.priority,
                 "segmentsSent": job.segments_sent,
                 "revision": job.revision,
             }));
@@ -955,6 +1042,7 @@ impl Daemon {
                     "paused by the user",
                 )?
             {
+                self.stop_job(job.id);
                 n += 1;
             }
         }
@@ -973,6 +1061,7 @@ impl Daemon {
                     "",
                 )?
             {
+                self.retry.lock().expect("retry").remove(&job.id);
                 n += 1;
             }
         }
@@ -1017,6 +1106,7 @@ impl Daemon {
         if !moved {
             return Err(format!("job {id} cannot be canceled now"));
         }
+        self.stop_job(id);
         if let (Some(session), Ok(remote)) = (job.session_id, self.device_remote()) {
             let _ = remote.cancel_upload(session, job.operation_id);
         }
@@ -1044,6 +1134,8 @@ impl Daemon {
             "jobs": counts,
             "independent": independent,
             "account": self.account(),
+            "limits": self.line.limits(),
+            "mostWorkers": MAX_WORKERS,
             "securityWarning": *self.warning.lock().expect("warning"),
             "reviewed": false,
             "notice": "the protocol has not been externally reviewed; keep another copy of irreplaceable files",
@@ -1069,67 +1161,206 @@ impl Daemon {
     /// Runs jobs until the process ends.
     pub fn run_scheduler(self: &Arc<Self>) {
         loop {
-            let ran = self.step();
-            if !ran && self.worker.load(Ordering::Relaxed) {
-                match self.work_one() {
-                    Ok(true) => continue,
-                    Ok(false) => {}
-                    Err(e) => eprintln!("worker: {e}"),
+            let busy = self.schedule();
+            // A long transfer outlives an account session.
+            self.renew_account();
+            if !busy {
+                if self.worker.load(Ordering::Relaxed) {
+                    match self.work_one() {
+                        Ok(true) => continue,
+                        Ok(false) => {}
+                        Err(e) => eprintln!("worker: {e}"),
+                    }
                 }
-            }
-            if !ran {
-                self.renew_account();
                 self.access_due();
-                let (lock, cvar) = &self.wake;
-                let mut woken = lock.lock().expect("wake");
-                if !*woken {
-                    woken = cvar
-                        .wait_timeout(woken, Duration::from_secs(2))
-                        .expect("wake")
-                        .0;
-                }
-                *woken = false;
             }
+            let now = Instant::now();
+            let wait = self
+                .retry
+                .lock()
+                .expect("retry")
+                .values()
+                .map(|(_, at)| at.saturating_duration_since(now))
+                .filter(|d| !d.is_zero())
+                .min()
+                .unwrap_or(Duration::MAX)
+                .min(Duration::from_secs(2));
+            let (lock, cvar) = &self.wake;
+            let mut woken = lock.lock().expect("wake");
+            if !*woken {
+                woken = cvar.wait_timeout(woken, wait).expect("wake").0;
+            }
+            *woken = false;
         }
     }
 
-    /// Runs one job step; false when nothing could run.
-    fn step(self: &Arc<Self>) -> bool {
+    /// Starts the jobs whose turn it is and asks the others to make way.
+    /// True while a job runs.
+    fn schedule(self: &Arc<Self>) -> bool {
+        let busy = || !self.running.lock().expect("running").is_empty();
         if self.keys.lock().expect("keys").is_none() {
-            return false;
+            return busy();
         }
-        let no_session = self.session.lock().expect("session").is_none();
-        if no_session && self.open_session().is_err() {
-            return false;
+        if self.session.lock().expect("session").is_none() {
+            if self.open_session().is_err() {
+                self.down.store(true, Ordering::SeqCst);
+                return busy();
+            }
+            if self.down.swap(false, Ordering::SeqCst) {
+                // The service is back: nobody waits for the rest of a pause.
+                self.retry.lock().expect("retry").clear();
+            }
         }
-        let Ok(Some(job)) = self.journal.lock().expect("journal").next_runnable() else {
-            return false;
+        let Ok(list) = self.journal.lock().expect("journal").runnable() else {
+            return busy();
         };
-        if job.state == "waitingForNetwork" {
-            // Wait before the next attempt; a wake or resume comes sooner.
-            std::thread::sleep(Duration::from_millis(500));
+        let now = Instant::now();
+        let ready: Vec<(i64, i64)> = {
+            let retry = self.retry.lock().expect("retry");
+            list.iter()
+                .filter(|(id, _)| retry.get(id).is_none_or(|(_, at)| *at <= now))
+                .copied()
+                .collect()
+        };
+        let mut running = self.running.lock().expect("running");
+        if let Some((_, top)) = ready.first().copied() {
+            for (id, _) in list.iter().filter(|(_, p)| *p < top) {
+                if let Some(m) = running.get(id) {
+                    m.yielded.store(true, Ordering::SeqCst);
+                    m.stop();
+                }
+            }
+            for (id, _) in ready.iter().filter(|(_, p)| *p == top) {
+                if running.len() >= MAX_JOBS {
+                    break;
+                }
+                if running.contains_key(id) {
+                    continue;
+                }
+                let meter = JobMeter::new(self.line.clone());
+                running.insert(*id, meter.clone());
+                let (me, id) = (self.clone(), *id);
+                std::thread::spawn(move || {
+                    // Also after a panic the job counts as ended.
+                    struct Ended(Arc<Daemon>, i64);
+                    impl Drop for Ended {
+                        fn drop(&mut self) {
+                            self.0.running.lock().expect("running").remove(&self.1);
+                            self.0.wake();
+                        }
+                    }
+                    let ended = Ended(me, id);
+                    ended.0.run_job(id, &meter);
+                });
+            }
         }
+        !running.is_empty()
+    }
+
+    fn run_job(self: &Arc<Self>, id: i64, meter: &Arc<JobMeter>) {
+        let job = match self.journal.lock().expect("journal").job(id) {
+            Ok(Some(j)) => j,
+            _ => return,
+        };
         let result = if job.direction == "download" {
-            self.run_download(&job)
+            self.run_download(&job, meter)
         } else {
-            self.run_upload(&job)
+            self.run_upload(&job, meter)
+        };
+        let Err(stop) = result else {
+            self.retry.lock().expect("retry").remove(&id);
+            return;
         };
         let mut j = self.journal.lock().expect("journal");
-        match result {
-            Ok(()) | Err(Stop::Interrupted) => {}
-            Err(Stop::Network(m)) => {
-                let _ = j.transition(job.id, crate::journal::RESUMABLE, "waitingForNetwork", &m);
-                drop(j);
-                *self.session.lock().expect("session") = None;
-            }
-            Err(Stop::Blocked(m)) => {
-                let _ = j.transition(job.id, crate::journal::RESUMABLE, "blocked", &m);
-            }
-            Err(Stop::Failed(m)) => {
-                let _ = j.transition(job.id, crate::journal::RESUMABLE, "failed", &m);
+        if meter.yielded.load(Ordering::SeqCst) {
+            let moving = [
+                "preparing",
+                "transferring",
+                "reconciling",
+                "waitingForNetwork",
+            ];
+            let why = "a transfer with a higher priority goes first";
+            let _ = j.transition(id, &moving, "queued", why);
+            return;
+        }
+        if meter.stopped() {
+            // The user or the lock recorded the new state already.
+            return;
+        }
+        let (to, why) = match stop {
+            Stop::Interrupted => return,
+            Stop::Network(m) => ("waitingForNetwork", m),
+            Stop::Blocked(m) => ("blocked", m),
+            Stop::Failed(m) => ("failed", m),
+        };
+        let _ = j.transition(id, crate::journal::RESUMABLE, to, &why);
+        drop(j);
+        if to == "waitingForNetwork" {
+            let mut retry = self.retry.lock().expect("retry");
+            let tries = retry.get(&id).map_or(0, |(n, _)| *n);
+            let at = Instant::now() + Self::backoff().delay(tries, None);
+            retry.insert(id, (tries + 1, at));
+            drop(retry);
+            *self.session.lock().expect("session") = None;
+        }
+    }
+
+    /// Ends the exchanges of a running job, after its state was changed.
+    fn stop_job(&self, id: i64) {
+        if let Some(m) = self.running.lock().expect("running").get(&id) {
+            m.stop();
+        }
+    }
+
+    /// Changes the limits that `new` names; null removes one.
+    pub fn set_limits(&self, new: &Value) -> Result<Value, String> {
+        let mut l = self.line.limits();
+        for (name, field) in [("upload", &mut l.upload), ("download", &mut l.download)] {
+            match &new[name] {
+                Value::Null if new.get(name).is_none() => {}
+                Value::Null => *field = None,
+                v => {
+                    let n = v
+                        .as_u64()
+                        .ok_or("a limit is a whole number of bytes per second")?;
+                    if n < SLOWEST {
+                        return Err(format!(
+                            "the lowest limit is {} KiB per second",
+                            SLOWEST >> 10
+                        ));
+                    }
+                    *field = Some(n);
+                }
             }
         }
-        true
+        if let Some(n) = new["workers"].as_u64() {
+            if n == 0 || n > MAX_WORKERS as u64 {
+                return Err(format!("between 1 and {MAX_WORKERS} segments move at once"));
+            }
+            l.workers = n as usize;
+        }
+        write_private(
+            &self.paths.limits(),
+            &serde_json::to_vec(&l).expect("limits"),
+        )?;
+        self.line.set_limits(l);
+        Ok(json!({ "limits": l }))
+    }
+
+    pub fn set_priority(&self, id: i64, priority: i64) -> Result<Value, String> {
+        if !(-1..=1).contains(&priority) {
+            return Err("a priority is -1, 0 or 1".into());
+        }
+        let done = self
+            .journal
+            .lock()
+            .expect("journal")
+            .set_priority(id, priority)?;
+        if !done {
+            return Err(format!("job {id} has ended or does not exist"));
+        }
+        self.wake();
+        Ok(json!({ "job": id, "priority": priority }))
     }
 
     /// The job's state unless the user changed it meanwhile.
@@ -1208,7 +1439,7 @@ impl Daemon {
 
     // -- Upload ------------------------------------------------------------------
 
-    fn run_upload(self: &Arc<Self>, job: &Job) -> Result<(), Stop> {
+    fn run_upload(self: &Arc<Self>, job: &Job, meter: &Arc<JobMeter>) -> Result<(), Stop> {
         let meta = self.meta(job)?;
         let mut job = job.clone();
         if job.state == "queued" {
@@ -1276,7 +1507,7 @@ impl Daemon {
                 .ok_or(Stop::Interrupted)?;
         }
         if job.state == "transferring" {
-            self.transfer(&job, &meta)?;
+            self.transfer(&job, &meta, meter)?;
             self.set(job.id, &["transferring"], "publishing")?;
             job.state = "publishing".into();
         }
@@ -1287,12 +1518,17 @@ impl Daemon {
     }
 
     /// Sends every segment without a receipt, from several workers.
-    fn transfer(self: &Arc<Self>, job: &Job, meta: &Meta) -> Result<(), Stop> {
+    fn transfer(
+        self: &Arc<Self>,
+        job: &Job,
+        meta: &Meta,
+        meter: &Arc<JobMeter>,
+    ) -> Result<(), Stop> {
         let session_id = job
             .session_id
             .ok_or(Stop::Failed("no upload session".into()))?;
         let key = self.version_key(job)?;
-        let remote = Arc::new(self.device_remote().map_err(Stop::Network)?);
+        let remote = Arc::new(self.metered_remote(meter.clone()).map_err(Stop::Network)?);
         let segment_bytes = self
             .session
             .lock()
@@ -1313,11 +1549,16 @@ impl Daemon {
         let file = fs::File::open(&meta.source).map_err(|e| Self::changed(&e.to_string()))?;
         let errors: Mutex<Vec<Stop>> = Mutex::new(Vec::new());
         std::thread::scope(|scope| {
-            for _ in 0..self.workers {
+            for _ in 0..MAX_WORKERS {
                 scope.spawn(|| loop {
-                    if !errors.lock().expect("errors").is_empty() {
+                    let done = || !errors.lock().expect("errors").is_empty() || meter.stopped();
+                    if queue.lock().expect("queue").len() == 0 {
                         return;
                     }
+                    let Some(_slot) = self.line.slot(job.id, true, segment_bytes, &done) else {
+                        errors.lock().expect("errors").push(Stop::Interrupted);
+                        return;
+                    };
                     let Some(seg) = queue.lock().expect("queue").next() else {
                         return;
                     };
@@ -1339,8 +1580,13 @@ impl Daemon {
             }
         });
         let mut errors = errors.into_inner().expect("errors");
-        if let Some(i) = errors.iter().position(|e| matches!(e, Stop::Blocked(_))) {
-            return Err(errors.swap_remove(i));
+        for first in [
+            |e: &Stop| matches!(e, Stop::Blocked(_)),
+            |e: &Stop| !matches!(e, Stop::Interrupted),
+        ] {
+            if let Some(i) = errors.iter().position(first) {
+                return Err(errors.swap_remove(i));
+            }
         }
         if let Some(e) = errors.pop() {
             return Err(e);
@@ -1551,7 +1797,7 @@ impl Daemon {
         Path::new(&meta.dest).join(format!(".drive-partial-{}", job.operation_id.hex()))
     }
 
-    fn run_download(self: &Arc<Self>, job: &Job) -> Result<(), Stop> {
+    fn run_download(self: &Arc<Self>, job: &Job, meter: &Arc<JobMeter>) -> Result<(), Stop> {
         let meta = self.meta(job)?;
         let digest = job
             .manifest_digest
@@ -1587,7 +1833,7 @@ impl Daemon {
             state = "transferring".into();
         }
         if state == "transferring" {
-            self.fetch_all(job, &meta, &partial, &key, &manifest, &secret)?;
+            self.fetch_all(job, &meta, &partial, &key, &manifest, &secret, meter)?;
             self.set(job.id, &["transferring"], "publishing")?;
             state = "publishing".into();
         }
@@ -1603,9 +1849,9 @@ impl Daemon {
         final_path: &Path,
         secret: &drive_archive::model::ManifestSecret,
     ) -> Result<(), Stop> {
-        let bytes =
-            fs::read(final_path).map_err(|e| Stop::Blocked(format!("denied permission: {e}")))?;
-        if drive_archive::Digest::of(&bytes) == secret.file_digest {
+        let (_, digest, _) = check_file(final_path, secret)
+            .map_err(|e| Stop::Blocked(format!("denied permission: {e}")))?;
+        if digest == secret.file_digest {
             return self.finish_download(job);
         }
         Err(Stop::Blocked(format!(
@@ -1623,6 +1869,7 @@ impl Daemon {
         key: &Identity,
         manifest: &drive_archive::model::Manifest,
         secret: &drive_archive::model::ManifestSecret,
+        meter: &Arc<JobMeter>,
     ) -> Result<(), Stop> {
         use std::os::unix::fs::OpenOptionsExt;
         let file = fs::OpenOptions::new()
@@ -1635,9 +1882,10 @@ impl Daemon {
             .map_err(|e| Stop::Blocked(format!("denied permission: {}: {e}", partial.display())))?;
         let vault = manifest.vault_id;
         let source = self
-            .device_remote()
+            .metered_remote(meter.clone())
             .map_err(Stop::Network)?
             .source_of(vault)?;
+        let unit = secret.segments.first().map_or(1, |g| g.plaintext_length);
         let pending: Vec<_> = self
             .journal
             .lock()
@@ -1659,11 +1907,16 @@ impl Daemon {
         let queue = Mutex::new(pending.into_iter());
         let errors: Mutex<Vec<Stop>> = Mutex::new(Vec::new());
         std::thread::scope(|scope| {
-            for _ in 0..self.workers {
+            for _ in 0..MAX_WORKERS {
                 scope.spawn(|| loop {
-                    if !errors.lock().expect("errors").is_empty() {
+                    let done = || !errors.lock().expect("errors").is_empty() || meter.stopped();
+                    if queue.lock().expect("queue").len() == 0 {
                         return;
                     }
+                    let Some(_slot) = self.line.slot(job.id, false, unit, &done) else {
+                        errors.lock().expect("errors").push(Stop::Interrupted);
+                        return;
+                    };
                     let Some(seg) = queue.lock().expect("queue").next() else {
                         return;
                     };
@@ -1729,8 +1982,13 @@ impl Daemon {
             }
         });
         let mut errors = errors.into_inner().expect("errors");
-        if let Some(i) = errors.iter().position(|e| matches!(e, Stop::Blocked(_))) {
-            return Err(errors.swap_remove(i));
+        for first in [
+            |e: &Stop| matches!(e, Stop::Blocked(_)),
+            |e: &Stop| !matches!(e, Stop::Interrupted),
+        ] {
+            if let Some(i) = errors.iter().position(first) {
+                return Err(errors.swap_remove(i));
+            }
         }
         if let Some(e) = errors.pop() {
             return Err(e);
@@ -1756,20 +2014,13 @@ impl Daemon {
             }
             return Err(Stop::Failed("the partial file is gone".into()));
         }
-        let bytes =
-            fs::read(partial).map_err(|e| Stop::Blocked(format!("denied permission: {e}")))?;
-        if bytes.len() as u64 != secret.size
-            || drive_archive::Digest::of(&bytes) != secret.file_digest
-        {
+        let (size, digest, bad) = check_file(partial, secret)
+            .map_err(|e| Stop::Blocked(format!("denied permission: {e}")))?;
+        if size != secret.size || digest != secret.file_digest {
             // Ranges whose verification is now uncertain are checked again.
             let mut j = self.journal.lock().expect("journal");
-            let mut at = 0usize;
-            for (i, g) in secret.segments.iter().enumerate() {
-                let end = (at + g.plaintext_length as usize).min(bytes.len());
-                if drive_archive::Digest::of(&bytes[at.min(end)..end]) != g.plaintext_digest {
-                    j.not_durable(job.id, i as u64).map_err(Stop::Failed)?;
-                }
-                at += g.plaintext_length as usize;
+            for i in bad {
+                j.not_durable(job.id, i).map_err(Stop::Failed)?;
             }
             j.set_state(
                 job.id,
@@ -1834,6 +2085,128 @@ impl Daemon {
         self.save_state().map_err(Stop::Failed)?;
         Ok(())
     }
+}
+
+/// Reads a whole file in order, a segment at a time: its size, its digest
+/// and the segments that differ from the manifest.
+fn check_file(
+    path: &Path,
+    secret: &drive_archive::model::ManifestSecret,
+) -> std::io::Result<(u64, drive_archive::Digest, Vec<u64>)> {
+    use std::io::Read;
+    let mut file = fs::File::open(path)?;
+    let mut whole = SourceHasher::new(u64::MAX);
+    let mut bad = Vec::new();
+    let mut buf = Vec::new();
+    for (i, g) in secret.segments.iter().enumerate() {
+        buf.clear();
+        (&mut file).take(g.plaintext_length).read_to_end(&mut buf)?;
+        if drive_archive::Digest::of(&buf) != g.plaintext_digest {
+            bad.push(i as u64);
+        }
+        whole.update(&buf);
+    }
+    // Anything after the last segment changes the size and the digest.
+    let mut rest = vec![0u8; 1 << 20];
+    loop {
+        let n = file.read(&mut rest)?;
+        if n == 0 {
+            break;
+        }
+        whole.update(&rest[..n]);
+    }
+    let h = whole.finish();
+    Ok((h.size, h.file_digest, bad))
+}
+
+struct PlannedFile {
+    path: String,
+    name: String,
+    version: VersionEntry,
+    folder: PathBuf,
+}
+
+/// What a folder download makes, folders before what they hold.
+struct FolderPlan {
+    folders: Vec<PathBuf>,
+    files: Vec<PlannedFile>,
+    mapped: Vec<drive_recover::restore::MapEntry>,
+}
+
+/// Plans the download of a folder into `dest`. The written names follow
+/// the rules of the destination (RestoreNames); nothing that exists there
+/// is touched.
+fn plan_folder(catalog: &Catalog, node: &Node, dest: &Path) -> Result<FolderPlan, String> {
+    use drive_recover::destnames::{probe, Assigned, CollisionPolicy, FolderNames};
+    use drive_recover::restore::{MapEntry, NAME_MAP};
+    let rules = probe(dest, false);
+    let there: Vec<String> = fs::read_dir(dest)
+        .map_err(|e| format!("{}: {e}", dest.display()))?
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    let write = |names: &mut FolderNames, name: &str| match names.assign(
+        name,
+        None,
+        CollisionPolicy::KeepBoth,
+        false,
+    ) {
+        Assigned::Write { name, reason, .. } => (name, reason),
+        Assigned::SkipExisting { name } => (name, None),
+    };
+    let root = Some(node.id) == catalog.root;
+    let wanted = if root {
+        "Vault".into()
+    } else {
+        node.name_text()
+    };
+    let (name, _) = write(&mut FolderNames::new(&rules, there), &wanted);
+    let top = dest.join(name);
+    let mut plan = FolderPlan {
+        folders: vec![top.clone()],
+        files: Vec::new(),
+        mapped: Vec::new(),
+    };
+    let mut work = vec![(node.id, top.clone())];
+    while let Some((id, folder)) = work.pop() {
+        let mut names = FolderNames::new(&rules, [NAME_MAP.to_string()]);
+        for n in catalog.children(id) {
+            if n.trashed.is_some() || n.purged || n.is_system() {
+                continue;
+            }
+            if let Some(p) = n.name_problem() {
+                return Err(format!("{}: {}", catalog.display_path(n.id), p.text()));
+            }
+            let (name, reason) = write(&mut names, &n.name_text());
+            let to = folder.join(&name);
+            if let Some(reason) = reason {
+                plan.mapped.push(MapEntry {
+                    written_path: to
+                        .strip_prefix(&top)
+                        .unwrap_or(&to)
+                        .to_string_lossy()
+                        .into_owned(),
+                    original_name: n.name.clone(),
+                    reason,
+                    original_location: None,
+                });
+            }
+            match (n.kind, n.current_version()) {
+                (NodeKind::Folder, _) => {
+                    plan.folders.push(to.clone());
+                    work.push((n.id, to));
+                }
+                (NodeKind::File, Some(v)) => plan.files.push(PlannedFile {
+                    path: catalog.display_path(n.id),
+                    name,
+                    version: v.clone(),
+                    folder: folder.clone(),
+                }),
+                (NodeKind::File, None) => {}
+            }
+        }
+    }
+    Ok(plan)
 }
 
 /// The manifest secret and the version key of a pinned version.
