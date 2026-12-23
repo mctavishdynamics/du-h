@@ -316,6 +316,9 @@ fn a_browser_uses_a_vault_behind_the_service() {
             names(&call(json!({"op": "folder"}))),
             ["Documents", "photo.png"]
         );
+        let own = call(json!({"op": "devices"}));
+        assert_eq!(own["devices"].as_array().unwrap().len(), 1);
+        assert_eq!(own["devices"][0]["capabilities"], "read,contribute,derive");
         // It never purges or approves.
         let id = call(json!({"op": "folder"}))["entries"][1]["id"].clone();
         assert!(try_call(json!({"op": "purgeItem", "id": id}), &[]).is_err());

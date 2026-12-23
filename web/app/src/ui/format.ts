@@ -1,0 +1,47 @@
+// Wording: absolute times with relative hints, and binary units.
+
+export function size(n: number | undefined): string {
+  if (n === undefined) return "";
+  if (n < 1024) return `${n} B`;
+  const units = ["KiB", "MiB", "GiB", "TiB"];
+  let v = n / 1024;
+  let u = 0;
+  while (v >= 1024 && u < units.length - 1) {
+    v /= 1024;
+    u++;
+  }
+  return `${v >= 100 ? Math.round(v) : v.toFixed(1)} ${units[u]}`;
+}
+
+const full = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
+const relative = new Intl.RelativeTimeFormat(undefined, { numeric: "auto" });
+
+export function time(ms: number | undefined): string {
+  return ms ? full.format(ms) : "";
+}
+
+export function ago(ms: number): string {
+  const s = (ms - Date.now()) / 1000;
+  for (const [unit, n] of [["day", 86400], ["hour", 3600], ["minute", 60]] as const)
+    if (Math.abs(s) >= n) return relative.format(Math.round(s / n), unit);
+  return "just now";
+}
+
+export function when(ms: number | undefined): string {
+  return ms ? `${time(ms)} (${ago(ms)})` : "never";
+}
+
+export function left(seconds: number): string {
+  if (!isFinite(seconds) || seconds <= 0) return "";
+  if (seconds < 90) return `${Math.ceil(seconds)} s left`;
+  if (seconds < 5400) return `${Math.round(seconds / 60)} min left`;
+  return `${(seconds / 3600).toFixed(1)} h left`;
+}
+
+export const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+
+/** The message of the core without its technical lead. */
+export function plain(e: unknown): string {
+  const m = (e as Error)?.message ?? String(e);
+  return m.replace(/^the service refused: \w+: /, "").replace(/^\w/, (c) => c.toUpperCase());
+}

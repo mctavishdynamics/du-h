@@ -41,5 +41,6 @@ drive-recover = { path = "../drive-recover" }
 drive-daemon = { path = "../drive-daemon" }
 drive-web = { path = "../drive-web" }
 tempfile = "3"
+sha2 = "0.10"
 ureq = "2"
 rusqlite = { version = "0.39", features = ["bundled"] }

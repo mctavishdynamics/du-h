@@ -22,7 +22,7 @@ use drive_archive::{names, ArchiveError, Digest, Id};
 use drive_client::media::{recipe, recipe_for};
 use drive_client::pairing::{complete_pairing, fingerprint, PairingKeys, PAIRABLE};
 use drive_client::search::SearchIndex;
-use drive_client::state::DeviceState;
+use drive_client::state::{DeviceState, RecoveryStatus};
 use drive_client::{seal_segment, Clock, Session, SourceHasher, StagedVersion};
 use drive_protocol as wire;
 use drive_remote::http::Http;
@@ -215,6 +215,9 @@ pub struct Service {
     uploads: BTreeMap<String, Upload>,
     secrets: HashMap<Digest, (ManifestSecret, Identity)>,
     index: Option<SearchIndex>,
+    /// Whole files that the page reads back, by a number.
+    verifies: HashMap<u64, blake3::Hasher>,
+    counter: u64,
 }
 
 impl Service {
@@ -225,6 +228,8 @@ impl Service {
             uploads: BTreeMap::new(),
             secrets: HashMap::new(),
             index: None,
+            verifies: HashMap::new(),
+            counter: 0,
         })
     }
 
@@ -516,7 +521,8 @@ pub fn dispatch(
         // device can read or make it.
         "sealHead" => {
             let (n, d) = s.head();
-            let mark = json!({ "n": n, "d": d.hex(), "t": s.state.last_verified_at });
+            let mark = json!({ "n": n, "d": d.hex(), "t": s.state.last_verified_at,
+                               "r": crate::status_text(s.state.status) });
             *output = crypto::seal(mark.to_string().as_bytes(), &[&s.keys.catalog.recipient()]);
             json!({ "head": n })
         }
@@ -1043,10 +1049,27 @@ pub fn dispatch(
             output.extend_from_slice(&plain);
             json!({})
         }
-        // The whole-file digest that a verified read must match.
-        "fileDigest" => {
+        // A whole version read back, compared with the digest of its source.
+        "verifyStart" => {
+            svc.counter += 1;
+            svc.verifies.insert(svc.counter, blake3::Hasher::new());
+            json!({ "verify": svc.counter })
+        }
+        "verifyUpdate" => {
+            svc.verifies
+                .get_mut(&number(req, "verify")?)
+                .ok_or_else(|| ArchiveError::invalid("no such verification"))?
+                .update(input);
+            json!({})
+        }
+        "verifyFinish" => {
+            let h = svc
+                .verifies
+                .remove(&number(req, "verify")?)
+                .ok_or_else(|| ArchiveError::invalid("no such verification"))?;
             let (_, v) = version(s, req)?;
-            json!({ "digest": svc.secret(s, &v)?.0.file_digest.hex() })
+            let want = svc.secret(s, &v)?.0.file_digest;
+            json!({ "matches": want.0 == *h.finalize().as_bytes() })
         }
         // -- previews -------------------------------------------------------------
         "sidecarsRequest" => {
@@ -1116,6 +1139,21 @@ pub fn dispatch(
             json!({})
         }
         // -- devices --------------------------------------------------------------
+        // A device that does not own the vault sees its own grant only,
+        // from the history that it verified.
+        "devices" if !has_caps(s, caps::MANAGE) => {
+            let h = s.history.head().expect("open session");
+            let held = h.state.capabilities(
+                s.state.device(),
+                &s.keys.device.public(),
+                h.number,
+                (s.clock)(),
+            );
+            json!({ "devices": [{
+                "device": s.state.device_id, "label": s.state.device_label, "state": "current",
+                "capabilities": caps::names(held), "lastSeen": (s.clock)(), "thisDevice": true,
+            }] })
+        }
         "devices" => {
             let list = svc.remote.devices(vault)?;
             let labels = labels(s);
@@ -1189,7 +1227,8 @@ pub fn dispatch(
     Ok(Some(answer))
 }
 
-/// Raises the last verified head of a state to a mark that `sealHead` made.
+/// Raises the last verified head and the recovery status of a state to a
+/// mark that `sealHead` made.
 pub fn apply_head_mark(state: &mut DeviceState, sealed: &[u8]) -> Result<()> {
     let key = Identity::parse(&state.catalog_key)?;
     let plain = crypto::open(sealed, &[&key], 4096)?;
@@ -1200,6 +1239,13 @@ pub fn apply_head_mark(state: &mut DeviceState, sealed: &[u8]) -> Result<()> {
         state.last_head_number = n;
         state.last_head_digest = v["d"].as_str().ok_or_else(bad)?.into();
         state.last_verified_at = v["t"].as_u64().unwrap_or(0);
+    }
+    match v["r"].as_str() {
+        Some("recovery-ready") => state.status = RecoveryStatus::RecoveryReady,
+        Some("kit-exported") if state.status == RecoveryStatus::Created => {
+            state.status = RecoveryStatus::KitExported;
+        }
+        _ => {}
     }
     Ok(())
 }

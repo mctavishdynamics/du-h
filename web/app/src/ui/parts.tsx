@@ -1,0 +1,272 @@
+// Small shared parts: icons, dialogs, menus and the evidence strip.
+
+import * as dialog from "@zag-js/dialog";
+import * as menu from "@zag-js/menu";
+import { normalizeProps, useMachine } from "@zag-js/solid";
+import { createMemo, createUniqueId, For, Show, type JSX, type ParentProps } from "solid-js";
+import { Portal } from "solid-js/web";
+import type { Entry } from "../core/types";
+import { checked, coverage, previewed } from "./store";
+import { when } from "./format";
+
+const PATHS: Record<string, string> = {
+  folder: "M1.8 4.2c0-.7.5-1.2 1.2-1.2h3l1.6 1.8H13c.7 0 1.2.5 1.2 1.2v6c0 .7-.5 1.2-1.2 1.2H3c-.7 0-1.2-.5-1.2-1.2z",
+  file: "M4 1.8h5l3.4 3.4v8c0 .6-.4 1-1 1H4.600c-.6 0-1-.4-1-1V2.800zM9 1.800v3.400h3.400",
+  upload: "M8 10.500V2.500M4.800 5.500 8 2.300l3.200 3.200M2.500 10.500v2c0 .6.4 1 1 1h9c.6 0 1-.4 1-1v-2",
+  download: "M8 2.500v8M4.800 7.500 8 10.700l3.200-3.200M2.500 10.500v2c0 .6.4 1 1 1h9c.6 0 1-.4 1-1v-2",
+  plus: "M8 3v10M3 8h10",
+  search: "M7 12A5 5 0 1 0 7 2a5 5 0 0 0 0 10M10.700 10.700 14 14",
+  list: "M2.500 4h11M2.500 8h11M2.500 12h11",
+  grid: "M2.500 2.500h4.500V7H2.500zM9 2.500h4.500V7H9zM2.500 9h4.500v4.500H2.500zM9 9h4.500v4.500H9z",
+  filter: "M2 3.500h12M4.500 8h7M6.500 12.500h3",
+  trash: "M2.500 4h11M6 4V2.500h4V4M4 4l.7 9.500h6.600L12 4M6.500 6.500v4.500M9.500 6.500v4.500",
+  transfers: "M5 13V3M2.500 5.500 5 3l2.500 2.500M11 3v10M8.500 10.500 11 13l2.500-2.500",
+  devices: "M2 3h9v7H2zM4 12.500h4M12 6h2.500v7.500H11V11",
+  settings: "M8 10.200A2.200 2.200 0 1 0 8 5.800a2.200 2.200 0 0 0 0 4.400M8 1.500v2M8 12.500v2M1.500 8h2M12.500 8h2M3.400 3.400l1.400 1.400M11.200 11.200l1.400 1.400M12.600 3.400l-1.400 1.400M4.800 11.200l-1.400 1.400",
+  storage: "M2.500 4c0-1 2.500-1.800 5.500-1.800s5.500.8 5.500 1.800-2.500 1.800-5.500 1.800S2.500 5 2.500 4M2.500 4v8c0 1 2.500 1.800 5.500 1.800s5.500-.8 5.500-1.800V4M2.500 8c0 1 2.500 1.800 5.500 1.800s5.500-.8 5.500-1.800",
+  lock: "M3.500 7h9v6.500h-9zM5.500 7V5a2.500 2.500 0 0 1 5 0v2",
+  close: "M3.500 3.500l9 9M12.500 3.500l-9 9",
+  right: "M6 3.500 10.500 8 6 12.500",
+  more: "M3.500 8h.01M8 8h.01M12.500 8h.01",
+  pause: "M5.500 3v10M10.500 3v10",
+  play: "M5 3l7.500 5L5 13z",
+  warn: "M8 2 14.500 13.500h-13zM8 6.500v3.500M8 11.900v.1",
+  menu: "M2.500 4h11M2.500 8h11M2.500 12h11",
+};
+
+export function Icon(p: { name: string; class?: string }) {
+  return (
+    <svg class={`i ${p.class ?? ""}`} viewBox="0 0 16 16" aria-hidden="true">
+      <path d={PATHS[p.name]} />
+    </svg>
+  );
+}
+
+export function IconButton(p: {
+  icon: string;
+  label: string;
+  onClick?: (e: MouseEvent) => void;
+  pressed?: boolean;
+  disabled?: boolean;
+  class?: string;
+}) {
+  return (
+    <button
+      type="button"
+      class={`btn quiet icon ${p.class ?? ""}`}
+      aria-label={p.label}
+      title={p.label}
+      aria-pressed={p.pressed}
+      disabled={p.disabled}
+      onClick={(e) => p.onClick?.(e)}
+    >
+      <Icon name={p.icon} />
+    </button>
+  );
+}
+
+export function Dialog(
+  p: ParentProps<{
+    title: string;
+    onClose: () => void;
+    alert?: boolean;
+    wide?: boolean;
+    footer?: JSX.Element;
+  }>,
+) {
+  const service = useMachine(dialog.machine, () => ({
+    id: createUniqueId(),
+    defaultOpen: true,
+    role: p.alert ? ("alertdialog" as const) : ("dialog" as const),
+    closeOnInteractOutside: !p.alert,
+    onOpenChange: (d: { open: boolean }) => !d.open && p.onClose(),
+  }));
+  const api = createMemo(() => dialog.connect(service, normalizeProps));
+  return (
+    <Portal>
+      <div {...api().getBackdropProps()} class="backdrop" />
+      <div {...api().getPositionerProps()} class="positioner">
+        <div {...api().getContentProps()} class={`dialog ${p.wide ? "wide" : ""}`}>
+          <h2 {...api().getTitleProps()}>{p.title}</h2>
+          {p.children}
+          <Show when={p.footer}>
+            <footer>{p.footer}</footer>
+          </Show>
+        </div>
+      </div>
+    </Portal>
+  );
+}
+
+export interface Choice {
+  id: string;
+  label: string;
+  icon?: string;
+  danger?: boolean;
+  rule?: boolean;
+}
+
+/** A menu behind a labelled button, or at a point for a context menu. */
+export function Menu(p: {
+  label: string;
+  items: Choice[];
+  onSelect: (id: string) => void;
+  trigger?: (props: any) => JSX.Element;
+  at?: { x: number; y: number };
+  onClose?: () => void;
+}) {
+  const service = useMachine(menu.machine, () => ({
+    id: createUniqueId(),
+    "aria-label": p.label,
+    defaultOpen: !!p.at,
+    anchorPoint: p.at ?? undefined,
+    positioning: { placement: "bottom-end" as const, strategy: "fixed" as const },
+    onSelect: (d: { value: string }) => p.onSelect(d.value),
+    onOpenChange: (d: { open: boolean }) => !d.open && p.onClose?.(),
+  }));
+  const api = createMemo(() => menu.connect(service, normalizeProps));
+  return (
+    <>
+      {p.trigger?.(api().getTriggerProps())}
+      <Portal>
+        <div {...api().getPositionerProps()}>
+          <div {...api().getContentProps()} class="menu">
+            <For each={p.items}>
+              {(i) => (
+                <>
+                  <Show when={i.rule}>
+                    <hr />
+                  </Show>
+                  <div {...api().getItemProps({ value: i.id })} classList={{ error: i.danger }}>
+                    <Show when={i.icon}>
+                      <Icon name={i.icon!} />
+                    </Show>
+                    {i.label}
+                  </div>
+                </>
+              )}
+            </For>
+          </div>
+        </div>
+      </Portal>
+    </>
+  );
+}
+
+// -- evidence ------------------------------------------------------------------------
+
+export type Mark = "filled" | "hollow" | "pending" | "failed";
+export interface Flag {
+  id: "stored" | "committed" | "recoverable" | "verified" | "backedUp" | "preview";
+  label: string;
+  mark: Mark;
+  text: string;
+}
+
+const SHAPES: Record<Flag["id"], string> = {
+  stored: "M1.500 1.500h9v9h-9z",
+  committed: "M6 1a5 5 0 1 0 0 10A5 5 0 0 0 6 1z",
+  recoverable: "M6 .8 11.200 6 6 11.200.800 6z",
+  verified: "M6 1l5 9.500H1z",
+  backedUp: "M3.500 1h5L11.500 6l-3 5h-5L.500 6z",
+  preview: "M1 3h10v6H1z",
+};
+
+/** The evidence of the current version of a file, each on its own. */
+export function evidence(e: Entry): Flag[] {
+  const c = coverage();
+  const known = checked[`${e.id}/${e.version}`];
+  const copies = c?.targets.filter((t) => t.role !== "primary") ?? [];
+  const confirmed = c?.targets
+    .map((t) => t.confirmed && { ...t.confirmed, target: t.targetId })
+    .filter((x) => x && x.number >= e.revision)[0];
+  const covered = copies.filter((t) => t.covered >= e.revision);
+  const lagging = copies.filter((t) => t.covered < e.revision);
+  return [
+    {
+      id: "stored",
+      label: "Stored",
+      mark: "filled",
+      text: "The service holds every segment, each with a receipt for its length and digest.",
+    },
+    {
+      id: "committed",
+      label: "Catalog committed",
+      mark: "filled",
+      text: `Revision ${e.revision} of the signed history names this version; this browser verified it.`,
+    },
+    {
+      id: "recoverable",
+      label: "Independently recoverable",
+      mark: "hollow",
+      text: confirmed
+        ? `This browser cannot check storage by itself. The service reports that a desktop confirmed ${confirmed.target} up to revision ${confirmed.number}, ${when(confirmed.at * 1000)}.`
+        : "This browser cannot check storage by itself, and no desktop has confirmed an independent read path that covers this version.",
+    },
+    {
+      id: "verified",
+      label: "Verified",
+      mark: known ? (known.ok ? "filled" : "failed") : "hollow",
+      text: known
+        ? known.ok
+          ? `This browser read the whole file back and it matched, ${when(known.at)}.`
+          : `The last check failed, ${when(known.at)}.`
+        : "Not read back in full on this browser.",
+    },
+    {
+      id: "backedUp",
+      label: "Backed up",
+      mark: copies.length && lagging.length === copies.length ? "pending" : "hollow",
+      text: !copies.length
+        ? "No second storage target is configured."
+        : covered.length
+          ? `The service reports a copy at ${covered.map((t) => t.targetId).join(", ")}. That is its own statement until a desktop checks the copy.`
+          : `Copying to ${lagging.map((t) => t.targetId).join(", ")}: ${lagging[0].lag} ${lagging[0].lag === 1 ? "revision" : "revisions"} behind.`,
+    },
+    {
+      id: "preview",
+      label: "Preview ready",
+      mark: previewed[`${e.version}`] ? "filled" : "hollow",
+      text: previewed[`${e.version}`]
+        ? "An encrypted preview exists. It says nothing about integrity."
+        : e.media
+          ? "No preview yet. The file itself is not affected."
+          : "This kind of file has no preview.",
+    },
+  ];
+}
+
+const RANK: Mark[] = ["failed", "pending", "hollow", "filled"];
+
+/** What a row says first to a screen reader: its worst state. */
+export function worst(flags: Flag[]) {
+  const problem = [...flags]
+    .filter((f) => f.mark === "failed" || f.mark === "pending")
+    .sort((a, b) => RANK.indexOf(a.mark) - RANK.indexOf(b.mark))[0];
+  return problem ? `${problem.label} ${problem.mark}` : "Stored and committed";
+}
+
+export function Glyph(p: { flag: Flag }) {
+  return (
+    <svg viewBox="0 0 12 12" class={`c-${p.flag.id}`} aria-hidden="true">
+      <title>{`${p.flag.label}: ${p.flag.mark}. ${p.flag.text}`}</title>
+      <path class={`ev ${p.flag.mark}`} d={SHAPES[p.flag.id]} />
+    </svg>
+  );
+}
+
+export function Strip(p: { flags: Flag[]; full?: boolean }) {
+  return (
+    <span
+      class={`strip ${p.full ? "full" : ""}`}
+      role="img"
+      aria-label={p.flags.map((f) => `${f.label} ${f.mark}`).join(", ")}
+    >
+      <For each={p.flags}>{(f) => <Glyph flag={f} />}</For>
+    </span>
+  );
+}
+
+export function State(p: ParentProps<{ icon?: string }>) {
+  return <div class="state">{p.children}</div>;
+}

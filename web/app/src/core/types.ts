@@ -1,0 +1,98 @@
+// The messages between the page and the core worker, and the shapes that
+// the core answers with.
+
+export type JobState =
+  | "queued"
+  | "preparing"
+  | "transferring"
+  | "waitingForNetwork"
+  | "paused"
+  | "blocked"
+  | "publishing"
+  | "complete"
+  | "canceled"
+  | "failed";
+
+export type Collision = "ask" | "newVersion" | "keepBoth";
+
+export interface Job {
+  id: string;
+  batch: string;
+  direction: "upload" | "download";
+  name: string;
+  folder: string;
+  /** The item that a finished upload became. */
+  item?: string;
+  state: JobState;
+  reason: string;
+  size: number;
+  /** Confirmed original bytes. */
+  done: number;
+  /** Bytes that were sent or read again. */
+  retried: number;
+  retries: number;
+  /** Verified bytes per second since the job started moving. */
+  speed: number;
+  error?: string;
+}
+
+export interface Entry {
+  id: string;
+  name: string;
+  kind: "folder" | "file";
+  version: string | null;
+  revision: number;
+  versions: number;
+  similar: boolean;
+  media: string | null;
+  path?: string;
+  parent?: string;
+}
+
+export interface Folder {
+  id: string;
+  path: { id: string; name: string }[];
+  head: number;
+  entries: Entry[];
+}
+
+export interface Facts {
+  size?: number;
+  mtimeMs?: number;
+  contentType?: string;
+  error?: string;
+}
+
+export interface Vault {
+  vaultId: string;
+  deviceId: string;
+  label: string;
+  head: number;
+  headDigest: string;
+  verifiedAt: number;
+  owner: boolean;
+  contribute: boolean;
+  derive: boolean;
+  recoveryEpoch: number;
+  recovery: "created" | "kit-exported" | "recovery-ready";
+  root: string;
+  witnesses: number;
+}
+
+export type ToWorker =
+  | { t: "call"; id: number; req: Record<string, unknown>; input?: Uint8Array }
+  | { t: "upload"; job: Job; file: File; folder: string; collision: Collision; saved?: Uint8Array }
+  | { t: "pause" | "cancel"; job: string }
+  | { t: "resume"; job: string; collision?: Collision }
+  | { t: "limit"; bytesPerSecond: number }
+  | { t: "segment"; id: number; item: string; version: string; index: number }
+  | { t: "sidecar"; id: number; item: string; version: string; role: string }
+  | { t: "abort"; id: number }
+  | { t: "verify"; id: number; item: string; version: string };
+
+export type FromWorker =
+  | { t: "ready" }
+  | { t: "answer"; id: number; ok?: any; data?: Uint8Array; error?: { kind: string; message: string } }
+  | { t: "job"; job: Job }
+  | { t: "saved"; job: string; data: Uint8Array | null; name: string; size: number; mtimeMs: number }
+  | { t: "changed" };

@@ -55,8 +55,10 @@ impl Idp {
         let addr = listener.local_addr().unwrap();
         let x = base64_url(&key.public());
         let jwks = json!({"keys": [{"kty": "OKP", "crv": "Ed25519", "x": x, "kid": "k1", "alg": "EdDSA", "use": "sig"}]});
+        let issuer = format!("http://{addr}");
+        let flow = signin::routes(issuer.clone(), SigningKey::from_seed(&key.seed()));
         rt.spawn(async move {
-            let app = axum::Router::new().route(
+            let app = flow.route(
                 "/jwks",
                 axum::routing::get(move || {
                     let j = jwks.clone();
@@ -66,21 +68,113 @@ impl Idp {
             let listener = tokio::net::TcpListener::from_std(listener).unwrap();
             axum::serve(listener, app).await.unwrap();
         });
-        Self {
-            issuer: format!("http://{addr}"),
-            key,
-        }
+        Self { issuer, key }
     }
 
     pub fn token(&self, subject: &str) -> String {
-        // PKCS#8 v1 of an Ed25519 seed.
-        let mut der = hex::decode("302e020100300506032b657004220420").unwrap();
-        der.extend_from_slice(&*self.key.seed());
-        let mut header = Header::new(Algorithm::EdDSA);
-        header.kid = Some("k1".into());
-        let now = drive_service::now();
-        let claims = json!({"iss": self.issuer, "sub": subject, "aud": AUDIENCE, "iat": now, "exp": now + 3600});
-        encode(&header, &claims, &EncodingKey::from_ed_der(&der)).unwrap()
+        issue(&self.issuer, &self.key, subject, None)
+    }
+}
+
+/// A signed session of the test identity provider.
+fn issue(issuer: &str, key: &SigningKey, subject: &str, nonce: Option<&str>) -> String {
+    // PKCS#8 v1 of an Ed25519 seed.
+    let mut der = hex::decode("302e020100300506032b657004220420").unwrap();
+    der.extend_from_slice(&*key.seed());
+    let mut header = Header::new(Algorithm::EdDSA);
+    header.kid = Some("k1".into());
+    let now = drive_service::now();
+    let mut claims =
+        json!({"iss": issuer, "sub": subject, "aud": AUDIENCE, "iat": now, "exp": now + 3600});
+    if let Some(n) = nonce {
+        claims["nonce"] = json!(n);
+    }
+    encode(&header, &claims, &EncodingKey::from_ed_der(&der)).unwrap()
+}
+
+/// The authorization code flow with PKCE, for the browser client. It signs
+/// in the owner at once and checks what a provider checks: the redirect,
+/// the challenge and a code that works once.
+mod signin {
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex};
+
+    use axum::extract::{Form, Query, State};
+    use axum::http::StatusCode;
+    use axum::response::{IntoResponse, Redirect, Response};
+    use axum::routing::{get, post};
+    use axum::{Json, Router};
+    use drive_archive::crypto::SigningKey;
+    use serde_json::json;
+
+    type Params = HashMap<String, String>;
+    struct Provider {
+        issuer: String,
+        key: SigningKey,
+        codes: Mutex<HashMap<String, Params>>,
+    }
+
+    const CORS: [(&str, &str); 1] = [("access-control-allow-origin", "*")];
+
+    pub fn routes(issuer: String, key: SigningKey) -> Router {
+        let p = Arc::new(Provider {
+            issuer,
+            key,
+            codes: Mutex::default(),
+        });
+        Router::new()
+            .route("/.well-known/openid-configuration", get(discovery))
+            .route("/authorize", get(authorize))
+            .route("/token", post(token))
+            .with_state(p)
+    }
+
+    async fn discovery(State(p): State<Arc<Provider>>) -> Response {
+        let i = &p.issuer;
+        let d = json!({"issuer": i, "authorization_endpoint": format!("{i}/authorize"),
+                       "token_endpoint": format!("{i}/token"), "jwks_uri": format!("{i}/jwks")});
+        (CORS, Json(d)).into_response()
+    }
+
+    async fn authorize(State(p): State<Arc<Provider>>, Query(q): Query<Params>) -> Response {
+        if q["client_id"] != "drive-web"
+            || q["response_type"] != "code"
+            || q["code_challenge_method"] != "S256"
+            || !q["redirect_uri"].ends_with("/callback")
+        {
+            return StatusCode::BAD_REQUEST.into_response();
+        }
+        let code = drive_archive::Id::random().hex();
+        let to = format!("{}?code={code}&state={}", q["redirect_uri"], q["state"]);
+        p.codes.lock().unwrap().insert(code, q);
+        Redirect::to(&to).into_response()
+    }
+
+    async fn token(State(p): State<Arc<Provider>>, Form(f): Form<Params>) -> Response {
+        use base64::Engine;
+        let b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD;
+        let asked = p.codes.lock().unwrap().remove(&f["code"]);
+        let good = asked.filter(|q| {
+            let digest = sha2::Sha256::digest(f["code_verifier"].as_bytes());
+            q["redirect_uri"] == f["redirect_uri"] && q["code_challenge"] == b64.encode(digest)
+        });
+        use sha2::Digest;
+        match good {
+            Some(q) => {
+                let t = super::issue(&p.issuer, &p.key, "owner", Some(&q["nonce"]));
+                (
+                    CORS,
+                    Json(json!({"id_token": t, "access_token": "opaque", "token_type": "Bearer"})),
+                )
+                    .into_response()
+            }
+            None => (
+                StatusCode::BAD_REQUEST,
+                CORS,
+                Json(json!({"error": "invalid_grant"})),
+            )
+                .into_response(),
+        }
     }
 }
 
@@ -286,6 +380,15 @@ impl World {
                 (text, target)
             }
         };
+        // A test may set a limit that the harness sets too.
+        let text: String = text
+            .lines()
+            .filter(|l| {
+                let name = l.split(" = ").next().unwrap_or("");
+                !name.ends_with("_seconds") || !limits.contains(&format!("{name} = "))
+            })
+            .map(|l| format!("{l}\n"))
+            .collect();
         let text = format!("{text}{limits}");
         fs::write(&config, text).unwrap();
         let service = Service::spawn(&config, &url, &dir.path().join("service.log"), "");

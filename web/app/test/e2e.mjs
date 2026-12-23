@@ -1,0 +1,324 @@
+// Drives the browser client in Firefox as a person does.
+//
+//   node test/e2e.mjs <service url> <work folder>
+//
+// SHOTS=<folder> also saves screenshots of the surfaces.
+
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import puppeteer from "puppeteer-core";
+
+const [url, work] = process.argv.slice(2);
+const shots = process.env.SHOTS;
+const files = join(work, "files");
+const downloads = join(work, "downloads");
+for (const d of [files, downloads, shots].filter(Boolean)) mkdirSync(d, { recursive: true });
+
+function pattern(length, marker) {
+  const out = Buffer.alloc(length);
+  let x = 7;
+  for (let i = 0; i < length; i++) {
+    x = (Math.imul(x, 1103515245) + 12345) >>> 0;
+    out[i] = i % 64 < marker.length ? marker.charCodeAt(i % 64) : x >>> 16;
+  }
+  return out;
+}
+const big = pattern(20 * 1024 * 1024 + 777, "E2E-PLAINTEXT");
+writeFileSync(join(files, "big.bin"), big);
+writeFileSync(join(files, "report.txt"), "E2E-PLAINTEXT first report\n");
+const ff = (...a) => execFileSync("/usr/bin/ffmpeg", ["-loglevel", "error", "-y", ...a]);
+ff("-f", "lavfi", "-i", "testsrc=size=1400x900:rate=1", "-frames:v", "1", join(files, "photo.png"));
+ff("-f", "lavfi", "-i", "testsrc=size=480x270:rate=24", "-t", "6", "-c:v", "libvpx", "-b:v", "900k", join(files, "clip.webm"));
+
+const problems = [];
+const started = Date.now();
+const step = (t) => console.log(`${((Date.now() - started) / 1000).toFixed(1).padStart(5)} s  ${t}`);
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function browser(name) {
+  const b = await puppeteer.launch({
+    browser: "firefox",
+    executablePath: "/usr/bin/firefox",
+    headless: true,
+    userDataDir: join(work, `profile-${name}`),
+    defaultViewport: { width: 1280, height: 800 },
+    extraPrefsFirefox: {
+      "browser.download.folderList": 2,
+      "browser.download.dir": downloads,
+      "browser.download.useDownloadDir": true,
+      "browser.download.always_ask_before_handling_new_types": false,
+      "media.autoplay.default": 0,
+      "media.autoplay.blocking_policy": 0,
+      "dom.disable_beforeunload": true,
+    },
+  });
+  const p = (await b.pages())[0] ?? (await b.newPage());
+  p.on("console", (m) => {
+    if (m.type() === "error" || /Content-Security-Policy/i.test(m.text())) problems.push(`${name}: ${m.text()}`);
+  });
+  p.on("pageerror", (e) => problems.push(`${name}: ${e.message}`));
+  await p.evaluateOnNewDocument(() => addEventListener("unhandledrejection", (e) => console.error(`unhandled: ${e.reason?.op}`)));
+  p.setDefaultTimeout(15000);
+  return { b, p };
+}
+
+/** Waits for an element by role and name, as assistive technology sees it. */
+const button = (p, name) => p.waitForSelector(`::-p-xpath(//button[normalize-space()=${JSON.stringify(name)} or @aria-label=${JSON.stringify(name)}])`, { visible: true });
+const press = async (p, name) => {
+  const b = await button(p, name);
+  await p.waitForFunction((x) => !x.disabled, {}, b);
+  await b.click();
+};
+/** A place in the sidebar, whatever its count says. */
+const go = async (p, name) => {
+  const h = await p.waitForSelector(`::-p-xpath(//nav[@aria-label="Vault"]//button[starts-with(@aria-label, ${JSON.stringify(name)}) or normalize-space()=${JSON.stringify(name)}])`, { visible: true });
+  await h.click();
+};
+const see = (p, text) => p.waitForFunction((t) => document.body.innerText.includes(t), {}, text);
+const gone = (p, text) => p.waitForFunction((t) => !document.body.innerText.includes(t), {}, text);
+const field = async (p, label, text) => {
+  const h = await p.waitForSelector(`::-p-xpath(//label[starts-with(normalize-space(), ${JSON.stringify(label)})]//input)`, { visible: true });
+  await h.focus();
+  await h.evaluate((e) => e.select());
+  await h.type(text);
+};
+const shot = async (p, name) => shots && (await p.screenshot({ path: join(shots, `${name}.png`) }));
+const row = (p, name) => p.waitForSelector(`::-p-xpath(//*[@role="option"][contains(@aria-label, ${JSON.stringify(name)})])`, { visible: true });
+/** Clicks a row once no dialog covers the page. */
+const pick = async (p, name, options) => {
+  const h = await row(p, name);
+  await p.waitForFunction(() => !document.querySelector(".dialog") && getComputedStyle(document.body).pointerEvents !== "none");
+  await h.click(options);
+};
+const choose = async (p, names) => {
+  const h = await p.waitForSelector('input[type="file"][multiple]');
+  await h.uploadFile(...names.map((n) => join(files, n)));
+};
+async function menu(p, name, item) {
+  await press(p, name);
+  const h = await p.waitForSelector(`::-p-xpath(//*[@role="menuitem"][normalize-space()=${JSON.stringify(item)}])`, { visible: true });
+  await h.click();
+}
+async function until(what, f, ms = 30000) {
+  for (const end = Date.now() + ms; Date.now() < end; await sleep(100)) {
+    const r = await f();
+    if (r) return r;
+  }
+  throw new Error(`timed out: ${what}`);
+}
+
+async function signIn(p) {
+  await p.goto(url);
+  await press(p, "Sign in");
+}
+
+const PASS = "correct horse battery";
+const one = await browser("one");
+let two;
+try {
+  const { p } = one;
+  await signIn(p);
+  await see(p, "Set up this browser");
+  await shot(p, "01-setup");
+  await field(p, "Name of this device", "First browser");
+  await press(p, "Create a new vault");
+  await see(p, "What the operator sees");
+  await shot(p, "02-operator");
+  await press(p, "Continue");
+  await field(p, "Unlock passphrase", PASS);
+  await field(p, "Repeat it", PASS);
+  await press(p, "Create the vault");
+  await see(p, "Save the recovery kit");
+  await press(p, "Save the kit");
+  const kit = await until("the kit file", () => readdirSync(downloads).find((f) => f.includes("recovery-kit") && !f.endsWith(".part")));
+  await shot(p, "03-kit");
+  await press(p, "Continue");
+  await see(p, "Test the kit");
+  await (await p.waitForSelector('input[type="file"]')).uploadFile(join(downloads, kit));
+  await see(p, "This folder is empty");
+  await shot(p, "04-empty");
+  step("signed in with PKCE, created a vault and tested the kit");
+
+  await press(p, "New folder");
+  await field(p, "Name", "Holiday");
+  await press(p, "Create");
+  await pick(p, "Folder Holiday", { count: 2 });
+  await see(p, "This folder is empty");
+  await choose(p, ["big.bin", "report.txt", "photo.png", "clip.webm"]);
+  for (const n of ["big.bin", "report.txt", "photo.png", "clip.webm"]) await row(p, n);
+  await until("a thumbnail in the list", () => p.$('[role="option"] img.thumb'));
+  await see(p, "20.0 MiB");
+  await shot(p, "05-list");
+  step("uploaded four files; the browser made the preview of the photo");
+
+  // The panel, a whole read back, and a verified download.
+  await pick(p, "photo.png", { count: 2 });
+  await until("the large preview", () => p.$('.show img'));
+  await shot(p, "06-panel");
+  await pick(p, "big.bin");
+  await press(p, "Verify now");
+  await see(p, "matches the digest of its source");
+  await press(p, "Download");
+  const got = join(downloads, "big.bin");
+  await until("the download", () => existsSync(got) && !existsSync(`${got}.part`) && readFileSync(got).length === big.length, 40000);
+  if (!readFileSync(got).equals(big)) throw new Error("the download differs from the source");
+  step("verified and downloaded 20 MiB; the bytes are equal");
+
+  // Playback from the vault with a seek.
+  await pick(p, "clip.webm");
+  await press(p, "Play");
+  const played = await until("the video", () =>
+    p.evaluate(async () => {
+      const v = document.querySelector("video");
+      if (!v || !(v.duration > 5)) return null;
+      v.currentTime = 4;
+      await new Promise((r) => v.addEventListener("seeked", r, { once: true }));
+      return { at: v.currentTime, w: v.videoWidth };
+    }),
+  );
+  if (played.w !== 480 || Math.abs(played.at - 4) > 0.5) throw new Error(`playback: ${JSON.stringify(played)}`);
+  await shot(p, "07-player");
+  await press(p, "Stop");
+  await press(p, "Close the preview");
+  step("played and sought a video from verified segments");
+
+  // A collision asks, and a new version keeps the old one.
+  writeFileSync(join(files, "report.txt"), "E2E-PLAINTEXT second report, longer\n");
+  await choose(p, ["report.txt"]);
+  await see(p, "This name is taken");
+  await shot(p, "08-collision");
+  await press(p, "Add as new version");
+  await gone(p, "This name is taken");
+  await until("the new version", async () => /36 B/.test(await (await row(p, "report.txt")).evaluate((e) => e.getAttribute("aria-label"))));
+  await pick(p, "report.txt");
+  await menu(p, "Actions", "Version history");
+  await see(p, "Make current");
+  await shot(p, "09-versions");
+  await press(p, "Make current");
+  await see(p, "is current again");
+  await press(p, "Close");
+  step("resolved a collision with a new version and restored the first");
+
+  // Keyboard: rename with F2, trash with Delete, undo.
+  await pick(p, "report.txt");
+  await p.focus('[role="listbox"]');
+  await p.keyboard.press("F2");
+  await field(p, "Name", "Bericht.txt");
+  await press(p, "Rename");
+  await row(p, " Bericht.txt,");
+  await pick(p, "Bericht.txt");
+  await p.focus('[role="listbox"]');
+  await p.keyboard.press("Delete");
+  await see(p, "is in the trash");
+  await press(p, "Undo");
+  await row(p, "Bericht.txt");
+  await p.type('input[type="search"]', "BERICHT");
+  await see(p, "1 match on this device");
+  await row(p, "Bericht.txt");
+  await press(p, "Clear search");
+  await press(p, "Show as grid");
+  await until("tiles", () => p.$(".tile img"));
+  await shot(p, "10-grid");
+  await press(p, "Show as list");
+  step("renamed, trashed, undid and searched with the keyboard");
+
+  // An upload that a reload interrupts, resumed with the same file.
+  writeFileSync(join(files, "slow.bin"), pattern(40 * 1024 * 1024, "E2E-PLAINTEXT"));
+  await go(p, "Transfers");
+  await p.select("select", "5242880");
+  await go(p, "Holiday");
+  await choose(p, ["slow.bin"]);
+  await go(p, "Transfers");
+  await until("confirmed segments", () =>
+    p.evaluate(() => {
+      const x = document.querySelector('.job [role="progressbar"]');
+      const n = Number(x?.getAttribute("aria-valuenow"));
+      return n >= 15 && n < 95;
+    }),
+  );
+  await shot(p, "11-transfers");
+  await p.goto(url);
+  await see(p, "Unlock passphrase for First browser");
+  await shot(p, "12-unlock");
+  await field(p, "Unlock passphrase", "not the passphrase");
+  await press(p, "Unlock");
+  await see(p, "The passphrase does not open this device.");
+  await field(p, "Unlock passphrase", PASS);
+  await press(p, "Unlock");
+  await see(p, "1 to resume");
+  await go(p, "Transfers");
+  await see(p, "Interrupted when this page closed");
+  const again = await p.waitForSelector('.line input[type="file"]');
+  await again.uploadFile(join(files, "slow.bin"));
+  await see(p, "Complete");
+  step("resumed an upload after a reload; a wrong passphrase was refused");
+
+  // A second browser joins with the code that it shows.
+  two = await browser("two");
+  const q = two.p;
+  await signIn(q);
+  await field(q, "Name of this device", "Second browser");
+  await press(q, "Join an existing vault");
+  const code = await (await q.waitForSelector(".code")).evaluate((e) => e.textContent.trim());
+  await shot(q, "13-join");
+  await go(p, "Devices");
+  await press(p, "Type its code");
+  await field(p, "Code on the new device", "ZZZZZ ZZZZZ ZZZZZ ZZZZZ");
+  await field(p, "Name for the device", "Second browser");
+  await press(p, "Approve");
+  await until("the refusal of a wrong code", () => p.$('.dialog [role="alert"]'));
+  await field(p, "Code on the new device", code);
+  await shot(p, "14-approve");
+  await press(p, "Approve");
+  await see(p, "may now open this vault");
+  await see(q, "Protect this device");
+  await field(q, "Unlock passphrase", PASS);
+  await field(q, "Repeat it", PASS);
+  await press(q, "Open the vault");
+  await pick(q, "Folder Holiday", { count: 2 });
+  await until("the preview on the second browser", () => q.$('[role="option"] img.thumb'));
+  for (const v of ["Trash", "Devices", "Settings"]) {
+    await go(q, v);
+    await sleep(300);
+    await shot(q, `15-${v.toLowerCase()}`);
+  }
+  await go(p, "Storage and copies");
+  await see(p, "There is only one copy");
+  await shot(p, "16-storage");
+  step("a second browser paired; a wrong code was refused");
+
+  if (shots) {
+    await go(p, "Holiday");
+    await row(p, "photo.png");
+    await p.emulateMediaFeatures?.([{ name: "prefers-color-scheme", value: "dark" }]).catch(() => {});
+    await pick(p, "photo.png", { count: 2 });
+    await until("the preview", () => p.$(".show img"));
+    await shot(p, "17-again");
+    await p.setViewport({ width: 420, height: 800 });
+    await sleep(300);
+    await shot(p, "18-narrow-panel");
+    await press(p, "Close the preview");
+    await shot(p, "19-narrow");
+  }
+
+  // Locking leaves nothing on the page.
+  await p.setViewport({ width: 1280, height: 800 });
+  await press(p, "Lock");
+  await see(p, "Unlock passphrase");
+  if (await p.evaluate(() => document.documentElement.outerHTML.includes("Holiday"))) throw new Error("a name is on the locked page");
+  step("locked; no name is left on the page");
+  if (problems.length) throw new Error(`the console shows problems:\n${[...new Set(problems)].join("\n")}`);
+  console.log("E2E PASS");
+} catch (e) {
+  console.error(e.stack.split("\n").filter((l) => !/node_modules|chrome:/.test(l)).join("\n"));
+  console.error(`console: ${[...new Set(problems)].join("\n")}`);
+  for (const [n, b] of [["one", one], ["two", two]]) {
+    if (!b) continue;
+    console.error(`-- page ${n}:\n${await b.p.evaluate(() => document.body.innerText.slice(0, 1500)).catch(() => "")}`);
+    await b.p.screenshot({ path: join(shots ?? work, `failed-${n}.png`) }).catch(() => {});
+  }
+  process.exitCode = 1;
+} finally {
+  await Promise.all([one.b.close(), two?.b.close()].map((x) => x?.catch?.(() => {})));
+}

@@ -1,0 +1,469 @@
+// The other surfaces: transfers, trash, devices, storage and settings.
+
+import { createMemo, createResource, createSignal, For, onCleanup, Show, type ParentProps } from "solid-js";
+import type { Job } from "../core/types";
+import { Dialog, Icon, IconButton, State } from "./parts";
+import {
+  active, attempt, change, clearFinished, core, coverage, dropSaved, epoch, forgetDevice, interrupted, jobs,
+  keepDevice, limit, limitUploads, loadCoverage, offline, openFolder, resumeSaved, say, setEpoch, vault,
+} from "./store";
+import { left, plain, plural, size, when } from "./format";
+
+function Page(p: ParentProps<{ title: string; onMenu: () => void; actions?: any }>) {
+  return (
+    <>
+      <div class="bar">
+        <IconButton class="menubtn" icon="menu" label="Vault menu" onClick={p.onMenu} />
+        <h2 class="grow">{p.title}</h2>
+        {p.actions}
+      </div>
+      <main class="content">
+        <div class="page">{p.children}</div>
+      </main>
+    </>
+  );
+}
+
+// -- transfers ---------------------------------------------------------------------------
+
+const WORDS: Record<Job["state"], string> = {
+  queued: "Queued", preparing: "Preparing", transferring: "Transferring", waitingForNetwork: "Waiting for network",
+  paused: "Paused", blocked: "Needs you", publishing: "Publishing", complete: "Complete", canceled: "Canceled", failed: "Failed",
+};
+
+function JobRow(p: { job: Job }) {
+  const [open, setOpen] = createSignal(false);
+  const j = () => p.job;
+  const up = () => j().direction === "upload";
+  const moving = () => ["queued", "preparing", "transferring", "waitingForNetwork"].includes(j().state);
+  const clash = () => j().state === "blocked" && /name collision/.test(j().error ?? "");
+  const bad = () => ["blocked", "waitingForNetwork"].includes(j().state);
+  return (
+    <li>
+      <div class="job">
+        <Icon name={up() ? "upload" : "download"} />
+        <div class="cut">
+          <button class="btn quiet cut" aria-expanded={open()} onClick={() => setOpen(!open())}>{j().name}</button>
+          <span class="small" classList={{ dim: !bad() && j().state !== "failed", stalled: bad(), failedText: j().state === "failed" }}>
+            {WORDS[j().state]}{j().reason ? `: ${j().reason}` : ""}
+          </span>
+        </div>
+        <div class="progress" role="progressbar" aria-label={`Progress of ${j().name}`} aria-valuemin="0" aria-valuemax="100"
+          aria-valuenow={j().size ? Math.round((100 * j().done) / j().size) : 0}>
+          <i style={{ transform: `scaleX(${j().state === "complete" ? 1 : j().size ? Math.min(1, j().done / j().size) : 0})` }} />
+        </div>
+        <span class="small dim right speed">
+          {j().state === "transferring" && j().speed ? `${size(j().speed)}/s` : size(j().size)}
+          <Show when={j().state === "transferring" && j().speed}><br />{left((j().size - j().done) / j().speed)}</Show>
+        </span>
+        <div class="actions">
+          <Show when={up() && moving()}><IconButton icon="pause" label={`Pause ${j().name}`} onClick={() => core.post({ t: "pause", job: j().id })} /></Show>
+          <Show when={up() && j().state === "paused"}><IconButton icon="play" label={`Resume ${j().name}`} onClick={() => core.post({ t: "resume", job: j().id })} /></Show>
+          <Show when={clash()}>
+            <button class="btn" onClick={() => core.post({ t: "resume", job: j().id, collision: "newVersion" })}>New version</button>
+            <button class="btn" onClick={() => core.post({ t: "resume", job: j().id, collision: "keepBoth" })}>Keep both</button>
+          </Show>
+          <Show when={up() && !clash() && ["blocked", "failed"].includes(j().state)}>
+            <button class="btn" onClick={() => core.post({ t: "resume", job: j().id })}>Try again</button>
+          </Show>
+          <Show when={up() && (moving() || ["paused", "blocked", "failed"].includes(j().state))}>
+            <IconButton icon="close" label={`Cancel ${j().name}`} onClick={() => core.post({ t: "cancel", job: j().id })} />
+          </Show>
+          <Show when={j().state === "complete" && up() && j().folder}><button class="btn" onClick={() => void openFolder(j().folder)}>Show in folder</button></Show>
+        </div>
+      </div>
+      <Show when={open()}>
+        <dl class="facts small">
+          <dt>Confirmed</dt><dd>{size(j().done)} of {size(j().size)}</dd>
+          <dt>Route</dt><dd>Through the service, encrypted</dd>
+          <dt>Retries</dt><dd>{j().retries ? `${j().retries}, ${size(j().retried)} sent again` : "none"}</dd>
+          <Show when={up() && moving()}><dt>If you close this tab</dt><dd>The upload stops. Choose the same file again to continue where it was.</dd></Show>
+          <Show when={j().error}><dt>Error</dt><dd class="mono">{j().error}</dd></Show>
+        </dl>
+      </Show>
+    </li>
+  );
+}
+
+export function Transfers(p: { onMenu: () => void }) {
+  const list = createMemo(() => Object.values(jobs).reverse());
+  const finished = () => list().some((j) => ["complete", "canceled"].includes(j.state));
+  const all = (t: "pause" | "resume") => {
+    for (const j of active()) if (j.direction === "upload") core.post({ t, job: j.id });
+  };
+  return (
+    <Page title="Transfers" onMenu={p.onMenu} actions={
+      <>
+        <Show when={active().some((j) => j.state !== "paused" && j.direction === "upload")}><button class="btn" onClick={() => all("pause")}>Pause all</button></Show>
+        <Show when={active().some((j) => j.state === "paused")}><button class="btn" onClick={() => all("resume")}>Resume all</button></Show>
+        <Show when={finished()}><button class="btn" onClick={clearFinished}>Clear finished</button></Show>
+        <label class="small dim">
+          Limit{" "}
+          <select class="btn" value={limit()} onChange={(e) => limitUploads(Number(e.currentTarget.value))}>
+            <option value="0">none</option>
+            <option value="1048576">1 MiB/s</option>
+            <option value="5242880">5 MiB/s</option>
+            <option value="20971520">20 MiB/s</option>
+          </select>
+        </label>
+      </>
+    }>
+      <Show when={interrupted().length}>
+        <section class="section">
+          <h3>Interrupted when this page closed</h3>
+          <p class="dim">Choose the same file again. Its confirmed parts are checked and not sent twice.</p>
+          <ul class="table">
+            <For each={interrupted()}>
+              {(u) => (
+                <li class="line">
+                  <span class="grow">An upload of {size(u.size)}, file from {when(u.mtimeMs)}</span>
+                  <label class="btn">
+                    Choose the file
+                    <input type="file" class="sr" onChange={(e) => {
+                      const f = e.currentTarget.files?.[0];
+                      if (f) void resumeSaved(u, f).catch((x) => say(plain(x)));
+                    }} />
+                  </label>
+                  <button class="btn" onClick={() => void dropSaved(u)}>Forget it</button>
+                </li>
+              )}
+            </For>
+          </ul>
+        </section>
+      </Show>
+      <Show when={list().length} fallback={<Show when={!interrupted().length}><State><p>No transfers. Drop files anywhere in a folder to upload them.</p></State></Show>}>
+        <ul class="table"><For each={list()}>{(j) => <JobRow job={j} />}</For></ul>
+        <Show when={active().some((j) => j.direction === "upload")}>
+          <p class="small dim">Uploads run while this tab is open. For very large uploads the desktop client is more dependable: it goes on in the background.</p>
+        </Show>
+      </Show>
+    </Page>
+  );
+}
+
+// -- trash -----------------------------------------------------------------------------------
+
+interface Trashed { id: string; name: string; kind: string; from: string; at: number; daysLeft: number }
+
+export function Trash(p: { onMenu: () => void }) {
+  const [items, { refetch }] = createResource(epoch, async () => (await core.call("trashList")).items as Trashed[]);
+  const [purge, setPurge] = createSignal<Trashed | null>(null);
+  const [busy, setBusy] = createSignal(false);
+  const copies = () => coverage()?.targets.filter((t) => t.role !== "primary").length ?? 0;
+  return (
+    <Page title="Trash" onMenu={p.onMenu}>
+      <Show when={!items.error} fallback={<State><p class="error">{plain(items.error)}</p><button class="btn" onClick={() => void refetch()}>Try again</button></State>}>
+        <Show when={items.latest?.length} fallback={<State><p>The trash is empty.</p></State>}>
+          <ul class="table">
+            <For each={items.latest}>
+              {(t) => (
+                <li class="line">
+                  <Icon name={t.kind} />
+                  <span class="grow cut">
+                    {t.name}<br />
+                    <span class="small dim">From {t.from === "/" ? "the top of the vault" : t.from}, {when(t.at * 1000)}; {t.daysLeft ? `${plural(t.daysLeft, "day")} left` : "past its 30 days, waiting for a cleanup by an owner device"}</span>
+                  </span>
+                  <Show when={vault()?.contribute}>
+                    <button class="btn" disabled={offline()} onClick={() => void attempt(async () => { await change("untrashItem", { id: t.id }); say(`${t.name} is back.`); })}>Restore</button>
+                  </Show>
+                  <Show when={vault()?.owner}><button class="btn danger" disabled={offline()} onClick={() => setPurge(t)}>Purge</button></Show>
+                </li>
+              )}
+            </For>
+          </ul>
+        </Show>
+      </Show>
+      <Show when={purge()}>
+        {(t) => (
+          <Dialog title={`Purge ${t().name}?`} alert onClose={() => setPurge(null)} footer={
+            <>
+              <button class="btn" onClick={() => setPurge(null)}>Keep it</button>
+              <button class="btn danger" disabled={busy()} onClick={async () => {
+                setBusy(true);
+                const x = t();
+                await attempt(async () => { await change("purgeItem", { id: x.id }); say(`${x.name} was purged.`); });
+                setBusy(false);
+                setPurge(null);
+              }}>{busy() ? "Purging" : "Purge for good"}</button>
+            </>
+          }>
+            <p>This removes {t().kind === "folder" ? "the folder, everything in it" : "the file"} and every version. It cannot be undone.</p>
+            <p class="dim">
+              The encrypted data is deleted later through a signed deletion plan.
+              {copies() ? " Copies at other storage targets stay until then, and" : ""} copies that someone already downloaded cannot be erased.
+            </p>
+          </Dialog>
+        )}
+      </Show>
+    </Page>
+  );
+}
+
+// -- devices -----------------------------------------------------------------------------------
+
+interface DeviceRow { device: string; label: string | null; state: string; capabilities: string; lastSeen: number | null; thisDevice: boolean }
+interface Ask { request: string; platform: string; device: string; capabilities: string; expiresAt: number }
+
+const CAN: Record<string, string> = { read: "read", contribute: "add and change files", manage: "own the vault", derive: "make previews", verify: "verify files" };
+const can = (c: string) => c.split(",").map((x) => CAN[x] ?? x).join(", ");
+
+function Approve(p: { ask: Ask; onClose: () => void }) {
+  const [code, setCode] = createSignal("");
+  const [label, setLabel] = createSignal("");
+  const [error, setError] = createSignal("");
+  const [busy, setBusy] = createSignal(false);
+  return (
+    <Dialog title="Approve a new device" onClose={p.onClose}>
+      <form class="section" onSubmit={async (e) => {
+        e.preventDefault();
+        setBusy(true);
+        setError("");
+        try {
+          await core.call("approvePairing", { request: p.ask.request, code: code(), label: label().trim() });
+          setEpoch((n) => n + 1);
+          say(`${label().trim()} may now open this vault.`);
+          p.onClose();
+        } catch (x) {
+          setError(plain(x));
+        }
+        setBusy(false);
+      }}>
+        <p>Look at the new device and type the code that it shows. If you did not start this yourself, reject the request.</p>
+        <label class="field">Code on the new device
+          <input class="input mono" autocomplete="off" spellcheck={false} value={code()} onInput={(e) => setCode(e.currentTarget.value.toUpperCase())} aria-invalid={!!error()} placeholder="XXXXX XXXXX XXXXX XXXXX" />
+        </label>
+        <label class="field">Name for the device
+          <input class="input" value={label()} onInput={(e) => setLabel(e.currentTarget.value)} />
+        </label>
+        <p class="dim">It will be able to {can(p.ask.capabilities)}. It can never approve devices or purge files.</p>
+        <Show when={error()}><p class="error" role="alert">{error()}</p></Show>
+        <footer>
+          <button type="button" class="btn" onClick={p.onClose}>Cancel</button>
+          <button class="btn primary" disabled={busy() || code().replace(/[^A-Z0-9]/g, "").length < 20 || !label().trim()}>{busy() ? "Approving" : "Approve"}</button>
+        </footer>
+      </form>
+    </Dialog>
+  );
+}
+
+export function Devices(p: { onMenu: () => void }) {
+  const [rows, { refetch }] = createResource(epoch, async () => (await core.call("devices")).devices as DeviceRow[]);
+  const [asks, asksCtl] = createResource(
+    () => vault()?.owner === true && epoch() + 1,
+    async () => (await core.call("pairings")).pairings as Ask[],
+  );
+  const timer = setInterval(() => vault()?.owner && !offline() && void asksCtl.refetch(), 4000);
+  onCleanup(() => clearInterval(timer));
+  const [approve, setApprove] = createSignal<Ask | null>(null);
+  const [revoke, setRevoke] = createSignal<DeviceRow | null>(null);
+  const [busy, setBusy] = createSignal(false);
+  const current = () => rows.latest?.filter((d) => d.state === "current" && (vault()?.owner || d.thisDevice)) ?? [];
+  const gone = () => (vault()?.owner ? (rows.latest?.filter((d) => d.state !== "current") ?? []) : []);
+  return (
+    <Page title="Devices" onMenu={p.onMenu}>
+      <Show when={asks.latest?.length}>
+        <section class="section">
+          <h3>Waiting for your approval</h3>
+          <ul class="table">
+            <For each={asks.latest}>
+              {(a) => (
+                <li class="line">
+                  <span class="grow">A new device ({a.platform})<br /><span class="small dim">Asks to {can(a.capabilities)}; the request ends {when(a.expiresAt * 1000)}</span></span>
+                  <button class="btn primary" onClick={() => setApprove(a)}>Type its code</button>
+                  <button class="btn" onClick={() => void attempt(async () => { await core.call("rejectPairing", { request: a.request }); void asksCtl.refetch(); say("The request was rejected."); })}>Reject</button>
+                </li>
+              )}
+            </For>
+          </ul>
+        </section>
+      </Show>
+      <section class="section">
+        <h3>{vault()?.owner ? "Devices of this vault" : "This device"}</h3>
+        <Show when={!rows.error} fallback={<><p class="error">{plain(rows.error)}</p><button class="btn" onClick={() => void refetch()}>Try again</button></>}>
+          <ul class="table">
+            <For each={current()}>
+              {(d) => (
+                <li class="line">
+                  <span class="grow">{d.label ?? d.device.slice(0, 8)}{d.thisDevice ? " (this browser)" : ""}<br /><span class="small dim">Can {can(d.capabilities)}. Last seen {d.lastSeen ? when(d.lastSeen * 1000) : "never"}</span></span>
+                  <Show when={vault()?.owner && !d.thisDevice}><button class="btn danger" disabled={offline()} onClick={() => setRevoke(d)}>Remove</button></Show>
+                </li>
+              )}
+            </For>
+          </ul>
+        </Show>
+        <p class="dim">{vault()?.owner ? "To add a device, open the drive on it and choose to join an existing vault. Its request then appears here." : "An owner device adds and removes devices."}</p>
+      </section>
+      <Show when={gone().length}>
+        <section class="section">
+          <h3>Removed</h3>
+          <ul class="table"><For each={gone()}>{(d) => <li class="line dim">{d.label ?? d.device.slice(0, 8)}</li>}</For></ul>
+        </section>
+      </Show>
+      <Show when={approve()} keyed>{(a) => <Approve ask={a} onClose={() => setApprove(null)} />}</Show>
+      <Show when={revoke()}>
+        {(d) => (
+          <Dialog title={`Remove ${d().label ?? "this device"}?`} alert onClose={() => setRevoke(null)} footer={
+            <>
+              <button class="btn" onClick={() => setRevoke(null)}>Keep it</button>
+              <button class="btn danger" disabled={busy()} onClick={async () => {
+                setBusy(true);
+                const x = d();
+                await attempt(async () => { await change("revokeDevice", { device: x.device }); say(`${x.label ?? "The device"} was removed.`); });
+                setBusy(false);
+                setRevoke(null);
+              }}>{busy() ? "Removing" : "Remove"}</button>
+            </>
+          }>
+            <p>The service refuses the device from now on, and previews that it made are no longer shown.</p>
+            <p class="dim">It keeps what it already downloaded and the keys it already had. If it was stolen while unlocked, assume that its owner could read what the vault held until now.</p>
+          </Dialog>
+        )}
+      </Show>
+    </Page>
+  );
+}
+
+// -- storage: copies and deletion ------------------------------------------------------------------
+
+export function Storage(p: { onMenu: () => void }) {
+  const [plans, { refetch }] = createResource(epoch, () => core.call("plans"));
+  void loadCoverage();
+  const ROLE: Record<string, string> = { primary: "Primary", root: "Recovery root", replica: "Copy" };
+  return (
+    <Page title="Storage and copies" onMenu={p.onMenu}>
+      <section class="section">
+        <h3>Where the vault is stored</h3>
+        <ul class="table">
+          <For each={coverage()?.targets}>
+            {(t) => (
+              <li class="line">
+                <span class="grow">
+                  {t.targetId} <span class="dim">({ROLE[t.role] ?? t.role}, {t.kind})</span><br />
+                  <span class="small" classList={{ dim: !t.lastError, stalled: !!t.lastError }}>
+                    {t.lag ? `${plural(t.lag, "revision")} behind, ${size(t.pendingBytes)} to copy` : `Holds everything up to revision ${t.covered}`}
+                    {t.lastError ? `. ${t.lastError}` : ""}
+                  </span><br />
+                  <span class="small dim">
+                    {t.confirmed ? `A device confirmed it up to revision ${t.confirmed.number}, ${when(t.confirmed.at * 1000)}` : "Not confirmed by a device yet; this is what the service says"}
+                  </span>
+                </span>
+              </li>
+            )}
+          </For>
+        </ul>
+        <Show when={coverage()?.targets.length === 1}>
+          <p>There is only one copy. If this storage is lost, the files are lost with it. Add a second storage target in the configuration of the service.</p>
+        </Show>
+        <p class="dim">A browser cannot read the storage without the service. The desktop client can check each copy through its own access.</p>
+      </section>
+      <section class="section">
+        <h3>Deletion plans</h3>
+        <p class="dim">Purged data is deleted only through a plan that an owner device signed, after a waiting period. The desktop client makes the plans.</p>
+        <Show when={plans.latest?.halted}>
+          <p class="stalled">{plans.latest.halted}. Cancel the plan to let deletion go on.</p>
+        </Show>
+        <Show when={plans.latest?.plans?.length} fallback={<p>No plan.</p>}>
+          <ul class="table">
+            <For each={plans.latest.plans}>
+              {(x: any) => (
+                <li class="line">
+                  <span class="grow">
+                    {x.state === "done" ? `Deleted ${plural(x.deleted, "object")}` : `${plural(x.report.delete.length, "object")}, ${size(x.report.bytes)}`} <span class="dim">({x.state})</span><br />
+                    <span class="small dim">{x.reason}; at revision {x.revision}{x.state === "pending" ? `; runs ${when(x.executeAfter * 1000)}` : ""}{x.report.waiting ? `; waits: ${x.report.waiting}` : ""}</span>
+                  </span>
+                  <Show when={["pending", "stale"].includes(x.state)}>
+                    <button class="btn" onClick={() => void attempt(async () => { await core.call("cancelPlan", { plan: x.planId }); void refetch(); say("The plan was canceled."); })}>Cancel</button>
+                  </Show>
+                </li>
+              )}
+            </For>
+          </ul>
+        </Show>
+      </section>
+    </Page>
+  );
+}
+
+// -- settings ------------------------------------------------------------------------------------------
+
+const KIT: Record<string, string> = {
+  created: "No kit was saved. If you lose this browser, the files are lost.",
+  "kit-exported": "A kit was saved but never tested.",
+  "recovery-ready": "The kit was reopened and restored a probe file from storage.",
+};
+
+export function Settings(p: { onMenu: () => void }) {
+  const [pass, setPass] = createSignal("");
+  const [error, setError] = createSignal("");
+  const [note, setNote] = createSignal("");
+  const [kitPass, setKitPass] = createSignal("");
+  const [removing, setRemoving] = createSignal(false);
+  const test = async (file: File | undefined) => {
+    if (!file) return;
+    setError("");
+    setNote("Restoring the probe with the kit");
+    try {
+      await core.call("verifyKit", { kit: await file.text(), ...(kitPass() ? { passphrase: kitPass() } : {}) });
+      setNote("The kit works.");
+      await change("refresh", {});
+    } catch (e) {
+      setNote("");
+      setError(plain(e));
+    }
+  };
+  return (
+    <Page title="Settings" onMenu={p.onMenu}>
+      <section class="section">
+        <h3>Recovery</h3>
+        <Show when={vault()?.owner} fallback={<p class="dim">The owner device keeps the recovery kit of this vault.</p>}>
+          <p>{KIT[vault()!.recovery]}</p>
+          <label class="field">Kit passphrase, if the kit has one
+            <input class="input" type="password" autocomplete="off" value={kitPass()} onInput={(e) => setKitPass(e.currentTarget.value)} />
+          </label>
+          <label class="field">Test a saved kit
+            <input class="input" type="file" accept=".txt,text/plain" onChange={(e) => void test(e.currentTarget.files?.[0])} />
+          </label>
+          <Show when={error()}><p class="error" role="alert">{error()}</p></Show>
+          <p role="status" class="dim">{note()}</p>
+          <p class="dim">For recovery without this service, keep the separately downloaded recovery reader with the kit. A web page can change; a program you already have cannot.</p>
+        </Show>
+      </section>
+      <section class="section">
+        <h3>Unlock</h3>
+        <form class="section" onSubmit={async (e) => {
+          e.preventDefault();
+          if (pass().length < 10) return void say("Use at least 10 characters.");
+          await attempt(async () => { await keepDevice(pass()); setPass(""); say("The unlock passphrase is changed."); });
+        }}>
+          <label class="field">New unlock passphrase
+            <input class="input" type="password" autocomplete="new-password" value={pass()} onInput={(e) => setPass(e.currentTarget.value)} />
+          </label>
+          <div><button class="btn" disabled={!pass()}>Change it</button></div>
+        </form>
+        <p class="dim">The vault locks when you choose Lock or close the tab.</p>
+        <div><button class="btn danger" onClick={() => setRemoving(true)}>Remove this device from the browser</button></div>
+      </section>
+      <section class="section">
+        <h3>About</h3>
+        <dl class="facts">
+          <dt>Vault</dt><dd class="mono">{vault()?.vaultId}</dd>
+          <dt>This device</dt><dd>{vault()?.label}</dd>
+          <dt>Verified history</dt><dd>Revision {vault()?.head}, {when((vault()?.verifiedAt ?? 0) * 1000)}</dd>
+          <dt>Freshness</dt><dd>{vault()?.witnesses ? `${plural(vault()!.witnesses, "witness key")} pinned` : "No witness: this browser notices when history goes back, but cannot prove that it is the newest"}</dd>
+          <dt>Protocol</dt><dd>Version 1, not externally reviewed. Keep another copy of files you cannot replace.</dd>
+        </dl>
+      </section>
+      <Show when={removing()}>
+        <Dialog title="Remove this device?" alert onClose={() => setRemoving(false)} footer={
+          <>
+            <button class="btn" onClick={() => setRemoving(false)}>Keep it</button>
+            <button class="btn danger" onClick={() => void forgetDevice()}>Remove it</button>
+          </>
+        }>
+          <p>This browser forgets its keys. To open the vault here again, you pair it from an owner device.</p>
+          <Show when={vault()?.owner}><p class="error">This browser owns the vault. Without another owner device or the recovery kit, nobody can open the files again.</p></Show>
+        </Dialog>
+      </Show>
+    </Page>
+  );
+}

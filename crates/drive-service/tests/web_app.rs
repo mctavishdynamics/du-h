@@ -1,0 +1,73 @@
+//! The browser client in a real Firefox against the service: the sign-in
+//! with PKCE, first launch with the kit test, transfers, previews,
+//! verified downloads, playback, versions, an interrupted upload and a
+//! second browser that pairs. The steps are in `web/app/test/e2e.mjs`.
+//! Needs DRIVE_TEST_DATABASE_URL, Firefox, FFmpeg and a build of web/app.
+
+mod common;
+
+use std::path::Path;
+use std::process::Command;
+
+use common::*;
+
+#[test]
+fn the_browser_client_works_end_to_end() {
+    let app = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../web/app");
+    let dist = app.join("dist");
+    if !dist.join("index.html").exists() || !app.join("node_modules/puppeteer-core").exists() {
+        eprintln!("skipped: web/app is not built");
+        return;
+    }
+    if !Path::new("/usr/bin/firefox").exists() || !Path::new("/usr/bin/ffmpeg").exists() {
+        eprintln!("skipped: Firefox or FFmpeg is missing");
+        return;
+    }
+    let web = format!(
+        "pairing_seconds = 120\n\n[web]\nroot = \"{}\"\nclient_id = \"drive-web\"\n",
+        dist.canonicalize().unwrap().display()
+    );
+    let Some(w) = World::configured("", &web) else {
+        eprintln!("skipped: DRIVE_TEST_DATABASE_URL is not set");
+        return;
+    };
+    let out = Command::new("node")
+        .arg(app.join("test/e2e.mjs"))
+        .arg(&w.service.url)
+        .arg(w.dir.path())
+        .output()
+        .unwrap();
+    let report = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    println!("{report}");
+    assert!(out.status.success(), "the browser steps failed, see above");
+    // What the browser sent holds no plaintext and no name.
+    let stored = every_stored_byte(&w.target);
+    for marker in [
+        &b"E2E-PLAINTEXT"[..],
+        b"report.txt",
+        b"Holiday",
+        b"photo.png",
+    ] {
+        assert!(
+            !contains(&stored, marker),
+            "{:?}",
+            String::from_utf8_lossy(marker)
+        );
+    }
+    // The kit that the browser saved restores with the reader alone.
+    let kit = std::fs::read_dir(w.dir.path().join("downloads"))
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .find(|p| p.to_string_lossy().contains("recovery-kit"))
+        .expect("the saved kit");
+    let restored = restore_all(&w, &kit);
+    assert_eq!(
+        std::fs::read(restored.join("Holiday/big.bin")).unwrap(),
+        std::fs::read(w.dir.path().join("files/big.bin")).unwrap()
+    );
+}

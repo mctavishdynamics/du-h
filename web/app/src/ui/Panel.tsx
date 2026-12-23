@@ -1,0 +1,197 @@
+// The preview panel and the version history of one file.
+
+import { createEffect, createResource, createSignal, For, on, onCleanup, Show } from "solid-js";
+import type { Entry } from "../core/types";
+import * as streams from "../core/streams";
+import { Dialog, evidence, Glyph, IconButton, State, Strip } from "./parts";
+import { Picture } from "./Files";
+import { attempt, change, checked, core, download, epoch, facts, key, offline, say, setChecked, vault, wantFacts } from "./store";
+import { plain, size, when } from "./format";
+
+const PLAYS = /\.(mp4|m4v|mov|webm|mkv|mp3|m4a|flac|ogg|opus|wav)$/i;
+
+function Player(p: { entry: Entry }) {
+  const [src, setSrc] = createSignal("");
+  const [error, setError] = createSignal("");
+  let release = () => {};
+  createEffect(
+    on(
+      () => p.entry.version,
+      async (version) => {
+        release();
+        setSrc("");
+        setError("");
+        const s = await attempt(() => streams.playable(core, p.entry.id, version!));
+        if (!s) return setError("This browser cannot play from the vault. Download the file to play it.");
+        release = s.release;
+        setSrc(s.url);
+      },
+    ),
+  );
+  onCleanup(() => release());
+  return (
+    <Show when={!error()} fallback={<p class="dim">{error()}</p>}>
+      <Show when={src()} fallback={<p class="dim">Opening</p>}>
+        <video
+          src={src()}
+          controls
+          preload="metadata"
+          aria-label={p.entry.name}
+          onError={() => setError("This browser cannot decode this format. The file is intact; download it to play it.")}
+        />
+      </Show>
+    </Show>
+  );
+}
+
+export function Panel(p: {
+  entry: Entry | null;
+  count: number;
+  writable: boolean;
+  onClose: () => void;
+  onVersions: () => void;
+  onRename: () => void;
+  onMove: () => void;
+  onTrash: () => void;
+}) {
+  const [state, setState] = createSignal("");
+  const [playing, setPlaying] = createSignal(false);
+  const [verifying, setVerifying] = createSignal(false);
+  createEffect(on(() => p.entry?.version, () => (setPlaying(false), setState(""))));
+  createEffect(() => p.entry && wantFacts([p.entry]));
+  const verify = async (e: Entry) => {
+    setVerifying(true);
+    try {
+      const r = await core.verify(e.id, e.version!);
+      setChecked(key(e), { at: r.at, ok: r.matches });
+      say(r.matches ? `${e.name} matches the digest of its source.` : `${e.name} does not match the digest of its source.`);
+    } catch (x) {
+      setChecked(key(e), { at: Date.now(), ok: false });
+      say(plain(x));
+    }
+    setVerifying(false);
+  };
+  return (
+    <aside class="panel" aria-label="Preview" onKeyDown={(e) => e.key === "Escape" && p.onClose()}>
+      <header>
+        <h3 class="cut grow">{p.entry?.name ?? "Preview"}</h3>
+        <Show when={p.entry?.kind === "file"}>
+          <Strip flags={evidence(p.entry!)} full />
+        </Show>
+        <IconButton icon="close" label="Close the preview" onClick={p.onClose} />
+      </header>
+      <Show when={p.entry} fallback={<State><p>{p.count ? `${p.count} items selected.` : "Select an item to see it here."}</p></State>}>
+        {(e) => (
+          <div class="scroll">
+            <Show when={e().kind === "file"} fallback={<p class="dim">A folder. Press Enter to open it.</p>}>
+              <div class="show">
+                <Show when={playing()} fallback={
+                  <Show when={e().media || PLAYS.test(e().name)} fallback={<p class="dim">This kind of file has no preview.</p>}>
+                    <Show when={state() === "ready" || state() === ""} fallback={
+                      <p class="dim">
+                        {state() === "failed" ? "The preview failed. The file itself is not affected."
+                          : e().media ? "Preview pending: waiting for a device that can make it. The file itself is complete." : ""}
+                      </p>
+                    }>
+                      <Picture entry={e()} role={e().media === "video-poster" ? "poster" : "preview"} onState={(s) => setState(s === "none" ? "none" : s)} />
+                    </Show>
+                  </Show>
+                }>
+                  <Player entry={e()} />
+                </Show>
+              </div>
+              <div class="actions">
+                <Show when={PLAYS.test(e().name)}>
+                  <button class="btn" onClick={() => setPlaying(!playing())}>{playing() ? "Stop" : "Play"}</button>
+                </Show>
+                <button class="btn" onClick={() => void download(e())}>Download</button>
+                <button class="btn" disabled={verifying() || offline()} onClick={() => void verify(e())}>{verifying() ? "Reading back" : "Verify now"}</button>
+                <button class="btn" onClick={p.onVersions}>{e().versions > 1 ? `${e().versions} versions` : "Versions"}</button>
+              </div>
+              <Show when={playing()}>
+                <p class="small dim">Playing the original. Every part is verified before the player gets it.</p>
+              </Show>
+              <dl class="facts">
+                <dt>Size</dt><dd>{size(facts[key(e())]?.size)}</dd>
+                <dt>Modified</dt><dd>{when(facts[key(e())]?.mtimeMs)}</dd>
+                <dt>Revision</dt><dd>{e().revision}</dd>
+              </dl>
+              <section class="section">
+                <h3>Evidence</h3>
+                <ul class="flags">
+                  <For each={evidence(e())}>
+                    {(f) => (
+                      <li>
+                        <span class="strip full"><Glyph flag={f} /></span>
+                        <span><b>{f.label}</b>{f.mark === "filled" ? "" : f.mark === "hollow" ? ": no" : `: ${f.mark}`}<br /><span class="dim">{f.text}</span></span>
+                      </li>
+                    )}
+                  </For>
+                </ul>
+              </section>
+            </Show>
+            <Show when={p.writable}>
+              <div class="actions">
+                <button class="btn" onClick={p.onRename}>Rename</button>
+                <button class="btn" onClick={p.onMove}>Move</button>
+                <button class="btn danger" onClick={p.onTrash}>Move to trash</button>
+              </div>
+            </Show>
+          </div>
+        )}
+      </Show>
+    </aside>
+  );
+}
+
+interface Version {
+  version: string;
+  revision: number;
+  at: number;
+  device: string;
+  size: number | null;
+  purged: boolean;
+  current: boolean;
+}
+
+export function Versions(p: { entry: Entry; onClose: () => void }) {
+  const [list, { refetch }] = createResource(epoch, async () => (await core.call("versions", { id: p.entry.id })).versions as Version[]);
+  const [busy, setBusy] = createSignal("");
+  const restore = async (v: Version) => {
+    setBusy(v.version);
+    await attempt(async () => {
+      await change("restoreItemVersion", { id: p.entry.id, version: v.version });
+      say(`The version of revision ${v.revision} is current again. The history is kept.`);
+    });
+    setBusy("");
+  };
+  return (
+    <Dialog title={`Versions of ${p.entry.name}`} onClose={p.onClose} wide footer={<button class="btn" onClick={p.onClose}>Close</button>}>
+      <Show when={!list.error} fallback={<><p class="error">{plain(list.error)}</p><button class="btn" onClick={() => void refetch()}>Try again</button></>}>
+        <ul class="table">
+          <For each={list.latest}>
+            {(v) => (
+              <li class="line">
+                <span class="grow">
+                  {when(v.at * 1000)}
+                  <br />
+                  <span class="small dim">Revision {v.revision} from {v.device}{v.purged ? ", purged" : v.size === null ? ", unreadable" : `, ${size(v.size)}`}</span>
+                </span>
+                <Show when={v.current}><b>Current</b></Show>
+                <Show when={checked[`${p.entry.id}/${v.version}`]?.ok}><span class="small dim">verified</span></Show>
+                <Show when={!v.purged}>
+                  <button class="btn" onClick={() => void download(p.entry, v.version)}>Download</button>
+                  <Show when={!v.current && vault()?.contribute}>
+                    <button class="btn" disabled={!!busy() || offline()} onClick={() => void restore(v)}>{busy() === v.version ? "Restoring" : "Make current"}</button>
+                  </Show>
+                </Show>
+              </li>
+            )}
+          </For>
+        </ul>
+        <Show when={list.latest?.length === 1}><p class="dim">Only the current version exists.</p></Show>
+        <p class="small dim">Making an older version current adds a revision. No version is lost.</p>
+      </Show>
+    </Dialog>
+  );
+}

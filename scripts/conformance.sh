@@ -3,6 +3,10 @@
 # Rust reader, the browser reader and the Go reader. The three do not
 # depend on each other and run at the same time.
 cd "$(dirname "$0")/.." || exit 1
+# The browser client is part of the Rust suite's end-to-end test.
+if [ -d web/app/node_modules ]; then
+  web/build.sh -q && (cd web/app && npm run --silent build) >/dev/null || exit 1
+fi
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 scripts/test-parallel.sh >"$tmp/rust" 2>&1 &

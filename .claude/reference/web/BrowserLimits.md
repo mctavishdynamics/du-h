@@ -11,6 +11,7 @@ What a browser cannot promise, what the user sees when it fails, and how a trans
 - Renewed permission may be needed to read a file again.
 - Codecs and containers vary; unsupported media uploads still complete and wait for a capable device.
 - Memory is limited; buffers and decoded media have strict budgets, and under pressure the client lowers concurrency and drops caches first.
+- A browser seals segments of 8 MiB, smaller than a desktop, because it holds several in memory at once. The size is an author default.
 - Browser storage is never the only copy of a key.
 
 ## Handoff

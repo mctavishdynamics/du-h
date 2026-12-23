@@ -15,7 +15,6 @@
     "@zag-js/dialog": "1.49.5",
     "@zag-js/menu": "1.49.5",
     "@zag-js/solid": "1.49.5",
-    "@zag-js/toast": "1.49.5",
     "solid-js": "1.9.21"
   },
   "devDependencies": {
