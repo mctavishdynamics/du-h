@@ -1,7 +1,8 @@
 # The sign-in provider of try.sh: one account, owner@example.org with the
 # password "password". It is reachable from this computer only.
 issuer: http://dex.localhost:5556/dex
-storage: { type: memory }
+# On a volume, so that a restart signs nobody out.
+storage: { type: sqlite3, config: { file: /var/dex/dex.db } }
 web: { http: 0.0.0.0:5556 }
 oauth2: { skipApprovalScreen: true }
 enablePasswordDB: true

@@ -16,6 +16,16 @@ Members of the `docker` group have the power of root on the computer. Without th
 last line, put `sudo` before the commands below. After a kernel update, reboot first:
 Docker needs modules that the old running kernel can no longer load.
 
+A firewall that forwards nothing keeps containers off the internet, and a real
+installation needs it for the sign-in provider and storage. With nftables, allow it in
+the `forward` chain; this opens nothing to the outside:
+
+```
+ct state {established, related} accept
+iifname "docker0" accept
+iifname "br-*" accept
+```
+
 ## Try it on this computer
 
 ```sh
@@ -24,7 +34,12 @@ deploy/try.sh down     # stop it; `down -v` also deletes its data
 ```
 
 It brings a sign-in provider of its own (Dex) and is reachable from this computer
-only.
+only. When this computer is a server, open a tunnel from your own computer and then
+use the same address there:
+
+```sh
+ssh -L 8088:127.0.0.1:8088 -L 5556:127.0.0.1:5556 <server>
+```
 
 ## The service
 
@@ -58,7 +73,7 @@ PostgreSQL is an index. Losing it never loses content: with the recovery kit and
 objects, `drive-recover` restores every version. The image holds the reader too:
 
 ```sh
-docker run --rm -v drive_objects:/objects:ro -v "$PWD":/work --entrypoint drive-recover \
+docker run --rm --network none --user "$(id -u):$(id -g)" -v drive_objects:/objects:ro -v "$PWD":/work --entrypoint drive-recover \
   drive-service restore --key-file /work/kit.txt --source /objects --output /work/restored
 ```
 

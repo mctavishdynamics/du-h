@@ -3,6 +3,9 @@ services:
   caddy:
     ports: !override ["127.0.0.1:8088:8088"]
   service:
+    # The build downloads over the connection of the computer itself, so
+    # that it also works where a firewall forwards nothing for containers.
+    build: { network: host }
     volumes:
       - ./try/service.toml:/etc/drive/service.toml:ro
     depends_on:
@@ -13,11 +16,15 @@ services:
     command: ["dex", "serve", "/etc/dex/config.yaml"]
     volumes:
       - ./try/dex.yaml:/etc/dex/config.yaml:ro
+      - dex:/var/dex
     ports: ["127.0.0.1:5556:5556"]
     networks:
       # One address for the browser and for the service: browsers send
       # every name below localhost to this computer.
       front: { aliases: [dex.localhost] }
+
+volumes:
+  dex:
 
 secrets:
   database-password: { file: ./try/secrets/database-password }
