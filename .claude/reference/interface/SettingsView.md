@@ -16,8 +16,8 @@ Opened from the sidebar.
 
 ```
 vault: The name of the vault, for an owner device.
-recovery: Kit status, epochs and coverage of [RecoveryKeyRotation](../keys/RecoveryKeyRotation.md#recovery-key-rotation), export a new kit, test a kit offline, renew the storage locations of a saved kit, last recovery drill.
-unlock: The policy of [LockAndUnlock](../keys/LockAndUnlock.md#lock-and-unlock), background transfers. A new passphrase is typed twice.
+recovery: Kit status, epochs and coverage of [RecoveryKeyRotation](../keys/RecoveryKeyRotation.md#recovery-key-rotation), export a new kit, test a kit offline, renew the storage locations of a saved kit, last recovery drill. The status of the kit is the standing of the surface. A kit file that has a passphrase asks for it once the file is chosen, and no other file does.
+unlock: The policy of [LockAndUnlock](../keys/LockAndUnlock.md#lock-and-unlock), background transfers. A new passphrase is typed twice, in its own dialog.
 transfers: Bandwidth limit, worker count within bounds.
 caches: Size and budget of derivative caches, clear.
 independentAccess: The read path and checks of [DeploymentProfiles](../deployment/DeploymentProfiles.md#deployment-profiles).
@@ -28,7 +28,7 @@ about: Versions, protocol version, and the review status of the protocol.
 
 ## Placement
 
-- The sections form one column with a heading each, in the order above. Recovery, unlock and transfers come first, because an owner uses them. Caches, independent access and witnesses follow under one heading, Advanced, in the same column, so they add no level.
+- The sections form one column with a heading each, in the order above. The standing of recovery opens the view for an owner device. Recovery, unlock and transfers come first, because an owner uses them. Caches, independent access and witnesses follow under one heading, Advanced, in the same column, so they add no level.
 - Worker count sits below the bandwidth limit as a secondary field.
 - A problem in any section, such as a failed access check or a witness disagreement, also shows as a banner at the top of the view with its cause and the action that resolves it.
 

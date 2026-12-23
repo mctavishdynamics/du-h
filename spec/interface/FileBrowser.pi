@@ -11,8 +11,8 @@ export anchor FileBrowser extends Surface:
     entry: An unlocked vault is open.
     layout:
         - A sidebar with vaults, the folder tree, transfers and trash at the
-            top, and devices and settings at its foot, which an owner opens
-            rarely; a recovery marker sits on a vault until its kit is verified.
+            top, and storage, devices, settings and lock at its foot, which an
+            owner opens rarely; a recovery marker sits on a vault until its kit is verified.
         - A top bar with breadcrumbs, then upload, new folder and search. The
             view toggle and the filter, used less often, sit at its right end as
             quieter icon buttons with labels for assistive technology and

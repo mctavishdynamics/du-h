@@ -14,7 +14,7 @@ An unlocked vault is open.
 
 ## Layout
 
-- A sidebar with vaults, the folder tree, transfers and trash at the top, and devices and settings at its foot, which an owner opens rarely; a recovery marker sits on a vault until its kit is verified.
+- A sidebar with vaults, the folder tree, transfers and trash at the top, and storage, devices, settings and lock at its foot, which an owner opens rarely; a recovery marker sits on a vault until its kit is verified.
 - A top bar with breadcrumbs, then upload, new folder and search. The view toggle and the filter, used less often, sit at its right end as quieter icon buttons with labels for assistive technology and tooltips.
 - The content area in grid or list; the [PreviewPanel](./PreviewPanel.md#preview-panel) opens at the side.
 - The columns of the list sort by name, size and modified time, up or down. Folders come first. A small picture takes the same place as an icon, so that names start on one line.

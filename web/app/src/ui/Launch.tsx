@@ -4,11 +4,34 @@
 import { createSignal, For, Match, onCleanup, Show, Switch, type JSX, type ParentProps } from "solid-js";
 import { device } from "../core/device";
 import { core, enter, forgetDevice, keepDevice, keepMark, phase, problem, say, signIn, start, unlock, vaults, config } from "./store";
+import { KitFile } from "./Kit";
+import { Icon, Secret } from "./parts";
 import { plain, save } from "./format";
+
+/** The product and the server, on every page before the vault opens. */
+function Brand() {
+  return (
+    <div class="brand">
+      <Icon name="vault" />
+      <b>Drive</b>
+      <span class="dim">{location.host}</span>
+    </div>
+  );
+}
+
+/** A name for this browser that its owner recognizes in a list. */
+function guess() {
+  const ua = navigator.userAgent;
+  const find = (list: [RegExp, string][]) => list.find(([r]) => r.test(ua))?.[1];
+  const app = find([[/Edg/, "Edge"], [/Firefox|FxiOS/, "Firefox"], [/OPR/, "Opera"], [/Chrome|CriOS/, "Chrome"], [/Safari/, "Safari"]]) ?? "Browser";
+  const os = find([[/iPhone/, "iPhone"], [/iPad/, "iPad"], [/Android/, "Android"], [/Windows/, "Windows"], [/Mac OS X/, "Mac"], [/CrOS/, "Chromebook"], [/Linux/, "Linux"]]);
+  return os ? `${app} on ${os}` : app;
+}
 
 function Card(p: ParentProps<{ title: string; step?: number; of?: number }>) {
   return (
     <main class="gate">
+      <Brand />
       <div class="card">
         <Show when={p.of}>
           <div class="steps" aria-label={`Step ${p.step} of ${p.of}`} role="img">
@@ -37,19 +60,19 @@ function Passphrase(p: { onDone: (pass: string) => Promise<void>; button: string
   const [a, setA] = createSignal("");
   const [b, setB] = createSignal("");
   const [busy, setBusy] = createSignal(false);
-  const [error, setError] = createSignal("");
+  const [error, setError] = createSignal({ first: "", second: "" });
   return (
     <form
       class="section"
       onSubmit={async (e) => {
         e.preventDefault();
-        if (a().length < 10) return setError("Use at least 10 characters.");
-        if (a() !== b()) return setError("The two entries differ.");
+        if (a().length < 10) return setError({ first: "Use at least 10 characters.", second: "" });
+        if (a() !== b()) return setError({ first: "", second: "The two entries differ." });
         setBusy(true);
         try {
           await p.onDone(a());
         } catch (x) {
-          setError(plain(x));
+          setError({ first: "", second: plain(x) });
           setBusy(false);
         }
       }}
@@ -59,18 +82,13 @@ function Passphrase(p: { onDone: (pass: string) => Promise<void>; button: string
         This passphrase protects the device keys in this browser. It never leaves the browser and is not your account
         password. {p.forgotten}
       </p>
-      <label class="field">
-        Unlock passphrase, at least 10 characters
-        <input class="input" type="password" autocomplete="new-password" value={a()} onInput={(e) => setA(e.currentTarget.value)} autofocus />
-      </label>
-      <label class="field">
-        Repeat it
-        <input class="input" type="password" autocomplete="new-password" value={b()} onInput={(e) => setB(e.currentTarget.value)} />
-      </label>
-      <Failure text={error()} />
-      <button class="btn primary" disabled={busy()}>
-        {busy() ? "Protecting keys" : p.button}
-      </button>
+      <Secret label="Unlock passphrase, at least 10 characters" autocomplete="new-password" value={a()} onInput={setA} error={error().first} autofocus />
+      <Secret label="Repeat it" autocomplete="new-password" value={b()} onInput={setB} error={error().second} />
+      <div class="actions">
+        <button class="btn primary" disabled={busy()}>
+          {busy() ? "Protecting the keys…" : p.button}
+        </button>
+      </div>
     </form>
   );
 }
@@ -78,7 +96,7 @@ function Passphrase(p: { onDone: (pass: string) => Promise<void>; button: string
 const SEES = [
   ["Sees", "Your account, device identifiers and addresses, when you connect, and how much you store in pieces of which size."],
   ["Never sees", "File names, folder names, content, previews, checksums of your files, or any key."],
-  ["Can do", "Withhold or delete data. It cannot read it or change it unnoticed, and a second copy protects you from loss."],
+  ["Can do", "Withhold or delete data. It cannot read it or change it unnoticed, and a second copy on other storage protects you from loss."],
 ];
 
 type Step = "choose" | "sees" | "pass" | "kit" | "test" | "join" | "joinpass";
@@ -86,10 +104,10 @@ type Step = "choose" | "sees" | "pass" | "kit" | "test" | "join" | "joinpass";
 export function Setup(p: { at?: Step }) {
   const [step, setStep] = createSignal<Step>(p.at ?? "choose");
   const [name, setName] = createSignal("My files");
-  const [label, setLabel] = createSignal(`Browser on ${navigator.platform || "this computer"}`);
+  const [label, setLabel] = createSignal(guess());
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal("");
-  const [saved, setSaved] = createSignal(false);
+  const [saved, setSaved] = createSignal("");
   const [kitPass, setKitPass] = createSignal("");
   const [protect, setProtect] = createSignal(false);
   const [pairing, setPairing] = createSignal<{ fingerprint: string; expiresAt: number } | null>(null);
@@ -168,7 +186,7 @@ export function Setup(p: { at?: Step }) {
         </Card>
       </Match>
       <Match when={step() === "sees"}>
-        <Card title="What the operator sees" step={1} of={4}>
+        <Card title="What this server sees" step={1} of={4}>
           <ul class="see">
             <For each={SEES}>
               {([k, v]) => (
@@ -216,8 +234,9 @@ export function Setup(p: { at?: Step }) {
       <Match when={step() === "kit"}>
         <Card title="Save the recovery kit" step={3} of={4}>
           <p>
-            The kit is one text file. With it and a copy of the storage, anyone can read every file; without it and
-            without an enrolled device, nobody can, not the operator and not support.
+            The kit is one text file. It opens the vault when all your devices are gone. Without it and
+            without a device, nobody can restore your files, not the operator and not support. Whoever has it can read
+            them, so keep it like a key.
           </p>
           <label class="check">
             <input type="checkbox" checked={protect()} onChange={(e) => setProtect(e.currentTarget.checked)} />
@@ -227,12 +246,12 @@ export function Setup(p: { at?: Step }) {
             </span>
           </label>
           <Show when={protect()}>
-            <label class="field">
-              Kit passphrase
-              <input class="input" type="password" autocomplete="off" value={kitPass()} onInput={(e) => setKitPass(e.currentTarget.value)} />
-            </label>
+            <Secret label="Kit passphrase, at least 8 characters" autocomplete="off" value={kitPass()} onInput={setKitPass} />
           </Show>
           <Failure text={error()} />
+          <Show when={saved()}>
+            <p role="status">The kit is in the downloads of this browser, as <span class="mono file-name">{saved()}</span>. Move it to a safe place, then go on.</p>
+          </Show>
           <div class="actions">
             <button
               class="btn"
@@ -242,15 +261,16 @@ export function Setup(p: { at?: Step }) {
                 void run(async () => {
                   const k = await core.call("exportKit", protect() ? { passphrase: kitPass() } : {});
                   const v = await core.call("vault");
-                  save(`drive-recovery-kit-${v.vaultId.slice(0, 8)}.txt`, k.text);
+                  const file = `drive-recovery-kit-${v.vaultId.slice(0, 8)}.txt`;
+                  save(file, k.text);
                   await keepMark();
-                  setSaved(true);
+                  setSaved(file);
                 })
               }
             >
-              {busy() ? "Preparing" : saved() ? "Save it again" : "Save the kit"}
+              {busy() ? "Preparing…" : saved() ? "Save it again" : "Save the kit"}
             </button>
-            <button class="btn" classList={{ primary: saved() }} disabled={busy() || !saved()} onClick={() => (setError(""), setStep("test"))}>
+            <button class="btn" classList={{ primary: !!saved() }} disabled={busy() || !saved()} onClick={() => (setError(""), setStep("test"))}>
               Continue
             </button>
             <Show when={!saved()}>
@@ -267,34 +287,19 @@ export function Setup(p: { at?: Step }) {
             Choose the kit from where you saved it. This browser then restores a small test file from storage with the
             kit alone. Keep a second copy of the kit somewhere else.
           </p>
-          <label class="field">
-            The saved kit
-            <input
-              class="input"
-              type="file"
-              accept=".txt,text/plain"
-              onChange={(e) => {
-                const f = e.currentTarget.files?.[0];
-                if (!f || busy()) return;
-                void run(async () => {
-                  await core.call("verifyKit", {
-                    kit: await f.text(),
-                    ...(protect() ? { passphrase: kitPass() } : {}),
-                  });
-                  await enter();
-                  say("The kit works. Your vault is ready.");
-                });
-              }}
-            />
-          </label>
           <Failure text={error()} />
-          <p role="status" class="dim">{busy() ? "Restoring a test file with the kit" : ""}</p>
           <div class="actions">
+            <KitFile label="Choose the saved kit" busy="Restoring a test file…" primary known={protect() ? kitPass() : undefined} onError={setError}
+              use={async (kit, passphrase) => {
+                await core.call("verifyKit", { kit, ...(passphrase ? { passphrase } : {}) });
+                await enter();
+                say("The kit works. Your vault is ready.");
+              }} />
             <button class="btn" onClick={() => setStep("kit")}>
               Back
             </button>
             <button class="btn quiet" onClick={() => void enter()}>
-              Later: the kit stays untested
+              Test it later
             </button>
           </div>
         </Card>
@@ -304,12 +309,7 @@ export function Setup(p: { at?: Step }) {
           <Show
             when={pairing()}
             fallback={
-              <>
-                <Failure text={error()} />
-                <button class="btn primary" onClick={() => void join()}>
-                  Ask again
-                </button>
-              </>
+<Failure text={error()} />
             }
           >
             <p>On a device that owns the vault, open Devices and enter this code there.</p>
@@ -318,16 +318,16 @@ export function Setup(p: { at?: Step }) {
             </div>
             <p class="dim">
               The code proves that the service did not put another key in between, so copy it only from this screen.
-              Waiting for the owner device.
             </p>
-            <button class="btn primary" onClick={() => void copyCode()}>
-              {copied() ? "Copied" : "Copy the code"}
-            </button>
+            <p class="waiting-for" role="status">Waiting for the owner device…</p>
             <Failure text={error()} />
           </Show>
-          <button class="btn quiet" onClick={() => (clearInterval(poll), setPairing(null), setStep("choose"))}>
-            Cancel
-          </button>
+          <div class="actions">
+            <Show when={pairing()} fallback={<button class="btn primary" onClick={() => void join()}>Ask again</button>}>
+              <button class="btn primary" onClick={() => void copyCode()}>{copied() ? "Copied" : "Copy the code"}</button>
+            </Show>
+            <button class="btn" onClick={() => (clearInterval(poll), setPairing(null), setStep("choose"))}>Cancel</button>
+          </div>
         </Card>
       </Match>
       <Match when={step() === "joinpass"}>
@@ -359,6 +359,7 @@ export function Unlock() {
         class="section"
         onSubmit={async (e) => {
           e.preventDefault();
+          if (!pass()) return void setError("Type the passphrase.");
           setBusy(true);
           setError("");
           try {
@@ -370,30 +371,27 @@ export function Unlock() {
           setBusy(false);
         }}
       >
-        <label class="field">
-          Unlock passphrase{label() ? ` for ${label()}` : ""}
-          <input class="input" type="password" autocomplete="current-password" autofocus value={pass()} onInput={(e) => setPass(e.currentTarget.value)} aria-invalid={!!error()} />
-        </label>
-        <Failure text={error()} />
-        <button class="btn primary" disabled={busy() || !pass()}>
-          {busy() ? "Unlocking" : "Unlock"}
-        </button>
-      </form>
-      <Show
-        when={forget()}
-        fallback={
-          <button class="btn quiet" onClick={() => setForget(true)}>
-            I forgot the passphrase
+        <Secret label={`Unlock passphrase${label() ? ` for ${label()}` : ""}`} autocomplete="current-password" value={pass()} onInput={setPass} error={error()} autofocus />
+        <div class="actions">
+          <button class="btn primary" disabled={busy()}>
+            {busy() ? "Unlocking…" : "Unlock"}
           </button>
-        }
-      >
+          <Show when={!forget()}>
+            <button type="button" class="btn quiet" onClick={() => setForget(true)}>
+              I forgot the passphrase
+            </button>
+          </Show>
+        </div>
+      </form>
+      <Show when={forget()}>
         <p>
           Remove this device from the browser and pair it again from an owner device. If this browser is your only
           device, keep it: without another device or the recovery kit, the files are lost.
         </p>
-        <button class="btn danger" onClick={() => void forgetDevice()}>
-          Remove this device from the browser
-        </button>
+        <div class="actions">
+          <button class="btn" onClick={() => setForget(false)}>Keep it</button>
+          <button class="btn danger" onClick={() => void forgetDevice()}>Remove this device from the browser</button>
+        </div>
       </Show>
     </Card>
   );
@@ -404,20 +402,19 @@ export function Launch() {
     <Switch>
       <Match when={phase() === "loading"}>
         <main class="gate" aria-busy="true">
-          <p class="dim">Opening</p>
+          <Brand />
+          <p class="dim" role="status">Opening…</p>
         </main>
       </Match>
       <Match when={phase() === "unreachable"}>
         <Card title="The service is unreachable">
           <p class="dim">No answer from {location.host}. Your files are not affected.</p>
-          <button class="btn primary" onClick={() => void start()}>
-            Try again
-          </button>
+          <div class="actions"><button class="btn primary" onClick={() => void start()}>Try again</button></div>
         </Card>
       </Match>
       <Match when={phase() === "signin"}>
         <Card title="Sign in">
-          <p class="dim">
+          <p>
             Private storage for your files. Only your own devices can read them; this server cannot.
           </p>
           <p class="dim">
@@ -425,9 +422,7 @@ export function Launch() {
             does not unlock your files.
           </p>
           <Failure text={problem()} />
-          <button class="btn primary" onClick={() => void signIn()}>
-            Sign in
-          </button>
+          <div class="actions"><button class="btn primary" onClick={() => void signIn()}>Sign in</button></div>
         </Card>
       </Match>
       <Match when={phase() === "setup"}>

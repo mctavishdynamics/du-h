@@ -55,6 +55,8 @@ export const [limit, setLimit] = createSignal(0);
 export const [vaults, setVaults] = createSignal(0);
 /** Whether this browser still holds the kit, because it is not tested. */
 export const [kitKept, setKitKept] = createSignal(false);
+/** Why the state of the copies could not be read. */
+export const [coverageError, setCoverageError] = createSignal("");
 /** Counts changes of the vault, for surfaces that load by themselves. */
 export const [epoch, setEpoch] = createSignal(0);
 
@@ -187,6 +189,7 @@ export async function enter() {
     setView("files");
     setPhase("open");
   });
+  history.replaceState(here(), "");
   setInterrupted((await savedUploads.list()).filter((u) => u.vaultId === v.vaultId));
   await Promise.all([loadFolder(), loadCoverage()]);
   await keepMark().catch(() => {});
@@ -267,7 +270,37 @@ async function readFolder(id: string) {
   }
 }
 
+// -- Back and Forward: the history of the browser holds the surface and the
+// random identifier of a folder, and no name.
+
+interface Place {
+  view: View;
+  folder: string;
+}
+const here = (): Place => ({ view: view(), folder: folderId() });
+const same = (s: Place | null) => s?.view === view() && s.folder === folderId();
+function went() {
+  if (!same(history.state)) history.pushState(here(), "");
+}
+addEventListener("popstate", (e: PopStateEvent) => {
+  const to = e.state as Place | null;
+  if (phase() !== "open" || !to?.view || same(to)) return;
+  if (to.folder !== folderId()) void showFolder(to.folder);
+  setView(to.view);
+});
+
+export function go(to: View) {
+  setView(to);
+  went();
+}
+
 export function openFolder(id: string) {
+  const done = showFolder(id);
+  went();
+  return done;
+}
+
+function showFolder(id: string) {
   batch(() => {
     setView("files");
     setFolderId(id);
@@ -312,8 +345,10 @@ export const key = (e: { id: string; version: string | null }) => `${e.id}/${e.v
 export async function loadCoverage() {
   try {
     setCoverage(await core.call("coverage"));
+    setCoverageError("");
   } catch (e) {
     note(e);
+    setCoverageError(plain(e));
   }
 }
 

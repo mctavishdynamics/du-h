@@ -142,6 +142,17 @@ accessibility findings are fixed in the code, with tests in
 - **The right-click menu of the web app opened outside the window**, so nobody could see it. The walkthrough above missed this.
 - Two light-theme colours were too pale on a tinted surface: 3.6 to 1 for the warning colour and 4.1 to 1 for the red, where AA asks for 4.5. The dark theme passes.
 
+A design review of both apps followed. What it changed:
+
+- **Settings and Storage open with their one important fact**, beside its evidence mark: whether the recovery kit works, and how many places hold the vault.
+- **Nothing says "empty" or "none" before it was read.** Trash, devices, copies, deletion plans and versions show that they load, or why they failed.
+- **Back and Forward work.** Back used to leave the page, which locks the vault.
+- The kit asks for a passphrase only when the chosen file has one, and the same file can be chosen again after a failed test.
+- Transfers are grouped by what needs the owner; only what moves has a bar, and a reason is never cut off.
+- Errors stand beside their field. Passphrases can be shown while typing.
+- The sidebar of both apps has the folders, transfers and trash at the top. The desktop app got the folder tree.
+- Every page before the vault opens names the product and the server.
+
 Still open:
 
 - A vault that lost its kit under the earlier version cannot get a new one. Settings now says so and what to do. The remedy is the recovery key rotation.

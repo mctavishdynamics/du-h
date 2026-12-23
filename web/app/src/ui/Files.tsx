@@ -3,7 +3,7 @@
 
 import { createEffect, createMemo, createSignal, For, on, onCleanup, onMount, Show } from "solid-js";
 import type { Collision, Entry } from "../core/types";
-import { coarse, evidence, Icon, IconButton, Menu, State, roomy, Strip, worst, Dialog, type Choice } from "./parts";
+import { coarse, covering, evidence, Icon, IconButton, Menu, State, roomy, Strip, worst, Dialog, type Choice } from "./parts";
 import { Panel, Versions } from "./Panel";
 import {
   attempt, change, core, download, edit, edited, enqueue, epoch, facts, folder, folderError, folderId, jobs, key, loadFolder,
@@ -180,11 +180,9 @@ function CollisionDialog(p: { clash: Clash; left: number; onChoice: (c: "skip" |
           </Show>
         </dd>
       </dl>
-      <p class="dim">
-        {p.clash.state === "identical"
-          ? "The names are the same."
-          : "The names differ only in case or in how accents are written. Some systems cannot keep both in one folder."}
-      </p>
+      <Show when={p.clash.state !== "identical"}>
+        <p class="dim">The names differ only in case or in how accents are written. Some systems cannot keep both in one folder.</p>
+      </Show>
       <Show when={p.left > 0}>
         <label class="check">
           <input type="checkbox" checked={all()} onChange={(e) => setAll(e.currentTarget.checked)} />
@@ -271,6 +269,8 @@ export function Files(p: { onMenu: () => void }) {
       return down ? -o : o;
     });
   });
+  /** An empty folder has its own upload button, the only primary one. */
+  const bare = () => writable() && !!folder() && !entries().length && !found() && !filter();
   const picked = () => entries().filter((e) => selected().has(e.id));
   const one = () => (picked().length === 1 ? picked()[0] : null);
 
@@ -359,6 +359,14 @@ export function Files(p: { onMenu: () => void }) {
 
   // -- actions ---------------------------------------------------------------------
   const writable = () => !!vault()?.contribute && !offline();
+  // Over the list, the preview is a place of its own: Back closes it.
+  createEffect(on(panel, (open) => {
+    if (open && covering()) history.pushState({ ...history.state, panel: true }, "");
+    else if (!open && history.state?.panel) history.back();
+  }, { defer: true }));
+  const back = () => panel() && !history.state?.panel && setPanel(false);
+  addEventListener("popstate", back);
+  onCleanup(() => removeEventListener("popstate", back));
   const open = (e: Entry) => {
     if (e.kind === "folder") void openFolder(e.id);
     else {
@@ -698,7 +706,7 @@ export function Files(p: { onMenu: () => void }) {
           items={[{ id: "files", label: "Files", icon: "file" }, { id: "folder", label: "A folder", icon: "folder" }]}
           onSelect={(id) => (id === "files" ? pick : pickFolder).click()}
           trigger={(t) => (
-            <button {...t} class="btn primary" aria-label="Upload" disabled={!writable()} title={writable() ? undefined : offline() ? "The service is unreachable" : "This device may not add files"}>
+            <button {...t} class="btn" classList={{ primary: !bare() }} aria-label="Upload" disabled={!writable()} title={writable() ? undefined : offline() ? "The service is unreachable" : "This device may not add files"}>
               <Icon name="upload" />
               <span class="label-wide">Upload</span>
             </button>
@@ -763,13 +771,14 @@ export function Files(p: { onMenu: () => void }) {
             </State>
           }>
             <Show when={folder()} fallback={
-              <For each={Array.from({ length: 8 })}>{() => <div class="line cols"><div class="skeleton" /><div /><div /><div /></div>}</For>
+              <For each={Array.from({ length: 8 })}>{() => <div class="cols waiting"><div class="skeleton" /><div /><div /><div /></div>}</For>
             }>
               <Show when={entries().length} fallback={
                 <State>
                   <Show when={found() || filter()} fallback={
                     <>
-                      <p>{coarse() ? "This folder is empty." : "This folder is empty. Drop files here, or:"}</p>
+                      <h2>This folder is empty</h2>
+                      <p>{!writable() ? "Files that are added to it show here." : coarse() ? "Files are encrypted on this device before they are sent." : "Drop files anywhere here. They are encrypted on this device before they are sent."}</p>
                       <Show when={writable()}>
                         <div class="actions">
                           <button class="btn primary" onClick={() => pick.click()}>Upload files</button>
@@ -778,7 +787,9 @@ export function Files(p: { onMenu: () => void }) {
                       </Show>
                     </>
                   }>
-                    <p>No name matches.</p>
+                    <h2>No name matches</h2>
+                    <p>{found() ? "The search looks at names in the whole vault, not inside files." : "The filter looks at names in this folder."}</p>
+                    <button class="btn" onClick={() => (setQuery(""), setFilter(""))}>{found() ? "Clear the search" : "Clear the filter"}</button>
                   </Show>
                 </State>
               }>

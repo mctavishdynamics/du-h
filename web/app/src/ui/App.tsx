@@ -6,8 +6,8 @@ import { Launch } from "./Launch";
 import { Devices, Settings, Storage, Transfers, Trash } from "./Pages";
 import { Icon } from "./parts";
 import {
-  active, core, coverage, epoch, expired, folderId, interrupted, jobs, lock, offline, openFolder, phase, refresh,
-  refreshedAt, security, setView, signIn, start, title, toast, setToast, vault, view, type View,
+  active, core, coverage, epoch, expired, folderId, go, interrupted, jobs, lock, offline, openFolder, phase, refresh,
+  refreshedAt, security, signIn, start, title, toast, setToast, vault, view, type View,
 } from "./store";
 import { plural, size, time } from "./format";
 
@@ -66,10 +66,10 @@ function Tree(p: { onGo: () => void }) {
 }
 
 function Sidebar(p: { open: boolean; onGo: () => void }) {
-  const go = (v: View) => (setView(v), p.onGo());
+  const to = (v: View) => (go(v), p.onGo());
   const stalled = () => Object.values(jobs).filter((j) => ["blocked", "failed"].includes(j.state)).length;
   const Item = (i: { view: View; icon: string; label: string; count?: string }) => (
-    <button class="nav" aria-label={i.count ? `${i.label}, ${i.count}` : i.label} aria-current={view() === i.view ? "page" : undefined} onClick={() => go(i.view)}>
+    <button class="nav" aria-label={i.count ? `${i.label}, ${i.count}` : i.label} aria-current={view() === i.view ? "page" : undefined} onClick={() => to(i.view)}>
       <Icon name={i.icon} />
       {i.label}
       <Show when={i.count}>
@@ -80,11 +80,11 @@ function Sidebar(p: { open: boolean; onGo: () => void }) {
   return (
     <nav class={`sidebar ${p.open ? "open" : ""}`} aria-label="Vault">
       <button class="nav vault" aria-current={view() === "files" && folderId() === vault()!.root ? "page" : undefined} onClick={() => (void openFolder(vault()!.root), p.onGo())}>
-        <Icon name="storage" />
+        <Icon name="vault" />
         <span class="cut">{title()}</span>
       </button>
       <Show when={vault()!.owner && vault()!.recovery !== "recovery-ready"}>
-        <button class="nav stalled" onClick={() => go("settings")}>
+        <button class="nav stalled" onClick={() => to("settings")}>
           <Icon name="warn" />
           Recovery kit not tested
         </button>
@@ -99,6 +99,7 @@ function Sidebar(p: { open: boolean; onGo: () => void }) {
         count={stalled() ? `${stalled()} need you` : active().length ? `${active().length} active` : interrupted().length ? `${interrupted().length} to resume` : ""}
       />
       <Item view="trash" icon="trash" label="Trash" />
+      <div class="foot" />
       <Show when={vault()!.owner}>
         <Item view="storage" icon="storage" label="Storage and copies" />
       </Show>
@@ -152,7 +153,7 @@ function Banners() {
               Copying to {t().targetId} fails: {t().lastError}. New files there are {plural(t().lag, "revision")} behind.
             </span>
             <Show when={vault()?.owner}>
-              <button class="btn" onClick={() => setView("storage")}>
+              <button class="btn" onClick={() => go("storage")}>
                 Show copies
               </button>
             </Show>
@@ -173,7 +174,7 @@ function Tray() {
       <section class="tray" aria-label="Transfers">
         <div class="line">
           <span class="grow cut">{list().length === 1 ? list()[0].name : plural(list().length, "transfer")}</span>
-          <button class="btn quiet" onClick={() => setView("transfers")}>
+          <button class="btn quiet" onClick={() => go("transfers")}>
             Show
           </button>
         </div>

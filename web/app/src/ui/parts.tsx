@@ -3,11 +3,11 @@
 import * as dialog from "@zag-js/dialog";
 import * as menu from "@zag-js/menu";
 import { normalizeProps, useMachine } from "@zag-js/solid";
-import { createMemo, createSignal, createUniqueId, For, Show, type JSX, type ParentProps } from "solid-js";
+import { createMemo, createSignal, createUniqueId, For, onMount, Show, type JSX, type ParentProps, type Resource } from "solid-js";
 import { Portal } from "solid-js/web";
 import type { Entry } from "../core/types";
 import { checked, coverage, previewed } from "./store";
-import { when } from "./format";
+import { plain, when } from "./format";
 
 /** Follows a media query. */
 function media(query: string) {
@@ -20,6 +20,8 @@ function media(query: string) {
 export const coarse = media("(pointer: coarse)");
 /** Where the theme makes every control 44 px high; the same query. */
 export const roomy = media("(max-width: 760px), (pointer: coarse)");
+/** Where the preview covers the list; the same query as in the theme. */
+export const covering = media("(max-width: 1000px)");
 
 const PATHS: Record<string, string> = {
   folder: "M1.8 4.2c0-.7.5-1.2 1.2-1.2h3l1.6 1.8H13c.7 0 1.2.5 1.2 1.2v6c0 .7-.5 1.2-1.2 1.2H3c-.7 0-1.2-.5-1.2-1.2z",
@@ -36,6 +38,7 @@ const PATHS: Record<string, string> = {
   devices: "M2 3h9v7H2zM4 12.500h4M12 6h2.500v7.500H11V11",
   settings: "M8 10.200A2.200 2.200 0 1 0 8 5.800a2.200 2.200 0 0 0 0 4.400M8 1.500v2M8 12.500v2M1.500 8h2M12.500 8h2M3.400 3.400l1.400 1.400M11.200 11.200l1.400 1.400M12.600 3.400l-1.400 1.400M4.800 11.200l-1.400 1.400",
   storage: "M2.500 4c0-1 2.500-1.800 5.500-1.800s5.500.8 5.500 1.800-2.500 1.800-5.500 1.800S2.500 5 2.500 4M2.500 4v8c0 1 2.500 1.800 5.500 1.800s5.500-.8 5.500-1.800V4M2.500 8c0 1 2.500 1.800 5.500 1.800s5.500-.8 5.500-1.800",
+  vault: "M2.500 2.500h11v10h-11zM4.500 12.500V14M11.500 12.500V14M8 5a2.500 2.500 0 1 0 0 5 2.500 2.500 0 0 0 0-5M8 7.500h.01",
   lock: "M3.500 7h9v6.500h-9zM5.500 7V5a2.500 2.500 0 0 1 5 0v2",
   close: "M3.500 3.500l9 9M12.500 3.500l-9 9",
   right: "M6 3.500 10.500 8 6 12.500",
@@ -74,6 +77,73 @@ export function IconButton(p: {
     >
       <Icon name={p.icon} />
     </button>
+  );
+}
+
+/** A button that opens the file dialog of the system. */
+export function FileButton(p: { label: string; accept?: string; primary?: boolean; disabled?: boolean; onFile: (f: File) => void }) {
+  return (
+    <label class="btn file" classList={{ primary: p.primary, off: p.disabled }}>
+      {p.label}
+      <input type="file" class="sr" accept={p.accept} disabled={p.disabled} onChange={(e) => {
+        const f = e.currentTarget.files?.[0];
+        // The same file may be chosen again after a failure.
+        e.currentTarget.value = "";
+        if (f) p.onFile(f);
+      }} />
+    </label>
+  );
+}
+
+/** A passphrase, which the owner may look at while typing. */
+export function Secret(p: { label: string; value: string; onInput: (v: string) => void; autocomplete: string; error?: string; autofocus?: boolean }) {
+  const id = createUniqueId();
+  const [open, setOpen] = createSignal(false);
+  let input!: HTMLInputElement;
+  // On a phone the keyboard would cover what the page says first.
+  onMount(() => p.autofocus && !coarse() && requestAnimationFrame(() => input.focus()));
+  return (
+    <div class="field">
+      <label for={id}>{p.label}</label>
+      <div class="secret">
+        <input ref={input} id={id} class="input" type={open() ? "text" : "password"} autocomplete={p.autocomplete} spellcheck={false} autocapitalize="off"
+          value={p.value} onInput={(e) => p.onInput(e.currentTarget.value)} aria-invalid={!!p.error} aria-describedby={p.error ? `${id}-e` : undefined} />
+        <button type="button" class="btn quiet" aria-pressed={open()} aria-label={`Show: ${p.label}`} onClick={() => setOpen(!open())}>{open() ? "Hide" : "Show"}</button>
+      </div>
+      <Show when={p.error}><p id={`${id}-e`} class="error" role="alert">{p.error}</p></Show>
+    </div>
+  );
+}
+
+/** Rows that stand for what is still being read. */
+export function Skeleton(p: { rows?: number }) {
+  return (
+    <div class="wait" role="status" aria-label="Loading">
+      <For each={Array.from({ length: p.rows ?? 3 })}>{() => <div class="skeleton" />}</For>
+    </div>
+  );
+}
+
+/** What was read, or that it is being read, or why it could not be. */
+export function Loaded(p: ParentProps<{ of: Resource<unknown>; retry: () => void }>) {
+  return (
+    <Show when={!p.of.error} fallback={<div class="section"><p class="error" role="alert">{plain(p.of.error)}</p><div><button class="btn" onClick={() => p.retry()}>Try again</button></div></div>}>
+      <Show when={p.of.latest !== undefined} fallback={<Skeleton />}>{p.children}</Show>
+    </Show>
+  );
+}
+
+/** The one fact that a surface about safety opens with. */
+export function Standing(p: ParentProps<{ flag: Flag["id"]; mark: Mark; title: string; actions?: JSX.Element }>) {
+  return (
+    <div class="standing" data-mark={p.mark}>
+      <span class="strip full"><svg viewBox="0 0 12 12" class={`c-${p.flag}`} aria-hidden="true"><path class={`ev ${p.mark}`} d={SHAPES[p.flag]} /></svg></span>
+      <div class="grow">
+        <h2>{p.title}</h2>
+        <div class="dim">{p.children}</div>
+      </div>
+      <Show when={p.actions}><div class="actions">{p.actions}</div></Show>
+    </div>
   );
 }
 

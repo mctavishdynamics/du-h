@@ -232,7 +232,7 @@ fn a_new_computer_sets_up_and_moves_files_through_the_window() {
         .as_str()
         .unwrap()
         .to_string();
-    a.v.click(100, 612 + 3 * 29);
+    a.v.click(100, 699);
     std::thread::sleep(Duration::from_secs(1));
     a.v.picture("28-asks");
     a.v.click(1038, 138);

@@ -3,7 +3,7 @@
 import { createEffect, createResource, createSignal, For, on, onCleanup, Show } from "solid-js";
 import type { Entry } from "../core/types";
 import * as streams from "../core/streams";
-import { Dialog, evidence, Glyph, IconButton, State, Strip } from "./parts";
+import { Dialog, evidence, Glyph, IconButton, Loaded, State, Strip } from "./parts";
 import { Picture } from "./Files";
 import { attempt, change, checked, core, download, epoch, facts, key, offline, say, setChecked, vault, wantFacts } from "./store";
 import { plain, size, when } from "./format";
@@ -36,7 +36,7 @@ function Player(p: { entry: Entry }) {
   return (
     <>
     <Show when={!error()} fallback={<p class="dim">{error()}</p>}>
-      <Show when={src()} fallback={<p class="dim">Opening</p>}>
+      <Show when={src()} fallback={<p class="dim">Opening…</p>}>
         <video
           src={src()}
           controls
@@ -127,7 +127,7 @@ export function Panel(p: {
                   <button class="btn" onClick={() => setPlaying(!playing())}>{playing() ? "Stop" : "Play"}</button>
                 </Show>
                 <button class="btn" onClick={() => void download(e())}>Download</button>
-                <button class="btn" disabled={verifying() || offline()} onClick={() => void verify(e())}>{verifying() ? "Reading back" : "Verify now"}</button>
+                <button class="btn" disabled={verifying() || offline()} onClick={() => void verify(e())}>{verifying() ? "Reading back…" : "Verify now"}</button>
                 <button class="btn" onClick={p.onVersions}>{e().versions > 1 ? `${e().versions} versions` : "Versions"}</button>
               </div>
               <dl class="facts">
@@ -186,13 +186,13 @@ export function Versions(p: { entry: Entry; onClose: () => void }) {
   };
   return (
     <Dialog title={`Versions of ${p.entry.name}`} onClose={p.onClose} wide footer={<button class="btn" onClick={p.onClose}>Close</button>}>
-      <Show when={!list.error} fallback={<><p class="error">{plain(list.error)}</p><button class="btn" onClick={() => void refetch()}>Try again</button></>}>
+      <Loaded of={list} retry={() => void refetch()}>
         <ul class="table">
           <For each={list.latest}>
             {(v) => (
               <li class="line">
                 <span class="grow">
-                  {when(v.at * 1000)}
+                  <span class="lead">{when(v.at * 1000)}</span>
                   <br />
                   <span class="small dim">Revision {v.revision} from {v.device}{v.purged ? ", purged" : v.size === null ? ", unreadable" : `, ${size(v.size)}`}</span>
                 </span>
@@ -210,7 +210,7 @@ export function Versions(p: { entry: Entry; onClose: () => void }) {
         </ul>
         <Show when={list.latest?.length === 1}><p class="dim">Only the current version exists.</p></Show>
         <p class="small dim">Making an older version current adds a revision. No version is lost.</p>
-      </Show>
+      </Loaded>
     </Dialog>
   );
 }

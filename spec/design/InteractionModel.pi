@@ -43,6 +43,8 @@ export anchor InteractionModel:
             times, versions and full errors, live in the PreviewPanel or the
             details of a job, and the row does not repeat them. The short reason
             of a stalled or failed state is the exception and stays in the row.
+            A transfer that is not finished takes a second line for its state,
+            whose reason is never cut; a finished one goes back to one line.
         - Problems always stay on the first view: security warnings, stalled and
             failed reasons, failed checks, conflict and similar names markers,
             and the shared surface states. Each shows its cause and the action
@@ -98,7 +100,33 @@ export anchor InteractionModel:
             because a finger has no secondary button and no hover.
         - The sidebar over the content closes on a tap beside it, on Escape and
             after a choice.
+    standing:
+        - A surface about safety opens with the one fact that it is about, such
+            as whether the recovery kit was tested or how many places hold the
+            vault. The fact is a short sentence beside the mark of its flag,
+            larger than the text around it, with what it rests on below and the
+            action that improves it at its side.
+        - A fact that needs the owner has the pending or the failure colour, and
+            its action is the primary one of the surface. A fact in order stays
+            quiet. It states one flag only and never sums up several.
+    actionWeight:
+        - A surface has at most one primary action in view. Something done once
+            in a while is a button that opens its fields, never fields that
+            always stand open.
+        - An error shows beside the field or the button that caused it, never
+            only in a message that goes away.
+    navigation:
+        - In a browser, Back and Forward move between the surfaces and folders
+            that were open, and close a preview that covers the list. Leaving the
+            page locks the vault, so Back never leaves it by surprise. The
+            address and the title of the page name nothing of the vault.
+        - Every surface has one left edge, which its title, its headings and its
+            rows share.
     surfaceStates:
+        truth:
+            A surface never says that something is empty, absent or in order
+            before it has read it. Until then it shows as loading, and when the
+            reading failed, as failed.
         loading: Skeleton rows in the layout of the content, never a blank view.
         empty: One sentence saying why it is empty and the action that fills it.
         partial: The loaded part, with a line saying what is missing and why.

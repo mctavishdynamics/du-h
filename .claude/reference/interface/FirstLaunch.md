@@ -16,7 +16,7 @@ The client has no enrolled vault, or the owner adds one.
 
 - The owner enters the address of a self-hosted or hosted service; the client shows its certificate status and protocol version.
 - Sign in through the identity provider, in the system browser on the desktop.
-- The first page says in one sentence what the product is.
+- The first page says in one sentence what the product is. Every page of the flow shows the product and the server that it speaks to.
 - The owner chooses to create a vault or to join an existing one. The suggested choice is to create while the account has no vault, and to join when it has one.
 - Creating asks for the name of the vault and proposes one.
 - What the operator sees: one screen that summarizes [ObservableMetadata](../trust/ObservableMetadata.md#observable-metadata) in plain words, including that sizes, timing and network addresses are visible and names and content are not.

@@ -18,6 +18,9 @@ export anchor TransferPanel extends Surface:
             bytes, retry traffic separate from progress, pause reason, what a
             restart will do, pending catalog and replica status, and the full
             error.
+        - Jobs in three groups, each only when it has jobs: those that need the
+            owner, those in progress, and those that ended. Only a job that has
+            not ended shows a progress bar, so that the accent marks what moves.
         - Global controls: pause all, bandwidth limit.
     actions:
         - The actions that the state of each @{TransferJob} allows, and change
