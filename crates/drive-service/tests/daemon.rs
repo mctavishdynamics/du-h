@@ -417,7 +417,9 @@ fn two_devices_pair_through_the_cli() {
 }
 
 /// A service that shows an older history is a security warning, never a
-/// network problem: while the device is open and after an unlock.
+/// network problem: while the device is open and after an unlock. The last
+/// revision is gone from the database and from storage; a service takes
+/// one that storage still holds in again (see `restored_database`).
 #[test]
 fn a_rolled_back_history_is_a_security_warning() {
     let Some(mut w) = World::new() else {
@@ -454,10 +456,14 @@ fn a_rolled_back_history_is_a_security_warning() {
             .execute(&pool)
             .await
             .unwrap();
-        sqlx::query("DELETE FROM revisions WHERE number = (SELECT max(number) FROM revisions)")
-            .execute(&pool)
-            .await
-            .unwrap();
+        let key: String = sqlx::query_scalar(
+            "DELETE FROM revisions WHERE number = (SELECT max(number) FROM revisions) \
+             RETURNING record_key",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        fs::remove_file(w.target.join(key)).unwrap();
     });
     w.service.restart("");
     w.service.wait_ready();

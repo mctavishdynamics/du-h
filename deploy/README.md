@@ -77,6 +77,44 @@ docker run --rm --network none --user "$(id -u):$(id -g)" -v drive_objects:/obje
   drive-service restore --key-file /work/kit.txt --source /objects --output /work/restored
 ```
 
+## Backups of the database
+
+The database holds accounts, devices waiting to join, quotas and jobs. The `backup`
+container saves it every day and its log every five minutes, encrypted for a key that
+does not belong on the server. Make the key on your own computer (`sudo pacman -S age`)
+and keep it with your recovery kit:
+
+```sh
+age-keygen -o drive-backup.key        # prints the public key, age1...
+```
+
+Put the public key into `deploy/.env` on the server and start again:
+
+```sh
+BACKUP_RECIPIENT=age1...
+BACKUP_REMOTE=bucket:my-backups/drive             # optional but advised, see below
+BACKUP_RCLONE_CONFIG=/home/me/drive-rclone.conf   # its account, readable by the container
+```
+
+Without `BACKUP_REMOTE` the backups are on the disk of the database, which helps after a
+mistake and not after a lost disk. `rclone config` writes the account file, for example
+for an S3 bucket. `docker compose -f deploy/compose.yaml ps` shows `unhealthy` when
+backups are off or stopped working.
+
+To restore everything, or the state at a time, run one of these on your own computer. The
+key passes through and is never stored on the server:
+
+```sh
+ssh <server> <folder>/deploy/restore.sh - < drive-backup.key
+ssh <server> "<folder>/deploy/restore.sh - '2027-01-31 14:00:00+00'" < drive-backup.key
+```
+
+The replaced database is kept in the volume `before-restore`. When the service starts it
+first takes in every revision that storage holds beyond the backup, so no file and no
+change that clients saw is lost, whatever the age of the backup. On a new server, bring
+`deploy/.env`, `deploy/service.toml` and `deploy/secrets` too: they are not in the backup.
+`deploy/backup/test.sh` tries all of this on a throwaway database.
+
 ## A computer
 
 ```sh

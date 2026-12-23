@@ -38,8 +38,11 @@ services:
       POSTGRES_USER: drive
       POSTGRES_DB: drive
       POSTGRES_PASSWORD_FILE: /run/secrets/database-password
+    # Log that the backup has not fetched yet stays, up to this size.
+    command: ["postgres", "-c", "max_slot_wal_keep_size=4GB", "-c", "wal_keep_size=256MB"]
     volumes:
       - database:/var/lib/postgresql/data
+      - database-socket:/var/run/postgresql
     secrets: [database-password]
     networks: [back]
     healthcheck:
@@ -48,14 +51,63 @@ services:
       timeout: 5s
       retries: 10
 
+  # Encrypted backups of PostgreSQL: a base backup each day and its log all
+  # the time. It reaches the database through the socket.
+  backup:
+    image: drive-backup
+    build: { context: ./backup, dockerfile: Containerfile }
+    restart: unless-stopped
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    environment: &backup-environment
+      BACKUP_RECIPIENT: ${BACKUP_RECIPIENT:-}
+      BACKUP_REMOTE: ${BACKUP_REMOTE:-}
+      BACKUP_KEEP: ${BACKUP_KEEP:-7}
+      RCLONE_CONFIG: /run/rclone.conf
+    volumes:
+      - database-socket:/var/run/postgresql
+      - backup-log:/wal
+      - backups:/backups
+      - ${BACKUP_RCLONE_CONFIG:-/dev/null}:/run/rclone.conf:ro
+    networks: [out]
+    depends_on:
+      database: { condition: service_healthy }
+
+  # Only deploy/restore.sh runs this.
+  restore:
+    image: drive-backup
+    profiles: [restore]
+    entrypoint: ["restore.sh"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    environment: *backup-environment
+    tmpfs: ["/tmp:mode=1777"]
+    volumes:
+      - database:/var/lib/postgresql/data
+      - database-socket:/var/run/postgresql
+      - before-restore:/before-restore
+      - backup-log:/wal
+      - backups:/backups
+      - ${BACKUP_RCLONE_CONFIG:-/dev/null}:/run/rclone.conf:ro
+    secrets: [database-password]
+    networks: [out]
+
 networks:
   front:
+  # The backup's way to its remote copy.
+  out:
   # The database is reachable by the service alone.
   back: { internal: true }
 
 volumes:
   caddy-data:
   database:
+  database-socket:
+  # The database log as it arrives, and the encrypted backups.
+  backup-log:
+  backups:
+  # What deploy/restore.sh replaced. Remove it when you no longer need it.
+  before-restore:
   # The server-local storage target. Copy it, or add a second target: one
   # disk is one copy.
   objects:

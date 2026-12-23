@@ -438,6 +438,40 @@ impl World {
         })
     }
 
+    fn admin(&self, sql: &[String]) {
+        self._rt.block_on(async {
+            let pool = sqlx::PgPool::connect(&admin_url().unwrap())
+                .await
+                .expect("test database");
+            for q in sql {
+                sqlx::query(sqlx::AssertSqlSafe(q.clone()))
+                    .execute(&pool)
+                    .await
+                    .expect("admin statement");
+            }
+        });
+    }
+
+    fn db_name(&self) -> &str {
+        self.db.rsplit_once('/').unwrap().1
+    }
+
+    /// Keeps the database as it is now. The service must be stopped.
+    pub fn back_up_database(&self) {
+        let n = self.db_name();
+        self.admin(&[format!("CREATE DATABASE {n}_backup TEMPLATE {n}")]);
+    }
+
+    /// Puts the kept database in the place of the current one, which is
+    /// lost. The service must be stopped.
+    pub fn restore_database(&self) {
+        let n = self.db_name();
+        self.admin(&[
+            format!("DROP DATABASE {n} WITH (FORCE)"),
+            format!("ALTER DATABASE {n}_backup RENAME TO {n}"),
+        ]);
+    }
+
     /// Kills the service and drops its database: every piece of service
     /// state is gone.
     pub fn destroy_service_state(&mut self) {

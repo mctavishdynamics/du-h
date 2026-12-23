@@ -11,10 +11,14 @@ PostgreSQL holds the opaque authorization index, quota ledger, transfer receipts
 ## Backups
 
 - Base backups with continuous WAL archiving, encrypted, with keys kept apart from application secrets.
+- The server holds only the public key that backups are encrypted for. The private key is needed for a restore alone, and the restore keeps it in memory.
+- A backup has its name only when it is whole. A gap in the log is noticed and closed by a new base backup, and the state of the backups is visible as a health state.
+- A backup can go to a second place, encrypted before it leaves the server. Without one, the operator is told that a lost disk takes the backups too.
 - An operational restore returns accounts, sessions history and jobs. Content recovery never needs it.
 
 ## Restore
 
+- The operator restores everything that was backed up or the state at a time. The key must open the backup before the present database is touched, and the replaced database is kept.
 - After a restore the service fences old workers and leases and reconciles authenticated heads from storage before it accepts writes or destructive maintenance, as [HistoryContinuation](../publication/HistoryContinuation.md#history-continuation) describes.
 
 ## Migrations

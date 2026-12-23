@@ -18,6 +18,7 @@ pub mod jobs;
 pub mod problem;
 pub mod records;
 pub mod replicate;
+pub mod restored;
 pub mod storage;
 pub mod transfer;
 pub mod vaults;
@@ -176,6 +177,7 @@ pub async fn start(config: &Config) -> Result<SharedState, String> {
         budget: Semaphore::new(budget.min(Semaphore::MAX_PERMITS)),
         writes: Writes::default(),
     });
+    restored::reconcile(&state).await?;
     export::reconcile(&state).await?;
     replicate::reconcile(&state).await?;
     Ok(state)

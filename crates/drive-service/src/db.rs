@@ -272,6 +272,12 @@ CREATE TABLE IF NOT EXISTS web_sessions (
     last_seen TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
+-- Facts about this database, such as the timeline of the last start.
+CREATE TABLE IF NOT EXISTS service_state (
+    name TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS devices_seen (
     vault_id BYTEA NOT NULL,
     device_id BYTEA NOT NULL,
