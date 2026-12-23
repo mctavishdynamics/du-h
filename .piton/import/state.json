@@ -2243,10 +2243,12 @@
         "client-core-session",
         "recovery-kit"
       ],
-      "state": "check",
-      "seen": {},
+      "state": "failed",
+      "seen": {
+        "crates/drive-daemon/src/daemon.rs": "c180c5038bba6956"
+      },
       "adopted": {},
-      "note": "",
+      "note": "No declaration of this area can be adopted now: KeyRoles was adopted by client-core-session and RecoveryKit by recovery-kit; VaultCreation is named by q41; LockAndUnlock is named by q38 and by the new q82 and q83; AccessControl is named by the new q84 and q85. The code agrees with the declarations on the whole of the native device and the account session: the sealed keystore, the Secret Service and its second file, the proof before the daemon relies on the keyring, the lock that the keyring does not undo, the files that only the user of the computer reads, the lock that evicts the keys, the views, the session and the search index and pauses the jobs until unlock, the account session of the daemon with PKCE, the loopback redirect, the state and nonce checks, the audience of the token, the renewal and the rotating refresh token. LockAndUnlock gained the privacy of the keystore and of the second file. AccessControl.sessions.desktop gained the sign-in that the declaration left out: the sign-in configuration of the service, the scopes openid and offline_access, the token whose audience names the service, the renewal and the refused refresh token, the state and nonce of the answer, the ten minutes of a sign-in and the private files of the tokens. Left out on purpose: the wording of every diagnostic, such as the passphrase that does not open the keystore, the keyring that did not answer, is locked, is missing or does not fit this computer, the vault that this device already holds, the kit that is protected, and the service that names no identity provider or has no desktop sign-in; the work factor of the passphrase encryption; the ten seconds that a keystore call waits and the 120 seconds while the person may have to answer a prompt, the five seconds between two looks for the keyring and the fifteen seconds of the shown state; the 120 seconds before an access token counts as ended, the width of the state, verifier and nonce, the hundred milliseconds and five seconds of the loopback listener and the one megabyte bound of an answer; the file names of the daemon and of the account session, and the internal shapes Kept, State, Session, SignIn, AccessPath, AccessCheck and Contents.",
       "omitted": "",
       "covered": [
         "spec/keys/LockAndUnlock.pi#LockAndUnlock",
@@ -4842,6 +4844,83 @@
       ],
       "difference": true,
       "at": "2026-12-23T22:02:56Z",
+      "fix": false,
+      "fixed": ""
+    },
+    {
+      "id": "q82",
+      "area": "daemon-session-keys",
+      "text": "LockAndUnlock.nativeDevice says that the default policy locks on the lock command, on sign-out of the operating system session and on removal of the device, and that locking with the screen lock is an option, off by default. Nothing watches the lock of the screen: no process of the daemon, of the desktop window or of the command line reacts to it, and the settings offer the keyring alone. A computer whose screen locks keeps the vault unlocked, and a daemon that starts again in that session unlocks it again with the keyring. Which is right?",
+      "evidence": "spec/keys/LockAndUnlock.pi:30 nativeDevice default policy; no match for screen lock, screensaver or idle lock in crates/ and desktop/; crates/drive-daemon/src/daemon.rs:418 Daemon::lock is the only lock and only the lock operation calls it (crates/drive-daemon/src/ipc.rs:149); crates/drive-daemon/src/bin/drive.rs:432 follow_keyring unlocks at the start of the session; desktop/src/app.rs:1983 the settings offer the keyring alone",
+      "options": [
+        "LockAndUnlock is right: locking with the screen lock is an option, off by default. The desktop gains it: with the option on, a lock of the screen locks the vault, and the keyring does not undo it until the person unlocks.",
+        "The code is right for v1: the vault locks on the lock command, and the keys leave memory when the operating system session ends. LockAndUnlock drops the option of locking with the screen lock."
+      ],
+      "answer": null,
+      "weight": "risk",
+      "declarations": [
+        "LockAndUnlock"
+      ],
+      "difference": true,
+      "at": "2026-12-23T22:06:01Z",
+      "fix": false,
+      "fixed": ""
+    },
+    {
+      "id": "q83",
+      "area": "daemon-session-keys",
+      "text": "LockAndUnlock.lockEffects says that with background transfers enabled explicitly the desktop daemon keeps a limited unlock: the version keys and source access of transfers already queued, and that it cannot browse, decrypt names for display, sign grants or start new transfers while locked. The daemon has no such mode. Lock evicts every key, the views, the session and the search index, sets every running and queued job to the locked state and stops it, and the client has no setting for background transfers: the limits of a client are the upload rate, the download rate and the worker count. SettingsView offers background transfers beside the unlock policy. Which is right?",
+      "evidence": "spec/keys/LockAndUnlock.pi:57 lockEffects; spec/interface/SettingsView.pi:17 unlock: the policy of LockAndUnlock, background transfers; crates/drive-daemon/src/daemon.rs:418 Daemon::lock evicts the keys and sets resumable and queued jobs to locked; crates/drive-daemon/src/schedule.rs:35 Limits holds upload, download and workers only; crates/drive-daemon/src/keystore.rs:22 the version keys of queued uploads stay sealed in the keystore, which opens only with the passphrase; desktop/src/app.rs:1983 the settings of the window offer the keyring only",
+      "options": [
+        "LockAndUnlock is right: the owner can turn background transfers on, and the daemon then keeps the keys of the transfers that are already queued while the window and the catalog stay locked. The daemon, the settings and the client gain the mode.",
+        "The code is right for v1: locking takes every key out of memory and pauses every transfer until the person unlocks. LockAndUnlock and SettingsView drop the option of background transfers and the limited unlock."
+      ],
+      "answer": null,
+      "weight": "defect",
+      "declarations": [
+        "LockAndUnlock"
+      ],
+      "difference": true,
+      "at": "2026-12-23T22:06:04Z",
+      "fix": false,
+      "fixed": ""
+    },
+    {
+      "id": "q84",
+      "area": "daemon-session-keys",
+      "text": "AccessControl.sessions states the value desktopRefreshDays: 90, beside the two lifetimes of the web session that its rules use, and the level of the declaration calls the session lifetimes author defaults. Nothing holds a desktop session to 90 days. The daemon keeps the end of the current access token and the refresh token that the provider gave, renews while the provider answers, and keeps no time of the sign-in. Sign-out happens only when the provider refuses the refresh token. The deployment configures no lifetime for the refresh token of the provider. A desktop session therefore lasts as long as the provider renews it. Which is right?",
+      "evidence": "spec/trust/AccessControl.pi:80 desktopRefreshDays: 90; crates/drive-daemon/src/account.rs:25 Session holds service, tokenEndpoint, clientId, audience, refreshToken and expiresAt, with no time of the sign-in; crates/drive-daemon/src/account.rs:290 renew_account renews while the provider answers and ends the session only on invalid_grant; crates/drive-service/src/config.rs identity names no lifetime of a token; spec/operations/ServiceConfiguration.pi:25 identityProvider",
+      "options": [
+        "AccessControl is right: a desktop session ends 90 days after the sign-in. The daemon keeps the time of the sign-in, ends the session after desktopRefreshDays and asks for a sign-in again.",
+        "The code is right: the lifetime of the refresh token is the policy of the identity provider that the deployment configures. AccessControl says that the deployment configures the provider with a refresh lifetime of desktopRefreshDays, and that a desktop session ends when the provider refuses the refresh token.",
+        "Both: the daemon keeps the time of the sign-in and ends a desktop session after desktopRefreshDays, and the deployment configures the refresh lifetime of the provider to the same value."
+      ],
+      "answer": null,
+      "weight": "risk",
+      "declarations": [
+        "AccessControl"
+      ],
+      "difference": true,
+      "at": "2026-12-23T22:06:06Z",
+      "fix": false,
+      "fixed": ""
+    },
+    {
+      "id": "q85",
+      "area": "daemon-session-keys",
+      "text": "AccessControl.rules says that sign-out ends the session on the service. The web session does end on the service when the browser signs out. On the desktop, sign-out removes the two files of the account session from the computer and drops the open session. The daemon asks nothing of the service and nothing of the provider, so the access token stays valid until it ends and the refresh token stays valid at the provider. Which is right?",
+      "evidence": "spec/trust/AccessControl.pi:123 Sign-out ends the session on the service; crates/drive-daemon/src/account.rs:275 Daemon::sign_out removes account.json and account.token and drops the session; crates/drive-service/src/web.rs:309 sign_out deletes the row of the web session; crates/drive-service/tests/sign_in.rs:213 the vault stays unlocked after a sign-out of the desktop",
+      "options": [
+        "AccessControl is right: a sign-out of the desktop also ends the session at the identity provider, with the revocation of its refresh token, so that a token that was on the computer cannot be used again.",
+        "The code is right: the service keeps no session of the desktop. AccessControl says that a sign-out of the desktop deletes the tokens from the computer and ends the local session, and that the access token and the refresh token stay valid until they end or the provider refuses them."
+      ],
+      "answer": null,
+      "weight": "choice",
+      "declarations": [
+        "AccessControl"
+      ],
+      "difference": true,
+      "at": "2026-12-23T22:06:08Z",
       "fix": false,
       "fixed": ""
     }

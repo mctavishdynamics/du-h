@@ -6727,7 +6727,38 @@
                   "property": {
                     "desktop": {
                       "value": {
-                        "prose": "The desktop signs in through the system browser with PKCE and a loopback redirect. Refresh tokens rotate on use."
+                        "parts": [
+                          {
+                            "item": {
+                              "prose": "The desktop signs in through the system browser with PKCE and a loopback redirect on 127.0.0.1. It learns the issuer, the audience and its own client identifier from the sign-in configuration of the service."
+                            }
+                          },
+                          {
+                            "item": {
+                              "prose": "It asks the provider for the scopes openid and offline_access, so that it renews without the browser. Refresh tokens rotate on use, and the desktop keeps the new refresh token of each answer."
+                            }
+                          },
+                          {
+                            "item": {
+                              "prose": "The desktop keeps the token of the answer whose audience names the service, and renews it before it ends. A refresh token that the provider refuses ends the account session, and the client asks for a sign-in again. A provider that does not answer leaves the session to be renewed at a later attempt."
+                            }
+                          },
+                          {
+                            "item": {
+                              "prose": "The answer must carry the state of this sign-in. When it carries an identity token, the nonce of that token must answer the nonce of this sign-in, so that a code of another sign-in cannot become a session. An answer with another state is refused, and the sign-in keeps waiting."
+                            }
+                          },
+                          {
+                            "item": {
+                              "prose": "A sign-in that the browser does not finish within 10 minutes ends without a session."
+                            }
+                          },
+                          {
+                            "item": {
+                              "prose": "The desktop keeps the current token and the refresh token in files that the user of the computer alone can read. Neither is written to a log or put on a command line."
+                            }
+                          }
+                        ]
                       }
                     }
                   }
@@ -6908,7 +6939,14 @@
           "A provider that does not answer, or that gives no key for a token, makes the service answer identityProviderUnavailable, with a retry-after time."
         ],
         "sessions": {
-          "desktop": "The desktop signs in through the system browser with PKCE and a loopback redirect. Refresh tokens rotate on use.",
+          "desktop": [
+            "The desktop signs in through the system browser with PKCE and a loopback redirect on 127.0.0.1. It learns the issuer, the audience and its own client identifier from the sign-in configuration of the service.",
+            "It asks the provider for the scopes openid and offline_access, so that it renews without the browser. Refresh tokens rotate on use, and the desktop keeps the new refresh token of each answer.",
+            "The desktop keeps the token of the answer whose audience names the service, and renews it before it ends. A refresh token that the provider refuses ends the account session, and the client asks for a sign-in again. A provider that does not answer leaves the session to be renewed at a later attempt.",
+            "The answer must carry the state of this sign-in. When it carries an identity token, the nonce of that token must answer the nonce of this sign-in, so that a code of another sign-in cannot become a session. An answer with another state is refused, and the sign-in keeps waiting.",
+            "A sign-in that the browser does not finish within 10 minutes ends without a session.",
+            "The desktop keeps the current token and the refresh token in files that the user of the computer alone can read. Neither is written to a log or put on a command line."
+          ],
           "web": [
             "The browser carries its session in a cookie that is HttpOnly and SameSite=Strict, and Secure where the public address of the service is an https address. The service sets the cookie for the absolute lifetime, and the database keeps only a digest of the session.",
             "A session ends after the idle time of webIdleHours without a request, or at the absolute time of webAbsoluteDays after it started, whichever comes first. Each request that carries the cookie moves the time the service last saw the session.",
@@ -6956,8 +6994,8 @@
         "references spec/trust/CapabilityMatrix.pi#CapabilityMatrix"
       ],
       "fingerprints": {
-        "declared": "fe29a39bba0d2513",
-        "resolved": "68a1f66f21cef3fa",
+        "declared": "144cff233b1e046a",
+        "resolved": "fa61f57f3d6eb8c3",
         "dependencies": "2cdeccb5daae71a3"
       }
     }

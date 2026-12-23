@@ -9,6 +9,9 @@ export anchor LockAndUnlock:
         - Private keys of @{KeyRoles} are kept in a file encrypted with a key
             derived from a local unlock passphrase. The passphrase always
             unlocks.
+        - The file that holds the keys and the second file of the platform
+            keystore are readable by the user of the computer only, and the
+            folders that hold them are closed to other users.
         - The platform keystore can unlock instead of the person. On Linux this
             is the Secret Service of the desktop session. It holds a random key,
             and a second file holds the passphrase sealed for that key. Neither
