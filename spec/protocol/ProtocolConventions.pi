@@ -38,7 +38,11 @@ export anchor ProtocolConventions:
     limits:
         - Every list is paginated by an opaque cursor.
         - Request bodies are bounded before reading; a segment body is at most
-            the maximum segment size plus the container overhead.
+            the maximum segment size plus the container overhead. Operations
+            that carry only identifiers have a small bound.
+        - The service checks the account session and the presence and time of
+            the device signature before it reads a body. A stranger gets the
+            refusal at once, and the service never holds what a stranger sends.
     authorization:
         Every operation checks vault, scope, action, device, version and object
         against the actor in the same query that loads the object, and answers

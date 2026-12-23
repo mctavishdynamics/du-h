@@ -38,6 +38,8 @@ tokio::task_local! {
     /// When the headers of the request that this task answers arrived, in
     /// Unix seconds.
     pub static ARRIVED: u64;
+    /// The account that `lib::signed_in` found before the body was read.
+    pub static SIGNED_IN: Account;
 }
 
 /// The longest time that a request body may take. On a slow line a segment
@@ -183,6 +185,9 @@ impl Oidc {
     /// The account of a request: from the bearer token of the desktop, or
     /// from the session cookie of the browser client with its CSRF proof.
     pub async fn account(&self, headers: &HeaderMap) -> Result<Account> {
+        if let Ok(known) = SIGNED_IN.try_with(Clone::clone) {
+            return Ok(known);
+        }
         if let Some(v) = headers.get(axum::http::header::AUTHORIZATION) {
             let token = v
                 .to_str()
@@ -259,6 +264,15 @@ impl Oidc {
     }
 }
 
+/// Deletes the nonces that are too old to come again. The primary key alone
+/// refuses a replay, so no request waits for this.
+pub async fn forget_nonces(db: &PgPool) -> std::result::Result<(), sqlx::Error> {
+    sqlx::query("DELETE FROM device_nonces WHERE expires_at < now()")
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
 /// Compares two secrets in constant time.
 pub fn same(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.iter().zip(b).fold(0, |n, (x, y)| n | (x ^ y)) == 0
@@ -301,6 +315,18 @@ impl DeviceClaim {
         })
     }
 
+    /// Checks the time of the signature against the clock, which needs no
+    /// key and no body.
+    pub fn timely(&self, now: u64, skew: u64) -> Result<()> {
+        let waited = since_arrival();
+        if waited > BODY_SECONDS || self.time.abs_diff(now - waited) > skew {
+            return Err(Problem::unauthorized(
+                "the signature time is too far from the service clock",
+            ));
+        }
+        Ok(())
+    }
+
     /// Checks the signature with `key`, the time against the clock and the
     /// nonce against every nonce this device used.
     #[allow(clippy::too_many_arguments)]
@@ -314,12 +340,7 @@ impl DeviceClaim {
         now: u64,
         skew: u64,
     ) -> Result<()> {
-        let waited = since_arrival();
-        if waited > BODY_SECONDS || self.time.abs_diff(now - waited) > skew {
-            return Err(Problem::unauthorized(
-                "the signature time is too far from the service clock",
-            ));
-        }
+        self.timely(now, skew)?;
         let message = drive_protocol::signing_message(
             method.as_str(),
             path_and_query,
@@ -332,9 +353,6 @@ impl DeviceClaim {
             .map_err(|_| Problem::unauthorized("the device key is not valid"))?;
         vk.verify_strict(&message, &self.signature)
             .map_err(|_| Problem::unauthorized("the device signature does not verify"))?;
-        sqlx::query("DELETE FROM device_nonces WHERE expires_at < now()")
-            .execute(db)
-            .await?;
         let inserted = sqlx::query(
             "INSERT INTO device_nonces (device_id, nonce, expires_at) \
              VALUES ($1, $2, now() + make_interval(secs => $3)) ON CONFLICT DO NOTHING",

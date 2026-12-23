@@ -4,8 +4,8 @@
 
 use sqlx::postgres::{PgPool, PgPoolOptions};
 
-/// The schema, applied in one transaction at start. Each statement is safe
-/// to repeat.
+/// The first schema, applied in one transaction at start. Each statement is
+/// safe to repeat. It does not change any more: a change is a step.
 const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS vaults (
     vault_id BYTEA PRIMARY KEY,
@@ -328,6 +328,18 @@ CREATE TABLE IF NOT EXISTS devices_seen (
 );
 "#;
 
+/// The changes since the first schema, in order. Each runs once, in the
+/// transaction of the start, on a new database and on one of any earlier
+/// service. A step that shipped never changes. All of them leave a database
+/// that a service from before the step can still work with, so that an update
+/// can go back; a step that cannot do that raises `SCHEMA_VERSION`.
+const STEPS: &[&str] = &[
+    // 1: what each request, and each question for the head, looks up.
+    r#"
+CREATE INDEX device_nonces_by_expiry ON device_nonces (expires_at);
+"#,
+];
+
 /// The version of this schema. A change that an older service cannot work
 /// with raises it; migrations only run forward.
 pub const SCHEMA_VERSION: i32 = 1;
@@ -364,6 +376,28 @@ pub async fn connect(url: &str) -> Result<PgPool, String> {
         .execute(&mut *tx)
         .await
         .map_err(|e| format!("cannot apply the schema: {e}"))?;
+    let done: Option<String> =
+        sqlx::query_scalar("SELECT value FROM service_state WHERE name = 'schema_step'")
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(|e| format!("schema step: {e}"))?;
+    let done: usize = done.map_or(Ok(0), |d| d.parse()).map_err(|_| "the schema step is not a number")?;
+    for (i, step) in STEPS.iter().enumerate().skip(done) {
+        sqlx::raw_sql(*step)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| format!("schema step {}: {e}", i + 1))?;
+    }
+    if done < STEPS.len() {
+        sqlx::query(
+            "INSERT INTO service_state (name, value) VALUES ('schema_step', $1) \
+             ON CONFLICT (name) DO UPDATE SET value = excluded.value",
+        )
+        .bind(STEPS.len().to_string())
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| format!("schema step: {e}"))?;
+    }
     if found != Some(SCHEMA_VERSION) {
         sqlx::query("INSERT INTO schema_version (version) VALUES ($1)")
             .bind(SCHEMA_VERSION)

@@ -37,6 +37,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use drive_archive::Id;
+use futures::StreamExt;
 use sqlx::PgPool;
 use tokio::sync::{Notify, Semaphore};
 
@@ -243,6 +244,41 @@ async fn versions(request: Request, next: Next) -> Response {
     next.run(request).await
 }
 
+/// The largest body of an operation that carries identifiers and numbers.
+const SMALL_BODY: usize = 1024 * 1024;
+/// The largest body of an operation that lists versions or segments.
+const LIST_BODY: usize = 8 * 1024 * 1024;
+/// The largest body of an operation that carries signed records.
+const RECORD_BODY: usize = 64 * 1024 * 1024;
+
+/// Refuses a request without an account session, or without the headers of
+/// a device signature of now, before its body is read: a stranger never makes
+/// the service hold a body. The signature itself covers the body, so the
+/// operation checks it.
+async fn signed_in(State(state): State<SharedState>, request: Request, next: Next) -> Response {
+    let headers = request.headers();
+    let known = async {
+        let account = state.oidc.account(headers).await?;
+        auth::DeviceClaim::from_headers(headers)?
+            .timely(now(), state.limits.signature_skew_seconds)?;
+        Ok::<_, Problem>(account)
+    }
+    .await;
+    match known {
+        Ok(account) => auth::SIGNED_IN.scope(account, next.run(request)).await,
+        Err(problem) => {
+            // The answer goes out at once. What the client still sends is
+            // thrown away for a while, since a connection that closes under
+            // a client that writes can lose the answer.
+            let mut rest = request.into_body().into_data_stream();
+            tokio::spawn(tokio::time::timeout(Duration::from_secs(60), async move {
+                while let Some(Ok(_)) = rest.next().await {}
+            }));
+            problem.into_response()
+        }
+    }
+}
+
 async fn protocol() -> Json<serde_json::Value> {
     Json(serde_json::json!({ "versions": drive_protocol::PROTOCOL_VERSIONS }))
 }
@@ -268,39 +304,42 @@ async fn health(State(state): State<SharedState>) -> Response {
 
 pub fn router(state: SharedState) -> Router {
     let segment_limit = drive_archive::crypto::MAX_SEGMENT_CIPHERTEXT + 2 * 65536;
-    let v1 = Router::new()
-        .merge(web::routes())
-        .route("/protocol", get(protocol))
-        .route("/vaults", post(catalog::create_vault))
+    let records = || DefaultBodyLimit::max(RECORD_BODY);
+    let lists = || DefaultBodyLimit::max(LIST_BODY);
+    let signed = Router::new()
+        .route(
+            "/vaults",
+            post(catalog::create_vault).layer(records()),
+        )
         .route("/vaults/{vault}/head", get(catalog::get_head))
         .route("/vaults/{vault}/revisions", get(catalog::get_revisions))
         .route("/vaults/{vault}/records", post(catalog::get_records))
-        .route("/vaults/{vault}/reservations", post(catalog::reserve))
-        .route("/vaults/{vault}/commits", post(catalog::commit))
+        .route("/vaults/{vault}/reservations", post(catalog::reserve).layer(lists()))
+        .route("/vaults/{vault}/commits", post(catalog::commit).layer(records()))
         .route(
             "/vaults/{vault}/commits/{operation}",
             get(catalog::commit_status),
         )
         .route("/vaults/{vault}/coverage", get(replicate::get_coverage))
-        .route("/vaults/{vault}/record-uploads", post(records::put_record))
+        .route("/vaults/{vault}/record-uploads", post(records::put_record).layer(records()))
         .route("/vaults/{vault}/jobs", post(jobs::create_job))
         .route("/vaults/{vault}/jobs/offers", get(jobs::list_offers))
         .route("/jobs/{job}/lease", post(jobs::claim_lease))
         .route("/jobs/{job}/lease/renew", post(jobs::renew_lease))
-        .route("/jobs/{job}/result", post(jobs::submit_result))
+        .route("/jobs/{job}/result", post(jobs::submit_result).layer(records()))
         .route("/jobs/{job}/fail", post(jobs::fail_job))
         .route(
             "/vaults/{vault}/sidecars",
-            get(jobs::get_sidecars).post(jobs::publish_sidecars),
+            get(jobs::get_sidecars).post(jobs::publish_sidecars).layer(records()),
         )
         .route("/vaults/{vault}/sidecars/{digest}", get(jobs::get_sidecar))
         .route(
             "/vaults/{vault}/derivative-drops",
-            post(jobs::drop_derivatives),
+            post(jobs::drop_derivatives).layer(lists()),
         )
         .route(
             "/vaults/{vault}/deletion-plans",
-            post(gc::submit_plan).get(gc::list_plans),
+            post(gc::submit_plan).get(gc::list_plans).layer(records()),
         )
         .route(
             "/vaults/{vault}/deletion-plans/{plan}/cancel",
@@ -310,7 +349,7 @@ pub fn router(state: SharedState) -> Router {
             "/vaults/{vault}/coverage/confirmations",
             post(replicate::confirm_coverage),
         )
-        .route("/vaults/{vault}/uploads", post(transfer::start_upload))
+        .route("/vaults/{vault}/uploads", post(transfer::start_upload).layer(lists()))
         .route(
             "/vaults/{vault}/objects/{object}",
             get(transfer::read_range),
@@ -329,9 +368,14 @@ pub fn router(state: SharedState) -> Router {
         .route("/vaults/{vault}/envelopes", get(devices::get_envelopes))
         .route("/vaults/{vault}/devices", get(devices::list_devices))
         .route("/uploads/{session}/receipts", get(transfer::query_receipts))
-        .route("/uploads/{session}/manifest", post(transfer::put_manifest))
+        .route("/uploads/{session}/manifest", post(transfer::put_manifest).layer(records()))
         .route("/uploads/{session}/cancel", post(transfer::cancel_upload))
-        .layer(DefaultBodyLimit::max(64 * 1024 * 1024))
+        .layer(DefaultBodyLimit::max(SMALL_BODY))
+        .layer(middleware::from_fn_with_state(state.clone(), signed_in));
+    let v1 = Router::new()
+        .merge(web::routes())
+        .route("/protocol", get(protocol))
+        .merge(signed)
         .layer(middleware::from_fn(versions));
     Router::new()
         .nest(drive_protocol::PREFIX, v1)
@@ -346,6 +390,16 @@ async fn arrival(request: Request, next: Next) -> Response {
     auth::ARRIVED.scope(now(), next.run(request)).await
 }
 
+/// Removes what ran out, once a minute.
+async fn tidy(state: SharedState) {
+    loop {
+        if let Err(e) = auth::forget_nonces(&state.db).await {
+            tracing::warn!("old nonces: {e}");
+        }
+        tokio::time::sleep(Duration::from_secs(60)).await;
+    }
+}
+
 /// Serves until the process ends.
 pub async fn serve(config: Config) -> Result<(), String> {
     let state = start(&config).await?;
@@ -354,6 +408,7 @@ pub async fn serve(config: Config) -> Result<(), String> {
     tokio::spawn(gc::worker(state.clone()));
     tokio::spawn(check::worker(state.clone()));
     tokio::spawn(health::worker(state.clone()));
+    tokio::spawn(tidy(state.clone()));
     let listener = tokio::net::TcpListener::bind(&config.listen)
         .await
         .map_err(|e| format!("cannot listen on {}: {e}", config.listen))?;

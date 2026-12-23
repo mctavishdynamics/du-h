@@ -75,8 +75,7 @@ pub async fn create_vault(
         ));
     }
     let vault = bootstrap.vault_id;
-    let slot = state.vaults.slot(vault);
-    let mut slot = slot.lock().await;
+    let slot = state.vaults.slot(vault).lock_owned().await;
 
     // A repeat returns the existing result; another vault with this
     // identifier is a conflict.
@@ -157,10 +156,7 @@ pub async fn create_vault(
         &key,
     )
     .await?;
-    tx.commit().await?;
-    *slot = Some(index);
-    fault::point("after-accept");
-    state.export_notify.notify_one();
+    accept(&state, slot, tx, index).await?;
     Ok((
         StatusCode::CREATED,
         Json(wire::CreatedVault {
@@ -169,6 +165,32 @@ pub async fn create_vault(
             state: "accepted".into(),
         }),
     ))
+}
+
+/// Commits an accepted revision and puts the index after it into the slot of
+/// its vault. The work is a task of its own: when the client goes away, its
+/// handler ends at once, but the lock of the vault is held until the
+/// database answered, so nobody reads the authority from before the commit.
+/// After an uncertain answer the slot is empty and the next request loads
+/// the vault from the database.
+async fn accept(
+    state: &SharedState,
+    mut slot: tokio::sync::OwnedMutexGuard<Option<VaultIndex>>,
+    tx: sqlx::Transaction<'static, sqlx::Postgres>,
+    next: VaultIndex,
+) -> Result<()> {
+    let state = state.clone();
+    tokio::spawn(async move {
+        *slot = None;
+        tx.commit().await?;
+        *slot = Some(next);
+        drop(slot);
+        fault::point("after-accept");
+        state.export_notify.notify_one();
+        Ok(())
+    })
+    .await
+    .map_err(|e| Problem::internal(format!("the commit task: {e}")))?
 }
 
 async fn insert_accepted(
@@ -559,8 +581,7 @@ pub async fn commit(
     body: Bytes,
 ) -> Result<Json<wire::CommitStatus>> {
     let vault = parse_id(&vault)?;
-    let slot = state.vaults.slot(vault);
-    let mut slot = slot.lock().await;
+    let mut slot = state.vaults.slot(vault).lock_owned().await;
     let index = index_of(&state, &mut slot, vault).await?;
     let who = authorize(
         &state,
@@ -701,11 +722,7 @@ pub async fn commit(
         &key,
     )
     .await?;
-    tx.commit().await?;
-    *slot = Some(next);
-    drop(slot);
-    fault::point("after-accept");
-    state.export_notify.notify_one();
+    accept(&state, slot, tx, next).await?;
     Ok(Json(wire::CommitStatus {
         state: settled(&state, vault, rev.number).await?,
         number: Some(rev.number),

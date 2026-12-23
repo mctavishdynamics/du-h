@@ -344,3 +344,112 @@ fn the_service_stops_cleanly_and_refuses_a_newer_schema() {
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("schema version 999"));
 }
+
+/// A commit whose client goes away while the database stores it counts, and
+/// the next change of the vault builds on it.
+#[test]
+fn a_commit_whose_client_left_does_not_stall_the_vault() {
+    let Some(w) = World::new() else {
+        eprintln!("skipped: DRIVE_TEST_DATABASE_URL is not set");
+        return;
+    };
+    let (session, _kit, vault) = new_vault(&w);
+    slow_commits(&w);
+    let mut leaving = session_at(&w, &session, &leaving_client(&w, "/commits "));
+    leaving.mkdir("/lost answer").unwrap_err();
+    // This one arrives while the database is still at work.
+    let dev = device_store(&w, &session);
+    dev.head(vault).unwrap();
+    std::thread::sleep(Duration::from_secs(3));
+    let head = dev.head(vault).unwrap().visible.unwrap();
+    assert_eq!(head.number, 2);
+    dev.reserve(vault, 2, Digest::parse_hex(&head.digest).unwrap(), &[])
+        .expect("a reservation on the visible head");
+}
+
+/// A stranger is refused before the service reads a body.
+#[test]
+fn a_body_without_a_session_is_never_held() {
+    use std::io::{Read, Write};
+    let Some(w) = World::new() else {
+        eprintln!("skipped: DRIVE_TEST_DATABASE_URL is not set");
+        return;
+    };
+    let host = w.service.url.strip_prefix("http://").unwrap();
+    let vault = Id::random();
+    let mut open = Vec::new();
+    for i in 0..20 {
+        // With a session but no device, the answer is the same.
+        let session = match i % 2 {
+            0 => String::new(),
+            _ => format!("authorization: Bearer {}\r\n", w.idp.token("owner")),
+        };
+        let mut c = std::net::TcpStream::connect(host).unwrap();
+        c.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        write!(
+            c,
+            "POST /v1/vaults/{vault}/commits HTTP/1.1\r\nhost: x\r\n{session}content-length: 62914560\r\n\r\n"
+        )
+        .unwrap();
+        let mut buf = [0u8; 4096];
+        let n = c.read(&mut buf).unwrap();
+        let text = String::from_utf8_lossy(&buf[..n]).into_owned();
+        assert!(text.starts_with("HTTP/1.1 401"), "{text}");
+        open.push(c);
+    }
+    let part = vec![b'x'; 1 << 20];
+    for c in &mut open {
+        for _ in 0..59 {
+            c.write_all(&part).unwrap();
+        }
+    }
+    let status =
+        std::fs::read_to_string(format!("/proc/{}/status", w.service.child.id())).unwrap();
+    let kib: u64 = status
+        .lines()
+        .find_map(|l| l.strip_prefix("VmRSS:"))
+        .and_then(|l| l.trim().strip_suffix(" kB"))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    assert!(kib < 100 * 1024, "the service holds {kib} KiB");
+}
+
+/// No request deletes old nonces, and the worker finds them by an index.
+#[test]
+fn old_nonces_go_without_a_scan() {
+    let Some(mut w) = World::new() else {
+        eprintln!("skipped: DRIVE_TEST_DATABASE_URL is not set");
+        return;
+    };
+    let (session, _kit, vault) = new_vault(&w);
+    w.sql(
+        "INSERT INTO device_nonces SELECT '\\x00', int8send(n), now() + interval '1 hour' \
+         FROM generate_series(1, 100000) n",
+    );
+    w.sql("INSERT INTO device_nonces VALUES ('\\x01', '\\x01', now() - interval '1 second')");
+    w.sql("ANALYZE device_nonces");
+    let old = "SELECT count(*) FROM device_nonces WHERE expires_at < now()";
+    device_store(&w, &session).head(vault).unwrap();
+    assert_eq!(query(&w, old), "1", "a request leaves old nonces alone");
+    w._rt.block_on(async {
+        let pool = sqlx::PgPool::connect(&w.db).await.unwrap();
+        let plan: Vec<String> = sqlx::query_scalar(
+            "EXPLAIN DELETE FROM device_nonces WHERE expires_at < now()",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert!(
+            plan.join("\n").contains("device_nonces_by_expiry"),
+            "{plan:?}"
+        );
+    });
+    w.service.restart("");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while query(&w, old) != "0" {
+        assert!(Instant::now() < deadline, "the old nonce stays");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}

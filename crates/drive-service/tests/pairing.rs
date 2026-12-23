@@ -309,3 +309,36 @@ fn forged_substituted_and_stale_pairings_are_refused() {
     assert!(e.unwrap_err().message.contains("expired"));
     assert_eq!(live(&owner), before);
 }
+
+/// The answer to a revocation gets lost while the database stores it. The
+/// device is refused all the same.
+#[test]
+fn a_revocation_whose_client_left_still_counts() {
+    let Some(w) = World::new() else {
+        eprintln!("skipped: DRIVE_TEST_DATABASE_URL is not set");
+        return;
+    };
+    let (mut owner, _kit, vault) = new_vault(&w);
+    let keys = PairingKeys::generate();
+    let (created, _, shown) = ask(&w, &keys, caps::READ);
+    let remote = device_store(&w, &owner);
+    let req = pending(&remote, vault, &created.request_id);
+    let approval = owner
+        .approve_pairing(&req, &shown, "laptop", caps::READ)
+        .unwrap();
+    decide(&remote, &created.request_id, &approval).unwrap();
+    as_device(&w, &keys).head(vault).unwrap();
+
+    slow_commits(&w);
+    let mut leaving = session_at(&w, &owner, &leaving_client(&w, "/commits "));
+    leaving.revoke_device(keys.device_id).unwrap_err();
+    // The database is still at work; this request waits for it.
+    for _ in 0..2 {
+        let refused = as_device(&w, &keys).send::<wire::Head>(
+            "GET",
+            &RemoteStore::path(&format!("/vaults/{vault}/head")),
+            &[],
+        );
+        assert_eq!(problem_code(refused), "grantDenied");
+    }
+}

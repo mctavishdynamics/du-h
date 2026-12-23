@@ -47,3 +47,6 @@ export anchor DatabaseOperations:
     migrations:
         - Schema migrations run forward only, in a transaction where possible,
             and the service refuses to start on a schema it does not know.
+        - A migration keeps the database usable for the service before it, so
+            that an update can go back. A change that cannot do so raises the
+            version of the schema.

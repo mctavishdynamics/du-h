@@ -862,3 +862,78 @@ impl Drop for S3Server {
         let _ = self.child.wait();
     }
 }
+
+/// Makes COMMIT of each new revision take two seconds.
+pub fn slow_commits(w: &World) {
+    w.sql("CREATE FUNCTION slow() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_sleep(2); RETURN NULL; END $$");
+    w.sql("CREATE CONSTRAINT TRIGGER slow AFTER INSERT ON revisions DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION slow()");
+}
+
+/// The address of a proxy before the service that takes one request to
+/// `path` to the service and closes its connection a second later, as a
+/// client that goes away does. Every other request passes.
+pub fn leaving_client(w: &World, path: &'static str) -> String {
+    use std::io::{Read, Write};
+    use std::net::{Shutdown, TcpStream};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let to = w.service.url.strip_prefix("http://").unwrap().to_string();
+    let listener = StdListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let left = Arc::new(AtomicBool::new(false));
+    std::thread::spawn(move || {
+        for client in listener.incoming() {
+            let (mut client, mut server) = (client.unwrap(), TcpStream::connect(&to).unwrap());
+            let (mut from, mut back) = (server.try_clone().unwrap(), client.try_clone().unwrap());
+            std::thread::spawn(move || {
+                let _ = std::io::copy(&mut from, &mut back);
+                let _ = back.shutdown(Shutdown::Both);
+            });
+            let left = left.clone();
+            std::thread::spawn(move || {
+                let mut buf = vec![0u8; 1 << 20];
+                while let Ok(n @ 1..) = client.read(&mut buf) {
+                    if server.write_all(&buf[..n]).is_err() {
+                        break;
+                    }
+                    if contains(&buf[..n], path.as_bytes()) && !left.swap(true, Ordering::SeqCst) {
+                        std::thread::sleep(Duration::from_secs(1));
+                        let _ = client.shutdown(Shutdown::Both);
+                        break;
+                    }
+                }
+                let _ = server.shutdown(Shutdown::Both);
+            });
+        }
+    });
+    url
+}
+
+/// Another session of the same device, through the service at `url`.
+pub fn session_at(w: &World, session: &Session, url: &str) -> Session {
+    let seed: [u8; 32] = hex::decode(&session.state.device_seed)
+        .unwrap()
+        .try_into()
+        .unwrap();
+    let mut remote = RemoteStore::new(url, &w.idp.token("owner"))
+        .with_device(session.state.device(), &seed);
+    remote.backoff.attempts = 1;
+    let store = VaultStore {
+        remote,
+        vault: session.state.vault(),
+    };
+    Session::open(Arc::new(store), session.state.clone(), clock).expect("open session")
+}
+
+/// The one value that a query of the service's database gives, as text.
+pub fn query(w: &World, sql: &str) -> String {
+    w._rt.block_on(async {
+        let pool = sqlx::PgPool::connect(&w.db).await.expect("test database");
+        let v: Option<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT ({sql})::text"
+        )))
+        .fetch_one(&pool)
+        .await
+        .expect("a query");
+        v.unwrap_or_default()
+    })
+}
