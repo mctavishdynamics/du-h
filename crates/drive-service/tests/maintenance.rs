@@ -560,3 +560,54 @@ fn the_cleanup_passes_committed_uploads_by() {
     assert_eq!(query(&w, "SELECT count(*) FROM staging_removed"), "1");
     assert_eq!(object_files(&w.target, vault).len(), 1);
 }
+
+/// The dry run of a large plan is quick, and tells what it does not know.
+#[test]
+fn a_dry_run_of_thousands_of_objects_is_quick() {
+    let Some(w) = World::configured("", "deletion_grace_seconds = 3600\n") else {
+        eprintln!("skipped: DRIVE_TEST_DATABASE_URL is not set");
+        return;
+    };
+    let (s, _kit, vault) = new_vault(&w);
+    w.sql(&format!(
+        "WITH s AS (INSERT INTO upload_sessions (session_id, vault_id, operation_id, device_id, \
+             bounds, target_id, state) \
+           VALUES ('\\x01', '\\x{vault}', '\\x01', '\\x01', '{{}}', 'local-1', 'committed')) \
+         INSERT INTO receipts (session_id, segment_index, attempt_id, object_id, length, digest, target_id) \
+           SELECT '\\x01', n, '\\x01', substr(sha256(int8send(n)), 1, 16), 7, sha256(int8send(n)), 'local-1' \
+           FROM generate_series(1, 100000) n"
+    ));
+    w.sql("ANALYZE receipts");
+    let digests = query(
+        &w,
+        "SELECT string_agg(encode(digest, 'hex'), ',') FROM receipts WHERE segment_index <= 10000",
+    );
+    let mut locators: Vec<Locator> = digests
+        .split(',')
+        .map(|d| Locator {
+            target_id: "local-1".into(),
+            key: layout::object_key(&vault, &Id::parse_hex(&d[..32]).unwrap()),
+            length: 7,
+            digest: drive_archive::Digest::parse_hex(d).unwrap(),
+        })
+        .collect();
+    locators[0].length = 8;
+    let (number, digest) = s.head();
+    let plan = DeletionPlan {
+        vault_id: vault,
+        plan_id: Id::random(),
+        number,
+        revision_digest: digest,
+        signer_device: s.state.device(),
+        created_at: clock(),
+        reason: "purged versions".into(),
+        locators,
+    };
+    let (bytes, sig) = plan.sign(&s.keys.device);
+    let dev = device_store(&w, &s);
+    let start = Instant::now();
+    let info = dev.submit_plan(vault, &bytes, &sig).unwrap();
+    let took = start.elapsed();
+    assert_eq!((info.report.delete.len(), info.report.keep.len()), (9999, 1));
+    assert!(took < Duration::from_secs(4), "{took:?}");
+}

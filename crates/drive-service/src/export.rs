@@ -76,7 +76,7 @@ pub async fn run_once(state: &AppState) -> Result<usize, String> {
                 tracing::warn!("export of revision {number} of vault {vault}: {e}");
                 sqlx::query(
                     "UPDATE export_jobs SET last_error = $3, \
-                     lease_until = now() + make_interval(secs => least(300, power(2, attempts))) \
+                     lease_until = now() + make_interval(secs => least(300, power(2, least(attempts, 9)))) \
                      WHERE vault_id = $1 AND number = $2 AND lease_epoch = $4",
                 )
                 .bind(vault.0.as_slice())
@@ -243,12 +243,15 @@ pub async fn reconcile(state: &AppState) -> Result<(), String> {
         let key: String = row.get(3);
         let len: i32 = row.get(4);
         let mut everywhere = true;
-        for target in &state.roots {
-            if !verify_read_back(target.as_ref(), &key, len as u64, &digest)
-                .await
-                .map_err(|e| e.to_string())?
-            {
-                everywhere = false;
+        for (i, target) in state.roots.iter().enumerate() {
+            match verify_read_back(target.as_ref(), &key, len as u64, &digest).await {
+                Ok(there) => everywhere &= there,
+                Err(e) if i == 0 => return Err(e.to_string()),
+                // The exporter waits for a root that is away.
+                Err(e) => {
+                    tracing::warn!("revision {number} waits for a recovery root: {e}");
+                    everywhere = false;
+                }
             }
         }
         if everywhere && number > 1 || everywhere && bootstrap_everywhere(state, &vault).await? {
@@ -288,17 +291,12 @@ async fn bootstrap_everywhere(state: &AppState, vault: &[u8]) -> Result<bool, St
     let bytes: Vec<u8> = row.get(0);
     let digest = Digest::from_slice(&row.get::<Vec<u8>, _>(1)).map_err(|e| e.message)?;
     let id = Id::from_slice(vault).map_err(|e| e.message)?;
-    for target in &state.roots {
-        if !verify_read_back(
-            target.as_ref(),
-            &layout::bootstrap_key(&id),
-            bytes.len() as u64,
-            &digest,
-        )
-        .await
-        .map_err(|e| e.to_string())?
-        {
-            return Ok(false);
+    for (i, target) in state.roots.iter().enumerate() {
+        let key = layout::bootstrap_key(&id);
+        match verify_read_back(target.as_ref(), &key, bytes.len() as u64, &digest).await {
+            Ok(true) => {}
+            Err(e) if i == 0 => return Err(e.to_string()),
+            Ok(false) | Err(_) => return Ok(false),
         }
     }
     Ok(true)

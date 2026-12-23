@@ -530,3 +530,55 @@ fn a_check_goes_on_past_an_object_that_cannot_be_read() {
     let c = coverage(&w, &session);
     assert_eq!(target(&c, "local-1").check.as_ref().unwrap().unreadable, 1);
 }
+
+/// A second recovery root that is away keeps new changes from being
+/// visible, never the service from starting, and the change goes on when the
+/// root is back, however often it failed.
+#[test]
+fn the_service_starts_without_its_second_root() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("root");
+    let second = copy_target("second", &root).replace("replica = true", "replica = false");
+    let Some(mut w) = World::with_targets(&second) else {
+        eprintln!("skipped: DRIVE_TEST_DATABASE_URL is not set");
+        return;
+    };
+    let (mut session, _kit, vault) = new_vault(&w);
+    let data = sample(300_000, "read on");
+    add_file(&mut session, "a.bin", &data);
+    let aside = tmp.path().join("aside");
+    fs::rename(&root, &aside).unwrap();
+    // It is accepted, and waits for the root.
+    let _ = session.mkdir("/waits");
+    let dev = device_store(&w, &session);
+    assert_eq!(dev.head(vault).unwrap().pending.len(), 1);
+    // Back after days: the pause between tries has its limit.
+    sql(&w, "UPDATE export_jobs SET attempts = 2000, last_error = NULL, lease_until = NULL");
+    let pause = "SELECT last_error IS NOT NULL AND lease_until > now() + interval '250 seconds' FROM export_jobs";
+    wait_for("the next try", || query(&w, pause) == "true");
+
+    w.service.stop();
+    // The health of the deployment is bad, so only readiness tells.
+    let mut child = Command::new(env!("CARGO_BIN_EXE_drive-service"))
+        .arg("--config")
+        .arg(&w.service.config)
+        .spawn()
+        .unwrap();
+    let url = w.service.url.clone();
+    wait_for("the service", || {
+        ureq::get(&format!("{url}/readyz")).call().is_ok()
+    });
+    assert!(ureq::get(&format!("{url}/healthz")).call().is_err());
+    assert_eq!(dev.head(vault).unwrap().pending.len(), 1);
+    session.reload().unwrap();
+    let a = session.resolve("/a.bin").unwrap();
+    let version = session.catalog.nodes[&a].versions[0].clone();
+    assert_eq!(session.read_version(&version).unwrap(), data);
+    fs::rename(&aside, &root).unwrap();
+    child.kill().unwrap();
+    child.wait().unwrap();
+    w.service.restart("");
+    wait_for("the change is visible", || {
+        dev.head(vault).unwrap().pending.is_empty()
+    });
+}

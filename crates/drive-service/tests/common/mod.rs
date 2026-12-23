@@ -77,6 +77,11 @@ impl Idp {
     pub fn token(&self, subject: &str) -> String {
         issue(&self.issuer, &self.key, subject, AUDIENCE, 3600, None)
     }
+
+    /// A token with exactly these claims.
+    pub fn sign(&self, claims: &serde_json::Value) -> String {
+        sign(&self.key, claims)
+    }
 }
 
 /// A signed session of the test identity provider.
@@ -88,18 +93,22 @@ fn issue(
     seconds: u64,
     nonce: Option<&str>,
 ) -> String {
-    // PKCS#8 v1 of an Ed25519 seed.
-    let mut der = hex::decode("302e020100300506032b657004220420").unwrap();
-    der.extend_from_slice(&*key.seed());
-    let mut header = Header::new(Algorithm::EdDSA);
-    header.kid = Some("k1".into());
     let now = drive_service::now();
     let mut claims =
         json!({"iss": issuer, "sub": subject, "aud": audience, "iat": now, "exp": now + seconds});
     if let Some(n) = nonce {
         claims["nonce"] = json!(n);
     }
-    encode(&header, &claims, &EncodingKey::from_ed_der(&der)).unwrap()
+    sign(key, &claims)
+}
+
+fn sign(key: &SigningKey, claims: &serde_json::Value) -> String {
+    // PKCS#8 v1 of an Ed25519 seed.
+    let mut der = hex::decode("302e020100300506032b657004220420").unwrap();
+    der.extend_from_slice(&*key.seed());
+    let mut header = Header::new(Algorithm::EdDSA);
+    header.kid = Some("k1".into());
+    encode(&header, claims, &EncodingKey::from_ed_der(&der)).unwrap()
 }
 
 /// The authorization code flow with PKCE for two clients: the service
@@ -453,7 +462,8 @@ impl World {
         })
     }
 
-    fn admin(&self, sql: &[String]) {
+    /// Statements in the database that every test server has.
+    pub fn admin(&self, sql: &[String]) {
         self.run_sql(&admin_url().unwrap(), sql);
     }
 

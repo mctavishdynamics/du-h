@@ -398,6 +398,13 @@ CREATE TRIGGER count_gone_receipts AFTER DELETE ON receipts
 ALTER TABLE target_checks ADD COLUMN unreadable BIGINT NOT NULL DEFAULT 0;
 ALTER TABLE target_health ADD COLUMN first_seen TIMESTAMPTZ NOT NULL DEFAULT now();
 "#,
+    // 4: lookups that read whole tables.
+    r#"
+CREATE INDEX revisions_unsettled ON revisions (vault_id, number) WHERE state <> 'visible';
+CREATE INDEX sidecars_by_key ON sidecars (record_key);
+CREATE INDEX sidecars_by_job ON sidecars (job_id) WHERE job_id IS NOT NULL;
+CREATE INDEX staging_removed_by_key ON staging_removed (key);
+"#,
 ];
 
 /// Runs at every start: marks what a service without step 2 left unmarked,

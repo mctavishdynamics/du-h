@@ -213,9 +213,15 @@ impl Oidc {
     /// The account of a web session that has not ended.
     pub async fn web_session(&self, session: &str) -> Result<Account> {
         let row: Option<(String, String)> = sqlx::query_as(
-            "UPDATE web_sessions SET last_seen = now() WHERE digest = $1 \
-             AND last_seen > now() - make_interval(secs => $2) \
-             AND created_at > now() - make_interval(secs => $3) RETURNING account, subject",
+            // The time of the last request is kept to the minute, or finer for
+            // a short limit, so that not every request writes.
+            "WITH live AS (SELECT account, subject FROM web_sessions WHERE digest = $1 \
+               AND last_seen > now() - make_interval(secs => $2) \
+               AND created_at > now() - make_interval(secs => $3)), \
+             seen AS (UPDATE web_sessions SET last_seen = now() WHERE digest = $1 \
+               AND EXISTS (SELECT 1 FROM live) \
+               AND last_seen < now() - make_interval(secs => least(60, $2 / 10))) \
+             SELECT account, subject FROM live",
         )
         .bind(blake3::hash(session.as_bytes()).as_bytes().as_slice())
         .bind(self.idle)
@@ -246,6 +252,9 @@ impl Oidc {
         let mut validation = Validation::new(header.alg);
         validation.set_issuer(&[&self.config.issuer]);
         validation.set_audience(&[audience]);
+        // A claim that is not there would otherwise count as right.
+        validation.set_required_spec_claims(&["exp", "iss", "aud", "sub"]);
+        validation.validate_nbf = true;
         validation.leeway = 30 + since_arrival().min(BODY_SECONDS);
         let data = decode::<Claims>(token, &key, &validation)
             .map_err(|e| Problem::unauthorized(format!("the account session is not valid: {e}")))?;

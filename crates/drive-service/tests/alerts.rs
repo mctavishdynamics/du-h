@@ -279,3 +279,46 @@ fn a_copy_that_was_never_checked_is_told() {
         told("2 stored objects at copy could not be read")
     });
 }
+
+/// A database that takes no change is told once, and so is its return. The
+/// test message needs neither the database nor a storage.
+#[test]
+fn a_database_that_refuses_changes_is_told() {
+    let (url, got) = receiver(0);
+    let limits = format!("\n[alerts]\nurl = \"{url}\"\nafter_seconds = 2\n");
+    let Some(mut w) = World::configured("", &limits) else {
+        eprintln!("skipped: DRIVE_TEST_DATABASE_URL is not set");
+        return;
+    };
+    let count = |word: &str| {
+        let got = got.lock().unwrap();
+        got.iter().filter(|(_, text)| text.contains(word)).count()
+    };
+    let name = w.db.rsplit_once('/').unwrap().1.to_string();
+    let connections = "SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity \
+         WHERE datname = current_database() AND pid <> pg_backend_pid()";
+    w.admin(&[format!("ALTER DATABASE {name} SET default_transaction_read_only = on")]);
+    w.sql(connections);
+    wait_for("the alert", || count("does not accept changes") == 1);
+    std::thread::sleep(Duration::from_secs(3));
+    assert_eq!(count("does not accept changes"), 1, "one problem, one message");
+    w.admin(&[format!("ALTER DATABASE {name} RESET default_transaction_read_only")]);
+    w.sql(connections);
+    wait_for("its end", || count("No longer the case: The database") == 1);
+
+    w.service.stop();
+    let config = fs::read_to_string(&w.service.config)
+        .unwrap()
+        .replace(&w.db, "postgres://nobody@127.0.0.1:1/none")
+        .replace(&w.target.display().to_string(), "/proc/nothing");
+    let other = w.dir.path().join("broken.toml");
+    fs::write(&other, config).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_drive-service"))
+        .arg("--config")
+        .arg(&other)
+        .arg("test-alert")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(count("Alerts of the drive arrive here"), 1);
+}

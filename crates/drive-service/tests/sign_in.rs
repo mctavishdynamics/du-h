@@ -83,7 +83,13 @@ fn a_web_session_is_a_strict_cookie_with_a_proof() {
     // vault does not exist, so an authenticated request finds nothing.
     let head = format!("{u}/v1/vaults/{}/head", "0".repeat(32));
     let create = |csrf: Option<&str>| {
-        let mut r = ureq::post(&format!("{u}/v1/vaults")).set("cookie", &session);
+        // The headers of a device, which the service checks with the body.
+        let mut r = ureq::post(&format!("{u}/v1/vaults"))
+            .set("cookie", &session)
+            .set("drive-device", &"1".repeat(32))
+            .set("drive-time", &clock().to_string())
+            .set("drive-nonce", &"2".repeat(32))
+            .set("drive-signature", &drive_protocol::b64::encode(&[0; 64]));
         if let Some(c) = csrf {
             r = r.set("drive-csrf", c);
         }
@@ -96,6 +102,13 @@ fn a_web_session_is_a_strict_cookie_with_a_proof() {
     assert_eq!(create(Some(&"0".repeat(64))), 401);
     assert_eq!(create(Some(&csrf)), 400, "signed in; the body is empty");
     let _ = head;
+    // What does not exist is never the page of the client.
+    for path in ["/v1/nothing", "/auth/nothing"] {
+        let (status, _, _, body) = get(&format!("{u}{path}"), "", None);
+        assert_eq!(status, 404, "{path}");
+        assert!(body.contains("notFound"), "{path}: {body}");
+    }
+    assert_eq!(get(&format!("{u}/some/page"), "", None).0, 200);
 
     // The database holds no usable session, and an idle one ends.
     let kept: Vec<Vec<u8>> = w._rt.block_on(async {
@@ -215,4 +228,32 @@ fn the_desktop_signs_in_through_the_browser_and_renews() {
     assert!(!file.exists());
     assert_ne!(d.cli(&["mkdir", "/Three"]).0, 0);
     assert_eq!(d.cli(&["status"]).1["locked"], false);
+}
+
+/// A token that leaves out for whom or by whom it was made is refused.
+#[test]
+fn a_token_says_who_made_it_and_for_whom() {
+    let Some(w) = World::new() else {
+        eprintln!("skipped: DRIVE_TEST_DATABASE_URL is not set");
+        return;
+    };
+    let device = drive_archive::crypto::SigningKey::generate();
+    let ask = |token: &str| {
+        let store = drive_remote::RemoteStore::new(&w.service.url, token)
+            .with_device(drive_archive::Id::random(), &device.seed());
+        let path = format!("/v1/vaults/{}/head", drive_archive::Id::random());
+        problem_code(store.send::<Value>("GET", &path, &[]))
+    };
+    assert_eq!(ask(&w.idp.token("owner")), "notFound");
+    let now = clock();
+    let whole = serde_json::json!({"iss": w.idp.issuer, "aud": AUDIENCE, "sub": "owner", "exp": now + 600});
+    assert_eq!(ask(&w.idp.sign(&whole)), "notFound");
+    for claim in ["iss", "aud", "sub", "exp"] {
+        let mut part = whole.clone();
+        part.as_object_mut().unwrap().remove(claim);
+        assert_eq!(ask(&w.idp.sign(&part)), "unauthorized", "without {claim}");
+    }
+    let mut early = whole;
+    early["nbf"] = serde_json::json!(now + 300);
+    assert_eq!(ask(&w.idp.sign(&early)), "unauthorized");
 }

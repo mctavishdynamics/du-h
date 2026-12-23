@@ -137,6 +137,24 @@ pub async fn create_vault(
 
     let key = layout::new_record_key(&vault);
     let mut tx = state.db.begin().await?;
+    if state.oidc.owner_subject().is_none() {
+        // The first account that creates a vault owns the deployment.
+        sqlx::query("SELECT pg_advisory_xact_lock(4242002)")
+            .execute(&mut *tx)
+            .await?;
+        let taken: bool =
+            sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM vaults WHERE account <> $1)")
+                .bind(&account.key)
+                .fetch_one(&mut *tx)
+                .await?;
+        if taken {
+            return Err(Problem::new(
+                StatusCode::FORBIDDEN,
+                "accountDenied",
+                "this deployment belongs to another account",
+            ));
+        }
+    }
     sqlx::query(
         "INSERT INTO vaults (vault_id, account, create_operation, bootstrap, bootstrap_digest) \
          VALUES ($1, $2, $3, $4, $5)",
@@ -267,9 +285,10 @@ pub async fn get_head(
     let vault = parse_id(&vault)?;
     reader(&state, vault, &method, &uri, &headers, &[], caps::READ).await?;
     let rows = sqlx::query(
-        "SELECT number, digest, state FROM revisions WHERE vault_id = $1 \
-         AND (state <> 'visible' OR number = (SELECT max(number) FROM revisions \
-         WHERE vault_id = $1 AND state = 'visible')) ORDER BY number",
+        "(SELECT number, digest, state FROM revisions WHERE vault_id = $1 AND state = 'visible' \
+           ORDER BY number DESC LIMIT 1) \
+         UNION ALL (SELECT number, digest, state FROM revisions \
+           WHERE vault_id = $1 AND state <> 'visible' ORDER BY number)",
     )
     .bind(vault.0.as_slice())
     .fetch_all(&state.db)

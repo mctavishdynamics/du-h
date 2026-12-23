@@ -7,7 +7,7 @@
 use axum::extract::{Query, State};
 use axum::http::{header, HeaderMap, HeaderName, HeaderValue};
 use axum::response::{IntoResponse, Redirect, Response};
-use axum::routing::{get, post};
+use axum::routing::{any, get, post};
 use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::json;
@@ -112,6 +112,7 @@ pub fn sign_in_routes() -> Router<SharedState> {
         .route("/auth/callback", get(callback))
         .route("/auth/session", get(session))
         .route("/auth/sign-out", post(sign_out))
+        .route("/auth/{*rest}", any(|| async { Problem::not_found() }))
 }
 
 fn secret() -> String {

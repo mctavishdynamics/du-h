@@ -152,6 +152,7 @@ pub struct AppState {
 pub struct Alerts {
     pub url: String,
     pub after: f64,
+    http: reqwest::Client,
 }
 
 pub type SharedState = Arc<AppState>;
@@ -190,13 +191,7 @@ async fn open(config: &Config) -> Result<SharedState, String> {
         .map(|(t, _)| t.clone())
         .collect();
     let budget = (config.limits.transfer_budget_bytes / 1024).max(1) as usize;
-    let alerts = match &config.alerts {
-        Some(a) => Some(Alerts {
-            url: a.url.value()?,
-            after: a.after_seconds as f64,
-        }),
-        None => None,
-    };
+    let alerts = alerts(config)?;
     Ok(Arc::new(AppState {
         oidc: auth::Oidc::new(config.identity.clone(), db.clone(), &config.limits),
         db,
@@ -240,10 +235,26 @@ pub async fn check_target(config: &Config, id: &str) -> Result<check::Report, St
     check::check_target(&state, id).await
 }
 
-/// Sends a test message to the address of the alerts.
+/// Sends a test message to the address of the alerts. It opens neither the
+/// database nor a storage: it works beside the running service, and also
+/// when something else is broken.
 pub async fn test_alert(config: &Config) -> Result<(), String> {
-    let state = start(config).await?;
-    health::test(&state).await
+    health::test(alerts(config)?.as_ref()).await
+}
+
+fn alerts(config: &Config) -> Result<Option<Alerts>, String> {
+    let Some(a) = &config.alerts else {
+        return Ok(None);
+    };
+    let http = reqwest::Client::builder()
+        .timeout(Duration::from_secs(10))
+        .build()
+        .map_err(|e| e.to_string())?;
+    Ok(Some(Alerts {
+        url: a.url.value()?,
+        after: a.after_seconds as f64,
+        http,
+    }))
 }
 
 /// Refuses a request whose protocol versions this service does not speak.
@@ -303,6 +314,12 @@ async fn signed_in(State(state): State<SharedState>, request: Request, next: Nex
             problem.into_response()
         }
     }
+}
+
+/// An operation that this service does not have is never the page of the
+/// browser client.
+async fn unknown() -> Problem {
+    Problem::not_found()
 }
 
 async fn protocol() -> Json<serde_json::Value> {
@@ -431,6 +448,7 @@ pub fn router(state: SharedState) -> Router {
         .merge(web::routes())
         .route("/protocol", get(protocol))
         .merge(signed)
+        .fallback(unknown)
         .layer(middleware::from_fn(versions));
     Router::new()
         .nest(drive_protocol::PREFIX, v1)
@@ -462,7 +480,7 @@ pub async fn serve(config: Config) -> Result<(), String> {
     if let Err(e) = reconcile(&state).await {
         // The container starts the service again and again. Each try keeps
         // the watch going, so that the owner hears of the storage.
-        health::round(&state).await;
+        health::round(&state, &mut health::Database::default()).await;
         return Err(e);
     }
     tokio::spawn(export::worker(state.clone()));

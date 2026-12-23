@@ -310,7 +310,7 @@ async fn advance(
             tracing::warn!("replication of vault {vault} to {tid}: {e}");
             sqlx::query(
                 "UPDATE replica_progress SET last_error = $4, \
-                 lease_until = now() + make_interval(secs => least(300, power(2, attempts))) \
+                 lease_until = now() + make_interval(secs => least(300, power(2, least(attempts, 9)))) \
                  WHERE vault_id = $1 AND target_id = $2 AND lease_epoch = $3",
             )
             .bind(vault.0.as_slice())

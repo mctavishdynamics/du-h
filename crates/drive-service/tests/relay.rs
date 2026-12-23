@@ -57,6 +57,41 @@ fn relay_round_trip_restores_from_the_recovery_root() {
     assert!(again.catalog.lookup("/secret-name.bin").is_some());
 }
 
+/// The next revision of a vault, which makes a folder and names manifests.
+fn folder_revision(
+    session: &Session,
+    reservation: &drive_client::store::Reservation,
+    name: &[u8],
+    manifests: Vec<Digest>,
+) -> Revision {
+    let (number, predecessor) = session.head();
+    let mut op = Operation::new(OpKind::CreateFolder, Id::random());
+    op.parent_id = Some(session.state.root());
+    op.name = Some(name.to_vec());
+    let body = drive_archive::model::RevisionBody {
+        operations: vec![op],
+        storage_roots: vec![],
+    };
+    Revision {
+        vault_id: session.state.vault(),
+        revision_id: Id::random(),
+        number: number + 1,
+        predecessor,
+        operation_ids: vec![reservation.operation_id],
+        reservation_id: reservation.reservation_id,
+        signer_device: session.state.device(),
+        scope_id: session.state.scope(),
+        access_epoch: session.state.access_epoch,
+        recovery_epoch: session.state.recovery_epoch,
+        manifest_digests: manifests,
+        authority: vec![],
+        catalog_keys: vec![],
+        continuation: None,
+        created_at: clock(),
+        body: drive_archive::crypto::seal(&body.encode(), &[&session.keys.catalog.recipient()]),
+    }
+}
+
 #[test]
 fn the_service_refuses_what_the_protocol_forbids() {
     let Some(w) = World::new() else {
@@ -126,33 +161,7 @@ fn the_service_refuses_what_the_protocol_forbids() {
     // The held reservation expires first.
     std::thread::sleep(Duration::from_secs(3));
     let reservation = dev.reserve(vault, number, digest, &[]).unwrap();
-    let bytes = {
-        let mut op = Operation::new(OpKind::CreateFolder, Id::random());
-        op.parent_id = Some(session.state.root());
-        op.name = Some(b"folder".to_vec());
-        let body = drive_archive::model::RevisionBody {
-            operations: vec![op],
-            storage_roots: vec![],
-        };
-        Revision {
-            vault_id: vault,
-            revision_id: Id::random(),
-            number: number + 1,
-            predecessor: digest,
-            operation_ids: vec![reservation.operation_id],
-            reservation_id: reservation.reservation_id,
-            signer_device: session.state.device(),
-            scope_id: session.state.scope(),
-            access_epoch: session.state.access_epoch,
-            recovery_epoch: session.state.recovery_epoch,
-            manifest_digests: vec![],
-            authority: vec![],
-            catalog_keys: vec![],
-            continuation: None,
-            created_at: clock(),
-            body: drive_archive::crypto::seal(&body.encode(), &[&session.keys.catalog.recipient()]),
-        }
-    };
+    let bytes = folder_revision(&session, &reservation, b"folder", vec![]);
     let sealed = bytes.seal(&session.keys.device);
     dev.publish(vault, &reservation, &sealed).unwrap();
     dev.publish(vault, &reservation, &sealed)
@@ -360,9 +369,15 @@ fn a_commit_whose_client_left_does_not_stall_the_vault() {
     // This one arrives while the database is still at work.
     let dev = device_store(&w, &session);
     dev.head(vault).unwrap();
-    std::thread::sleep(Duration::from_secs(3));
-    let head = dev.head(vault).unwrap().visible.unwrap();
-    assert_eq!(head.number, 2);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let head = loop {
+        let head = dev.head(vault).unwrap().visible.unwrap();
+        if head.number == 2 {
+            break head;
+        }
+        assert!(Instant::now() < deadline, "the commit is lost");
+        std::thread::sleep(Duration::from_millis(200));
+    };
     dev.reserve(vault, 2, Digest::parse_hex(&head.digest).unwrap(), &[])
         .expect("a reservation on the visible head");
 }
@@ -403,8 +418,7 @@ fn a_body_without_a_session_is_never_held() {
             c.write_all(&part).unwrap();
         }
     }
-    let status =
-        std::fs::read_to_string(format!("/proc/{}/status", w.service.child.id())).unwrap();
+    let status = std::fs::read_to_string(format!("/proc/{}/status", w.service.child.id())).unwrap();
     let kib: u64 = status
         .lines()
         .find_map(|l| l.strip_prefix("VmRSS:"))
@@ -435,12 +449,11 @@ fn old_nonces_go_without_a_scan() {
     assert_eq!(query(&w, old), "1", "a request leaves old nonces alone");
     w._rt.block_on(async {
         let pool = sqlx::PgPool::connect(&w.db).await.unwrap();
-        let plan: Vec<String> = sqlx::query_scalar(
-            "EXPLAIN DELETE FROM device_nonces WHERE expires_at < now()",
-        )
-        .fetch_all(&pool)
-        .await
-        .unwrap();
+        let plan: Vec<String> =
+            sqlx::query_scalar("EXPLAIN DELETE FROM device_nonces WHERE expires_at < now()")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
         assert!(
             plan.join("\n").contains("device_nonces_by_expiry"),
             "{plan:?}"
@@ -452,4 +465,106 @@ fn old_nonces_go_without_a_scan() {
         assert!(Instant::now() < deadline, "the old nonce stays");
         std::thread::sleep(Duration::from_millis(100));
     }
+}
+
+/// Thousands of files in one change cost a few queries, not one each.
+#[test]
+fn a_change_of_thousands_of_files_is_quick() {
+    let Some(w) = World::configured("", "reservation_seconds = 60\n") else {
+        eprintln!("skipped: DRIVE_TEST_DATABASE_URL is not set");
+        return;
+    };
+    let (session, _kit, vault) = new_vault(&w);
+    let device = session.state.device();
+    w.sql(&format!(
+        "WITH s AS (INSERT INTO upload_sessions (session_id, vault_id, operation_id, device_id, \
+             bounds, target_id, state) \
+           VALUES ('\\x01', '\\x{vault}', '\\x01', '\\x{device}', '{{}}', 'local-1', 'open')) \
+         INSERT INTO manifests (vault_id, digest, version_id, session_id, record_key, stored_bytes, segments) \
+           SELECT '\\x{vault}', sha256(int8send(n)), substr(sha256(int8send(n)), 1, 16), '\\x01', \
+             'archive/records/x/' || n, 0, '[]' FROM generate_series(1, 5000) n"
+    ));
+    let digests: Vec<Digest> = query(
+        &w,
+        "SELECT string_agg(encode(digest, 'hex'), ',') FROM manifests",
+    )
+    .split(',')
+    .map(|d| Digest::parse_hex(d).unwrap())
+    .collect();
+    let versions: Vec<Id> = digests
+        .iter()
+        .map(|d| Id::from_slice(&d.0[..16]).unwrap())
+        .collect();
+    let dev = device_store(&w, &session);
+    let (number, head) = session.head();
+
+    // What is missing is still named, and alone.
+    let absent = Id::random();
+    let mut more = versions.clone();
+    more.insert(2500, absent);
+    let body = serde_json::to_vec(&wire::Reserve {
+        operation_id: Id::random().hex(),
+        predecessor_number: number,
+        predecessor_digest: head.hex(),
+        expected_versions: vec![],
+        versions: more.iter().map(Id::hex).collect(),
+    })
+    .unwrap();
+    let path = RemoteStore::path(&format!("/vaults/{vault}/reservations"));
+    match dev.send::<wire::Reserved>("POST", &path, &body) {
+        Err(drive_remote::Failure::Problem(p)) => {
+            assert_eq!(p.code, "missingReceipts");
+            assert_eq!(p.extra["versions"], serde_json::json!([absent.hex()]));
+        }
+        other => panic!("{other:?}"),
+    }
+
+    let start = Instant::now();
+    let reservation = dev.reserve(vault, number, head, &versions).unwrap();
+    let reserved = start.elapsed();
+    let bytes =
+        folder_revision(&session, &reservation, b"many", digests).seal(&session.keys.device);
+    let start = Instant::now();
+    dev.publish(vault, &reservation, &bytes).unwrap();
+    let took = reserved + start.elapsed();
+    eprintln!("5000 files: {took:?}");
+    assert!(took < Duration::from_secs(1), "{took:?}");
+}
+
+/// Requests in quick succession leave the notes of the last one alone.
+#[test]
+fn not_every_request_writes_when_a_device_was_seen() {
+    let Some(w) = World::new() else {
+        eprintln!("skipped: DRIVE_TEST_DATABASE_URL is not set");
+        return;
+    };
+    let (session, _kit, vault) = new_vault(&w);
+    let dev = device_store(&w, &session);
+    let seen = "SELECT last_seen FROM devices_seen";
+    dev.head(vault).unwrap();
+    let before = query(&w, seen);
+    for _ in 0..50 {
+        dev.head(vault).unwrap();
+    }
+    assert_eq!(query(&w, seen), before);
+    w.sql("UPDATE devices_seen SET last_seen = now() - interval '2 minutes'");
+    let old = query(&w, seen);
+    dev.head(vault).unwrap();
+    assert_ne!(query(&w, seen), old);
+}
+
+/// Without a named owner, the first account that creates a vault is it.
+#[test]
+fn a_second_account_creates_no_vault() {
+    let Some(w) = World::new() else {
+        eprintln!("skipped: DRIVE_TEST_DATABASE_URL is not set");
+        return;
+    };
+    new_vault(&w);
+    let refused = match drive_client::create_vault(&w.store("someone else"), "theirs", clock) {
+        Ok(_) => panic!("another account created a vault"),
+        Err(e) => e.message,
+    };
+    assert!(refused.contains("accountDenied"), "{refused}");
+    new_vault(&w);
 }

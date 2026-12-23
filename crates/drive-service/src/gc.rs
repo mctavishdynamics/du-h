@@ -160,6 +160,28 @@ pub async fn validate(state: &AppState, plan: &DeletionPlan) -> Res<wire::PlanRe
         .map(|(id, d)| (id, referenced_by[&d].clone()))
         .collect();
     let prefix = format!("{}{}/", layout::OBJECTS_PREFIX, vault.hex());
+    let object_of = |key: &str| {
+        key.strip_prefix(&prefix)
+            .and_then(|o| Id::parse_hex(o).ok())
+    };
+    let named: Vec<Vec<u8>> = plan
+        .locators
+        .iter()
+        .filter_map(|l| object_of(&l.key))
+        .map(|o| o.0.to_vec())
+        .collect();
+    let mut stored: HashSet<(Vec<u8>, i64, Vec<u8>)> = HashSet::new();
+    let rows = sqlx::query_as(
+        "SELECT c.object_id, c.length, c.digest FROM receipts c \
+         JOIN upload_sessions s ON s.session_id = c.session_id \
+         WHERE s.vault_id = $1 AND c.object_id = ANY($2)",
+    )
+    .bind(vault.0.as_slice())
+    .bind(&named)
+    .fetch_all(&state.db)
+    .await
+    .map_err(e)?;
+    stored.extend(rows);
     for l in &plan.locators {
         let entry = |reason: Option<String>| wire::LocatorEntry {
             target_id: l.target_id.clone(),
@@ -171,35 +193,17 @@ pub async fn validate(state: &AppState, plan: &DeletionPlan) -> Res<wire::PlanRe
             report.keep.push(entry(Some("no such target".into())));
             continue;
         }
-        let Some(object) = l
-            .key
-            .strip_prefix(&prefix)
-            .and_then(|o| Id::parse_hex(o).ok())
-        else {
+        let Some(object) = object_of(&l.key) else {
             report
                 .keep
                 .push(entry(Some("not an object of this vault".into())));
             continue;
         };
-        let stored = sqlx::query(
-            "SELECT length, digest FROM receipts c JOIN upload_sessions s ON s.session_id = c.session_id \
-             WHERE s.vault_id = $1 AND c.object_id = $2",
-        )
-        .bind(vault.0.as_slice())
-        .bind(object.0.as_slice())
-        .fetch_optional(&state.db)
-        .await
-        .map_err(e)?;
-        match stored {
-            Some(r)
-                if r.get::<i64, _>(0) as u64 == l.length
-                    && r.get::<Vec<u8>, _>(1) == l.digest.0 => {}
-            _ => {
-                report.keep.push(entry(Some(
-                    "not a stored object with this length and digest".into(),
-                )));
-                continue;
-            }
+        if !stored.contains(&(object.0.to_vec(), l.length as i64, l.digest.0.to_vec())) {
+            report.keep.push(entry(Some(
+                "not a stored object with this length and digest".into(),
+            )));
+            continue;
         }
         if let Some(by) = why_live.get(&object) {
             let reason = format!("{by} references it");

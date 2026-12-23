@@ -4,13 +4,13 @@
 //! clients show what an alert says. An alert names a target and a count,
 //! never a vault, a file or a key.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use drive_archive::{layout, Id};
 use sqlx::Row;
 
 use crate::storage::{StorageAdapter, MARK_KEY};
-use crate::{AppState, SharedState};
+use crate::{Alerts, AppState, SharedState};
 
 type Res<T> = std::result::Result<T, String>;
 
@@ -264,12 +264,15 @@ async fn problems(state: &AppState) -> Res<Vec<Problem>> {
 }
 
 async fn send(state: &AppState, title: &str, text: &str, urgent: bool) -> Res<()> {
-    let Some(a) = &state.alerts else {
-        return Ok(());
-    };
+    match &state.alerts {
+        Some(a) => post(a, title, text, urgent).await,
+        None => Ok(()),
+    }
+}
+
+async fn post(a: &Alerts, title: &str, text: &str, urgent: bool) -> Res<()> {
     // The address is a secret, so no error may repeat it.
-    let r = state
-        .oidc
+    let r = a
         .http
         .post(&a.url)
         .header("Title", title)
@@ -365,12 +368,9 @@ pub async fn tell(state: &AppState) -> Res<()> {
 }
 
 /// The owner sees that alerts arrive, before one is needed.
-pub async fn test(state: &AppState) -> Res<()> {
-    if state.alerts.is_none() {
-        return Err("the configuration has no [alerts]".into());
-    }
-    send(
-        state,
+pub async fn test(alerts: Option<&Alerts>) -> Res<()> {
+    post(
+        alerts.ok_or("the configuration has no [alerts]")?,
         "Drive: test",
         "Alerts of the drive arrive here.",
         false,
@@ -378,8 +378,55 @@ pub async fn test(state: &AppState) -> Res<()> {
     .await
 }
 
+const DATABASE: &str = "The database of the drive does not accept changes: nothing can be uploaded. \
+     Its disk may be full.";
+
+/// The state of the database, in memory: a database that takes no change
+/// cannot keep its own alert.
+#[derive(Default)]
+pub struct Database {
+    failing_since: Option<Instant>,
+    told: Option<Instant>,
+}
+
+impl Database {
+    async fn round(&mut self, state: &AppState) -> Res<()> {
+        let write = sqlx::query(
+            "INSERT INTO service_state (name, value) VALUES ('written', now()::text) \
+             ON CONFLICT (name) DO UPDATE SET value = excluded.value",
+        )
+        .execute(&state.db);
+        let problem = match tokio::time::timeout(Duration::from_secs(20), write).await {
+            Ok(Ok(_)) => None,
+            Ok(Err(x)) => Some(x.to_string()),
+            Err(_) => Some("no answer within 20 seconds".into()),
+        };
+        let Some(problem) = problem else {
+            self.failing_since = None;
+            if self.told.is_some() {
+                let text = format!("No longer the case: {DATABASE}");
+                send(state, "Drive: resolved", &text, false).await?;
+                self.told = None;
+            }
+            return Ok(());
+        };
+        tracing::error!("the database: {problem}");
+        let since = *self.failing_since.get_or_insert_with(Instant::now);
+        let after = state.alerts.as_ref().map_or(600.0, |a| a.after);
+        let day = Duration::from_secs(86400);
+        if since.elapsed().as_secs_f64() >= after && self.told.is_none_or(|t| t.elapsed() >= day) {
+            send(state, "Drive: needs attention", DATABASE, true).await?;
+            self.told = Some(Instant::now());
+        }
+        Ok(())
+    }
+}
+
 /// Looks at everything once and tells what is due.
-pub async fn round(state: &AppState) {
+pub async fn round(state: &AppState, database: &mut Database) {
+    if let Err(x) = database.round(state).await {
+        tracing::warn!("alerts: {x}");
+    }
     if let Err(x) = probe(state).await {
         tracing::warn!("health of the targets: {x}");
     }
@@ -395,8 +442,9 @@ pub async fn worker(state: SharedState) {
         .alerts
         .as_ref()
         .map_or(60.0, |a| (a.after / 10.0).clamp(1.0, 60.0));
+    let mut database = Database::default();
     loop {
-        round(&state).await;
+        round(&state, &mut database).await;
         tokio::time::sleep(Duration::from_secs_f64(every)).await;
     }
 }
