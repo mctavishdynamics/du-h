@@ -59,6 +59,9 @@ You need a host name, an OpenID Connect provider, and Docker with Compose.
    With a provider whose access tokens are not JWTs for the service, such as Dex, set
    `audience` to the identifier of the desktop client: the desktop then uses its
    identity token.
+   On a small server, set `SERVICE_MEMORY` (1536m), `BACKUP_MEMORY` (768m) or
+   `CADDY_MEMORY` (256m) in `deploy/.env`, and `transfer_budget_bytes` in `service.toml` to at
+   most a quarter of the memory.
 3. `https://<host>/healthz` shows the database and each storage target.
 
 The browser client is at `https://<host>/`.
@@ -124,10 +127,16 @@ ssh <server> <folder>/deploy/restore.sh - < drive-backup.key
 ssh <server> "<folder>/deploy/restore.sh - '2027-01-31 14:00:00+00'" < drive-backup.key
 ```
 
-The replaced database is kept in the volume `before-restore`. When the service starts it
-first takes in every revision that storage holds beyond the backup, so no file and no
-change that clients saw is lost, whatever the age of the backup. On a new server, bring
-`deploy/.env`, `deploy/service.toml` and `deploy/secrets` too: they are not in the backup.
+The command says which backup it takes, and checks the key before it stops anything. The
+replaced database is kept in the volume `before-restore`, and a restore that fails half way
+prints the command that brings it back. When the service starts it first takes in every revision that storage holds beyond the backup, so no file and no
+change that clients saw is lost, whatever the age of the backup.
+
+On a new server, bring `deploy/.env`, `deploy/service.toml`, `deploy/secrets` and the rclone
+file too: they are not in the backup. Then run `deploy/restore.sh` before anything else, and
+not `docker compose up`, which would start with an empty database. If that happened, the copy
+at `BACKUP_REMOTE` is still whole: the backup refuses to write over the backups of another
+database, and `restore.sh` restores the lost one.
 `deploy/backup/test.sh` tries all of this on a throwaway database.
 
 ## A computer

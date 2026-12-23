@@ -23,6 +23,9 @@
 			request>headers>Drive-Csrf delete
 			request>headers>Drive-Signature delete
 			resp_headers>Set-Cookie delete
+			# Addresses with sign-in values.
+			request>headers>Referer delete
+			resp_headers>Location delete
 			request>uri query {
 				delete code
 				delete state

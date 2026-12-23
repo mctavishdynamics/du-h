@@ -1,10 +1,11 @@
-from ../conventions/Conventions import RequirementLevels
+from ../conventions/Conventions import Phases
 
 export anchor RouteEvaluation:
     description:
         The open question of the fastest route from Thailand, where the owner
-        works, to storage in Europe, and how it is decided.
-    level: {RequirementLevels.qualification}
+        works, to storage in Europe, and how it would be decided. It is taken up
+        when a measurement shows that the relay is the bottleneck.
+    phase: {Phases.deferred}
     candidates:
         - The current route.
         - A relay colocated with the European primary bucket.

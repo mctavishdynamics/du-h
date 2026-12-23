@@ -11,6 +11,11 @@ services:
     depends_on:
       dex: { condition: service_started }
   dex:
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 256m
+    pids_limit: 512
+    logging: { driver: json-file, options: { max-size: "50m", max-file: "3" } }
     image: ghcr.io/dexidp/dex:v2.45.0
     restart: unless-stopped
     command: ["dex", "serve", "/etc/dex/config.yaml"]

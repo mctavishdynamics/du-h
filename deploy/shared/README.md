@@ -9,6 +9,8 @@ and these, which stay yours:
 
 - `.env`: `DRIVE_VERSION`, `ID_HOST` (the host name of Pocket ID), `EDGE_SUBNET` (the
   addresses of `edge`, from `docker network inspect edge`) and `BACKUP_RECIPIENT`.
+  Optional: `SERVICE_MEMORY` (1536m), `BACKUP_MEMORY` (768m) and `ID_MEMORY` (256m), the most
+  memory that each container may use.
 - `service.toml`: as `../service.toml.example`, with the issuer `https://<ID_HOST>`, the
   audience `drive-desktop` and the owner's Pocket ID user as `owner_subject`.
 - `secrets/`: `database-password`, `database-url`, `oidc-client-secret`, `pocket-id-key`.
@@ -16,7 +18,9 @@ and these, which stay yours:
   For S3 targets also `s3-access-key` and `s3-secret-key`, with
   `S3_ACCESS_KEY_FILE=./secrets/s3-access-key` and
   `S3_SECRET_KEY_FILE=./secrets/s3-secret-key` in `.env`.
-- `Caddyfile`: the two sites for the proxy, with the limits that uploads need.
+- `Caddyfile`: the two sites for the proxy, with the limits that uploads need and without
+  sign-in values in its log. It takes the host names from `DRIVE_HOST` and `ID_HOST` in the
+  environment of the proxy; without them, write the names into its copy.
 
 Pocket ID lets its first visitor become its administrator. Make that account, for example
 through its API with `POCKET_ID_BOOTSTRAP_KEY` set for one start, before the proxy serves
@@ -31,20 +35,42 @@ On the computer with this repository, with everything committed:
 cargo xtask deploy <server>:<folder>
 ```
 
-It builds the images, sends them, starts them and waits until they are healthy. If they do
-not become healthy, the server goes back to the version before.
+It builds the images from the commit, sends them, starts them and waits until they are
+healthy. If they do not become healthy, the server goes back to the version before, and the
+command says which one runs. It also warns when the database has no good backup.
+
+An update that changes the database so that the version before cannot use it stops before it
+changes anything. With `--no-way-back` it goes on, and prints the time to give to `restore.sh`
+if you want to return.
 
 ## Backups and restore
 
 `backup` is off, and shown as unhealthy, until `BACKUP_RECIPIENT` in `.env` is the public
 half of a key made with `age-keygen`. Keep the private half with your recovery kit and
 never on the server. `BACKUP_REMOTE`, such as `remote:bucket/database`, and
-`BACKUP_RCLONE_CONFIG`, an rclone configuration file, send a copy to another place. The
-volumes to copy to another place are `duh_backups` and
-`duh_objects`, which hold only encrypted data, and `duh_id-data`.
+`BACKUP_RCLONE_CONFIG`, an rclone configuration file, send a copy to another place. Without
+them, copy the volumes `duh_backups`, `duh_id-backups` and `duh_objects` elsewhere; they hold
+only encrypted data.
+
+`id-backup` does the same for Pocket ID once a day: users, passkeys, clients and its keys, but
+not `secrets/pocket-id-key`, without which they cannot be read. It is off with the same
+setting and unhealthy until Pocket ID has a user. `restore.sh --id - < drive-backup.key` puts
+them back and keeps the replaced data in the volume, in a folder `before-<time>`.
 
 ```sh
 ssh <server> <folder>/restore.sh - < drive-backup.key
+```
+
+It says which backup it takes and checks your key before it stops anything. If the restore
+fails before it changed the database, the drive runs on. If it fails later, it prints the
+command that brings the database from before back.
+
+With `BACKUP_REMOTE` the copy there counts. If the server has the backups of another
+database, as after a start with an empty one, they are kept in the volume `duh_backups` in a
+folder `other-<time>`, which you can delete later. To restore from the server alone:
+
+```sh
+ssh <server> "BACKUP_REMOTE= <folder>/restore.sh -" < drive-backup.key
 ```
 
 The container restores each daily backup into a throwaway database and reads all of it; an
@@ -56,6 +82,62 @@ A login link when no passkey works, valid once for an hour:
 ```sh
 docker exec duh-duh-id-1 /app/pocket-id one-time-access-token <user>
 ```
+
+## The server is lost
+
+You need your recovery kit, the private half of the backup key, `.env`, `service.toml`,
+`secrets/` with the same `pocket-id-key`, and the copy at `BACKUP_REMOTE`. If something of this is gone, or you only want your files, stop here: with
+the kit and any copy of the objects, `drive-recover` restores them without a server, as
+`../README.md` shows.
+
+Do this in order. **Start nothing before step 5**: `docker compose up` would make a new, empty
+database. That does not damage the copy, but it gives you nothing.
+
+1. On the new server, install Docker with Compose and make the network of the proxy:
+
+   ```sh
+   docker network create edge
+   docker network inspect edge --format '{{(index .IPAM.Config 0).Subnet}}'
+   ```
+
+2. Make the folder and bring `.env`, `service.toml`, `secrets/` and the rclone file that
+   `.env` names. Put the subnet of step 1 into `.env` as `EDGE_SUBNET`. Check that
+   `BACKUP_REMOTE` is the place of the old server.
+3. Bring the images and files. This starts nothing:
+
+   ```sh
+   cargo xtask deploy --prepare <server>:<folder>
+   ```
+
+4. Put the data of Pocket ID back, with its users, passkeys and clients:
+
+   ```sh
+   ssh <server> <folder>/restore.sh --id - < drive-backup.key
+   ```
+
+5. If the first `[[targets]]` in `service.toml` was the disk of the old server, its objects
+   are gone. Make the copy the main storage before the service starts: put the table of the S3
+   copy first, without `replica = true`. Keep the table of the disk after it, with
+   `replica = true`; the service fills it again.
+6. Restore the database. This also starts the drive:
+
+   ```sh
+   ssh <server> <folder>/restore.sh - < drive-backup.key
+   ```
+
+   It must say that the backup comes from `BACKUP_REMOTE`, with the date that you expect.
+7. Check what the new main storage holds. It must end with `0 lost`:
+
+   ```sh
+   docker compose stop duh-service
+   docker compose run --rm --no-deps duh-service check-target ID
+   docker compose up -d
+   ```
+
+8. Join the proxy to `edge`, give it the sites of `Caddyfile`, and point the host names to
+   the new server.
+9. Sign in and open a file. `docker compose ps` shows every service as healthy after a few
+   minutes, also `backup`.
 
 ## Changing the main storage
 

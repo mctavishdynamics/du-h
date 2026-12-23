@@ -1,8 +1,15 @@
 #!/bin/bash
 # Restores the database volume from the encrypted backups. deploy/restore.sh
 # runs it in the restore container; the private key comes on standard input
-# and is kept in memory only. The optional argument is a time, such as
-# "2027-01-31 14:00:00+00"; without it, everything that was backed up.
+# and is kept in memory only.
+#
+#   restore.sh [time]         everything that was backed up, or the state at a
+#                             time, such as "2027-01-31 14:00:00+00"
+#   restore.sh check [time]   says what that would restore, and changes nothing
+#   restore.sh state          whether a restore stopped in the middle
+#   restore.sh back <name>    puts a database of /before-restore back
+#   restore.sh id [time]      writes the backup of Pocket ID as a tar archive
+#                             to standard output, for id.sh
 set -euo pipefail
 if [ "${1:-}" = log ]; then # log <name> <path>: the restore_command
   # The restore test names its own key and folder, and takes only what left.
@@ -15,38 +22,186 @@ if [ "${1:-}" = log ]; then # log <name> <path>: the restore_command
   else exit 1; fi
   exit
 fi
-target="${1:-}"
 data=/var/lib/postgresql/data
+remote="${BACKUP_REMOTE:-}"
+fetched=/backups/fetched
+# In the database folder from the first change until the restore is whole. It
+# holds the name of the replaced database in /before-restore, if there was one.
+unfinished="$data/restore-unfinished"
+now="$(date -u +%Y%m%dT%H%M%SZ)"
 say() { echo "$*" >&2; }
 umask 077
+
+stopped() {
+  if pg_isready -q; then say "the database still runs; stop it first"; exit 2; fi
+}
+
+# Empties the database folder. What was in it is kept, except the rest of a
+# restore that did not finish.
+clear_data() {
+  local kept=
+  if [ -e "$unfinished" ]; then
+    kept="$(cat "$unfinished")"
+  elif [ -n "$(ls -A "$data")" ]; then
+    kept="$now"
+    say "keeping the present database in the volume before-restore, $kept"
+    rm -rf /before-restore/*.part
+    cp -a "$data" "/before-restore/$kept.part"
+    sync
+    mv "/before-restore/$kept.part" "/before-restore/$kept"
+  fi
+  echo "$kept" >"$unfinished"
+  sync "$unfinished"
+  find "$data" -mindepth 1 ! -path "$unfinished" -delete
+}
+
+# The backups on this server, which belong to another database, make room.
+set_aside() {
+  local f
+  for f in base wal cluster last-base last-round; do
+    if [ -e "/backups/$f" ]; then
+      mkdir -p "/backups/other-$1"
+      mv "/backups/$f" "/backups/other-$1/"
+    fi
+  done
+}
+
+case "${1:-}" in
+  state)
+    if [ -e "$unfinished" ]; then echo "unfinished $(cat "$unfinished")"; else echo whole; fi
+    exit ;;
+  back)
+    name="${2:-}"
+    [[ "$name" =~ ^[0-9TZ]+$ && -f "/before-restore/$name/PG_VERSION" ]] || {
+      say "no such database; there are: $(ls /before-restore | xargs)"
+      exit 2
+    }
+    stopped
+    clear_data
+    cp -a "/before-restore/$name/." "$data/"
+    if [ -d "/backups/other-$name" ]; then
+      set_aside "$now"
+      mv "/backups/other-$name"/* /backups/
+      rmdir "/backups/other-$name"
+    fi
+    rm -f /backups/last-base
+    sync
+    rm "$unfinished"
+    say "the database of $name is back"
+    exit ;;
+esac
+check= id=
+case "${1:-}" in
+  check) check=yes; shift ;;
+  id) id=yes; shift ;;
+esac
+target="${1:-}"
 cat >/tmp/key
 grep -q '^AGE-SECRET-KEY-1' /tmp/key || { say "give the private key of the backups on standard input"; exit 2; }
-if pg_isready -q; then say "the database still runs; stop it first"; exit 2; fi
-
-if [ -n "${BACKUP_REMOTE:-}" ] && ! ls /backups/base/*.age >/dev/null 2>&1; then
-  say "copying the backups from $BACKUP_REMOTE"
-  rclone copy "$BACKUP_REMOTE" /backups
-fi
 limit=99999999T999999Z
 [ -z "$target" ] || limit="$(date -u -d "$target" +%Y%m%dT%H%M%SZ)"
-base=
-for f in /backups/base/*.age; do
-  [ -f "$f" ] || continue
-  n="$(basename "$f")"
-  if [[ ! "${n%%_*}" > "$limit" ]]; then base="$f"; fi
-done
-[ -n "$base" ] || { say "no base backup is old enough"; exit 1; }
+[ -n "$check$id" ] || stopped
 
-# The key has to open the backup before anything is touched.
-age -d -i /tmp/key "$base" | zstd -dq | tar -t >/dev/null
-if [ -n "$(ls -A "$data")" ]; then
-  old="/before-restore/$(date -u +%Y%m%dT%H%M%SZ)"
-  say "keeping the present database in the volume before-restore, $(basename "$old")"
-  cp -a "$data" "$old"
-  sync
-  find "$data" -mindepth 1 -delete
+# listing <folder>: as in backup.sh.
+listing() {
+  local code=0
+  rclone lsf --files-only "$remote/$1" 2>/dev/null || code=$?
+  [ $code = 0 ] || [ $code = 3 ]
+}
+# newest <names>: the last backup that is not after the wanted time.
+newest() {
+  local n time found=
+  while read -r n; do
+    time="${n%%_*}" time="${time%%.*}"
+    if [[ "$n" == *.tar.zst.age && ! "$time" > "$limit" ]]; then found="$n"; fi
+  done < <(sort <<<"$1")
+  echo "$found"
+}
+
+if [ -n "$id" ]; then
+  # The second place counts here too, when it has any.
+  place="this server"
+  names="$(ls /id-backups 2>/dev/null || true)"
+  if [ -n "$remote" ]; then
+    there="$(listing id)" || { say "$remote does not answer"; exit 1; }
+    if [ -n "$there" ]; then names="$there" place="$remote"; fi
+  fi
+  name="$(newest "$names")"
+  [ -n "$name" ] || { say "no backup of Pocket ID is old enough"; exit 1; }
+  say "the backup of Pocket ID ${name%%.*} (UTC), from $place"
+  if [ "$place" = "$remote" ]; then rclone cat --quiet "$remote/id/$name"; else cat "/id-backups/$name"; fi |
+    age -d -i /tmp/key | zstd -dq
+  exit
 fi
-say "restoring $(basename "$base")"
+
+# The second place counts. A new server may have made backups of its own, of
+# a database that is still empty, before somebody restores the lost one.
+here="$(ls /backups/base 2>/dev/null | grep '\.age$' || true)"
+there= same=yes
+if [ -n "$remote" ]; then
+  there="$(listing base | grep '\.age$')" || {
+    listing base >/dev/null || {
+      say "$remote does not answer; to use only the backups on this server, put BACKUP_REMOTE= before this command"
+      exit 1
+    }
+  }
+fi
+if [ -n "$there" ]; then
+  mine="$(cat /backups/cluster 2>/dev/null || true)"
+  theirs=
+  if listing "" | grep -qx cluster; then theirs="$(rclone cat --quiet "$remote/cluster")"; fi
+  if [ -n "$mine" ] && [ -n "$theirs" ]; then [ "$mine" = "$theirs" ] || same=
+  else grep -qxFf <(echo "${here:-none}") <<<"$there" || same=; fi
+fi
+if [ -n "$same" ]; then name="$(newest "$here"$'\n'"$there")"; else name="$(newest "$there")"; fi
+[ -n "$name" ] || { say "no base backup is old enough"; exit 1; }
+if [ -n "$same" ] && grep -qxF "$name" <<<"$here"; then
+  place="this server" size="$(stat -c %s "/backups/base/$name")"
+  beginning() { head -c 1000000 "/backups/base/$name"; }
+else
+  place="$remote" size="$(rclone lsf --format s "$remote/base/$name")"
+  beginning() { rclone cat --quiet --head 1000000 "$remote/base/$name"; }
+fi
+t="${name%%_*}"
+say "the base backup of ${t:0:4}-${t:4:2}-${t:6:2} ${t:9:2}:${t:11:2}:${t:13:2} UTC, $size bytes, from $place, and the changes after it"
+if [ -z "$same" ] && [ -n "$here" ]; then
+  say "the backups on this server belong to another database; they are kept in the volume of the backups, other-..."
+fi
+# The beginning is enough to see whether the key fits.
+if [ "$( (beginning | age -d -i /tmp/key 2>/dev/null || true) | wc -c)" = 0 ]; then
+  say "the key does not open this backup"
+  exit 2
+fi
+[ -z "$check" ] || exit 0
+
+# Until all of the backup is here and opens, nothing is touched.
+from=/backups
+trap 'rm -rf "$fetched"' EXIT
+rm -rf "$fetched"
+if [ -n "$there" ]; then
+  [ -n "$same" ] || from="$fetched"
+  say "copying the backups from $remote"
+  mkdir -p "$from/base" "$from/wal"
+  rclone copy --quiet --ignore-existing --exclude '*.part' "$remote/base" "$from/base"
+  if [ -n "$(listing wal)" ]; then
+    rclone copy --quiet --ignore-existing --exclude '*.part' "$remote/wal" "$from/wal"
+  fi
+fi
+age -d -i /tmp/key "$from/base/$name" | zstd -dq | tar -t >/dev/null
+
+clear_data
+if [ -z "$same" ]; then
+  set_aside "$now"
+  mv "$fetched/base" "$fetched/wal" /backups/
+  # The log that arrived from the other database.
+  if [ -n "$(ls -A /wal)" ]; then
+    mkdir "/before-restore/$now-log"
+    cp -a /wal/. "/before-restore/$now-log/"
+    find /wal -type f -delete
+  fi
+fi
+base="/backups/base/$name"
+say "restoring $name"
 age -d -i /tmp/key "$base" | zstd -dq | tar -x -C "$data"
 chmod 700 "$data"
 touch "$data/recovery.signal"
@@ -61,12 +216,15 @@ until [ "$(psql -h /tmp -U drive -d drive -XAtqc 'SELECT pg_is_in_recovery()' 2>
 done
 # The backup may be older than the present password file.
 if [ -f /run/secrets/database-password ]; then
-  printf "ALTER USER drive PASSWORD '%s';" "$(cat /run/secrets/database-password)" | psql -h /tmp -U drive -d drive -Xq
+  printf "ALTER USER drive PASSWORD '%s';" "$(cat /run/secrets/database-password)" | psql -h /tmp -U drive -d drive -Xq -v ON_ERROR_STOP=1
 fi
 psql -h /tmp -U drive -d drive -XAtq -c CHECKPOINT
 kill -INT "$server"
 wait "$server" || true
-# The restored database begins a new chain of backups.
+# The restored database begins a new chain of backups, beside its old one.
 find /wal -type f -delete
 rm -f /backups/last-base
+pg_controldata "$data" | sed -n 's/^Database system identifier: *//p' >/backups/cluster
+sync
+rm "$unfinished"
 say "restored; $(grep -o 'last completed transaction was at log time.*' /tmp/log | tail -1)"
