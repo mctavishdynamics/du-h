@@ -160,34 +160,71 @@ async fn orphaned(state: &AppState, index: &VaultIndex, job: &[u8]) -> Result<bo
     Ok(true)
 }
 
+/// The signers of derivatives in a vault that still hold derive, each as
+/// its device and key together.
+async fn valid_signers(state: &AppState, vault: Id, index: &VaultIndex) -> Result<Vec<Vec<u8>>> {
+    let rows = sqlx::query(
+        "SELECT DISTINCT signer_device, signer_key FROM sidecars \
+         WHERE vault_id = $1 AND job_id IS NOT NULL",
+    )
+    .bind(vault.0.as_slice())
+    .fetch_all(&state.db)
+    .await?;
+    let now = crate::now();
+    let mut valid = Vec::new();
+    for r in rows {
+        let (device, key): (Vec<u8>, Vec<u8>) = (r.get(0), r.get(1));
+        let id = Id::from_slice(&device).map_err(|e| Problem::internal(e.message))?;
+        if index
+            .device_keys(id, caps::DERIVE, now)
+            .iter()
+            .any(|k| k.as_slice() == key.as_slice())
+        {
+            valid.push([device, key].concat());
+        }
+    }
+    Ok(valid)
+}
+
+/// The jobs that wait for a device. A finished job is offered again when no
+/// signer of its result holds derive any more, as after the revocation of
+/// the worker that made it.
+#[derive(Deserialize)]
+pub struct OffersQuery {
+    /// The last job of the page before.
+    after: Option<String>,
+}
+
 pub async fn list_offers(
     State(state): State<SharedState>,
     Path(vault): Path<String>,
+    Query(q): Query<OffersQuery>,
     method: Method,
     OriginalUri(uri): OriginalUri,
     headers: HeaderMap,
 ) -> Result<Json<wire::Jobs>> {
     let vault = parse_id(&vault)?;
     let (index, _) = vault_auth(&state, vault, &headers, &method, &uri, &[], caps::DERIVE).await?;
+    let after = q.after.as_deref().map(parse_id).transpose()?;
+    let valid = valid_signers(&state, vault, &index).await?;
     let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "SELECT {COLUMNS} FROM jobs WHERE vault_id = $1 AND (state IN ('open', 'done') \
-         OR (state = 'leased' AND lease_until < now())) ORDER BY created_at LIMIT 200"
+        "SELECT {COLUMNS} FROM jobs WHERE vault_id = $1 AND (state = 'open' \
+         OR (state = 'leased' AND lease_until < now()) \
+         OR (state = 'done' AND NOT EXISTS (SELECT 1 FROM sidecars s \
+             WHERE s.job_id = jobs.job_id AND s.signer_device || s.signer_key = ANY($2)))) \
+         AND ($3::bytea IS NULL OR (created_at, job_id) > \
+             (SELECT a.created_at, a.job_id FROM jobs a WHERE a.job_id = $3)) \
+         ORDER BY created_at, job_id LIMIT 50"
     )))
     .bind(vault.0.as_slice())
+    .bind(valid)
+    .bind(after.map(|a| a.0.to_vec()))
     .fetch_all(&state.db)
     .await?;
-    let mut jobs = Vec::new();
-    for r in &rows {
-        let mut j = info(r);
+    let mut jobs: Vec<_> = rows.iter().map(info).collect();
+    for j in &mut jobs {
         if j.state == "done" {
-            if !orphaned(&state, &index, &r.get::<Vec<u8>, _>("job_id")).await? {
-                continue;
-            }
             j.state = "open".into();
-        }
-        jobs.push(j);
-        if jobs.len() == 50 {
-            break;
         }
     }
     Ok(Json(wire::Jobs { jobs }))

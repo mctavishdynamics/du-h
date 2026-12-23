@@ -63,7 +63,9 @@ impl Failure {
                 "grantDenied" | "unauthorized" | "accountDenied" => {
                     ArchiveError::auth(format!("the service refused: {}: {}", p.code, p.title))
                 }
-                "notFound" => ArchiveError::missing(format!("the service: {}", p.title)),
+                "notFound" | "objectMissing" => {
+                    ArchiveError::missing(format!("the service: {}", p.title))
+                }
                 _ => ArchiveError::access(format!("the service: {}: {}", p.code, p.title)),
             },
             Failure::Transport(m) => {
@@ -716,12 +718,14 @@ impl RemoteStore {
             .map_err(Failure::into_error)
     }
 
-    pub fn job_offers(&self, vault: Id) -> Result<Vec<wire::JobInfo>> {
+    /// One page of the jobs that wait for a device, after the job `after`.
+    pub fn job_offers(&self, vault: Id, after: Option<&str>) -> Result<Vec<wire::JobInfo>> {
+        let page = after.map_or(String::new(), |a| format!("?after={a}"));
         let j: wire::Jobs = self
             .retrying(|| {
                 self.send(
                     "GET",
-                    &Self::path(&format!("/vaults/{vault}/jobs/offers")),
+                    &Self::path(&format!("/vaults/{vault}/jobs/offers{page}")),
                     &[],
                 )
             })

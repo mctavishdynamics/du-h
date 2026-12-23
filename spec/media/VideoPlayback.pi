@@ -26,6 +26,9 @@ export anchor VideoPlayback:
         - The device that uploaded a video makes its proxy when no transfer
             runs, from the local file when that still has the committed digest.
             A headless client makes the proxies of all others.
+        - On request a desktop asks for the proxy of every video in a folder and
+            makes all that are missing, also those of videos that a browser
+            uploaded or that are older than proxies.
     playback:
         - Index, initialization data, posters and fragments stay encrypted, in
             independently authenticated pieces sized for seeking. Fragmented MP4

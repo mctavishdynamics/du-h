@@ -21,6 +21,7 @@ snapshotCompaction: An owner device with full scope; meanwhile signed deltas rem
 - A job has a stable key built from the input version, the recipe and the output role, never from a plaintext hash. Creating it twice gives one job.
 - Job details are encrypted and signed by the creating device. An executor decrypts them, checks that the signer was authorized, that the input version is committed or pending as stated, and that the job is in its own scope, before it takes the lease.
 - Executors download only the encrypted ranges they need and decode under [DecoderIsolation](./DecoderIsolation.md#decoder-isolation).
+- The service offers waiting jobs in pages, and finished jobs never take the place of waiting ones, so every executor reaches every job that it may do.
 - Leases are renewed during work; an expired lease can be claimed by another device.
 - Each output is a [MediaSidecar](../archive/MediaSidecar.md#media-sidecar) signed by a device holding derive under [Grants](../keys/Grants.md#grants), bound to its source version and recipe version.
 - A result is refused when its lease epoch is stale, its recipe is older than the current one, its source version was superseded, or its device was revoked before submission. The first valid result for a job key wins; a duplicate valid result is discarded.

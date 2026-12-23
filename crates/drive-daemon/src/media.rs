@@ -453,6 +453,54 @@ impl Daemon {
         Ok(())
     }
 
+    /// Asks for the streaming copy of every video below a folder and makes
+    /// the missing ones on this device, together with all other derivatives
+    /// that wait for a device, such as those that a browser asked for.
+    /// Asking again for a copy that exists changes nothing.
+    pub fn streaming_copies(self: &Arc<Self>, path: &str) -> Result<Value, String> {
+        if !media_enabled() {
+            return Err("this computer makes no copies: bubblewrap or FFmpeg is missing".into());
+        }
+        // Asked for one by one, so that the session stays free between them.
+        let videos = self.owner_session(|s, _| {
+            if !has_caps(s, caps::READ | caps::DERIVE | caps::CONTRIBUTE) {
+                return Err("this device may not make copies in this vault".into());
+            }
+            let start = s.resolve(path).map_err(|e| e.message)?;
+            let c = &s.catalog;
+            let mut videos = Vec::new();
+            let mut open = vec![&c.nodes[&start]];
+            while let Some(n) = open.pop() {
+                if n.trashed.is_some() || n.purged || n.is_system() {
+                    continue;
+                }
+                open.extend(c.children(n.id));
+                if let (Some(v), Some(r)) = (n.current_version(), proxy_for(&n.name, "")) {
+                    videos.push((v.clone(), r));
+                }
+            }
+            Ok(videos)
+        })?;
+        let (mut done, mut failed) = (0, 0);
+        for (v, r) in &videos {
+            let job = self.owner_session(|s, remote| {
+                remote.request_derivatives(s, v, *r).map_err(|e| e.message)
+            })?;
+            match job.state.as_str() {
+                "done" => done += 1,
+                "failed" => failed += 1,
+                _ => {}
+            }
+        }
+        let waiting = videos.len() - done - failed;
+        if waiting > 0 {
+            self.catching_up.store(true, Ordering::SeqCst);
+            *self.own_work.lock().expect("own work") = Instant::now();
+            self.wake();
+        }
+        Ok(json!({ "videos": videos.len(), "ready": done, "waiting": waiting, "failed": failed }))
+    }
+
     /// Checks the size of a source and the space for it and its result.
     fn room_for(&self, r: Recipe, size: u64, result: u64) -> Result<(), String> {
         if r.id == "image-previews" && size > MAX_IMAGE {
@@ -492,6 +540,7 @@ impl Daemon {
         let guard = Working(self.clone());
         std::thread::spawn(move || {
             let me = guard.0.clone();
+            let catching_up = me.catching_up.load(Ordering::SeqCst);
             let r = me.work_one(every);
             drop(guard);
             match r {
@@ -499,6 +548,7 @@ impl Daemon {
                     *me.own_work.lock().expect("own work") = Instant::now();
                     me.wake();
                 }
+                Ok(false) if catching_up => me.catching_up.store(false, Ordering::SeqCst),
                 Ok(false) => {}
                 Err(e) => eprintln!("worker: {e}"),
             }
@@ -579,93 +629,108 @@ impl Daemon {
                 return Ok(None);
             }
             let vault = s.state.vault();
-            for offer in remote.job_offers(vault).map_err(|e| e.message)? {
-                let skip = |why: &str| {
-                    if every {
-                        eprintln!("worker: job {} skipped: {why}", offer.job_id)
-                    }
-                };
-                // The creator signed the details and held contribute.
-                let Some(head) = s.history.head() else { break };
-                let Ok(creator) = Id::parse_hex(&offer.creator) else {
-                    continue;
-                };
-                if !every && creator != s.state.device() {
-                    continue;
+            let mut after: Option<String> = None;
+            loop {
+                let page = remote
+                    .job_offers(vault, after.as_deref())
+                    .map_err(|e| e.message)?;
+                // An older service knows no pages and gives the first one again.
+                let last = page.last().map(|j| j.job_id.clone());
+                if last.is_none() || last == after {
+                    return Ok(None);
                 }
-                let Some(key) = head.state.device_key(creator) else {
-                    skip("the creator holds no grant");
-                    continue;
-                };
-                if head
-                    .state
-                    .capabilities(creator, &key, head.number, (s.clock)())
-                    & caps::CONTRIBUTE
-                    == 0
-                    || JobDetails::verify(&offer.details, &offer.signature, &key).is_err()
-                {
-                    skip("the details are not signed by a contributing device");
-                    continue;
-                }
-                let Ok(details) = JobDetails::decode(&offer.details) else {
-                    continue;
-                };
-                if details.vault_id != vault {
-                    continue;
-                }
-                let spec = match details.open(&s.keys.scope_access) {
-                    Ok(spec) => spec,
-                    Err(e) => {
-                        skip(&format!("the details do not open: {}", e.message));
+                after = last;
+                for offer in page {
+                    let skip = |why: &str| {
+                        if every {
+                            eprintln!("worker: job {} skipped: {why}", offer.job_id)
+                        }
+                    };
+                    // The creator signed the details and held contribute.
+                    let Some(head) = s.history.head() else {
+                        return Ok(None);
+                    };
+                    let Ok(creator) = Id::parse_hex(&offer.creator) else {
+                        continue;
+                    };
+                    let others = every || self.catching_up.load(Ordering::SeqCst);
+                    if !others && creator != s.state.device() {
                         continue;
                     }
-                };
-                let Some(r) = recipe(&spec.recipe).filter(|r| r.version == spec.recipe_version)
-                else {
-                    skip("unknown recipe");
-                    continue;
-                };
-                if !every && r != VIDEO_PROXY {
-                    continue;
+                    let Some(key) = head.state.device_key(creator) else {
+                        skip("the creator holds no grant");
+                        continue;
+                    };
+                    if head
+                        .state
+                        .capabilities(creator, &key, head.number, (s.clock)())
+                        & caps::CONTRIBUTE
+                        == 0
+                        || JobDetails::verify(&offer.details, &offer.signature, &key).is_err()
+                    {
+                        skip("the details are not signed by a contributing device");
+                        continue;
+                    }
+                    let Ok(details) = JobDetails::decode(&offer.details) else {
+                        continue;
+                    };
+                    if details.vault_id != vault {
+                        continue;
+                    }
+                    let spec = match details.open(&s.keys.scope_access) {
+                        Ok(spec) => spec,
+                        Err(e) => {
+                            skip(&format!("the details do not open: {}", e.message));
+                            continue;
+                        }
+                    };
+                    let Some(r) = recipe(&spec.recipe).filter(|r| r.version == spec.recipe_version)
+                    else {
+                        skip("unknown recipe");
+                        continue;
+                    };
+                    if !others && r != VIDEO_PROXY {
+                        continue;
+                    }
+                    let Some((name, v)) = s.find_version(spec.source_version, spec.source_manifest)
+                    else {
+                        skip("the source version is not in the catalog");
+                        continue;
+                    };
+                    let m = s
+                        .archive
+                        .manifest(&v.manifest_digest, &s.history, v.revision)
+                        .map_err(|e| e.message)?;
+                    let version_key = s
+                        .archive
+                        .version_key(m, &s.device_keyring())
+                        .map_err(|e| e.message)?;
+                    let secret = m
+                        .manifest
+                        .open_secret(&version_key)
+                        .map_err(|e| e.message)?;
+                    let manifest = m.manifest.clone();
+                    let Some(lease) = remote.claim_lease(&offer.job_id).map_err(|e| e.message)?
+                    else {
+                        continue;
+                    };
+                    return Ok(Some(Taken {
+                        job: offer.job_id.clone(),
+                        epoch: lease.epoch,
+                        lease: Duration::from_secs(
+                            lease.expires_at.saturating_sub((s.clock)()).clamp(1, 600),
+                        ),
+                        key: spec.key(),
+                        recipe: r,
+                        vault,
+                        name: String::from_utf8_lossy(&name).into_owned(),
+                        version: v,
+                        manifest,
+                        secret,
+                        version_key,
+                    }));
                 }
-                let Some((name, v)) = s.find_version(spec.source_version, spec.source_manifest)
-                else {
-                    skip("the source version is not in the catalog");
-                    continue;
-                };
-                let m = s
-                    .archive
-                    .manifest(&v.manifest_digest, &s.history, v.revision)
-                    .map_err(|e| e.message)?;
-                let version_key = s
-                    .archive
-                    .version_key(m, &s.device_keyring())
-                    .map_err(|e| e.message)?;
-                let secret = m
-                    .manifest
-                    .open_secret(&version_key)
-                    .map_err(|e| e.message)?;
-                let manifest = m.manifest.clone();
-                let Some(lease) = remote.claim_lease(&offer.job_id).map_err(|e| e.message)? else {
-                    continue;
-                };
-                return Ok(Some(Taken {
-                    job: offer.job_id.clone(),
-                    epoch: lease.epoch,
-                    lease: Duration::from_secs(
-                        lease.expires_at.saturating_sub((s.clock)()).clamp(1, 600),
-                    ),
-                    key: spec.key(),
-                    recipe: r,
-                    vault,
-                    name: String::from_utf8_lossy(&name).into_owned(),
-                    version: v,
-                    manifest,
-                    secret,
-                    version_key,
-                }));
             }
-            Ok(None)
         })
     }
 

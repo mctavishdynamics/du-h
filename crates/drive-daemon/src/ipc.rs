@@ -193,6 +193,7 @@ fn handle(daemon: &Arc<Daemon>, req: &Value, token: &str) -> Value {
             "view" => daemon.view(text(req, "view")?, &req["params"]),
             "refresh" => daemon.refresh(),
             "play" => daemon.play(text(req, "path")?, req["original"] == true),
+            "streaming-copies" => daemon.streaming_copies(text(req, "path")?),
             "stop-playing" => {
                 daemon.stop_playing();
                 Ok(serde_json::json!({ "stopped": true }))

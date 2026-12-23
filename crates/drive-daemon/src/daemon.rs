@@ -126,6 +126,9 @@ pub struct Daemon {
     pairing: Mutex<Option<PendingPairing>>,
     /// Takes processing jobs when idle: the headless client.
     pub worker: std::sync::atomic::AtomicBool,
+    /// Take every job as a headless worker does, until none is left; see
+    /// `streaming_copies`.
+    pub(crate) catching_up: AtomicBool,
     /// A processing job runs beside the scheduler.
     pub(crate) working: AtomicBool,
     /// When this client next looks for jobs that it made itself.
@@ -180,6 +183,7 @@ impl Daemon {
         };
         Ok(Arc::new(Self {
             worker: std::sync::atomic::AtomicBool::new(false),
+            catching_up: AtomicBool::new(false),
             working: AtomicBool::new(false),
             own_work: Mutex::new(Instant::now()),
             sources: Mutex::default(),

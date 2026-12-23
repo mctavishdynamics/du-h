@@ -11,6 +11,7 @@ How encrypted video plays and seeks on authorized clients, from a playback proxy
 - A seekable playback proxy is made for incompatible, high-bitrate or often viewed sources, within the ceiling and keyframe interval of [MediaDefaults](./MediaDefaults.md#media-defaults), with a lower-bandwidth option, using hardware acceleration when available. A compatible stream is only remuxed. Native devices use FFmpeg.
 - A proxy is an MP4 file with its index first, cut into pieces that are each a [MediaSidecar](../archive/MediaSidecar.md#media-sidecar) of their own. One more sidecar names the pieces in order and is published last, so a proxy is complete or not there. When the original plays well as it is, that sidecar names no pieces.
 - The device that uploaded a video makes its proxy when no transfer runs, from the local file when that still has the committed digest. A headless client makes the proxies of all others.
+- On request a desktop asks for the proxy of every video in a folder and makes all that are missing, also those of videos that a browser uploaded or that are older than proxies.
 
 ## Playback
 

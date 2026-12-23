@@ -2,6 +2,7 @@
 //! receipts after durable verification, manifests that match the receipts,
 //! cancellation and ranged reads of visible versions.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use axum::body::{Body, Bytes};
@@ -18,7 +19,7 @@ use serde_json::json;
 use sqlx::Row;
 
 use crate::problem::{Problem, Result};
-use crate::storage::{verify_read_back, StorageError};
+use crate::storage::{verify_read_back, ObjectStat, StorageAdapter, StorageError};
 use crate::vaults::{authorize, index_of, VaultIndex};
 use crate::{fault, parse_id, path_and_query, AppState, SharedState};
 
@@ -765,13 +766,8 @@ pub async fn read_range(
     if found == 0 {
         return Err(Problem::not_found());
     }
-    let target = state.primary();
     let key = layout::object_key(&vault, &object);
-    let stat = target
-        .stat(&key)
-        .await
-        .map_err(storage_problem)?
-        .ok_or_else(|| Problem::internal(format!("object {key} is missing in storage")))?;
+    let (target, stat) = holder(&state, &vault, &key).await?;
     let range = headers.get(header::RANGE).and_then(|v| v.to_str().ok());
     let (start, end, partial) = match range {
         None => (0, stat.length, false),
@@ -792,7 +788,14 @@ pub async fn read_range(
         },
     };
     let bytes = target
-        .range_read(&key, start..end, q.pin.as_deref())
+        // A pin names a version on the primary.
+        .range_read(
+            &key,
+            start..end,
+            q.pin
+                .as_deref()
+                .filter(|_| target.target_id() == state.primary().target_id()),
+        )
         .await
         .map_err(storage_problem)?;
     let mut builder = Response::builder()
@@ -810,6 +813,52 @@ pub async fn read_range(
     builder
         .body(Body::from(bytes))
         .map_err(|e| Problem::internal(e.to_string()))
+}
+
+/// The first target that has the object, the primary before the replicas.
+/// The object counts as missing only when every target answered and still
+/// shows other objects of the vault: a disk that is not mounted is a target
+/// that is away, and the client waits for it.
+async fn holder(
+    state: &AppState,
+    vault: &Id,
+    key: &str,
+) -> Result<(Arc<dyn StorageAdapter>, ObjectStat)> {
+    let mut away = None;
+    for target in &state.targets {
+        match target.stat(key).await {
+            Ok(Some(stat)) => return Ok((target.clone(), stat)),
+            Ok(None) => {
+                let folder = format!("{}{}/", layout::OBJECTS_PREFIX, vault.hex());
+                match target.list_for_recovery(&folder, None, 1).await {
+                    Ok(l) if !l.is_empty() => {}
+                    Ok(_) => {
+                        away.get_or_insert(StorageError::Failed(format!(
+                            "{} shows no object of this vault",
+                            target.target_id()
+                        )));
+                    }
+                    Err(e) => {
+                        away.get_or_insert(e);
+                    }
+                }
+            }
+            Err(e) => {
+                away.get_or_insert(e);
+            }
+        }
+    }
+    Err(match away {
+        Some(e) => storage_problem(e),
+        None => {
+            tracing::error!("object {key} is missing on every target");
+            Problem::new(
+                StatusCode::GONE,
+                "objectMissing",
+                "the object is missing on every storage target",
+            )
+        }
+    })
 }
 
 #[cfg(test)]

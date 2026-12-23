@@ -186,6 +186,14 @@ enum Command {
         #[arg(long)]
         stop: bool,
     },
+    /// Make the missing streaming copies of the videos in a folder on this
+    /// computer, and the previews that other devices left to do, while no
+    /// transfer runs. It downloads what is not here. Run it again to see how
+    /// far it is.
+    StreamingCopies {
+        #[arg(default_value = "/")]
+        path: String,
+    },
     /// Search names and paths on this device; the query never leaves it.
     Search {
         #[arg(required = true)]
@@ -622,6 +630,10 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 json!({"op": "preview", "path": path, "role": role, "out": file}),
             )?)
         }
+        Command::StreamingCopies { path } => out(ipc::call(
+            &paths,
+            json!({"op": "streaming-copies", "path": path}),
+        )?),
         Command::Play {
             path,
             original,

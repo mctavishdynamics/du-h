@@ -439,3 +439,87 @@ fn the_uploading_device_makes_its_own_copies() {
         scratch(&owner.home).is_empty().then_some(())
     });
 }
+
+/// Videos from before streaming copies, or uploaded by a browser: one
+/// command on a desktop makes what is missing, and more jobs of others than
+/// one page holds never hide its own.
+#[test]
+fn a_desktop_catches_up_on_request() {
+    let Some(Setup { w, owner, bin }) = setup(&[("DRIVE_MEDIA", "off")]) else {
+        return;
+    };
+    let dir = w.dir.path().to_path_buf();
+    let small = [
+        "-c:v", "libx264", "-b:v", "700k", "-maxrate", "900k", "-bufsize", "1M",
+    ];
+    // More jobs than one page, all of a device that can do none of them.
+    let pictures = dir.join("pictures");
+    fs::create_dir(&pictures).unwrap();
+    for i in 0..52 {
+        let p = pictures.join(format!("{i}.ppm"));
+        fs::write(&p, format!("P3 1 1 255 {i} 0 0\n")).unwrap();
+        let to = pictures.join(format!("{i}.png"));
+        let st = Command::new("/usr/bin/ffmpeg")
+            .args(["-loglevel", "error", "-i", &s(&p), &s(&to)])
+            .status()
+            .unwrap();
+        assert!(st.success());
+        assert_eq!(owner.cli(&["upload", &s(&to), "/"]).0, 0);
+    }
+    let old = dir.join("old.mkv");
+    video(&old, "480x270", "3", &small);
+    assert_eq!(owner.cli(&["upload", &s(&old), "/", "--wait"]).0, 0);
+    until("every upload", 120, &owner, || {
+        let (_, r) = owner.cli(&["ls", "/"]);
+        (r["entries"].as_array().unwrap().len() == 53).then_some(())
+    });
+
+    let second = DaemonProc::spawn_with(&bin, &dir.join("second"), "", &[], &[]);
+    let (code, asked) = second.cli(&[
+        "pair",
+        "--service",
+        &w.service.url,
+        "--token-file",
+        &s(&dir.join("token")),
+        "--passphrase-file",
+        &s(&dir.join("pass")),
+        "--label",
+        "second",
+        "--capabilities",
+        "read,contribute,derive",
+    ]);
+    assert_eq!(code, 0, "{asked}");
+    let (code, r) = owner.cli(&[
+        "approve",
+        asked["request"].as_str().unwrap(),
+        "--code",
+        asked["fingerprint"].as_str().unwrap(),
+        "--label",
+        "second",
+    ]);
+    assert_eq!(code, 0, "{r}");
+    assert_eq!(second.cli(&["pair-wait", "--timeout", "30"]).0, 0);
+
+    // Its own video, behind the jobs of the other device.
+    let own = dir.join("own.mkv");
+    video(&own, "480x270", "3", &small);
+    let (code, r) = second.cli(&["upload", &s(&own), "/", "--wait"]);
+    assert_eq!(code, 0, "{r}");
+    until("its own copy", 60, &second, || {
+        (play(&second, "/own.mkv", &[])["playing"] == "copy").then_some(())
+    });
+    // It does the work of the other device only when asked.
+    assert_eq!(play(&second, "/old.mkv", &[])["copy"], "none");
+    let (code, r) = second.cli(&["streaming-copies"]);
+    assert_eq!(code, 0, "{r}");
+    assert_eq!(
+        (&r["videos"], &r["ready"], &r["waiting"]),
+        (&2.into(), &1.into(), &1.into()),
+        "{r}"
+    );
+    until("the old copy", 120, &second, || {
+        let (_, r) = second.cli(&["streaming-copies"]);
+        (r["ready"] == 2).then_some(())
+    });
+    assert_eq!(play(&second, "/old.mkv", &[])["playing"], "copy");
+}

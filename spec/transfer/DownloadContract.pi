@@ -36,4 +36,8 @@ export anchor DownloadContract:
             an independent source, records the incident, and repairs only from
             verified content. Without a valid source the job fails with the
             damaged ranges named.
+        - The service reads an object from the first target that has it. When
+            every target answers, shows other objects of the vault and lacks
+            this one, the object is missing and the job fails with that reason.
+            A target that is away or shows nothing of the vault is waited for.
     playback: Sparse reads follow @{SparseReads}.

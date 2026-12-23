@@ -91,11 +91,18 @@ const field = async (p, label, text) => {
 };
 const shot = async (p, name) => shots && (await p.screenshot({ path: join(shots, `${name}.png`) }));
 const row = (p, name) => p.waitForSelector(`::-p-xpath(//*[@role="option"][contains(@aria-label, ${JSON.stringify(name)})])`, { visible: true });
-/** Clicks a row once no dialog covers the page. */
+/** Clicks a row once no dialog covers the page. A list that arrives draws
+ * its rows anew; the click then goes to the new row, as a person's would. */
 const pick = async (p, name, options) => {
-  const h = await row(p, name);
-  await p.waitForFunction(() => !document.querySelector(".dialog") && getComputedStyle(document.body).pointerEvents !== "none");
-  await h.click(options);
+  for (let tries = 3; ; tries--) {
+    const h = await row(p, name);
+    await p.waitForFunction(() => !document.querySelector(".dialog") && getComputedStyle(document.body).pointerEvents !== "none");
+    try {
+      return await h.click(options);
+    } catch (e) {
+      if (tries === 1 || !/detached/.test(e.message)) throw e;
+    }
+  }
 };
 const choose = async (p, names) => {
   const h = await p.waitForSelector('input[type="file"][multiple]');

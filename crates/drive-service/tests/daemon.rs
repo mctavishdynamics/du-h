@@ -293,6 +293,47 @@ fn downloads_and_network_failures_converge_in_both_directions() {
         "{blocked}"
     );
     assert_eq!(fs::read(dl4.join("a.bin")).unwrap(), b"the user's own file");
+
+    // A disk that is not there is waited for.
+    let objects = w.target.join(drive_archive::layout::OBJECTS_PREFIX);
+    let vault = fs::read_dir(&objects)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let aside = w.dir.path().join("aside");
+    fs::rename(&vault, &aside).unwrap();
+    let dl5 = w.dir.path().join("dl5");
+    fs::create_dir_all(&dl5).unwrap();
+    let job = d.cli(&["download", "/a.bin", &s(&dl5)]).1["job"]
+        .as_i64()
+        .unwrap();
+    wait_state(&d, job, "waitingForNetwork");
+    fs::rename(&aside, &vault).unwrap();
+    assert_eq!(d.cli(&["wait", &job.to_string(), "--timeout", "60"]).0, 0);
+    assert_eq!(fs::read(dl5.join("a.bin")).unwrap(), a_data);
+
+    // Data that is gone from every target ends the job, and says so.
+    let largest = fs::read_dir(&vault)
+        .unwrap()
+        .map(|e| e.unwrap())
+        .max_by_key(|e| e.metadata().unwrap().len())
+        .unwrap()
+        .path();
+    fs::remove_file(largest).unwrap();
+    let dl6 = w.dir.path().join("dl6");
+    fs::create_dir_all(&dl6).unwrap();
+    let (code, r) = d.cli(&["download", "/a.bin", &s(&dl6), "--wait"]);
+    assert_eq!(code, 3, "{r}");
+    assert!(
+        r["reason"]
+            .as_str()
+            .unwrap()
+            .contains("missing on every storage target"),
+        "{r}"
+    );
+    assert!(!dl6.join("a.bin").exists());
 }
 
 #[test]

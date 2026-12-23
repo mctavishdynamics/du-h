@@ -39,6 +39,9 @@ export anchor ProcessingJobs:
             job is in its own scope, before it takes the lease.
         - Executors download only the encrypted ranges they need and decode
             under @{DecoderIsolation}.
+        - The service offers waiting jobs in pages, and finished jobs never take
+            the place of waiting ones, so every executor reaches every job that
+            it may do.
         - Leases are renewed during work; an expired lease can be claimed by
             another device.
         - Each output is a @{MediaSidecar} signed by a device holding derive
