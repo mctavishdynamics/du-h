@@ -1,6 +1,7 @@
 from ../archive/MediaSidecar import MediaSidecar
 from ../keys/Grants import Grants
 from ./DecoderIsolation import DecoderIsolation
+from ./DerivativeRecipes import DerivativeRecipes
 
 export anchor ProcessingJobs:
     description:
@@ -55,7 +56,14 @@ export anchor ProcessingJobs:
             over from work that stopped.
         - When an owner device purges a version, its derivatives and their jobs
             are deleted too.
-        - Clients verify the binding of every derivative before they show it, so
-            a result that the service accepted wrongly still never displays.
+        - A client shows a derivative only when its signature verifies, it names
+            the vault, the source version and the manifest digest of that
+            version, its signer holds read and derive over the vault scope at
+            the verified head, and its recipe is one of @{DerivativeRecipes} and
+            not older than the current version of that recipe. A derivative from
+            a revoked device is never shown, whenever it was made. Thus a result
+            that the service accepted wrongly still never displays.
+        - Among the derivatives of a role that pass this check, a client uses
+            the newest, by recipe version and then by creation time.
         - The service can suppress work but cannot make a client run anything
-            outside its recipes.
+            outside the recipes of @{DerivativeRecipes}.

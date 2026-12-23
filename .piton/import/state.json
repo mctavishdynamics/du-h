@@ -1109,11 +1109,32 @@
       "after": [
         "client-core-session"
       ],
-      "state": "check",
-      "seen": {},
-      "adopted": {},
-      "note": "",
-      "omitted": "",
+      "state": "adopted",
+      "seen": {
+        "crates/drive-client/src/media.rs": "656f63f9767173dd",
+        "crates/drive-client/src/search.rs": "e7adf904b39f98d7"
+      },
+      "adopted": {
+        "spec/media/ProcessingJobs.pi#ProcessingJobs": {
+          "places": [
+            {
+              "path": "crates/drive-client/src/media.rs",
+              "symbol": "Session::check_sidecar"
+            },
+            {
+              "path": "crates/drive-client/src/media.rs",
+              "symbol": "Session::best_sidecar"
+            },
+            {
+              "path": "crates/drive-client/src/media.rs",
+              "symbol": "Session::seal_sidecar"
+            }
+          ],
+          "ground": "crates/drive-client/src/media.rs `Session::check_sidecar` by the terms bound, check, checks, created, creating, creation, derivative, derivatives, derive, grants, head, holding, manifest, recipe, recipes, results, revoked, shown, sidecar, signer, source"
+        }
+      },
+      "note": "not adopted: MediaSidecar",
+      "omitted": "The wording of each diagnostic stays out of the specification, as in the earlier areas: the declarations fix the outcome of each check, and the implementer chooses the text that reports it. These are the refusals of a sidecar of another vault, one bound to another version, one with no verified head, one from a revoked device, one whose signer holds no read and derive, one with an outdated or unknown recipe, one with no opening envelope, and a provisional flag other than 0 or 1. The field label of a rendition key envelope in the record of a sidecar is the shape of the published format and stays out too.",
       "covered": [
         "spec/media/ImagePreviews.pi#ImagePreviews",
         "spec/media/VideoPlayback.pi#VideoPlayback",
@@ -3438,6 +3459,65 @@
       "at": "2026-12-23T20:51:51Z",
       "fix": false,
       "fixed": ""
+    },
+    {
+      "id": "q34",
+      "area": "client-core-media",
+      "text": "VideoPlayback.derivatives says that a poster and a scrub sheet come first. The fixed recipes of DerivativeRecipes have no scrub sheet: a video gets the video-poster recipe with the roles placeholder, thumbnail and poster, and the video proxy recipe with the roles proxy and proxy-piece. Nothing in the code makes or shows a scrub sheet. Which is right?",
+      "evidence": "crates/drive-client/src/media.rs:34 VIDEO_POSTER with the roles placeholder, thumbnail and poster; crates/drive-client/src/media.rs:42 VIDEO_PROXY with the role proxy; crates/drive-client/src/media.rs:58 RECIPES of three recipes and no fourth; spec/media/VideoPlayback.pi:12; spec/media/DerivativeRecipes.pi:21",
+      "options": [
+        "The code is right for now: a video gets a poster, a proxy and no scrub sheet. VideoPlayback stops naming a scrub sheet, and the description of MediaSidecar drops it from its examples.",
+        "The declaration is right: a scrub sheet recipe joins the fixed recipes of DerivativeRecipes, and clients make it with the poster, for seeking."
+      ],
+      "answer": null,
+      "weight": "choice",
+      "declarations": [
+        "VideoPlayback"
+      ],
+      "difference": true,
+      "at": "2026-12-23T20:57:18Z",
+      "fix": false,
+      "fixed": ""
+    },
+    {
+      "id": "q35",
+      "area": "client-core-media",
+      "text": "VideoPlayback.derivatives says that a desktop can make a provisional preview while it uploads the original, bound to the pending upload, shown only to clients that label it provisional, and discarded if that version fails or is canceled. MediaSidecar carries the provisional flag. The code carries the flag in the record and its reader refuses a value other than 0 and 1, but no device ever sets it to 1: Session::seal_sidecar of the client core always writes 0, Session::best_sidecar never takes a provisional sidecar as the shown derivative of a role, and no client labels a derivative provisional. Which is right?",
+      "evidence": "crates/drive-client/src/media.rs:219 seal_sidecar passes false; crates/drive-client/src/media.rs:286 best_sidecar filters provisional out; crates/drive-archive/src/model.rs:1414 open refuses a provisional flag other than 0 or 1; spec/media/VideoPlayback.pi:13; spec/archive/MediaSidecar.pi:27",
+      "options": [
+        "The code is right for now: provisional previews are not made. VideoPlayback drops them, and the provisional flag of MediaSidecar stays in the record as reserved and always 0.",
+        "The declaration is right: a desktop makes a provisional preview while it uploads the original, seals it with the provisional flag 1, and a client that labels it provisional shows it."
+      ],
+      "answer": null,
+      "weight": "choice",
+      "declarations": [
+        "VideoPlayback",
+        "MediaSidecar"
+      ],
+      "difference": true,
+      "at": "2026-12-23T20:57:19Z",
+      "fix": false,
+      "fixed": ""
+    },
+    {
+      "id": "q36",
+      "area": "client-core-media",
+      "text": "The caches of derivatives. ImagePreviews says the service keeps a bounded ciphertext cache, that decrypted previews live only in memory or in a disk cache encrypted with a device-local key within its budget and are purged on lock, and that a browser keeps the encrypted previews it fetched in a bounded cache whose keys include vault, version, recipe, size and scope and drops them when the owner forgets the device. MediaDefaults gives the budgets: desktopDerivativeCacheMiB 2048, browserDerivativeCacheMiB 256, serviceCiphertextCacheGiB 10. The code keeps no cache in the service and writes no preview to disk: a preview is in the answer of the daemon and the daemon leaves no copy on disk. The browser keeps encrypted previews in Cache Storage, at most 4000 entries, under the key of the version and the role only, verifies each again when it opens it, and deletes that store when the device forgets itself. Which is right?",
+      "evidence": "crates/drive-daemon/src/media.rs:864 preview_data keeps the picture in the answer and never on disk; web/app/src/core/worker.ts:411 the cache sealed-previews holds 4000 entries keyed by version and role; web/app/src/ui/store.ts:195 forgetDevice deletes that store; no ciphertext cache in crates/drive-service/src; spec/media/ImagePreviews.pi:20; spec/media/MediaDefaults.pi:14",
+      "options": [
+        "The code is right: the service ciphertext cache and the encrypted disk cache of a client are not built. ImagePreviews states the browser cache by a count of entries with the key of version and role, and MediaDefaults drops the three cache budgets.",
+        "The declaration is right: the service gains a bounded ciphertext cache, a client a disk cache encrypted with a device-local key within desktopDerivativeCacheMiB and purged on lock, and the browser cache is bounded by browserDerivativeCacheMiB and keyed by vault, version, recipe, size and scope."
+      ],
+      "answer": null,
+      "weight": "choice",
+      "declarations": [
+        "ImagePreviews",
+        "MediaDefaults"
+      ],
+      "difference": true,
+      "at": "2026-12-23T20:57:19Z",
+      "fix": false,
+      "fixed": ""
     }
   ],
   "decisions": [],
@@ -3447,6 +3527,7 @@
     "spec/catalog/CatalogMutation.pi#CatalogMutation",
     "spec/catalog/CatalogReplay.pi#CatalogReplay",
     "spec/catalog/Trash.pi#Trash",
+    "spec/media/DerivativeRecipes.pi#DerivativeRecipes",
     "spec/names/NodeNames.pi#NodeNames"
   ],
   "accepted": {},

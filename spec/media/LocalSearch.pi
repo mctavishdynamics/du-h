@@ -11,9 +11,12 @@ export anchor LocalSearch:
         - A query is split into terms on whitespace. A term matches through the
             collision key of @{NodeNames}, as do the names and paths of the
             index, so an item is found in any case and in any normalization
-            form. Every term must match the path of an item, a match in the name
-            comes before a match only in a folder path, and an item in trash is
-            not matched.
+            form. Every term must match the path of an item. An item whose name
+            is exactly the one term of the query comes first, then an item whose
+            name holds every term, then an item that only its folder path
+            matches, and items of one of these come in the order of their path.
+            An item in trash is left out unless the query asks for trashed
+            items, and then it comes last.
         - Index fragments are shared between devices only as encrypted
             @{MediaSidecar} records of their scope.
         - Queries never leave the client. The service has no plaintext query, no

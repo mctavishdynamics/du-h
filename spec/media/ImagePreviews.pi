@@ -1,14 +1,14 @@
 from ../archive/MediaSidecar import MediaSidecar
-from ./MediaDefaults import MediaDefaults
+from ./DerivativeRecipes import DerivativeRecipes
 
 export anchor ImagePreviews:
     description:
         The encrypted placeholders, thumbnails and large previews that make
         folders of images fast without reading originals.
     rules:
-        - Each image gets a compact placeholder, a grid thumbnail and a large
-            preview at the sizes of @{MediaDefaults}, as @{MediaSidecar}
-            records.
+        - Each image gets the placeholder, thumbnail and preview roles of the
+            image previews recipe of @{DerivativeRecipes}, at the size that each
+            role has, as @{MediaSidecar} records.
         - The uploading client makes them when it can. Native clients use
             libvips, applying orientation and colour handling, and prefer an
             embedded RAW preview where appropriate. Browsers use their image
