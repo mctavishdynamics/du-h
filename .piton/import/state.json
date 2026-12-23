@@ -1,0 +1,2323 @@
+{
+  "version": 1,
+  "project": "/home/hyphyphyph/du-h",
+  "whole": true,
+  "subject": "",
+  "status": "running",
+  "active": null,
+  "areas": [
+    {
+      "id": "archive-format",
+      "title": "Archive record encoding and cryptographic boundary",
+      "responsibility": "Encode and decode the canonical binary archive records with bounded fields, ascending tags and critical flags, frame and sign every record with its type context, and provide the version 1 cryptographic boundary (binary age v1 with X25519 recipients, detached Ed25519 signatures, BLAKE3 digests), opaque identifiers and the frozen storage-key layout.",
+      "technologies": [
+        "Rust",
+        "age v1",
+        "X25519",
+        "Ed25519",
+        "BLAKE3"
+      ],
+      "places": [
+        {
+          "path": "crates/drive-archive/src/encoding.rs"
+        },
+        {
+          "path": "crates/drive-archive/src/record.rs"
+        },
+        {
+          "path": "crates/drive-archive/src/crypto.rs"
+        },
+        {
+          "path": "crates/drive-archive/src/ids.rs"
+        },
+        {
+          "path": "crates/drive-archive/src/layout.rs"
+        },
+        {
+          "path": "crates/drive-archive/src/error.rs"
+        },
+        {
+          "path": "crates/drive-archive/src/lib.rs"
+        }
+      ],
+      "after": [],
+      "state": "check",
+      "seen": {},
+      "adopted": {},
+      "note": "",
+      "omitted": "",
+      "covered": [
+        "spec/archive/ArchiveRecord.pi#ArchiveRecord",
+        "spec/archive/ArchiveFormat.pi#ArchiveFormat",
+        "spec/archive/FormatQualification.pi#FormatQualification"
+      ]
+    },
+    {
+      "id": "archive-records",
+      "title": "Signed archive record kinds",
+      "responsibility": "Define and encode or decode the exact bytes of each record kind — bootstrap, catalog revision with its authority changes and encrypted body, version manifest with its secret and envelopes, snapshot, head checkpoint, media sidecar, key envelope and data-segment framing — with their signatures, limits and cross-checks.",
+      "technologies": [
+        "Rust"
+      ],
+      "places": [
+        {
+          "path": "crates/drive-archive/src/model.rs"
+        }
+      ],
+      "after": [
+        "archive-format"
+      ],
+      "state": "check",
+      "seen": {},
+      "adopted": {},
+      "note": "",
+      "omitted": "",
+      "covered": [
+        "spec/archive/BootstrapRecord.pi#BootstrapRecord",
+        "spec/archive/CatalogRevision.pi#CatalogRevision",
+        "spec/archive/DataSegment.pi#DataSegment",
+        "spec/archive/VersionManifest.pi#VersionManifest",
+        "spec/archive/Snapshot.pi#Snapshot",
+        "spec/archive/HeadCheckpoint.pi#HeadCheckpoint",
+        "spec/archive/MediaSidecar.pi#MediaSidecar",
+        "spec/archive/KeyEnvelopeRecord.pi#KeyEnvelopeRecord"
+      ]
+    },
+    {
+      "id": "archive-history",
+      "title": "History, authority and freshness verification",
+      "responsibility": "Verify a signed history from the pinned trust anchor: predecessor chain and single successor, signer authority from grants and revocations at each revision, forks and declared continuations, witness keys and cosignature threshold of a checkpoint, and snapshot equality with the replay; also check every snapshot against the world it reproduces.",
+      "technologies": [
+        "Rust"
+      ],
+      "places": [
+        {
+          "path": "crates/drive-archive/src/history.rs"
+        },
+        {
+          "path": "crates/drive-archive/src/freshness.rs"
+        },
+        {
+          "path": "crates/drive-archive/src/snapshot.rs"
+        }
+      ],
+      "after": [
+        "archive-records"
+      ],
+      "state": "check",
+      "seen": {},
+      "adopted": {},
+      "note": "",
+      "omitted": "",
+      "covered": [
+        "spec/publication/HistoryVerification.pi#HistoryVerification",
+        "spec/publication/HistoryContinuation.pi#HistoryContinuation",
+        "spec/publication/FreshnessWitness.pi#FreshnessWitness",
+        "spec/keys/Grants.pi#Grants",
+        "spec/archive/Snapshot.pi#Snapshot"
+      ]
+    },
+    {
+      "id": "archive-catalog",
+      "title": "Catalog replay and node name rules",
+      "responsibility": "Replay catalog revisions into the node tree and enforce each operation — create, version, rename, move, trash, restore, version restore, purge and placement — and validate node names and compute the Unicode collision key with its pinned name-key version.",
+      "technologies": [
+        "Rust",
+        "Unicode Normalization Form C",
+        "Unicode simple case folding"
+      ],
+      "places": [
+        {
+          "path": "crates/drive-archive/src/catalog.rs"
+        },
+        {
+          "path": "crates/drive-archive/src/names.rs"
+        }
+      ],
+      "after": [
+        "archive-records"
+      ],
+      "state": "check",
+      "seen": {},
+      "adopted": {},
+      "note": "",
+      "omitted": "",
+      "covered": [
+        "spec/catalog/CatalogMutation.pi#CatalogMutation",
+        "spec/catalog/Node.pi#Node",
+        "spec/catalog/FileVersion.pi#FileVersion",
+        "spec/catalog/Trash.pi#Trash",
+        "spec/catalog/Vault.pi#Vault",
+        "spec/names/NodeNames.pi#NodeNames"
+      ]
+    },
+    {
+      "id": "archive-reading",
+      "title": "Reading a vault from raw sources",
+      "responsibility": "Discover and authenticate a vault across read-only sources, load and classify its records, verify its history, freshness and snapshots, report one finding per problem, open manifests and segments with length and digest verification, and read verified plaintext ranges through the window hash index.",
+      "technologies": [
+        "Rust"
+      ],
+      "places": [
+        {
+          "path": "crates/drive-archive/src/archive.rs"
+        },
+        {
+          "path": "crates/drive-archive/src/recover.rs"
+        },
+        {
+          "path": "crates/drive-archive/src/source.rs"
+        }
+      ],
+      "after": [
+        "archive-history",
+        "archive-catalog"
+      ],
+      "state": "check",
+      "seen": {},
+      "adopted": {},
+      "note": "",
+      "omitted": "",
+      "covered": [
+        "spec/archive/ArchiveFormat.pi#ArchiveFormat",
+        "spec/archive/SparseReads.pi#SparseReads",
+        "spec/recovery/RecoveryReader.pi#RecoveryReader",
+        "spec/archive/VersionManifest.pi#VersionManifest",
+        "spec/archive/DataSegment.pi#DataSegment",
+        "spec/archive/Snapshot.pi#Snapshot"
+      ]
+    },
+    {
+      "id": "recovery-kit",
+      "title": "Recovery kit file",
+      "responsibility": "Render and parse the one recovery key file: readable header, armoured key block with checksum, optional passphrase protection, vault identifier, trust anchor, recovery epoch, format identifiers and location hints.",
+      "technologies": [
+        "Rust",
+        "age",
+        "scrypt"
+      ],
+      "places": [
+        {
+          "path": "crates/drive-archive/src/kit.rs"
+        }
+      ],
+      "after": [
+        "archive-format"
+      ],
+      "state": "check",
+      "seen": {},
+      "adopted": {},
+      "note": "",
+      "omitted": "",
+      "covered": [
+        "spec/keys/RecoveryKit.pi#RecoveryKit"
+      ]
+    },
+    {
+      "id": "recovery-reader",
+      "title": "Standalone drive-recover program",
+      "responsibility": "The drive-recover command: inspect, list, verify, restore, resume and export-catalog over one kit file and local or s3:// read-only sources from a credential profile; verify history and freshness, report the documented outcomes and exit codes, probe destination name rules, write restores safely and resumably with a journal and name map, and never write to the archive.",
+      "technologies": [
+        "Rust",
+        "AWS Signature Version 4",
+        "HTTP",
+        "age"
+      ],
+      "places": [
+        {
+          "path": "crates/drive-recover/src/main.rs"
+        },
+        {
+          "path": "crates/drive-recover/src/lib.rs"
+        },
+        {
+          "path": "crates/drive-recover/src/restore.rs"
+        },
+        {
+          "path": "crates/drive-recover/src/destnames.rs"
+        },
+        {
+          "path": "crates/drive-recover/src/outcome.rs"
+        },
+        {
+          "path": "crates/drive-recover/src/s3.rs"
+        }
+      ],
+      "after": [
+        "archive-reading",
+        "recovery-kit"
+      ],
+      "state": "check",
+      "seen": {},
+      "adopted": {},
+      "note": "",
+      "omitted": "",
+      "covered": [
+        "spec/recovery/RecoveryReader.pi#RecoveryReader",
+        "spec/recovery/ReaderCommands.pi#ReaderCommands",
+        "spec/recovery/ReaderOutcomes.pi#ReaderOutcomes",
+        "spec/recovery/RestoreWriting.pi#RestoreWriting",
+        "spec/names/RestoreNames.pi#RestoreNames"
+      ]
+    },
+    {
+      "id": "second-reader-go",
+      "title": "Independent Go second reader",
+      "responsibility": "An independent Go implementation that shares no code with the Rust reader: parse the records and the kit, verify history and authority, replay the catalog, then inspect, list, verify, restore and export the catalog with its own name rules, outcomes and Windows-name handling.",
+      "technologies": [
+        "Go",
+        "filippo.io/age",
+        "BLAKE3",
+        "golang.org/x/text"
+      ],
+      "places": [
+        {
+          "path": "readers/go/cmd/drive-recover-go/main.go"
+        },
+        {
+          "path": "readers/go/internal/reader/archive.go"
+        },
+        {
+          "path": "readers/go/internal/reader/catalog.go"
+        },
+        {
+          "path": "readers/go/internal/reader/checkpoint.go"
+        },
+        {
+          "path": "readers/go/internal/reader/commands.go"
+        },
+        {
+          "path": "readers/go/internal/reader/content.go"
+        },
+        {
+          "path": "readers/go/internal/reader/history.go"
+        },
+        {
+          "path": "readers/go/internal/reader/kit.go"
+        },
+        {
+          "path": "readers/go/internal/reader/outcome.go"
+        },
+        {
+          "path": "readers/go/internal/reader/restore.go"
+        },
+        {
+          "path": "readers/go/internal/reader/snapshot.go"
+        },
+        {
+          "path": "readers/go/internal/reader/nofollow_unix.go"
+        },
+        {
+          "path": "readers/go/internal/reader/nofollow_other.go"
+        },
+        {
+          "path": "readers/go/internal/names/names.go"
+        },
+        {
+          "path": "readers/go/internal/names/names_test.go"
+        },
+        {
+          "path": "readers/go/internal/wire/fields.go"
+        },
+        {
+          "path": "readers/go/internal/wire/record.go"
+        },
+        {
+          "path": "readers/go/internal/wire/kat_test.go"
+        }
+      ],
+      "after": [
+        "recovery-kit"
+      ],
+      "state": "check",
+      "seen": {},
+      "adopted": {},
+      "note": "",
+      "omitted": "",
+      "covered": [
+        "spec/recovery/ReaderConformance.pi#ReaderConformance",
+        "spec/recovery/RecoveryReader.pi#RecoveryReader",
+        "spec/recovery/ReaderCommands.pi#ReaderCommands",
+        "spec/recovery/ReaderOutcomes.pi#ReaderOutcomes",
+        "spec/recovery/RestoreWriting.pi#RestoreWriting",
+        "spec/names/RestoreNames.pi#RestoreNames",
+        "spec/publication/HistoryVerification.pi#HistoryVerification",
+        "spec/keys/RecoveryKit.pi#RecoveryKit",
+        "spec/archive/ArchiveFormat.pi#ArchiveFormat"
+      ]
+    },
+    {
+      "id": "client-core-session",
+      "title": "Client core session, device state and vault creation",
+      "responsibility": "Open a vault from its last verified head after verifying every new revision, create a vault locally with all key roles and the first signed revision and kit, seal and unseal the device state with a local passphrase, publish catalog revisions with retry on a stale head, sign revisions and authority changes, and provide the client store abstraction.",
+      "technologies": [
+        "Rust",
+        "age",
+        "Ed25519",
+        "WebAssembly"
+      ],
+      "places": [
+        {
+          "path": "crates/drive-client/src/session.rs"
+        },
+        {
+          "path": "crates/drive-client/src/state.rs"
+        },
+        {
+          "path": "crates/drive-client/src/store.rs"
+        },
+        {
+          "path": "crates/drive-client/src/lib.rs"
+        }
+      ],
+      "after": [
+        "archive-format",
+        "archive-history",
+        "archive-catalog",
+        "recovery-kit"
+      ],
+      "state": "check",
+      "seen": {},
+      "adopted": {},
+      "note": "",
+      "omitted": "",
+      "covered": [
+        "spec/client/ClientCore.pi#ClientCore",
+        "spec/keys/VaultCreation.pi#VaultCreation",
+        "spec/keys/KeyRoles.pi#KeyRoles",
+        "spec/catalog/CatalogMutation.pi#CatalogMutation",
+        "spec/publication/HistoryVerification.pi#HistoryVerification",
+        "spec/keys/Grants.pi#Grants",
+        "spec/keys/RecoveryKit.pi#RecoveryKit",
+        "spec/archive/Snapshot.pi#Snapshot",
+        "spec/archive/HeadCheckpoint.pi#HeadCheckpoint"
+      ]
+    },
+    {
+      "id": "client-core-upload",
+      "title": "Staging, sealing and manifest building",
+      "responsibility": "Plan folder uploads with name preflight, read a source once while computing segment and whole-file digests and the window hash index, seal each segment under a fresh version key, wrap that key for the scope and recovery recipient, and build and sign the version manifest with plaintext lengths that add up to the source size.",
+      "technologies": [
+        "Rust",
+        "age",
+        "BLAKE3"
+      ],
+      "places": [
+        {
+          "path": "crates/drive-client/src/stage.rs"
+        }
+      ],
+      "after": [
+        "client-core-session"
+      ],
+      "state": "check",
+      "seen": {},
+      "adopted": {},
+      "note": "",
+      "omitted": "",
+      "covered": [
+        "spec/transfer/UploadContract.pi#UploadContract",
+        "spec/archive/DataSegment.pi#DataSegment",
+        "spec/archive/VersionManifest.pi#VersionManifest",
+        "spec/archive/SparseReads.pi#SparseReads",
+        "spec/transfer/SourceConsistency.pi#SourceConsistency",
+        "spec/names/NodeNames.pi#NodeNames"
+      ]
+    },
+    {
+      "id": "client-core-views",
+      "title": "Decrypted view and mutation operations",
+      "responsibility": "Answer the shared client operations over the decrypted catalog: vault status, folder listing with breadcrumbs and similar-name markers, item facts and sizes, versions, trash with days left, local search, upload preflight with collision classes, and the changes new folder, rename, move, trash, restore, purge and version restore, retrying on a moved head and resolving a lost reply by the manifest.",
+      "technologies": [
+        "Rust",
+        "serde_json"
+      ],
+      "places": [
+        {
+          "path": "crates/drive-client/src/view.rs"
+        }
+      ],
+      "after": [
+        "client-core-session"
+      ],
+      "state": "check",
+      "seen": {},
+      "adopted": {},
+      "note": "",
+      "omitted": "",
+      "covered": [
+        "spec/catalog/CatalogMutation.pi#CatalogMutation",
+        "spec/catalog/Trash.pi#Trash",
+        "spec/names/NodeNames.pi#NodeNames",
+        "spec/media/LocalSearch.pi#LocalSearch",
+        "spec/interface/FileBrowser.pi#FileBrowser",
+        "spec/interface/PreviewPanel.pi#PreviewPanel",
+        "spec/interface/VersionHistory.pi#VersionHistory",
+        "spec/interface/TrashView.pi#TrashView",
+        "spec/interface/SearchView.pi#SearchView",
+        "spec/interface/CollisionDialog.pi#CollisionDialog"
+      ]
+    },
+    {
+      "id": "client-core-media",
+      "title": "Derivative recipes, sidecars and search index",
+      "responsibility": "Define the derivative recipes and their pixel sizes, seal and verify media sidecars bound to a version and recipe, carry the proxy piece index, open verified proxy pieces, and build the local search index over names and paths with its coverage.",
+      "technologies": [
+        "Rust"
+      ],
+      "places": [
+        {
+          "path": "crates/drive-client/src/media.rs"
+        },
+        {
+          "path": "crates/drive-client/src/search.rs"
+        }
+      ],
+      "after": [
+        "client-core-session"
+      ],
+      "state": "check",
+      "seen": {},
+      "adopted": {},
+      "note": "",
+      "omitted": "",
+      "covered": [
+        "spec/media/ImagePreviews.pi#ImagePreviews",
+        "spec/media/VideoPlayback.pi#VideoPlayback",
+        "spec/media/LocalSearch.pi#LocalSearch",
+        "spec/archive/MediaSidecar.pi#MediaSidecar",
+        "spec/media/MediaDefaults.pi#MediaDefaults",
+        "spec/media/ProcessingJobs.pi#ProcessingJobs"
+      ]
+    },
+    {
+      "id": "client-core-pairing",
+      "title": "Pairing fingerprints, grants and revocation",
+      "responsibility": "Generate the new device keys, compute and normalise the 20-character pairing fingerprint, compare the typed code, approve a pairing by signing a grant and wrapping the scope access keys for the new device, complete pairing with trust-anchor and epoch checks, and revoke a device with a signed authority change.",
+      "technologies": [
+        "Rust",
+        "Ed25519",
+        "age"
+      ],
+      "places": [
+        {
+          "path": "crates/drive-client/src/pairing.rs"
+        }
+      ],
+      "after": [
+        "client-core-session"
+      ],
+      "state": "check",
+      "seen": {},
+      "adopted": {},
+      "note": "",
+      "omitted": "",
+      "covered": [
+        "spec/keys/DevicePairing.pi#DevicePairing",
+        "spec/keys/Grants.pi#Grants",
+        "spec/keys/Revocation.pi#Revocation",
+        "spec/keys/KeyRoles.pi#KeyRoles"
+      ]
+    },
+    {
+      "id": "client-core-access-recovery",
+      "title": "Independent root check and kit-only reading",
+      "responsibility": "Check a recovery root through a read path that does not use the service by sampling and verifying the latest exported revision, and open, read and verify a vault with only a recovery kit and sources, including the probe round trip and finding names.",
+      "technologies": [
+        "Rust",
+        "BLAKE3"
+      ],
+      "places": [
+        {
+          "path": "crates/drive-client/src/access.rs"
+        },
+        {
+          "path": "crates/drive-client/src/recovery.rs"
+        }
+      ],
+      "after": [
+        "client-core-session",
+        "archive-reading"
+      ],
+      "state": "check",
+      "seen": {},
+      "adopted": {},
+      "note": "",
+      "omitted": "",
+      "covered": [
+        "spec/deployment/DeploymentProfiles.pi#DeploymentProfiles",
+        "spec/evidence/EvidenceStatus.pi#EvidenceStatus",
+        "spec/recovery/RecoveryReader.pi#RecoveryReader",
+        "spec/keys/VaultCreation.pi#VaultCreation"
+      ]
+    },
+    {
+      "id": "protocol-wire",
+      "title": "Protocol wire types and signed messages",
+      "responsibility": "Define protocol version 1 messages: JSON control bodies and raw ciphertext, base64 record bytes, the device request signing string, and the signed and encrypted job details and deletion plans with their context strings.",
+      "technologies": [
+        "Rust",
+        "serde",
+        "Ed25519",
+        "age"
+      ],
+      "places": [
+        {
+          "path": "crates/drive-protocol/src/lib.rs"
+        },
+        {
+          "path": "crates/drive-protocol/src/job.rs"
+        },
+        {
+          "path": "crates/drive-protocol/src/plan.rs"
+        }
+      ],
+      "after": [
+        "archive-records"
+      ],
+      "state": "check",
+      "seen": {},
+      "adopted": {},
+      "note": "",
+      "omitted": "",
+      "covered": [
+        "spec/protocol/ProtocolConventions.pi#ProtocolConventions",
+        "spec/protocol/CatalogProtocol.pi#CatalogProtocol",
+        "spec/protocol/TransferProtocol.pi#TransferProtocol",
+        "spec/protocol/DeviceProtocol.pi#DeviceProtocol",
+        "spec/protocol/JobProtocol.pi#JobProtocol",
+        "spec/media/ProcessingJobs.pi#ProcessingJobs",
+        "spec/storage/GarbageCollection.pi#GarbageCollection"
+      ]
+    },
+    {
+      "id": "remote-client",
+      "title": "Native HTTPS client for the service protocols",
+      "responsibility": "Implement the client side of every service operation over HTTPS with account session and device signature, retry with backoff and Retry-After, status queries for uncertain outcomes, incremental history reads that verify continuation from the last revision, upload sessions, receipts, manifests, pairing, envelopes, devices, deletion plans, jobs, sidecars, coverage and confirmed coverage.",
+      "technologies": [
+        "Rust",
+        "HTTP",
+        "Ed25519",
+        "serde_json"
+      ],
+      "places": [
+        {
+          "path": "crates/drive-remote/src/lib.rs"
+        },
+        {
+          "path": "crates/drive-remote/src/http.rs"
+        }
+      ],
+      "after": [
+        "client-core-session",
+        "protocol-wire"
+      ],
+      "state": "check",
+      "seen": {},
+      "adopted": {},
+      "note": "",
+      "omitted": "",
+      "covered": [
+        "spec/protocol/CatalogProtocol.pi#CatalogProtocol",
+        "spec/protocol/TransferProtocol.pi#TransferProtocol",
+        "spec/protocol/DeviceProtocol.pi#DeviceProtocol",
+        "spec/protocol/JobProtocol.pi#JobProtocol",
+        "spec/protocol/ProtocolConventions.pi#ProtocolConventions",
+        "spec/transfer/TransferScheduling.pi#TransferScheduling",
+        "spec/trust/AccessControl.pi#AccessControl",
+        "spec/publication/HistoryVerification.pi#HistoryVerification"
+      ]
+    },
+    {
+      "id": "service-api",
+      "title": "Service router, protocol versioning and error model",
+      "responsibility": "Serve the versioned HTTP API behind the TLS proxy: the protocol version endpoint and version negotiation, the health endpoint, denial of unsupported versions, the operation routes, problem-details error responses, the check-target and test-alert commands, and the fault injection points for tests.",
+      "technologies": [
+        "Rust",
+        "Tokio",
+        "Axum",
+        "serde_json",
+        "PostgreSQL"
+      ],
+      "places": [
+        {
+          "path": "crates/drive-service/src/lib.rs"
+        },
+        {
+          "path": "crates/drive-service/src/main.rs"
+        },
+        {
+          "path": "crates/drive-service/src/problem.rs"
+        },
+        {
+          "path": "crates/drive-service/src/fault.rs"
+        }
+      ],
+      "after": [
+        "protocol-wire"
+      ],
+      "state": "check",
+      "seen": {},
+      "adopted": {},
+      "note": "",
+      "omitted": "",
+      "covered": [
+        "spec/service/Service.pi#Service",
+        "spec/protocol/ProtocolConventions.pi#ProtocolConventions",
+        "spec/operations/Installation.pi#Installation",
+        "spec/qualification/FaultMatrix.pi#FaultMatrix"
+      ]
+    },
+    {
+      "id": "service-auth",
+      "title": "Authentication, web sign-in and request authorization",
+      "responsibility": "Verify OpenID Connect account tokens and device request signatures, run the web authorization code flow with session cookies and CSRF proof, serve the web client with its content security policy and configuration, and authorize every operation against the vault index, device grant, scope, access epoch, capability and resource in one query, answering not found when nothing matches.",
+      "technologies": [
+        "Rust",
+        "Axum",
+        "jsonwebtoken",
+        "ed25519-dalek",
+        "PostgreSQL"
+      ],
+      "places": [
+        {
+          "path": "crates/drive-service/src/auth.rs"
+        },
+        {
+          "path": "crates/drive-service/src/web.rs"
+        },
+        {
+          "path": "crates/drive-service/src/vaults.rs"
+        }
+      ],
+      "after": [
+        "service-api"
+      ],
+      "state": "check",
+      "seen": {},
+      "adopted": {},
+      "note": "",
+      "omitted": "",
+      "covered": [
+        "spec/trust/AccessControl.pi#AccessControl",
+        "spec/trust/CapabilityMatrix.pi#CapabilityMatrix",
+        "spec/keys/Grants.pi#Grants",
+        "spec/trust/EndpointTrust.pi#EndpointTrust",
+        "spec/web/WebApp.pi#WebApp",
+        "spec/protocol/ProtocolConventions.pi#ProtocolConventions"
+      ]
+    },
+    {
+      "id": "service-storage",
+      "title": "Storage adapters and service configuration",
+      "responsibility": "Implement the storage adapter over Apache object_store for S3-compatible buckets and server-local directories: new-key writes with verify-after-uncertain-result, stat, ranged reads, prefix listing and exact deletion, with file and directory fsync for local storage; and load the service configuration of listen address, database, identity provider, targets, limits, web assets and alerts with secrets from separate files.",
+      "technologies": [
+        "Rust",
+        "Apache object_store",
+        "S3",
+        "serde"
+      ],
+      "places": [
+        {
+          "path": "crates/drive-service/src/storage.rs"
+        },
+        {
+          "path": "crates/drive-service/src/config.rs"
+        }
+      ],
+      "after": [
+        "service-api"
+      ],
+      "state": "check",
+      "seen": {},
+      "adopted": {},
+      "note": "",
+      "omitted": "",
+      "covered": [
+        "spec/protocol/StorageAdapter.pi#StorageAdapter",
+        "spec/storage/StorageTargets.pi#StorageTargets",
+        "spec/operations/Installation.pi#Installation"
+      ]
+    },
+    {
+      "id": "service-database",
+      "title": "Service PostgreSQL schema",
+      "responsibility": "Create the service schema that indexes accounts and web sessions, vaults and accepted revisions, manifests, upload sessions and receipts, pairings, devices, envelopes, jobs and leases, deletion plans, replica coverage, target checks, alerts and staging cleanup.",
+      "technologies": [
+        "Rust",
+        "PostgreSQL",
+        "sqlx"
+      ],
+      "places": [
+        {
+          "path": "crates/drive-service/src/db.rs"
+        }
+      ],
+      "after": [
+        "service-api"
+      ],
+      "state": "check",
+      "seen": {},
+      "adopted": {},
+      "note": "",
+      "omitted": "",
+      "covered": [
+        "spec/operations/DatabaseOperations.pi#DatabaseOperations",
+        "spec/trust/ObservableMetadata.pi#ObservableMetadata"
+      ]
+    },
+    {
+      "id": "service-catalog",
+      "title": "Catalog protocol and signed record storage",
+      "responsibility": "Implement vault creation, head and revision pages, records delivery with a bounded database copy of manifests, reservation and commit with predecessor, version, grant and signature checks, commit status, and the upload of owner-signed snapshots and head checkpoints to every recovery root.",
+      "technologies": [
+        "Rust",
+        "Axum",
+        "sqlx",
+        "PostgreSQL"
+      ],
+      "places": [
+        {
+          "path": "crates/drive-service/src/catalog.rs"
+        },
+        {
+          "path": "crates/drive-service/src/records.rs"
+        }
+      ],
+      "after": [
+        "service-api",
+        "service-auth"
+      ],
+      "state": "check",
+      "seen": {},
+      "adopted": {},
+      "note": "",
+      "omitted": "",
+      "covered": [
+        "spec/protocol/CatalogProtocol.pi#CatalogProtocol",
+        "spec/publication/Publication.pi#Publication",
+        "spec/archive/CatalogRevision.pi#CatalogRevision",
+        "spec/archive/Snapshot.pi#Snapshot",
+        "spec/archive/HeadCheckpoint.pi#HeadCheckpoint",
+        "spec/keys/VaultCreation.pi#VaultCreation"
+      ]
+    },
+    {
+      "id": "service-export",
+      "title": "Export to recovery roots and rebuild from storage",
+      "responsibility": "Export the bootstrap and every accepted revision to every recovery root under leases with read-back verification, advance revisions to visible, expire idle upload sessions, and after a database restore fence old work and take in every valid exported revision that storage holds before accepting writes.",
+      "technologies": [
+        "Rust",
+        "Tokio",
+        "sqlx",
+        "PostgreSQL"
+      ],
+      "places": [
+        {
+          "path": "crates/drive-service/src/export.rs"
+        },
+        {
+          "path": "crates/drive-service/src/restored.rs"
+        }
+      ],
+      "after": [
+        "service-catalog"
+      ],
+      "state": "check",
+      "seen": {},
+      "adopted": {},
+      "note": "",
+      "omitted": "",
+      "covered": [
+        "spec/publication/Publication.pi#Publication",
+        "spec/publication/HistoryContinuation.pi#HistoryContinuation",
+        "spec/operations/DatabaseOperations.pi#DatabaseOperations",
+        "spec/archive/ArchiveFormat.pi#ArchiveFormat"
+      ]
+    },
+    {
+      "id": "service-transfer",
+      "title": "Transfer protocol and object relay",
+      "responsibility": "Run upload sessions with segment geometry and operation identity, verify and durably record receipts for relayed or promoted segments, page receipts and missing ranges, verify manifests against receipts, fence and cancel sessions after outstanding writes settle, and serve ciphertext ranges with 206 or 416 on the relay route.",
+      "technologies": [
+        "Rust",
+        "Axum",
+        "sqlx",
+        "Apache object_store"
+      ],
+      "places": [
+        {
+          "path": "crates/drive-service/src/transfer.rs"
+        }
+      ],
+      "after": [
+        "service-api",
+        "service-auth",
+        "service-catalog"
+      ],
+      "state": "check",
+      "seen": {},
+      "adopted": {},
+      "note": "",
+      "omitted": "",
+      "covered": [
+        "spec/protocol/TransferProtocol.pi#TransferProtocol",
+        "spec/transfer/UploadSession.pi#UploadSession",
+        "spec/transfer/TransferRoutes.pi#TransferRoutes",
+        "spec/transfer/DownloadContract.pi#DownloadContract",
+        "spec/archive/SparseReads.pi#SparseReads",
+        "spec/protocol/StorageAdapter.pi#StorageAdapter"
+      ]
+    },
+    {
+      "id": "service-devices",
+      "title": "Pairing relay and device listing",
+      "responsibility": "Relay pairing requests, decisions, envelopes and device lists with the request lifetime and single consumption, and before relaying an approval check that an accepted revision records a grant naming the requested device keys.",
+      "technologies": [
+        "Rust",
+        "Axum",
+        "sqlx",
+        "PostgreSQL"
+      ],
+      "places": [
+        {
+          "path": "crates/drive-service/src/devices.rs"
+        }
+      ],
+      "after": [
+        "service-api",
+        "service-auth"
+      ],
+      "state": "check",
+      "seen": {},
+      "adopted": {},
+      "note": "",
+      "omitted": "",
+      "covered": [
+        "spec/protocol/DeviceProtocol.pi#DeviceProtocol",
+        "spec/keys/DevicePairing.pi#DevicePairing",
+        "spec/keys/Grants.pi#Grants"
+      ]
+    },
+    {
+      "id": "service-jobs",
+      "title": "Processing-job broker and sidecar storage",
+      "responsibility": "Create and list opaque processing jobs keyed by the client job key, grant and renew leases with epochs and attempt limits, accept results and fail reports, store, serve and delete encrypted sidecars and proxy pieces, discard pieces that a winning result does not name, and drop derivatives of purged versions.",
+      "technologies": [
+        "Rust",
+        "Axum",
+        "sqlx",
+        "PostgreSQL",
+        "Apache object_store"
+      ],
+      "places": [
+        {
+          "path": "crates/drive-service/src/jobs.rs"
+        }
+      ],
+      "after": [
+        "service-api",
+        "service-auth"
+      ],
+      "state": "check",
+      "seen": {},
+      "adopted": {},
+      "note": "",
+      "omitted": "",
+      "covered": [
+        "spec/protocol/JobProtocol.pi#JobProtocol",
+        "spec/media/ProcessingJobs.pi#ProcessingJobs",
+        "spec/archive/MediaSidecar.pi#MediaSidecar"
+      ]
+    },
+    {
+      "id": "service-garbage-collection",
+      "title": "Deletion plans and staging cleanup",
+      "responsibility": "Validate a client-signed deletion plan against the current head, run its dry run, list and cancel plans, halt deletion when a plan is stale or a reference is ambiguous, execute plans after the grace with fenced leases and revalidation of every later revision, and remove abandoned staging objects after their period.",
+      "technologies": [
+        "Rust",
+        "Axum",
+        "sqlx",
+        "PostgreSQL",
+        "Apache object_store"
+      ],
+      "places": [
+        {
+          "path": "crates/drive-service/src/gc.rs"
+        }
+      ],
+      "after": [
+        "service-api",
+        "service-auth",
+        "service-catalog"
+      ],
+      "state": "check",
+      "seen": {},
+      "adopted": {},
+      "note": "",
+      "omitted": "",
+      "covered": [
+        "spec/storage/GarbageCollection.pi#GarbageCollection",
+        "spec/protocol/CatalogProtocol.pi#CatalogProtocol",
+        "spec/storage/RetentionDefaults.pi#RetentionDefaults",
+        "spec/protocol/StorageAdapter.pi#StorageAdapter"
+      ]
+    },
+    {
+      "id": "service-replication",
+      "title": "Replication, coverage and target checks",
+      "responsibility": "Copy objects, manifests, recovery records and derivatives to replica targets in revision order with read-back verification, compute coverage and lag with provisional state, accept only client-confirmed independent coverage, and run the whole-target check that reports, repairs or preserves missing and damaged objects.",
+      "technologies": [
+        "Rust",
+        "Tokio",
+        "sqlx",
+        "PostgreSQL",
+        "Apache object_store"
+      ],
+      "places": [
+        {
+          "path": "crates/drive-service/src/replicate.rs"
+        },
+        {
+          "path": "crates/drive-service/src/check.rs"
+        }
+      ],
+      "after": [
+        "service-api",
+        "service-storage"
+      ],
+      "state": "check",
+      "seen": {},
+      "adopted": {},
+      "note": "",
+      "omitted": "",
+      "covered": [
+        "spec/storage/Replication.pi#Replication",
+        "spec/protocol/CatalogProtocol.pi#CatalogProtocol",
+        "spec/storage/StorageTargets.pi#StorageTargets"
+      ]
+    },
+    {
+      "id": "service-alerts",
+      "title": "Health probes and owner alerts",
+      "responsibility": "Watch storage targets, replica lag, target checks, repaired damage and lost objects, and send the owner one message when a problem lasts and another when it ends, repeating daily, naming only targets and counts, keeping the address secret, and offering a test message.",
+      "technologies": [
+        "Rust",
+        "Tokio",
+        "sqlx",
+        "HTTP"
+      ],
+      "places": [
+        {
+          "path": "crates/drive-service/src/health.rs"
+        }
+      ],
+      "after": [
+        "service-api"
+      ],
+      "state": "check",
+      "seen": {},
+      "adopted": {},
+      "note": "",
+      "omitted": "",
+      "covered": [
+        "spec/operations/Observability.pi#Observability"
+      ]
+    },
+    {
+      "id": "daemon-session-keys",
+      "title": "Daemon device keys, keystore, unlock and sign-in",
+      "responsibility": "Own the sealed device state and private keys, unlock them with a local passphrase or the Secret Service of the session, follow the unlock and lock policy, evict keys on lock and hold waiting jobs locked, create a vault through the service, test and refresh a recovery kit, keep the private runtime files, and sign in to an account through the system browser with PKCE and rotating refresh tokens.",
+      "technologies": [
+        "Rust",
+        "age",
+        "Secret Service",
+        "OIDC PKCE",
+        "SQLite"
+      ],
+      "places": [
+        {
+          "path": "crates/drive-daemon/src/daemon.rs",
+          "symbol": "Daemon::open"
+        },
+        {
+          "path": "crates/drive-daemon/src/daemon.rs",
+          "symbol": "Daemon::wake"
+        },
+        {
+          "path": "crates/drive-daemon/src/daemon.rs",
+          "symbol": "Daemon::settings"
+        },
+        {
+          "path": "crates/drive-daemon/src/daemon.rs",
+          "symbol": "Daemon::open_session"
+        },
+        {
+          "path": "crates/drive-daemon/src/daemon.rs",
+          "symbol": "Daemon::try_session"
+        },
+        {
+          "path": "crates/drive-daemon/src/daemon.rs",
+          "symbol": "Daemon::save_state"
+        },
+        {
+          "path": "crates/drive-daemon/src/daemon.rs",
+          "symbol": "Daemon::create_vault"
+        },
+        {
+          "path": "crates/drive-daemon/src/daemon.rs",
+          "symbol": "Daemon::unlock"
+        },
+        {
+          "path": "crates/drive-daemon/src/daemon.rs",
+          "symbol": "Daemon::lock"
+        },
+        {
+          "path": "crates/drive-daemon/src/daemon.rs",
+          "symbol": "Daemon::unlock_with_keyring"
+        },
+        {
+          "path": "crates/drive-daemon/src/daemon.rs",
+          "symbol": "Daemon::set_keyring"
+        },
+        {
+          "path": "crates/drive-daemon/src/daemon.rs",
+          "symbol": "Daemon::follow_keyring"
+        },
+        {
+          "path": "crates/drive-daemon/src/daemon.rs",
+          "symbol": "Daemon::keyring_status"
+        },
+        {
+          "path": "crates/drive-daemon/src/daemon.rs",
+          "symbol": "Daemon::test_kit"
+        },
+        {
+          "path": "crates/drive-daemon/src/daemon.rs",
+          "symbol": "Daemon::refresh_kit"
+        },
+        {
+          "path": "crates/drive-daemon/src/daemon.rs",
+          "symbol": "Daemon::refresh"
+        },
+        {
+          "path": "crates/drive-daemon/src/daemon.rs",
+          "symbol": "Daemon::owner_session"
+        },
+        {
+          "path": "crates/drive-daemon/src/daemon.rs",
+          "symbol": "Daemon::with_keys"
+        },
+        {
+          "path": "crates/drive-daemon/src/daemon.rs",
+          "symbol": "Daemon::device_remote"
+        },
+        {
+          "path": "crates/drive-daemon/src/daemon.rs",
+          "symbol": "Daemon::remote"
+        },
+        {
+          "path": "crates/drive-daemon/src/keystore.rs"
+        },
+        {
+          "path": "crates/drive-daemon/src/keyring.rs"
+        },
+        {
+          "path": "crates/drive-daemon/src/paths.rs"
+        },
+        {
+          "path": "crates/drive-daemon/src/account.rs"
+        }
+      ],
+      "after": [
+        "client-core-session",
+        "recovery-kit"
+      ],
+      "state": "check",
+      "seen": {},
+      "adopted": {},
+      "note": "",
+      "omitted": "",
+      "covered": [
+        "spec/keys/LockAndUnlock.pi#LockAndUnlock",
+        "spec/keys/KeyRoles.pi#KeyRoles",
+        "spec/keys/VaultCreation.pi#VaultCreation",
+        "spec/keys/RecoveryKit.pi#RecoveryKit",
+        "spec/trust/AccessControl.pi#AccessControl"
+      ]
+    },
+    {
+      "id": "daemon-transfers",
+      "title": "Daemon transfer jobs, journal and reconciliation",
+      "responsibility": "Own every upload and download job from queue to completion: persist jobs, attempts, receipts and durable ranges in SQLite with encrypted metadata, resume after a restart or crash through receipts, detect a changed source by fingerprint, send segments with bounded workers, publish a version and wait for coverage, verify and atomically place downloaded files or folders with name probing and collision policy, and expose pause, resume, cancel, priority and limits.",
+      "technologies": [
+        "Rust",
+        "SQLite (rusqlite)",
+        "age",
+        "atomic file placement"
+      ],
+      "places": [
+        {
+          "path": "crates/drive-daemon/src/daemon.rs",
+          "symbol": "Daemon::upload"
+        },
+        {
+          "path": "crates/drive-daemon/src/daemon.rs",
+          "symbol": "Daemon::upload_beside"
+        },
+        {
+          "path": "crates/drive-daemon/src/daemon.rs",
+          "symbol": "Daemon::upload_as"
+        },
+        {
+          "path": "crates/drive-daemon/src/daemon.rs",
+          "symbol": "Daemon::download"
+        },
+        {
+          "path": "crates/drive-daemon/src/daemon.rs",
+          "symbol": "Daemon::queue_version"
+        },
+        {
+          "path": "crates/drive-daemon/src/daemon.rs",
+          "symbol": "Daemon::run_scheduler"
+        },
+        {
+          "path": "crates/drive-daemon/src/daemon.rs",
+          "symbol": "Daemon::schedule"
+        },
+        {
+          "path": "crates/drive-daemon/src/daemon.rs",
+          "symbol": "Daemon::run_job"
+        },
+        {
+          "path": "crates/drive-daemon/src/daemon.rs",
+          "symbol": "Daemon::stop_job"
+        },
+        {
+          "path": "crates/drive-daemon/src/daemon.rs",
+          "symbol": "Daemon::run_upload"
+        },
+        {
+          "path": "crates/drive-daemon/src/daemon.rs",
+          "symbol": "Daemon::transfer"
+        },
+        {
+          "path": "crates/drive-daemon/src/daemon.rs",
+          "symbol": "Daemon::send_segment"
+        },
+        {
+          "path": "crates/drive-daemon/src/daemon.rs",
+          "symbol": "Daemon::publish"
+        },
+        {
+          "path": "crates/drive-daemon/src/daemon.rs",
+          "symbol": "Daemon::partial_path"
+        },
+        {
+          "path": "crates/drive-daemon/src/daemon.rs",
+          "symbol": "Daemon::run_download"
+        },
+        {
+          "path": "crates/drive-daemon/src/daemon.rs",
+          "symbol": "Daemon::adopt_final"
+        },
+        {
+          "path": "crates/drive-daemon/src/daemon.rs",
+          "symbol": "Daemon::fetch_all"
+        },
+        {
+          "path": "crates/drive-daemon/src/daemon.rs",
+          "symbol": "Daemon::place"
+        },
+        {
+          "path": "crates/drive-daemon/src/daemon.rs",
+          "symbol": "Daemon::finish_download"
+        },
+        {
+          "path": "crates/drive-daemon/src/daemon.rs",
+          "symbol": "Daemon::finish_upload"
+        },
+        {
+          "path": "crates/drive-daemon/src/daemon.rs",
+          "symbol": "Daemon::finish"
+        },
+        {
+          "path": "crates/drive-daemon/src/daemon.rs",
+          "symbol": "Daemon::check_source"
+        },
+        {
+          "path": "crates/drive-daemon/src/daemon.rs",
+          "symbol": "Daemon::set_limits"
+        },
+        {
+          "path": "crates/drive-daemon/src/daemon.rs",
+          "symbol": "Daemon::set_priority"
+        },
+        {
+          "path": "crates/drive-daemon/src/daemon.rs",
+          "symbol": "Daemon::pause"
+        },
+        {
+          "path": "crates/drive-daemon/src/daemon.rs",
+          "symbol": "Daemon::resume"
+        },
+        {
+          "path": "crates/drive-daemon/src/daemon.rs",
+          "symbol": "Daemon::cancel"
+        },
+        {
+          "path": "crates/drive-daemon/src/journal.rs"
+        }
+      ],
+      "after": [
+        "daemon-session-keys",
+        "remote-client"
+      ],
+      "state": "check",
+      "seen": {},
+      "adopted": {},
+      "note": "",
+      "omitted": "",
+      "covered": [
+        "spec/desktop/TransferDaemon.pi#TransferDaemon",
+        "spec/transfer/TransferJob.pi#TransferJob",
+        "spec/transfer/TransferStates.pi#TransferStates",
+        "spec/transfer/UploadContract.pi#UploadContract",
+        "spec/transfer/DownloadContract.pi#DownloadContract",
+        "spec/transfer/TransferJournal.pi#TransferJournal",
+        "spec/transfer/SourceConsistency.pi#SourceConsistency",
+        "spec/names/RestoreNames.pi#RestoreNames",
+        "spec/transfer/TransferRoutes.pi#TransferRoutes"
+      ]
+    },
+    {
+      "id": "daemon-schedule",
+      "title": "Transfer scheduling and bandwidth sharing",
+      "responsibility": "Share the daemon's bandwidth, worker slots and buffer budget between bulk transfers and interactive work: fair batch shares, priority, slow start of concurrency, a per-direction limit that holds across jobs, pacing with backoff and Retry-After, and a measured goodput.",
+      "technologies": [
+        "Rust",
+        "Tokio"
+      ],
+      "places": [
+        {
+          "path": "crates/drive-daemon/src/schedule.rs"
+        }
+      ],
+      "after": [
+        "daemon-transfers"
+      ],
+      "state": "check",
+      "seen": {},
+      "adopted": {},
+      "note": "",
+      "omitted": "",
+      "covered": [
+        "spec/transfer/TransferScheduling.pi#TransferScheduling",
+        "spec/transfer/TransferDefaults.pi#TransferDefaults"
+      ]
+    },
+    {
+      "id": "daemon-ipc",
+      "title": "Daemon local interface and view operations",
+      "responsibility": "Serve the user-only Unix socket with token authentication and a versioned JSON protocol, and answer the daemon operations: status, vault and folder views, item facts, versions, trash, local search, snapshot, coverage and the job list; plaintext stays between the daemon and processes of the same user.",
+      "technologies": [
+        "Rust",
+        "Unix domain sockets",
+        "serde_json"
+      ],
+      "places": [
+        {
+          "path": "crates/drive-daemon/src/ipc.rs"
+        },
+        {
+          "path": "crates/drive-daemon/src/lib.rs"
+        },
+        {
+          "path": "crates/drive-daemon/src/daemon.rs",
+          "symbol": "Daemon::view"
+        },
+        {
+          "path": "crates/drive-daemon/src/daemon.rs",
+          "symbol": "Daemon::tree"
+        },
+        {
+          "path": "crates/drive-daemon/src/daemon.rs",
+          "symbol": "Daemon::ls"
+        },
+        {
+          "path": "crates/drive-daemon/src/daemon.rs",
+          "symbol": "Daemon::search"
+        },
+        {
+          "path": "crates/drive-daemon/src/daemon.rs",
+          "symbol": "Daemon::snapshot"
+        },
+        {
+          "path": "crates/drive-daemon/src/daemon.rs",
+          "symbol": "Daemon::coverage"
+        },
+        {
+          "path": "crates/drive-daemon/src/daemon.rs",
+          "symbol": "Daemon::status"
+        },
+        {
+          "path": "crates/drive-daemon/src/daemon.rs",
+          "symbol": "Daemon::jobs"
+        },
+        {
+          "path": "crates/drive-daemon/src/daemon.rs",
+          "symbol": "Daemon::job"
+        }
+      ],
+      "after": [
+        "daemon-transfers"
+      ],
+      "state": "check",
+      "seen": {},
+      "adopted": {},
+      "note": "",
+      "omitted": "",
+      "covered": [
+        "spec/protocol/DaemonIpc.pi#DaemonIpc",
+        "spec/client/ClientCore.pi#ClientCore",
+        "spec/media/LocalSearch.pi#LocalSearch",
+        "spec/interface/FileBrowser.pi#FileBrowser",
+        "spec/interface/PreviewPanel.pi#PreviewPanel",
+        "spec/interface/VersionHistory.pi#VersionHistory",
+        "spec/interface/TrashView.pi#TrashView",
+        "spec/interface/SearchView.pi#SearchView",
+        "spec/evidence/EvidenceStatus.pi#EvidenceStatus"
+      ]
+    },
+    {
+      "id": "daemon-devices",
+      "title": "Daemon pairing, device list and revocation",
+      "responsibility": "Run the owner and new-device sides of pairing through the service: create and poll requests, list pending requests with their fingerprint, approve only when the typed fingerprint matches, reject, list devices and revoke one with a signed authority change.",
+      "technologies": [
+        "Rust",
+        "Ed25519",
+        "age"
+      ],
+      "places": [
+        {
+          "path": "crates/drive-daemon/src/daemon.rs",
+          "symbol": "Daemon::pair"
+        },
+        {
+          "path": "crates/drive-daemon/src/daemon.rs",
+          "symbol": "Daemon::pair_status"
+        },
+        {
+          "path": "crates/drive-daemon/src/daemon.rs",
+          "symbol": "Daemon::pairings"
+        },
+        {
+          "path": "crates/drive-daemon/src/daemon.rs",
+          "symbol": "Daemon::approve"
+        },
+        {
+          "path": "crates/drive-daemon/src/daemon.rs",
+          "symbol": "Daemon::reject"
+        },
+        {
+          "path": "crates/drive-daemon/src/daemon.rs",
+          "symbol": "Daemon::devices"
+        },
+        {
+          "path": "crates/drive-daemon/src/daemon.rs",
+          "symbol": "Daemon::revoke"
+        }
+      ],
+      "after": [
+        "daemon-ipc"
+      ],
+      "state": "check",
+      "seen": {},
+      "adopted": {},
+      "note": "",
+      "omitted": "",
+      "covered": [
+        "spec/keys/DevicePairing.pi#DevicePairing",
+        "spec/keys/Revocation.pi#Revocation",
+        "spec/keys/Grants.pi#Grants",
+        "spec/protocol/DaemonIpc.pi#DaemonIpc"
+      ]
+    },
+    {
+      "id": "daemon-cli",
+      "title": "drive command-line client",
+      "responsibility": "The drive command for scripts and terminals: sign-in and sign-out, vault creation, unlock, lock and keyring, kit test and refresh, pairing and approval, upload, download and wait with exit status, job control, limits and priority, ls, mkdir, rename, mv, trash, untrash, purge, snapshot, local search, previews, playback with a loopback address, independent access paths, and deletion plans, speaking only to the daemon socket and printing text or JSON lines.",
+      "technologies": [
+        "Rust",
+        "clap",
+        "serde_json"
+      ],
+      "places": [
+        {
+          "path": "crates/drive-daemon/src/bin/drive.rs"
+        }
+      ],
+      "after": [
+        "daemon-ipc"
+      ],
+      "state": "check",
+      "seen": {},
+      "adopted": {},
+      "note": "",
+      "omitted": "",
+      "covered": [
+        "spec/desktop/DesktopCli.pi#DesktopCli",
+        "spec/protocol/DaemonIpc.pi#DaemonIpc",
+        "spec/deployment/DeploymentProfiles.pi#DeploymentProfiles",
+        "spec/storage/GarbageCollection.pi#GarbageCollection",
+        "spec/keys/RecoveryKit.pi#RecoveryKit"
+      ]
+    },
+    {
+      "id": "daemon-independent-access",
+      "title": "Independent read-path checks",
+      "responsibility": "Keep each owner read path in the local keystore, check a recovery root through it on request and every seven days by reading the latest exported revision and sampling objects, record the result, time and expiry, clear the independent evidence when a check fails or expires, and confirm verified coverage to the service.",
+      "technologies": [
+        "Rust",
+        "S3 API",
+        "local file system"
+      ],
+      "places": [
+        {
+          "path": "crates/drive-daemon/src/access.rs"
+        }
+      ],
+      "after": [
+        "daemon-session-keys"
+      ],
+      "state": "check",
+      "seen": {},
+      "adopted": {},
+      "note": "",
+      "omitted": "",
+      "covered": [
+        "spec/deployment/DeploymentProfiles.pi#DeploymentProfiles",
+        "spec/evidence/EvidenceStatus.pi#EvidenceStatus",
+        "spec/protocol/CatalogProtocol.pi#CatalogProtocol"
+      ]
+    },
+    {
+      "id": "daemon-media",
+      "title": "Native derivatives, playback proxy and trusted player",
+      "responsibility": "Run FFmpeg and FFprobe inside bubblewrap with rlimits and a private scratch directory to inspect images and videos and make placeholders, thumbnails, previews, posters, scrub sheets and seekable MP4 playback proxies; publish sidecars, take and renew derivative jobs with a revoked-worker check, and serve verified plaintext of originals or proxies to a local player at a loopback address with a random token until lock.",
+      "technologies": [
+        "Rust",
+        "FFmpeg",
+        "FFprobe",
+        "bubblewrap"
+      ],
+      "places": [
+        {
+          "path": "crates/drive-daemon/src/media.rs"
+        },
+        {
+          "path": "crates/drive-daemon/src/proxy.rs"
+        },
+        {
+          "path": "crates/drive-daemon/src/player.rs"
+        }
+      ],
+      "after": [
+        "daemon-session-keys",
+        "client-core-media"
+      ],
+      "state": "check",
+      "seen": {},
+      "adopted": {},
+      "note": "",
+      "omitted": "",
+      "covered": [
+        "spec/media/DecoderIsolation.pi#DecoderIsolation",
+        "spec/media/ImagePreviews.pi#ImagePreviews",
+        "spec/media/VideoPlayback.pi#VideoPlayback",
+        "spec/media/ProcessingJobs.pi#ProcessingJobs",
+        "spec/media/MediaDefaults.pi#MediaDefaults",
+        "spec/archive/MediaSidecar.pi#MediaSidecar",
+        "spec/archive/SparseReads.pi#SparseReads"
+      ]
+    },
+    {
+      "id": "daemon-maintenance",
+      "title": "Purge, trash expiry and deletion plans",
+      "responsibility": "Find objects that no retained revision needs, expire trash after the trash days, purge a node or one version with a signed revision, and build, sign, submit, list and cancel owner deletion plans against a committed revision with a dry run.",
+      "technologies": [
+        "Rust",
+        "Ed25519"
+      ],
+      "places": [
+        {
+          "path": "crates/drive-daemon/src/maintenance.rs"
+        }
+      ],
+      "after": [
+        "daemon-ipc",
+        "daemon-session-keys"
+      ],
+      "state": "check",
+      "seen": {},
+      "adopted": {},
+      "note": "",
+      "omitted": "",
+      "covered": [
+        "spec/storage/GarbageCollection.pi#GarbageCollection",
+        "spec/catalog/Trash.pi#Trash",
+        "spec/storage/RetentionDefaults.pi#RetentionDefaults",
+        "spec/protocol/CatalogProtocol.pi#CatalogProtocol"
+      ]
+    },
+    {
+      "id": "desktop-app",
+      "title": "GPUI desktop window",
+      "responsibility": "The native desktop client window over the daemon socket: first launch with sign-in, vault creation or pairing, kit proof and independent access; file browser, preview panel and player, versions, trash, transfers, devices, settings and collision dialogs; keyboard operation, accessibility and the shared theme; with a background watch of daemon state and jobs.",
+      "technologies": [
+        "Rust",
+        "GPUI",
+        "Linux"
+      ],
+      "places": [
+        {
+          "path": "desktop/src/app.rs"
+        },
+        {
+          "path": "desktop/src/ui.rs"
+        },
+        {
+          "path": "desktop/src/theme.rs"
+        },
+        {
+          "path": "desktop/src/input.rs"
+        },
+        {
+          "path": "desktop/src/main.rs"
+        },
+        {
+          "path": "desktop/Cargo.toml"
+        },
+        {
+          "path": "desktop/assets/Inter-Regular.ttf"
+        },
+        {
+          "path": "desktop/assets/Inter-SemiBold.ttf"
+        },
+        {
+          "path": "desktop/assets/JetBrainsMono-Regular.ttf"
+        }
+      ],
+      "after": [
+        "daemon-ipc"
+      ],
+      "state": "check",
+      "seen": {},
+      "adopted": {},
+      "note": "",
+      "omitted": "",
+      "covered": [
+        "spec/desktop/DesktopApp.pi#DesktopApp",
+        "spec/design/Theme.pi#Theme",
+        "spec/design/InteractionModel.pi#InteractionModel",
+        "spec/interface/Surface.pi#Surface",
+        "spec/interface/FirstLaunch.pi#FirstLaunch",
+        "spec/interface/FileBrowser.pi#FileBrowser",
+        "spec/interface/PreviewPanel.pi#PreviewPanel",
+        "spec/interface/VersionHistory.pi#VersionHistory",
+        "spec/interface/TrashView.pi#TrashView",
+        "spec/interface/DevicesView.pi#DevicesView",
+        "spec/interface/SettingsView.pi#SettingsView",
+        "spec/interface/SearchView.pi#SearchView",
+        "spec/interface/TransferPanel.pi#TransferPanel",
+        "spec/interface/CollisionDialog.pi#CollisionDialog",
+        "spec/evidence/EvidenceStatus.pi#EvidenceStatus",
+        "spec/transfer/TransferStates.pi#TransferStates",
+        "spec/deployment/DeploymentProfiles.pi#DeploymentProfiles",
+        "spec/keys/VaultCreation.pi#VaultCreation",
+        "spec/keys/DevicePairing.pi#DevicePairing",
+        "spec/keys/RecoveryKit.pi#RecoveryKit",
+        "spec/keys/LockAndUnlock.pi#LockAndUnlock"
+      ]
+    },
+    {
+      "id": "web-core-wasm",
+      "title": "Browser client core in WebAssembly",
+      "responsibility": "Expose the shared client core to the browser through one JSON-and-attachment call: vault creation and kit handling, a local or service-connected session, folder, facts, versions and trash views, uploads whose segments the page seals and sends, proxy and preview sidecars, pairing, verified reads, whole-file verification, independent coverage, and sealed device state kept by the page; plus the page-facing JavaScript loader and the worker HTTP transport.",
+      "technologies": [
+        "Rust",
+        "WebAssembly",
+        "JavaScript",
+        "Web Workers"
+      ],
+      "places": [
+        {
+          "path": "crates/drive-web/src/lib.rs"
+        },
+        {
+          "path": "crates/drive-web/src/connected.rs"
+        },
+        {
+          "path": "crates/drive-web/tests/calls.rs"
+        },
+        {
+          "path": "web/drive.mjs"
+        },
+        {
+          "path": "web/drive.d.mts"
+        },
+        {
+          "path": "web/app.mjs"
+        },
+        {
+          "path": "web/build.sh"
+        }
+      ],
+      "after": [
+        "client-core-session",
+        "remote-client",
+        "recovery-kit"
+      ],
+      "state": "check",
+      "seen": {},
+      "adopted": {},
+      "note": "",
+      "omitted": "",
+      "covered": [
+        "spec/web/WebApp.pi#WebApp",
+        "spec/client/ClientCore.pi#ClientCore",
+        "spec/web/BrowserLimits.pi#BrowserLimits",
+        "spec/keys/LockAndUnlock.pi#LockAndUnlock",
+        "spec/keys/VaultCreation.pi#VaultCreation",
+        "spec/keys/DevicePairing.pi#DevicePairing",
+        "spec/keys/RecoveryKit.pi#RecoveryKit",
+        "spec/transfer/UploadContract.pi#UploadContract",
+        "spec/transfer/DownloadContract.pi#DownloadContract",
+        "spec/media/LocalSearch.pi#LocalSearch",
+        "spec/media/ImagePreviews.pi#ImagePreviews",
+        "spec/media/VideoPlayback.pi#VideoPlayback",
+        "spec/archive/SparseReads.pi#SparseReads",
+        "spec/media/ProcessingJobs.pi#ProcessingJobs",
+        "spec/evidence/EvidenceStatus.pi#EvidenceStatus"
+      ]
+    },
+    {
+      "id": "web-client",
+      "title": "SolidJS web application",
+      "responsibility": "The browser application: sign-in and first launch, the file browser with search, previews and player, uploads and downloads with IndexedDB session metadata, transfers, trash, devices, storage coverage and settings, the worker that seals segments off the main thread, the service worker that serves verified plaintext streams for playback and downloads, theme, responsive layout and the browser end-to-end test script.",
+      "technologies": [
+        "TypeScript",
+        "SolidJS",
+        "Zag.js",
+        "Vite",
+        "Service Worker",
+        "IndexedDB",
+        "Media Source Extensions"
+      ],
+      "places": [
+        {
+          "path": "web/app/src/main.tsx"
+        },
+        {
+          "path": "web/app/src/core/auth.ts"
+        },
+        {
+          "path": "web/app/src/core/client.ts"
+        },
+        {
+          "path": "web/app/src/core/device.ts"
+        },
+        {
+          "path": "web/app/src/core/streams.ts"
+        },
+        {
+          "path": "web/app/src/core/types.ts"
+        },
+        {
+          "path": "web/app/src/core/worker.ts"
+        },
+        {
+          "path": "web/app/src/ui/App.tsx"
+        },
+        {
+          "path": "web/app/src/ui/Files.tsx"
+        },
+        {
+          "path": "web/app/src/ui/Launch.tsx"
+        },
+        {
+          "path": "web/app/src/ui/Pages.tsx"
+        },
+        {
+          "path": "web/app/src/ui/Panel.tsx"
+        },
+        {
+          "path": "web/app/src/ui/format.ts"
+        },
+        {
+          "path": "web/app/src/ui/parts.tsx"
+        },
+        {
+          "path": "web/app/src/ui/store.ts"
+        },
+        {
+          "path": "web/app/src/ui/theme.css"
+        },
+        {
+          "path": "web/app/public/sw.js"
+        },
+        {
+          "path": "web/app/public/icon.svg"
+        },
+        {
+          "path": "web/app/index.html"
+        },
+        {
+          "path": "web/app/compress.mjs"
+        },
+        {
+          "path": "web/app/test/e2e.mjs"
+        },
+        {
+          "path": "web/app/vite.config.ts"
+        },
+        {
+          "path": "web/app/package.json"
+        },
+        {
+          "path": "web/app/tsconfig.json"
+        },
+        {
+          "path": "web/index.html"
+        }
+      ],
+      "after": [
+        "web-core-wasm"
+      ],
+      "state": "check",
+      "seen": {},
+      "adopted": {},
+      "note": "",
+      "omitted": "",
+      "covered": [
+        "spec/web/WebApp.pi#WebApp",
+        "spec/design/Theme.pi#Theme",
+        "spec/design/InteractionModel.pi#InteractionModel",
+        "spec/interface/Surface.pi#Surface",
+        "spec/interface/FirstLaunch.pi#FirstLaunch",
+        "spec/interface/FileBrowser.pi#FileBrowser",
+        "spec/interface/PreviewPanel.pi#PreviewPanel",
+        "spec/interface/VersionHistory.pi#VersionHistory",
+        "spec/interface/TrashView.pi#TrashView",
+        "spec/interface/DevicesView.pi#DevicesView",
+        "spec/interface/SettingsView.pi#SettingsView",
+        "spec/interface/SearchView.pi#SearchView",
+        "spec/interface/TransferPanel.pi#TransferPanel",
+        "spec/interface/CollisionDialog.pi#CollisionDialog",
+        "spec/web/BrowserLimits.pi#BrowserLimits",
+        "spec/keys/LockAndUnlock.pi#LockAndUnlock",
+        "spec/media/LocalSearch.pi#LocalSearch",
+        "spec/media/ImagePreviews.pi#ImagePreviews",
+        "spec/media/VideoPlayback.pi#VideoPlayback",
+        "spec/transfer/UploadContract.pi#UploadContract",
+        "spec/transfer/DownloadContract.pi#DownloadContract",
+        "spec/trust/EndpointTrust.pi#EndpointTrust",
+        "spec/evidence/EvidenceStatus.pi#EvidenceStatus",
+        "spec/transfer/TransferStates.pi#TransferStates"
+      ]
+    },
+    {
+      "id": "reference-writer",
+      "title": "Native client-only writer and local store",
+      "responsibility": "A client-only native writer over a local storage root: create a vault and export the kit, verify the kit by reopening, challenge and reader round trip on the probe, list, upload folders with preflight skips, create, rename, move, trash, untrash and restore a version as signed revisions, write a head checkpoint, and keep device state in an encrypted file.",
+      "technologies": [
+        "Rust",
+        "age",
+        "local file system"
+      ],
+      "places": [
+        {
+          "path": "crates/drive-writer/src/main.rs"
+        },
+        {
+          "path": "crates/drive-writer/src/lib.rs"
+        },
+        {
+          "path": "crates/drive-writer/src/state.rs"
+        },
+        {
+          "path": "crates/drive-writer/src/store.rs"
+        },
+        {
+          "path": "crates/drive-writer/src/upload.rs"
+        },
+        {
+          "path": "crates/drive-writer/tests/roundtrip.rs"
+        }
+      ],
+      "after": [
+        "client-core-session",
+        "client-core-upload"
+      ],
+      "state": "check",
+      "seen": {},
+      "adopted": {},
+      "note": "",
+      "omitted": "",
+      "covered": [
+        "spec/client/ClientCore.pi#ClientCore",
+        "spec/keys/VaultCreation.pi#VaultCreation",
+        "spec/keys/RecoveryKit.pi#RecoveryKit",
+        "spec/transfer/UploadContract.pi#UploadContract",
+        "spec/catalog/CatalogMutation.pi#CatalogMutation",
+        "spec/archive/HeadCheckpoint.pi#HeadCheckpoint",
+        "spec/names/NodeNames.pi#NodeNames",
+        "spec/archive/ArchiveFormat.pi#ArchiveFormat"
+      ]
+    },
+    {
+      "id": "fixtures-and-conformance",
+      "title": "Reference fixtures and cross-reader conformance",
+      "responsibility": "Write the shared fixture corpus from the native and browser writers (writer, history, damage, copy, snapshot, name, hostile-path, kit and known-answer cases) and run every case through the Rust, Go and browser readers and writers, with the readers sharing no code.",
+      "technologies": [
+        "Rust",
+        "Go",
+        "Node.js",
+        "Firefox",
+        "WebAssembly"
+      ],
+      "places": [
+        {
+          "path": "crates/drive-writer/src/bin/fixtures.rs"
+        },
+        {
+          "path": "crates/drive-recover/tests/conformance.rs"
+        },
+        {
+          "path": "readers/go/conformance_test.go"
+        },
+        {
+          "path": "web/browser-fixtures.mjs"
+        },
+        {
+          "path": "web/reader-conformance.mjs"
+        },
+        {
+          "path": "web/firefox-selftest.sh"
+        },
+        {
+          "path": "scripts/conformance.sh"
+        },
+        {
+          "path": "scripts/make-fixtures.sh"
+        },
+        {
+          "path": "scripts/test-parallel.sh"
+        },
+        {
+          "path": "fixtures/"
+        }
+      ],
+      "after": [
+        "recovery-reader",
+        "second-reader-go",
+        "web-core-wasm",
+        "reference-writer"
+      ],
+      "state": "check",
+      "seen": {},
+      "adopted": {},
+      "note": "",
+      "omitted": "",
+      "covered": [
+        "spec/recovery/ReaderConformance.pi#ReaderConformance",
+        "spec/archive/ArchiveFormat.pi#ArchiveFormat",
+        "spec/archive/FormatQualification.pi#FormatQualification",
+        "spec/names/NodeNames.pi#NodeNames",
+        "spec/archive/SparseReads.pi#SparseReads",
+        "spec/recovery/ReaderCommands.pi#ReaderCommands"
+      ]
+    },
+    {
+      "id": "deploy-service",
+      "title": "Self-hosted service deployment and database backups",
+      "responsibility": "The deployment of the self-hosted service: Docker Compose with Caddy, PostgreSQL and the service; an encrypted WAL and base-backup container with an optional remote copy and restore with key pass-through; a try-it environment with its own identity provider; configuration and secret file setup; the shared deployment folder with Caddy limits, target switchover and alerts; health checks and least-privilege container settings.",
+      "technologies": [
+        "Docker Compose",
+        "Caddy",
+        "PostgreSQL",
+        "age",
+        "rclone",
+        "Bash"
+      ],
+      "places": [
+        {
+          "path": "deploy/compose.yaml"
+        },
+        {
+          "path": "deploy/Containerfile"
+        },
+        {
+          "path": "deploy/Caddyfile"
+        },
+        {
+          "path": "deploy/setup.sh"
+        },
+        {
+          "path": "deploy/restore.sh"
+        },
+        {
+          "path": "deploy/service.toml.example"
+        },
+        {
+          "path": "deploy/try.sh"
+        },
+        {
+          "path": "deploy/try/compose.yaml"
+        },
+        {
+          "path": "deploy/try/dex.yaml"
+        },
+        {
+          "path": "deploy/try/service.toml"
+        },
+        {
+          "path": "deploy/try/oidc-client-secret"
+        },
+        {
+          "path": "deploy/shared/compose.yaml"
+        },
+        {
+          "path": "deploy/shared/Caddyfile"
+        },
+        {
+          "path": "deploy/backup/Containerfile"
+        },
+        {
+          "path": "deploy/backup/backup.sh"
+        },
+        {
+          "path": "deploy/backup/restore.sh"
+        },
+        {
+          "path": "deploy/backup/test.sh"
+        }
+      ],
+      "after": [
+        "service-api"
+      ],
+      "state": "check",
+      "seen": {},
+      "adopted": {},
+      "note": "",
+      "omitted": "",
+      "covered": [
+        "spec/operations/Installation.pi#Installation",
+        "spec/operations/DatabaseOperations.pi#DatabaseOperations",
+        "spec/deployment/DeploymentProfiles.pi#DeploymentProfiles",
+        "spec/operations/Observability.pi#Observability"
+      ]
+    },
+    {
+      "id": "deploy-tooling",
+      "title": "Repository tasks for desktop install and server update",
+      "responsibility": "The cargo xtask tasks: install the desktop for the current user (check the window's libraries, build the daemon and window in release, install binaries, systemd user unit, menu entry and icon, enable and start the daemon) and update a self-hosted server over ssh from a committed version with a health-gated rollback to the previous version; with the installed unit and menu entry.",
+      "technologies": [
+        "Rust",
+        "systemd",
+        "ssh",
+        "Docker Compose"
+      ],
+      "places": [
+        {
+          "path": "crates/xtask/src/main.rs"
+        },
+        {
+          "path": "crates/xtask/src/deploy.rs"
+        },
+        {
+          "path": "deploy/drive-daemon.service"
+        },
+        {
+          "path": "deploy/drive.desktop"
+        }
+      ],
+      "after": [
+        "deploy-service"
+      ],
+      "state": "discovered",
+      "seen": {},
+      "adopted": {},
+      "note": "",
+      "omitted": "",
+      "covered": []
+    },
+    {
+      "id": "acceptance-tests",
+      "title": "Service integration and acceptance tests",
+      "responsibility": "The test world of a real PostgreSQL, a mock identity provider, the service as a child process and the other programs as children, with tests that drive relay and publication, the daemon through crash and source-change faults, pairing, the independent access check, replication and restored databases, deletion plans, media derivatives with workers present, slow and revoked, playback and streaming copies, local search, scheduling, the keyring, alerts, sign-in, the browser core, the browser app in Firefox, the desktop window and first setup, the recovery drill and refresh cost.",
+      "technologies": [
+        "Rust",
+        "PostgreSQL",
+        "S3 emulator (s3fs)",
+        "Firefox",
+        "Xvfb",
+        "FFmpeg",
+        "dbus"
+      ],
+      "places": [
+        {
+          "path": "crates/drive-service/tests/alerts.rs"
+        },
+        {
+          "path": "crates/drive-service/tests/browser_core.rs"
+        },
+        {
+          "path": "crates/drive-service/tests/common/desk.rs"
+        },
+        {
+          "path": "crates/drive-service/tests/common/mod.rs"
+        },
+        {
+          "path": "crates/drive-service/tests/common/screen.rs"
+        },
+        {
+          "path": "crates/drive-service/tests/daemon.rs"
+        },
+        {
+          "path": "crates/drive-service/tests/desktop_app.rs"
+        },
+        {
+          "path": "crates/drive-service/tests/desktop_setup.rs"
+        },
+        {
+          "path": "crates/drive-service/tests/drill.rs"
+        },
+        {
+          "path": "crates/drive-service/tests/independence.rs"
+        },
+        {
+          "path": "crates/drive-service/tests/keyring.rs"
+        },
+        {
+          "path": "crates/drive-service/tests/maintenance.rs"
+        },
+        {
+          "path": "crates/drive-service/tests/media.rs"
+        },
+        {
+          "path": "crates/drive-service/tests/pairing.rs"
+        },
+        {
+          "path": "crates/drive-service/tests/playback.rs"
+        },
+        {
+          "path": "crates/drive-service/tests/relay.rs"
+        },
+        {
+          "path": "crates/drive-service/tests/replication.rs"
+        },
+        {
+          "path": "crates/drive-service/tests/restored_database.rs"
+        },
+        {
+          "path": "crates/drive-service/tests/scheduling.rs"
+        },
+        {
+          "path": "crates/drive-service/tests/search.rs"
+        },
+        {
+          "path": "crates/drive-service/tests/sign_in.rs"
+        },
+        {
+          "path": "crates/drive-service/tests/speed.rs"
+        },
+        {
+          "path": "crates/drive-service/tests/streaming.rs"
+        },
+        {
+          "path": "crates/drive-service/tests/web_app.rs"
+        }
+      ],
+      "after": [
+        "service-api",
+        "daemon-ipc",
+        "desktop-app",
+        "web-client"
+      ],
+      "state": "check",
+      "seen": {},
+      "adopted": {},
+      "note": "",
+      "omitted": "",
+      "covered": [
+        "spec/qualification/RecoveryDrill.pi#RecoveryDrill",
+        "spec/qualification/FaultMatrix.pi#FaultMatrix",
+        "spec/qualification/AcceptanceSuite.pi#R01",
+        "spec/qualification/AcceptanceSuite.pi#R03",
+        "spec/qualification/AcceptanceSuite.pi#R13",
+        "spec/qualification/AcceptanceSuite.pi#R15",
+        "spec/tests/ChallengeScenarios.pi#PowerLossAtNinetyEightPercentResumesWithoutResending",
+        "spec/tests/ChallengeScenarios.pi#BrowserVideoGetsItsProxyFromAWorkerOnce",
+        "spec/tests/ChallengeScenarios.pi#RenamedMovedUpdatedTrashedFileRestoresWithoutTheService",
+        "spec/tests/ChallengeScenarios.pi#RevokedWorkerForgedPairingAndOldCatalogEachHaveAnOutcome",
+        "spec/tests/ChallengeScenarios.pi#GarbageCollectionRaceKeepsTheLastReferencedCopy"
+      ]
+    }
+  ],
+  "questions": [],
+  "decisions": [],
+  "linked": [],
+  "exclusions": [],
+  "loose": [],
+  "accepted": {},
+  "reviewed": false,
+  "compare": true,
+  "surveyed": true,
+  "existing": [
+    "spec/CoverageMap.pi#CoverageMap",
+    "spec/Drive.pi#Drive",
+    "spec/agents/AgentGuidance.pi#AgentGuidance",
+    "spec/archive/ArchiveFormat.pi#ArchiveFormat",
+    "spec/archive/ArchiveRecord.pi#ArchiveRecord",
+    "spec/archive/BootstrapRecord.pi#BootstrapRecord",
+    "spec/archive/CatalogRevision.pi#CatalogRevision",
+    "spec/archive/DataSegment.pi#DataSegment",
+    "spec/archive/FormatQualification.pi#FormatQualification",
+    "spec/archive/HeadCheckpoint.pi#HeadCheckpoint",
+    "spec/archive/KeyEnvelopeRecord.pi#KeyEnvelopeRecord",
+    "spec/archive/MediaSidecar.pi#MediaSidecar",
+    "spec/archive/ReplicaInventory.pi#ReplicaInventory",
+    "spec/archive/Snapshot.pi#Snapshot",
+    "spec/archive/SparseReads.pi#SparseReads",
+    "spec/archive/VersionManifest.pi#VersionManifest",
+    "spec/catalog/CatalogMutation.pi#CatalogMutation",
+    "spec/catalog/FileVersion.pi#FileVersion",
+    "spec/catalog/Node.pi#Node",
+    "spec/catalog/Trash.pi#Trash",
+    "spec/catalog/Vault.pi#Vault",
+    "spec/client/ClientCore.pi#ClientCore",
+    "spec/conventions/Conventions.pi#Phases",
+    "spec/conventions/Conventions.pi#RequirementLevels",
+    "spec/deployment/DeploymentProfiles.pi#DeploymentProfiles",
+    "spec/design/InteractionModel.pi#InteractionModel",
+    "spec/design/Theme.pi#Theme",
+    "spec/desktop/DesktopApp.pi#DesktopApp",
+    "spec/desktop/DesktopCli.pi#DesktopCli",
+    "spec/desktop/TransferDaemon.pi#TransferDaemon",
+    "spec/evidence/EvidenceStatus.pi#EvidenceStatus",
+    "spec/interface/CollisionDialog.pi#CollisionDialog",
+    "spec/interface/DevicesView.pi#DevicesView",
+    "spec/interface/FileBrowser.pi#FileBrowser",
+    "spec/interface/FirstLaunch.pi#FirstLaunch",
+    "spec/interface/OwnerConsole.pi#OwnerConsole",
+    "spec/interface/PreviewPanel.pi#PreviewPanel",
+    "spec/interface/SearchView.pi#SearchView",
+    "spec/interface/SettingsView.pi#SettingsView",
+    "spec/interface/Surface.pi#Surface",
+    "spec/interface/TransferPanel.pi#TransferPanel",
+    "spec/interface/TrashView.pi#TrashView",
+    "spec/interface/VersionHistory.pi#VersionHistory",
+    "spec/keys/DeviceLoss.pi#DeviceLoss",
+    "spec/keys/DevicePairing.pi#DevicePairing",
+    "spec/keys/Grants.pi#Grants",
+    "spec/keys/KeyRoles.pi#KeyRoles",
+    "spec/keys/LockAndUnlock.pi#LockAndUnlock",
+    "spec/keys/RecoveryKeyRotation.pi#RecoveryKeyRotation",
+    "spec/keys/RecoveryKit.pi#RecoveryKit",
+    "spec/keys/Revocation.pi#Revocation",
+    "spec/keys/VaultCreation.pi#VaultCreation",
+    "spec/media/DecoderIsolation.pi#DecoderIsolation",
+    "spec/media/ImagePreviews.pi#ImagePreviews",
+    "spec/media/LocalSearch.pi#LocalSearch",
+    "spec/media/MediaDefaults.pi#MediaDefaults",
+    "spec/media/ProcessingJobs.pi#ProcessingJobs",
+    "spec/media/VideoPlayback.pi#VideoPlayback",
+    "spec/names/NodeNames.pi#NodeNames",
+    "spec/names/RestoreNames.pi#RestoreNames",
+    "spec/operations/DatabaseOperations.pi#DatabaseOperations",
+    "spec/operations/Installation.pi#Installation",
+    "spec/operations/Migration.pi#Migration",
+    "spec/operations/Observability.pi#Observability",
+    "spec/operations/RouteEvaluation.pi#RouteEvaluation",
+    "spec/operations/Upgrades.pi#Upgrades",
+    "spec/protocol/CatalogProtocol.pi#CatalogProtocol",
+    "spec/protocol/DaemonIpc.pi#DaemonIpc",
+    "spec/protocol/DeviceProtocol.pi#DeviceProtocol",
+    "spec/protocol/JobProtocol.pi#JobProtocol",
+    "spec/protocol/ProtocolConventions.pi#ProtocolConventions",
+    "spec/protocol/StorageAdapter.pi#StorageAdapter",
+    "spec/protocol/TransferProtocol.pi#TransferProtocol",
+    "spec/publication/FreshnessWitness.pi#FreshnessWitness",
+    "spec/publication/HistoryContinuation.pi#HistoryContinuation",
+    "spec/publication/HistoryVerification.pi#HistoryVerification",
+    "spec/publication/Publication.pi#Publication",
+    "spec/qualification/AcceptanceSuite.pi#AcceptanceScenario",
+    "spec/qualification/AcceptanceSuite.pi#AcceptanceSuite",
+    "spec/qualification/AcceptanceSuite.pi#R01",
+    "spec/qualification/AcceptanceSuite.pi#R02",
+    "spec/qualification/AcceptanceSuite.pi#R03",
+    "spec/qualification/AcceptanceSuite.pi#R04",
+    "spec/qualification/AcceptanceSuite.pi#R05",
+    "spec/qualification/AcceptanceSuite.pi#R06",
+    "spec/qualification/AcceptanceSuite.pi#R07",
+    "spec/qualification/AcceptanceSuite.pi#R08",
+    "spec/qualification/AcceptanceSuite.pi#R09",
+    "spec/qualification/AcceptanceSuite.pi#R10",
+    "spec/qualification/AcceptanceSuite.pi#R11",
+    "spec/qualification/AcceptanceSuite.pi#R12",
+    "spec/qualification/AcceptanceSuite.pi#R13",
+    "spec/qualification/AcceptanceSuite.pi#R14",
+    "spec/qualification/AcceptanceSuite.pi#R15",
+    "spec/qualification/AcceptanceSuite.pi#R16",
+    "spec/qualification/AcceptanceSuite.pi#R17",
+    "spec/qualification/AcceptanceSuite.pi#R18",
+    "spec/qualification/BenchmarkProtocol.pi#BenchmarkProtocol",
+    "spec/qualification/DeliveryPlan.pi#DeliveryPlan",
+    "spec/qualification/DesignStudyEvidence.pi#DesignStudyEvidence",
+    "spec/qualification/FaultMatrix.pi#FaultMatrix",
+    "spec/qualification/OpenDecisions.pi#OpenDecisions",
+    "spec/qualification/ProviderContractTests.pi#ProviderContractTests",
+    "spec/qualification/QualityTargets.pi#QualityTargets",
+    "spec/qualification/RecoveryDrill.pi#RecoveryDrill",
+    "spec/recovery/ReaderCommands.pi#ReaderCommands",
+    "spec/recovery/ReaderConformance.pi#ReaderConformance",
+    "spec/recovery/ReaderOutcomes.pi#ReaderOutcomes",
+    "spec/recovery/RecoveryReader.pi#RecoveryReader",
+    "spec/recovery/RestoreWriting.pi#RestoreWriting",
+    "spec/service/Service.pi#Service",
+    "spec/sharing/TeamSharing.pi#TeamSharing",
+    "spec/storage/GarbageCollection.pi#GarbageCollection",
+    "spec/storage/HetznerLimits.pi#HetznerLimits",
+    "spec/storage/Placement.pi#Placement",
+    "spec/storage/Replication.pi#Replication",
+    "spec/storage/RetentionDefaults.pi#RetentionDefaults",
+    "spec/storage/StorageTargets.pi#StorageTargets",
+    "spec/tests/ChallengeScenarios.pi#BrowserVideoGetsItsProxyFromAWorkerOnce",
+    "spec/tests/ChallengeScenarios.pi#GarbageCollectionRaceKeepsTheLastReferencedCopy",
+    "spec/tests/ChallengeScenarios.pi#HostedCustomerOutcomesDependOnStorageArrangement",
+    "spec/tests/ChallengeScenarios.pi#PowerLossAtNinetyEightPercentResumesWithoutResending",
+    "spec/tests/ChallengeScenarios.pi#RenamedMovedUpdatedTrashedFileRestoresWithoutTheService",
+    "spec/tests/ChallengeScenarios.pi#RevokedWorkerForgedPairingAndOldCatalogEachHaveAnOutcome",
+    "spec/transfer/DownloadContract.pi#DownloadContract",
+    "spec/transfer/SourceConsistency.pi#SourceConsistency",
+    "spec/transfer/TransferDefaults.pi#TransferDefaults",
+    "spec/transfer/TransferJob.pi#TransferJob",
+    "spec/transfer/TransferJournal.pi#TransferJournal",
+    "spec/transfer/TransferRoutes.pi#TransferRoutes",
+    "spec/transfer/TransferScheduling.pi#TransferScheduling",
+    "spec/transfer/TransferStates.pi#TransferStates",
+    "spec/transfer/UploadContract.pi#UploadContract",
+    "spec/transfer/UploadSession.pi#UploadSession",
+    "spec/trust/AccessControl.pi#AccessControl",
+    "spec/trust/Actors.pi#Actors",
+    "spec/trust/CapabilityMatrix.pi#CapabilityMatrix",
+    "spec/trust/EndpointTrust.pi#EndpointTrust",
+    "spec/trust/ObservableMetadata.pi#ObservableMetadata",
+    "spec/trust/ThreatModel.pi#ThreatModel",
+    "spec/web/BrowserLimits.pi#BrowserLimits",
+    "spec/web/WebApp.pi#WebApp",
+    "spec/worker/HeadlessClient.pi#HeadlessClient"
+  ],
+  "obligations": null
+}
