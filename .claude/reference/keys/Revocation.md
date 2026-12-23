@@ -8,7 +8,9 @@ How the owner removes a device or a worker, what stops at once, what stays usabl
 
 - The owner device signs a revocation of the [Grants](./Grants.md#grants) entry and publishes it in a catalog revision. No record signed by the device after that revision is valid.
 - The service ends the device's sessions, refuses its requests, ends its job leases and fences its upload sessions.
-- The owner device rotates the access epoch of each affected scope: it generates new scope access and catalog keys, wraps them for the remaining grants and the recovery recipient, and new versions use them.
+- The owner device rotates the access epoch of each affected scope: it generates new scope access and catalog keys, wraps them for the remaining grants and the recovery recipient, and new versions use them. The revocation and the new epoch are one revision.
+- The envelopes for the remaining devices are at the service before that revision is, so that no device is left without keys. A device uses a key of an envelope only when it opens the catalog key of the signed revision.
+- The removal of an owner device also replaces the owner signing key by a successor in the same revision, because the removed device could sign a grant for itself with the old one.
 
 ## Usable Until Expiry
 
@@ -21,5 +23,7 @@ How the owner removes a device or a worker, what stops at once, what stays usabl
 
 ## Rules
 
+- A device that did not receive the keys of an epoch says so and shows no older state as the present one. An owner device can send the keys of every epoch again.
+- An upload that was open at the removal finishes under the new epoch.
 - The devices view states these effects before the owner confirms.
 - The client asks a revoked device to delete its keys and caches when it next connects. Nothing guarantees that a device obeys.

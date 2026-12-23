@@ -24,7 +24,7 @@ signature: By the owner signing key that is valid at the revision that records t
 ```
 read: Decrypt and download versions and derivatives in scope.
 contribute: Upload versions, rename, move and trash inside the scope.
-manage: Sign grants and revocations, sign deletion plans and maintenance for the scope. Only owner devices hold it in v1.
+manage: Sign grants and revocations, sign deletion plans and maintenance for the scope. Only owner devices hold it, always together with every other capability.
 derive: Publish encrypted derivatives and index fragments for versions in scope.
 verify: Read back versions for full verification and publish verification reports.
 ```
@@ -32,7 +32,7 @@ verify: Read back versions for full verification and publish verification report
 ## Rules
 
 - A grant takes effect at the catalog revision that records it, and a revocation at the revision that records the revocation. A record signed by a device is valid only between those revisions, and only for its capabilities and scope.
-- A client accepts a grant only when its signature chain reaches the owner trust anchor that the client pinned, its device keys equal the keys that pairing verified, and its epoch is the current epoch of its scope. It refuses any other grant and shows the device as not authorized.
+- A client accepts a grant only when its signature chain reaches the owner trust anchor that the client pinned, its device keys equal the keys that pairing verified, and it has the keys of the current epoch of its scope. The keys of epochs that started after the grant reach the device in later envelopes for the same grant. It refuses any other grant and shows the device as not authorized.
 - An approval by the operator, a service flag or an account role is never a grant.
 - A grant wraps only the scope access keys that its scope needs, for the device unwrapping key of the grant.
 - The service sees the device, scope, epoch, capabilities and expiry of each grant, and enforces them on each request as a second line.

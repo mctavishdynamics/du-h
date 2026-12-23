@@ -17,10 +17,10 @@ How a device keeps its private keys protected, unlocks them, and what a lock rem
 ## Browser Device
 
 - A browser device keeps its private keys only wrapped by a key derived from a local unlock passphrase, in browser storage. Unlocking gives them only to the dedicated worker that runs the client core; the page never receives them. Locking ends that worker, and its memory with it.
-- Beside the sealed state, the browser keeps the last verified head, encrypted for the device, so that a service that shows an older history after a reload is a rollback.
+- Beside the sealed state, the browser keeps the last verified head, encrypted for the device, so that a service that shows an older history after a reload is a rollback. The same record holds the keys that the device received since the state was sealed.
 - The unlock passphrase never leaves the browser and is not the account password. A forgotten unlock passphrase means pairing that browser again.
 - On a shared computer the owner can choose a session device, which keeps nothing after the tab closes and pairs again next time.
-- Browser storage that the browser evicts loses the device. Nothing else is lost, because no browser holds the only copy of a key.
+- Browser storage that the browser evicts loses the device. When it was the only owner device, the administration of the vault is lost with it. So every client shows a lasting notice while a vault has one owner device, a stronger one when that is a browser, which leads to the pairing of a second.
 
 ## Lock Effects
 

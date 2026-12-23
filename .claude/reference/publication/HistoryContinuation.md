@@ -16,6 +16,8 @@ How a legitimate recovery of the service, a lost tail of history or a fork conti
 
 - When no root holds revisions that a client verified, that client shows the security warning of a smaller head and lists the versions it knows were committed after the available head.
 - The owner can wait for the operator, or declare a continuation on an owner device: a [CatalogRevision](../archive/CatalogRevision.md#catalog-revision) on the available head whose continuation field names the lost head and its digest.
+- When only another device saw the lost end, that device shows its number and digest, and the owner gives them to the owner device.
+- A device takes a continuation as the reason for a smaller head only when it sees it for the first time and it names a head at least as high as the one that the device verified. The same continuation never excuses a later rollback.
 - After a continuation, an owner device that still holds the source files of lost versions offers to upload them again as new versions.
 
 ## Fork
@@ -24,6 +26,8 @@ The owner resolves a fork with a continuation on the branch it keeps, naming the
 
 ## Rules
 
-- Only an owner device signs a continuation, and only after the owner confirms a text that names the revisions that will be abandoned.
+- Only an owner device signs a continuation, and only after the owner confirms a text that names the revisions that will be abandoned, by typing it.
+- Until then no device shows the vault as open. The owner sees both ends with their revisions, devices, times and names.
+- A damaged revision record, or a revision whose predecessors are missing, is the security warning at once and stops writing. A record of a newer format asks for an update of the app instead. A complete revision of a signer without a grant is skipped.
 - A continuation never deletes the records of the abandoned branch; the reader still lists them as abandoned.
 - When the operator retires a service or moves it after data loss, it publishes the final head it can provide, and clients that saw beyond it show the lost-tail warning.

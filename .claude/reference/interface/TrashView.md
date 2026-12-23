@@ -18,7 +18,8 @@ Opened from the sidebar.
 
 ## Actions
 
-- Restore, and delete for good, which purges, with explicit confirmation.
+- Restore, and delete for good, which purges, with explicit confirmation. A purge takes the item only as the confirmation showed it. When it was restored meanwhile, also on another device, nothing is purged and the view says so.
+- The command line purges what is in the trash. An item in use needs a flag of its own, and the answer names what was purged.
 
 ## States
 

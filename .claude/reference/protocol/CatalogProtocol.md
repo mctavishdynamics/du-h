@@ -31,9 +31,11 @@ commitStatus:
   needs: Operation identifier.
   returns: unknown, accepted, exported or visible, with the revision number.
 putRecord:
-  needs: A snapshot or head checkpoint signed by the owner device of the request, for a visible revision.
+  needs: A snapshot or head checkpoint signed by the owner device of the request, for a visible revision; or a supplementary key envelope of that device for a pinned recovery key and a record of the vault.
   returns: The record stored with its exact bytes in every recovery root, read back, and later copied to every other target.
   errors: signatureInvalid, bindingMismatch, grantDenied.
+getKeyEnvelopes:
+  returns: The supplementary recovery key envelopes of the vault, in pages.
 submitPlan:
   needs: A deletion plan signed by an owner device: its revision number and digest, its reason, and each exact locator with the target, key, ciphertext length and digest.
   returns: The plan with its dry run: what it would delete, what it keeps and why, whether it is stale or waits, and when its grace ends.

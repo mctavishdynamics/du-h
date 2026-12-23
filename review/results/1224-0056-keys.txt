@@ -1,0 +1,10 @@
+fixed F4-01 ea198f3 drive-client tests/epochs.rs (6 tests: a removed device with the raw storage opens no later revision or version, others go on, first kit opens both epochs, forged and missing envelopes, old sealed state); drive-service tests/pairing.rs a_removal_changes_the_keys_and_the_other_devices_go_on
+fixed F4-02 ea198f3 drive-client tests/changes.rs; drive-service tests/browser_core.rs what_another_device_did_meanwhile_never_loses_a_file
+fixed F4-03 ea198f3 drive-client tests/changes.rs; drive-service tests/browser_core.rs what_another_device_did_meanwhile_never_loses_a_file
+fixed F4-04 ea198f3 drive-client tests/changes.rs a_purge_never_takes_what_another_device_restored; browser_core.rs
+fixed F4-05 ea198f3 drive-service tests/browser_core.rs what_another_device_did_meanwhile_never_loses_a_file
+fixed F4-25 ea198f3 drive-service tests/daemon.rs a_purge_takes_the_item_of_the_trash_and_not_the_live_one
+fixed F4-22 b1ef0a3 drive-client tests/planning.rs, 50,000 files in one folder; measured 0.8 s and 34 MB in a debug build
+fixed F4-23 b1ef0a3 drive-client tests/planning.rs, header of a sealed device state and kit says 18 with 8 busy threads
+fixed F4-16 e9f6bf3 drive-client tests/recovery_change.rs (interrupted, resumed, other owner device, wrong envelope); drive-service tests/pairing.rs a_new_recovery_key_replaces_a_lost_kit_through_the_service (Rust and Go reader), daemon.rs and browser_core.rs; fixture cases keys-new-kit and keys-retired-kit in all three readers
+fixed F4-07 e9f6bf3 drive-client tests/history.rs (lost end, end that only another device saw, both choices of a fork); drive-service tests/daemon.rs a_rolled_back_history_is_a_security_warning goes on to the continuation through the service
