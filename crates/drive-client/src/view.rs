@@ -262,7 +262,7 @@ impl Views {
                 json!({ "revision": n })
             }
             "renameItem" => {
-                let id = node(s, req)?.id;
+                let id = named(s, req)?.id;
                 let name = text(req, "name")?.to_string();
                 let n = commit(s, &[], |s| {
                     let parent = node(s, req)?.parent;
@@ -334,7 +334,7 @@ impl Views {
                 json!({ "revision": n })
             }
             "purgeItem" => {
-                let id = node(s, req)?.id;
+                let id = named(s, req)?.id;
                 let n = commit(s, &[], |_| Ok(Operation::new(OpKind::Purge, id)))?;
                 json!({ "revision": n })
             }
@@ -414,14 +414,29 @@ pub fn node<'a>(s: &'a Session, req: &Value) -> Result<&'a Node> {
         .ok_or_else(|| ArchiveError::missing("the item is no longer in the vault"))
 }
 
-/// The items that a request names, by `ids` or by one `id`.
+/// The item that a changing request names. Unlike [`node`], a request that
+/// names none is an error, and the top folder is never changed.
+fn named<'a>(s: &'a Session, req: &Value) -> Result<&'a Node> {
+    if opt_text(req, "id").is_none_or(str::is_empty) {
+        return Err(ArchiveError::invalid("the request names no item"));
+    }
+    let n = node(s, req)?;
+    if n.id == s.state.root() {
+        return Err(ArchiveError::invalid(
+            "the top folder of the vault cannot be changed",
+        ));
+    }
+    Ok(n)
+}
+
+/// The items that a changing request names, by `ids` or by one `id`.
 fn nodes(s: &Session, req: &Value) -> Result<Vec<Id>> {
     let Some(list) = req["ids"].as_array() else {
-        return Ok(vec![node(s, req)?.id]);
+        return Ok(vec![named(s, req)?.id]);
     };
     let mut out = Vec::new();
     for id in list {
-        let id = node(s, &json!({ "id": id.as_str().unwrap_or("-") }))?.id;
+        let id = named(s, &json!({ "id": id.as_str().unwrap_or("-") }))?.id;
         if !out.contains(&id) {
             out.push(id);
         }
