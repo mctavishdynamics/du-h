@@ -39,10 +39,16 @@ export anchor JobProtocol:
             returns:
                 The sidecars stored in the derivative area of their version.
         getSidecars:
-            needs: A source version.
+            needs: A source version and, optionally, the output role.
             returns:
                 Its sidecars whose signer still holds derive. A revoked worker's
-                sidecars are never served.
+                sidecars are never served. The pieces of a proxy are not listed.
+        getSidecar:
+            needs: The digest of a sidecar.
+            returns: Its stored bytes, such as one piece of a proxy.
+        dropDerivatives:
+            needs: The identifiers of the versions that an owner device purged.
+            returns: The count of derivatives deleted with their jobs.
     rules:
         - The service sees job identifiers, scope, state and lease holders,
             never the job kind, recipe or input.

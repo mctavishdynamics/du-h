@@ -1209,11 +1209,64 @@
       "after": [
         "archive-records"
       ],
-      "state": "check",
-      "seen": {},
-      "adopted": {},
+      "state": "adopted",
+      "seen": {
+        "crates/drive-protocol/src/job.rs": "d902fea208e123e8",
+        "crates/drive-protocol/src/lib.rs": "b06912b14a1a566a",
+        "crates/drive-protocol/src/plan.rs": "1f731b3a27cc32a3",
+        "crates/drive-service/src/auth.rs": "7ba5cb68e23e363d",
+        "crates/drive-service/src/jobs.rs": "b6a60555affbcc1c"
+      },
+      "adopted": {
+        "spec/protocol/ProtocolMessages.pi#ProtocolMessages": {
+          "places": [
+            {
+              "path": "crates/drive-protocol/src/lib.rs",
+              "symbol": "signing_message"
+            },
+            {
+              "path": "crates/drive-protocol/src/lib.rs"
+            },
+            {
+              "path": "crates/drive-protocol/src/lib.rs",
+              "symbol": "headers"
+            },
+            {
+              "path": "crates/drive-service/src/auth.rs",
+              "symbol": "DeviceClaim::verify"
+            },
+            {
+              "path": "crates/drive-protocol/src/job.rs"
+            },
+            {
+              "path": "crates/drive-protocol/src/job.rs",
+              "symbol": "JobDetails::create"
+            },
+            {
+              "path": "crates/drive-protocol/src/job.rs",
+              "symbol": "JobDetails::open"
+            },
+            {
+              "path": "crates/drive-protocol/src/job.rs",
+              "symbol": "JobSpec::key"
+            },
+            {
+              "path": "crates/drive-protocol/src/plan.rs"
+            },
+            {
+              "path": "crates/drive-protocol/src/plan.rs",
+              "symbol": "DeletionPlan::sign"
+            },
+            {
+              "path": "crates/drive-service/src/jobs.rs",
+              "symbol": "create_job"
+            }
+          ],
+          "ground": "crates/drive-protocol/src/lib.rs `signing_message` by its name"
+        }
+      },
       "note": "",
-      "omitted": "",
+      "omitted": "The literals of the three context strings and the layout of the signed request text stay out of the specification, as ProtocolConventions.level leaves the encoding of version 1 to the implementer: the declaration fixes the kind of message that a signature binds, the fields it covers and the window and nonce rule, not the bytes. The field tags of the job details, the plan and the spec stay out for the same reason, and because ArchiveFormat owns the field encoding. So do the encoding of bytes and identifiers inside a JSON control message (base64 and hexadecimal), the width of the skew and of the nonce, the read bound of the decrypted spec, the wording of the three signature failures of the job and the plan, and the internal check that the job details name the vault and the signer that the request acts for, which the binding rules of the declaration state as an outcome. The four operation declarations (CatalogProtocol, TransferProtocol, DeviceProtocol, JobProtocol) are not adopted in this area because each of them is named by an open difference (q45, q46, q47) or belongs to the area that compares the service and the remote client, where its operations live; JobProtocol gained the two operations and the role filter that the router has.",
       "covered": [
         "spec/protocol/ProtocolConventions.pi#ProtocolConventions",
         "spec/protocol/CatalogProtocol.pi#CatalogProtocol",
@@ -3618,6 +3671,102 @@
       ],
       "difference": true,
       "at": "2026-12-23T21:07:05Z",
+      "fix": false,
+      "fixed": ""
+    },
+    {
+      "id": "q43",
+      "area": "protocol-wire",
+      "text": "ProtocolConventions.transport says that the service publishes a machine-readable schema of each protocol version, and that conformance tests of clients run against it. The service publishes no schema. Its version endpoint answers only the protocol versions that it speaks (the number 1), and the middleware refuses a request whose version header names no version it speaks. No test of a client reads a schema: the only conformance fixtures of the repository belong to the archive format. Which is right?",
+      "evidence": "crates/drive-service/src/lib.rs:246 protocol() answers {\"versions\":[1]}; crates/drive-service/src/lib.rs:273 the route /protocol; crates/drive-service/src/lib.rs:222 versions() refuses an unsupported version; crates/drive-protocol/src/lib.rs:8 PROTOCOL_VERSIONS = [1]; docs/ holds ARCHIVE-FORMAT.md only; spec/protocol/ProtocolConventions.pi:11",
+      "options": [
+        "The declaration is right: the service publishes a machine-readable schema of each protocol version, and the conformance tests of the clients run against it. ProtocolConventions stays as it is.",
+        "The code is right: the version endpoint names the protocol versions that the service speaks, and the shared wire types are the contract of version 1, with no separate schema. ProtocolConventions says this."
+      ],
+      "answer": null,
+      "weight": "defect",
+      "declarations": [
+        "ProtocolConventions"
+      ],
+      "difference": true,
+      "at": "2026-12-23T21:11:40Z",
+      "fix": false,
+      "fixed": ""
+    },
+    {
+      "id": "q44",
+      "area": "protocol-wire",
+      "text": "ProtocolConventions.limits says that every list is paginated by an opaque cursor. In the code three lists carry every entry and have no cursor: the deletion plans of a vault, the devices of a vault and the pending pairing requests. The pages that exist name the next position by data and not by an opaque cursor: a revision page gives the number of the next revision, a receipt page gives the next segment index, and the offers of jobs take the identifier of the last job of the page before. Which is right?",
+      "evidence": "crates/drive-protocol/src/lib.rs:116 RevisionsPage.next is a revision number; :229 ReceiptsPage.next is a segment index; :533 Plans, :380 Devices, :323 Pairings have no cursor; crates/drive-service/src/gc.rs:366 list_plans and crates/drive-service/src/devices.rs:231 list_pairings, :438 list_devices return all rows; crates/drive-service/src/jobs.rs:198 list_offers with the after parameter; spec/protocol/ProtocolConventions.pi:39",
+      "options": [
+        "The declaration is right: every list is paginated by an opaque cursor. The wire types of the plans, the devices and the pairings gain a cursor, and the pages that exist carry an opaque one.",
+        "The code is right: a page names its next position by a value of the data, and the lists of the devices, the pending pairings and the plans carry all their entries in one answer. ProtocolConventions states this."
+      ],
+      "answer": null,
+      "weight": "defect",
+      "declarations": [
+        "ProtocolConventions"
+      ],
+      "difference": true,
+      "at": "2026-12-23T21:11:42Z",
+      "fix": false,
+      "fixed": ""
+    },
+    {
+      "id": "q45",
+      "area": "protocol-wire",
+      "text": "TransferProtocol lists requestWriteGrant, confirmDirect and requestReadGrant, and startUpload takes a routing instruction. TransferRoutes names the direct S3 route as preferred where a target qualifies. The service has none of these operations: startUpload refuses every route other than the relay with targetUnavailable, no route issues a write grant or a read grant, and no client asks for a direct transfer. Which is right?",
+      "evidence": "crates/drive-service/src/transfer.rs:76 start_upload refuses a route other than relay with targetUnavailable; crates/drive-service/src/lib.rs:271 the routes of version 1 hold no grant and no confirmation; crates/drive-protocol/src/lib.rs:198 StartUpload.route; no caller of a write grant or a read grant in crates/; spec/protocol/TransferProtocol.pi:27; spec/transfer/TransferRoutes.pi:14",
+      "options": [
+        "The declarations are right: the service gains the write grant, the confirmation of a direct segment and the read grant, and the direct route of TransferRoutes.",
+        "The code is right for version 1: every transfer uses the relay, and the direct route with its grants is not in version 1. TransferProtocol and TransferRoutes state this."
+      ],
+      "answer": null,
+      "weight": "defect",
+      "declarations": [
+        "TransferProtocol",
+        "TransferRoutes"
+      ],
+      "difference": true,
+      "at": "2026-12-23T21:11:45Z",
+      "fix": false,
+      "fixed": ""
+    },
+    {
+      "id": "q46",
+      "area": "protocol-wire",
+      "text": "CatalogProtocol.getRecords says that it needs the identifiers of manifests, snapshots, inventories or envelopes and returns their exact signed bytes. The service serves the bootstrap and manifests only: the request names one list of digests, and the service answers from its manifests table, which holds the manifests of versions. A snapshot, an inventory record or a key envelope cannot be fetched through the operation. Which is right?",
+      "evidence": "crates/drive-service/src/catalog.rs:317 get_records; crates/drive-protocol/src/lib.rs:124 RecordsRequest holds bootstrap and manifests; crates/drive-service/src/catalog.rs:351 the query on table manifests; spec/protocol/CatalogProtocol.pi:29",
+      "options": [
+        "The declaration is right: the operation serves any record by its digest, including snapshots, inventories and envelopes. The service gains those lookups.",
+        "The code is right: the operation serves the bootstrap and the manifests of versions, and a client reads the other records from a storage root. CatalogProtocol states this."
+      ],
+      "answer": null,
+      "weight": "defect",
+      "declarations": [
+        "CatalogProtocol"
+      ],
+      "difference": true,
+      "at": "2026-12-23T21:11:47Z",
+      "fix": false,
+      "fixed": ""
+    },
+    {
+      "id": "q47",
+      "area": "protocol-wire",
+      "text": "DeviceProtocol.createPairing says that the request names the requested scope and the capabilities. The request carries no scope: it names the vault or none, the device identifier, the two device public keys, the platform and the capabilities. The owner device writes the grant for the vault scope, and the new device refuses a grant for another scope. Which is right?",
+      "evidence": "crates/drive-protocol/src/lib.rs:274 CreatePairing has no scope field; crates/drive-client/src/pairing.rs:179 approve_pairing writes scope_id of the session; crates/drive-client/src/pairing.rs:280 the new device refuses a grant outside the vault scope; spec/protocol/DeviceProtocol.pi:12",
+      "options": [
+        "The declaration is right: a pairing request names the scope that it asks for, and the owner device grants that scope where the device may hold it.",
+        "The code is right for version 1: a vault has one scope, so a pairing request names no scope and the grant is over the vault scope. DeviceProtocol states this."
+      ],
+      "answer": null,
+      "weight": "choice",
+      "declarations": [
+        "DeviceProtocol"
+      ],
+      "difference": true,
+      "at": "2026-12-23T21:11:50Z",
       "fix": false,
       "fixed": ""
     }

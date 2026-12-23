@@ -1,4 +1,5 @@
 from ../trust/AccessControl import AccessControl
+from ./ProtocolMessages import ProtocolMessages
 
 export anchor ProtocolConventions:
     description:
@@ -15,7 +16,8 @@ export anchor ProtocolConventions:
             describes.
         - A request that acts for a device also carries a device signature over
             the method, the path, the digest of the body and a fresh nonce, so a
-            stolen session alone cannot act as a device.
+            stolen session alone cannot act as a device. @{ProtocolMessages}
+            states all that the signature binds.
     idempotency:
         - Every state-changing request carries the operation identifier of its
             logical operation, created once before the first attempt, and an
