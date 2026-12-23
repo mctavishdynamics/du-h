@@ -725,11 +725,67 @@
       "after": [
         "archive-format"
       ],
-      "state": "check",
-      "seen": {},
-      "adopted": {},
+      "state": "adopted",
+      "seen": {
+        "crates/drive-archive/src/crypto.rs": "90b0b8ea9aca3c79",
+        "crates/drive-archive/src/kit.rs": "7c26bb655d69dd87",
+        "crates/drive-client/src/session.rs": "fd8f2a11075dba97",
+        "crates/drive-daemon/src/daemon.rs": "c180c5038bba6956",
+        "readers/go/internal/reader/kit.go": "fee0c0722ab6ea59"
+      },
+      "adopted": {
+        "spec/keys/RecoveryKit.pi#RecoveryKit": {
+          "places": [
+            {
+              "path": "crates/drive-archive/src/kit.rs",
+              "symbol": "Kit::render"
+            },
+            {
+              "path": "crates/drive-archive/src/kit.rs",
+              "symbol": "Kit::encode"
+            },
+            {
+              "path": "crates/drive-archive/src/kit.rs",
+              "symbol": "Kit::decode"
+            },
+            {
+              "path": "crates/drive-archive/src/kit.rs",
+              "symbol": "Kit::parse"
+            },
+            {
+              "path": "crates/drive-archive/src/kit.rs",
+              "symbol": "KitFile::unlock"
+            },
+            {
+              "path": "crates/drive-archive/src/crypto.rs",
+              "symbol": "open_passphrase"
+            },
+            {
+              "path": "crates/drive-client/src/session.rs",
+              "symbol": "create_vault"
+            },
+            {
+              "path": "crates/drive-client/src/session.rs",
+              "symbol": "Session::refresh_kit"
+            },
+            {
+              "path": "crates/drive-daemon/src/daemon.rs",
+              "symbol": "write_kit"
+            },
+            {
+              "path": "readers/go/internal/reader/kit.go",
+              "symbol": "parseKitBody"
+            },
+            {
+              "path": "readers/go/internal/reader/kit.go",
+              "symbol": "LoadKit"
+            }
+          ],
+          "ground": "crates/drive-archive/src/kit.rs `Kit::render` by the terms anyone, apart, base64, block, body, cannot, checksum, copies, copy, creation, date, devices, encoding, encrypted, encryption, enrolled, epoch, ever, formats, holds, included, kept, kit, matched, offline, open, opens, operator, passphrase, places, protect, protected, protection, protects, reading, reads, ready, recovered, restores, secret, separate, source, standard, support, whoever, working"
+        }
+      },
       "note": "",
-      "omitted": "",
+      "omitted": "The texts stay out of the specification, as in the earlier areas: the wording of the header prose and of each diagnostic is the implementer's, while the declaration fixes what the header names and what each failure means. The internal bounds and values stay out too: the 64-character line length of the armour, the 16 checksum bytes, the protection byte values, the field tags, the read bound on a decrypted kit body, and the default scrypt work factor that the browser sets. The client-side rules of the declaration, the export action, the readiness prompts, the two-copy recommendation, the same-file-system warning and the wording of setup, are the behaviour of the client and desktop areas and are checked there.",
       "covered": [
         "spec/keys/RecoveryKit.pi#RecoveryKit"
       ]

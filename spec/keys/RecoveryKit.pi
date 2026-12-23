@@ -11,10 +11,12 @@ export anchor RecoveryKit:
             Readable text that says what the file is, so that a person
             recognises it years later. It names the product, says that this is
             the recovery key of one vault, gives the vault identifier, the
-            creation date and the kit format version, and says that whoever
-            holds it and the archive can read every file, and that without it
-            and without an enrolled device the files cannot be recovered by
-            anyone, operator and support included.
+            creation date, the kit format version, the recovery epoch, the
+            archive formats that the kit was made for and whether a passphrase
+            protects the key block, names the open-source reader that restores
+            the vault, and says that whoever holds it and the archive can read
+            every file, and that without it and without an enrolled device the
+            files cannot be recovered by anyone, operator and support included.
         recoveryIdentity:
             The private identity of the recovery recipient of @{KeyRoles}.
         trustAnchor:
@@ -29,17 +31,43 @@ export anchor RecoveryKit:
             Optional storage endpoints, buckets and prefixes. Never credentials.
             Hints can become stale; the reader also accepts explicit roots.
         checksum:
-            A checksum over the key block, so that a damaged or mistyped kit
-            fails with a clear message.
+            A checksum inside the key block, computed over its protection marker
+            and its payload, so that a damaged or mistyped kit fails with a
+            clear message that a person can act on.
     form:
         The kit is one UTF-8 text file with the readable header followed by an
         armoured key block, so that it can also be kept as a printout or in a
-        password manager. The header is never encrypted.
+        password manager. The header is never encrypted. The armour marks the
+        start and the end of the block with a line each, with standard base64
+        between them in which whitespace is ignored, so that a printed copy that
+        is wrapped or spaced still reads. The kit body uses the field encoding
+        of the archive format. The exact armour lines, protection markers,
+        checksum length and field tags are part of the published format and
+        freeze with it.
     passphraseOption:
         Off by default. The owner can protect the key block with a passphrase
         through the passphrase encryption of the selected library. Setup then
         explains that a forgotten passphrase makes the kit useless, and that the
         passphrase must be kept apart from the kit.
+    reading:
+        - A reader takes every field of a kit from the key block. The header is
+            for a person and is never read.
+        - The key block states whether it is protected, so a reader knows
+            whether it needs a passphrase before it opens the kit. An
+            unprotected kit opens without a passphrase. A protected kit opens
+            only with its passphrase, and a wrong passphrase is a wrong key and
+            not a damaged kit.
+        - A kit with no key block, a block without its end line, an armour that
+            is not valid base64, a block too short for its protection marker and
+            checksum, or a checksum that does not match is refused as a damaged
+            or mistyped kit.
+        - An unknown protection or an unknown kit format version is an
+            unsupported format, and the message of an unknown kit format version
+            names the version it needs. A reader reads every kit format version
+            that ever shipped, and a writer writes the present one.
+        - A field of the kit body that the reader does not know is ignored
+            unless it is critical, in which case the kit is an unsupported
+            format, as for a record of the archive.
     rules:
         - The kit is generated on the client, exported by a deliberate action of
             the owner and never sent to the service, synchronised, logged or
@@ -48,10 +76,10 @@ export anchor RecoveryKit:
             renames, uploads, moves, new storage targets, scope key rotation and
             successor signing keys. Only a recovery key rotation makes a new kit
             necessary, and only for history written after it.
-        - When the storage moved, the owner can make a new file from a saved kit:
-            the same key with the present locations. Devices do not keep the
-            key, so it needs the saved kit. The old file keeps working, a
-            protected kit stays protected, and nothing overwrites a file.
+        - When the storage moved, the owner can make a new file from a
+            saved kit: the same key with the present locations. Devices do not
+            keep the key, so it needs the saved kit. The old file keeps working,
+            a protected kit stays protected, and nothing overwrites a file.
         - The kit alone is sufficient besides archive access. No database dump,
             verification file, password, token or copy of a device is needed.
         - Setup recommends two copies in separate places, such as an offline
