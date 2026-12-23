@@ -8,8 +8,8 @@
 //! the receipts, never by sending other content.
 
 use std::collections::{BTreeMap, HashMap};
-use std::sync::Mutex;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use drive_archive::crypto::SigningKey;
 use drive_archive::model::{Manifest, Revision};
@@ -20,7 +20,13 @@ use drive_protocol::{self as wire, headers};
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 
+pub mod http;
+use http::Http;
+
 pub type Result<T> = std::result::Result<T, ArchiveError>;
+
+/// The largest JSON answer: a page of base64 records.
+const JSON_LIMIT: usize = 256 << 20;
 
 /// A problem that the service answered.
 #[derive(Debug, Clone)]
@@ -122,7 +128,7 @@ impl Backoff {
 pub struct RemoteStore {
     base: String,
     token: String,
-    agent: ureq::Agent,
+    http: Arc<dyn Http>,
     device: Mutex<Option<DeviceKey>>,
     pub backoff: Backoff,
 }
@@ -130,14 +136,17 @@ pub struct RemoteStore {
 impl RemoteStore {
     /// A store at `base` (such as `https://drive.example`), with the
     /// account session `token`.
+    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
     pub fn new(base: &str, token: &str) -> Self {
+        Self::with_http(base, token, Arc::new(http::Native::default()))
+    }
+
+    /// A store over a transport of the platform.
+    pub fn with_http(base: &str, token: &str, http: Arc<dyn Http>) -> Self {
         Self {
             base: base.trim_end_matches('/').to_string(),
             token: token.to_string(),
-            agent: ureq::AgentBuilder::new()
-                .timeout_connect(Duration::from_secs(10))
-                .timeout_read(Duration::from_secs(120))
-                .build(),
+            http,
             device: Mutex::new(None),
             backoff: Backoff::default(),
         }
@@ -157,24 +166,27 @@ impl RemoteStore {
         format!("{}{rest}", wire::PREFIX)
     }
 
-    /// Sends one signed request to `path` (with the version prefix) and
-    /// decodes the answer.
-    pub fn send<T: DeserializeOwned>(
+    /// One exchange with the account session and, when a device is set,
+    /// its signature. A problem answer is a failure.
+    fn exchange(
         &self,
         method: &str,
         path: &str,
         body: &[u8],
-    ) -> std::result::Result<T, Failure> {
+        limit: usize,
+    ) -> std::result::Result<Vec<u8>, Failure> {
         let url = format!("{}{path}", self.base);
-        let mut req = self
-            .agent
-            .request(method, &url)
-            .set("authorization", &format!("Bearer {}", self.token))
-            .set(headers::PROTOCOL, "1");
+        let mut head = vec![
+            ("authorization", format!("Bearer {}", self.token)),
+            (headers::PROTOCOL, "1".to_string()),
+        ];
+        match method {
+            "GET" => {}
+            "PUT" => head.push(("content-type", "application/octet-stream".into())),
+            _ => head.push(("content-type", "application/json".into())),
+        }
         if let Some(d) = self.device.lock().expect("device").as_ref() {
-            let time = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map_or(0, |t| t.as_secs());
+            let time = self.http.now() as u64;
             let nonce = Id::random().hex();
             let message = wire::signing_message(
                 method,
@@ -185,44 +197,56 @@ impl RemoteStore {
                 &nonce,
             );
             let sig = d.key.sign(&message);
-            req = req
-                .set(headers::DEVICE, &d.id.hex())
-                .set(headers::TIME, &time.to_string())
-                .set(headers::NONCE, &nonce)
-                .set(headers::SIGNATURE, &wire::b64::encode(&sig));
+            head.push((headers::DEVICE, d.id.hex()));
+            head.push((headers::TIME, time.to_string()));
+            head.push((headers::NONCE, nonce));
+            head.push((headers::SIGNATURE, wire::b64::encode(&sig)));
         }
-        let result = match method {
-            "GET" => req.call(),
-            "PUT" => req
-                .set("content-type", "application/octet-stream")
-                .send_bytes(body),
-            _ => req.set("content-type", "application/json").send_bytes(body),
-        };
-        match result {
-            Ok(resp) => resp
-                .into_json::<T>()
-                .map_err(|e| Failure::Transport(format!("the answer does not decode: {e}"))),
-            Err(ureq::Error::Status(status, resp)) => {
-                let body: Option<wire::ProblemBody> = resp.into_json().ok();
-                Err(Failure::Problem(match body {
-                    Some(b) => ServiceProblem {
-                        status,
-                        code: b.code,
-                        title: b.title,
-                        retry_after: b.retry_after,
-                        extra: b.extra,
-                    },
-                    None => ServiceProblem {
-                        status,
-                        code: "http".into(),
-                        title: format!("status {status}"),
-                        retry_after: None,
-                        extra: Default::default(),
-                    },
-                }))
-            }
-            Err(ureq::Error::Transport(t)) => Err(Failure::Transport(t.to_string())),
+        let resp = self
+            .http
+            .send(&http::Request {
+                method,
+                url: &url,
+                headers: &head,
+                body,
+                limit,
+            })
+            .map_err(Failure::Transport)?;
+        if (200..300).contains(&resp.status) {
+            return Ok(resp.body);
         }
+        let status = resp.status;
+        Err(Failure::Problem(
+            match serde_json::from_slice::<wire::ProblemBody>(&resp.body) {
+                Ok(b) => ServiceProblem {
+                    status,
+                    code: b.code,
+                    title: b.title,
+                    retry_after: b.retry_after,
+                    extra: b.extra,
+                },
+                Err(_) => ServiceProblem {
+                    status,
+                    code: "http".into(),
+                    title: format!("status {status}"),
+                    retry_after: None,
+                    extra: Default::default(),
+                },
+            },
+        ))
+    }
+
+    /// Sends one signed request to `path` (with the version prefix) and
+    /// decodes the answer.
+    pub fn send<T: DeserializeOwned>(
+        &self,
+        method: &str,
+        path: &str,
+        body: &[u8],
+    ) -> std::result::Result<T, Failure> {
+        let bytes = self.exchange(method, path, body, JSON_LIMIT)?;
+        serde_json::from_slice(&bytes)
+            .map_err(|e| Failure::Transport(format!("the answer does not decode: {e}")))
     }
 
     fn json<T: DeserializeOwned>(
@@ -249,7 +273,7 @@ impl RemoteStore {
                         Failure::Problem(p) => p.retry_after,
                         Failure::Transport(_) => None,
                     };
-                    std::thread::sleep(self.backoff.delay(attempt, retry_after));
+                    self.http.sleep(self.backoff.delay(attempt, retry_after));
                     attempt += 1;
                 }
                 other => return other,
@@ -278,13 +302,13 @@ impl RemoteStore {
     /// Waits until a committed operation is visible, up to `limit`. It
     /// returns the last state, so a caller can show Saving recovery record.
     pub fn wait_visible(&self, vault: Id, operation: Id, limit: Duration) -> Result<String> {
-        let deadline = std::time::Instant::now() + limit;
+        let deadline = self.http.now() + limit.as_secs_f64();
         loop {
             let s = self.commit_status(vault, operation)?;
-            if s.state == "visible" || std::time::Instant::now() >= deadline {
+            if s.state == "visible" || self.http.now() >= deadline {
                 return Ok(s.state);
             }
-            std::thread::sleep(Duration::from_millis(100));
+            self.http.sleep(Duration::from_millis(100));
         }
     }
 
@@ -362,7 +386,7 @@ impl RemoteStore {
             store: RemoteStore {
                 base: self.base.clone(),
                 token: self.token.clone(),
-                agent: self.agent.clone(),
+                http: self.http.clone(),
                 device: Mutex::new(self.device.lock().expect("device").as_ref().map(|d| {
                     DeviceKey {
                         id: d.id,
@@ -491,7 +515,7 @@ impl Store for RemoteStore {
                             }
                         }
                     }
-                    std::thread::sleep(self.backoff.delay(attempt, None));
+                    self.http.sleep(self.backoff.delay(attempt, None));
                     attempt += 1;
                 }
                 Err(e) => {
@@ -922,7 +946,7 @@ impl RemoteStore {
                             }
                         }
                     }
-                    std::thread::sleep(self.backoff.delay(tries, None));
+                    self.http.sleep(self.backoff.delay(tries, None));
                     tries += 1;
                 }
                 Err(e) => return Err(e.into_error()),
@@ -1047,53 +1071,17 @@ impl Source for RemoteSource {
             "/vaults/{}/objects/{object}?version={version}",
             self.vault
         ));
-        let url = format!("{}{path}", self.store.base);
-        let bytes = self.store.read_bytes(&url, &path, limit)?;
+        let bytes = self.store.read_bytes(&path, limit)?;
         Ok(Some(bytes))
     }
 }
 
 impl RemoteStore {
-    fn read_bytes(&self, url: &str, path: &str, limit: usize) -> Result<Vec<u8>> {
-        use std::io::Read;
-        let d = self.device.lock().expect("device");
-        let d = d
-            .as_ref()
-            .ok_or_else(|| ArchiveError::invalid("reads need the device key"))?;
-        let time = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |t| t.as_secs());
-        let nonce = Id::random().hex();
-        let message = wire::signing_message(
-            "GET",
-            path,
-            &blake3::hash(&[]).to_hex(),
-            &d.id.hex(),
-            time,
-            &nonce,
-        );
-        let sig = d.key.sign(&message);
-        let resp = self
-            .agent
-            .get(url)
-            .set("authorization", &format!("Bearer {}", self.token))
-            .set(headers::PROTOCOL, "1")
-            .set(headers::DEVICE, &d.id.hex())
-            .set(headers::TIME, &time.to_string())
-            .set(headers::NONCE, &nonce)
-            .set(headers::SIGNATURE, &wire::b64::encode(&sig))
-            .call()
-            .map_err(|e| ArchiveError::access(format!("the service: {e}")))?;
-        let mut out = Vec::new();
-        resp.into_reader()
-            .take(limit as u64 + 1)
-            .read_to_end(&mut out)
-            .map_err(|e| ArchiveError::access(format!("the service: {e}")))?;
-        if out.len() > limit {
-            return Err(ArchiveError::malformed(
-                "an object is larger than its limit",
-            ));
+    fn read_bytes(&self, path: &str, limit: usize) -> Result<Vec<u8>> {
+        if self.device.lock().expect("device").is_none() {
+            return Err(ArchiveError::invalid("reads need the device key"));
         }
-        Ok(out)
+        self.exchange("GET", path, &[], limit)
+            .map_err(Failure::into_error)
     }
 }

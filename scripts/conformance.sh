@@ -1,13 +1,27 @@
 #!/bin/sh
 # The proof of a format, writer or reader change: every fixture case in the
-# Rust reader, the browser reader and the Go reader.
-set -e
-cd "$(dirname "$0")/.."
-echo "== Rust: unit, round-trip and reader conformance"
-cargo test -q --workspace
-echo "== Browser: the WebAssembly build of the client core"
-web/build.sh -q
-node web/reader-conformance.mjs fixtures
-if command -v firefox >/dev/null; then web/firefox-selftest.sh; fi
-echo "== Go: the independent second reader"
-(cd readers/go && go vet ./... && go test ./...)
+# Rust reader, the browser reader and the Go reader. The three do not
+# depend on each other and run at the same time.
+cd "$(dirname "$0")/.." || exit 1
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT
+scripts/test-parallel.sh >"$tmp/rust" 2>&1 &
+rust=$!
+(cd readers/go && go vet ./... && go test -count=1 ./...) >"$tmp/go" 2>&1 &
+go=$!
+(
+  set -e
+  web/build.sh -q
+  node web/reader-conformance.mjs fixtures
+  if command -v firefox >/dev/null; then web/firefox-selftest.sh; fi
+) >"$tmp/browser" 2>&1 &
+browser=$!
+failed=0
+show() {
+  if wait "$2"; then echo "== $1: pass"; else echo "== $1: FAIL"; failed=1; fi
+  cat "$tmp/$3"
+}
+show "Rust: unit, round-trip and reader conformance" $rust rust
+show "Browser: the WebAssembly build of the client core" $browser browser
+show "Go: the independent second reader" $go go
+exit $failed

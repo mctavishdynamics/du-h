@@ -178,11 +178,14 @@ impl S3Server {
             "[fixtures]\naws_access_key_id = AKFIXTURES\naws_secret_access_key = fixture/secret+key\n",
         )
         .unwrap();
-        let port = std::net::TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
+        // Below the range of outgoing connections and beside the blocks of
+        // the service tests, so that nothing takes it before the server.
+        let port = (19_000..20_000)
+            .cycle()
+            .skip(std::process::id() as usize % 1000)
+            .take(1000)
+            .find(|p| std::net::TcpListener::bind(("127.0.0.1", *p)).is_ok())
+            .expect("a free port");
         let child = Command::new(bin)
             .args(["--host", "127.0.0.1", "--port", &port.to_string()])
             .args([

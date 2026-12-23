@@ -25,3 +25,8 @@ hex = "0.4"
 
 [profile.release]
 lto = "thin"
+
+# Encryption and hashing without optimization make the tests several times
+# slower; the crates of this workspace stay easy to debug.
+[profile.dev.package."*"]
+opt-level = 2

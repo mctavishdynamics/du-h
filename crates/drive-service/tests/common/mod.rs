@@ -109,12 +109,32 @@ pub fn config_with_targets(listen: &str, db: &str, idp: &Idp, targets: &str) -> 
     )
 }
 
+/// A port that no other test process gives out. Each test process locks a
+/// block of ports below the range of outgoing connections and hands them
+/// out in turn, so a port stays free between this call and its use, also
+/// when several test binaries run at once.
 pub fn free_port() -> u16 {
-    StdListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
+    use std::sync::atomic::{AtomicU16, Ordering};
+    static BLOCK: std::sync::OnceLock<(fs::File, u16)> = std::sync::OnceLock::new();
+    static NEXT: AtomicU16 = AtomicU16::new(0);
+    const SIZE: u16 = 100;
+    let (_, first) = BLOCK.get_or_init(|| {
+        let dir = std::env::temp_dir().join("drive-test-ports");
+        fs::create_dir_all(&dir).unwrap();
+        (0..120)
+            .find_map(|i| {
+                let file = fs::File::create(dir.join(i.to_string())).unwrap();
+                file.try_lock().ok().map(|()| (file, 20_000 + i * SIZE))
+            })
+            .expect("a free block of test ports")
+    });
+    loop {
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        assert!(n < SIZE, "this test process used all its ports");
+        if StdListener::bind(("127.0.0.1", first + n)).is_ok() {
+            return first + n;
+        }
+    }
 }
 
 /// The service as a child process, so that a test can kill it.
@@ -364,26 +384,7 @@ pub fn sample(len: usize, marker: &str) -> Vec<u8> {
 }
 
 pub fn reader() -> PathBuf {
-    let dir = Path::new(env!("CARGO_BIN_EXE_drive-service"))
-        .parent()
-        .unwrap()
-        .to_path_buf();
-    let bin = dir.join("drive-recover");
-    if !bin.exists() {
-        let status = Command::new(env!("CARGO"))
-            .args([
-                "build",
-                "-q",
-                "-p",
-                "drive-recover",
-                "--bin",
-                "drive-recover",
-            ])
-            .status()
-            .unwrap();
-        assert!(status.success());
-    }
-    bin
+    workspace_bin("drive-recover", "drive-recover")
 }
 
 /// Restores the vault from the recovery root alone, with the kit, and
@@ -448,6 +449,11 @@ pub fn workspace_bin(package: &str, bin: &str) -> PathBuf {
         .unwrap()
         .to_path_buf();
     let path = dir.join(bin);
+    // scripts/test-parallel.sh built every binary before it started.
+    if std::env::var_os("DRIVE_TEST_BINS_BUILT").is_some() {
+        assert!(path.exists(), "{} is not built", path.display());
+        return path;
+    }
     let status = Command::new(env!("CARGO"))
         .args(["build", "-q", "-p", package, "--bin", bin])
         .status()

@@ -160,6 +160,23 @@ fn operator_loss_drill() {
     let v1 = sample(5 * 1024 * 1024 + 4321, "DRILL-PLAINTEXT-v1");
     fs::write(&big, &v1).unwrap();
     upload(&d, &big, "/Projects");
+    // A segment of the first version, for the damage below. The largest
+    // object after the drill would not do: the interrupted replacement may
+    // leave staged segments that no version references.
+    let v1_segment = {
+        let objects = primary_root.join("archive/objects");
+        let vault_dir = fs::read_dir(&objects)
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        fs::read_dir(&vault_dir)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .max_by_key(|p| fs::metadata(p).unwrap().len())
+            .unwrap()
+    };
     let v1_revision = ok(&d, &["status"])["head"].as_u64().unwrap();
     let note = work.join("notes.txt");
     fs::write(&note, b"drill notes\n").unwrap();
@@ -302,19 +319,7 @@ fn operator_loss_drill() {
     expect(&files);
 
     // A damaged segment in the primary: the replica's copy repairs it.
-    let objects = primary_root.join("archive/objects");
-    let vault_dir = fs::read_dir(&objects)
-        .unwrap()
-        .next()
-        .unwrap()
-        .unwrap()
-        .path();
-    let mut segments: Vec<PathBuf> = fs::read_dir(&vault_dir)
-        .unwrap()
-        .map(|e| e.unwrap().path())
-        .collect();
-    segments.sort_by_key(|p| std::cmp::Reverse(fs::metadata(p).unwrap().len()));
-    let victim = &segments[0];
+    let victim = &v1_segment;
     let mut bytes = fs::read(victim).unwrap();
     let mid = bytes.len() / 2;
     bytes[mid] ^= 0xa5;
