@@ -12,6 +12,7 @@ How clients and the reader authenticate history from the pinned trust anchor, de
 ## Rules
 
 - A client accepts a new head only after it verified every [CatalogRevision](../archive/CatalogRevision.md#catalog-revision) from its last head to the new one: the chain of predecessor digests, each signature and each signer's authority at that revision.
+- In one session a client asks only for revisions from its last one on, that one included, and for manifests that it does not hold. When the service no longer shows that last revision with the same digest, the client reads everything again before it judges the history. It never verifies the same signed bytes twice in a session.
 - A smaller head, or one that does not extend the last verified head, is an error and never a state to fall back to. The client stops writing to the vault and shows a security warning with both revision numbers and the time it verified its own.
 - Two valid revisions on one predecessor are a fork. Clients stop automatic advancement and show both branches until an owner resolves it through [HistoryContinuation](./HistoryContinuation.md#history-continuation).
 - A new or reset device trusts the history it receives first. It tells the user that it has not seen this vault before and that changes made before now could not be checked against an earlier view.

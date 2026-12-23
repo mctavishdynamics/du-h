@@ -193,6 +193,7 @@ export function onLock(f: () => void) {
 }
 
 export async function forgetDevice() {
+  if ("caches" in window) await caches.delete("sealed-previews").catch(() => false);
   await device.forget();
   await lock();
 }

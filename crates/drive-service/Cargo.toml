@@ -11,6 +11,7 @@ name = "drive-service"
 path = "src/main.rs"
 
 [dependencies]
+futures = "0.3"
 drive-archive = { path = "../drive-archive" }
 drive-protocol = { path = "../drive-protocol" }
 async-trait = "0.1"

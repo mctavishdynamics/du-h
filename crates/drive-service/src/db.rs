@@ -112,6 +112,9 @@ CREATE TABLE IF NOT EXISTS manifests (
     PRIMARY KEY (vault_id, digest)
 );
 CREATE INDEX IF NOT EXISTS manifests_by_version ON manifests (vault_id, version_id);
+-- A copy of the signed bytes, so that a client that opens a vault costs no
+-- request per file at the storage target. Read from there when absent.
+ALTER TABLE manifests ADD COLUMN IF NOT EXISTS bytes BYTEA;
 
 -- Nonces of device signatures, so that a request cannot be replayed.
 CREATE TABLE IF NOT EXISTS device_nonces (

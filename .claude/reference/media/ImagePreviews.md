@@ -12,5 +12,6 @@ The encrypted placeholders, thumbnails and large previews that make folders of i
 - Previews are encrypted before they leave the client, and other authorized devices fetch them without the original.
 - Small derivatives are packed into bundles only when measurements justify it.
 - The service keeps a bounded ciphertext cache. Decrypted previews exist only inside an authorized client, in memory or in a disk cache encrypted with a device-local key, within its budget, and are purged on lock.
+- A client asks for the one size that it shows, not for every derivative of a version. A browser keeps the encrypted previews that it fetched in a bounded cache, verifies them again each time it opens them, and drops them when the owner forgets the device.
 - Cache keys include vault, version, recipe, size and scope.
 - Scrolling cancels work for items that left the view. A warm folder view reads no original object.

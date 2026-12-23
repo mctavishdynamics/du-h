@@ -544,6 +544,9 @@ pub async fn publish_sidecars(
 #[derive(Deserialize)]
 pub struct SidecarQuery {
     version: String,
+    /// Only the sidecars of this output role.
+    #[serde(default)]
+    role: Option<String>,
 }
 
 /// The role of the pieces of a proxy, which are many and large.
@@ -678,15 +681,17 @@ pub async fn get_sidecars(
     let version = parse_id(&q.version)?;
     let rows = sqlx::query(
         "SELECT record_key, signer_device, signer_key, digest FROM sidecars \
-         WHERE vault_id = $1 AND source_version = $2 AND role <> $3 ORDER BY published_at",
+         WHERE vault_id = $1 AND source_version = $2 AND role <> $3 \
+         AND ($4::text IS NULL OR role IN ($4, '')) ORDER BY published_at",
     )
     .bind(vault.0.as_slice())
     .bind(version.0.as_slice())
     .bind(PIECE)
+    .bind(&q.role)
     .fetch_all(&state.db)
     .await?;
     let now = crate::now();
-    let mut out = Vec::new();
+    let mut keys = Vec::new();
     for r in rows {
         let device =
             Id::from_slice(&r.get::<Vec<u8>, _>(1)).map_err(|e| Problem::internal(e.message))?;
@@ -702,13 +707,18 @@ pub async fn get_sidecars(
         let record_key: String = r.get(0);
         let digest = Digest::from_slice(&r.get::<Vec<u8>, _>(3))
             .map_err(|e| Problem::internal(e.message))?;
-        if let Ok(Some(bytes)) = state.primary().read(&record_key, 64 * 1024 * 1024).await {
-            if Digest::of(&bytes) == digest {
-                out.push(wire::SidecarBytes {
-                    record: bytes.to_vec(),
-                });
-            }
-        }
+        keys.push((record_key, digest));
     }
-    Ok(Json(wire::Sidecars { sidecars: out }))
+    let read = keys.iter().map(|(key, digest)| async {
+        let bytes = state.primary().read(key, 64 * 1024 * 1024).await.ok()??;
+        (Digest::of(&bytes) == *digest).then(|| wire::SidecarBytes {
+            record: bytes.to_vec(),
+        })
+    });
+    let sidecars = futures::future::join_all(read)
+        .await
+        .into_iter()
+        .flatten()
+        .collect();
+    Ok(Json(wire::Sidecars { sidecars }))
 }

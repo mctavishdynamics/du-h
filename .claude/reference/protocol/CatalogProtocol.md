@@ -18,14 +18,14 @@ getRevisions:
   returns: Signed revision records in order, with their exported state.
 getRecords:
   needs: The bootstrap, or identifiers of manifests, snapshots, inventories or envelopes.
-  returns: The exact signed bytes.
+  returns: The exact signed bytes. The service answers from a copy in its database that matches the digest, so that a list of a thousand files costs no request per file at the storage target. A copy that is not there yet is read from the target once and kept.
 reserve:
   needs: Operation identifier, predecessor revision and digest, expected current versions of affected nodes, referenced version identifiers.
   returns: A reservation identifier and its lifetime.
   errors: staleHead with the current head, reservationBusy with retry-after, missingReceipts listing versions not fully stored, grantDenied.
 commit:
   needs: Reservation identifier, operation identifier and the signed revision bytes.
-  returns: Accepted with the revision number, or the existing result for a repeat.
+  returns: The state that the revision reached, with its number, or the existing result for a repeat. The service waits up to a second for visible before it answers, so that a client seldom asks again.
   errors: reservationExpired, signatureInvalid, grantDenied, bindingMismatch.
 commitStatus:
   needs: Operation identifier.

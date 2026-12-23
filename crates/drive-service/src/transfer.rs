@@ -638,7 +638,8 @@ pub async fn put_manifest(
     let segments: Vec<String> = m.segments.iter().map(|g| g.object_id.hex()).collect();
     sqlx::query(
         "INSERT INTO manifests (vault_id, digest, version_id, session_id, record_key, \
-         stored_bytes, segments) VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT DO NOTHING",
+         stored_bytes, segments, bytes) VALUES ($1, $2, $3, $4, $5, $6, $7, $8) \
+         ON CONFLICT DO NOTHING",
     )
     .bind(s.vault.0.as_slice())
     .bind(digest.0.as_slice())
@@ -647,6 +648,7 @@ pub async fn put_manifest(
     .bind(&key)
     .bind(stored as i64)
     .bind(serde_json::to_value(&segments).unwrap_or_default())
+    .bind((bytes.len() <= crate::catalog::KEPT_BYTES).then_some(&bytes[..]))
     .execute(&state.db)
     .await?;
     touch(&state, session).await?;

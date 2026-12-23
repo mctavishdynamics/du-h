@@ -974,6 +974,7 @@ dependencies = [
  "drive-remote",
  "drive-web",
  "ed25519-dalek",
+ "futures",
  "getrandom 0.2.17",
  "hex",
  "jsonwebtoken",

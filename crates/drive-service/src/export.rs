@@ -210,6 +210,7 @@ async fn advance_visible(state: &AppState) -> Result<(), String> {
             .await
             .map_err(|e| e.to_string())?;
             tx.commit().await.map_err(|e| e.to_string())?;
+            state.visible_notify.notify_waiters();
         }
     }
 }

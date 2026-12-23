@@ -19,6 +19,11 @@ export anchor HistoryVerification:
             @{CatalogRevision} from its last head to the new one: the chain of
             predecessor digests, each signature and each signer's authority at
             that revision.
+        - In one session a client asks only for revisions from its last one on,
+            that one included, and for manifests that it does not hold. When the
+            service no longer shows that last revision with the same digest, the
+            client reads everything again before it judges the history. It never
+            verifies the same signed bytes twice in a session.
         - A smaller head, or one that does not extend the last verified head, is
             an error and never a state to fall back to. The client stops writing
             to the vault and shows a security warning with both revision numbers

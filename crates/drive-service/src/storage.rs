@@ -504,15 +504,12 @@ impl StorageAdapter for S3Target {
 
     async fn read(&self, key: &str, limit: u64) -> StorageResult<Option<Bytes>> {
         let path = self.path(key)?;
-        match self.store.head(&path).await {
-            Ok(meta) if meta.size > limit => Err(StorageError::Conflict(format!(
+        // The answer names the size before its body is read.
+        match self.store.get(&path).await {
+            Ok(r) if r.meta.size > limit => Err(StorageError::Conflict(format!(
                 "{key} is larger than {limit} bytes"
             ))),
-            Ok(_) => match self.store.get(&path).await {
-                Ok(r) => r.bytes().await.map(Some).map_err(Self::failed),
-                Err(object_store::Error::NotFound { .. }) => Ok(None),
-                Err(e) => Err(Self::failed(e)),
-            },
+            Ok(r) => r.bytes().await.map(Some).map_err(Self::failed),
             Err(object_store::Error::NotFound { .. }) => Ok(None),
             Err(e) => Err(Self::failed(e)),
         }

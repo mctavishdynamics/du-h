@@ -35,7 +35,11 @@ pub fn with_client(router: Router, config: &Config) -> std::result::Result<Route
         return Err(format!("web.root: {} does not exist", index.display()));
     }
     let policy = HeaderValue::from_static(POLICY);
-    let files = ServeDir::new(root).fallback(ServeFile::new(index));
+    // The build writes a compressed copy beside each file that gains by it.
+    let files = ServeDir::new(root)
+        .precompressed_br()
+        .precompressed_gzip()
+        .fallback(ServeFile::new(index));
     let set =
         |name: HeaderName, value: HeaderValue| SetResponseHeaderLayer::overriding(name, value);
     let pages = Router::new()
@@ -49,12 +53,7 @@ pub fn with_client(router: Router, config: &Config) -> std::result::Result<Route
             header::REFERRER_POLICY,
             HeaderValue::from_static("no-referrer"),
         ))
-        // The names of built assets hold their digest, but the page must
-        // always ask for the current one.
-        .layer(set(
-            header::CACHE_CONTROL,
-            HeaderValue::from_static("no-cache"),
-        ))
+        .layer(axum::middleware::from_fn(cached))
         // An isolated page: no other window shares its memory.
         .layer(set(
             HeaderName::from_static("cross-origin-opener-policy"),
@@ -65,6 +64,27 @@ pub fn with_client(router: Router, config: &Config) -> std::result::Result<Route
             HeaderValue::from_static("require-corp"),
         ));
     Ok(router.merge(pages))
+}
+
+/// The names of built assets hold their digest, so a browser keeps them for
+/// good. The page itself is always asked for again.
+async fn cached(request: axum::extract::Request, next: axum::middleware::Next) -> Response {
+    let asset = request.uri().path().starts_with("/assets/");
+    let mut answer = next.run(request).await;
+    // An unknown name gives the page.
+    let page = answer
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .is_some_and(|t| t.as_bytes().starts_with(b"text/html"));
+    let value = if asset && !page && answer.status().is_success() {
+        "public, max-age=31536000, immutable"
+    } else {
+        "no-cache"
+    };
+    answer
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static(value));
+    answer
 }
 
 /// What a client needs before it signs in. It holds no secret.

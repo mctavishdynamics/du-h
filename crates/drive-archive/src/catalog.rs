@@ -147,7 +147,7 @@ impl<'a> CatalogKeys<'a> {
         }
     }
 
-    fn learn(&mut self, rev: &OpenedRevision) {
+    pub(crate) fn learn(&mut self, rev: &OpenedRevision) {
         for k in &rev.revision.catalog_keys {
             if self.keys.contains_key(&(k.scope_id, k.access_epoch)) {
                 continue;
@@ -201,7 +201,16 @@ impl Catalog {
         chain: impl IntoIterator<Item = (&'r OpenedRevision, u64)>,
         keys: &mut CatalogKeys,
     ) -> (Catalog, Option<ReplayStop>) {
-        let mut catalog = Catalog::default();
+        Catalog::default().replay_on(chain, keys)
+    }
+
+    /// Applies more revisions to a catalog, as [`Catalog::replay`] does.
+    pub fn replay_on<'r>(
+        self,
+        chain: impl IntoIterator<Item = (&'r OpenedRevision, u64)>,
+        keys: &mut CatalogKeys,
+    ) -> (Catalog, Option<ReplayStop>) {
+        let mut catalog = self;
         for (rev, signer_caps) in chain {
             let body = match open_body(rev, keys) {
                 Ok(body) => body,
@@ -258,19 +267,18 @@ impl Catalog {
                 }
             }
         }
-        let mut next = self.clone();
+        // Nothing from here on makes the whole revision invalid.
         for op in &body.operations {
-            if let Err(reason) = next.apply_op(r.number, op) {
-                next.anomalies.push(format!(
+            if let Err(reason) = self.apply_op(r.number, op) {
+                self.anomalies.push(format!(
                     "revision {}: {:?} of node {}: {reason}",
                     r.number, op.kind, op.node_id
                 ));
             }
         }
-        next.storage_roots
+        self.storage_roots
             .extend(body.storage_roots.iter().cloned());
-        next.revision = r.number;
-        *self = next;
+        self.revision = r.number;
         Ok(())
     }
 

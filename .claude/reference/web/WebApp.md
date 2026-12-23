@@ -20,6 +20,8 @@ core: [ClientCore](../client/ClientCore.md#client-core) built to WebAssembly, in
 
 ## Rules
 
+- The program files are served compressed. Files whose name holds their digest are kept by the browser for good; the page itself is always asked for again.
+- No background request blocks the core: the refresh first asks for the head beside it, and only a changed head makes the core read and verify the new revisions.
 - Uploads read browser File slices and use the same session protocol over HTTPS; session metadata lives in IndexedDB.
 - Cryptography and media work run in dedicated workers, off the main thread, so input stays responsive.
 - Segments are sealed and signed in the worker and sent beside it, so that browsing goes on during a transfer.

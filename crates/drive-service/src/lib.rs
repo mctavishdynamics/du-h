@@ -135,6 +135,8 @@ pub struct AppState {
     pub web: Option<config::Web>,
     pub vaults: vaults::Vaults,
     pub export_notify: Notify,
+    /// Tells the commits that wait that a revision became visible.
+    pub visible_notify: Notify,
     /// The relay buffer budget, in KiB permits.
     pub budget: Semaphore,
     pub writes: Writes,
@@ -190,6 +192,7 @@ pub async fn start(config: &Config) -> Result<SharedState, String> {
         web: config.web.clone(),
         vaults: vaults::Vaults::default(),
         export_notify: Notify::new(),
+        visible_notify: Notify::new(),
         budget: Semaphore::new(budget.min(Semaphore::MAX_PERMITS)),
         writes: Writes::default(),
         alerts,

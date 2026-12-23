@@ -285,7 +285,10 @@ fn a_browser_uses_a_vault_behind_the_service() {
         all.as_bytes(),
     )
     .unwrap();
-    let got = send(&call(json!({"op": "sidecarsRequest", "id": photo})), &[]);
+    let got = send(
+        &call(json!({"op": "sidecarsRequest", "role": "thumbnail", "id": photo})),
+        &[],
+    );
     let (r, bytes) = try_call(
         json!({"op": "sidecarOpen", "id": photo, "role": "thumbnail"}),
         &got,

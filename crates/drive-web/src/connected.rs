@@ -383,6 +383,27 @@ pub fn dispatch(
             s.reload()?;
             json!({ "head": s.head().0, "changed": s.head().0 != before })
         }
+        // The refresh without waiting in this module: the page asks for the
+        // head itself, and runs `refresh` only when it is another one.
+        "headRequest" => svc.signed(
+            "GET",
+            &RemoteStore::path(&format!("/vaults/{vault}/head")),
+            &Digest::of(&[]),
+        ),
+        "headSame" => {
+            let h: wire::Head = serde_json::from_slice(input)
+                .map_err(|_| ArchiveError::malformed("the head does not parse"))?;
+            let (n, d) = s.head();
+            let same = h.pending.is_empty()
+                && h.visible
+                    .is_some_and(|v| v.number == n && v.digest == d.hex());
+            json!({ "head": n, "same": same })
+        }
+        "coverageRequest" => svc.signed(
+            "GET",
+            &RemoteStore::path(&format!("/vaults/{vault}/coverage")),
+            &Digest::of(&[]),
+        ),
         // The last verified head, for a page that opens this device again:
         // a store that shows an older history is then a rollback. Only this
         // device can read or make it.
@@ -685,10 +706,7 @@ pub fn dispatch(
             let (_, v) = version(s, req)?;
             svc.signed(
                 "GET",
-                &RemoteStore::path(&format!(
-                    "/vaults/{vault}/sidecars?version={}",
-                    v.version_id
-                )),
+                &RemoteStore::sidecars_path(vault, v.version_id, Some(role(req)?)),
                 &Digest::of(&[]),
             )
         }
@@ -866,6 +884,16 @@ pub fn dispatch(
         _ => return svc.views.answer(s, op, req),
     };
     Ok(Some(answer))
+}
+
+/// The output role that a page asks for: a name of a recipe, so that it
+/// goes into an address as it is.
+fn role(req: &Value) -> Result<&str> {
+    let role = text(req, "role")?;
+    if role.is_empty() || !role.bytes().all(|b| b.is_ascii_lowercase() || b == b'-') {
+        return Err(ArchiveError::invalid("the preview role"));
+    }
+    Ok(role)
 }
 
 /// Raises the last verified head and the recovery status of a state to a

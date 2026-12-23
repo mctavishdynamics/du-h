@@ -10,6 +10,7 @@ use axum::Json;
 use drive_archive::model::{caps, Bootstrap, Revision};
 use drive_archive::{layout, Digest, Id};
 use drive_protocol as wire;
+use futures::{StreamExt, TryStreamExt};
 use serde::Deserialize;
 use serde_json::json;
 use sqlx::Row;
@@ -342,31 +343,66 @@ pub async fn get_records(
             bytes: row.get(0),
         });
     }
-    let target = state.primary();
-    for d in &req.manifests {
-        let digest = digest_hex(d)?;
-        let Some(row) =
-            sqlx::query("SELECT record_key FROM manifests WHERE vault_id = $1 AND digest = $2")
-                .bind(vault.0.as_slice())
-                .bind(digest.0.as_slice())
-                .fetch_optional(&state.db)
-                .await?
-        else {
-            continue;
-        };
-        let key: String = row.get(0);
-        let bytes = target
-            .read(&key, 64 * 1024 * 1024)
-            .await
-            .map_err(|e| Problem::unavailable("targetUnavailable", e.to_string(), 5))?
-            .ok_or_else(|| Problem::internal(format!("manifest {key} is missing in storage")))?;
-        out.manifests.push(wire::RecordEntry {
-            digest: d.clone(),
-            key,
-            bytes: bytes.to_vec(),
-        });
-    }
+    let digests = req
+        .manifests
+        .iter()
+        .map(|d| Ok(digest_hex(d)?.0.to_vec()))
+        .collect::<Result<Vec<_>>>()?;
+    let rows = sqlx::query(
+        "SELECT digest, record_key, bytes FROM manifests WHERE vault_id = $1 AND digest = ANY($2)",
+    )
+    .bind(vault.0.as_slice())
+    .bind(&digests)
+    .fetch_all(&state.db)
+    .await?;
+    let read = rows.into_iter().map(|row| {
+        let state = &state;
+        async move {
+            let digest = Digest::from_slice(&row.get::<Vec<u8>, _>(0))
+                .map_err(|e| Problem::internal(e.message))?;
+            let key: String = row.get(1);
+            let kept: Option<Vec<u8>> = row.get(2);
+            let bytes = match kept.filter(|b| Digest::of(b) == digest) {
+                Some(b) => b,
+                None => keep_manifest(state, vault, &digest, &key).await?,
+            };
+            Ok::<_, Problem>(wire::RecordEntry {
+                digest: digest.hex(),
+                key,
+                bytes,
+            })
+        }
+    });
+    out.manifests = futures::stream::iter(read)
+        .buffer_unordered(16)
+        .try_collect()
+        .await?;
     Ok(Json(out))
+}
+
+/// The largest manifest that the database keeps a copy of. A larger one
+/// belongs to a file of many gigabytes, and its one read does not matter.
+pub(crate) const KEPT_BYTES: usize = 1 << 20;
+
+/// Reads a manifest from the primary target and keeps a copy of it.
+async fn keep_manifest(state: &AppState, vault: Id, digest: &Digest, key: &str) -> Result<Vec<u8>> {
+    let bytes = state
+        .primary()
+        .read(key, 64 * 1024 * 1024)
+        .await
+        .map_err(|e| Problem::unavailable("targetUnavailable", e.to_string(), 5))?
+        .ok_or_else(|| Problem::internal(format!("manifest {key} is missing in storage")))?;
+    // Damaged bytes go out as before, for the client to refuse, but are
+    // not kept.
+    if bytes.len() <= KEPT_BYTES && Digest::of(&bytes) == *digest {
+        sqlx::query("UPDATE manifests SET bytes = $3 WHERE vault_id = $1 AND digest = $2")
+            .bind(vault.0.as_slice())
+            .bind(digest.0.as_slice())
+            .bind(&bytes[..])
+            .execute(&state.db)
+            .await?;
+    }
+    Ok(bytes.to_vec())
 }
 
 // -- reserve ------------------------------------------------------------------------
@@ -667,12 +703,33 @@ pub async fn commit(
     .await?;
     tx.commit().await?;
     *slot = Some(next);
+    drop(slot);
     fault::point("after-accept");
     state.export_notify.notify_one();
     Ok(Json(wire::CommitStatus {
-        state: "accepted".into(),
+        state: settled(&state, vault, rev.number).await?,
         number: Some(rev.number),
     }))
+}
+
+/// The state of an accepted revision once it is visible, or after a second.
+async fn settled(state: &AppState, vault: Id, number: u64) -> Result<String> {
+    let end = tokio::time::Instant::now() + std::time::Duration::from_secs(1);
+    loop {
+        // Listening starts before the look, so that no notice is missed.
+        let notice = state.visible_notify.notified();
+        tokio::pin!(notice);
+        notice.as_mut().enable();
+        let now: String =
+            sqlx::query_scalar("SELECT state FROM revisions WHERE vault_id = $1 AND number = $2")
+                .bind(vault.0.as_slice())
+                .bind(number as i64)
+                .fetch_one(&state.db)
+                .await?;
+        if now == "visible" || tokio::time::timeout_at(end, notice).await.is_err() {
+            return Ok(now);
+        }
+    }
 }
 
 pub async fn commit_status(

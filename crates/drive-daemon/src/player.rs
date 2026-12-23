@@ -112,7 +112,7 @@ impl Daemon {
             .ok_or("the device is locked")?;
         let records = self
             .device_remote()?
-            .sidecars(vault, version.version_id)
+            .sidecars(vault, version.version_id, Some(drive_client::media::PROXY))
             .unwrap_or_default();
         let copy = self
             .session_ref()

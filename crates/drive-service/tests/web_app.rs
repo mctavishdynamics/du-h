@@ -31,6 +31,26 @@ fn the_browser_client_works_end_to_end() {
         eprintln!("skipped: DRIVE_TEST_DATABASE_URL is not set");
         return;
     };
+    // The program goes out compressed, and a browser keeps it; the page and
+    // an unknown name are asked for again.
+    let head = |path: &str| {
+        let r = ureq::get(&format!("{}{path}", w.service.url))
+            .set("accept-encoding", "br")
+            .call()
+            .unwrap();
+        let of = |n: &str| r.header(n).unwrap_or_default().to_string();
+        (of("cache-control"), of("content-encoding"))
+    };
+    let wasm = std::fs::read_dir(dist.join("assets"))
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .find(|n| n.ends_with(".wasm"))
+        .unwrap();
+    let (cache, encoding) = head(&format!("/assets/{wasm}"));
+    assert!(cache.contains("immutable") && encoding == "br");
+    assert_eq!(head("/").0, "no-cache");
+    assert_eq!(head("/assets/gone.js").0, "no-cache");
     // A headless client on another computer, which makes streaming copies.
     // The browser approves it in the steps.
     let bin = workspace_bin("drive-daemon", "drive");

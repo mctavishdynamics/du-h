@@ -73,6 +73,18 @@ impl Archive {
         vault_id: Id,
         trust_anchor: &[u8; 32],
     ) -> std::result::Result<Self, LoadFailure> {
+        Self::load_after(sources, vault_id, trust_anchor, None)
+    }
+
+    /// Loads as [`Archive::load`] does, and takes over the records that
+    /// `known` verified before: the digest covers the exact bytes, so the
+    /// same bytes are not verified twice.
+    pub fn load_after(
+        sources: Vec<Box<dyn Source>>,
+        vault_id: Id,
+        trust_anchor: &[u8; 32],
+        known: Option<&Archive>,
+    ) -> std::result::Result<Self, LoadFailure> {
         let mut problems = Vec::new();
         let mut reports: Vec<SourceReport> = sources
             .iter()
@@ -184,11 +196,12 @@ impl Archive {
             problems,
             reports,
         };
-        archive.read_records();
+        let known = known.filter(|k| k.bootstrap_digest == bootstrap_digest);
+        archive.read_records(known);
         Ok(archive)
     }
 
-    fn read_records(&mut self) {
+    fn read_records(&mut self, known: Option<&Archive>) {
         let prefix = layout::records_prefix(&self.bootstrap.vault_id);
         let mut seen: HashMap<Digest, ()> = HashMap::new();
         for i in 0..self.sources.len() {
@@ -211,6 +224,21 @@ impl Archive {
                 };
                 self.reports[i].records += 1;
                 let digest = Digest::of(&bytes);
+                if let Some(k) = known {
+                    if let Some(rev) = k.revisions.get(&digest) {
+                        self.reports[i]
+                            .revisions
+                            .entry(rev.revision.number)
+                            .or_default()
+                            .push(digest);
+                        self.revisions.entry(digest).or_insert_with(|| rev.clone());
+                        continue;
+                    }
+                    if let Some(m) = k.manifests.get(&digest) {
+                        self.manifests.entry(digest).or_insert_with(|| m.clone());
+                        continue;
+                    }
+                }
                 if let Ok((_, t)) = record::peek(&bytes) {
                     if t == RecordType::Revision as u8 {
                         if let Ok(frame) = record::parse(&bytes) {
@@ -325,6 +353,34 @@ impl Archive {
             .filter(|n| upto.is_none_or(|u| n.number <= u))
             .map(|n| (&self.revisions[&n.digest], n.signer_caps));
         Catalog::replay(chain, &mut keys)
+    }
+
+    /// Replays the whole selected chain, on the catalog of a session that
+    /// already replayed it up to the revision with `digest`. The result is
+    /// the one of [`Archive::catalog`]; a chain that does not pass that
+    /// revision is replayed from the start.
+    pub fn catalog_after(
+        &self,
+        history: &History,
+        keyring: &KeyRing,
+        known: &Catalog,
+        digest: &Digest,
+    ) -> (Catalog, Option<ReplayStop>) {
+        let nodes = history.chain.iter().map(|&i| &history.nodes[i]);
+        let Some(at) = nodes
+            .clone()
+            .position(|n| n.digest == *digest && n.number == known.revision)
+        else {
+            return self.catalog(history, keyring, None);
+        };
+        let mut keys = CatalogKeys::new(keyring, &self.envelopes);
+        for n in nodes.clone().take(at + 1) {
+            keys.learn(&self.revisions[&n.digest]);
+        }
+        let rest = nodes
+            .skip(at + 1)
+            .map(|n| (&self.revisions[&n.digest], n.signer_caps));
+        known.clone().replay_on(rest, &mut keys)
     }
 
     /// Opens the manifest of a version and checks its signer: the device

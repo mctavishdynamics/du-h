@@ -6,7 +6,7 @@
   "description": "The browser client of the drive.",
   "scripts": {
     "check": "tsc --noEmit",
-    "build": "tsc --noEmit && vite build",
+    "build": "tsc --noEmit && vite build && node compress.mjs",
     "test": "node test/run.mjs"
   },
   "dependencies": {

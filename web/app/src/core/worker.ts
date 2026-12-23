@@ -406,33 +406,63 @@ async function readSegment(item: string, version: string, index: number, signal?
   }
 }
 
-const sidecars = new Map<string, Promise<Uint8Array>>();
-const fetches = new Slots(6);
-async function sidecar(item: string, version: string, role: string, signal: AbortSignal) {
-  let list = sidecars.get(version);
-  if (!list) {
-    list = (async () => {
-      await fetches.take();
-      try {
-        if (signal.aborted) throw new DOMException("aborted", "AbortError");
-        return await exchange(core.call({ op: "sidecarsRequest", id: item, version }), null, signal);
-      } finally {
-        fetches.give();
-      }
-    })();
-    sidecars.set(version, list);
-    list.catch(() => sidecars.delete(version));
+/** The encrypted previews that this browser keeps, by version and role. The
+ *  core verifies each one again when it opens it. */
+const SEALED = "sealed-previews";
+const SEALED_COUNT = 4000;
+const kept = "caches" in self ? caches.open(SEALED).catch(() => null) : Promise.resolve(null);
+let stored = 0;
+async function keep(name: string, bytes: Uint8Array) {
+  const c = await kept;
+  if (!c) return;
+  await c.put(name, new Response(bytes as BodyInit));
+  // The oldest go first; counting each time would cost more than it saves.
+  if (++stored % 200 === 1) {
+    const all = await c.keys();
+    for (const k of all.slice(0, Math.max(0, all.length - SEALED_COUNT))) await c.delete(k);
   }
-  const r = core.callWith({ op: "sidecarOpen", id: item, version, role }, await list);
+}
+
+const fetches = new Slots(12);
+async function sidecar(item: string, version: string, role: string, signal: AbortSignal) {
+  const name = `/sealed/${version}/${role}`;
+  const c = await kept;
+  const have = await c?.match(name).catch(() => undefined);
+  if (have) {
+    const r = core.callWith({ op: "sidecarOpen", id: item, version, role }, new Uint8Array(await have.arrayBuffer()));
+    if (r.ok.state === "ready") return r;
+    // Its maker lost the right to it, or the copy is damaged.
+    await c!.delete(name);
+  }
+  await fetches.take();
+  let list: Uint8Array;
+  try {
+    if (signal.aborted) throw new DOMException("aborted", "AbortError");
+    list = await exchange(core.call({ op: "sidecarsRequest", id: item, version, role }), null, signal);
+  } finally {
+    fetches.give();
+  }
+  const r = core.callWith({ op: "sidecarOpen", id: item, version, role }, list);
   // A pending preview is asked for again next time.
-  if (r.ok.state !== "ready") sidecars.delete(version);
-  if (sidecars.size > 400) sidecars.delete(sidecars.keys().next().value!);
+  if (r.ok.state === "ready") void keep(name, list).catch(() => {});
   return r;
+}
+
+/** Asks for the head beside the core, which works only when it moved. */
+async function refresh() {
+  const head = await exchange(core.call({ op: "headRequest" }), null);
+  const { ok } = core.callWith({ op: "headSame" }, head);
+  return ok.same ? { head: ok.head, changed: false } : core.call({ op: "refresh" });
+}
+
+async function coverage() {
+  const answer = await exchange(core.call({ op: "coverageRequest" }), null);
+  return JSON.parse(new TextDecoder().decode(answer));
 }
 
 /** The plan of the streaming copy of a video, when there is one. */
 async function copyPlan(item: string, version: string, signal: AbortSignal) {
-  const list = await exchange(core.call({ op: "sidecarsRequest", id: item, version }), null, signal);
+  const list = await exchange(core.call({ op: "sidecarsRequest", id: item, version, role: "proxy" }), null, signal);
   return { ok: core.callWith({ op: "proxyPlan", id: item, version }, list).ok };
 }
 
@@ -485,6 +515,8 @@ self.onmessage = async (event: MessageEvent<ToWorker>) => {
   switch (m.t) {
     case "call":
       return answer(m.id, async () => {
+        if (m.req.op === "refresh") return { ok: await refresh() };
+        if (m.req.op === "coverage") return { ok: await coverage() };
         const r = core.callWith(m.req, m.input ?? new Uint8Array(0));
         return { ok: r.ok, data: r.data };
       });

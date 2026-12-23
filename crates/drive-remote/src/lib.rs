@@ -7,7 +7,7 @@
 //! uncertain outcome is resolved by a status query of the operation or of
 //! the receipts, never by sending other content.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -142,6 +142,8 @@ pub struct RemoteStore {
     http: Arc<dyn Http>,
     device: Mutex<Option<DeviceKey>>,
     pub backoff: Backoff,
+    /// What this store read of its vault.
+    seen: Mutex<Option<Seen>>,
 }
 
 impl RemoteStore {
@@ -167,6 +169,7 @@ impl RemoteStore {
             http,
             device: Mutex::new(None),
             backoff: Backoff::default(),
+            seen: Mutex::new(None),
         }
     }
 
@@ -345,6 +348,93 @@ impl RemoteStore {
         .map_err(Failure::into_error)
     }
 
+    fn fetch_all(&self, vault: Id) -> Result<Seen> {
+        let none = Seen {
+            vault,
+            objects: BTreeMap::new(),
+            versions: HashMap::new(),
+            asked: HashSet::new(),
+            last: None,
+        };
+        self.fetch_on(none)?
+            .ok_or_else(|| ArchiveError::access("the history changed while it was read"))
+    }
+
+    /// Adds what came after `seen`. None when the service does not show the
+    /// last revision of `seen` any more.
+    fn fetch_on(&self, mut seen: Seen) -> Result<Option<Seen>> {
+        let vault = seen.vault;
+        let mut wanted: Vec<Digest> = Vec::new();
+        let mut from = seen.last.as_ref().map_or(1, |l| l.0);
+        let mut expected = seen.last.clone();
+        loop {
+            let page: wire::RevisionsPage = self
+                .retrying(|| {
+                    self.send(
+                        "GET",
+                        &Self::path(&format!("/vaults/{vault}/revisions?from={from}&limit=500")),
+                        &[],
+                    )
+                })
+                .map_err(Failure::into_error)?;
+            if let Some((n, d)) = expected.take() {
+                match page.revisions.first() {
+                    Some(r) if r.number == n && Digest::of(&r.bytes).hex() == d => {}
+                    _ => return Ok(None),
+                }
+            }
+            for r in page.revisions {
+                if let Ok(rev) = Revision::open(&r.bytes) {
+                    for d in rev.revision.manifest_digests {
+                        if seen.asked.insert(d) {
+                            wanted.push(d);
+                        }
+                    }
+                }
+                seen.last = Some((r.number, Digest::of(&r.bytes).hex()));
+                seen.objects.insert(r.key, Arc::new(r.bytes));
+            }
+            match page.next {
+                Some(n) => from = n,
+                None => break,
+            }
+        }
+        let mut bootstrap = !seen.objects.contains_key(&layout::bootstrap_key(&vault));
+        let mut chunks = wanted.chunks(500);
+        loop {
+            let chunk = chunks.next().unwrap_or_default();
+            if chunk.is_empty() && !bootstrap {
+                return Ok(Some(seen));
+            }
+            let req = wire::RecordsRequest {
+                bootstrap,
+                manifests: chunk.iter().map(Digest::hex).collect(),
+            };
+            bootstrap = false;
+            let records: wire::Records = self
+                .retrying(|| {
+                    self.json(
+                        "POST",
+                        &Self::path(&format!("/vaults/{vault}/records")),
+                        &req,
+                    )
+                })
+                .map_err(Failure::into_error)?;
+            if let Some(b) = records.bootstrap {
+                seen.objects.insert(b.key, Arc::new(b.bytes));
+            }
+            for m in records.manifests {
+                if let Ok(opened) = Manifest::open(&m.bytes) {
+                    for s in &opened.manifest.segments {
+                        seen.versions
+                            .insert(s.object_id, opened.manifest.version_id);
+                    }
+                }
+                seen.objects.insert(m.key, Arc::new(m.bytes));
+            }
+        }
+    }
+
     /// Waits until a committed operation is visible, up to `limit`. It
     /// returns the last state, so a caller can show Saving recovery record.
     pub fn wait_visible(&self, vault: Id, operation: Id, limit: Duration) -> Result<String> {
@@ -359,71 +449,23 @@ impl RemoteStore {
     }
 
     /// Every revision record and the bootstrap and manifests they need.
+    /// What this store read before is not asked for again: records never
+    /// change, and the last revision comes with every answer. When the
+    /// service no longer shows that one, everything is read again, so that
+    /// the session judges the whole history.
     fn fetch(&self, vault: Id) -> Result<RemoteSource> {
-        let mut objects: BTreeMap<String, Vec<u8>> = BTreeMap::new();
-        let mut digests: Vec<String> = Vec::new();
-        let mut from = 1u64;
-        loop {
-            let page: wire::RevisionsPage = self
-                .retrying(|| {
-                    self.send(
-                        "GET",
-                        &Self::path(&format!("/vaults/{vault}/revisions?from={from}&limit=500")),
-                        &[],
-                    )
-                })
-                .map_err(Failure::into_error)?;
-            for r in page.revisions {
-                if let Ok(rev) = Revision::open(&r.bytes) {
-                    for d in rev.revision.manifest_digests {
-                        if !digests.contains(&d.hex()) {
-                            digests.push(d.hex());
-                        }
-                    }
-                }
-                objects.insert(r.key, r.bytes);
-            }
-            match page.next {
-                Some(n) => from = n,
-                None => break,
-            }
-        }
-        let mut versions: HashMap<Id, Id> = HashMap::new();
-        let mut first = true;
-        for chunk in digests
-            .chunks(500)
-            .map(|c| c.to_vec())
-            .chain(std::iter::once(Vec::new()))
-        {
-            if chunk.is_empty() && !first {
-                break;
-            }
-            let req = wire::RecordsRequest {
-                bootstrap: first,
-                manifests: chunk,
-            };
-            first = false;
-            let records: wire::Records = self
-                .retrying(|| {
-                    self.json(
-                        "POST",
-                        &Self::path(&format!("/vaults/{vault}/records")),
-                        &req,
-                    )
-                })
-                .map_err(Failure::into_error)?;
-            if let Some(b) = records.bootstrap {
-                objects.insert(b.key, b.bytes);
-            }
-            for m in records.manifests {
-                if let Ok(opened) = Manifest::open(&m.bytes) {
-                    for s in &opened.manifest.segments {
-                        versions.insert(s.object_id, opened.manifest.version_id);
-                    }
-                }
-                objects.insert(m.key, m.bytes);
-            }
-        }
+        let before = self.seen.lock().expect("seen").clone();
+        let seen = match before.filter(|s| s.vault == vault) {
+            Some(s) => match self.fetch_on(s)? {
+                Some(s) => s,
+                None => self.fetch_all(vault)?,
+            },
+            None => self.fetch_all(vault)?,
+        };
+        *self.seen.lock().expect("seen") = Some(seen.clone());
+        let Seen {
+            objects, versions, ..
+        } = seen;
         Ok(RemoteSource {
             name: format!("{}/vaults/{vault}", self.base),
             vault,
@@ -441,6 +483,7 @@ impl RemoteStore {
                     }
                 })),
                 backoff: self.backoff,
+                seen: Mutex::new(None),
             },
         })
     }
@@ -550,6 +593,7 @@ impl Store for RemoteStore {
         let mut attempt = 0;
         loop {
             match self.json::<wire::CommitStatus>("POST", &path, &req) {
+                Ok(s) if s.state == "visible" => return Ok(()),
                 Ok(_) => break,
                 Err(e) if e.retryable() && attempt + 1 < self.backoff.attempts => {
                     // After a lost reply the status of the operation
@@ -808,17 +852,18 @@ impl RemoteStore {
         Ok(())
     }
 
-    pub fn sidecars(&self, vault: Id, version: Id) -> Result<Vec<Vec<u8>>> {
+    /// `role` asks for the ones of one output role only.
+    pub fn sidecars(&self, vault: Id, version: Id, role: Option<&str>) -> Result<Vec<Vec<u8>>> {
+        let path = Self::sidecars_path(vault, version, role);
         let s: wire::Sidecars = self
-            .retrying(|| {
-                self.send(
-                    "GET",
-                    &Self::path(&format!("/vaults/{vault}/sidecars?version={version}")),
-                    &[],
-                )
-            })
+            .retrying(|| self.send("GET", &path, &[]))
             .map_err(Failure::into_error)?;
         Ok(s.sidecars.into_iter().map(|s| s.record).collect())
+    }
+
+    pub fn sidecars_path(vault: Id, version: Id, role: Option<&str>) -> String {
+        let role = role.map_or(String::new(), |r| format!("&role={r}"));
+        Self::path(&format!("/vaults/{vault}/sidecars?version={version}{role}"))
     }
 
     pub fn sidecar_path(vault: Id, digest: &Digest) -> String {
@@ -1193,12 +1238,25 @@ impl RemoteStore {
     }
 }
 
+/// The records of one vault that a store read, by key.
+#[derive(Clone)]
+struct Seen {
+    vault: Id,
+    objects: BTreeMap<String, Arc<Vec<u8>>>,
+    /// The version of each object, for range reads.
+    versions: HashMap<Id, Id>,
+    /// The manifests that were asked for, also those that are purged.
+    asked: HashSet<Digest>,
+    /// The last revision, by number and digest.
+    last: Option<(u64, String)>,
+}
+
 /// The history of one vault as the service gave it, and its objects on
 /// request.
 pub struct RemoteSource {
     name: String,
     vault: Id,
-    objects: BTreeMap<String, Vec<u8>>,
+    objects: BTreeMap<String, Arc<Vec<u8>>>,
     /// The version of each object, for range reads.
     versions: HashMap<Id, Id>,
     store: RemoteStore,
@@ -1226,7 +1284,7 @@ impl Source for RemoteSource {
                     "object {key} is larger than {limit} bytes"
                 )));
             }
-            return Ok(Some(b.clone()));
+            return Ok(Some(b.to_vec()));
         }
         let prefix = format!("{}{}/", layout::OBJECTS_PREFIX, self.vault.hex());
         let Some(object) = key

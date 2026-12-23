@@ -212,14 +212,30 @@ impl Session {
     /// Opens the vault and verifies every revision from the last verified
     /// head to the head in the store.
     pub fn open(store: Arc<dyn Store>, state: DeviceState, clock: Clock) -> Result<Self> {
+        Self::open_after(store, state, clock, None)
+    }
+
+    /// Opens as [`Session::open`] does. What the session `before` verified
+    /// and replayed is not done again; every rule is still checked.
+    fn open_after(
+        store: Arc<dyn Store>,
+        state: DeviceState,
+        clock: Clock,
+        before: Option<&Session>,
+    ) -> Result<Self> {
         let keys = state.keys()?;
         let source = store.source()?;
         let trust_anchor: [u8; 32] = hex::decode(&state.trust_anchor)
             .ok()
             .and_then(|b| b.try_into().ok())
             .ok_or_else(|| ArchiveError::malformed("state trust anchor"))?;
-        let archive =
-            Archive::load(vec![source], state.vault(), &trust_anchor).map_err(|f| f.error)?;
+        let archive = Archive::load_after(
+            vec![source],
+            state.vault(),
+            &trust_anchor,
+            before.map(|b| &b.archive),
+        )
+        .map_err(|f| f.error)?;
         let history = archive.history(&BranchSelector::None);
         if history.unresolved_fork {
             return Err(ArchiveError::invalid(
@@ -250,7 +266,10 @@ impl Session {
             state.access_epoch,
             keys.scope_access.clone_identity(),
         ));
-        let (catalog, stop) = archive.catalog(&history, &keyring, None);
+        let (catalog, stop) = match before {
+            Some(b) => archive.catalog_after(&history, &keyring, &b.catalog, &b.head().1),
+            None => archive.catalog(&history, &keyring, None),
+        };
         if let Some(stop) = stop {
             return Err(stop.error.context(format!("revision {}", stop.revision)));
         }
@@ -526,7 +545,12 @@ impl Session {
         // On failure the session keeps the state it had, so that a caller
         // never saves a lost state.
         let (segment_bytes, window_bytes) = (self.segment_bytes, self.window_bytes);
-        let reopened = Session::open(self.store.clone(), self.state.clone(), self.clock)?;
+        let reopened = Session::open_after(
+            self.store.clone(),
+            self.state.clone(),
+            self.clock,
+            Some(self),
+        )?;
         *self = reopened;
         self.segment_bytes = segment_bytes;
         self.window_bytes = window_bytes;

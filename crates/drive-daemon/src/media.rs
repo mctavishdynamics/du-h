@@ -881,7 +881,7 @@ impl Daemon {
         // hold up browsing.
         let records = self
             .device_remote()?
-            .sidecars(vault, v.version_id)
+            .sidecars(vault, v.version_id, Some(role))
             .map_err(|e| e.message)?;
         let session = self.session_ref().lock().expect("session");
         let s = session.as_ref().ok_or("the device is locked")?;
