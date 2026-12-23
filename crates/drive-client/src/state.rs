@@ -22,6 +22,26 @@ pub enum RecoveryStatus {
     RecoveryReady,
 }
 
+/// The keys of the vault scope in one access epoch, in the text form.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EpochKeys {
+    pub access_epoch: u64,
+    pub scope_access: String,
+    pub catalog_key: String,
+}
+
+/// A replacement of the recovery key that has not finished.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct RecoveryChange {
+    /// The recovery epoch of the new key.
+    pub epoch: u64,
+    /// The new key. The device keeps it until the old one is retired.
+    pub identity: String,
+    pub created_at: u64,
+    /// The owner reopened the saved new kit.
+    pub tested: bool,
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub struct DeviceState {
     pub vault_id: String,
@@ -42,6 +62,16 @@ pub struct DeviceState {
     pub device_unwrap: String,
     pub scope_access: String,
     pub catalog_key: String,
+    /// The keys of the epochs before `access_epoch`, oldest first. A state
+    /// of an older client has none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub earlier_epochs: Vec<EpochKeys>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recovery_change: Option<RecoveryChange>,
+    /// The continuations of the history that this device verified, by the
+    /// digest of their revision.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub continuations: Vec<String>,
     pub last_head_number: u64,
     pub last_head_digest: String,
     pub last_verified_at: u64,
@@ -55,8 +85,11 @@ pub struct Keys {
     pub owner: Option<SigningKey>,
     pub device: SigningKey,
     pub device_unwrap: Identity,
+    /// The keys of the present access epoch, for everything new.
     pub scope_access: Identity,
     pub catalog: Identity,
+    /// The epochs before: number, scope access key and catalog key.
+    pub earlier: Vec<(u64, Identity, Identity)>,
 }
 
 impl DeviceState {
@@ -71,7 +104,44 @@ impl DeviceState {
             device_unwrap: Identity::parse(&self.device_unwrap)?,
             scope_access: Identity::parse(&self.scope_access)?,
             catalog: Identity::parse(&self.catalog_key)?,
+            earlier: self
+                .earlier_epochs
+                .iter()
+                .map(|e| {
+                    Ok((
+                        e.access_epoch,
+                        Identity::parse(&e.scope_access)?,
+                        Identity::parse(&e.catalog_key)?,
+                    ))
+                })
+                .collect::<Result<_, ArchiveError>>()?,
         })
+    }
+
+    /// The keys of every epoch, oldest first.
+    pub fn epochs(&self) -> Vec<EpochKeys> {
+        let mut all = self.earlier_epochs.clone();
+        all.push(EpochKeys {
+            access_epoch: self.access_epoch,
+            scope_access: self.scope_access.clone(),
+            catalog_key: self.catalog_key.clone(),
+        });
+        all
+    }
+
+    /// Adds the keys of an epoch. The highest epoch is the present one.
+    pub fn add_epoch(&mut self, keys: EpochKeys) {
+        let mut all = self.epochs();
+        if all.iter().any(|e| e.access_epoch == keys.access_epoch) {
+            return;
+        }
+        all.push(keys);
+        all.sort_by_key(|e| e.access_epoch);
+        let last = all.pop().expect("one epoch at least");
+        self.access_epoch = last.access_epoch;
+        self.scope_access = last.scope_access;
+        self.catalog_key = last.catalog_key;
+        self.earlier_epochs = all;
     }
 
     pub fn vault(&self) -> Id {

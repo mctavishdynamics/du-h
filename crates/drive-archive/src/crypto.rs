@@ -171,17 +171,19 @@ pub fn open(
     read_bounded(&mut reader, limit)
 }
 
+/// The scrypt cost (log N) of everything that a passphrase protects. It is
+/// fixed: a cost measured on the machine falls when the machine is busy.
+pub const PASSPHRASE_WORK_FACTOR: u8 = 18;
+
 /// Encrypts with a passphrase, for the recovery kit and the local device
-/// state.
+/// state, at the cost of [`PASSPHRASE_WORK_FACTOR`]. Only tests give another.
 pub fn seal_passphrase(
     plaintext: &[u8],
     passphrase: SecretString,
     work_factor: Option<u8>,
 ) -> Vec<u8> {
     let mut recipient = age::scrypt::Recipient::new(passphrase);
-    if let Some(log_n) = work_factor {
-        recipient.set_work_factor(log_n);
-    }
+    recipient.set_work_factor(work_factor.unwrap_or(PASSPHRASE_WORK_FACTOR));
     let encryptor =
         age::Encryptor::with_recipients(std::iter::once(&recipient as &dyn age::Recipient))
             .expect("one scrypt recipient");

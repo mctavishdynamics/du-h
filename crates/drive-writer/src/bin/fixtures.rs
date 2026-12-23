@@ -69,6 +69,7 @@ fn main() -> Result<()> {
     hostile_cases(&out, &mut cases)?;
     kit_cases(&out, &base, &mut cases)?;
     snapshot_cases(&out, &base, &mut cases)?;
+    keys_cases(&out, &mut cases)?;
     known_answers(&out)?;
     later_cases(&out, &mut cases)?;
 
@@ -89,12 +90,16 @@ fn main() -> Result<()> {
     Ok(())
 }
 
-/// Adds the cases that the manifest lacks.
+/// Adds the cases that the manifest lacks. The other archives, whose keys
+/// are random, stay as they are.
 fn add(out: &Path) -> Result<()> {
     let path = out.join("manifest.json");
     let mut manifest: Value = serde_json::from_slice(&fs::read(&path)?)?;
     let mut cases = manifest["cases"].as_array().ok_or("no cases")?.clone();
     let before = cases.len();
+    if !cases.iter().any(|c| c["name"] == "keys-new-kit") {
+        keys_cases(out, &mut cases)?;
+    }
     later_cases(out, &mut cases)?;
     println!("added {} cases to {}", cases.len() - before, out.display());
     manifest["cases"] = json!(cases);
@@ -1004,6 +1009,77 @@ fn snapshot_cases(out: &Path, base: &Base, cases: &mut Vec<Value>) -> Result<()>
 
 fn vault_of(s: &Session) -> Id {
     s.state.vault()
+}
+
+/// Two access epochs, then a second recovery key that supplementary
+/// envelopes (record type 7) carry back over the history, then a third
+/// epoch without the first recovery key.
+fn keys_cases(out: &Path, cases: &mut Vec<Value>) -> Result<()> {
+    let dir = out.join("archives/keys");
+    fs::create_dir_all(&dir)?;
+    let store = dir.join("store");
+    let created = create_vault(&store, "keys writer")?;
+    write_kit(&dir, &created.kit)?;
+    let mut s = session(&store, created.state)?;
+    let root = s.state.root();
+    let mut files = BTreeMap::new();
+    let mut add = |s: &mut Session, name: &str| -> Result<()> {
+        let data = format!("content of {name}\n").into_bytes();
+        create_file(s, root, name.as_bytes(), &data, 1_700_000_000)?;
+        files.insert(name.to_string(), json!(b3(&data)));
+        Ok(())
+    };
+    // The removal of a device starts the second epoch.
+    let device = Id::random();
+    let grant = Grant {
+        vault_id: s.state.vault(),
+        grant_id: Id::random(),
+        device_id: device,
+        device_signing_key: SigningKey::generate().public(),
+        device_unwrap_recipient: drive_archive::crypto::Identity::generate()
+            .recipient()
+            .text(),
+        scope_id: s.state.scope(),
+        capabilities: caps::READ,
+        access_epoch: 1,
+        expiry_revision: 0,
+        expiry_time: 0,
+        label: Vec::new(),
+    };
+    s.commit_authority(vec![AuthorityChange::Grant(grant)])?;
+    add(&mut s, "epoch 1.txt")?;
+    s.revoke_device(device)?;
+    add(&mut s, "epoch 2.txt")?;
+    let kit = s.begin_recovery_change(Vec::new())?;
+    fs::write(dir.join("new.kit"), kit.render(None, None))?;
+    s.test_recovery_kit(&kit)?;
+    while s.continue_recovery_change(100)?.outstanding > 0 {}
+    s.finish_recovery_change(None)?;
+    add(&mut s, "epoch 3.txt")?;
+
+    let args = |kit: &'static str| {
+        vec![
+            "--key-file",
+            kit,
+            "--source",
+            "archives/keys/store",
+            "--output",
+            "{output}",
+        ]
+    };
+    let mut c = case("keys-new-kit", "restore", args("archives/keys/new.kit"), 0);
+    let mut old = case(
+        "keys-retired-kit",
+        "restore",
+        args("archives/keys/vault.kit"),
+        10,
+    );
+    old["description"] = json!("The kit of a retired recovery key does not open the epoch that started without it, and the reader says so.");
+    c["description"] = json!("Three access epochs. The kit of the second recovery key opens the versions and catalog keys from before it through supplementary envelopes.");
+    c["expect"]["files"] = json!(files);
+    cases.push(c);
+    cases.push(old);
+    Ok(())
 }
 
 fn names_cases(out: &Path, cases: &mut Vec<Value>) -> Result<()> {

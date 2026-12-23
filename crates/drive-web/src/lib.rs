@@ -38,7 +38,7 @@ type Result<T> = std::result::Result<T, ArchiveError>;
 
 /// The scrypt work factor of passphrases when the page names none. The
 /// browser cannot time scrypt without a page timer, so it is fixed.
-const DEFAULT_WORK_FACTOR: u8 = 18;
+const DEFAULT_WORK_FACTOR: u8 = crypto::PASSPHRASE_WORK_FACTOR;
 
 struct Web {
     /// The store of a vault without a service.
@@ -151,6 +151,47 @@ fn route(
                 if let (Some(_), Some(s)) = (opt_text(req, "kit"), web.session.as_ref()) {
                     web.kit = kept_kit(s, &bytes(req, "kit")?).ok();
                 }
+                let vault = web.session.as_ref().map(|s| s.state.vault_id.clone());
+                m.web = Some(web);
+                return Ok(json!({ "vaultId": vault }));
+            }
+            // What the owner has to decide on a history that forks or lost
+            // its end, and the decision. The device is the open one, or the
+            // one of the sealed state and head mark, as for openVault.
+            "history" | "resolveHistory" => {
+                let open = m.web.as_ref().and_then(|w| w.session.as_ref());
+                let state = match (opt_text(req, "state"), open) {
+                    (Some(_), _) => {
+                        let pass = secret(req, "passphrase").ok_or_else(|| {
+                            ArchiveError::invalid("the request needs a passphrase")
+                        })?;
+                        let mut state = DeviceState::unseal(&bytes(req, "state")?, pass)?;
+                        if !input.is_empty() {
+                            connected::apply_head_mark(&mut state, input)?;
+                        }
+                        state
+                    }
+                    (None, Some(s)) => s.state.clone(),
+                    (None, None) => {
+                        return Err(ArchiveError::invalid("the request needs the device state"))
+                    }
+                };
+                let store = drive_remote::VaultStore {
+                    remote: c.device_remote(state.device(), &state.keys()?.device.seed()),
+                    vault: state.vault(),
+                };
+                if op == "history" {
+                    return drive_client::resolve::overview(&store, &state);
+                }
+                let s = drive_client::resolve::resolve_history(
+                    Arc::new(store),
+                    state,
+                    clock,
+                    drive_archive::Digest::parse_hex(text(req, "keep")?)?,
+                    drive_client::resolve::Head::of(&req["lost"])?,
+                    text(req, "confirm")?,
+                )?;
+                let web = attach(s.state.clone(), None, c)?;
                 let vault = web.session.as_ref().map(|s| s.state.vault_id.clone());
                 m.web = Some(web);
                 return Ok(json!({ "vaultId": vault }));
@@ -384,6 +425,62 @@ fn dispatch(web: &mut Option<Web>, req: &Value, clock: Clock) -> Result<Value> {
             // A protected kit stays protected, with the same passphrase.
             let pass = if protected { pass() } else { None };
             Ok(json!({ "kit": kit.render(pass, work_factor(req)) }))
+        }
+        // -- A new recovery key, step by step. Each step can be repeated, and
+        // the page keeps the device state after each.
+        "recoveryKey" => session(web)?.recovery_overview(),
+        "beginRecoveryKey" => {
+            let locations = req["locations"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|l| l.as_str().map(str::to_string))
+                .collect();
+            let kit = session(web)?.begin_recovery_change(locations)?;
+            Ok(json!({
+                "text": kit.render(secret(req, "passphrase"), work_factor(req)),
+                "epoch": kit.recovery_epoch,
+            }))
+        }
+        "testRecoveryKey" => {
+            let kit = parse_kit(text(req, "kit")?, secret(req, "passphrase"))?;
+            session(web)?.test_recovery_kit(&kit)?;
+            Ok(json!({ "tested": true }))
+        }
+        "continueRecoveryKey" => {
+            let s = session(web)?;
+            s.reload()?;
+            let c = s.continue_recovery_change(req["limit"].as_u64().unwrap_or(50) as usize)?;
+            Ok(json!({ "covered": c.covered, "outstanding": c.outstanding }))
+        }
+        "finishRecoveryKey" => {
+            let kit = match opt_text(req, "kit") {
+                Some(k) => Some(parse_kit(k, secret(req, "passphrase"))?),
+                None => None,
+            };
+            session(web)?.finish_recovery_change(kit)?;
+            if let Some(w) = web.as_mut() {
+                w.kit = None;
+            }
+            Ok(json!({ "status": "recovery-ready" }))
+        }
+        "cancelRecoveryKey" => {
+            session(web)?.cancel_recovery_change()?;
+            Ok(json!({}))
+        }
+        // Whether a passphrase opens the stored state of this device, before
+        // the state is sealed with another one.
+        "checkPassphrase" => {
+            let pass = secret(req, "passphrase")
+                .ok_or_else(|| ArchiveError::invalid("the request needs a passphrase"))?;
+            let state = DeviceState::unseal(&bytes(req, "state")?, pass)?;
+            let s = session(web)?;
+            if state.vault_id != s.state.vault_id || state.device_id != s.state.device_id {
+                return Err(ArchiveError::invalid(
+                    "the stored state is of another device",
+                ));
+            }
+            Ok(json!({}))
         }
         "sealState" => {
             let s = session(web)?;

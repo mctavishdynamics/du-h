@@ -147,16 +147,21 @@ pub fn proxy_for(name: &[u8], content_type: &str) -> Option<Recipe> {
 }
 
 impl Session {
-    /// The key ring of this device: its scope access key.
+    /// The key ring of this device: its scope access keys.
     pub fn device_keyring(&self) -> KeyRing {
-        KeyRing {
-            recovery: Vec::new(),
-            scope_access: vec![(
-                self.state.scope(),
-                self.state.access_epoch,
-                self.keys.scope_access.clone_identity(),
-            )],
+        crate::session::keyring(&self.state, &self.keys)
+    }
+
+    /// Opens a sidecar, which can be from an earlier access epoch.
+    fn sidecar_content(&self, sidecar: &Sidecar) -> Result<SidecarContent> {
+        let mut last = Err(ArchiveError::wrong_key("no key opens the derivative"));
+        for key in self.scope_identities() {
+            last = sidecar.content(key);
+            if last.is_ok() {
+                break;
+            }
         }
+        last
     }
 
     /// Reads every byte of a version, checking every segment and the
@@ -286,7 +291,7 @@ impl Session {
             .filter(|o| o.sidecar.role == role && !o.sidecar.provisional)
             .max_by_key(|o| (o.sidecar.recipe_version, o.sidecar.created_at))
             .and_then(|o| {
-                let c = o.sidecar.content(&self.keys.scope_access).ok()?;
+                let c = self.sidecar_content(&o.sidecar).ok()?;
                 Some((o, c))
             })
     }
@@ -325,7 +330,7 @@ impl Session {
         if o.sidecar.role != PROXY_PIECE {
             return Err(ArchiveError::invalid("the record is no proxy piece"));
         }
-        let c = o.sidecar.content(&self.keys.scope_access)?;
+        let c = self.sidecar_content(&o.sidecar)?;
         if c.payload.len() as u64 != *length {
             return Err(ArchiveError::auth("a proxy piece has another length"));
         }

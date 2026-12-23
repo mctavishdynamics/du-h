@@ -326,7 +326,14 @@ pub fn router(state: SharedState) -> Router {
             post(devices::decide_pairing),
         )
         .route("/vaults/{vault}/pairings", get(devices::list_pairings))
-        .route("/vaults/{vault}/envelopes", get(devices::get_envelopes))
+        .route(
+            "/vaults/{vault}/key-envelopes",
+            get(records::get_key_envelopes),
+        )
+        .route(
+            "/vaults/{vault}/envelopes",
+            get(devices::get_envelopes).post(devices::put_envelopes),
+        )
         .route("/vaults/{vault}/devices", get(devices::list_devices))
         .route("/uploads/{session}/receipts", get(transfer::query_receipts))
         .route("/uploads/{session}/manifest", post(transfer::put_manifest))

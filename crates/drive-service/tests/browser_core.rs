@@ -10,6 +10,7 @@ use std::io::Read;
 
 use base64::Engine;
 use common::*;
+use drive_archive::kit::{Kit, KitFile};
 use serde_json::{json, Value};
 
 fn try_call(req: Value, input: &[u8]) -> Result<(Value, Vec<u8>), String> {
@@ -428,4 +429,182 @@ fn a_browser_uses_a_vault_behind_the_service() {
         &mark,
     )
     .unwrap();
+}
+
+/// Another page: the calls of one thread, one at a time.
+struct Page(std::sync::mpsc::Sender<Ask>, std::thread::JoinHandle<()>);
+type Answer = Result<(Value, Vec<u8>), String>;
+type Ask = (Value, Vec<u8>, std::sync::mpsc::Sender<Answer>);
+
+impl Page {
+    fn new() -> Self {
+        let (tx, rx) = std::sync::mpsc::channel::<Ask>();
+        let run = std::thread::spawn(move || {
+            for (req, input, back) in rx {
+                back.send(try_call(req, &input)).unwrap();
+            }
+        });
+        Self(tx, run)
+    }
+    fn ask(&self, req: Value, input: &[u8]) -> Answer {
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.0.send((req, input.to_vec(), tx)).unwrap();
+        rx.recv().unwrap()
+    }
+    fn call(&self, req: Value) -> Value {
+        self.ask(req.clone(), &[])
+            .unwrap_or_else(|e| panic!("{req}: {e}"))
+            .0
+    }
+    fn close(self) {
+        drop(self.0);
+        self.1.join().unwrap();
+    }
+}
+
+#[test]
+fn what_another_device_did_meanwhile_never_loses_a_file() {
+    let Some(w) = World::new() else {
+        eprintln!("skipped: DRIVE_TEST_DATABASE_URL is not set");
+        return;
+    };
+    let connect = json!({"op": "connect", "base": w.service.url, "token": w.idp.token("owner")});
+    call(connect.clone());
+    call(json!({"op": "createVault", "label": "one"}));
+    let root = call(json!({"op": "vault"}))["root"].clone();
+    let folder = |name: &str| call(json!({"op": "newFolder", "name": name}))["id"].clone();
+    let (purged, trashed, kept) = (folder("purged"), folder("trashed"), folder("kept"));
+    let file = upload(root.as_str().unwrap(), "a.txt", b"restored", "ask").unwrap()["id"].clone();
+    call(json!({"op": "trashItem", "id": file}));
+    let state =
+        call(json!({"op": "sealState", "passphrase": "unlock", "workFactor": 10}))["state"].clone();
+    let other = Page::new();
+    other.call(connect);
+    other.call(json!({"op": "openVault", "state": state, "passphrase": "unlock"}));
+
+    // A restores, and B still shows the old trash.
+    other.call(json!({"op": "untrashItem", "id": file}));
+    let e = try_call(json!({"op": "purgeItem", "id": file}), &[]).unwrap_err();
+    assert!(e.contains("restored"), "{e}");
+    assert_eq!(read(file.as_str().unwrap(), None), b"restored");
+
+    // The folder of an upload is purged, or goes to the trash, before the
+    // upload ends.
+    for (dest, gone) in [(&purged, true), (&trashed, false)] {
+        call(json!({"op": "refresh"}));
+        let u = call(
+            json!({"op": "uploadStart", "id": dest, "name": "late.txt", "size": 4, "mtimeMs": 0}),
+        );
+        let id = u["upload"].as_str().unwrap().to_string();
+        seal_and_send(&id, 0, b"late");
+        other.call(json!({"op": "refresh"}));
+        other.call(json!({"op": "trashItem", "id": dest}));
+        if gone {
+            other.call(json!({"op": "purgeItem", "id": dest}));
+        }
+        let head = other.call(json!({"op": "vault"}))["head"].clone();
+        for _ in 0..2 {
+            let e = try_call(json!({"op": "uploadFinish", "upload": id}), &[]).unwrap_err();
+            assert!(e.starts_with("missing destination"), "{e}");
+        }
+        assert_eq!(call(json!({"op": "refresh"}))["head"], head);
+        // Another folder takes it, and nothing is sent again.
+        let done = call(
+            json!({"op": "uploadFinish", "upload": id, "folder": kept, "collision": "keepBoth"}),
+        );
+        assert_eq!(read(done["id"].as_str().unwrap(), None), b"late");
+        let into = json!({"op": "uploadStart", "id": dest, "name": "x", "size": 1, "mtimeMs": 0});
+        assert!(try_call(into, &[]).is_err());
+    }
+    assert_eq!(
+        names(&call(json!({"op": "folder", "id": kept}))),
+        ["late (2).txt", "late.txt"]
+    );
+    other.close();
+}
+
+#[test]
+fn a_second_owner_page_takes_over_and_replaces_the_recovery_key() {
+    let Some(w) = World::new() else {
+        eprintln!("skipped: DRIVE_TEST_DATABASE_URL is not set");
+        return;
+    };
+    let connect = json!({"op": "connect", "base": w.service.url, "token": w.idp.token("owner")});
+    call(connect.clone());
+    call(json!({"op": "createVault", "label": "one"}));
+    let first = call(json!({"op": "vault"}));
+    assert_eq!(first["ownerDevices"], 1);
+    let root = first["root"].as_str().unwrap().to_string();
+    upload(&root, "a.txt", b"first", "ask").unwrap();
+
+    let b = Page::new();
+    b.call(connect.clone());
+    let asked = b.call(json!({"op": "pair", "label": "two", "owner": true}));
+    call(
+        json!({"op": "approvePairing", "request": asked["request"], "label": "two",
+                "code": asked["fingerprint"], "owner": true}),
+    );
+    assert_eq!(b.call(json!({"op": "pairStatus"}))["state"], "paired");
+    let state = b.call(json!({"op": "sealState", "passphrase": "unlock", "workFactor": 10}))
+        ["state"]
+        .clone();
+    assert_eq!(b.call(json!({"op": "vault"}))["ownerDevices"], 2);
+
+    // The second page removes the first. What it learned since its state
+    // was sealed is in the head mark, without the passphrase.
+    let me = call(json!({"op": "status"}))["deviceId"].clone();
+    b.call(json!({"op": "revokeDevice", "device": me}));
+    let mark = |p: &Page| p.ask(json!({"op": "sealHead"}), &[]).unwrap().1;
+    let first_mark = mark(&b);
+    b.close();
+    let open = |state: &Value, mark: &[u8]| {
+        let p = Page::new();
+        p.call(connect.clone());
+        let req = json!({"op": "openVault", "state": state, "passphrase": "unlock"});
+        p.ask(req, mark).unwrap();
+        p
+    };
+    let c = open(&state, &first_mark);
+    let mut other = first_mark.clone();
+    *other.last_mut().unwrap() ^= 1;
+    let p = Page::new();
+    p.call(connect.clone());
+    let req = json!({"op": "openVault", "state": state, "passphrase": "unlock"});
+    assert!(p.ask(req, &other).is_err());
+    assert!(try_call(json!({"op": "refresh"}), &[]).is_err());
+
+    // The passphrase of the stored state, before it is replaced.
+    let check = |pass: &str| {
+        c.ask(
+            json!({"op": "checkPassphrase", "state": state, "passphrase": pass}),
+            &[],
+        )
+    };
+    assert!(check("wrong").is_err());
+    check("unlock").unwrap();
+
+    // A new recovery key, with a page that closes half-way.
+    assert_eq!(c.call(json!({"op": "recoveryKey"}))["step"], "none");
+    let kit = c.call(json!({"op": "beginRecoveryKey", "locations": []}))["text"].clone();
+    assert!(c.ask(json!({"op": "continueRecoveryKey"}), &[]).is_err());
+    c.call(json!({"op": "testRecoveryKey", "kit": kit}));
+    let r = c.call(json!({"op": "continueRecoveryKey", "limit": 1}));
+    assert!(r["outstanding"].as_u64().unwrap() > 0, "{r}");
+    let later = mark(&c);
+    c.close();
+    let d = open(&state, &later);
+    assert_eq!(d.call(json!({"op": "recoveryKey"}))["step"], "cover");
+    while d.call(json!({"op": "continueRecoveryKey"}))["outstanding"] != 0 {}
+    d.call(json!({"op": "finishRecoveryKey"}));
+    let r = d.call(json!({"op": "recoveryKey"}));
+    assert_eq!((&r["step"], &r["outstanding"]), (&"none".into(), &0.into()));
+    assert_eq!(d.call(json!({"op": "vault"}))["recovery"], "recovery-ready");
+    let shown = d.call(json!({"op": "folder", "id": root}));
+    assert_eq!(names(&shown), ["a.txt"]);
+    assert_eq!(d.call(json!({"op": "history"}))["kind"], "none");
+    let saved = match Kit::parse(kit.as_str().unwrap()).unwrap() {
+        KitFile::Open(k) => k,
+        KitFile::Protected(_) => panic!("protected"),
+    };
+    assert_eq!(restore_from_root(&w, &saved, "a.txt"), b"first");
 }

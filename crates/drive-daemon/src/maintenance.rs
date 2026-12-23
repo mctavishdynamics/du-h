@@ -5,6 +5,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use drive_archive::catalog::NodeKind;
 use drive_archive::model::{OpKind, Operation, SegmentRef};
 use drive_archive::{layout, Id};
 use drive_client::Session;
@@ -67,14 +68,37 @@ fn expired_trash(s: &Session, now: u64) -> Vec<Id> {
 }
 
 impl Daemon {
-    /// Purges a node with its history, or one version committed at a
-    /// revision. It needs manage and is one signed revision.
-    pub fn purge(&self, path: &str, version: Option<u64>) -> Result<Value, String> {
+    /// Purges an item of the trash with its history, or one version
+    /// committed at a revision. An item that is not in the trash is purged
+    /// only when `live` asks for it. It needs manage and is one signed
+    /// revision.
+    pub fn purge(&self, path: &str, version: Option<u64>, live: bool) -> Result<Value, String> {
         self.owner_session(|s, _| {
-            let id = s
-                .resolve(path)
-                .or_else(|_| s.resolve_trashed(path))
-                .map_err(|e| e.message)?;
+            let found = if live {
+                s.resolve(path)
+            } else if version.is_some() {
+                s.resolve_trashed(path).or_else(|_| s.resolve(path))
+            } else {
+                s.resolve_trashed(path).map_err(|e| {
+                    if s.resolve(path).is_ok() {
+                        e.context("it is not deleted; to purge the item that is in use, add --live")
+                    } else {
+                        e
+                    }
+                })
+            };
+            let id = found.map_err(|e| e.message)?;
+            let node = &s.catalog.nodes[&id];
+            let kind = if node.kind == NodeKind::Folder {
+                "folder"
+            } else {
+                "file"
+            };
+            let place = if s.catalog.in_trash(id) {
+                "trash"
+            } else {
+                "live"
+            };
             let mut op = Operation::new(OpKind::Purge, id);
             if let Some(rev) = version {
                 let v = s.catalog.nodes[&id]
@@ -85,7 +109,7 @@ impl Daemon {
                 op.version_id = Some(v.version_id);
             }
             s.commit(vec![op], &[]).map_err(|e| e.message)?;
-            Ok(json!({ "revision": s.head().0 }))
+            Ok(json!({ "revision": s.head().0, "path": path, "kind": kind, "was": place }))
         })
     }
 

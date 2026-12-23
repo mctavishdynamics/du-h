@@ -734,6 +734,43 @@
     {
       "args": [
         "--key-file",
+        "archives/keys/new.kit",
+        "--source",
+        "archives/keys/store",
+        "--output",
+        "{output}"
+      ],
+      "command": "restore",
+      "description": "Three access epochs. The kit of the second recovery key opens the versions and catalog keys from before it through supplementary envelopes.",
+      "expect": {
+        "exit": 0,
+        "files": {
+          "epoch 1.txt": "ec855b12c603927195019b8b85df949fff8ff468047bafb7d4ca59b9d533cb70",
+          "epoch 2.txt": "09e13f4064bfe62eb59a8ba99b2175e7c2e60e449bb9306156160fdda4faddd0",
+          "epoch 3.txt": "2a23c97ad85aa41a69d2646c94adfbadac2e48e8847f477426f6b58e4836859a"
+        }
+      },
+      "name": "keys-new-kit"
+    },
+    {
+      "args": [
+        "--key-file",
+        "archives/keys/vault.kit",
+        "--source",
+        "archives/keys/store",
+        "--output",
+        "{output}"
+      ],
+      "command": "restore",
+      "description": "The kit of a retired recovery key does not open the epoch that started without it, and the reader says so.",
+      "expect": {
+        "exit": 10
+      },
+      "name": "keys-retired-kit"
+    },
+    {
+      "args": [
+        "--key-file",
         "archives/history/vault.kit",
         "--source",
         "archives/damage-head-signature/store"

@@ -9,11 +9,13 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use drive_archive::encoding::MAX_RECORD_BYTES;
 use drive_archive::model::{
-    caps, Checkpoint, Manifest, OpenedManifest, OpenedRevision, Revision, Sidecar, Snapshot,
+    caps, Checkpoint, KeyEnvelopeRecord, Manifest, OpenedManifest, OpenedRevision, Revision,
+    Sidecar, Snapshot,
 };
 use drive_archive::record::{self, RecordType};
 use drive_archive::{layout, Digest, Id};
 
+use crate::records::owns_key;
 use crate::storage::StorageAdapter;
 use crate::vaults::VaultIndex;
 use crate::AppState;
@@ -34,7 +36,7 @@ fn e(x: impl std::fmt::Display) -> String {
 struct Found {
     revisions: BTreeMap<Digest, (OpenedRevision, Vec<u8>, String)>,
     manifests: BTreeMap<Digest, (OpenedManifest, u64, String)>,
-    /// Snapshots and checkpoints.
+    /// Snapshots, checkpoints and key envelopes.
     extra: BTreeMap<Digest, (Vec<u8>, String)>,
 }
 
@@ -206,7 +208,7 @@ async fn look(root: &dyn StorageAdapter, vault: Id, key: String, found: &mut Fou
                 }
             }
         }
-        RecordType::Snapshot | RecordType::Checkpoint => {
+        RecordType::Snapshot | RecordType::Checkpoint | RecordType::Envelope => {
             let digest = Digest::of(&bytes);
             found.extra.entry(digest).or_insert((bytes.to_vec(), key));
         }
@@ -425,6 +427,21 @@ async fn adopt_extra(state: &AppState, vault: Id, index: &VaultIndex, found: &Fo
                 r.digest,
                 r.signer_device,
                 c.signer_key,
+            )
+        } else if let Ok((r, signer)) = KeyEnvelopeRecord::open(bytes) {
+            if !owns_key(state, vault, &r.owner_digest)
+                .await
+                .map_err(|x| format!("{x:?}"))?
+            {
+                continue;
+            }
+            (
+                "envelope",
+                r.vault_id,
+                index.accepted_number,
+                index.accepted_digest,
+                r.signer_device,
+                signer,
             )
         } else {
             continue;

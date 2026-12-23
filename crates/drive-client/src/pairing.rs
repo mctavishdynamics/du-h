@@ -13,12 +13,13 @@
 use std::sync::Arc;
 
 use drive_archive::archive::Archive;
-use drive_archive::catalog::KeyRing;
 use drive_archive::crypto::{self, Identity, Recipient, SigningKey};
 use drive_archive::history::BranchSelector;
-use drive_archive::model::{caps, AuthorityChange, Grant, RecipientKind, FLAG_SYSTEM};
+use drive_archive::model::{caps, AuthorityChange, Grant, FLAG_SYSTEM};
 use drive_archive::{ArchiveError, Id};
 
+use crate::epochs::{self, DeviceKeys};
+use crate::session::keyring;
 use crate::state::{DeviceState, RecoveryStatus};
 use crate::store::Store;
 use crate::{Clock, Result, Session, SYSTEM_FOLDER_NAME};
@@ -27,8 +28,9 @@ use crate::{Clock, Result, Session, SYSTEM_FOLDER_NAME};
 pub const REQUEST_LIFETIME_MINUTES: u64 = 10;
 /// The characters of a fingerprint.
 pub const FINGERPRINT_CHARACTERS: usize = 20;
-/// The capabilities that pairing can give in v1. Manage stays with owner
-/// devices.
+/// The capabilities that a pairing gives by default. An owner device gives
+/// manage only by an explicit choice, to a device that asked for it, and
+/// always together with every other capability.
 pub const PAIRABLE: u64 = caps::READ | caps::CONTRIBUTE | caps::DERIVE | caps::VERIFY;
 
 const BASE32: &[u8; 32] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
@@ -105,6 +107,17 @@ impl PairingKeys {
         }
     }
 
+    /// The keys of a device that is enrolled already and asks to become an
+    /// owner device.
+    pub fn of(state: &DeviceState) -> Result<Self> {
+        let keys = state.keys()?;
+        Ok(Self {
+            device_id: state.device(),
+            signing: keys.device,
+            unwrap: keys.device_unwrap,
+        })
+    }
+
     pub fn unwrap_recipient(&self) -> String {
         self.unwrap.recipient().text()
     }
@@ -127,15 +140,18 @@ pub struct PairingRequest {
 pub struct Approval {
     pub grant_id: Id,
     pub access_epoch: u64,
-    /// The scope access key, sealed for the unwrap key of the new device.
+    /// The scope access keys and, for an owner device, the owner signing
+    /// key, sealed for the unwrap key of the new device.
     pub envelope: Vec<u8>,
 }
 
 impl Session {
     /// Approves a pairing request when the fingerprint that the owner typed
     /// matches the one this device computes from the request and the pinned
-    /// trust anchor. It signs the grant in a catalog revision and wraps only
-    /// the scope access key for the new device.
+    /// trust anchor. It signs the grant in a catalog revision and wraps the
+    /// scope access keys for the new device; the new device needs those of
+    /// every epoch to read the history. A device that gets manage becomes an
+    /// owner device, and gets the owner signing key too.
     pub fn approve_pairing(
         &mut self,
         request: &PairingRequest,
@@ -161,9 +177,10 @@ impl Session {
                 "pairing failed: the codes did not match; the device was not approved",
             ));
         }
-        if capabilities & !PAIRABLE != 0 {
+        let owns = capabilities & caps::MANAGE != 0;
+        if owns && capabilities != caps::ALL {
             return Err(ArchiveError::invalid(
-                "pairing gives read, contribute, derive and verify; manage stays with owner devices",
+                "an owner device holds every capability, not manage alone",
             ));
         }
         if capabilities & !request.capabilities != 0 {
@@ -190,41 +207,94 @@ impl Session {
             label: crypto::seal(label.as_bytes(), &[&self.keys.catalog.recipient()]),
         };
         self.commit_authority(vec![AuthorityChange::Grant(grant)])?;
+        let owner = self.keys.owner.as_ref().filter(|_| owns);
         Ok(Approval {
             grant_id,
             access_epoch: self.state.access_epoch,
-            envelope: crypto::seal(&self.keys.scope_access.secret_bytes(), &[&recipient]),
+            envelope: self.device_keys(owner).seal(&recipient),
         })
     }
 
-    /// Revokes every current grant of `device` in one revision.
+    /// Revokes every current grant of `device` and starts a new access epoch
+    /// in the same revision, so that the device opens nothing that is written
+    /// from there on. An owner device also held the owner signing key, with
+    /// which it could give itself a new grant, so its removal replaces that
+    /// key too.
     pub fn revoke_device(&mut self, device: Id) -> Result<usize> {
-        let state = self
-            .history
-            .head()
-            .map(|h| h.state.clone())
-            .ok_or_else(|| ArchiveError::invalid("no verified head"))?;
-        let changes: Vec<AuthorityChange> = state
-            .grants
-            .values()
-            .filter(|g| g.grant.device_id == device && g.revoked_at.is_none())
-            .map(|g| AuthorityChange::Revocation {
-                vault_id: self.state.vault(),
-                grant_id: g.grant.grant_id,
-            })
-            .collect();
-        if changes.is_empty() {
-            return Err(ArchiveError::missing("the device holds no current grant"));
-        }
         if device == self.state.device() {
             return Err(ArchiveError::invalid("a device does not revoke itself"));
         }
-        let n = changes.len();
-        self.commit_authority(changes)?;
-        Ok(n)
+        let mut attempt = 0;
+        let mut count = 0;
+        loop {
+            let (changes, owned) = self.revocations(device);
+            if changes.is_empty() {
+                // An earlier attempt arrived after all, or another owner
+                // device was first.
+                if attempt > 0 {
+                    return Ok(count);
+                }
+                return Err(ArchiveError::missing("the device holds no current grant"));
+            }
+            count = changes.len();
+            let successor = owned.then(SigningKey::generate);
+            let recovery = self.recovery.clone();
+            match self.start_epoch(changes, &recovery, successor, None) {
+                Ok(_) => return Ok(count),
+                Err(e) => {
+                    attempt += 1;
+                    if attempt > 3 || self.reload().is_err() {
+                        return Err(e);
+                    }
+                    let done = self.revocations(device).0.is_empty();
+                    if !done && !e.message.contains("staleHead") {
+                        return Err(e);
+                    }
+                }
+            }
+        }
     }
 
-    fn trust_anchor(&self) -> Result<[u8; 32]> {
+    /// The revocations of the current grants of a device, and whether it is
+    /// an owner device.
+    pub(crate) fn revocations(&self, device: Id) -> (Vec<AuthorityChange>, bool) {
+        let mut changes = Vec::new();
+        let mut owned = false;
+        for g in self
+            .history
+            .head()
+            .iter()
+            .flat_map(|h| h.state.grants.values())
+        {
+            if g.grant.device_id == device && g.revoked_at.is_none() {
+                owned |= g.grant.capabilities & caps::MANAGE != 0;
+                changes.push(AuthorityChange::Revocation {
+                    vault_id: self.state.vault(),
+                    grant_id: g.grant.grant_id,
+                });
+            }
+        }
+        (changes, owned)
+    }
+
+    /// The devices that hold manage now. With one alone, its loss ends the
+    /// administration of the vault.
+    pub fn owner_devices(&self) -> Vec<Id> {
+        let Some(h) = self.history.head() else {
+            return Vec::new();
+        };
+        let mut out: Vec<Id> = epochs::current_grants(&h.state, h.number, (self.clock)())
+            .into_iter()
+            .filter(|g| g.3)
+            .map(|g| g.1)
+            .collect();
+        out.sort();
+        out.dedup();
+        out
+    }
+
+    /// The trust anchor that this device pinned.
+    pub fn trust_anchor(&self) -> Result<[u8; 32]> {
         hex::decode(&self.state.trust_anchor)
             .ok()
             .and_then(|b| b.try_into().ok())
@@ -261,7 +331,6 @@ pub fn complete_pairing(
     let head = history
         .head()
         .ok_or_else(|| refused("no revision verifies"))?;
-    let head_rev = &archive.revisions[&head.digest].revision;
     let g = head
         .state
         .grants
@@ -277,37 +346,70 @@ pub fn complete_pairing(
     if g.revoked_at.is_some() {
         return Err(refused("the grant is revoked"));
     }
-    if Some(grant.scope_id) != head.state.vault_scope || grant.access_epoch != head_rev.access_epoch
-    {
-        return Err(refused(
-            "the grant is not for the current epoch of the vault scope",
-        ));
+    let foreign = || refused("the grant is not for the current epoch of the vault scope");
+    if Some(grant.scope_id) != head.state.vault_scope {
+        return Err(foreign());
     }
-    let scope_access = Identity::parse(
-        std::str::from_utf8(&crypto::open(envelope, &[&keys.unwrap], 1024)?)
-            .map_err(|_| ArchiveError::malformed("the envelope is not key text"))?,
-    )?;
-    // The catalog key comes from a revision envelope for the scope access
-    // key, which also proves that the envelope holds the right key.
-    let catalog = history
-        .chain
-        .iter()
-        .map(|&i| &archive.revisions[&history.nodes[i].digest].revision)
-        .flat_map(|r| r.catalog_keys.iter())
-        .filter(|k| {
-            k.scope_id == grant.scope_id
-                && k.access_epoch == grant.access_epoch
-                && k.envelope.recipient_kind == RecipientKind::ScopeAccess
-        })
-        .find_map(|k| k.envelope.unwrap(&scope_access).ok())
+    // Each scope access key must open the catalog key that a signed revision
+    // wraps for it, which proves that the envelope holds the right key.
+    let received = DeviceKeys::open(envelope, &keys.unwrap, grant.access_epoch)?;
+    let mut proven = epochs::proven(&archive, &history, &received);
+    let first = proven
+        .pop()
         .ok_or_else(|| refused("the envelope does not open the catalog key"))?;
-    let mut keyring = KeyRing::default();
-    keyring.scope_access.push((
-        grant.scope_id,
-        grant.access_epoch,
-        scope_access.clone_identity(),
-    ));
-    let (catalog_view, stop) = archive.catalog(&history, &keyring, None);
+    // An owner device proves itself with the owner key that is valid now.
+    let owner_seed = match &received.owner {
+        Some(k) if grant.capabilities & caps::MANAGE != 0 => {
+            if k.public() != head.state.owner_key {
+                return Err(refused("the owner key is not the one of the vault"));
+            }
+            hex::encode(*k.seed())
+        }
+        _ => String::new(),
+    };
+    use age::secrecy::ExposeSecret;
+    let mut state = DeviceState {
+        vault_id: vault.hex(),
+        device_id: keys.device_id.hex(),
+        device_label: label.into(),
+        grant_id: grant.grant_id.hex(),
+        scope_id: grant.scope_id.hex(),
+        root_node: Id::ZERO.hex(),
+        system_folder: Id::ZERO.hex(),
+        access_epoch: first.access_epoch,
+        recovery_epoch: 0,
+        recovery_recipient: String::new(),
+        trust_anchor: hex::encode(trust_anchor),
+        owner_seed,
+        device_seed: hex::encode(*keys.signing.seed()),
+        device_unwrap: keys.unwrap.secret().expose_secret().to_string(),
+        scope_access: first.scope_access,
+        catalog_key: first.catalog_key,
+        earlier_epochs: Vec::new(),
+        recovery_change: None,
+        continuations: Vec::new(),
+        last_head_number: head.number,
+        last_head_digest: head.digest.hex(),
+        last_verified_at: clock(),
+        status: RecoveryStatus::RecoveryReady,
+        probe_node: None,
+    };
+    for k in proven {
+        state.add_epoch(k);
+    }
+    // The keys can have changed again after the approval; the service holds
+    // an envelope for this grant then. Without it the grant is not current.
+    epochs::catch_up(store.as_ref(), &mut state, &archive, &history)?;
+    if state.access_epoch
+        != epochs::needed(&archive, &history)
+            .last()
+            .copied()
+            .unwrap_or(0)
+    {
+        return Err(foreign());
+    }
+    let ring = keyring(&state, &state.keys()?);
+    let (catalog_view, stop) = archive.catalog(&history, &ring, None);
     if let Some(stop) = stop {
         return Err(stop.error);
     }
@@ -320,38 +422,19 @@ pub fn complete_pairing(
         .find(|n| n.flags & FLAG_SYSTEM != 0 && n.name == SYSTEM_FOLDER_NAME.as_bytes())
         .map(|n| n.id)
         .ok_or_else(|| ArchiveError::invalid("the catalog has no system area"))?;
-    let recovery_recipient = head
-        .state
-        .recovery_pins
-        .get(&head_rev.recovery_epoch)
-        .cloned()
-        .ok_or_else(|| ArchiveError::invalid("no recovery recipient is pinned"))?;
-    use age::secrecy::ExposeSecret;
-    Ok(DeviceState {
-        vault_id: vault.hex(),
-        device_id: keys.device_id.hex(),
-        device_label: label.into(),
-        grant_id: grant.grant_id.hex(),
-        scope_id: grant.scope_id.hex(),
-        root_node: root.hex(),
-        system_folder: system.hex(),
-        access_epoch: grant.access_epoch,
-        recovery_epoch: head_rev.recovery_epoch,
-        recovery_recipient,
-        trust_anchor: hex::encode(trust_anchor),
-        owner_seed: String::new(),
-        device_seed: hex::encode(*keys.signing.seed()),
-        device_unwrap: keys.unwrap.secret().expose_secret().to_string(),
-        scope_access: scope_access.secret().expose_secret().to_string(),
-        catalog_key: catalog.secret().expose_secret().to_string(),
-        last_head_number: head.number,
-        last_head_digest: head.digest.hex(),
-        last_verified_at: clock(),
-        status: RecoveryStatus::RecoveryReady,
-        probe_node: catalog_view
-            .lookup(&Session::probe_path())
-            .map(|id| id.hex()),
-    })
+    let (recovery_epoch, recovery_recipient) =
+        epochs::recovery_recipients(&archive, &history, state.access_epoch)
+            .first()
+            .cloned()
+            .ok_or_else(|| ArchiveError::invalid("no recovery recipient is pinned"))?;
+    state.recovery_epoch = recovery_epoch;
+    state.recovery_recipient = recovery_recipient;
+    state.root_node = root.hex();
+    state.system_folder = system.hex();
+    state.probe_node = catalog_view
+        .lookup(&Session::probe_path())
+        .map(|id| id.hex());
+    Ok(state)
 }
 
 #[cfg(test)]

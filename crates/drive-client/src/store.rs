@@ -8,6 +8,7 @@ use drive_archive::crypto::SigningKey;
 use drive_archive::source::{check_key, Source};
 use drive_archive::{layout, ArchiveError, Digest, Id};
 
+use crate::epochs::GrantEnvelope;
 use crate::Result;
 
 /// The writing of the objects of one version: its segments in any order,
@@ -91,6 +92,26 @@ pub trait Store: Send + Sync {
         self.put(&layout::new_record_key(&vault), revision)
     }
 
+    /// Stores the envelopes of devices, which are no part of the archive.
+    /// They are there before a revision needs them.
+    fn put_envelopes(&self, vault: Id, envelopes: &[GrantEnvelope]) -> Result<()>;
+
+    /// The envelopes for the device that asks.
+    fn envelopes(&self, vault: Id) -> Result<Vec<GrantEnvelope>>;
+
+    /// Writes a signed record other than a revision or a manifest.
+    fn publish_record(&self, vault: Id, record: &[u8]) -> Result<()> {
+        self.put(&layout::new_record_key(&vault), record)
+    }
+
+    /// A reader of the same storage root that also shows the supplementary
+    /// key envelopes, which a device has no use for. `fresh` reads them
+    /// again instead of trusting what this store saw or wrote before.
+    fn recovery_source(&self, fresh: bool) -> Result<Box<dyn Source>> {
+        let _ = fresh;
+        self.source()
+    }
+
     /// A reader of the same storage root.
     fn source(&self) -> Result<Box<dyn Source>>;
     /// The kind of the storage root, for the root hint of the first
@@ -129,6 +150,7 @@ impl VersionUpload for DirectUpload<'_> {
 #[derive(Clone, Default)]
 pub struct MemoryStore {
     objects: Arc<Mutex<BTreeMap<String, Vec<u8>>>>,
+    envelopes: Arc<Mutex<Vec<GrantEnvelope>>>,
     location: String,
 }
 
@@ -136,6 +158,7 @@ impl MemoryStore {
     pub fn new(location: impl Into<String>) -> Self {
         Self {
             objects: Arc::default(),
+            envelopes: Arc::default(),
             location: location.into(),
         }
     }
@@ -176,6 +199,16 @@ impl Store for MemoryStore {
         _bounds: &[u64],
     ) -> Result<Box<dyn VersionUpload + 'a>> {
         Ok(Box::new(DirectUpload::new(self, vault)))
+    }
+
+    fn put_envelopes(&self, _vault: Id, envelopes: &[GrantEnvelope]) -> Result<()> {
+        let mut all = self.envelopes.lock().expect("store lock");
+        all.extend(envelopes.iter().cloned());
+        Ok(())
+    }
+
+    fn envelopes(&self, _vault: Id) -> Result<Vec<GrantEnvelope>> {
+        Ok(self.envelopes.lock().expect("store lock").clone())
     }
 
     fn source(&self) -> Result<Box<dyn Source>> {

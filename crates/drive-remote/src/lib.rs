@@ -13,11 +13,11 @@ use std::time::Duration;
 
 use drive_archive::catalog::VersionEntry;
 use drive_archive::crypto::SigningKey;
-use drive_archive::model::{Manifest, Revision};
+use drive_archive::model::{caps, Manifest, Revision};
 use drive_archive::source::Source;
 use drive_archive::{layout, ArchiveError, Digest, Id};
 use drive_client::media::Recipe;
-use drive_client::{Reservation, Session, Store, VersionUpload};
+use drive_client::{GrantEnvelope, Reservation, Session, Store, VersionUpload};
 use drive_protocol::job::{JobDetails, JobSpec};
 use drive_protocol::{self as wire, headers};
 use serde::de::DeserializeOwned;
@@ -144,6 +144,8 @@ pub struct RemoteStore {
     pub backoff: Backoff,
     /// What this store read of its vault.
     seen: Mutex<Option<Seen>>,
+    /// The supplementary recovery key envelopes, once they were read.
+    extra: Mutex<Option<BTreeMap<String, Arc<Vec<u8>>>>>,
 }
 
 impl RemoteStore {
@@ -170,6 +172,7 @@ impl RemoteStore {
             device: Mutex::new(None),
             backoff: Backoff::default(),
             seen: Mutex::new(None),
+            extra: Mutex::new(None),
         }
     }
 
@@ -484,6 +487,7 @@ impl RemoteStore {
                 })),
                 backoff: self.backoff,
                 seen: Mutex::new(None),
+                extra: Mutex::new(None),
             },
         })
     }
@@ -624,6 +628,31 @@ impl Store for RemoteStore {
         Ok(())
     }
 
+    fn put_envelopes(&self, vault: Id, envelopes: &[GrantEnvelope]) -> Result<()> {
+        let all = envelopes
+            .iter()
+            .map(|e| wire::DeviceEnvelope {
+                grant_id: e.grant_id.hex(),
+                access_epoch: e.access_epoch,
+                envelope: e.envelope.clone(),
+            })
+            .collect();
+        self.store_envelopes(vault, all).map(|_| ())
+    }
+
+    fn envelopes(&self, vault: Id) -> Result<Vec<GrantEnvelope>> {
+        RemoteStore::envelopes(self, vault)?
+            .into_iter()
+            .map(|e| {
+                Ok(GrantEnvelope {
+                    grant_id: Id::parse_hex(&e.grant_id)?,
+                    access_epoch: e.access_epoch,
+                    envelope: e.envelope,
+                })
+            })
+            .collect()
+    }
+
     fn source(&self) -> Result<Box<dyn Source>> {
         Err(ArchiveError::invalid(
             "a remote store needs the vault: use RemoteStore::source_of",
@@ -691,6 +720,24 @@ impl RemoteStore {
         Ok(e.envelopes)
     }
 
+    /// Stores envelopes that an owner device made for current grants.
+    pub fn store_envelopes(
+        &self,
+        vault: Id,
+        envelopes: Vec<wire::DeviceEnvelope>,
+    ) -> Result<wire::EnvelopesStored> {
+        let body = serde_json::to_vec(&wire::Envelopes { envelopes })
+            .map_err(|e| ArchiveError::malformed(e.to_string()))?;
+        self.retrying(|| {
+            self.send(
+                "POST",
+                &Self::path(&format!("/vaults/{vault}/envelopes")),
+                &body,
+            )
+        })
+        .map_err(Failure::into_error)
+    }
+
     pub fn devices(&self, vault: Id) -> Result<Vec<wire::DeviceInfo>> {
         let d: wire::Devices = self
             .retrying(|| self.send("GET", &Self::path(&format!("/vaults/{vault}/devices")), &[]))
@@ -713,6 +760,37 @@ impl RemoteStore {
             )
         })
         .map_err(Failure::into_error)
+    }
+
+    /// The supplementary recovery key envelopes, by record key. They are
+    /// read once and then kept, unless `fresh` asks for them again.
+    fn key_envelopes(&self, vault: Id, fresh: bool) -> Result<BTreeMap<String, Arc<Vec<u8>>>> {
+        let mut kept = self.extra.lock().expect("extra");
+        if let (Some(k), false) = (kept.as_ref(), fresh) {
+            return Ok(k.clone());
+        }
+        let mut all = BTreeMap::new();
+        let mut after = String::new();
+        loop {
+            let page: wire::KeyEnvelopes = self
+                .retrying(|| {
+                    self.send(
+                        "GET",
+                        &Self::path(&format!("/vaults/{vault}/key-envelopes?after={after}")),
+                        &[],
+                    )
+                })
+                .map_err(Failure::into_error)?;
+            for e in page.envelopes {
+                all.insert(e.key, Arc::new(e.bytes));
+            }
+            match page.next {
+                Some(n) => after = n,
+                None => break,
+            }
+        }
+        *kept = Some(all.clone());
+        Ok(all)
     }
 
     /// Submits a signed deletion plan; the answer carries its dry run.
@@ -946,6 +1024,47 @@ pub fn approve_pairing(
     Ok(approval.grant_id)
 }
 
+/// A request of this enrolled device to become an owner device: its
+/// identifier, the code to type on an owner device, and when it ends.
+pub fn ask_owner(s: &Session, remote: &RemoteStore, platform: &str) -> Result<(Id, String, u64)> {
+    use drive_client::pairing::{fingerprint, PairingKeys};
+    let keys = PairingKeys::of(&s.state)?;
+    let created = remote.create_pairing(&wire::CreatePairing {
+        vault_id: Some(s.state.vault_id.clone()),
+        device_id: keys.device_id.hex(),
+        signing_key: hex::encode(keys.signing.public()),
+        unwrap_recipient: keys.unwrap_recipient(),
+        platform: platform.into(),
+        capabilities: caps::ALL,
+    })?;
+    let request = Id::parse_hex(&created.request_id)?;
+    // The anchor is the one that this device pinned, whatever the service says.
+    let code = fingerprint(
+        &s.trust_anchor()?,
+        request,
+        keys.device_id,
+        &keys.signing.public(),
+        &keys.unwrap_recipient(),
+    );
+    Ok((request, code, created.expires_at))
+}
+
+/// The state of a request of [`ask_owner`]. After the approval the next read
+/// of the history brings the owner key, checked against that history.
+pub fn owner_status(s: &mut Session, remote: &RemoteStore, request: Id) -> Result<String> {
+    let info = remote.get_pairing(request)?;
+    if info.state != "approved" {
+        return Ok(info.state);
+    }
+    s.reload()?;
+    if s.keys.owner.is_none() {
+        return Err(ArchiveError::auth(
+            "the approval did not make this device an owner device",
+        ));
+    }
+    Ok("owner".into())
+}
+
 /// Hands an approval to the service. When the request ended before it
 /// arrived, the new device can never join with the grant, so the grant is
 /// revoked again.
@@ -1046,6 +1165,26 @@ impl Store for VaultStore {
     }
     fn publish(&self, vault: Id, r: &Reservation, bytes: &[u8]) -> Result<()> {
         self.remote.publish(vault, r, bytes)
+    }
+    fn publish_record(&self, vault: Id, record: &[u8]) -> Result<()> {
+        let stored = self.remote.put_record(vault, record)?;
+        if let Some(seen) = self.remote.extra.lock().expect("extra").as_mut() {
+            seen.insert(stored.key, Arc::new(record.to_vec()));
+        }
+        Ok(())
+    }
+    fn recovery_source(&self, fresh: bool) -> Result<Box<dyn Source>> {
+        let mut source = self.remote.fetch(self.vault)?;
+        source
+            .objects
+            .extend(self.remote.key_envelopes(self.vault, fresh)?);
+        Ok(Box::new(source))
+    }
+    fn put_envelopes(&self, vault: Id, envelopes: &[GrantEnvelope]) -> Result<()> {
+        self.remote.put_envelopes(vault, envelopes)
+    }
+    fn envelopes(&self, vault: Id) -> Result<Vec<GrantEnvelope>> {
+        Store::envelopes(&self.remote, vault)
     }
     fn source(&self) -> Result<Box<dyn Source>> {
         self.remote.source_of(self.vault)

@@ -8,9 +8,13 @@ mod common;
 use std::sync::Arc;
 
 use common::*;
-use drive_archive::model::{caps, Bootstrap};
-use drive_archive::Id;
-use drive_client::pairing::{complete_pairing, fingerprint, PairingKeys};
+use drive_archive::crypto::Identity;
+use drive_archive::kit::{Kit, KitFile};
+use drive_archive::model::{
+    caps, Bootstrap, Envelope, KeyEnvelopeRecord, OpKind, Operation, RecipientKind,
+};
+use drive_archive::{Digest, Id};
+use drive_client::pairing::{complete_pairing, fingerprint, PairingKeys, PAIRABLE};
 use drive_client::Session;
 use drive_protocol as wire;
 use drive_remote::{pairing_request, Failure, RemoteStore, VaultStore};
@@ -308,4 +312,276 @@ fn forged_substituted_and_stale_pairings_are_refused() {
     let e = drive_remote::deliver_approval(&mut owner, &owner_remote, &asked, &approval);
     assert!(e.unwrap_err().message.contains("expired"));
     assert_eq!(live(&owner), before);
+}
+
+/// Pairs a device through the service and returns its keys and session.
+fn join(
+    w: &World,
+    owner: &mut Session,
+    vault: Id,
+    capabilities: u64,
+    given: Option<u64>,
+) -> (PairingKeys, Session) {
+    let keys = PairingKeys::generate();
+    let (req, anchor, code) = ask(w, &keys, capabilities);
+    let id = Id::parse_hex(&req.request_id).unwrap();
+    let remote = device_store(w, owner);
+    drive_remote::approve_pairing(owner, &remote, id, &code, "joined", given).unwrap();
+    let store = || {
+        Arc::new(VaultStore {
+            remote: as_device(w, &keys),
+            vault,
+        })
+    };
+    let info = as_device(w, &keys).get_pairing(id).unwrap();
+    let envelope = wire::b64::decode(info.envelope.as_deref().unwrap()).unwrap();
+    let grant = Id::parse_hex(info.grant_id.as_deref().unwrap()).unwrap();
+    let state = complete_pairing(
+        store(),
+        &keys,
+        anchor,
+        vault,
+        grant,
+        &envelope,
+        "joined",
+        clock,
+    )
+    .unwrap();
+    let mut s = Session::open(store(), state, clock).unwrap();
+    s.segment_bytes = 1024 * 1024;
+    (keys, s)
+}
+
+#[test]
+fn a_removal_changes_the_keys_and_the_other_devices_go_on() {
+    let Some(w) = World::new() else {
+        eprintln!("skipped: DRIVE_TEST_DATABASE_URL is not set");
+        return;
+    };
+    let (mut owner, kit, vault) = new_vault(&w);
+    let all = caps::READ | caps::CONTRIBUTE;
+    let (lost, lost_session) = join(&w, &mut owner, vault, all, None);
+    let (_, mut kept) = join(&w, &mut owner, vault, all, None);
+    add_file(&mut kept, "one.txt", b"first epoch");
+    owner.reload().unwrap();
+    owner.revoke_device(lost.device_id).unwrap();
+    add_file(&mut owner, "NEW-SECRET.txt", b"second epoch");
+
+    // The removed device with a copy of the storage, and with no service in
+    // between, opens nothing of it.
+    let raw = drive_archive::source::LocalDir::open(&w.target).unwrap();
+    let archive = drive_archive::archive::Archive::load(
+        vec![Box::new(raw)],
+        vault,
+        &lost_session.trust_anchor().unwrap(),
+    )
+    .map_err(|f| f.error)
+    .unwrap();
+    let history = archive.history(&Default::default());
+    assert_eq!(history.head_number(), owner.head().0);
+    let (seen, stop) = archive.catalog(&history, &lost_session.device_keyring(), None);
+    assert_eq!(stop.unwrap().revision, owner.head().0 - 1);
+    assert!(seen.lookup("/one.txt").is_some() && seen.lookup("/NEW-SECRET.txt").is_none());
+    for m in archive.manifests.values() {
+        let old = m.manifest.access_epoch == 1;
+        let key = archive.version_key(m, &lost_session.device_keyring());
+        assert_eq!(key.is_ok(), old);
+    }
+
+    // The device that stays fetches its envelope and goes on, and the first
+    // kit restores the files of both epochs.
+    kept.reload().unwrap();
+    assert_eq!(kept.state.access_epoch, 2);
+    add_file(&mut kept, "two.txt", b"from the other device");
+    assert_eq!(restore_from_root(&w, &kit, "one.txt"), b"first epoch");
+    assert_eq!(
+        restore_from_root(&w, &kit, "NEW-SECRET.txt"),
+        b"second epoch"
+    );
+    assert_eq!(
+        restore_from_root(&w, &kit, "two.txt"),
+        b"from the other device"
+    );
+    let (_, third) = join(&w, &mut owner_again(&w, &owner), vault, all, None);
+    assert!(third.catalog.lookup("/one.txt").is_some());
+    assert!(third.catalog.lookup("/NEW-SECRET.txt").is_some());
+
+    // Only an owner device stores envelopes, and only for current grants.
+    let mine = owner.history.head().unwrap().state.grants.values();
+    let grants: Vec<_> = mine.map(|g| (g.grant.grant_id, g.revoked_at)).collect();
+    let envelope = |grant: Id| wire::DeviceEnvelope {
+        grant_id: grant.hex(),
+        access_epoch: 3,
+        envelope: b"age-encryption.org/v1\nx".to_vec(),
+    };
+    let current = grants.iter().find(|g| g.1.is_none()).unwrap().0;
+    let revoked = grants.iter().find(|g| g.1.is_some()).unwrap().0;
+    let e = device_store(&w, &kept).store_envelopes(vault, vec![envelope(current)]);
+    assert!(e.unwrap_err().message.contains("grantDenied"));
+    let e = device_store(&w, &owner).store_envelopes(vault, vec![envelope(revoked)]);
+    assert!(e.unwrap_err().message.contains("bindingMismatch"));
+}
+
+/// The same device after a restart, from its saved state.
+fn owner_again(w: &World, s: &Session) -> Session {
+    let store = VaultStore {
+        remote: device_store(w, s),
+        vault: s.state.vault(),
+    };
+    Session::open(Arc::new(store), s.state.clone(), clock).unwrap()
+}
+
+#[test]
+fn a_second_owner_device_replaces_a_lost_first_one() {
+    let Some(w) = World::new() else {
+        eprintln!("skipped: DRIVE_TEST_DATABASE_URL is not set");
+        return;
+    };
+    let (mut a, kit, vault) = new_vault(&w);
+    add_file(&mut a, "a.txt", b"kept");
+    // A request that did not ask for manage cannot get it.
+    let plain = PairingKeys::generate();
+    let (req, _, code) = ask(&w, &plain, PAIRABLE);
+    let remote = device_store(&w, &a);
+    let id = Id::parse_hex(&req.request_id).unwrap();
+    let e = drive_remote::approve_pairing(&mut a, &remote, id, &code, "x", Some(caps::ALL));
+    assert!(e.unwrap_err().message.contains("did not ask"));
+    // One that asked gets it only by the choice of the owner.
+    let (_, without) = join(&w, &mut a, vault, caps::ALL, None);
+    assert!(without.keys.owner.is_none());
+    let (_, mut b) = join(&w, &mut a, vault, caps::ALL, Some(caps::ALL));
+    assert!(b.keys.owner.is_some());
+
+    b.revoke_device(a.state.device()).unwrap();
+    assert!(a.reload().is_err());
+    let (_, mut c) = join(&w, &mut b, vault, caps::ALL, Some(caps::ALL));
+    let file = c.catalog.lookup("/a.txt").unwrap();
+    for kind in [OpKind::Trash, OpKind::Purge] {
+        c.commit(vec![Operation::new(kind, file)], &[]).unwrap();
+    }
+    add_file(&mut c, "c.txt", b"from the third");
+    assert_eq!(restore_from_root(&w, &kit, "c.txt"), b"from the third");
+
+    // An enrolled device asks to become an owner device.
+    let mut d = owner_again(&w, &without);
+    let remote = device_store(&w, &d);
+    let (request, code, _) = drive_remote::ask_owner(&d, &remote, "linux").unwrap();
+    assert_eq!(
+        drive_remote::owner_status(&mut d, &remote, request).unwrap(),
+        "pending"
+    );
+    let owner = device_store(&w, &c);
+    let bad = "AAAAA BBBBB CCCCC DDDDD";
+    assert!(
+        drive_remote::approve_pairing(&mut c, &owner, request, bad, "d", Some(caps::ALL)).is_err()
+    );
+    drive_remote::approve_pairing(&mut c, &owner, request, &code, "d", Some(caps::ALL)).unwrap();
+    assert_eq!(
+        drive_remote::owner_status(&mut d, &remote, request).unwrap(),
+        "owner"
+    );
+    d.revoke_device(b.state.device()).unwrap();
+}
+
+#[test]
+fn a_new_recovery_key_replaces_a_lost_kit_through_the_service() {
+    let Some(w) = World::new() else {
+        eprintln!("skipped: DRIVE_TEST_DATABASE_URL is not set");
+        return;
+    };
+    let (mut a, old, vault) = new_vault(&w);
+    let contributor = caps::READ | caps::CONTRIBUTE;
+    let (_, b) = join(&w, &mut a, vault, contributor, None);
+    let (gone, _) = join(&w, &mut a, vault, contributor, None);
+    add_file(&mut a, "one.txt", b"first");
+    a.revoke_device(gone.device_id).unwrap();
+    add_file(&mut a, "two.txt", b"second");
+
+    let text = a.begin_recovery_change(vec![]).unwrap().render(None, None);
+    let new = || match Kit::parse(&text).unwrap() {
+        KitFile::Open(k) => k,
+        KitFile::Protected(_) => panic!("protected"),
+    };
+    a.test_recovery_kit(&new()).unwrap();
+    assert!(a.continue_recovery_change(1).unwrap().outstanding > 0);
+    // The page is opened again and goes on.
+    let mut a = owner_again(&w, &a);
+    while a.continue_recovery_change(2).unwrap().outstanding > 0 {}
+    a.finish_recovery_change(None).unwrap();
+    add_file(&mut a, "three.txt", b"third");
+    let files = [
+        ("one.txt", b"first".as_slice()),
+        ("two.txt", b"second"),
+        ("three.txt", b"third"),
+    ];
+    for (name, data) in files {
+        assert_eq!(restore_from_root(&w, &new(), name), data);
+    }
+
+    // The second reader restores the same with the new kit, and with the
+    // old one it does not write what came after it.
+    let go = w.dir.path().join("drive-recover-go");
+    let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../readers/go");
+    let built = std::process::Command::new("go")
+        .args(["build", "-o"])
+        .arg(&go)
+        .arg("./cmd/drive-recover-go")
+        .current_dir(source)
+        .status();
+    match built {
+        Ok(s) => assert!(s.success()),
+        Err(_) => return eprintln!("skipped: the Go reader, since Go is missing"),
+    }
+    let restore = |kit: &Kit, name: &str| {
+        let (key, out) = (
+            w.dir.path().join(format!("{name}.kit")),
+            w.dir.path().join(name),
+        );
+        std::fs::write(&key, kit.render(None, None)).unwrap();
+        let r = std::process::Command::new(&go)
+            .args(["restore", "--key-file"])
+            .arg(&key)
+            .arg("--source")
+            .arg(&w.target)
+            .arg("--output")
+            .arg(&out)
+            .output()
+            .unwrap();
+        (r.status.success(), out)
+    };
+    let (ok, out) = restore(&new(), "go-new");
+    assert!(ok);
+    for (name, data) in files {
+        assert_eq!(std::fs::read(out.join(name)).unwrap(), data);
+    }
+    let (ok, out) = restore(&old, "go-old");
+    assert!(!ok && !out.join("three.txt").exists());
+
+    // The service takes envelopes only of an owner device, for a pinned key
+    // and a record of the vault.
+    let record = |s: &Session, owner: Digest, epoch: u64| {
+        KeyEnvelopeRecord {
+            vault_id: vault,
+            owner_digest: owner,
+            envelope: Envelope::wrap(
+                &Identity::generate(),
+                RecipientKind::Recovery,
+                epoch,
+                &new().recovery_identity.recipient(),
+            ),
+            signer_device: s.state.device(),
+        }
+        .seal(&s.keys.device)
+    };
+    let put = |s: &Session, r: &[u8]| device_store(&w, s).put_record(vault, r);
+    let head = a.head().1;
+    put(&a, &record(&a, head, 2)).unwrap();
+    for (s, owner, epoch, why) in [
+        (&a, head, 9, "bindingMismatch"),
+        (&a, Digest::of(b"other"), 2, "bindingMismatch"),
+        (&b, head, 2, "grantDenied"),
+    ] {
+        let e = put(s, &record(s, owner, epoch)).unwrap_err();
+        assert!(e.message.contains(why), "{e}");
+    }
 }

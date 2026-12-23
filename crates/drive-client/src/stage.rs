@@ -2,7 +2,9 @@
 //! upload that becomes one revision. Listing the source is the platform's
 //! part; the names, the collision rules and the operations are here.
 
+use std::collections::{HashMap, HashSet};
 use std::io::Read;
+use std::sync::Arc;
 
 use drive_archive::catalog::NodeKind;
 use drive_archive::crypto::{self, Identity};
@@ -42,9 +44,9 @@ pub struct PlanEntry {
     pub is_dir: bool,
     pub len: u64,
     pub mtime_ns: i64,
-    /// Names of the entry's siblings in the same source folder, which may
-    /// share its collision key.
-    pub siblings: Vec<Vec<u8>>,
+    /// The names in the source folder of the entry, which may share its
+    /// collision key. All entries of a folder share one set.
+    pub siblings: Arc<HashSet<Vec<u8>>>,
 }
 
 impl PlanEntry {
@@ -60,7 +62,10 @@ pub fn plan_listing(
     listing: &[ListedEntry],
     display: impl Fn(&ListedEntry) -> String,
 ) -> Result<Vec<PlanEntry>> {
-    let mut plan: Vec<PlanEntry> = Vec::with_capacity(listing.len());
+    let mut checked = Vec::with_capacity(listing.len());
+    // Whether each path is a folder, and the names in each folder.
+    let mut seen: HashMap<Vec<String>, bool> = HashMap::with_capacity(listing.len());
+    let mut names_in: HashMap<Vec<String>, HashSet<Vec<u8>>> = HashMap::new();
     for entry in listing {
         let Some((last, parent)) = entry.path.split_last() else {
             return Err(ArchiveError::invalid("an upload entry has no name"));
@@ -72,50 +77,44 @@ pub fn plan_listing(
                 p.text()
             ))
         })?;
-        let mut path: Vec<String> = Vec::with_capacity(entry.path.len());
-        if !parent.is_empty() {
-            let parent_entry = plan
-                .iter()
-                .find(|p| {
-                    p.is_dir
-                        && p.path.len() == parent.len()
-                        && p.path
-                            .iter()
-                            .zip(parent)
-                            .all(|(a, b)| a.as_bytes() == b.as_slice())
-                })
-                .ok_or_else(|| {
-                    ArchiveError::invalid(format!("{} is listed before its folder", display(entry)))
-                })?;
-            path.extend(parent_entry.path.iter().cloned());
-        }
+        let parent: Option<Vec<String>> = parent
+            .iter()
+            .map(|n| String::from_utf8(n.clone()).ok())
+            .collect();
+        let parent = parent
+            .filter(|p| p.is_empty() || seen.get(p) == Some(&true))
+            .ok_or_else(|| {
+                ArchiveError::invalid(format!("{} is listed before its folder", display(entry)))
+            })?;
+        let mut path = parent.clone();
         path.push(name);
-        if plan.iter().any(|p| p.path == path) {
+        if seen.insert(path.clone(), entry.is_dir).is_some() {
             return Err(ArchiveError::invalid(format!(
                 "{} is listed twice",
                 display(entry)
             )));
         }
-        plan.push(PlanEntry {
+        names_in
+            .entry(parent)
+            .or_default()
+            .insert(path[path.len() - 1].as_bytes().to_vec());
+        checked.push((path, entry));
+    }
+    drop(seen);
+    let shared: HashMap<Vec<String>, Arc<HashSet<Vec<u8>>>> = names_in
+        .into_iter()
+        .map(|(parent, names)| (parent, Arc::new(names)))
+        .collect();
+    Ok(checked
+        .into_iter()
+        .map(|(path, entry)| PlanEntry {
+            siblings: shared[&path[..path.len() - 1]].clone(),
             path,
             is_dir: entry.is_dir,
             len: entry.len,
             mtime_ns: entry.mtime_ns,
-            siblings: Vec::new(),
-        });
-    }
-    // Siblings: the other entries with the same parent.
-    for i in 0..plan.len() {
-        let parent = &plan[i].path[..plan[i].path.len() - 1];
-        let siblings = plan
-            .iter()
-            .enumerate()
-            .filter(|(j, p)| *j != i && &p.path[..p.path.len() - 1] == parent)
-            .map(|(_, p)| p.name().as_bytes().to_vec())
-            .collect();
-        plan[i].siblings = siblings;
-    }
-    Ok(plan)
+        })
+        .collect())
 }
 
 /// One sealed segment: its object, its public reference and the secret
@@ -372,29 +371,34 @@ impl Session {
             mtime_ns,
             content_type: content_type(name_hint).to_string(),
         };
-        let recovery = crypto::Recipient::parse(&self.state.recovery_recipient)?;
+        let mut key_envelopes = vec![Envelope::wrap(
+            version_key,
+            RecipientKind::ScopeAccess,
+            self.state.access_epoch,
+            &self.keys.scope_access.recipient(),
+        )];
+        // While a recovery key is being replaced, both kits open what is new.
+        for (epoch, recipient) in &self.recovery {
+            key_envelopes.push(Envelope::wrap(
+                version_key,
+                RecipientKind::Recovery,
+                *epoch,
+                &crypto::Recipient::parse(recipient)?,
+            ));
+        }
+        let recovery_epoch = self
+            .recovery
+            .last()
+            .map_or(self.state.recovery_epoch, |r| r.0);
         let manifest = Manifest {
             vault_id: self.state.vault(),
             version_id,
             signer_device: self.state.device(),
             scope_id: self.state.scope(),
             access_epoch: self.state.access_epoch,
-            recovery_epoch: self.state.recovery_epoch,
+            recovery_epoch,
             segments,
-            key_envelopes: vec![
-                Envelope::wrap(
-                    version_key,
-                    RecipientKind::ScopeAccess,
-                    self.state.access_epoch,
-                    &self.keys.scope_access.recipient(),
-                ),
-                Envelope::wrap(
-                    version_key,
-                    RecipientKind::Recovery,
-                    self.state.recovery_epoch,
-                    &recovery,
-                ),
-            ],
+            key_envelopes,
             algorithms: crypto::ALGORITHMS.into(),
             secret: crypto::seal(&secret.encode(), &[&version_key.recipient()]),
         };
@@ -421,18 +425,19 @@ impl Session {
         let mut ops = Vec::new();
         let mut staged = Vec::new();
         // Node identifiers of folders of this upload, by plan path.
-        let mut folders: Vec<(&[String], Id)> = Vec::new();
+        let mut folders: HashMap<&[String], Id> = HashMap::new();
         // Folders that this upload creates, which have no earlier children.
-        let mut new_folders: Vec<Id> = Vec::new();
+        let mut new_folders: HashSet<Id> = HashSet::new();
+        // The live children of each folder that exists, read once.
+        let mut present: HashMap<Id, Present> = HashMap::new();
         for entry in plan {
             let parent_path = &entry.path[..entry.path.len() - 1];
             let parent_id = if parent_path.is_empty() {
                 parent
             } else {
                 folders
-                    .iter()
-                    .find(|(p, _)| *p == parent_path)
-                    .map(|(_, id)| *id)
+                    .get(parent_path)
+                    .copied()
                     .ok_or_else(|| ArchiveError::invalid("an upload entry precedes its folder"))?
             };
             let name = entry.name().as_bytes().to_vec();
@@ -440,7 +445,14 @@ impl Session {
             let existing = if is_new_parent {
                 None
             } else {
-                self.child_map(parent_id).get(&name).copied()
+                let have = present
+                    .entry(parent_id)
+                    .or_insert_with(|| Present::of(self, parent_id));
+                let existing = have.names.get(&name).copied();
+                if existing.is_none() {
+                    have.check(&name, &entry.siblings)?;
+                }
+                existing
             };
             if entry.is_dir {
                 if let Some(id) = existing {
@@ -450,20 +462,17 @@ impl Session {
                             entry.name()
                         )));
                     }
-                    folders.push((&entry.path, id));
+                    folders.insert(&entry.path, id);
                     continue;
                 }
-                if !is_new_parent {
-                    self.check_name(parent_id, &name, None, &entry.siblings)?;
-                }
                 let id = Id::random();
-                new_folders.push(id);
+                new_folders.insert(id);
                 let mut op = Operation::new(OpKind::CreateFolder, id);
                 op.parent_id = Some(parent_id);
                 op.name = Some(name);
                 op.mtime_ns = Some(entry.mtime_ns);
                 ops.push(op);
-                folders.push((&entry.path, id));
+                folders.insert(&entry.path, id);
                 report.folders += 1;
             } else {
                 if let Some(id) = existing {
@@ -473,8 +482,6 @@ impl Session {
                             entry.name()
                         )));
                     }
-                } else if !is_new_parent {
-                    self.check_name(parent_id, &name, None, &entry.siblings)?;
                 }
                 let version = stage(self, entry)?;
                 report.bytes += entry.len;
@@ -501,6 +508,39 @@ impl Session {
         }
         report.revision = self.commit(ops, &staged)?;
         Ok(report)
+    }
+}
+
+/// The live children of one folder, by name and by collision key.
+struct Present {
+    names: HashMap<Vec<u8>, Id>,
+    keys: HashMap<String, Vec<Vec<u8>>>,
+}
+
+impl Present {
+    fn of(s: &Session, folder: Id) -> Self {
+        let mut p = Self {
+            names: HashMap::new(),
+            keys: HashMap::new(),
+        };
+        for (key, name, id, _) in crate::view::siblings(s, folder) {
+            p.keys.entry(key).or_default().push(name.clone());
+            p.names.insert(name, id);
+        }
+        p
+    }
+
+    /// The rule of [`Session::check_name`] for a name that is not there.
+    fn check(&self, name: &[u8], allowed: &HashSet<Vec<u8>>) -> Result<()> {
+        let text = names::validate(name)?;
+        let alike = self.keys.get(&names::collision_key(text));
+        match alike.into_iter().flatten().find(|n| !allowed.contains(*n)) {
+            Some(n) => Err(ArchiveError::invalid(format!(
+                "name collision: {text} and {} look or fold alike; choose another name",
+                String::from_utf8_lossy(n)
+            ))),
+            None => Ok(()),
+        }
     }
 }
 

@@ -15,9 +15,9 @@ use std::time::{Duration, Instant};
 
 use common::*;
 use drive_archive::crypto::Identity;
-use drive_archive::model::{segment_object_bound, OpKind, Operation};
+use drive_archive::model::{segment_object_bound, OpKind, Operation, Revision};
 use drive_archive::{layout, Id};
-use drive_client::Session;
+use drive_client::{Session, Store};
 use drive_protocol as wire;
 use drive_protocol::plan::{DeletionPlan, Locator};
 
@@ -269,7 +269,16 @@ fn a_reference_after_the_plan_makes_it_stale_and_halts_deletion() {
     let mut again = Operation::new(OpKind::AddVersion, a);
     again.version_id = Some(old.version_id);
     again.manifest_digest = Some(old.manifest_digest);
-    s.commit(vec![again], &[]).unwrap();
+    // No client of this repository signs it, so it is made by hand here.
+    let (n, head) = s.head();
+    let r = dev.reserve(vault, n, head, &[old.version_id]).unwrap();
+    let (key, device) = (&s.keys.device, s.state.device());
+    let bytes = s.sign_revision(n, head, vec![again], &[], None, key, device);
+    let mut rev = Revision::open(&bytes).unwrap().revision;
+    rev.reservation_id = r.reservation_id;
+    rev.operation_ids = vec![r.operation_id];
+    dev.publish(vault, &r, &rev.seal(key)).unwrap();
+    s.reload().unwrap();
     let stale = wait_state(&dev, vault, &first.plan_id, "stale");
     assert!(
         stale

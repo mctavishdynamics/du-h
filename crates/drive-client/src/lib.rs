@@ -6,9 +6,12 @@
 //! refuses a head that does not extend the head that it verified last.
 
 pub mod access;
+pub mod epochs;
 pub mod media;
 pub mod pairing;
 pub mod recovery;
+pub mod resolve;
+pub mod rotation;
 pub mod search;
 pub mod session;
 pub mod stage;
@@ -16,6 +19,7 @@ pub mod state;
 pub mod store;
 pub mod view;
 
+pub use epochs::GrantEnvelope;
 pub use session::{create_vault, split_path, Created, Session, StagedVersion};
 pub use stage::{
     content_type, plan_listing, seal_segment, ListedEntry, PlanEntry, SealedSegment, SourceHasher,

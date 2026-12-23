@@ -315,13 +315,13 @@ fn downloads_and_network_failures_converge_in_both_directions() {
     assert_eq!(fs::read(dl5.join("a.bin")).unwrap(), a_data);
 
     // Data that is gone from every target ends the job, and says so.
-    let largest = fs::read_dir(&vault)
-        .unwrap()
-        .map(|e| e.unwrap())
-        .max_by_key(|e| e.metadata().unwrap().len())
-        .unwrap()
-        .path();
-    fs::remove_file(largest).unwrap();
+    // The upload that was cut off after its receipt may have left objects
+    // that no version names, so the test takes every full segment.
+    for e in fs::read_dir(&vault).unwrap().map(|e| e.unwrap()) {
+        if e.metadata().unwrap().len() > 1 << 20 {
+            fs::remove_file(e.path()).unwrap();
+        }
+    }
     let dl6 = w.dir.path().join("dl6");
     fs::create_dir_all(&dl6).unwrap();
     let (code, r) = d.cli(&["download", "/a.bin", &s(&dl6), "--wait"]);
@@ -519,4 +519,96 @@ fn a_rolled_back_history_is_a_security_warning() {
     d.cli(&["lock"]);
     d.cli(&["unlock", "--passphrase-file", &s(&pass)]);
     assert!(warned(), "{}", d.cli(&["status"]).1);
+
+    // The owner gives up the lost end. The service takes the continuation,
+    // and the vault takes changes again.
+    let r = d.cli(&["history"]).1;
+    assert_eq!(
+        (&r["kind"], &r["owner"]),
+        (&"lost".into(), &true.into()),
+        "{r}"
+    );
+    let choice = &r["choices"][0];
+    let keep = choice["keep"]["digest"].as_str().unwrap();
+    assert_ne!(d.cli(&["history", "--keep", keep, "--confirm", "yes"]).0, 0);
+    assert!(warned());
+    let words = choice["confirm"].as_str().unwrap();
+    let (code, r) = d.cli(&["history", "--keep", keep, "--confirm", words]);
+    assert_eq!(code, 0, "{r}");
+    assert!(!warned(), "{}", d.cli(&["status"]).1);
+    assert_eq!(d.cli(&["mkdir", "/Later"]).0, 0);
+    let listed = d.cli(&["ls", "/"]).1.to_string();
+    assert!(
+        listed.contains("Later") && !listed.contains("Seen"),
+        "{listed}"
+    );
+    assert_eq!(d.cli(&["history"]).1["kind"], "none");
+}
+
+#[test]
+fn a_purge_takes_the_item_of_the_trash_and_not_the_live_one() {
+    let Some(w) = World::new() else {
+        eprintln!("skipped: DRIVE_TEST_DATABASE_URL is not set");
+        return;
+    };
+    let dir = w.dir.path().to_path_buf();
+    let s = |p: &Path| p.display().to_string();
+    let (token, pass) = (dir.join("token"), dir.join("pass"));
+    fs::write(&token, w.idp.token("owner")).unwrap();
+    fs::write(&pass, "correct horse battery staple\n").unwrap();
+    let d = DaemonProc::spawn(
+        &workspace_bin("drive-daemon", "drive"),
+        &dir.join("device"),
+        "",
+    );
+    let kit = s(&dir.join("vault.kit"));
+    let args = [
+        ["--service", &w.service.url],
+        ["--token-file", &s(&token)],
+        ["--passphrase-file", &s(&pass)],
+        ["--kit-out", &kit],
+        ["--label", "desktop"],
+    ];
+    let mut create = vec!["create-vault"];
+    create.extend(args.iter().flatten().copied());
+    assert_eq!(d.cli(&create).0, 0);
+    let a = dir.join("a.txt");
+    let save = |d: &DaemonProc, data: &str| {
+        fs::write(&a, data).unwrap();
+        let job = d.cli(&["upload", &s(&a), "/"]).1["job"].as_i64().unwrap();
+        assert_eq!(d.cli(&["wait", &job.to_string(), "--timeout", "60"]).0, 0);
+    };
+    save(&d, "old");
+    assert_eq!(d.cli(&["trash", "/a.txt"]).0, 0);
+    save(&d, "new");
+    let (code, r) = d.cli(&["purge", "/a.txt", "--yes"]);
+    assert_eq!(code, 0, "{r}");
+    assert_eq!((&r["was"], &r["kind"]), (&"trash".into(), &"file".into()));
+    let listed = |d: &DaemonProc| d.cli(&["ls", "/"]).1.to_string().contains("a.txt");
+    assert!(listed(&d));
+    // Nothing is left in the trash: the live file needs its own flag.
+    let (code, r) = d.cli(&["purge", "/a.txt", "--yes"]);
+    assert!(code != 0 && r.to_string().contains("--live"), "{r}");
+    assert!(listed(&d));
+    let (code, r) = d.cli(&["purge", "/a.txt", "--live", "--yes"]);
+    assert_eq!((code, &r["was"]), (0, &"live".into()), "{r}");
+    assert!(!listed(&d));
+
+    // The kit is lost: the owner makes a new recovery key.
+    fs::remove_file(&kit).unwrap();
+    save(&d, "again");
+    let new = s(&dir.join("new.kit"));
+    assert_eq!(d.cli(&["recovery-key"]).1["step"], "none");
+    let (code, r) = d.cli(&["recovery-key", "begin", "--out", &new]);
+    assert_eq!(code, 0, "{r}");
+    assert_eq!(d.cli(&["recovery-key"]).1["step"], "test");
+    let (code, r) = d.cli(&["recovery-key", "finish", &new]);
+    assert_eq!(code, 0, "{r}");
+    let r = d.cli(&["recovery-key"]).1;
+    assert_eq!((&r["step"], &r["outstanding"]), (&"none".into(), &0.into()));
+    let kit = match drive_archive::kit::Kit::parse(&fs::read_to_string(&new).unwrap()).unwrap() {
+        drive_archive::kit::KitFile::Open(k) => k,
+        _ => panic!("protected"),
+    };
+    assert_eq!(restore_from_root(&w, &kit, "a.txt"), b"again");
 }
