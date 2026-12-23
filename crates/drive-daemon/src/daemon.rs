@@ -201,7 +201,7 @@ impl Daemon {
         })
     }
 
-    fn device_remote(&self) -> Result<RemoteStore, String> {
+    pub(crate) fn device_remote(&self) -> Result<RemoteStore, String> {
         let settings = self.settings()?;
         let keys = self.keys.lock().expect("keys");
         let k = keys.as_ref().ok_or("the device is locked")?;
@@ -326,7 +326,44 @@ impl Daemon {
         Ok(json!({ "locked": true }))
     }
 
+    /// The coverage of each storage target, as the service states it.
+    pub fn coverage(&self) -> Result<Value, String> {
+        self.owner_session(|s, remote| {
+            let c = remote.coverage(s.state.vault()).map_err(|e| e.message)?;
+            serde_json::to_value(c).map_err(|e| e.to_string())
+        })
+    }
+
+    /// Queues an upload under another name when the folder already holds
+    /// this one: `name (2).ext`.
+    pub fn upload_beside(&self, source: &Path, dest: &str) -> Result<Value, String> {
+        let name = source
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or("the file name is not UTF-8")?
+            .to_string();
+        let free = {
+            let session = self.session.lock().expect("session");
+            let s = session
+                .as_ref()
+                .ok_or("the service is not reachable; try again")?;
+            let folder = s.resolve(dest).map_err(|e| e.message)?;
+            let have = drive_client::view::siblings(s, folder);
+            if have.iter().any(|x| x.1 == name.as_bytes()) {
+                let taken = have.into_iter().map(|x| x.0).collect();
+                drive_client::view::numbered(&name, &taken)
+            } else {
+                name
+            }
+        };
+        self.upload_as(source, dest, Some(free))
+    }
+
     pub fn upload(&self, source: &Path, dest: &str) -> Result<Value, String> {
+        self.upload_as(source, dest, None)
+    }
+
+    fn upload_as(&self, source: &Path, dest: &str, name: Option<String>) -> Result<Value, String> {
         let journal_key = {
             let keys = self.keys.lock().expect("keys");
             keys.as_ref()
@@ -338,11 +375,14 @@ impl Daemon {
         if !meta.is_file() {
             return Err(format!("{} is not a regular file", source.display()));
         }
-        let name = source
-            .file_name()
-            .and_then(|n| n.to_str())
-            .ok_or("the file name is not UTF-8")?
-            .to_string();
+        let name = match name {
+            Some(n) => n,
+            None => source
+                .file_name()
+                .and_then(|n| n.to_str())
+                .ok_or("the file name is not UTF-8")?
+                .to_string(),
+        };
         drive_archive::names::check(name.as_bytes()).map_err(|p| {
             format!(
                 "preflight: {name} cannot be uploaded: {}; rename it",

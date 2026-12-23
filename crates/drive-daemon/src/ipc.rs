@@ -136,6 +136,14 @@ fn handle(daemon: &Arc<Daemon>, req: &Value, token: &str) -> Value {
             ),
             "unlock" => daemon.unlock(SecretString::from(text(req, "passphrase")?.to_string())),
             "lock" => daemon.lock(),
+            "upload" if req["collision"] == "keepBoth" => {
+                daemon.upload_beside(Path::new(text(req, "source")?), text(req, "dest")?)
+            }
+            "coverage" => daemon.coverage(),
+            "preview-data" => daemon.preview_data(
+                text(req, "path")?,
+                req["role"].as_str().unwrap_or("thumbnail"),
+            ),
             "upload" => daemon.upload(Path::new(text(req, "source")?), text(req, "dest")?),
             "download" => daemon.download(text(req, "path")?, Path::new(text(req, "dest")?)),
             "pair" => daemon.pair(

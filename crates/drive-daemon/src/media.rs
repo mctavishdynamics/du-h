@@ -401,27 +401,50 @@ impl Daemon {
     }
 
     /// A derivative of the current version of a file, shown only after the
-    /// client's own check; `pending` when none passes it.
-    pub fn preview(&self, path: &str, role: &str, out: &Path) -> Result<Value, String> {
-        self.owner_session(|s, remote| {
+    /// client's own check; `pending` when none passes it. The picture is in
+    /// the answer and never on disk.
+    pub fn preview_data(&self, path: &str, role: &str) -> Result<Value, String> {
+        let (id, vault, v) = {
+            let session = self.session_ref().lock().expect("session");
+            let s = session
+                .as_ref()
+                .ok_or("the service is not reachable; try again")?;
             let id = s.resolve(path).map_err(|e| e.message)?;
             let v = s.catalog.nodes[&id]
                 .current_version()
                 .cloned()
                 .ok_or("the file has no current version")?;
-            let records = remote
-                .sidecars(s.state.vault(), v.version_id)
-                .map_err(|e| e.message)?;
-            match s.best_sidecar(&records, &v, role) {
-                Some((o, c)) => {
-                    crate::paths::write_private(out, &c.payload)?;
-                    Ok(json!({ "state": "ready", "role": role, "width": c.width,
-                               "height": c.height, "contentType": c.content_type,
-                               "signer": o.sidecar.signer_device.hex(), "bytes": c.payload.len() }))
-                }
-                None => Ok(json!({ "state": "pending", "role": role,
-                                   "offered": records.len() })),
-            }
+            (id, s.state.vault(), v)
+        };
+        // The request runs without the session, so that pictures never
+        // hold up browsing.
+        let records = self
+            .device_remote()?
+            .sidecars(vault, v.version_id)
+            .map_err(|e| e.message)?;
+        let session = self.session_ref().lock().expect("session");
+        let s = session.as_ref().ok_or("the device is locked")?;
+        Ok(match s.best_sidecar(&records, &v, role) {
+            Some((o, c)) => json!({
+                "state": "ready", "id": id.hex(), "version": v.version_id.hex(), "role": role,
+                "width": c.width, "height": c.height, "contentType": c.content_type,
+                "signer": o.sidecar.signer_device.hex(),
+                "data": drive_protocol::b64::encode(&c.payload),
+            }),
+            None => json!({ "state": "pending", "id": id.hex(), "role": role,
+                            "offered": records.len() }),
         })
+    }
+
+    /// Writes a derivative to a file that the caller names.
+    pub fn preview(&self, path: &str, role: &str, out: &Path) -> Result<Value, String> {
+        let mut r = self.preview_data(path, role)?;
+        if let Some(data) = r["data"].take().as_str() {
+            let bytes = drive_protocol::b64::decode(data)?;
+            r["bytes"] = json!(bytes.len());
+            crate::paths::write_private(out, &bytes)?;
+        }
+        r.as_object_mut().expect("an answer").remove("data");
+        Ok(r)
     }
 }
