@@ -24,6 +24,7 @@ current head, executed by a restricted identity after a grace period, and stoppe
 - An object that any revision after the plan's revision references, for example through a restore from trash, or that is pinned or being copied by a pending replica job, is not deleted, and the plan is marked stale. The last verified copy of a referenced object is never deleted.
 - A stale plan, an ambiguous reference or an unhealthy catalog halts all deletion and shows the reason in the owner console.
 - A plan whose revision a target does not cover yet, or that waits for a revision still being published, waits; it is not stale.
+- An executed plan also deletes its objects at a target that was configured after the signature, since the plan proves that nothing needs them. The check of a target deletes what a finished plan covers when the target still has it.
 
 ## Staging
 

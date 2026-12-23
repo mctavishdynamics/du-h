@@ -17,7 +17,7 @@ use crate::{AppState, SharedState};
 
 type Res<T> = std::result::Result<T, String>;
 
-const EVERY_DAYS: f64 = 7.0;
+pub(crate) const EVERY_DAYS: f64 = 7.0;
 /// Each item is in memory, whole, up to twice.
 const AT_ONCE: usize = 4;
 
@@ -28,6 +28,8 @@ pub struct Report {
     pub copied: u64,
     /// Written again because the bytes were wrong.
     pub repaired: u64,
+    /// Deleted because a finished deletion plan covers it.
+    pub purged: u64,
     /// No target has the right bytes.
     pub lost: Vec<String>,
 }
@@ -46,6 +48,8 @@ enum Found {
     Lost,
     /// It was deleted meanwhile.
     Unwanted,
+    /// A finished deletion plan covers it, and this target still had it.
+    Purged,
 }
 
 fn e(x: impl std::fmt::Display) -> String {
@@ -54,7 +58,9 @@ fn e(x: impl std::fmt::Display) -> String {
 
 /// Everything that belongs on a target. A target other than the primary has
 /// the revisions that it covers and no later one, since a revision record
-/// there promises its objects.
+/// there promises its objects. The database names a new vault and a new
+/// signed record before they are stored, so those that can still be on
+/// their way are left out: they are not lost.
 async fn items(state: &AppState, target: &str, primary: bool) -> Res<Vec<(Id, Kind, Item)>> {
     let mut out = Vec::new();
     let rows = sqlx::query(
@@ -87,7 +93,8 @@ async fn items(state: &AppState, target: &str, primary: bool) -> Res<Vec<(Id, Ki
          UNION ALL SELECT r.vault_id, r.record_key, r.digest, false FROM revisions r \
            JOIN upto u ON u.vault_id = r.vault_id WHERE r.state = 'visible' AND r.number <= u.n \
          UNION ALL SELECT x.vault_id, x.record_key, x.digest, false FROM extra_records x \
-           JOIN upto u ON u.vault_id = x.vault_id WHERE x.number <= u.n",
+           JOIN upto u ON u.vault_id = x.vault_id WHERE x.number <= u.n \
+           AND x.stored_at < now() - interval '10 minutes'",
     )
     .bind(target)
     .bind(primary)
@@ -109,7 +116,10 @@ async fn items(state: &AppState, target: &str, primary: bool) -> Res<Vec<(Id, Ki
             },
         ));
     }
-    let rows = sqlx::query("SELECT vault_id, bootstrap_digest FROM vaults")
+    let rows = sqlx::query(
+        "SELECT v.vault_id, v.bootstrap_digest FROM vaults v WHERE EXISTS (SELECT 1 FROM revisions r \
+         WHERE r.vault_id = v.vault_id AND r.number = 1 AND r.state = 'visible')",
+    )
         .fetch_all(&state.db)
         .await
         .map_err(e)?;
@@ -164,6 +174,19 @@ async fn wanted(state: &AppState, vault: Id, kind: Kind, item: &Item) -> Res<boo
     Ok(removed == 0 && !crate::gc::deleted_by_plan(state, &item.key).await?)
 }
 
+/// True when a plan that ran to its end deleted the object. A target that
+/// was not configured then can still have it.
+async fn purged(state: &AppState, key: &str) -> Res<bool> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM deletion_log d JOIN deletion_plans p ON p.plan_id = d.plan_id \
+         WHERE d.key = $1 AND d.result IN ('deleted', 'absent') AND p.state = 'done')",
+    )
+    .bind(key)
+    .fetch_one(&state.db)
+    .await
+    .map_err(e)
+}
+
 async fn check_item(
     state: &AppState,
     target: &dyn StorageAdapter,
@@ -173,6 +196,31 @@ async fn check_item(
 ) -> Res<Found> {
     let tid = target.target_id();
     let at = |x: StorageError| format!("target {tid}: {}: {x}", item.key);
+    if kind == Kind::Object && purged(state, &item.key).await? {
+        if target.stat(&item.key).await.map_err(at)?.is_none() {
+            return Ok(Found::Unwanted);
+        }
+        target
+            .delete_exact_replica(&item.key, None)
+            .await
+            .map_err(at)?;
+        sqlx::query(
+            "INSERT INTO deletion_log (plan_id, vault_id, target_id, key, result) \
+             SELECT plan_id, vault_id, $2, key, 'deleted' FROM deletion_log WHERE key = $1 LIMIT 1",
+        )
+        .bind(&item.key)
+        .bind(tid)
+        .execute(&state.db)
+        .await
+        .map_err(e)?;
+        sqlx::query("DELETE FROM replicas WHERE target_id = $1 AND key = $2")
+            .bind(tid)
+            .bind(&item.key)
+            .execute(&state.db)
+            .await
+            .map_err(e)?;
+        return Ok(Found::Purged);
+    }
     let there = match target
         .read(&item.key, item.length.unwrap_or(RECORD_LIMIT))
         .await
@@ -271,6 +319,10 @@ pub async fn check_target(state: &SharedState, id: &str) -> Res<Report> {
                 report.lost.push(key);
             }
             Found::Unwanted => report.checked -= 1,
+            Found::Purged => {
+                report.checked -= 1;
+                report.purged += 1;
+            }
         }
     }
     sqlx::query(
@@ -316,7 +368,7 @@ async fn round(state: &SharedState) -> Res<()> {
         let id = target.target_id();
         let age: Option<f64> = sqlx::query_scalar(
             "SELECT extract(epoch FROM now() - finished_at)::float8 / 86400 \
-             FROM target_checks WHERE target_id = $1",
+             FROM target_checks WHERE target_id = $1 AND checked > 0",
         )
         .bind(id)
         .fetch_optional(&state.db)

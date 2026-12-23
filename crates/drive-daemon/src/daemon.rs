@@ -376,7 +376,7 @@ impl Daemon {
         let remote = Self::remote(&settings, None)?;
         let created = drive_client::create_vault(&remote, label, drive_client::system_clock)
             .map_err(|e| e.message)?;
-        write_kit(kit_out, &created.kit)?;
+        write_kit(kit_out, &created.kit, None)?;
         let vault = created.state.vault_id.clone();
         let unlocked = Unlocked::create(&self.paths.keystore(), created.state, passphrase)?;
         write_private(
@@ -973,13 +973,7 @@ impl Daemon {
     /// Proves a saved kit: it must open this vault and restore a probe from
     /// storage by itself. Only then is recovery ready.
     pub fn test_kit(&self, path: &Path, passphrase: Option<SecretString>) -> Result<Value, String> {
-        use drive_archive::kit::KitFile;
-        let text = fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        let kit = match (Kit::parse(&text).map_err(|e| e.message)?, passphrase) {
-            (KitFile::Open(k), _) => k,
-            (protected, Some(p)) => protected.unlock(p).map_err(|e| e.message)?,
-            _ => return Err("the kit is protected; give its passphrase".into()),
-        };
+        let (kit, _) = read_kit(path, passphrase)?;
         self.owner_session(|s, _| {
             s.check_kit(&kit).map_err(|e| e.message)?;
             s.ensure_probe().map_err(|e| e.message)?;
@@ -992,6 +986,24 @@ impl Daemon {
             .map_err(|e| e.message)?;
             s.state.status = drive_client::state::RecoveryStatus::RecoveryReady;
             Ok(json!({ "recovery": "recovery-ready" }))
+        })
+    }
+
+    /// Writes a new kit file with the key of a saved one and the present
+    /// storage locations. The old file stays and keeps working.
+    pub fn refresh_kit(
+        &self,
+        path: &Path,
+        out: &Path,
+        passphrase: Option<SecretString>,
+    ) -> Result<Value, String> {
+        let (kit, protected) = read_kit(path, passphrase.clone())?;
+        self.owner_session(|s, remote| {
+            let c = remote.coverage(s.state.vault()).map_err(|e| e.message)?;
+            let at: Vec<String> = c.targets.iter().map(|t| t.location.clone()).collect();
+            let kit = s.refresh_kit(kit, at.clone()).map_err(|e| e.message)?;
+            write_kit(out, &kit, passphrase.filter(|_| protected))?;
+            Ok(json!({ "kit": out.display().to_string(), "locations": at }))
         })
     }
 
@@ -2356,7 +2368,18 @@ fn plain_lengths(size: u64, segment: u64) -> Vec<u64> {
         .collect()
 }
 
-fn write_kit(path: &Path, kit: &Kit) -> Result<(), String> {
+/// Opens a saved kit, and tells whether it is protected.
+fn read_kit(path: &Path, passphrase: Option<SecretString>) -> Result<(Kit, bool), String> {
+    use drive_archive::kit::KitFile;
+    let text = fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    match (Kit::parse(&text).map_err(|e| e.message)?, passphrase) {
+        (KitFile::Open(k), _) => Ok((k, false)),
+        (protected, Some(p)) => Ok((protected.unlock(p).map_err(|e| e.message)?, true)),
+        _ => Err("the kit is protected; give its passphrase".into()),
+    }
+}
+
+fn write_kit(path: &Path, kit: &Kit, passphrase: Option<SecretString>) -> Result<(), String> {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
     let mut f = fs::OpenOptions::new()
@@ -2365,7 +2388,7 @@ fn write_kit(path: &Path, kit: &Kit) -> Result<(), String> {
         .mode(0o600)
         .open(path)
         .map_err(|e| format!("{}: {e}", path.display()))?;
-    f.write_all(kit.render(None, None).as_bytes())
+    f.write_all(kit.render(passphrase, None).as_bytes())
         .and_then(|_| f.sync_all())
         .map_err(|e| format!("{}: {e}", path.display()))
 }

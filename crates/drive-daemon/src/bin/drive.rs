@@ -69,6 +69,17 @@ enum Command {
         #[arg(long)]
         kit_passphrase_file: Option<PathBuf>,
     },
+    /// Make a new kit file from a saved one, with the present storage
+    /// locations. The key is the same and the old file keeps working.
+    RefreshKit {
+        kit: PathBuf,
+        /// The new file; nothing is overwritten.
+        #[arg(long)]
+        out: PathBuf,
+        /// The file that holds the passphrase of a protected kit.
+        #[arg(long)]
+        kit_passphrase_file: Option<PathBuf>,
+    },
     /// Unlock the device keys.
     Unlock {
         /// With the keyring of the desktop session.
@@ -462,6 +473,22 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             out(ipc::call(
                 &paths,
                 json!({"op": "test-kit", "path": kit, "passphrase": pass}),
+            )?)
+        }
+        Command::RefreshKit {
+            kit,
+            out: to,
+            kit_passphrase_file,
+        } => {
+            let absolute = |p: &PathBuf| std::path::absolute(p).map_err(|e| e.to_string());
+            let pass = match kit_passphrase_file {
+                Some(f) => Some(read_secret(&f)?),
+                None => None,
+            };
+            out(ipc::call(
+                &paths,
+                json!({"op": "refresh-kit", "path": absolute(&kit)?, "out": absolute(&to)?,
+                       "passphrase": pass}),
             )?)
         }
         Command::Unlock {

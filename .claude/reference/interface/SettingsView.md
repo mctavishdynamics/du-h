@@ -15,7 +15,7 @@ Opened from the sidebar.
 ## Sections
 
 ```
-recovery: Kit status, epochs and coverage of [RecoveryKeyRotation](../keys/RecoveryKeyRotation.md#recovery-key-rotation), export a new kit, test a kit offline, last recovery drill.
+recovery: Kit status, epochs and coverage of [RecoveryKeyRotation](../keys/RecoveryKeyRotation.md#recovery-key-rotation), export a new kit, test a kit offline, renew the storage locations of a saved kit, last recovery drill.
 unlock: The policy of [LockAndUnlock](../keys/LockAndUnlock.md#lock-and-unlock), background transfers.
 transfers: Bandwidth limit, worker count within bounds.
 caches: Size and budget of derivative caches, clear.

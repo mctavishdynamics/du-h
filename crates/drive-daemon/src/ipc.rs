@@ -153,6 +153,13 @@ fn handle(daemon: &Arc<Daemon>, req: &Value, token: &str) -> Value {
             "coverage" => daemon.coverage(),
             "sign-in" => daemon.sign_in(text(req, "service")?),
             "sign-out" => daemon.sign_out(),
+            "refresh-kit" => daemon.refresh_kit(
+                Path::new(text(req, "path")?),
+                Path::new(text(req, "out")?),
+                req["passphrase"]
+                    .as_str()
+                    .map(|p| SecretString::from(p.to_string())),
+            ),
             "test-kit" => daemon.test_kit(
                 Path::new(text(req, "path")?),
                 req["passphrase"]

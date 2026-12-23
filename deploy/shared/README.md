@@ -67,3 +67,20 @@ docker compose run --rm --no-deps duh-service check-target ID
 
 Then put its table first in `service.toml`, without `replica = true`, and run
 `docker compose up -d`. A target that you take out keeps its files.
+
+## Alerts
+
+The service can tell you when a storage target does not answer, stays behind, or holds
+damaged objects. Put the address of an [ntfy](https://ntfy.sh) topic with a long random name
+into a file, name the file in `.env` as `ALERTS_URL_FILE=./secrets/alerts-url`, and add this to
+`service.toml`:
+
+```toml
+[alerts]
+url = { file = "/run/secrets/alerts-url" }
+```
+
+Whoever knows the address can read the messages, so keep it secret; they name targets and
+counts only. Send a test message with
+`docker compose exec duh-service drive-service --config /etc/drive/service.toml test-alert`.
+The service cannot report its own absence: watch the server and its backups from outside too.

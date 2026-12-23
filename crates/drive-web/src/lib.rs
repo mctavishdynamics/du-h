@@ -339,6 +339,21 @@ fn dispatch(web: &mut Option<Web>, req: &Value, clock: Clock) -> Result<Value> {
             }
             Ok(json!({ "status": "recovery-ready" }))
         }
+        "refreshKit" => {
+            let pass = || secret(req, "passphrase");
+            let protected = matches!(Kit::parse(text(req, "kit")?)?, KitFile::Protected(_));
+            let kit = parse_kit(text(req, "kit")?, pass())?;
+            let locations = req["locations"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|l| l.as_str().map(str::to_string))
+                .collect();
+            let kit = session(web)?.refresh_kit(kit, locations)?;
+            // A protected kit stays protected, with the same passphrase.
+            let pass = if protected { pass() } else { None };
+            Ok(json!({ "kit": kit.render(pass, work_factor(req)) }))
+        }
         "sealState" => {
             let s = session(web)?;
             let pass = secret(req, "passphrase")

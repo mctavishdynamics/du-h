@@ -24,6 +24,8 @@ export interface Target {
   provisional: boolean;
   confirmed: { number: number; at: number; device: string } | null;
   lastError: string | null;
+  failingSince: number | null;
+  check: { at: number; checked: number; copied: number; repaired: number; lost: number } | null;
 }
 
 export const [phase, setPhase] = createSignal<Phase>("loading");

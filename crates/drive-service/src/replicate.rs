@@ -527,6 +527,16 @@ pub async fn coverage_of(state: &AppState, vault: Id) -> Result<wire::Coverage> 
                 sampled: r.get::<Option<i64>, _>(6).unwrap_or(0) as u64,
             })
         });
+        let seen = sqlx::query(
+            "SELECT extract(epoch FROM h.failing_since)::bigint, \
+               extract(epoch FROM c.finished_at)::bigint, coalesce(c.checked, 0), \
+               coalesce(c.copied, 0), coalesce(c.repaired, 0), coalesce(c.lost, 0) \
+             FROM (SELECT 1) one LEFT JOIN target_health h ON h.target_id = $1 \
+             LEFT JOIN target_checks c ON c.target_id = $1",
+        )
+        .bind(tid)
+        .fetch_one(&state.db)
+        .await?;
         targets.push(wire::TargetCoverage {
             target_id: tid.to_string(),
             role: role(state, i).into(),
@@ -539,6 +549,14 @@ pub async fn coverage_of(state: &AppState, vault: Id) -> Result<wire::Coverage> 
             provisional: confirmed.as_ref().is_none_or(|c| c.number < covered as u64),
             confirmed,
             last_error: row.and_then(|r| r.get(1)),
+            failing_since: seen.get::<Option<i64>, _>(0).map(|s| s as u64),
+            check: seen.get::<Option<i64>, _>(1).map(|at| wire::TargetCheck {
+                at: at as u64,
+                checked: seen.get::<i64, _>(2) as u64,
+                copied: seen.get::<i64, _>(3) as u64,
+                repaired: seen.get::<i64, _>(4) as u64,
+                lost: seen.get::<i64, _>(5) as u64,
+            }),
         });
     }
     Ok(wire::Coverage {

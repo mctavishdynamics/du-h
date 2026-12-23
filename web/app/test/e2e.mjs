@@ -296,8 +296,18 @@ try {
     await sleep(300);
     await shot(q, `15-${v.toLowerCase()}`);
   }
+  // The saved kit gets the present storage locations; the new file works.
+  await go(p, "Settings");
+  const [, renewIn] = await p.$$('input[type="file"]');
+  await renewIn.uploadFile(join(downloads, kit));
+  await see(p, "The new kit was saved");
+  const renewed = await until("the renewed kit", () => readdirSync(downloads).find((f) => f.endsWith("-renewed.txt")));
+  const [testIn] = await p.$$('input[type="file"]');
+  await testIn.uploadFile(join(downloads, renewed));
+  await see(p, "The kit works.");
   await go(p, "Storage and copies");
   await see(p, "There is only one copy");
+  await see(p, "Not checked as a whole yet");
   await shot(p, "16-storage");
   step("a second browser paired; a wrong code was refused");
 

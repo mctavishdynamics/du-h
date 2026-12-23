@@ -178,6 +178,24 @@ CREATE TABLE IF NOT EXISTS target_checks (
     lost BIGINT NOT NULL
 );
 
+ALTER TABLE target_checks ADD COLUMN IF NOT EXISTS told_at TIMESTAMPTZ;
+
+-- Whether each target answers, as the service last saw it.
+CREATE TABLE IF NOT EXISTS target_health (
+    target_id TEXT PRIMARY KEY,
+    answered_at TIMESTAMPTZ,
+    failing_since TIMESTAMPTZ,
+    error TEXT
+);
+
+-- What is wrong now, and when the owner was last told.
+CREATE TABLE IF NOT EXISTS alerts (
+    key TEXT PRIMARY KEY,
+    text TEXT NOT NULL,
+    since TIMESTAMPTZ NOT NULL DEFAULT now(),
+    sent_at TIMESTAMPTZ
+);
+
 -- Signed records of owner devices other than revisions and manifests:
 -- snapshots and head checkpoints, in every recovery root.
 CREATE TABLE IF NOT EXISTS extra_records (

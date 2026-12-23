@@ -6,8 +6,9 @@ import { Dialog, Icon, IconButton, State } from "./parts";
 import {
   active, attempt, change, clearFinished, core, coverage, dropSaved, epoch, forgetDevice, interrupted, jobs,
   keepDevice, limit, limitUploads, loadCoverage, offline, openFolder, resumeSaved, say, setEpoch, signOut, vault,
+  type Target,
 } from "./store";
-import { left, plain, plural, size, when } from "./format";
+import { left, plain, plural, save, size, when } from "./format";
 
 function Page(p: ParentProps<{ title: string; onMenu: () => void; actions?: any }>) {
   return (
@@ -325,6 +326,17 @@ export function Devices(p: { onMenu: () => void }) {
 
 // -- storage: copies and deletion ------------------------------------------------------------------
 
+/** What the last complete comparison of a target found. */
+function checkNote(t: Target): string {
+  const c = t.check;
+  if (!c?.checked) return "Not checked as a whole yet";
+  const found = [
+    c.lost ? `${plural(c.lost, "object")} missing or damaged, and no copy has them` : "",
+    c.repaired ? `${plural(c.repaired, "damaged object")} repaired` : "",
+  ].filter(Boolean);
+  return `Checked ${when(c.at * 1000)}: ${plural(c.checked, "object")}, ${found.join("; ") || "all intact"}`;
+}
+
 export function Storage(p: { onMenu: () => void }) {
   const [plans, { refetch }] = createResource(epoch, () => core.call("plans"));
   void loadCoverage();
@@ -343,6 +355,8 @@ export function Storage(p: { onMenu: () => void }) {
                     {t.lag ? `${plural(t.lag, "revision")} behind, ${size(t.pendingBytes)} to copy` : `Holds everything up to revision ${t.covered}`}
                     {t.lastError ? `. ${t.lastError}` : ""}
                   </span><br />
+                  <Show when={t.failingSince}>{(since) => <><span class="small stalled">The service cannot reach it since {when(since() * 1000)}</span><br /></>}</Show>
+                  <span class="small" classList={{ dim: !t.check?.lost, stalled: !!t.check?.lost }}>{checkNote(t)}</span><br />
                   <span class="small dim">
                     {t.confirmed ? `A device confirmed it up to revision ${t.confirmed.number}, ${when(t.confirmed.at * 1000)}` : "Not confirmed by a device yet; this is what the service says"}
                   </span>
@@ -411,6 +425,22 @@ export function Settings(p: { onMenu: () => void }) {
       setError(plain(e));
     }
   };
+  const renew = async (file: File | undefined) => {
+    if (!file) return;
+    setError("");
+    setNote("Making the new file");
+    try {
+      await loadCoverage();
+      const locations = coverage()?.targets.map((t) => t.location) ?? [];
+      if (!locations.length) throw new Error("the service did not name its storage; try again");
+      const k = await core.call("refreshKit", { kit: await file.text(), locations, ...(kitPass() ? { passphrase: kitPass() } : {}) });
+      save(`drive-recovery-kit-${vault()!.vaultId.slice(0, 8)}-renewed.txt`, k.kit);
+      setNote("The new kit was saved. Test it, then replace your copies with it.");
+    } catch (e) {
+      setNote("");
+      setError(plain(e));
+    }
+  };
   return (
     <Page title="Settings" onMenu={p.onMenu}>
       <section class="section">
@@ -423,6 +453,10 @@ export function Settings(p: { onMenu: () => void }) {
           <label class="field">Test a saved kit
             <input class="input" type="file" accept=".txt,text/plain" onChange={(e) => void test(e.currentTarget.files?.[0])} />
           </label>
+          <label class="field">Renew a saved kit
+            <input class="input" type="file" accept=".txt,text/plain" onChange={(e) => void renew(e.currentTarget.files?.[0])} />
+          </label>
+          <p class="dim">Renewing makes a new file with the same key and the present storage locations. Do it after the storage moved. The old file keeps working.</p>
           <Show when={error()}><p class="error" role="alert">{error()}</p></Show>
           <p role="status" class="dim">{note()}</p>
           <p class="dim">For recovery without this service, keep the separately downloaded recovery reader with the kit. A web page can change; a program you already have cannot.</p>

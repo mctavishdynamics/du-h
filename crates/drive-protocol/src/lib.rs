@@ -414,6 +414,23 @@ pub struct TargetCoverage {
     pub provisional: bool,
     pub confirmed: Option<Confirmation>,
     pub last_error: Option<String>,
+    /// Since when the target does not answer the service, in seconds.
+    #[serde(default)]
+    pub failing_since: Option<u64>,
+    /// The last complete comparison of the target with its digests.
+    #[serde(default)]
+    pub check: Option<TargetCheck>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TargetCheck {
+    pub at: u64,
+    /// The objects and records of all vaults of the service on the target.
+    pub checked: u64,
+    pub copied: u64,
+    pub repaired: u64,
+    pub lost: u64,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

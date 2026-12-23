@@ -33,3 +33,8 @@ root = "/var/lib/drive/objects"
 # access_key = { file = "/run/secrets/s3-access-key" }
 # secret_key = { file = "/run/secrets/s3-secret-key" }
 # replica = true
+
+# Messages when a target is away, stays behind or holds damaged objects: an
+# ntfy topic with a long random name, in a secret file that compose.yaml names.
+# [alerts]
+# url = { file = "/run/secrets/alerts-url" }

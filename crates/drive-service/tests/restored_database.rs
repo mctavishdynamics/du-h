@@ -121,4 +121,21 @@ fn a_restored_service_continues_from_storage_without_a_fork_or_a_loss() {
     w.service.restart("");
     assert_eq!(lines(&w.service.log), before, "a quiet start");
     ok(&["test-kit", &s(&kit)]);
+    // A renewed kit is another file with the same key and the present
+    // storage; it never replaces a file.
+    let renewed = kit.with_file_name("kit-renewed");
+    ok(&["refresh-kit", &s(&kit), "--out", &s(&renewed)]);
+    ok(&["test-kit", &s(&renewed)]);
+    let open = |p: &Path| match drive_archive::kit::Kit::parse(&fs::read_to_string(p).unwrap()) {
+        Ok(drive_archive::kit::KitFile::Open(k)) => k,
+        _ => panic!("the kit does not open"),
+    };
+    let (old, new) = (open(&kit), open(&renewed));
+    assert_eq!(
+        old.recovery_identity.secret_bytes(),
+        new.recovery_identity.secret_bytes()
+    );
+    assert_eq!(new.location_hints, vec![w.target.display().to_string()]);
+    let (code, _) = d.cli(&["refresh-kit", &s(&kit), "--out", &s(&renewed)]);
+    assert_ne!(code, 0, "nothing is overwritten");
 }

@@ -341,3 +341,66 @@ fn staging_of_a_canceled_upload_is_removed() {
     let kept = object_files(&w.target, vault);
     assert!(!kept[0].ends_with(sealed.reference.object_id.hex()));
 }
+
+#[test]
+fn a_plan_also_covers_a_target_that_was_added_after_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (early, late) = (tmp.path().join("replica"), tmp.path().join("late"));
+    let Some(mut w) = World::configured(
+        &replica_target(&early),
+        "deletion_grace_seconds = 8\nabandoned_staging_seconds = 2\n",
+    ) else {
+        eprintln!("skipped: DRIVE_TEST_DATABASE_URL is not set");
+        return;
+    };
+    let (mut s, _kit, vault) = new_vault(&w);
+    add_file(&mut s, "secret.bin", &sample(300_000, "purged"));
+    add_file(&mut s, "keep.txt", b"kept");
+    let dev = device_store(&w, &s);
+    wait_replica(&dev, vault);
+    let id = s.resolve("/secret.bin").unwrap();
+    s.commit(vec![Operation::new(OpKind::Purge, id)], &[])
+        .unwrap();
+    let info = submit(&dev, &s, &["local-1", "replica"]);
+    assert_eq!(info.report.delete.len(), 2);
+
+    // During the grace a target joins, and another leaves for a while. The
+    // new one gets a copy of the planned object before the plan runs.
+    let with_early = fs::read_to_string(&w.service.config).unwrap();
+    let without = with_early.replace(
+        &replica_target(&early),
+        &replica_target(&late).replace("\"replica\"", "\"late\""),
+    );
+    assert_ne!(with_early, without);
+    fs::write(&w.service.config, without).unwrap();
+    w.service.restart("");
+    let done = wait_state(&dev, vault, &info.plan_id, "done");
+    assert_eq!(done.deleted, 2, "{done:?}");
+    assert_eq!(object_files(&w.target, vault).len(), 1);
+    assert_eq!(object_files(&late, vault).len(), 1);
+
+    // The target that was away still has the object. Its check deletes it
+    // and keeps what is in use.
+    assert_eq!(object_files(&early, vault).len(), 2);
+    w.service.stop();
+    fs::write(&w.service.config, with_early).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_drive-service"))
+        .arg("--config")
+        .arg(&w.service.config)
+        .args(["check-target", "replica"])
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{said}");
+    assert!(said.contains("0 lost, 1 purged"), "{said}");
+    assert_eq!(
+        object_files(&early, vault)
+            .iter()
+            .map(|p| p.file_name().unwrap().to_owned())
+            .collect::<Vec<_>>(),
+        object_files(&w.target, vault)
+            .iter()
+            .map(|p| p.file_name().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    );
+}

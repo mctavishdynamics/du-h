@@ -6,6 +6,19 @@ export anchor Observability:
         - Throughput per target, throttling, job age, time to preview, recovery
             export lag, independent coverage lag, verification age, replica lag,
             failed restores, free disk and capacity per target.
+    alerts:
+        - The service watches its storage targets and tells the owner, at an
+            address that the operator sets, when a target does not answer, a
+            copy stays behind, the check of a target does not finish, damage was
+            repaired, or an object has no good copy left.
+        - A problem must last before it becomes a message. A message repeats
+            once a day while the problem lasts, and another one says that it is
+            over. A message counts as sent only when it was accepted.
+        - A message names a target and a count, never a vault, a file or a key.
+            Its address is a secret and never appears in a log.
+        - The operator can send a test message.
+        - The backups, the containers and the server itself are watched from
+            outside the service. The silence of the server is a message too.
     redaction:
         - Logs, traces, metrics and support bundles never contain bearer grants,
             query strings of signed URLs, credentials, filenames, paths, EXIF,

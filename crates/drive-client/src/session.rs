@@ -706,6 +706,15 @@ impl Session {
         Ok(())
     }
 
+    /// The same recovery key with the present storage locations. Devices do
+    /// not keep the key, so it comes from a saved kit.
+    pub fn refresh_kit(&self, mut kit: Kit, locations: Vec<String>) -> Result<Kit> {
+        self.check_kit(&kit)?;
+        kit.location_hints = locations;
+        kit.created_at = (self.clock)();
+        Ok(kit)
+    }
+
     /// The vault path of the probe version, which lives in the system area.
     pub fn probe_path() -> String {
         format!("/{SYSTEM_FOLDER_NAME}/{PROBE_NAME}")

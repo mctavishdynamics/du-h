@@ -21,6 +21,25 @@ pub struct Config {
     /// The browser client that the service delivers, when it does.
     #[serde(default)]
     pub web: Option<Web>,
+    /// Where the service tells the owner that something needs attention.
+    #[serde(default)]
+    pub alerts: Option<Alerts>,
+}
+
+/// Messages to the owner, as a POST with the text as its body and a
+/// `Title` header: an ntfy topic, or anything that takes the same.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Alerts {
+    /// Whoever knows the address of a topic can read it, so it is a secret.
+    pub url: Secret,
+    /// How long a target may be away before a message.
+    #[serde(default = "default_alert_after")]
+    pub after_seconds: u64,
+}
+
+fn default_alert_after() -> u64 {
+    600
 }
 
 /// The assets of the browser client. An owner may host them elsewhere.

@@ -4,7 +4,7 @@
 import { createSignal, For, Match, onCleanup, Show, Switch, type JSX, type ParentProps } from "solid-js";
 import { device } from "../core/device";
 import { core, enter, forgetDevice, keepDevice, keepMark, phase, problem, signIn, start, unlock, config } from "./store";
-import { plain } from "./format";
+import { plain, save } from "./format";
 
 function Card(p: ParentProps<{ title: string; step?: number; of?: number }>) {
   return (
@@ -20,14 +20,6 @@ function Card(p: ParentProps<{ title: string; step?: number; of?: number }>) {
       </div>
     </main>
   );
-}
-
-function save(name: string, text: string) {
-  const a = document.createElement("a");
-  a.href = URL.createObjectURL(new Blob([text], { type: "text/plain" }));
-  a.download = name;
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(a.href), 60_000);
 }
 
 function Failure(p: { text: string }) {

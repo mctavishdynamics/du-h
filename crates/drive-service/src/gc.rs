@@ -212,6 +212,33 @@ pub async fn validate(state: &AppState, plan: &DeletionPlan) -> Res<wire::PlanRe
         report.bytes += l.length;
         report.delete.push(entry(None));
     }
+    // A target that was added after the signature has a copy too. The plan
+    // proves that nothing needs the object, wherever it is.
+    let named: BTreeSet<(String, String)> = report
+        .delete
+        .iter()
+        .chain(&report.keep)
+        .map(|l| (l.target_id.clone(), l.key.clone()))
+        .collect();
+    let objects: BTreeMap<String, u64> = report
+        .delete
+        .iter()
+        .map(|l| (l.key.clone(), l.length))
+        .collect();
+    for t in &state.targets {
+        for (key, length) in &objects {
+            if named.contains(&(t.target_id().to_string(), key.clone())) {
+                continue;
+            }
+            report.bytes += length;
+            report.delete.push(wire::LocatorEntry {
+                target_id: t.target_id().into(),
+                key: key.clone(),
+                length: *length,
+                reason: None,
+            });
+        }
+    }
     Ok(report)
 }
 

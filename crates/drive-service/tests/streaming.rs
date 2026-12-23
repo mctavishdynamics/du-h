@@ -517,7 +517,9 @@ fn a_desktop_catches_up_on_request() {
         (&2.into(), &1.into(), &1.into()),
         "{r}"
     );
-    until("the old copy", 120, &second, || {
+    // The pictures that wait come first, one at a time; a busy computer
+    // needs some minutes for them.
+    until("the old copy", 480, &second, || {
         let (_, r) = second.cli(&["streaming-copies"]);
         (r["ready"] == 2).then_some(())
     });

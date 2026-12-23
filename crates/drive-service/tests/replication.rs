@@ -357,8 +357,20 @@ fn a_check_repairs_a_target_and_a_replica_becomes_the_primary() {
         "the check said: {said}"
     );
     assert_eq!(files_below(&bucket), good);
+    // A vault that is just being created is not stored yet, and not lost.
+    sql(
+        &w,
+        "INSERT INTO vaults (vault_id, account, create_operation, bootstrap, bootstrap_digest) \
+         SELECT decode(repeat('ab', 16), 'hex'), account, decode(repeat('ab', 16), 'hex'), \
+           bootstrap, decode(repeat('ab', 32), 'hex') FROM vaults LIMIT 1",
+    );
     let (_, said) = check_target(&w, "bucket");
     assert!(said.contains("0 copied, 0 repaired, 0 lost"), "{said}");
+    sql(
+        &w,
+        "DELETE FROM replica_progress WHERE vault_id = decode(repeat('ab', 16), 'hex'); \
+         DELETE FROM vaults WHERE vault_id = decode(repeat('ab', 16), 'hex')",
+    );
 
     // What no target has is a loss, not a success, and nothing is touched.
     for root in [&w.target, &bucket] {

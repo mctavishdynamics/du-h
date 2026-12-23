@@ -1832,7 +1832,21 @@ impl Drive {
             if let Some(e) = x["lastError"].as_str() {
                 note += &format!(". {e}");
             }
-            body.push(line(t).child(two(t, format!("{} ({role})", text(x, "targetId")), note)).into_any_element());
+            if let Some(since) = x["failingSince"].as_i64() {
+                note += &format!(". The service cannot reach it since {}", ui::when(since));
+            }
+            let c = &x["check"];
+            let lost = c["lost"].as_u64().unwrap_or(0) as usize;
+            if let Some(at) = c["at"].as_i64().filter(|_| c["checked"] != 0) {
+                note += &format!(". Checked {}: ", ui::when(at));
+                note += &match (lost, c["repaired"].as_u64().unwrap_or(0) as usize) {
+                    (0, 0) => format!("{} intact", ui::plural(c["checked"].as_u64().unwrap_or(0) as usize, "object")),
+                    (0, n) => format!("{} repaired", ui::plural(n, "damaged object")),
+                    (n, _) => format!("{} missing or damaged, and no copy has them", ui::plural(n, "object")),
+                };
+            }
+            let bad = lost > 0 || !x["failingSince"].is_null();
+            body.push(line(t).child(two(t, format!("{} ({role})", text(x, "targetId")), note).when(bad, |d| d.text_color(t.failure))).into_any_element());
         }
         if targets.len() == 1 {
             body.push(div().text_color(t.pending).child("There is only one copy. If this storage is lost, the files are lost with it.").into_any_element());
@@ -1921,6 +1935,32 @@ impl Drive {
         .detach();
     }
 
+    /// The same key in a new file beside the old one, with the present
+    /// storage locations.
+    fn renew_kit(&mut self, cx: &mut Context<Self>) {
+        let chosen = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Renew this kit".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let r = chosen.await;
+            this.update(cx, |this, cx| match r {
+                Ok(Ok(Some(p))) => {
+                    let name = p[0].file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+                    let out = p[0].with_file_name(format!("{name}-renewed.txt"));
+                    let done = format!("The new kit is at {}. Test it, then replace your copies with it.", out.display());
+                    this.change(json!({"op": "refresh-kit", "path": p[0], "out": out}), &done, cx)
+                }
+                Ok(Err(e)) => this.say(format!("The file dialog did not open: {e}"), cx),
+                _ => {}
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     fn settings_page(&self, t: Theme, cx: &mut Context<Self>) -> El {
         let v = &self.vault;
         let kit = match text(v, "recovery") {
@@ -1933,7 +1973,8 @@ impl Drive {
         self.page(t, "Settings", vec![], vec![
             heading("Recovery", 13.).into_any_element(),
             div().child(if self.owner() { kit } else { "The owner device keeps the recovery kit of this vault." }).into_any_element(),
-            row().when(self.owner(), |d| d.child(button(t, "test-kit", if self.busy { "Restoring the probe" } else { "Test a saved kit" }, Kind::Plain, !self.busy && self.online, cx.listener(|this, _, _, cx| this.test_kit(cx))))).into_any_element(),
+            row().when(self.owner(), |d| d.child(button(t, "test-kit", if self.busy { "Restoring the probe" } else { "Test a saved kit" }, Kind::Plain, !self.busy && self.online, cx.listener(|this, _, _, cx| this.test_kit(cx))))
+                .child(button(t, "renew-kit", "Renew a saved kit", Kind::Plain, !self.busy && self.online, cx.listener(|this, _, _, cx| this.renew_kit(cx))))).into_any_element(),
             div().text_color(t.text_2).child(independent).into_any_element(),
             heading("Unlocking", 13.).into_any_element(),
             if self.has_keyring() || self.status["keyring"]["on"] == true {

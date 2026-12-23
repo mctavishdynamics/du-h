@@ -45,3 +45,12 @@ export function plain(e: unknown): string {
   const m = (e as Error)?.message ?? String(e);
   return m.replace(/^the service refused: \w+: /, "").replace(/^\w/, (c) => c.toUpperCase());
 }
+
+/** Gives a text to the browser as a download. */
+export function save(name: string, text: string) {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([text], { type: "text/plain" }));
+  a.download = name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 60_000);
+}

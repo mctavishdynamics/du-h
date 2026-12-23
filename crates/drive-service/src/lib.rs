@@ -15,6 +15,7 @@ pub mod devices;
 pub mod export;
 pub mod fault;
 pub mod gc;
+pub mod health;
 pub mod jobs;
 pub mod problem;
 pub mod records;
@@ -137,6 +138,13 @@ pub struct AppState {
     /// The relay buffer budget, in KiB permits.
     pub budget: Semaphore,
     pub writes: Writes,
+    pub alerts: Option<Alerts>,
+}
+
+/// Where alerts go, with the secret address read.
+pub struct Alerts {
+    pub url: String,
+    pub after: f64,
 }
 
 pub type SharedState = Arc<AppState>;
@@ -164,6 +172,13 @@ pub async fn start(config: &Config) -> Result<SharedState, String> {
         .map(|(t, _)| t.clone())
         .collect();
     let budget = (config.limits.transfer_budget_bytes / 1024).max(1) as usize;
+    let alerts = match &config.alerts {
+        Some(a) => Some(Alerts {
+            url: a.url.value()?,
+            after: a.after_seconds as f64,
+        }),
+        None => None,
+    };
     let state = Arc::new(AppState {
         oidc: auth::Oidc::new(config.identity.clone(), db.clone(), &config.limits),
         db,
@@ -177,6 +192,7 @@ pub async fn start(config: &Config) -> Result<SharedState, String> {
         export_notify: Notify::new(),
         budget: Semaphore::new(budget.min(Semaphore::MAX_PERMITS)),
         writes: Writes::default(),
+        alerts,
     });
     restored::reconcile(&state).await?;
     export::reconcile(&state).await?;
@@ -192,6 +208,12 @@ pub async fn check_target(config: &Config, id: &str) -> Result<check::Report, St
     }
     replicate::run_once(&state).await?;
     check::check_target(&state, id).await
+}
+
+/// Sends a test message to the address of the alerts.
+pub async fn test_alert(config: &Config) -> Result<(), String> {
+    let state = start(config).await?;
+    health::test(&state).await
 }
 
 /// Refuses a request whose protocol versions this service does not speak.
@@ -328,6 +350,7 @@ pub async fn serve(config: Config) -> Result<(), String> {
     tokio::spawn(replicate::worker(state.clone()));
     tokio::spawn(gc::worker(state.clone()));
     tokio::spawn(check::worker(state.clone()));
+    tokio::spawn(health::worker(state.clone()));
     let listener = tokio::net::TcpListener::bind(&config.listen)
         .await
         .map_err(|e| format!("cannot listen on {}: {e}", config.listen))?;
