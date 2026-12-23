@@ -18,6 +18,12 @@ drive-recover
 
 Only [ArchiveFormat](../archive/ArchiveFormat.md#archive-format) and [HistoryVerification](../publication/HistoryVerification.md#history-verification). It needs no service, login, account, token, database dump, license check, telemetry, key broker or application endpoint, and makes no network request other than reads from the given storage.
 
+## Sources
+
+- A replica that is damaged never stops a reader while another source holds a good copy. This includes the bootstrap object.
+- When no source holds a good bootstrap object, the copy in the kit stands in for it, and the loss is reported.
+- Reads from S3 are tried again through outages, cut downloads and overload, with growing waits up to one minute, for ten minutes in total unless the owner chose another time. Each wait is shown. A refused credential or a missing object is not tried again.
+
 ## Commands
 
 [ReaderCommands](./ReaderCommands.md#reader-commands)

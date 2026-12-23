@@ -29,7 +29,7 @@ ends: After a summary of verified, missing and damaged objects.
 
 ```
 does: Restores one version, a subtree, or the whole vault with all retained versions, into an output directory, through the rules of restore writing.
-ends: When every selected entry is written and verified, or with a distinct outcome that lists what was not.
+ends: When every selected entry is written and verified, or with a distinct outcome that lists what was not. Trash that was not selected is counted and named with the option that restores it.
 ```
 
 ## Resume
@@ -49,6 +49,8 @@ ends: After the file is written and synced.
 ## Options
 
 - A history selector for a fork: the reader never picks a branch by length or object time; the owner names one, and the default is to stop and report both.
+- A selection that does not exist (path, version, branch or a revision above the head) ends with a usage message and writes nothing. The reader never takes another state instead.
+- Control characters in names are shown as escapes, so that no name can change what the reader seems to say.
 - A source can remap a locator prefix, for a root copied to another bucket.
 - Forced Windows naming rules for a destination.
 - Salvage mode, explicit, writes unauthenticated bytes to a separate folder named as unverified, never as verified.

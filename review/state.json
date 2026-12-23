@@ -506,7 +506,9 @@
   "area": "keys"
  },
  "F4-08": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "fixture tree-root-operations in the Rust and Go readers (the browser runner checks the exit code only); browser_core test: changes without an id are errors",
+  "commit": "d197588",
   "area": "readers"
  },
  "F4-09": {
@@ -514,11 +516,15 @@
   "area": "readers"
  },
  "F4-10": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "fixture tree-reused-version in the Rust and Go readers (the browser runner checks the exit code only)",
+  "commit": "d197588",
   "area": "readers"
  },
  "F4-11": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "unit test refused_operations_leave_the_tree_as_it_was; fixture tree-reused-version holds such an operation",
+  "commit": "d197588",
   "area": "readers"
  },
  "F4-12": {
@@ -550,7 +556,9 @@
   "area": "keys"
  },
  "F4-19": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "unit test adding_versions_does_not_scan_the_vault; 20,000 additions took 59 ms in a release build",
+  "commit": "d197588",
   "area": "readers"
  },
  "F4-20": {
@@ -786,15 +794,21 @@
   "area": "daemon"
  },
  "F6-01": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "fixtures damage-head-signature (21), damage-head-frame (22), damage-head-one-replica (0) in the Rust and Go readers (the browser runner checks the exit code only)",
+  "commit": "c084e6c",
   "area": "readers"
  },
  "F6-02": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "tests/s3.rs with 503 for the objects: exit 11, not called damaged; unreadable local object gives 11 in tests/s3.rs and access_test.go",
+  "commit": "c084e6c",
   "area": "readers"
  },
  "F6-03": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "tests/s3.rs: two cuts, three 503 and a cut listing end in a complete restore, exit 0; 404 is asked once",
+  "commit": "1384cf4",
   "area": "readers"
  },
  "F6-04": {
@@ -814,43 +828,63 @@
   "area": "readers"
  },
  "F6-08": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "fixture names-reserved in the Rust and Go readers",
+  "commit": "f1a88e0",
   "area": "readers"
  },
  "F6-09": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "fixture trash-nested, also two levels deep, in the Rust and Go readers (the browser runner checks the exit code only)",
+  "commit": "c084e6c",
   "area": "readers"
  },
  "F6-10": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "fixture trash-left-out in the Rust and Go readers",
+  "commit": "f1a88e0",
   "area": "readers"
  },
  "F6-11": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "fixture trash-with-path in the Rust and Go readers",
+  "commit": "f1a88e0",
   "area": "readers"
  },
  "F6-12": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "fixtures version-unknown, version-of-a-folder and version-one in the Rust and Go readers",
+  "commit": "f1a88e0",
   "area": "readers"
  },
  "F6-13": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "fixture version-one: --version 15 gives the same file in the Rust and Go readers; usage text of Go and section 15 of the format say revision",
+  "commit": "f1a88e0",
   "area": "readers"
  },
  "F6-14": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "tests/restore.rs and restore_test.go: an emptied file gives 30, then 0 with overwrite",
+  "commit": "f1a88e0",
   "area": "readers"
  },
  "F6-15": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "tests/restore.rs and restore_test.go: revision 15, then the head, with each policy; no separate check that skip downloads nothing",
+  "commit": "f1a88e0",
   "area": "readers"
  },
  "F6-16": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "fixtures damage-bootstrap-one-replica and damage-bootstrap-second-replica in the Rust and Go readers (the browser runner checks the exit code only)",
+  "commit": "c084e6c",
   "area": "readers"
  },
  "F6-17": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "fixture kit-with-bootstrap restores every file and exits 20 in the Rust and Go readers (the browser runner checks the exit code only); roundtrip test new_and_renewed_kits_hold_the_bootstrap; older kits of the fixtures still open",
+  "commit": "c084e6c",
   "area": "readers"
  },
  "F6-18": {
@@ -862,23 +896,33 @@
   "area": "readers"
  },
  "F6-20": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "tests/restore.rs progress_goes_to_standard_error; conformance cases unchanged on standard output",
+  "commit": "f1a88e0",
   "area": "readers"
  },
  "F6-21": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "full-disk tests on a 1 MB tmpfs in both readers: one message, then complete after space was freed",
+  "commit": "f1a88e0",
   "area": "readers"
  },
  "F6-22": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "a folder that refuses writes gives 30 and lists both outcomes, tests in both readers",
+  "commit": "f1a88e0",
   "area": "readers"
  },
  "F6-23": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "fixture names-long-versions in the Rust and Go readers; unit test long_names_fit",
+  "commit": "f1a88e0",
   "area": "readers"
  },
  "F6-24": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "fixture tree-restore-cycle in the Rust and Go readers (the browser runner checks the exit code only); unit test for a purged target",
+  "commit": "d197588",
   "area": "readers"
  },
  "F6-25": {
@@ -897,7 +941,9 @@
   "area": "readers"
  },
  "F6-28": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "unit test the_system_area_is_found_in_one_walk (20,000 nodes in 121 ms, debug build); verify itself was not timed",
+  "commit": "f1a88e0",
   "area": "readers"
  },
  "F6-29": {
@@ -905,7 +951,9 @@
   "area": "readers"
  },
  "F6-30": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "fixtures checkpoint-damaged (22) and checkpoint-other-vault (23) in the Rust and Go readers (the browser runner checks the exit code only)",
+  "commit": "c084e6c",
   "area": "readers"
  },
  "F6-31": {
@@ -925,15 +973,21 @@
   "area": "readers"
  },
  "F6-35": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "fixtures bootstrap-format-2 and bootstrap-name-key-unknown (12) in the Rust and Go readers (the browser runner checks the exit code only)",
+  "commit": "c084e6c",
   "area": "readers"
  },
  "F6-36": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "fixture revision-above-head: exit 2 and no output in the Rust and Go readers",
+  "commit": "f1a88e0",
   "area": "readers"
  },
  "F6-37": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "fixture branch-unknown: exit 2 in the Rust and Go readers",
+  "commit": "f1a88e0",
   "area": "readers"
  },
  "F6-38": {
@@ -945,11 +999,15 @@
   "area": "readers"
  },
  "F6-40": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "fixture tree-root-operations shows the count in the restore output of Rust and Go",
+  "commit": "f1a88e0",
   "area": "readers"
  },
  "F6-41": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "fixtures names-control and names-control-restore; the Rust and Go runners refuse control characters in any output",
+  "commit": "f1a88e0",
   "area": "readers"
  },
  "F6-42": {

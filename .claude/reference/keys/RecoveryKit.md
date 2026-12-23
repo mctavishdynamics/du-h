@@ -14,6 +14,7 @@ vaultId: The vault identifier.
 recoveryEpoch: The recovery epoch that this kit opens.
 formats: Identifiers of the kit format and the archive formats it was made for.
 locationHints: Optional storage endpoints, buckets and prefixes. Never credentials. Hints can become stale; the reader also accepts explicit roots.
+bootstrap: The bootstrap record of the vault, which holds no secret, so that the loss of that one small object does not cost the vault. Kits made before it was added stay valid, and older readers ignore it.
 checksum: A checksum over the key block, so that a damaged or mistyped kit fails with a clear message.
 ```
 

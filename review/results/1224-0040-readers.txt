@@ -1,0 +1,29 @@
+fixed F4-08 d197588 fixture tree-root-operations in the Rust and Go readers (the browser runner checks the exit code only); browser_core test: changes without an id are errors
+fixed F4-10 d197588 fixture tree-reused-version in the Rust and Go readers (the browser runner checks the exit code only)
+fixed F4-11 d197588 unit test refused_operations_leave_the_tree_as_it_was; fixture tree-reused-version holds such an operation
+fixed F4-19 d197588 unit test adding_versions_does_not_scan_the_vault; 20,000 additions took 59 ms in a release build
+fixed F6-24 d197588 fixture tree-restore-cycle in the Rust and Go readers (the browser runner checks the exit code only); unit test for a purged target
+fixed F6-01 c084e6c fixtures damage-head-signature (21), damage-head-frame (22), damage-head-one-replica (0) in the Rust and Go readers (the browser runner checks the exit code only)
+fixed F6-02 c084e6c tests/s3.rs with 503 for the objects: exit 11, not called damaged; unreadable local object gives 11 in tests/s3.rs and access_test.go
+fixed F6-09 c084e6c fixture trash-nested, also two levels deep, in the Rust and Go readers (the browser runner checks the exit code only)
+fixed F6-16 c084e6c fixtures damage-bootstrap-one-replica and damage-bootstrap-second-replica in the Rust and Go readers (the browser runner checks the exit code only)
+fixed F6-17 c084e6c fixture kit-with-bootstrap restores every file and exits 20 in the Rust and Go readers (the browser runner checks the exit code only); roundtrip test new_and_renewed_kits_hold_the_bootstrap; older kits of the fixtures still open
+fixed F6-30 c084e6c fixtures checkpoint-damaged (22) and checkpoint-other-vault (23) in the Rust and Go readers (the browser runner checks the exit code only)
+fixed F6-35 c084e6c fixtures bootstrap-format-2 and bootstrap-name-key-unknown (12) in the Rust and Go readers (the browser runner checks the exit code only)
+fixed F6-03 1384cf4 tests/s3.rs: two cuts, three 503 and a cut listing end in a complete restore, exit 0; 404 is asked once
+fixed F6-08 f1a88e0 fixture names-reserved in the Rust and Go readers
+fixed F6-10 f1a88e0 fixture trash-left-out in the Rust and Go readers
+fixed F6-11 f1a88e0 fixture trash-with-path in the Rust and Go readers
+fixed F6-12 f1a88e0 fixtures version-unknown, version-of-a-folder and version-one in the Rust and Go readers
+fixed F6-14 f1a88e0 tests/restore.rs and restore_test.go: an emptied file gives 30, then 0 with overwrite
+fixed F6-15 f1a88e0 tests/restore.rs and restore_test.go: revision 15, then the head, with each policy; no separate check that skip downloads nothing
+fixed F6-20 f1a88e0 tests/restore.rs progress_goes_to_standard_error; conformance cases unchanged on standard output
+fixed F6-21 f1a88e0 full-disk tests on a 1 MB tmpfs in both readers: one message, then complete after space was freed
+fixed F6-22 f1a88e0 a folder that refuses writes gives 30 and lists both outcomes, tests in both readers
+fixed F6-23 f1a88e0 fixture names-long-versions in the Rust and Go readers; unit test long_names_fit
+fixed F6-28 f1a88e0 unit test the_system_area_is_found_in_one_walk (20,000 nodes in 121 ms, debug build); verify itself was not timed
+fixed F6-36 f1a88e0 fixture revision-above-head: exit 2 and no output in the Rust and Go readers
+fixed F6-37 f1a88e0 fixture branch-unknown: exit 2 in the Rust and Go readers
+fixed F6-40 f1a88e0 fixture tree-root-operations shows the count in the restore output of Rust and Go
+fixed F6-41 f1a88e0 fixtures names-control and names-control-restore; the Rust and Go runners refuse control characters in any output
+fixed F6-13 f1a88e0 fixture version-one: --version 15 gives the same file in the Rust and Go readers; usage text of Go and section 15 of the format say revision
