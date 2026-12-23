@@ -1449,11 +1449,163 @@
       "after": [
         "service-api"
       ],
-      "state": "check",
-      "seen": {},
-      "adopted": {},
+      "state": "adopted",
+      "seen": {
+        "crates/drive-archive/src/history.rs": "0eeb398e3dc5ed75",
+        "crates/drive-service/src/auth.rs": "7ba5cb68e23e363d",
+        "crates/drive-service/src/problem.rs": "efef8240355d6d06",
+        "crates/drive-service/src/vaults.rs": "1faf084516567b1d",
+        "crates/drive-service/src/web.rs": "2391132d0732cfde",
+        "crates/drive-service/tests/sign_in.rs": "b4afe16502cdbbbe"
+      },
+      "adopted": {
+        "spec/trust/AccessControl.pi#AccessControl": {
+          "places": [
+            {
+              "path": "crates/drive-service/src/auth.rs",
+              "symbol": "Account"
+            },
+            {
+              "path": "crates/drive-service/src/auth.rs",
+              "symbol": "Oidc::discovery"
+            },
+            {
+              "path": "crates/drive-service/src/auth.rs",
+              "symbol": "Oidc::jwks_uri"
+            },
+            {
+              "path": "crates/drive-service/src/auth.rs",
+              "symbol": "Oidc::refresh"
+            },
+            {
+              "path": "crates/drive-service/src/auth.rs",
+              "symbol": "Oidc::account"
+            },
+            {
+              "path": "crates/drive-service/src/auth.rs",
+              "symbol": "Oidc::web_session"
+            },
+            {
+              "path": "crates/drive-service/src/auth.rs",
+              "symbol": "Oidc::verify"
+            },
+            {
+              "path": "crates/drive-service/src/auth.rs",
+              "symbol": "csrf_of"
+            },
+            {
+              "path": "crates/drive-service/src/auth.rs",
+              "symbol": "since_arrival"
+            },
+            {
+              "path": "crates/drive-service/src/auth.rs",
+              "symbol": "DeviceClaim::from_headers"
+            },
+            {
+              "path": "crates/drive-service/src/auth.rs",
+              "symbol": "DeviceClaim::verify"
+            },
+            {
+              "path": "crates/drive-service/src/web.rs",
+              "symbol": "client_config"
+            },
+            {
+              "path": "crates/drive-service/src/web.rs",
+              "symbol": "sign_in"
+            },
+            {
+              "path": "crates/drive-service/src/web.rs",
+              "symbol": "callback"
+            },
+            {
+              "path": "crates/drive-service/src/web.rs",
+              "symbol": "exchange"
+            },
+            {
+              "path": "crates/drive-service/src/web.rs",
+              "symbol": "session"
+            },
+            {
+              "path": "crates/drive-service/src/web.rs",
+              "symbol": "sign_out"
+            },
+            {
+              "path": "crates/drive-service/src/web.rs",
+              "symbol": "set_cookie"
+            },
+            {
+              "path": "crates/drive-service/src/vaults.rs",
+              "symbol": "authorize"
+            },
+            {
+              "path": "crates/drive-service/src/vaults.rs",
+              "symbol": "VaultIndex::device_keys"
+            },
+            {
+              "path": "crates/drive-service/tests/sign_in.rs",
+              "symbol": "a_web_session_is_a_strict_cookie_with_a_proof"
+            }
+          ],
+          "ground": "crates/drive-service/src/auth.rs `Account` by the terms account, accounts, subject"
+        },
+        "spec/trust/CapabilityMatrix.pi#CapabilityMatrix": {
+          "places": [
+            {
+              "path": "crates/drive-service/src/vaults.rs",
+              "symbol": "authorize"
+            },
+            {
+              "path": "crates/drive-service/src/vaults.rs",
+              "symbol": "VaultIndex::device_keys"
+            },
+            {
+              "path": "crates/drive-archive/src/history.rs",
+              "symbol": "AuthorityState::capabilities"
+            }
+          ],
+          "ground": "crates/drive-service/src/vaults.rs `authorize` by the terms accounts, allow, denied, devices, execute, grant, granted, grants, index, need, operation, operator, second, signature, update, verify"
+        },
+        "spec/trust/EndpointTrust.pi#EndpointTrust": {
+          "places": [
+            {
+              "path": "crates/drive-service/src/web.rs",
+              "symbol": "POLICY"
+            },
+            {
+              "path": "crates/drive-service/src/web.rs",
+              "symbol": "with_client"
+            }
+          ],
+          "ground": "crates/drive-service/src/web.rs `POLICY` by the terms base, blob, connection, font, form, manifest, media, policy, script, style, worker, workers"
+        },
+        "spec/web/WebApp.pi#WebApp": {
+          "places": [
+            {
+              "path": "crates/drive-service/src/web.rs",
+              "symbol": "with_client"
+            },
+            {
+              "path": "crates/drive-service/src/web.rs",
+              "symbol": "cached"
+            },
+            {
+              "path": "crates/drive-service/src/web.rs",
+              "symbol": "sign_in"
+            },
+            {
+              "path": "crates/drive-service/src/web.rs",
+              "symbol": "callback"
+            },
+            {
+              "path": "crates/drive-service/src/web.rs",
+              "symbol": "exchange"
+            }
+          ],
+          "ground": "crates/drive-service/src/web.rs `with_client` by its name"
+        }
+      },
       "note": "",
-      "omitted": "",
+      "omitted": "Out of the specification on purpose: the wording of every diagnostic, such as the failures of the discovery document and of the keys of the provider, the account session that does not parse, names no key, is unknown or is not valid, the missing proof, the ended session, the device signature that does not parse or verify, the signature time that is far from the clock, the nonce that was used before, the token endpoint, the identity token that fails or answers another sign-in, and the page that is not signed in; the SQL statements and the blake3 digest of a session, which the schema of the service owns; the names of the cookies, the routes, the headers and the JSON fields of the sign-in and of the client configuration, the path of the program files, the redirect path and the words that the page shows for a sign-in that did not complete, which ProtocolConventions.level leaves to the implementer; the exact text of the content security policy and of the values of the cache headers; the address of the discovery document, the fields of its document and the parameter names of the authorization code flow, which the OpenID Connect standard fixes; the width of the nonce, the skew of the clock and the window of a nonce, which ProtocolMessages and the limits of the service own; the timeout of the HTTP client that asks the provider; and the internal shapes Account, Claims, Discovery, Oidc, DeviceClaim, Authorized, VaultIndex, Vaults, cookie and same.",
       "covered": [
         "spec/trust/AccessControl.pi#AccessControl",
         "spec/trust/CapabilityMatrix.pi#CapabilityMatrix",
@@ -4008,6 +4160,25 @@
       ],
       "difference": true,
       "at": "2026-12-23T21:22:24Z",
+      "fix": false,
+      "fixed": ""
+    },
+    {
+      "id": "q57",
+      "area": "service-auth",
+      "text": "ProtocolConventions.authentication says that every request carries an account session as AccessControl describes. The service serves the page of the web client, its program files and the four steps of the web sign-in without an account session, because a browser has no session before the sign-in that creates one. None of these requests is an operation of CatalogProtocol, TransferProtocol, DeviceProtocol or JobProtocol. Which is right?",
+      "evidence": "crates/drive-service/src/web.rs:45 the page and the program files are served by a fallback service with no check of a session; crates/drive-service/src/web.rs:109 the four routes of the sign-in; crates/drive-service/src/lib.rs:339 the sign-in routes sit beside the pages and the versioned operations; crates/drive-service/src/auth.rs:185 Oidc::account, the check of a session, is called by the operations, by createVault, by the pairing relay and by sign-out; spec/protocol/ProtocolConventions.pi:17",
+      "options": [
+        "The code is right: the page, its program files and the steps of the sign-in carry no account session. ProtocolConventions.authentication states that the operations of the four protocols carry one, and AccessControl.webSignIn states what a step of the sign-in carries.",
+        "The declarations are right: the page and its program files carry an account session like every other request, and only the steps of the sign-in and the requests of q55 carry none. The service gains a check of the session on the page, and the page that a browser without a session sees becomes a separate page of the client."
+      ],
+      "answer": null,
+      "weight": "choice",
+      "declarations": [
+        "ProtocolConventions"
+      ],
+      "difference": true,
+      "at": "2026-12-23T21:28:26Z",
       "fix": false,
       "fixed": ""
     }

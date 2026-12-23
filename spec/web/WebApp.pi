@@ -32,7 +32,8 @@ export anchor WebApp:
     rules:
         - The program files are served compressed. Files whose name holds their
             digest are kept by the browser for good; the page itself is always
-            asked for again.
+            asked for again, and an address that names no program file gives the
+            page.
         - No background request blocks the core: the refresh first asks for the
             head beside it, and only a changed head makes the core read and
             verify the new revisions.
