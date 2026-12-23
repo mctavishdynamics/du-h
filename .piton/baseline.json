@@ -104,6 +104,229 @@
         }
       }
     },
+    "spec/archive/BootstrapRecord.pi#BootstrapRecord": {
+      "reached": true,
+      "snapshot": {
+        "key": "spec/archive/BootstrapRecord.pi#BootstrapRecord",
+        "keyword": "anchor",
+        "abstract": false,
+        "exported": true,
+        "bases": [
+          "spec/archive/ArchiveRecord.pi#ArchiveRecord"
+        ],
+        "declared": {
+          "header": {
+            "keyword": "anchor",
+            "abstract": false,
+            "exported": true,
+            "alias": null,
+            "extends": [
+              "ArchiveRecord"
+            ]
+          },
+          "properties": {
+            "description": {
+              "value": {
+                "prose": "The record at the discovery prefix that lets a reader find a vault and authenticate it against the trust anchor of a recovery kit."
+              }
+            },
+            "recordType": {
+              "value": {
+                "prose": "bootstrap"
+              }
+            },
+            "binds": {
+              "value": {
+                "prose": "The vault identifier, the owner trust anchor, the first recovery recipient with its epoch, the archive format version, the identifier of the first catalog revision, the collision key version of @{NodeNames} and the creation time, signed by the owner key."
+              }
+            },
+            "readableBy": {
+              "value": {
+                "prose": "Anyone with read access to the storage. It holds no secret."
+              }
+            },
+            "rules": {
+              "value": {
+                "parts": [
+                  {
+                    "merge": "+ {super.rules}"
+                  },
+                  {
+                    "item": {
+                      "prose": "It holds no storage credentials and no location of other roots."
+                    }
+                  },
+                  {
+                    "item": {
+                      "prose": "It is written once, at vault creation, into every recovery root, and copied unchanged to every replica and new root."
+                    }
+                  },
+                  {
+                    "item": {
+                      "prose": "It carries exactly one signature, by the trust anchor."
+                    }
+                  },
+                  {
+                    "item": {
+                      "prose": "The recovery recipient is a valid recipient text. A reader rejects a bootstrap whose recipient is not."
+                    }
+                  },
+                  {
+                    "item": {
+                      "prose": "A reader accepts it only when its trust anchor equals the anchor of the kit and its signature verifies."
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "resolved": {
+          "description": "The record at the discovery prefix that lets a reader find a vault and authenticate it against the trust anchor of a recovery kit.",
+          "recordType": "bootstrap",
+          "binds": "The vault identifier, the owner trust anchor, the first recovery recipient with its epoch, the archive format version, the identifier of the first catalog revision, the collision key version of @{spec/names/NodeNames.pi#NodeNames} and the creation time, signed by the owner key.",
+          "readableBy": "Anyone with read access to the storage. It holds no secret.",
+          "rules": [
+            "A record starts with its record type and format version, which a reader checks before it decodes anything else.",
+            "A reader bounds the size of a record, the count of its entries and the depth of its nesting before it allocates or decodes.",
+            "A signature covers the exact encoded bytes and a context string of the record type, so that a record of one type can never pass as another.",
+            "The digest of a record covers all of its bytes, its signatures included.",
+            "An unknown field marked critical makes the record unreadable with a clear unsupported format error. An unknown field that is not critical is ignored and kept.",
+            "A record never carries a name, a path, an extension, a MIME type, a plaintext digest or user metadata outside its encrypted part, and its storage object carries none in headers or tags.",
+            "It holds no storage credentials and no location of other roots.",
+            "It is written once, at vault creation, into every recovery root, and copied unchanged to every replica and new root.",
+            "It carries exactly one signature, by the trust anchor.",
+            "The recovery recipient is a valid recipient text. A reader rejects a bootstrap whose recipient is not.",
+            "A reader accepts it only when its trust anchor equals the anchor of the kit and its signature verifies."
+          ]
+        },
+        "owners": {
+          "binds": "spec/archive/BootstrapRecord.pi#BootstrapRecord",
+          "description": "spec/archive/BootstrapRecord.pi#BootstrapRecord",
+          "readableBy": "spec/archive/BootstrapRecord.pi#BootstrapRecord",
+          "recordType": "spec/archive/BootstrapRecord.pi#BootstrapRecord",
+          "rules": "spec/archive/BootstrapRecord.pi#BootstrapRecord"
+        },
+        "relations": [
+          "inherits spec/archive/ArchiveRecord.pi#ArchiveRecord",
+          "reads spec/archive/ArchiveRecord.pi#ArchiveRecord.rules",
+          "references spec/names/NodeNames.pi#NodeNames"
+        ],
+        "fingerprints": {
+          "declared": "beb3472ea21b3ce3",
+          "resolved": "aa0bb830250be4a0",
+          "dependencies": "80fc34b9bea30ca2"
+        }
+      }
+    },
+    "spec/archive/DataSegment.pi#DataSegment": {
+      "reached": true,
+      "snapshot": {
+        "key": "spec/archive/DataSegment.pi#DataSegment",
+        "keyword": "anchor",
+        "abstract": false,
+        "exported": true,
+        "bases": [
+          "spec/archive/ArchiveRecord.pi#ArchiveRecord"
+        ],
+        "declared": {
+          "header": {
+            "keyword": "anchor",
+            "abstract": false,
+            "exported": true,
+            "alias": null,
+            "extends": [
+              "ArchiveRecord"
+            ]
+          },
+          "properties": {
+            "description": {
+              "value": {
+                "prose": "One independently retrievable and independently authenticated piece of encrypted file content."
+              }
+            },
+            "recordType": {
+              "value": {
+                "prose": "segment"
+              }
+            },
+            "binds": {
+              "value": {
+                "prose": "Its plaintext to the version key through one fresh encryption operation of the selected container. Its place in the file is bound by the manifest, not by the segment."
+              }
+            },
+            "readableBy": {
+              "value": {
+                "prose": "Holders of the version key: devices of the scope and the recovery recipient."
+              }
+            },
+            "rules": {
+              "value": {
+                "parts": [
+                  {
+                    "merge": "+ {super.rules}"
+                  },
+                  {
+                    "item": {
+                      "prose": "Its object key is unique and random. A retry of the same attempt resends the identical ciphertext to the same key."
+                    }
+                  },
+                  {
+                    "item": {
+                      "prose": "Changed input, or sealed bytes that were lost before confirmation, get a fresh encryption operation and a new object key."
+                    }
+                  },
+                  {
+                    "item": {
+                      "prose": "Its plaintext length is at most the maximum segment size of the format, so a reader can bound memory before it reads."
+                    }
+                  },
+                  {
+                    "item": {
+                      "prose": "A data segment carries no signature. The manifest binds its bytes: a reader checks the record's length and digest against the manifest before it decodes the frame, and rejects a segment that carries a signature."
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "resolved": {
+          "description": "One independently retrievable and independently authenticated piece of encrypted file content.",
+          "recordType": "segment",
+          "binds": "Its plaintext to the version key through one fresh encryption operation of the selected container. Its place in the file is bound by the manifest, not by the segment.",
+          "readableBy": "Holders of the version key: devices of the scope and the recovery recipient.",
+          "rules": [
+            "A record starts with its record type and format version, which a reader checks before it decodes anything else.",
+            "A reader bounds the size of a record, the count of its entries and the depth of its nesting before it allocates or decodes.",
+            "A signature covers the exact encoded bytes and a context string of the record type, so that a record of one type can never pass as another.",
+            "The digest of a record covers all of its bytes, its signatures included.",
+            "An unknown field marked critical makes the record unreadable with a clear unsupported format error. An unknown field that is not critical is ignored and kept.",
+            "A record never carries a name, a path, an extension, a MIME type, a plaintext digest or user metadata outside its encrypted part, and its storage object carries none in headers or tags.",
+            "Its object key is unique and random. A retry of the same attempt resends the identical ciphertext to the same key.",
+            "Changed input, or sealed bytes that were lost before confirmation, get a fresh encryption operation and a new object key.",
+            "Its plaintext length is at most the maximum segment size of the format, so a reader can bound memory before it reads.",
+            "A data segment carries no signature. The manifest binds its bytes: a reader checks the record's length and digest against the manifest before it decodes the frame, and rejects a segment that carries a signature."
+          ]
+        },
+        "owners": {
+          "binds": "spec/archive/DataSegment.pi#DataSegment",
+          "description": "spec/archive/DataSegment.pi#DataSegment",
+          "readableBy": "spec/archive/DataSegment.pi#DataSegment",
+          "recordType": "spec/archive/DataSegment.pi#DataSegment",
+          "rules": "spec/archive/DataSegment.pi#DataSegment"
+        },
+        "relations": [
+          "inherits spec/archive/ArchiveRecord.pi#ArchiveRecord",
+          "reads spec/archive/ArchiveRecord.pi#ArchiveRecord.rules"
+        ],
+        "fingerprints": {
+          "declared": "950e456c138106f5",
+          "resolved": "5914bbe5ed16eb1e",
+          "dependencies": "a9413091308a72f1"
+        }
+      }
+    },
     "spec/archive/FormatQualification.pi#FormatQualification": {
       "reached": true,
       "snapshot": {
@@ -308,6 +531,422 @@
           "declared": "cbc6f7d8befa9cd1",
           "resolved": "8c505d3f6304ba92",
           "dependencies": "946c2deb969ebece"
+        }
+      }
+    },
+    "spec/archive/HeadCheckpoint.pi#HeadCheckpoint": {
+      "reached": true,
+      "snapshot": {
+        "key": "spec/archive/HeadCheckpoint.pi#HeadCheckpoint",
+        "keyword": "anchor",
+        "abstract": false,
+        "exported": true,
+        "bases": [
+          "spec/archive/ArchiveRecord.pi#ArchiveRecord"
+        ],
+        "declared": {
+          "header": {
+            "keyword": "anchor",
+            "abstract": false,
+            "exported": true,
+            "alias": null,
+            "extends": [
+              "ArchiveRecord"
+            ]
+          },
+          "properties": {
+            "description": {
+              "value": {
+                "prose": "A signed statement that a vault's history had a given head at a given time, with optional cosignatures of independent witnesses. It is the only record that can support a claim of freshness."
+              }
+            },
+            "recordType": {
+              "value": {
+                "prose": "checkpoint"
+              }
+            },
+            "binds": {
+              "value": {
+                "prose": "The vault, the revision number and its digest, the time of signing and the signer device, under an owner device signature, plus each cosignature by a witness key that a signed catalog revision pinned."
+              }
+            },
+            "readableBy": {
+              "value": {
+                "prose": "Anyone. It holds no secret."
+              }
+            },
+            "rules": {
+              "value": {
+                "parts": [
+                  {
+                    "merge": "+ {super.rules}"
+                  },
+                  {
+                    "item": {
+                      "prose": "The first signature is the signer device's. A reader refuses a checkpoint whose first signature does not verify."
+                    }
+                  },
+                  {
+                    "item": {
+                      "prose": "Each further signature is a cosignature over the same bytes. A reader counts one only when it verifies, ignores one that does not, and counts each witness key once."
+                    }
+                  },
+                  {
+                    "item": {
+                      "prose": "A witness cosigns only a checkpoint that extends the last one it cosigned for that vault."
+                    }
+                  },
+                  {
+                    "item": {
+                      "prose": "A checkpoint kept outside the archive, such as a file the owner saved, is an optional input of the reader, never a required one."
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "resolved": {
+          "description": "A signed statement that a vault's history had a given head at a given time, with optional cosignatures of independent witnesses. It is the only record that can support a claim of freshness.",
+          "recordType": "checkpoint",
+          "binds": "The vault, the revision number and its digest, the time of signing and the signer device, under an owner device signature, plus each cosignature by a witness key that a signed catalog revision pinned.",
+          "readableBy": "Anyone. It holds no secret.",
+          "rules": [
+            "A record starts with its record type and format version, which a reader checks before it decodes anything else.",
+            "A reader bounds the size of a record, the count of its entries and the depth of its nesting before it allocates or decodes.",
+            "A signature covers the exact encoded bytes and a context string of the record type, so that a record of one type can never pass as another.",
+            "The digest of a record covers all of its bytes, its signatures included.",
+            "An unknown field marked critical makes the record unreadable with a clear unsupported format error. An unknown field that is not critical is ignored and kept.",
+            "A record never carries a name, a path, an extension, a MIME type, a plaintext digest or user metadata outside its encrypted part, and its storage object carries none in headers or tags.",
+            "The first signature is the signer device's. A reader refuses a checkpoint whose first signature does not verify.",
+            "Each further signature is a cosignature over the same bytes. A reader counts one only when it verifies, ignores one that does not, and counts each witness key once.",
+            "A witness cosigns only a checkpoint that extends the last one it cosigned for that vault.",
+            "A checkpoint kept outside the archive, such as a file the owner saved, is an optional input of the reader, never a required one."
+          ]
+        },
+        "owners": {
+          "binds": "spec/archive/HeadCheckpoint.pi#HeadCheckpoint",
+          "description": "spec/archive/HeadCheckpoint.pi#HeadCheckpoint",
+          "readableBy": "spec/archive/HeadCheckpoint.pi#HeadCheckpoint",
+          "recordType": "spec/archive/HeadCheckpoint.pi#HeadCheckpoint",
+          "rules": "spec/archive/HeadCheckpoint.pi#HeadCheckpoint"
+        },
+        "relations": [
+          "inherits spec/archive/ArchiveRecord.pi#ArchiveRecord",
+          "reads spec/archive/ArchiveRecord.pi#ArchiveRecord.rules"
+        ],
+        "fingerprints": {
+          "declared": "698eb67205011231",
+          "resolved": "19b6a745690edba2",
+          "dependencies": "a9413091308a72f1"
+        }
+      }
+    },
+    "spec/archive/MediaSidecar.pi#MediaSidecar": {
+      "reached": true,
+      "snapshot": {
+        "key": "spec/archive/MediaSidecar.pi#MediaSidecar",
+        "keyword": "anchor",
+        "abstract": false,
+        "exported": true,
+        "bases": [
+          "spec/archive/ArchiveRecord.pi#ArchiveRecord"
+        ],
+        "declared": {
+          "header": {
+            "keyword": "anchor",
+            "abstract": false,
+            "exported": true,
+            "alias": null,
+            "extends": [
+              "ArchiveRecord"
+            ]
+          },
+          "properties": {
+            "description": {
+              "value": {
+                "prose": "An encrypted derivative of one version, such as a thumbnail, a poster, a scrub sheet, a playback proxy or a search index fragment."
+              }
+            },
+            "recordType": {
+              "value": {
+                "prose": "sidecar"
+              }
+            },
+            "binds": {
+              "value": {
+                "prose": "The vault, the sidecar identifier, the source version and the digest of its manifest, the recipe identifier and version, the output role and whether it is provisional, the signer device, the creation time and the key of the job that made it, with the envelopes of a fresh rendition key and the encrypted content, under the signature of a device whose grant includes derive for that scope."
+              }
+            },
+            "readableBy": {
+              "value": {
+                "prose": "Holders of the rendition key, which is wrapped for the scope access key."
+              }
+            },
+            "content": {
+              "value": {
+                "prose": "The content type, the width and the height in pixels, and the payload bytes."
+              }
+            },
+            "rules": {
+              "value": {
+                "parts": [
+                  {
+                    "merge": "+ {super.rules}"
+                  },
+                  {
+                    "item": {
+                      "prose": "The original remains recoverable when every derivative is missing. The recovery reader ignores sidecars."
+                    }
+                  },
+                  {
+                    "item": {
+                      "prose": "A sidecar is published only into the derivative namespace of its source version."
+                    }
+                  },
+                  {
+                    "item": {
+                      "prose": "A sidecar carries exactly one signature."
+                    }
+                  },
+                  {
+                    "item": {
+                      "prose": "The provisional flag is 1 when the sidecar is bound to a pending upload and 0 otherwise. A reader rejects any other value."
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "resolved": {
+          "description": "An encrypted derivative of one version, such as a thumbnail, a poster, a scrub sheet, a playback proxy or a search index fragment.",
+          "recordType": "sidecar",
+          "binds": "The vault, the sidecar identifier, the source version and the digest of its manifest, the recipe identifier and version, the output role and whether it is provisional, the signer device, the creation time and the key of the job that made it, with the envelopes of a fresh rendition key and the encrypted content, under the signature of a device whose grant includes derive for that scope.",
+          "readableBy": "Holders of the rendition key, which is wrapped for the scope access key.",
+          "rules": [
+            "A record starts with its record type and format version, which a reader checks before it decodes anything else.",
+            "A reader bounds the size of a record, the count of its entries and the depth of its nesting before it allocates or decodes.",
+            "A signature covers the exact encoded bytes and a context string of the record type, so that a record of one type can never pass as another.",
+            "The digest of a record covers all of its bytes, its signatures included.",
+            "An unknown field marked critical makes the record unreadable with a clear unsupported format error. An unknown field that is not critical is ignored and kept.",
+            "A record never carries a name, a path, an extension, a MIME type, a plaintext digest or user metadata outside its encrypted part, and its storage object carries none in headers or tags.",
+            "The original remains recoverable when every derivative is missing. The recovery reader ignores sidecars.",
+            "A sidecar is published only into the derivative namespace of its source version.",
+            "A sidecar carries exactly one signature.",
+            "The provisional flag is 1 when the sidecar is bound to a pending upload and 0 otherwise. A reader rejects any other value."
+          ],
+          "content": "The content type, the width and the height in pixels, and the payload bytes."
+        },
+        "owners": {
+          "binds": "spec/archive/MediaSidecar.pi#MediaSidecar",
+          "content": "spec/archive/MediaSidecar.pi#MediaSidecar",
+          "description": "spec/archive/MediaSidecar.pi#MediaSidecar",
+          "readableBy": "spec/archive/MediaSidecar.pi#MediaSidecar",
+          "recordType": "spec/archive/MediaSidecar.pi#MediaSidecar",
+          "rules": "spec/archive/MediaSidecar.pi#MediaSidecar"
+        },
+        "relations": [
+          "inherits spec/archive/ArchiveRecord.pi#ArchiveRecord",
+          "reads spec/archive/ArchiveRecord.pi#ArchiveRecord.rules"
+        ],
+        "fingerprints": {
+          "declared": "c89f7c822d070623",
+          "resolved": "269040d833c4eebc",
+          "dependencies": "a9413091308a72f1"
+        }
+      }
+    },
+    "spec/archive/VersionManifest.pi#VersionManifest": {
+      "reached": true,
+      "snapshot": {
+        "key": "spec/archive/VersionManifest.pi#VersionManifest",
+        "keyword": "anchor",
+        "abstract": false,
+        "exported": true,
+        "bases": [
+          "spec/archive/ArchiveRecord.pi#ArchiveRecord"
+        ],
+        "declared": {
+          "header": {
+            "keyword": "anchor",
+            "abstract": false,
+            "exported": true,
+            "alias": null,
+            "extends": [
+              "ArchiveRecord"
+            ]
+          },
+          "properties": {
+            "description": {
+              "value": {
+                "prose": "The signed record that says exactly how to reconstruct one immutable version from its segments and how to obtain its key."
+              }
+            },
+            "recordType": {
+              "value": {
+                "prose": "manifest"
+              }
+            },
+            "binds": {
+              "value": {
+                "prose": "The vault, the version identifier and the signing device, with the ordered segment list, the key envelopes and the encrypted secret part, under one device signature over the whole encoded record."
+              }
+            },
+            "readableBy": {
+              "value": {
+                "prose": "Its public part by the service and storage. Its encrypted part by holders of the version key."
+              }
+            },
+            "publicPart": {
+              "value": {
+                "parts": [
+                  {
+                    "item": {
+                      "prose": "Vault, version and scope identifiers, signer device, access epoch and recovery epoch."
+                    }
+                  },
+                  {
+                    "item": {
+                      "prose": "For each segment in order: object identifier, ciphertext length and ciphertext digest, so that the service can verify receipts."
+                    }
+                  },
+                  {
+                    "item": {
+                      "prose": "The envelopes of the version key for the scope access key and for the recovery recipient."
+                    }
+                  },
+                  {
+                    "item": {
+                      "prose": "The algorithm identifier of the format, @{FormatQualification.candidates.algorithmIdentifier}."
+                    }
+                  }
+                ]
+              }
+            },
+            "encryptedPart": {
+              "value": {
+                "parts": [
+                  {
+                    "item": {
+                      "prose": "For each segment: plaintext length and plaintext digest."
+                    }
+                  },
+                  {
+                    "item": {
+                      "prose": "The original size and the whole-file digest of the plaintext."
+                    }
+                  },
+                  {
+                    "item": {
+                      "prose": "The window size and the window hash index, one digest per window of plaintext, for sparse reads."
+                    }
+                  },
+                  {
+                    "item": {
+                      "prose": "Source modification time and a content type hint for previews."
+                    }
+                  }
+                ]
+              }
+            },
+            "rules": {
+              "value": {
+                "parts": [
+                  {
+                    "merge": "+ {super.rules}"
+                  },
+                  {
+                    "item": {
+                      "prose": "The secret part describes the same number of segments as the public part. A reader rejects a manifest where they differ."
+                    }
+                  },
+                  {
+                    "item": {
+                      "prose": "A reader rejects a manifest whose algorithm identifier is not the one it knows, with an unsupported format error."
+                    }
+                  },
+                  {
+                    "item": {
+                      "prose": "The plaintext lengths add up to the original size. A reader rejects a manifest where they do not."
+                    }
+                  },
+                  {
+                    "item": {
+                      "prose": "A reader rejects a manifest where a plaintext length exceeds the maximum segment size of the format, a segment of a non-empty file is empty, or a segment ciphertext length exceeds the largest segment object of the format."
+                    }
+                  },
+                  {
+                    "item": {
+                      "prose": "An empty file has zero segments, size zero and the digest of empty input. A small file has one segment."
+                    }
+                  },
+                  {
+                    "item": {
+                      "prose": "The window size is a power of two within the limits of the published format, and the window hash index has one digest per window of plaintext. A reader rejects a manifest that breaks either."
+                    }
+                  },
+                  {
+                    "item": {
+                      "prose": "A manifest becomes part of history only when a committed catalog revision binds its digest."
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "resolved": {
+          "description": "The signed record that says exactly how to reconstruct one immutable version from its segments and how to obtain its key.",
+          "recordType": "manifest",
+          "binds": "The vault, the version identifier and the signing device, with the ordered segment list, the key envelopes and the encrypted secret part, under one device signature over the whole encoded record.",
+          "readableBy": "Its public part by the service and storage. Its encrypted part by holders of the version key.",
+          "rules": [
+            "A record starts with its record type and format version, which a reader checks before it decodes anything else.",
+            "A reader bounds the size of a record, the count of its entries and the depth of its nesting before it allocates or decodes.",
+            "A signature covers the exact encoded bytes and a context string of the record type, so that a record of one type can never pass as another.",
+            "The digest of a record covers all of its bytes, its signatures included.",
+            "An unknown field marked critical makes the record unreadable with a clear unsupported format error. An unknown field that is not critical is ignored and kept.",
+            "A record never carries a name, a path, an extension, a MIME type, a plaintext digest or user metadata outside its encrypted part, and its storage object carries none in headers or tags.",
+            "The secret part describes the same number of segments as the public part. A reader rejects a manifest where they differ.",
+            "A reader rejects a manifest whose algorithm identifier is not the one it knows, with an unsupported format error.",
+            "The plaintext lengths add up to the original size. A reader rejects a manifest where they do not.",
+            "A reader rejects a manifest where a plaintext length exceeds the maximum segment size of the format, a segment of a non-empty file is empty, or a segment ciphertext length exceeds the largest segment object of the format.",
+            "An empty file has zero segments, size zero and the digest of empty input. A small file has one segment.",
+            "The window size is a power of two within the limits of the published format, and the window hash index has one digest per window of plaintext. A reader rejects a manifest that breaks either.",
+            "A manifest becomes part of history only when a committed catalog revision binds its digest."
+          ],
+          "publicPart": [
+            "Vault, version and scope identifiers, signer device, access epoch and recovery epoch.",
+            "For each segment in order: object identifier, ciphertext length and ciphertext digest, so that the service can verify receipts.",
+            "The envelopes of the version key for the scope access key and for the recovery recipient.",
+            "The algorithm identifier of the format, @{spec/archive/FormatQualification.pi#FormatQualification.candidates.algorithmIdentifier}."
+          ],
+          "encryptedPart": [
+            "For each segment: plaintext length and plaintext digest.",
+            "The original size and the whole-file digest of the plaintext.",
+            "The window size and the window hash index, one digest per window of plaintext, for sparse reads.",
+            "Source modification time and a content type hint for previews."
+          ]
+        },
+        "owners": {
+          "binds": "spec/archive/VersionManifest.pi#VersionManifest",
+          "description": "spec/archive/VersionManifest.pi#VersionManifest",
+          "encryptedPart": "spec/archive/VersionManifest.pi#VersionManifest",
+          "publicPart": "spec/archive/VersionManifest.pi#VersionManifest",
+          "readableBy": "spec/archive/VersionManifest.pi#VersionManifest",
+          "recordType": "spec/archive/VersionManifest.pi#VersionManifest",
+          "rules": "spec/archive/VersionManifest.pi#VersionManifest"
+        },
+        "relations": [
+          "inherits spec/archive/ArchiveRecord.pi#ArchiveRecord",
+          "reads spec/archive/ArchiveRecord.pi#ArchiveRecord.rules",
+          "references spec/archive/FormatQualification.pi#FormatQualification.candidates"
+        ],
+        "fingerprints": {
+          "declared": "9ebbc87e36e42a41",
+          "resolved": "78fcafd207592436",
+          "dependencies": "15b191d3c5b5743d"
         }
       }
     }

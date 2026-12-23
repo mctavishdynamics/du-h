@@ -1,3 +1,4 @@
+from ../names/NodeNames import NodeNames
 from ./ArchiveRecord import ArchiveRecord
 
 export anchor BootstrapRecord extends ArchiveRecord:
@@ -7,13 +8,17 @@ export anchor BootstrapRecord extends ArchiveRecord:
     recordType: bootstrap
     binds:
         The vault identifier, the owner trust anchor, the first recovery
-        recipient with its epoch, the archive format version and the identifier
-        of the first catalog revision, signed by the owner key.
+        recipient with its epoch, the archive format version, the identifier of
+        the first catalog revision, the collision key version of @{NodeNames}
+        and the creation time, signed by the owner key.
     readableBy: Anyone with read access to the storage. It holds no secret.
     rules:
         + {super.rules}
         - It holds no storage credentials and no location of other roots.
         - It is written once, at vault creation, into every recovery root, and
             copied unchanged to every replica and new root.
+        - It carries exactly one signature, by the trust anchor.
+        - The recovery recipient is a valid recipient text. A reader rejects a
+            bootstrap whose recipient is not.
         - A reader accepts it only when its trust anchor equals the anchor of
             the kit and its signature verifies.

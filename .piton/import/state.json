@@ -190,11 +190,150 @@
       "after": [
         "archive-format"
       ],
-      "state": "check",
-      "seen": {},
-      "adopted": {},
+      "state": "adopted",
+      "seen": {
+        "crates/drive-archive/src/archive.rs": "6518e93d0feb36b7",
+        "crates/drive-archive/src/catalog.rs": "dac99e87de27c3b4",
+        "crates/drive-archive/src/crypto.rs": "90b0b8ea9aca3c79",
+        "crates/drive-archive/src/encoding.rs": "c2537672ae911f38",
+        "crates/drive-archive/src/error.rs": "b36ea031a9a8639b",
+        "crates/drive-archive/src/freshness.rs": "967c9f4b26ebab04",
+        "crates/drive-archive/src/model.rs": "162c3adbf94091fb",
+        "crates/drive-archive/src/names.rs": "ea483956b504a448",
+        "crates/drive-archive/src/record.rs": "4a9dcd2bbd09c2f4",
+        "crates/drive-client/src/session.rs": "fd8f2a11075dba97",
+        "crates/drive-client/src/stage.rs": "948dece1846b2607"
+      },
+      "adopted": {
+        "spec/archive/BootstrapRecord.pi#BootstrapRecord": {
+          "places": [
+            {
+              "path": "crates/drive-archive/src/model.rs",
+              "symbol": "Bootstrap"
+            },
+            {
+              "path": "crates/drive-archive/src/model.rs",
+              "symbol": "Bootstrap::open"
+            },
+            {
+              "path": "crates/drive-archive/src/model.rs"
+            },
+            {
+              "path": "crates/drive-archive/src/model.rs"
+            },
+            {
+              "path": "crates/drive-archive/src/names.rs",
+              "symbol": "NAME_KEY_VERSION"
+            },
+            {
+              "path": "crates/drive-client/src/session.rs"
+            }
+          ],
+          "ground": "crates/drive-archive/src/model.rs `Bootstrap` by the value of recordType"
+        },
+        "spec/archive/DataSegment.pi#DataSegment": {
+          "places": [
+            {
+              "path": "crates/drive-archive/src/model.rs",
+              "symbol": "segment_record"
+            },
+            {
+              "path": "crates/drive-archive/src/model.rs",
+              "symbol": "segment_ciphertext"
+            },
+            {
+              "path": "crates/drive-archive/src/model.rs"
+            },
+            {
+              "path": "crates/drive-archive/src/record.rs",
+              "symbol": "unsigned"
+            },
+            {
+              "path": "crates/drive-archive/src/crypto.rs",
+              "symbol": "MAX_SEGMENT_PLAINTEXT"
+            }
+          ],
+          "ground": "crates/drive-archive/src/model.rs `segment_record` by its name"
+        },
+        "spec/archive/HeadCheckpoint.pi#HeadCheckpoint": {
+          "places": [
+            {
+              "path": "crates/drive-archive/src/model.rs",
+              "symbol": "Checkpoint"
+            },
+            {
+              "path": "crates/drive-archive/src/model.rs",
+              "symbol": "Checkpoint::open"
+            },
+            {
+              "path": "crates/drive-archive/src/freshness.rs"
+            },
+            {
+              "path": "crates/drive-archive/src/record.rs",
+              "symbol": "cosign"
+            }
+          ],
+          "ground": "crates/drive-archive/src/model.rs `Checkpoint` by the value of recordType"
+        },
+        "spec/archive/MediaSidecar.pi#MediaSidecar": {
+          "places": [
+            {
+              "path": "crates/drive-archive/src/model.rs",
+              "symbol": "Sidecar"
+            },
+            {
+              "path": "crates/drive-archive/src/model.rs",
+              "symbol": "Sidecar::create"
+            },
+            {
+              "path": "crates/drive-archive/src/model.rs",
+              "symbol": "Sidecar::open"
+            },
+            {
+              "path": "crates/drive-archive/src/model.rs",
+              "symbol": "Sidecar::content"
+            },
+            {
+              "path": "crates/drive-archive/src/model.rs",
+              "symbol": "SidecarContent"
+            },
+            {
+              "path": "crates/drive-archive/src/archive.rs"
+            }
+          ],
+          "ground": "crates/drive-archive/src/model.rs `Sidecar` by the value of recordType"
+        },
+        "spec/archive/VersionManifest.pi#VersionManifest": {
+          "places": [
+            {
+              "path": "crates/drive-archive/src/model.rs",
+              "symbol": "Manifest"
+            },
+            {
+              "path": "crates/drive-archive/src/model.rs",
+              "symbol": "Manifest::open"
+            },
+            {
+              "path": "crates/drive-archive/src/model.rs",
+              "symbol": "Manifest::open_secret"
+            },
+            {
+              "path": "crates/drive-archive/src/model.rs",
+              "symbol": "ManifestSecret"
+            },
+            {
+              "path": "crates/drive-archive/src/model.rs"
+            },
+            {
+              "path": "crates/drive-archive/src/crypto.rs",
+              "symbol": "ALGORITHMS"
+            }
+          ],
+          "ground": "crates/drive-archive/src/model.rs `Manifest` by the value of recordType"
+        }
+      },
       "note": "",
-      "omitted": "",
+      "omitted": "The error wording stays out of the specification, as in the earlier area. The record type numbers, the field tags, the frame lengths, the 32-signature limit and the byte bounds of a segment and of a body are the numbers of the published format document, which ArchiveFormat.compatibility and FormatQualification place there. The internal helpers that the declarations do not name stay with the implementer: the encoder and decoder of each body, expect_type, the record frame functions, and the length arithmetic of segment_object_bound.",
       "covered": [
         "spec/archive/BootstrapRecord.pi#BootstrapRecord",
         "spec/archive/CatalogRevision.pi#CatalogRevision",
@@ -2305,6 +2444,66 @@
       ],
       "difference": true,
       "at": "2026-12-23T20:08:34Z",
+      "fix": false,
+      "fixed": ""
+    },
+    {
+      "id": "q2",
+      "area": "archive-records",
+      "text": "CatalogRevision.body lists a storage root record as an authority change of a revision, and Actors says that the vault authority signs storage roots. The code has six authority change kinds: grant, revocation, recovery-pin, successor-owner-key, witness-key and witness-policy. It has no storage-root kind. The code writes a storage root record into the encrypted body of the revision: target id, kind local or s3, and a location hint that holds no credentials. Revision 1 is the only writer, and the capability check covers only the operations of the revision, so a device with a contribute grant can add a storage root. The published format document section 6.4 puts storage roots in the encrypted body. Which is right?",
+      "evidence": "crates/drive-archive/src/model.rs:198 AuthorityChange (six kinds); crates/drive-archive/src/model.rs:609 StorageRoot; crates/drive-archive/src/model.rs:619 RevisionBody.storage_roots; crates/drive-archive/src/catalog.rs:250 Catalog::apply (capability check over the operations only); crates/drive-archive/src/catalog.rs:279; crates/drive-client/src/session.rs:118; docs/ARCHIVE-FORMAT.md:258",
+      "options": [
+        "The code is right: a storage root record is an entry in the encrypted body of the revision that names it, covered by the device signature of that revision, and the published format keeps it there. CatalogRevision stops naming it as an authority change, and Actors attributes it to the signer of the revision. The grant of the signer needs the same capabilities as for the operations of the revision.",
+        "The code is right about the encoding and the owner authority stays: a storage root record stays in the encrypted body, and the grant of the signer must hold the manage capability for a revision that adds one. The code gains this check.",
+        "The declaration is right: a storage root record is an owner-signed authority change in the public header of a revision. The code and the published format gain a seventh authority change kind."
+      ],
+      "answer": null,
+      "weight": "defect",
+      "declarations": [
+        "CatalogRevision",
+        "Actors"
+      ],
+      "difference": true,
+      "at": "2026-12-23T20:12:21Z",
+      "fix": false,
+      "fixed": ""
+    },
+    {
+      "id": "q3",
+      "area": "archive-records",
+      "text": "CatalogRevision.body says that a revision carries references to replica inventories and signed location records. A revision in the code carries no replica reference, in its public header and in its encrypted body. No writer writes a replica inventory record: a reader counts one and ignores it. The published format section 6.4 has only operations and storage roots in the encrypted body, and section 3 marks the inventory record type as reserved, with no version 1 writers. Which is right?",
+      "evidence": "crates/drive-archive/src/model.rs:460 Revision (no replica field); crates/drive-archive/src/model.rs:619 RevisionBody; crates/drive-archive/src/archive.rs:323 a reader counts an inventory and ignores it; crates/drive-archive/src/record.rs:37 RecordType::Inventory; docs/ARCHIVE-FORMAT.md:101; docs/ARCHIVE-FORMAT.md:253",
+      "options": [
+        "The code is right for version 1: a revision carries no replica reference, and no version 1 writer writes a replica inventory record. CatalogRevision drops the replicas part of the body, and the replication anchors say what version 1 does.",
+        "The declaration is right: a revision carries references to replica inventories and signed location records. The code and the published format gain that list in the revision."
+      ],
+      "answer": null,
+      "weight": "defect",
+      "declarations": [
+        "CatalogRevision"
+      ],
+      "difference": true,
+      "at": "2026-12-23T20:12:24Z",
+      "fix": false,
+      "fixed": ""
+    },
+    {
+      "id": "q4",
+      "area": "archive-records",
+      "text": "The published format document says that a snapshot record and a key envelope record each carry one signature. Snapshot::open and KeyEnvelopeRecord::open verify the first signature and accept a record that carries more signatures. Bootstrap::open, Manifest::open, Revision::open and Sidecar::open refuse a record with more than one signature. The independent Go reader refuses a snapshot record and a key envelope record with more than one signature. Which is right?",
+      "evidence": "crates/drive-archive/src/model.rs:1248 Snapshot::open; crates/drive-archive/src/model.rs:1112 KeyEnvelopeRecord::open; crates/drive-archive/src/model.rs:535 Revision::open; crates/drive-archive/src/model.rs:882 Manifest::open; crates/drive-archive/src/model.rs:152 Bootstrap::open; crates/drive-archive/src/model.rs:1438 Sidecar::open; readers/go/internal/reader/snapshot.go:79; readers/go/internal/reader/archive.go:298; docs/ARCHIVE-FORMAT.md:100; docs/ARCHIVE-FORMAT.md:102",
+      "options": [
+        "The document and the Go reader are right: a snapshot and a key envelope carry one signature, and a reader refuses a record with more signatures. The Rust reader gains the check.",
+        "The code is right: a reader verifies the first signature of a snapshot and of a key envelope, ignores each further signature, and the document and the Go reader follow."
+      ],
+      "answer": null,
+      "weight": "choice",
+      "declarations": [
+        "Snapshot",
+        "KeyEnvelopeRecord"
+      ],
+      "difference": true,
+      "at": "2026-12-23T20:12:26Z",
       "fix": false,
       "fixed": ""
     }

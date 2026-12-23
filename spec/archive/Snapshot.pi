@@ -7,9 +7,12 @@ export anchor Snapshot extends ArchiveRecord:
         revision.
     recordType: snapshot
     binds:
-        The vault, the revision number and digest that it reproduces, the
-        authority state at that revision and the digests of the referenced
-        manifests, under an owner device signature.
+        The vault, the revision number and digest that it reproduces, the signer
+        device, the creation time, the scope and access epoch whose catalog key
+        encrypts the image, the authority state at that revision with the
+        authority entries of every revision up to it, the digests of the
+        referenced manifests and the encrypted image, under an owner device
+        signature.
     readableBy: Holders of the vault catalog key and the recovery recipient.
     rules:
         + {super.rules}
@@ -31,3 +34,8 @@ export anchor Snapshot extends ArchiveRecord:
         - Snapshots carry the authority chain and revocation evidence, so that a
             later pruning of older revisions keeps signature checks and recovery
             working.
+        - The authority entries are those of every revision from the first to
+            the snapshot's revision, in history order, each with the number of
+            its revision.
+        - The manifest digests are those of the versions in the image, in
+            ascending order and without repeats.

@@ -8,5 +8,8 @@ export anchor KeyEnvelopeRecord extends ArchiveRecord:
     recordType: envelope
     binds:
         The vault, the key's owner record and its digest, the recipient and its
-        epoch, under an owner device signature.
+        epoch, the signer device, under an owner device signature.
     readableBy: The recipient of the envelope.
+    rules:
+        + {super.rules}
+        - The record that owns the key is named by its digest.

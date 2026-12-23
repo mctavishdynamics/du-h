@@ -6,14 +6,23 @@ export anchor MediaSidecar extends ArchiveRecord:
         scrub sheet, a playback proxy or a search index fragment.
     recordType: sidecar
     binds:
-        The source version identifier, the recipe identifier and version, the
-        output role and whether it is provisional, under the signature of a
-        device whose grant includes derive for that scope.
+        The vault, the sidecar identifier, the source version and the digest of
+        its manifest, the recipe identifier and version, the output role and
+        whether it is provisional, the signer device, the creation time and the
+        key of the job that made it, with the envelopes of a fresh rendition key
+        and the encrypted content, under the signature of a device whose grant
+        includes derive for that scope.
     readableBy:
         Holders of the rendition key, which is wrapped for the scope access key.
+    content:
+        The content type, the width and the height in pixels, and the payload
+        bytes.
     rules:
         + {super.rules}
         - The original remains recoverable when every derivative is missing. The
             recovery reader ignores sidecars.
         - A sidecar is published only into the derivative namespace of its
             source version.
+        - A sidecar carries exactly one signature.
+        - The provisional flag is 1 when the sidecar is bound to a pending
+            upload and 0 otherwise. A reader rejects any other value.
