@@ -1,4 +1,5 @@
 from ../names/NodeNames import NodeNames
+from ./CatalogReplay import CatalogReplay
 from ./Node import Node
 
 export anchor CatalogMutation:
@@ -10,6 +11,12 @@ export anchor CatalogMutation:
         - Create a folder, add a file version, rename, move, move to trash,
             restore from trash, restore a version, purge and change a folder's
             placement policy.
+    capabilities:
+        - Creating a folder or a file, adding a version, renaming, moving,
+            moving to trash, restoring from trash and restoring a version need
+            the contribute capability.
+        - Creating the root, purging and setting a placement policy need the
+            manage capability.
     rules:
         - A writer authenticates the latest head that it can see, applies the
             operation to decrypted state, checks the rules of @{NodeNames} and
@@ -36,6 +43,8 @@ export anchor CatalogMutation:
             see operations, and every reader stops at a revision whose signer
             lacked one, so an unauthorized operation is refused on the device
             and never published.
+        - A reader rebuilds the tree from the verified revisions as
+            @{CatalogReplay} states.
         - The service enforces only opaque preconditions: the predecessor
             revision, the expected current version of a node and grants. It
             cannot sort or compare names.

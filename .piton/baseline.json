@@ -950,6 +950,736 @@
         }
       }
     },
+    "spec/catalog/CatalogMutation.pi#CatalogMutation": {
+      "reached": true,
+      "snapshot": {
+        "key": "spec/catalog/CatalogMutation.pi#CatalogMutation",
+        "keyword": "anchor",
+        "abstract": false,
+        "exported": true,
+        "bases": [],
+        "declared": {
+          "header": {
+            "keyword": "anchor",
+            "abstract": false,
+            "exported": true,
+            "alias": null,
+            "extends": []
+          },
+          "properties": {
+            "description": {
+              "value": {
+                "prose": "How clients change the tree under encrypted names: each change is a predecessor-conditional operation that the client validates against decrypted state, and a stale one is rebased or surfaces a conflict."
+              }
+            },
+            "operations": {
+              "value": {
+                "item": {
+                  "prose": "Create a folder, add a file version, rename, move, move to trash, restore from trash, restore a version, purge and change a folder's placement policy."
+                }
+              }
+            },
+            "capabilities": {
+              "value": {
+                "parts": [
+                  {
+                    "item": {
+                      "prose": "Creating a folder or a file, adding a version, renaming, moving, moving to trash, restoring from trash and restoring a version need the contribute capability."
+                    }
+                  },
+                  {
+                    "item": {
+                      "prose": "Creating the root, purging and setting a placement policy need the manage capability."
+                    }
+                  }
+                ]
+              }
+            },
+            "rules": {
+              "value": {
+                "parts": [
+                  {
+                    "item": {
+                      "prose": "A writer authenticates the latest head that it can see, applies the operation to decrypted state, checks the rules of @{NodeNames} and @{Node}, and submits it against that head with a fresh operation identifier."
+                    }
+                  },
+                  {
+                    "item": {
+                      "prose": "When the head moved, the writer fetches and verifies the new revisions, applies its operation again to the new state and resubmits. It surfaces only real conflicts."
+                    }
+                  },
+                  {
+                    "item": {
+                      "prose": "When another device committed a new version of the same file since the version this writer started from, both are kept. The later version becomes a sibling named with the base name, a space, the words conflict from, the device label and the date in brackets, before the extension, and the client shows a conflict marker. No version is overwritten silently."
+                    }
+                  },
+                  {
+                    "item": {
+                      "prose": "A move that would make a folder its own descendant is refused."
+                    }
+                  },
+                  {
+                    "item": {
+                      "prose": "A move into another scope checks the capabilities of the writer in both scopes before the source is retired."
+                    }
+                  },
+                  {
+                    "item": {
+                      "prose": "A move into a folder with another storage placement changes the catalog at once. Existing objects stay where they are until placement moves them; new versions use the new placement."
+                    }
+                  },
+                  {
+                    "item": {
+                      "prose": "Compatible operations of one writer can go into one revision."
+                    }
+                  },
+                  {
+                    "item": {
+                      "prose": "Before it signs, a writer checks that its own grant holds the capability of every operation of the revision. The service cannot see operations, and every reader stops at a revision whose signer lacked one, so an unauthorized operation is refused on the device and never published."
+                    }
+                  },
+                  {
+                    "item": {
+                      "prose": "A reader rebuilds the tree from the verified revisions as @{CatalogReplay} states."
+                    }
+                  },
+                  {
+                    "item": {
+                      "prose": "The service enforces only opaque preconditions: the predecessor revision, the expected current version of a node and grants. It cannot sort or compare names."
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "resolved": {
+          "description": "How clients change the tree under encrypted names: each change is a predecessor-conditional operation that the client validates against decrypted state, and a stale one is rebased or surfaces a conflict.",
+          "operations": [
+            "Create a folder, add a file version, rename, move, move to trash, restore from trash, restore a version, purge and change a folder's placement policy."
+          ],
+          "capabilities": [
+            "Creating a folder or a file, adding a version, renaming, moving, moving to trash, restoring from trash and restoring a version need the contribute capability.",
+            "Creating the root, purging and setting a placement policy need the manage capability."
+          ],
+          "rules": [
+            "A writer authenticates the latest head that it can see, applies the operation to decrypted state, checks the rules of @{spec/names/NodeNames.pi#NodeNames} and @{spec/catalog/Node.pi#Node}, and submits it against that head with a fresh operation identifier.",
+            "When the head moved, the writer fetches and verifies the new revisions, applies its operation again to the new state and resubmits. It surfaces only real conflicts.",
+            "When another device committed a new version of the same file since the version this writer started from, both are kept. The later version becomes a sibling named with the base name, a space, the words conflict from, the device label and the date in brackets, before the extension, and the client shows a conflict marker. No version is overwritten silently.",
+            "A move that would make a folder its own descendant is refused.",
+            "A move into another scope checks the capabilities of the writer in both scopes before the source is retired.",
+            "A move into a folder with another storage placement changes the catalog at once. Existing objects stay where they are until placement moves them; new versions use the new placement.",
+            "Compatible operations of one writer can go into one revision.",
+            "Before it signs, a writer checks that its own grant holds the capability of every operation of the revision. The service cannot see operations, and every reader stops at a revision whose signer lacked one, so an unauthorized operation is refused on the device and never published.",
+            "A reader rebuilds the tree from the verified revisions as @{spec/catalog/CatalogReplay.pi#CatalogReplay} states.",
+            "The service enforces only opaque preconditions: the predecessor revision, the expected current version of a node and grants. It cannot sort or compare names."
+          ]
+        },
+        "owners": {
+          "capabilities": "spec/catalog/CatalogMutation.pi#CatalogMutation",
+          "description": "spec/catalog/CatalogMutation.pi#CatalogMutation",
+          "operations": "spec/catalog/CatalogMutation.pi#CatalogMutation",
+          "rules": "spec/catalog/CatalogMutation.pi#CatalogMutation"
+        },
+        "relations": [
+          "references spec/catalog/CatalogReplay.pi#CatalogReplay",
+          "references spec/catalog/Node.pi#Node",
+          "references spec/names/NodeNames.pi#NodeNames"
+        ],
+        "fingerprints": {
+          "declared": "f695b7df7b48c54b",
+          "resolved": "c4b355a84dbe6679",
+          "dependencies": "282861e88ad7647e"
+        }
+      }
+    },
+    "spec/catalog/FileVersion.pi#FileVersion": {
+      "reached": true,
+      "snapshot": {
+        "key": "spec/catalog/FileVersion.pi#FileVersion",
+        "keyword": "anchor",
+        "abstract": false,
+        "exported": true,
+        "bases": [],
+        "declared": {
+          "header": {
+            "keyword": "anchor",
+            "abstract": false,
+            "exported": true,
+            "alias": null,
+            "extends": []
+          },
+          "properties": {
+            "description": {
+              "value": {
+                "prose": "One immutable content state of a file, described by a signed version manifest. Every change of content makes a new version; nothing changes a version in place."
+              }
+            },
+            "fields": {
+              "value": {
+                "parts": [
+                  {
+                    "property": {
+                      "versionId": {
+                        "value": {
+                          "prose": "Random opaque identifier, used once in the vault."
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "property": {
+                      "nodeId": {
+                        "value": {
+                          "prose": "The file that it belongs to."
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "property": {
+                      "manifest": {
+                        "value": {
+                          "prose": "The @{VersionManifest} that reconstructs it."
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "property": {
+                      "size": {
+                        "value": {
+                          "prose": "The original size in bytes. Encrypted in the manifest; the service sees only ciphertext lengths."
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "property": {
+                      "createdAt": {
+                        "value": {
+                          "prose": "The revision that committed it and the signing device."
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "property": {
+                      "restoredFrom": {
+                        "value": {
+                          "prose": "For a version restore, the version that the new revision made current again."
+                        }
+                      }
+                    }
+                  }
+                ]
+              }
+            },
+            "lifecycle": {
+              "value": {
+                "parts": [
+                  {
+                    "property": {
+                      "staged": {
+                        "value": {
+                          "prose": "Ciphertext uploaded under a pending session. Never visible in the tree."
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "property": {
+                      "committed": {
+                        "value": {
+                          "prose": "A committed catalog revision names it. It is current or retained."
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "property": {
+                      "retained": {
+                        "value": {
+                          "prose": "No longer current, kept by retention."
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "property": {
+                      "purged": {
+                        "value": {
+                          "prose": "A signed deletion plan removed its objects. The history still names it as purged."
+                        }
+                      }
+                    }
+                  }
+                ]
+              }
+            },
+            "rules": {
+              "value": {
+                "parts": [
+                  {
+                    "item": {
+                      "prose": "A version restore is a new catalog revision that makes an earlier version current again. It copies no data and never moves the head back."
+                    }
+                  },
+                  {
+                    "item": {
+                      "prose": "Adding a version to a file makes it the current version and keeps the earlier current version retained. A purge of the current version leaves the file without a current version."
+                    }
+                  },
+                  {
+                    "item": {
+                      "prose": "An empty file is a version with zero segments, size zero and the digest of empty input."
+                    }
+                  },
+                  {
+                    "item": {
+                      "prose": "A staged version that no committed revision names never becomes a restore point."
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "resolved": {
+          "description": "One immutable content state of a file, described by a signed version manifest. Every change of content makes a new version; nothing changes a version in place.",
+          "fields": {
+            "versionId": "Random opaque identifier, used once in the vault.",
+            "nodeId": "The file that it belongs to.",
+            "manifest": "The @{spec/archive/VersionManifest.pi#VersionManifest} that reconstructs it.",
+            "size": "The original size in bytes. Encrypted in the manifest; the service sees only ciphertext lengths.",
+            "createdAt": "The revision that committed it and the signing device.",
+            "restoredFrom": "For a version restore, the version that the new revision made current again."
+          },
+          "lifecycle": {
+            "staged": "Ciphertext uploaded under a pending session. Never visible in the tree.",
+            "committed": "A committed catalog revision names it. It is current or retained.",
+            "retained": "No longer current, kept by retention.",
+            "purged": "A signed deletion plan removed its objects. The history still names it as purged."
+          },
+          "rules": [
+            "A version restore is a new catalog revision that makes an earlier version current again. It copies no data and never moves the head back.",
+            "Adding a version to a file makes it the current version and keeps the earlier current version retained. A purge of the current version leaves the file without a current version.",
+            "An empty file is a version with zero segments, size zero and the digest of empty input.",
+            "A staged version that no committed revision names never becomes a restore point."
+          ]
+        },
+        "owners": {
+          "description": "spec/catalog/FileVersion.pi#FileVersion",
+          "fields": "spec/catalog/FileVersion.pi#FileVersion",
+          "lifecycle": "spec/catalog/FileVersion.pi#FileVersion",
+          "rules": "spec/catalog/FileVersion.pi#FileVersion"
+        },
+        "relations": [
+          "references spec/archive/VersionManifest.pi#VersionManifest"
+        ],
+        "fingerprints": {
+          "declared": "074877bcaad7ab24",
+          "resolved": "bf0ba2e919b86230",
+          "dependencies": "d339a349bf2eac7b"
+        }
+      }
+    },
+    "spec/catalog/Trash.pi#Trash": {
+      "reached": true,
+      "snapshot": {
+        "key": "spec/catalog/Trash.pi#Trash",
+        "keyword": "anchor",
+        "abstract": false,
+        "exported": true,
+        "bases": [],
+        "declared": {
+          "header": {
+            "keyword": "anchor",
+            "abstract": false,
+            "exported": true,
+            "alias": null,
+            "extends": []
+          },
+          "properties": {
+            "description": {
+              "value": {
+                "prose": "Deletion moves nodes to trash first. Trash keeps the node, its versions and its original place until restore, expiry or an explicit purge."
+              }
+            },
+            "rules": {
+              "value": {
+                "parts": [
+                  {
+                    "item": {
+                      "prose": "Moving to trash is a catalog revision; it removes the node from the live tree on every device at their next refresh."
+                    }
+                  },
+                  {
+                    "item": {
+                      "prose": "Restoring from trash returns the node to its original parent, or to the folder that the restore names. When that parent is gone or a sibling now has a colliding name, the collision dialog decides, with the same choices as an upload."
+                    }
+                  },
+                  {
+                    "item": {
+                      "prose": "Trash expires after the trash days of @{RetentionDefaults}. Expiry and purge both go through a signed deletion plan."
+                    }
+                  },
+                  {
+                    "item": {
+                      "prose": "A purge needs explicit confirmation that says it removes the version history, that independent backups keep their copies until their own retention ends, and that copies already held by others cannot be erased."
+                    }
+                  },
+                  {
+                    "item": {
+                      "prose": "The trash view distinguishes removed from the live tree, expired from managed history and retained on an independent backup."
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "resolved": {
+          "description": "Deletion moves nodes to trash first. Trash keeps the node, its versions and its original place until restore, expiry or an explicit purge.",
+          "rules": [
+            "Moving to trash is a catalog revision; it removes the node from the live tree on every device at their next refresh.",
+            "Restoring from trash returns the node to its original parent, or to the folder that the restore names. When that parent is gone or a sibling now has a colliding name, the collision dialog decides, with the same choices as an upload.",
+            "Trash expires after the trash days of @{spec/storage/RetentionDefaults.pi#RetentionDefaults}. Expiry and purge both go through a signed deletion plan.",
+            "A purge needs explicit confirmation that says it removes the version history, that independent backups keep their copies until their own retention ends, and that copies already held by others cannot be erased.",
+            "The trash view distinguishes removed from the live tree, expired from managed history and retained on an independent backup."
+          ]
+        },
+        "owners": {
+          "description": "spec/catalog/Trash.pi#Trash",
+          "rules": "spec/catalog/Trash.pi#Trash"
+        },
+        "relations": [
+          "references spec/storage/RetentionDefaults.pi#RetentionDefaults"
+        ],
+        "fingerprints": {
+          "declared": "464ff4d309d9e15d",
+          "resolved": "6661f254557f98fa",
+          "dependencies": "7a20da0078b44031"
+        }
+      }
+    },
+    "spec/catalog/Vault.pi#Vault": {
+      "reached": true,
+      "snapshot": {
+        "key": "spec/catalog/Vault.pi#Vault",
+        "keyword": "anchor",
+        "abstract": false,
+        "exported": true,
+        "bases": [],
+        "declared": {
+          "header": {
+            "keyword": "anchor",
+            "abstract": false,
+            "exported": true,
+            "alias": null,
+            "extends": []
+          },
+          "properties": {
+            "description": {
+              "value": {
+                "prose": "One encrypted namespace with its own owner trust anchor, keys, history and recovery kit. An account can hold several vaults, each independent."
+              }
+            },
+            "fields": {
+              "value": {
+                "parts": [
+                  {
+                    "property": {
+                      "vaultId": {
+                        "value": {
+                          "prose": "Random opaque identifier, stable for the life of the vault."
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "property": {
+                      "trustAnchor": {
+                        "value": {
+                          "prose": "The owner signing public key at creation."
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "property": {
+                      "rootNode": {
+                        "value": {
+                          "prose": "The root folder node."
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "property": {
+                      "scopes": {
+                        "value": {
+                          "prose": "The vault scope and any folder scopes, each with its access epoch."
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "property": {
+                      "storageRoots": {
+                        "value": {
+                          "prose": "The recovery roots and targets named in signed records."
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "property": {
+                      "recoveryEpochs": {
+                        "value": {
+                          "prose": "The pinned recovery recipients in order."
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "property": {
+                      "head": {
+                        "value": {
+                          "prose": "The latest committed catalog revision."
+                        }
+                      }
+                    }
+                  }
+                ]
+              }
+            },
+            "rules": {
+              "value": {
+                "parts": [
+                  {
+                    "item": {
+                      "prose": "The vault identifier and trust anchor never change. A successor owner signing key extends the chain from the anchor."
+                    }
+                  },
+                  {
+                    "item": {
+                      "prose": "In v1 a vault has one owner. Its keys follow @{KeyRoles}."
+                    }
+                  },
+                  {
+                    "item": {
+                      "prose": "A vault is never merged with another. Recovered content enters a new vault by import."
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "resolved": {
+          "description": "One encrypted namespace with its own owner trust anchor, keys, history and recovery kit. An account can hold several vaults, each independent.",
+          "fields": {
+            "vaultId": "Random opaque identifier, stable for the life of the vault.",
+            "trustAnchor": "The owner signing public key at creation.",
+            "rootNode": "The root folder node.",
+            "scopes": "The vault scope and any folder scopes, each with its access epoch.",
+            "storageRoots": "The recovery roots and targets named in signed records.",
+            "recoveryEpochs": "The pinned recovery recipients in order.",
+            "head": "The latest committed catalog revision."
+          },
+          "rules": [
+            "The vault identifier and trust anchor never change. A successor owner signing key extends the chain from the anchor.",
+            "In v1 a vault has one owner. Its keys follow @{spec/keys/KeyRoles.pi#KeyRoles}.",
+            "A vault is never merged with another. Recovered content enters a new vault by import."
+          ]
+        },
+        "owners": {
+          "description": "spec/catalog/Vault.pi#Vault",
+          "fields": "spec/catalog/Vault.pi#Vault",
+          "rules": "spec/catalog/Vault.pi#Vault"
+        },
+        "relations": [
+          "references spec/keys/KeyRoles.pi#KeyRoles"
+        ],
+        "fingerprints": {
+          "declared": "b85c704bf6e00dd0",
+          "resolved": "98f1e89a78cc44b6",
+          "dependencies": "bf9cd2baee149519"
+        }
+      }
+    },
+    "spec/names/NodeNames.pi#NodeNames": {
+      "reached": true,
+      "snapshot": {
+        "key": "spec/names/NodeNames.pi#NodeNames",
+        "keyword": "anchor",
+        "abstract": false,
+        "exported": true,
+        "bases": [],
+        "declared": {
+          "header": {
+            "keyword": "anchor",
+            "abstract": false,
+            "exported": true,
+            "alias": null,
+            "extends": []
+          },
+          "properties": {
+            "description": {
+              "value": {
+                "prose": "What a file or folder name is in the vault, which bytes identify it, and the collision key that detects names that look or fold alike."
+              }
+            },
+            "identity": {
+              "value": {
+                "prose": "A name is stored as the exact UTF-8 bytes that the user or the source gave, with its case and normalization form. Those bytes are its identity; restore to a file system that keeps bytes writes them unchanged."
+              }
+            },
+            "collisionKey": {
+              "value": {
+                "prose": "The name converted to Unicode Normalization Form C, then folded with Unicode simple case folding without any locale. It serves only to detect collisions and never replaces the stored name."
+              }
+            },
+            "nameKeyVersion": {
+              "value": {
+                "prose": "The archive format records the Unicode version of the collision key. The first format version pins the version of the selected library when the format freezes; a later format can change it only with a new nameKeyVersion, and readers keep each shipped one."
+              }
+            },
+            "limits": {
+              "value": {
+                "property": {
+                  "maximumNameBytes": {
+                    "value": {
+                      "prose": "255"
+                    }
+                  }
+                }
+              }
+            },
+            "rules": {
+              "value": {
+                "parts": [
+                  {
+                    "item": {
+                      "prose": "A name is valid UTF-8, is not empty, contains no slash and no NUL, and is not . or .. alone. It is at most the maximum name bytes."
+                    }
+                  },
+                  {
+                    "item": {
+                      "prose": "A source name that is not valid UTF-8 or breaks another rule is reported in the preflight of an upload; the user renames or skips that entry. Nothing is renamed silently."
+                    }
+                  },
+                  {
+                    "item": {
+                      "prose": "Two siblings never have the same bytes."
+                    }
+                  },
+                  {
+                    "item": {
+                      "prose": "Siblings whose collision keys are equal exist only when one upload brings both from a source folder that holds both, such as file.txt and FILE.txt from a Linux folder. Clients show such siblings with a similar names marker."
+                    }
+                  },
+                  {
+                    "item": {
+                      "prose": "Any other new name, rename or move whose collision key equals that of a sibling is a name collision and goes to the collision dialog."
+                    }
+                  },
+                  {
+                    "item": {
+                      "prose": "Clients validate names; the service cannot. An authorized writer can still write an invalid name, so a reader that restores refuses a node whose name breaks a rule, with its subtree, and reports the restore as incomplete."
+                    }
+                  },
+                  {
+                    "item": {
+                      "prose": "Symbolic links are not stored in v1. Upload preflight lists each link as skipped and never follows one."
+                    }
+                  }
+                ]
+              }
+            },
+            "fixtures": {
+              "value": {
+                "parts": [
+                  {
+                    "item": {
+                      "prose": "file.txt and FILE.txt in one folder."
+                    }
+                  },
+                  {
+                    "item": {
+                      "prose": "The NFC and the NFD spelling of one name, such as café, in one folder."
+                    }
+                  },
+                  {
+                    "item": {
+                      "prose": "The fullwidth Test：1.jpg next to Test:1.jpg."
+                    }
+                  },
+                  {
+                    "item": {
+                      "prose": "aux.c, NUL.tar.gz, COM¹, a name that ends with a period, and a:b."
+                    }
+                  },
+                  {
+                    "item": {
+                      "prose": "A name with the Turkish dotless and dotted i, to prove that the fold uses no locale."
+                    }
+                  }
+                ]
+              }
+            },
+            "level": {
+              "value": {
+                "prose": "The collision key and the sibling rule are author defaults that the format review confirms before the format freezes."
+              }
+            }
+          }
+        },
+        "resolved": {
+          "description": "What a file or folder name is in the vault, which bytes identify it, and the collision key that detects names that look or fold alike.",
+          "identity": "A name is stored as the exact UTF-8 bytes that the user or the source gave, with its case and normalization form. Those bytes are its identity; restore to a file system that keeps bytes writes them unchanged.",
+          "collisionKey": "The name converted to Unicode Normalization Form C, then folded with Unicode simple case folding without any locale. It serves only to detect collisions and never replaces the stored name.",
+          "nameKeyVersion": "The archive format records the Unicode version of the collision key. The first format version pins the version of the selected library when the format freezes; a later format can change it only with a new nameKeyVersion, and readers keep each shipped one.",
+          "limits": {
+            "maximumNameBytes": 255.0
+          },
+          "rules": [
+            "A name is valid UTF-8, is not empty, contains no slash and no NUL, and is not . or .. alone. It is at most the maximum name bytes.",
+            "A source name that is not valid UTF-8 or breaks another rule is reported in the preflight of an upload; the user renames or skips that entry. Nothing is renamed silently.",
+            "Two siblings never have the same bytes.",
+            "Siblings whose collision keys are equal exist only when one upload brings both from a source folder that holds both, such as file.txt and FILE.txt from a Linux folder. Clients show such siblings with a similar names marker.",
+            "Any other new name, rename or move whose collision key equals that of a sibling is a name collision and goes to the collision dialog.",
+            "Clients validate names; the service cannot. An authorized writer can still write an invalid name, so a reader that restores refuses a node whose name breaks a rule, with its subtree, and reports the restore as incomplete.",
+            "Symbolic links are not stored in v1. Upload preflight lists each link as skipped and never follows one."
+          ],
+          "fixtures": [
+            "file.txt and FILE.txt in one folder.",
+            "The NFC and the NFD spelling of one name, such as café, in one folder.",
+            "The fullwidth Test：1.jpg next to Test:1.jpg.",
+            "aux.c, NUL.tar.gz, COM¹, a name that ends with a period, and a:b.",
+            "A name with the Turkish dotless and dotted i, to prove that the fold uses no locale."
+          ],
+          "level": "The collision key and the sibling rule are author defaults that the format review confirms before the format freezes."
+        },
+        "owners": {
+          "collisionKey": "spec/names/NodeNames.pi#NodeNames",
+          "description": "spec/names/NodeNames.pi#NodeNames",
+          "fixtures": "spec/names/NodeNames.pi#NodeNames",
+          "identity": "spec/names/NodeNames.pi#NodeNames",
+          "level": "spec/names/NodeNames.pi#NodeNames",
+          "limits": "spec/names/NodeNames.pi#NodeNames",
+          "nameKeyVersion": "spec/names/NodeNames.pi#NodeNames",
+          "rules": "spec/names/NodeNames.pi#NodeNames"
+        },
+        "relations": [],
+        "fingerprints": {
+          "declared": "a1e1d5de072313ad",
+          "resolved": "3027eec3505a6927",
+          "dependencies": "4f53cda18c2baa0c"
+        }
+      }
+    },
     "spec/publication/FreshnessWitness.pi#FreshnessWitness": {
       "reached": true,
       "snapshot": {
@@ -1448,6 +2178,136 @@
           "resolved": "dc646d4caa110c9c",
           "dependencies": "8c0494456664b349"
         }
+      }
+    }
+  },
+  "unconfirmed": {
+    "spec/catalog/CatalogReplay.pi#CatalogReplay": {
+      "key": "spec/catalog/CatalogReplay.pi#CatalogReplay",
+      "keyword": "anchor",
+      "abstract": false,
+      "exported": true,
+      "bases": [],
+      "declared": {
+        "header": {
+          "keyword": "anchor",
+          "abstract": false,
+          "exported": true,
+          "alias": null,
+          "extends": []
+        },
+        "properties": {
+          "description": {
+            "value": {
+              "prose": "How a reader rebuilds the tree of a vault at one revision from the decrypted bodies of the verified revisions, and what it does with a revision or an operation that breaks a rule."
+            }
+          },
+          "opening": {
+            "value": {
+              "prose": "A reader opens the body of a revision with the catalog key of its scope and access epoch. It finds that key in the catalog key envelopes that the revisions carry, or in a supplementary @{KeyEnvelopeRecord} whose owner record is that revision, and it opens the envelope with the scope access key of that scope and epoch or with the recovery identity of the recovery epoch that the envelope names."
+            }
+          },
+          "rules": {
+            "value": {
+              "parts": [
+                {
+                  "item": {
+                    "prose": "A reader applies the operations of the verified revisions in history order, from revision 1 on."
+                  }
+                },
+                {
+                  "item": {
+                    "prose": "Replay stops at the first revision whose body the reader cannot open, whose signer lacked the capability that @{CatalogMutation} requires for one of its operations, or whose operation names a manifest digest that the signed header of the revision does not bind. The tree stays at the last revision that applied, and the reader reports that revision and the reason."
+                  }
+                },
+                {
+                  "item": {
+                    "prose": "An operation that breaks a tree rule is skipped and recorded with its revision and the reason. The other operations of that revision, its storage roots and its revision number still apply."
+                  }
+                },
+                {
+                  "item": {
+                    "prose": "A node identifier is never zero and is never used for a second node."
+                  }
+                },
+                {
+                  "item": {
+                    "prose": "Only revision 1 creates the root, and it creates it once. No other operation names the root."
+                  }
+                },
+                {
+                  "item": {
+                    "prose": "An operation that names a parent names a folder that exists and is not purged."
+                  }
+                },
+                {
+                  "item": {
+                    "prose": "A move that would make a folder its own descendant is skipped."
+                  }
+                },
+                {
+                  "item": {
+                    "prose": "A node that is in trash is not moved to trash again. A restore from trash names a folder as its parent, or returns the node to its original parent."
+                  }
+                },
+                {
+                  "item": {
+                    "prose": "A version restore names a version of that file that is not purged, with the manifest digest of that version."
+                  }
+                },
+                {
+                  "item": {
+                    "prose": "A purge of a node purges its versions and every descendant of it."
+                  }
+                },
+                {
+                  "item": {
+                    "prose": "A placement policy is set on a folder only."
+                  }
+                },
+                {
+                  "item": {
+                    "prose": "Replay keeps the exact bytes of a name and refuses no name. The rules of @{Node} and @{FileVersion} hold of the tree that results."
+                  }
+                }
+              ]
+            }
+          }
+        }
+      },
+      "resolved": {
+        "description": "How a reader rebuilds the tree of a vault at one revision from the decrypted bodies of the verified revisions, and what it does with a revision or an operation that breaks a rule.",
+        "opening": "A reader opens the body of a revision with the catalog key of its scope and access epoch. It finds that key in the catalog key envelopes that the revisions carry, or in a supplementary @{spec/archive/KeyEnvelopeRecord.pi#KeyEnvelopeRecord} whose owner record is that revision, and it opens the envelope with the scope access key of that scope and epoch or with the recovery identity of the recovery epoch that the envelope names.",
+        "rules": [
+          "A reader applies the operations of the verified revisions in history order, from revision 1 on.",
+          "Replay stops at the first revision whose body the reader cannot open, whose signer lacked the capability that @{spec/catalog/CatalogMutation.pi#CatalogMutation} requires for one of its operations, or whose operation names a manifest digest that the signed header of the revision does not bind. The tree stays at the last revision that applied, and the reader reports that revision and the reason.",
+          "An operation that breaks a tree rule is skipped and recorded with its revision and the reason. The other operations of that revision, its storage roots and its revision number still apply.",
+          "A node identifier is never zero and is never used for a second node.",
+          "Only revision 1 creates the root, and it creates it once. No other operation names the root.",
+          "An operation that names a parent names a folder that exists and is not purged.",
+          "A move that would make a folder its own descendant is skipped.",
+          "A node that is in trash is not moved to trash again. A restore from trash names a folder as its parent, or returns the node to its original parent.",
+          "A version restore names a version of that file that is not purged, with the manifest digest of that version.",
+          "A purge of a node purges its versions and every descendant of it.",
+          "A placement policy is set on a folder only.",
+          "Replay keeps the exact bytes of a name and refuses no name. The rules of @{spec/catalog/Node.pi#Node} and @{spec/catalog/FileVersion.pi#FileVersion} hold of the tree that results."
+        ]
+      },
+      "owners": {
+        "description": "spec/catalog/CatalogReplay.pi#CatalogReplay",
+        "opening": "spec/catalog/CatalogReplay.pi#CatalogReplay",
+        "rules": "spec/catalog/CatalogReplay.pi#CatalogReplay"
+      },
+      "relations": [
+        "references spec/archive/KeyEnvelopeRecord.pi#KeyEnvelopeRecord",
+        "references spec/catalog/CatalogMutation.pi#CatalogMutation",
+        "references spec/catalog/FileVersion.pi#FileVersion",
+        "references spec/catalog/Node.pi#Node"
+      ],
+      "fingerprints": {
+        "declared": "3fe008221e516dbc",
+        "resolved": "d185cc2a48cafada",
+        "dependencies": "75e9cb1b0f6ceb14"
       }
     }
   }

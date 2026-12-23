@@ -3,6 +3,7 @@ from ./archive/ArchiveFormat import ArchiveFormat
 from ./archive/FormatQualification import FormatQualification
 from ./archive/SparseReads import SparseReads
 from ./catalog/CatalogMutation import CatalogMutation
+from ./catalog/CatalogReplay import CatalogReplay
 from ./catalog/Trash import Trash
 from ./conventions/Conventions import Phases, RequirementLevels
 from ./deployment/DeploymentProfiles import DeploymentProfiles
@@ -92,8 +93,8 @@ export anchor CoverageMap:
         headlessClient: @{HeadlessClient}, @{ProcessingJobs}.
         mediaAndInterfaces:
             @{ImagePreviews}, @{VideoPlayback}, @{LocalSearch}, @{DesktopApp},
-            @{WebApp}, @{BrowserLimits}, @{CatalogMutation}, @{Trash},
-            @{NodeNames}.
+            @{WebApp}, @{BrowserLimits}, @{CatalogMutation}, @{CatalogReplay},
+            @{Trash}, @{NodeNames}.
         storageAndOperations:
             @{StorageTargets}, @{Placement}, @{HetznerLimits}, @{Replication},
             @{GarbageCollection}, @{OwnerConsole}, @{Installation},

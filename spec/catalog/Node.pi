@@ -1,3 +1,4 @@
+from ../keys/VaultCreation import VaultCreation
 from ../names/NodeNames import NodeNames
 from ./FileVersion import FileVersion
 
@@ -21,9 +22,15 @@ export anchor Node:
         sourceTimes:
             The modification time of the source, encrypted, for display and
             restore.
+        system:
+            True when the node lies in the reserved system area of
+            @{VaultCreation}.
     rules:
         - The tree has one root and no cycle. Every node except the root has
             exactly one parent.
+        - Every node except the root lies in a folder that exists and is not
+            purged. A purged node is gone from the tree: no later operation
+            names it, and it never restores.
         - Empty folders are nodes and survive upload, restore and recovery.
         - Parent, name and folder membership are only in encrypted catalog
             records. The service sees node identifiers without their relations.

@@ -6,7 +6,7 @@ export anchor FileVersion:
         manifest. Every change of content makes a new version; nothing changes a
         version in place.
     fields:
-        versionId: Random opaque identifier.
+        versionId: Random opaque identifier, used once in the vault.
         nodeId: The file that it belongs to.
         manifest: The @{VersionManifest} that reconstructs it.
         size:
@@ -30,6 +30,9 @@ export anchor FileVersion:
         - A version restore is a new catalog revision that makes an earlier
             version current again. It copies no data and never moves the head
             back.
+        - Adding a version to a file makes it the current version and keeps the
+            earlier current version retained. A purge of the current version
+            leaves the file without a current version.
         - An empty file is a version with zero segments, size zero and the
             digest of empty input.
         - A staged version that no committed revision names never becomes a

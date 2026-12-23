@@ -31,9 +31,10 @@ export anchor NodeNames:
             similar names marker.
         - Any other new name, rename or move whose collision key equals that of
             a sibling is a name collision and goes to the collision dialog.
-        - Clients validate names; the service cannot. Every reader validates the
-            tree defensively, because an authorized writer can still write
-            invalid data.
+        - Clients validate names; the service cannot. An authorized writer can
+            still write an invalid name, so a reader that restores refuses a
+            node whose name breaks a rule, with its subtree, and reports the
+            restore as incomplete.
         - Symbolic links are not stored in v1. Upload preflight lists each link
             as skipped and never follows one.
     fixtures:

@@ -492,11 +492,129 @@
       "after": [
         "archive-records"
       ],
-      "state": "check",
-      "seen": {},
-      "adopted": {},
-      "note": "",
-      "omitted": "",
+      "state": "failed",
+      "seen": {
+        "crates/drive-archive/src/catalog.rs": "dac99e87de27c3b4",
+        "crates/drive-archive/src/model.rs": "162c3adbf94091fb",
+        "crates/drive-archive/src/names.rs": "ea483956b504a448",
+        "crates/drive-client/src/session.rs": "fd8f2a11075dba97",
+        "crates/drive-recover/src/restore.rs": "026c267ec96b0e78",
+        "readers/go/internal/names/names.go": "bde570473cd35420"
+      },
+      "adopted": {
+        "spec/catalog/CatalogMutation.pi#CatalogMutation": {
+          "places": [
+            {
+              "path": "crates/drive-archive/src/model.rs",
+              "symbol": "OpKind::needs"
+            },
+            {
+              "path": "crates/drive-archive/src/model.rs",
+              "symbol": "Operation"
+            },
+            {
+              "path": "crates/drive-archive/src/catalog.rs",
+              "symbol": "Catalog::apply"
+            },
+            {
+              "path": "crates/drive-archive/src/catalog.rs",
+              "symbol": "Catalog::apply_op"
+            }
+          ],
+          "ground": "crates/drive-archive/src/model.rs `OpKind::needs` by the terms contribute, create, creating, manage, need, placement, purge, purging, root"
+        },
+        "spec/catalog/FileVersion.pi#FileVersion": {
+          "places": [
+            {
+              "path": "crates/drive-archive/src/catalog.rs",
+              "symbol": "Catalog::apply_op"
+            },
+            {
+              "path": "crates/drive-archive/src/catalog.rs",
+              "symbol": "Node::retained_versions"
+            },
+            {
+              "path": "crates/drive-archive/src/catalog.rs",
+              "symbol": "VersionEntry"
+            }
+          ],
+          "ground": "crates/drive-archive/src/catalog.rs `Catalog::apply_op` by the terms current, digest, identifier, manifest, moves, node, original, purge, purged, retained, zero"
+        },
+        "spec/catalog/Trash.pi#Trash": {
+          "places": [
+            {
+              "path": "crates/drive-archive/src/catalog.rs",
+              "symbol": "Catalog::apply_op"
+            },
+            {
+              "path": "crates/drive-archive/src/catalog.rs",
+              "symbol": "Trashed"
+            },
+            {
+              "path": "crates/drive-archive/src/catalog.rs",
+              "symbol": "Catalog::in_trash"
+            }
+          ],
+          "ground": "crates/drive-archive/src/catalog.rs `Catalog::apply_op` by the terms already, folder, gone, live, moves, node, nodes, original, parent, purge, restoring, retained, trash, versions"
+        },
+        "spec/catalog/Vault.pi#Vault": {
+          "places": [
+            {
+              "path": "crates/drive-archive/src/catalog.rs",
+              "symbol": "Catalog"
+            },
+            {
+              "path": "crates/drive-archive/src/catalog.rs",
+              "symbol": "Catalog::apply"
+            },
+            {
+              "path": "crates/drive-archive/src/catalog.rs"
+            },
+            {
+              "path": "crates/drive-archive/src/catalog.rs"
+            }
+          ],
+          "ground": "crates/drive-archive/src/catalog.rs `Catalog` by the terms node, root, roots"
+        },
+        "spec/names/NodeNames.pi#NodeNames": {
+          "places": [
+            {
+              "path": "crates/drive-archive/src/names.rs",
+              "symbol": "check"
+            },
+            {
+              "path": "crates/drive-archive/src/names.rs",
+              "symbol": "collision_key"
+            },
+            {
+              "path": "crates/drive-archive/src/names.rs",
+              "symbol": "nfc"
+            },
+            {
+              "path": "crates/drive-archive/src/names.rs",
+              "symbol": "simple_fold"
+            },
+            {
+              "path": "crates/drive-archive/src/names.rs",
+              "symbol": "NAME_KEY_VERSION"
+            },
+            {
+              "path": "crates/drive-client/src/session.rs",
+              "symbol": "Session::check_name"
+            },
+            {
+              "path": "crates/drive-recover/src/restore.rs",
+              "symbol": "collect"
+            },
+            {
+              "path": "readers/go/internal/names/names.go"
+            }
+          ],
+          "ground": "crates/drive-archive/src/names.rs `check` by the terms contains, empty, nul, slash"
+        }
+      },
+      "note": "CatalogReplay cannot be adopted while q6 is open, because q6 names it. Every rule of CatalogReplay is in the code of both readers except three, which q6 records: the Rust reader purges the root instead of skipping the operation, it restores a node whose original parent is purged or absent instead of skipping, and it accepts a version identifier that a create-file operation reuses. Both readers agree with the opening rule, the order of replay, the stop at the first unreadable or invalid revision, the anomaly skip that keeps the other operations, the storage roots and the revision number, the root created once by revision 1, the parent folder, the cycle check, the trash and restore rules, the version restore with its manifest digest, the purge of versions and descendants, the placement on folders, and the exact name bytes. When the user answers q6, CatalogReplay and Node can be adopted with crates/drive-archive/src/catalog.rs Catalog::replay, Catalog::replay_on, open_body, Catalog::apply, Catalog::apply_op, Catalog::insert_new, Catalog::require_folder, Catalog::live_mut, Catalog::is_ancestor_or_self, and readers/go/internal/reader/catalog.go Catalog.apply.",
+      "omitted": "The same wording and helper exclusions as for the declarations already adopted here: the diagnostic texts stay with the implementer, and so do KeyRing, the private methods of CatalogKeys, Catalog::image, Catalog::children, Catalog::lookup, Catalog::display_path and Node::name_text.",
       "covered": [
         "spec/catalog/CatalogMutation.pi#CatalogMutation",
         "spec/catalog/Node.pi#Node",
@@ -2618,12 +2736,34 @@
       "at": "2026-12-23T20:16:38Z",
       "fix": false,
       "fixed": ""
+    },
+    {
+      "id": "q6",
+      "area": "archive-catalog",
+      "text": "The Rust catalog reader accepts three operations that the Go reader skips as anomalies. CatalogReplay says that no operation other than the creation names the root, that an operation which names a parent names a folder that exists and is not purged, and that a version identifier is used once in the vault. The Rust reader purges the root node, because its purge path takes the node without the root check of its other operations; it restores a node whose original parent is purged or absent, because it adopts the stored original parent without a check; and it accepts a create-file operation whose version identifier another version already uses, because only the add-version path checks that. The Go reader refuses all three. A restored tree can therefore differ between the two readers for the same history.",
+      "evidence": "crates/drive-archive/src/catalog.rs:385 Catalog::apply_op purge takes nodes.get without the root check; crates/drive-archive/src/catalog.rs:359 Catalog::apply_op RestoreFromTrash adopts trashed.original_parent unchecked; crates/drive-archive/src/catalog.rs:304 Catalog::apply_op CreateFile adds a version without the reused-identifier check of AddVersion; readers/go/internal/reader/catalog.go:143 the Go reader refuses every operation on the root; readers/go/internal/reader/catalog.go:209 it refuses a restore into a parent that is gone; readers/go/internal/reader/catalog.go:128 it refuses a reused version identifier when it creates a file",
+      "options": [
+        "The Go reader and the specification are right: a reader skips a purge of the root, a restore into a parent that is gone, and a reused version identifier, and the Rust reader gains the three checks.",
+        "The Rust reader is right: the root can be purged, a restore can adopt a purged original parent, and a reused version identifier in a create-file operation is accepted; CatalogReplay and Node state those rules and the Go reader follows."
+      ],
+      "answer": null,
+      "weight": "choice",
+      "declarations": [
+        "CatalogReplay",
+        "Node"
+      ],
+      "difference": true,
+      "at": "2026-12-23T20:20:03Z",
+      "fix": false,
+      "fixed": ""
     }
   ],
   "decisions": [],
   "linked": [],
   "exclusions": [],
-  "loose": [],
+  "loose": [
+    "spec/catalog/CatalogReplay.pi#CatalogReplay"
+  ],
   "accepted": {},
   "reviewed": false,
   "compare": true,
