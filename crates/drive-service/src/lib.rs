@@ -126,6 +126,10 @@ pub struct AppState {
     pub oidc: auth::Oidc,
     /// The storage targets; the first is the primary target of objects.
     pub targets: Vec<Arc<dyn StorageAdapter>>,
+    /// The same targets, for the mark that each must show.
+    pub marked: Vec<Arc<storage::Marked>>,
+    /// What each target last answered: when, and the problem if any.
+    pub answers: Mutex<HashMap<String, (std::time::Instant, Option<String>)>>,
     /// For each target, whether it is an asynchronous replica.
     pub replica: Vec<bool>,
     /// The recovery roots of publication: every target that is not a
@@ -161,12 +165,23 @@ impl AppState {
 /// Opens the database and the targets, and reconciles publication with
 /// the recovery roots before any write.
 pub async fn start(config: &Config) -> Result<SharedState, String> {
+    let state = open(config).await?;
+    reconcile(&state).await?;
+    Ok(state)
+}
+
+/// Opens the database and names the targets, without a question to them.
+async fn open(config: &Config) -> Result<SharedState, String> {
     let db = db::connect(&config.database.value()?).await?;
-    let targets = config
+    let marked = config
         .targets
         .iter()
-        .map(storage::open)
-        .collect::<Result<Vec<_>, _>>()?;
+        .map(|t| Ok(Arc::new(storage::open(t)?)))
+        .collect::<Result<Vec<_>, String>>()?;
+    let targets: Vec<Arc<dyn StorageAdapter>> = marked
+        .iter()
+        .map(|t| t.clone() as Arc<dyn StorageAdapter>)
+        .collect();
     let replica: Vec<bool> = config.targets.iter().map(|t| t.replica()).collect();
     let roots = targets
         .iter()
@@ -182,10 +197,12 @@ pub async fn start(config: &Config) -> Result<SharedState, String> {
         }),
         None => None,
     };
-    let state = Arc::new(AppState {
+    Ok(Arc::new(AppState {
         oidc: auth::Oidc::new(config.identity.clone(), db.clone(), &config.limits),
         db,
         targets,
+        marked,
+        answers: Mutex::default(),
         replica,
         roots,
         replicate_notify: Notify::new(),
@@ -197,11 +214,20 @@ pub async fn start(config: &Config) -> Result<SharedState, String> {
         budget: Semaphore::new(budget.min(Semaphore::MAX_PERMITS)),
         writes: Writes::default(),
         alerts,
-    });
-    restored::reconcile(&state).await?;
-    export::reconcile(&state).await?;
-    replicate::reconcile(&state).await?;
-    Ok(state)
+    }))
+}
+
+/// Brings the database and the storage together before any write.
+async fn reconcile(state: &SharedState) -> Result<(), String> {
+    for at in 0..state.marked.len() {
+        // The rest of the start says whether it can do without the target.
+        if let Err(e) = health::take_into_use(state, at).await {
+            tracing::warn!("{e}");
+        }
+    }
+    restored::reconcile(state).await?;
+    export::reconcile(state).await?;
+    replicate::reconcile(state).await
 }
 
 /// Copies the visible history to every target, then checks one of them.
@@ -283,23 +309,51 @@ async fn protocol() -> Json<serde_json::Value> {
     Json(serde_json::json!({ "versions": drive_protocol::PROTOCOL_VERSIONS }))
 }
 
+async fn database_answers(state: &AppState) -> bool {
+    let ask = sqlx::query("SELECT 1").execute(&state.db);
+    matches!(tokio::time::timeout(Duration::from_secs(2), ask).await, Ok(Ok(_)))
+}
+
+fn answer(ok: bool, body: serde_json::Value) -> Response {
+    let status = if ok {
+        StatusCode::OK
+    } else {
+        StatusCode::SERVICE_UNAVAILABLE
+    };
+    (status, Json(body)).into_response()
+}
+
+/// Whether this process can serve requests. The storage takes no part: a
+/// restart of the service brings no disk back.
+async fn ready(State(state): State<SharedState>) -> Response {
+    let database = database_answers(&state).await;
+    answer(database, serde_json::json!({ "database": database }))
+}
+
+/// The whole deployment, for people and monitors. It fails for the database
+/// and for the storage that uploads and publication need; a copy that is
+/// away is named, no more. The answers are those that the watch of the
+/// targets last got, so this never waits for a storage.
 async fn health(State(state): State<SharedState>) -> Response {
-    let db = sqlx::query("SELECT 1").execute(&state.db).await.is_ok();
+    let database = database_answers(&state).await;
     let mut targets = serde_json::Map::new();
-    for t in &state.targets {
-        let ok = t.stat("archive/health-probe").await.is_ok();
-        targets.insert(t.target_id().into(), ok.into());
+    let mut degraded = Vec::new();
+    let mut healthy = database;
+    let answers = state.answers.lock().expect("answers").clone();
+    for (t, replica) in state.targets.iter().zip(&state.replica) {
+        let id = t.target_id();
+        let ok = answers
+            .get(id)
+            .is_some_and(|(at, problem)| problem.is_none() && at.elapsed().as_secs() < 300);
+        targets.insert(id.into(), ok.into());
+        if !ok && *replica {
+            degraded.push(id);
+        }
+        healthy &= ok || *replica;
     }
-    let healthy = db && targets.values().all(|v| v.as_bool() == Some(true));
-    (
-        if healthy {
-            StatusCode::OK
-        } else {
-            StatusCode::SERVICE_UNAVAILABLE
-        },
-        Json(serde_json::json!({ "database": db, "targets": targets })),
-    )
-        .into_response()
+    let body =
+        serde_json::json!({ "database": database, "targets": targets, "degraded": degraded });
+    answer(healthy, body)
 }
 
 pub fn router(state: SharedState) -> Router {
@@ -381,6 +435,7 @@ pub fn router(state: SharedState) -> Router {
     Router::new()
         .nest(drive_protocol::PREFIX, v1)
         .route("/healthz", get(health))
+        .route("/readyz", get(ready))
         .merge(web::sign_in_routes())
         .layer(middleware::from_fn(arrival))
         .with_state(state)
@@ -403,7 +458,13 @@ async fn tidy(state: SharedState) {
 
 /// Serves until the process ends.
 pub async fn serve(config: Config) -> Result<(), String> {
-    let state = start(&config).await?;
+    let state = open(&config).await?;
+    if let Err(e) = reconcile(&state).await {
+        // The container starts the service again and again. Each try keeps
+        // the watch going, so that the owner hears of the storage.
+        health::round(&state).await;
+        return Err(e);
+    }
     tokio::spawn(export::worker(state.clone()));
     tokio::spawn(replicate::worker(state.clone()));
     tokio::spawn(gc::worker(state.clone()));

@@ -393,6 +393,11 @@ CREATE TRIGGER count_gone_receipts AFTER DELETE ON receipts
     REFERENCING OLD TABLE AS old_rows
     FOR EACH STATEMENT EXECUTE FUNCTION count_receipts();
 "#,
+    // 3: what a check could not read, and since when a target is known.
+    r#"
+ALTER TABLE target_checks ADD COLUMN unreadable BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE target_health ADD COLUMN first_seen TIMESTAMPTZ NOT NULL DEFAULT now();
+"#,
 ];
 
 /// Runs at every start: marks what a service without step 2 left unmarked,

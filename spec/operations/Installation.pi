@@ -10,7 +10,12 @@ export anchor Installation:
             caches.
         - Caddy terminates TLS, streams request and response bodies with
             timeouts suited to large transfers, and bounds request buffering.
-        - Health checks cover the service, the database and each storage target.
+        - Readiness covers the process and its database, and nothing else, so
+            that a storage that is away never keeps the drive from starting or
+            an update from staying.
+        - The health of the deployment also names each storage target. It fails
+            for the database and for the storage that publication needs. A copy
+            that is away is named without failing it.
     configuration:
         - One configuration file with the public address, the identity provider,
             the storage targets of @{StorageTargets}, quotas and the backup

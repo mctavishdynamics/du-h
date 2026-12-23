@@ -58,14 +58,15 @@ async fn main() -> ExitCode {
         return match drive_service::check_target(&config, &id).await {
             Ok(r) => {
                 println!(
-                    "{id}: {} checked, {} copied, {} repaired, {} lost, {} purged",
+                    "{id}: {} checked, {} copied, {} repaired, {} lost, {} purged, {} not readable",
                     r.checked,
                     r.copied,
                     r.repaired,
                     r.lost.len(),
-                    r.purged
+                    r.purged,
+                    r.unreadable.len()
                 );
-                if r.lost.is_empty() {
+                if r.lost.is_empty() && r.unreadable.is_empty() {
                     ExitCode::SUCCESS
                 } else {
                     ExitCode::FAILURE

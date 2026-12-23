@@ -431,6 +431,9 @@ pub struct TargetCheck {
     pub copied: u64,
     pub repaired: u64,
     pub lost: u64,
+    /// What the check could neither read nor repair.
+    #[serde(default)]
+    pub unreadable: u64,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

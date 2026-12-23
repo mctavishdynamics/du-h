@@ -29,6 +29,13 @@ export anchor Replication:
         - What is missing or damaged is written again from a target that has
             the right bytes and is read back. What a purge deleted is never
             written again.
+        - A damaged object is replaced in one step, after the right bytes were
+            found, so that a stop in between loses nothing.
+        - An object that cannot be read, as on a failing disk, counts as damaged
+            when the medium refused it. Any other failure of one object is
+            counted and reported, and the check goes on with the next. It ends
+            early only when the target itself does not answer.
+        - The problem of one target never keeps another from its check.
         - When no target has the right bytes, the check reports the loss and
             changes nothing.
         - A target that had objects and now shows none of them is reported and

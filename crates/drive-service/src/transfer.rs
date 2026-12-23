@@ -39,7 +39,10 @@ fn storage_problem(e: StorageError) -> Problem {
             "invalidRange",
             "the range is outside the object",
         ),
-        StorageError::Failed(m) => Problem::unavailable("targetUnavailable", m, 5),
+        StorageError::Failed(m) | StorageError::Damaged(m) => {
+            tracing::warn!("{m}");
+            Problem::unavailable("targetUnavailable", "the storage does not answer", 5)
+        }
     }
 }
 
@@ -275,10 +278,7 @@ fn fenced(s: &SessionRow) -> Result<()> {
 /// Locks a session until the end of the transaction and refuses when it is
 /// not open any more: a cancel then waits for the write, or the write sees
 /// the cancel.
-async fn still_open(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    s: &SessionRow,
-) -> Result<()> {
+async fn still_open(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>, s: &SessionRow) -> Result<()> {
     let now: String =
         sqlx::query_scalar("SELECT state FROM upload_sessions WHERE session_id = $1 FOR SHARE")
             .bind(s.id.0.as_slice())

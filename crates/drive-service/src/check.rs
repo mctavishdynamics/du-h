@@ -32,6 +32,8 @@ pub struct Report {
     pub purged: u64,
     /// No target has the right bytes.
     pub lost: Vec<String>,
+    /// The check could neither read nor repair these now.
+    pub unreadable: Vec<String>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -226,8 +228,8 @@ async fn check_item(
         .await
     {
         Ok(Some(b)) if Digest::of(&b) == item.digest => return Ok(Found::Good),
-        // Other bytes, or more of them than the object has.
-        Ok(Some(_)) | Err(StorageError::Conflict(_)) => true,
+        // Other bytes, more of them than the object has, or a bad sector.
+        Ok(Some(_)) | Err(StorageError::Conflict(_) | StorageError::Damaged(_)) => true,
         Ok(None) => false,
         Err(x) => return Err(at(x)),
     };
@@ -238,7 +240,7 @@ async fn check_item(
         // A target that is away may have it: that is no loss.
         for t in state.targets.iter().filter(|t| t.target_id() != tid) {
             match t.read(&item.key, item.length.unwrap_or(RECORD_LIMIT)).await {
-                Ok(_) | Err(StorageError::Conflict(_)) => {}
+                Ok(_) | Err(StorageError::Conflict(_) | StorageError::Damaged(_)) => {}
                 Err(x) => return Err(format!("target {}: {}: {x}", t.target_id(), item.key)),
             }
         }
@@ -249,14 +251,12 @@ async fn check_item(
             Found::Unwanted
         });
     };
-    if there {
-        target
-            .delete_exact_replica(&item.key, None)
-            .await
-            .map_err(at)?;
-    }
     let length = bytes.len() as u64;
-    target.write_new(&item.key, bytes).await.map_err(at)?;
+    if there {
+        target.replace_damaged(&item.key, bytes).await.map_err(at)?;
+    } else {
+        target.write_new(&item.key, bytes).await.map_err(at)?;
+    }
     if !verify_read_back(target, &item.key, length, &item.digest)
         .await
         .map_err(at)?
@@ -278,8 +278,9 @@ async fn check_item(
     })
 }
 
-/// Checks one target and repairs it. It ends with an error when a target
-/// cannot be reached; what was done until then stays done.
+/// Checks one target and repairs it. An item that fails is noted and the
+/// rest goes on. It ends with an error when the target itself does not
+/// answer; what was done until then stays done.
 pub async fn check_target(state: &SharedState, id: &str) -> Res<Report> {
     let at = state
         .targets
@@ -307,7 +308,19 @@ pub async fn check_target(state: &SharedState, id: &str) -> Res<Report> {
         };
         let (key, found) = done.map_err(e)?;
         report.checked += 1;
-        match found? {
+        let found = match found {
+            Ok(f) => f,
+            Err(why) => {
+                target
+                    .probe()
+                    .await
+                    .map_err(|x| format!("target {id}: {x}"))?;
+                tracing::error!("target {id}: {why}");
+                report.unreadable.push(key);
+                continue;
+            }
+        };
+        match found {
             Found::Good => {}
             Found::Copied => report.copied += 1,
             Found::Repaired => {
@@ -326,15 +339,16 @@ pub async fn check_target(state: &SharedState, id: &str) -> Res<Report> {
         }
     }
     sqlx::query(
-        "INSERT INTO target_checks (target_id, checked, copied, repaired, lost) \
-         VALUES ($1, $2, $3, $4, $5) ON CONFLICT (target_id) DO UPDATE SET finished_at = now(), \
-         checked = $2, copied = $3, repaired = $4, lost = $5",
+        "INSERT INTO target_checks (target_id, checked, copied, repaired, lost, unreadable) \
+         VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (target_id) DO UPDATE SET \
+         finished_at = now(), checked = $2, copied = $3, repaired = $4, lost = $5, unreadable = $6",
     )
     .bind(id)
     .bind(report.checked as i64)
     .bind(report.copied as i64)
     .bind(report.repaired as i64)
     .bind(report.lost.len() as i64)
+    .bind(report.unreadable.len() as i64)
     .execute(&state.db)
     .await
     .map_err(e)?;
@@ -363,42 +377,53 @@ async fn emptied(state: &AppState, at: usize, known: bool) -> Res<bool> {
     Ok(!vaults.is_empty())
 }
 
+/// Checks the targets that are due. The problem of one target never keeps
+/// another from its check; the first is returned at the end.
 async fn round(state: &SharedState) -> Res<()> {
-    for (at, target) in state.targets.iter().enumerate() {
-        let id = target.target_id();
-        let age: Option<f64> = sqlx::query_scalar(
-            "SELECT extract(epoch FROM now() - finished_at)::float8 / 86400 \
-             FROM target_checks WHERE target_id = $1 AND checked > 0",
-        )
-        .bind(id)
-        .fetch_optional(&state.db)
-        .await
-        .map_err(e)?;
-        if age.is_some_and(|a| a < EVERY_DAYS) {
-            continue;
+    let mut problem = None;
+    for at in 0..state.targets.len() {
+        if let Err(x) = check_if_due(state, at).await {
+            tracing::warn!("check of the targets: {x}");
+            problem.get_or_insert(x);
         }
-        if emptied(state, at, age.is_some()).await? {
-            return Err(format!(
-                "target {id} shows none of its objects; it is not filled again by itself"
-            ));
-        }
-        let r = check_target(state, id).await?;
-        tracing::info!(
-            "target {id}: {} checked, {} copied, {} repaired, {} lost",
-            r.checked,
-            r.copied,
-            r.repaired,
-            r.lost.len()
-        );
     }
+    problem.map_or(Ok(()), Err)
+}
+
+async fn check_if_due(state: &SharedState, at: usize) -> Res<()> {
+    let id = state.targets[at].target_id();
+    // What could not be read gets another try the next day.
+    let last: Option<(f64, bool)> = sqlx::query_as(
+        "SELECT extract(epoch FROM now() - finished_at)::float8 / 86400, unreadable > 0 \
+         FROM target_checks WHERE target_id = $1 AND checked > 0",
+    )
+    .bind(id)
+    .fetch_optional(&state.db)
+    .await
+    .map_err(e)?;
+    if last.is_some_and(|(age, again)| age < if again { 1.0 } else { EVERY_DAYS }) {
+        return Ok(());
+    }
+    if emptied(state, at, last.is_some()).await? {
+        return Err(format!(
+            "target {id} shows none of its objects; it is not filled again by itself"
+        ));
+    }
+    let r = check_target(state, id).await?;
+    tracing::info!(
+        "target {id}: {} checked, {} copied, {} repaired, {} lost, {} not readable",
+        r.checked,
+        r.copied,
+        r.repaired,
+        r.lost.len(),
+        r.unreadable.len()
+    );
     Ok(())
 }
 
 pub async fn worker(state: SharedState) {
     loop {
-        if let Err(x) = round(&state).await {
-            tracing::warn!("check of the targets: {x}");
-        }
+        let _ = round(&state).await;
         tokio::time::sleep(Duration::from_secs(600)).await;
     }
 }

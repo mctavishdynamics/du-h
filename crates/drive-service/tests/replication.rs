@@ -271,7 +271,11 @@ fn files_below(root: &Path) -> std::collections::BTreeMap<String, Vec<u8>> {
                 .to_str()
                 .unwrap()
                 .to_string();
-            if f.file_type().unwrap().is_file() && name.starts_with("archive/") {
+            // Each target has a mark of its own.
+            if f.file_type().unwrap().is_file()
+                && name.starts_with("archive/")
+                && name != "archive/target.json"
+            {
                 out.insert(name, fs::read(f.path()).unwrap());
             }
         }
@@ -385,7 +389,8 @@ fn a_check_repairs_a_target_and_a_replica_becomes_the_primary() {
     fs::set_permissions(&other, fs::Permissions::from_mode(0o000)).unwrap();
     let (code, said) = check_target(&w, "bucket");
     assert_eq!(code, 1, "{said}");
-    assert!(!said.contains("lost"), "{said}");
+    assert!(said.contains(" 0 lost"), "{said}");
+    assert!(said.contains("1 not readable"), "{said}");
     fs::set_permissions(&other, fs::Permissions::from_mode(0o644)).unwrap();
     for root in [&w.target, &bucket] {
         fs::write(root.join(objects[1]), &good[objects[1]]).unwrap();
@@ -434,25 +439,94 @@ fn a_check_repairs_a_target_and_a_replica_becomes_the_primary() {
     }
 }
 
+fn copy_target(id: &str, dir: &Path) -> String {
+    format!(
+        "[[targets]]\nkind = \"server-local\"\nid = \"{id}\"\nroot = \"{}\"\nreplica = true\n",
+        dir.display()
+    )
+}
+
 #[test]
-fn an_emptied_target_is_reported_and_not_filled_again() {
-    let Some(mut w) = World::new() else {
+fn an_emptied_target_is_not_filled_and_does_not_stop_the_other_checks() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (first, second) = (tmp.path().join("first"), tmp.path().join("second"));
+    let targets = format!(
+        "{}\n{}",
+        copy_target("first", &first),
+        copy_target("second", &second)
+    );
+    let Some(mut w) = World::with_targets(&targets) else {
         eprintln!("skipped: DRIVE_TEST_DATABASE_URL is not set");
         return;
     };
     let (mut session, _kit, _vault) = new_vault(&w);
     add_file(&mut session, "note.txt", b"a note");
+    wait_covered(&w, &session, "first");
+    wait_covered(&w, &session, "second");
     w.service.stop();
-    sql(&w, "DELETE FROM target_checks");
+    sql(&w, "UPDATE target_checks SET finished_at = now() - interval '8 days'");
     // The disk is not mounted: an empty folder is in its place.
-    let aside = w.dir.path().join("aside");
-    fs::rename(&w.target, &aside).unwrap();
-    fs::create_dir(&w.target).unwrap();
+    fs::rename(&first, tmp.path().join("aside")).unwrap();
+    fs::create_dir(&first).unwrap();
     w.service.restart("");
-    wait_for("the report of the empty target", || {
-        fs::read_to_string(&w.service.log)
-            .unwrap()
-            .contains("shows none of its objects")
-    });
-    assert!(files_below(&w.target).is_empty());
+    let fresh = |id: &str| {
+        let q = format!(
+            "SELECT finished_at > now() - interval '1 hour' FROM target_checks WHERE target_id = '{id}'"
+        );
+        query(&w, &q) == "true"
+    };
+    wait_for("the check of the second copy", || fresh("second"));
+    assert!(!fresh("first"));
+    assert!(fs::read_to_string(&w.service.log)
+        .unwrap()
+        .contains("is the disk mounted?"));
+    assert!(files_below(&first).is_empty());
+}
+
+/// A bad sector and an object that cannot be opened never end a check.
+#[test]
+fn a_check_goes_on_past_an_object_that_cannot_be_read() {
+    let tmp = tempfile::tempdir().unwrap();
+    let copy = tmp.path().join("copy");
+    let Some(mut w) = World::with_targets(&copy_target("copy", &copy)) else {
+        eprintln!("skipped: DRIVE_TEST_DATABASE_URL is not set");
+        return;
+    };
+    let (mut session, _kit, _vault) = new_vault(&w);
+    for i in 0..12 {
+        add_file(&mut session, &format!("{i}.bin"), &sample(5000 + i, "x"));
+    }
+    wait_covered(&w, &session, "copy");
+    w.service.stop();
+    let good = files_below(&w.target);
+    let objects: Vec<&String> = good
+        .keys()
+        .filter(|k| k.starts_with("archive/objects/"))
+        .collect();
+    fs::write(w.target.join(objects[0]), b"bad sector").unwrap();
+    let shut = w.target.join(objects[1]);
+    fs::set_permissions(&shut, fs::Permissions::from_mode(0o000)).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_drive-service"))
+        .arg("--config")
+        .arg(&w.service.config)
+        .args(["check-target", "local-1"])
+        .env("DRIVE_FAULT_POINTS", "bad-sectors")
+        .output()
+        .unwrap();
+    fs::set_permissions(&shut, fs::Permissions::from_mode(0o644)).unwrap();
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(out.status.code(), Some(1), "{said}");
+    assert!(
+        said.contains(&format!("{} checked", good.len())),
+        "{} items: {said}",
+        good.len()
+    );
+    assert!(
+        said.contains("1 repaired, 0 lost, 0 purged, 1 not readable"),
+        "{said}"
+    );
+    assert_eq!(files_below(&w.target), good, "the bad sector is replaced");
+    w.service.restart("");
+    let c = coverage(&w, &session);
+    assert_eq!(target(&c, "local-1").check.as_ref().unwrap().unreadable, 1);
 }

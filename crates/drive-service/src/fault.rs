@@ -16,9 +16,14 @@ fn points() -> &'static Vec<String> {
     })
 }
 
+/// True when the test armed `name`, for a fault that is not a crash.
+pub fn armed(name: &str) -> bool {
+    points().iter().any(|p| p == name)
+}
+
 /// Exits the process with status 86 when the test armed `name`.
 pub fn point(name: &str) {
-    if points().iter().any(|p| p == name) {
+    if armed(name) {
         eprintln!("fault point {name}: exiting");
         std::process::exit(86);
     }

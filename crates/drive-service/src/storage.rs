@@ -6,7 +6,8 @@ use std::fs;
 use std::io::Write;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, RwLock};
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use bytes::Bytes;
@@ -24,6 +25,8 @@ pub enum StorageError {
     Conflict(String),
     /// The range is outside the object.
     InvalidRange,
+    /// The target answers, but its medium cannot give the bytes back.
+    Damaged(String),
     /// The target failed or could not be reached; the outcome of a write is
     /// unknown.
     Failed(String),
@@ -32,7 +35,9 @@ pub enum StorageError {
 impl std::fmt::Display for StorageError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            StorageError::Conflict(m) | StorageError::Failed(m) => f.write_str(m),
+            StorageError::Conflict(m) | StorageError::Damaged(m) | StorageError::Failed(m) => {
+                f.write_str(m)
+            }
             StorageError::InvalidRange => f.write_str("the range is outside the object"),
         }
     }
@@ -89,6 +94,11 @@ pub trait StorageAdapter: Send + Sync {
     /// Deletes one object at one locator and version, only for an executed
     /// deletion plan.
     async fn delete_exact_replica(&self, key: &str, version: Option<&str>) -> StorageResult<()>;
+    /// Puts the right bytes in the place of an object that a check found
+    /// damaged, in one step. The caller compared them with the digest.
+    async fn replace_damaged(&self, key: &str, bytes: Bytes) -> StorageResult<()>;
+    /// Whether the target answers and is the one that it should be.
+    async fn probe(&self) -> StorageResult<()>;
 }
 
 /// Reads an object back and checks its length and digest.
@@ -102,14 +112,19 @@ pub async fn verify_read_back(
         Ok(Some(b)) => Ok(b.len() as u64 == length && Digest::of(&b) == *digest),
         Ok(None) => Ok(false),
         // A larger object fails the limit and is not the expected object.
-        Err(StorageError::Conflict(_)) => Ok(false),
+        Err(StorageError::Conflict(_) | StorageError::Damaged(_)) => Ok(false),
         Err(e) => Err(e),
     }
 }
 
-pub fn open(target: &Target) -> Result<Arc<dyn StorageAdapter>, String> {
+/// Opens a target. Nothing is read or made there yet.
+pub fn open(target: &Target) -> Result<Marked, String> {
     match target {
-        Target::ServerLocal { id, root, .. } => Ok(Arc::new(LocalDisk::open(id, root)?)),
+        // One small read before each write: a disk goes away at any time.
+        Target::ServerLocal { id, root, .. } => Ok(Marked::new(
+            Arc::new(LocalDisk::open(id, root)),
+            Duration::ZERO,
+        )),
         Target::S3 {
             id,
             endpoint,
@@ -131,14 +146,160 @@ pub fn open(target: &Target) -> Result<Arc<dyn StorageAdapter>, String> {
                 .with_virtual_hosted_style_request(false)
                 .build()
                 .map_err(|e| format!("target {id}: {e}"))?;
-            Ok(Arc::new(S3Target {
+            let target = S3Target {
                 id: id.clone(),
                 location: format!("s3://{bucket}/{prefix}"),
                 prefix: prefix.trim_matches('/').to_string(),
                 store: Arc::new(store),
                 conditional_writes: *conditional_writes,
-            }))
+            };
+            Ok(Marked::new(Arc::new(target), Duration::from_secs(300)))
         }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The mark of a target
+
+/// Where a target says which one it is. It is not part of the archive
+/// format: no reader looks for it, and an archive without it is whole.
+pub const MARK_KEY: &str = "archive/target.json";
+
+/// A target with the mark that it got when it was first used. Without it, an
+/// empty folder in the place of a disk that is not mounted would count as
+/// the target: it would answer that every object is missing and take new
+/// ones. A target that does not show its mark is away.
+pub struct Marked {
+    inner: Arc<dyn StorageAdapter>,
+    expected: RwLock<Option<Bytes>>,
+    /// When the mark was last seen, and for how long that is good.
+    seen: Mutex<Option<Instant>>,
+    keep: Duration,
+}
+
+impl Marked {
+    fn new(inner: Arc<dyn StorageAdapter>, keep: Duration) -> Self {
+        Self {
+            inner,
+            expected: RwLock::new(None),
+            seen: Mutex::new(None),
+            keep,
+        }
+    }
+
+    /// The target without the question for its mark.
+    pub fn bare(&self) -> &dyn StorageAdapter {
+        self.inner.as_ref()
+    }
+
+    /// The mark that the target must show, once it is known.
+    pub fn expect(&self, mark: Bytes) {
+        *self.expected.write().expect("mark") = Some(mark);
+    }
+
+    pub fn known(&self) -> bool {
+        self.expected.read().expect("mark").is_some()
+    }
+
+    async fn look(&self) -> StorageResult<()> {
+        *self.seen.lock().expect("mark") = None;
+        let away = |why: &str| StorageError::Failed(format!("{}: {why}", self.inner.target_id()));
+        let Some(expected) = self.expected.read().expect("mark").clone() else {
+            return Err(away("this storage has not been taken into use"));
+        };
+        match self.inner.read(MARK_KEY, 4096).await {
+            Ok(Some(b)) if b == expected => {
+                *self.seen.lock().expect("mark") = Some(Instant::now());
+                Ok(())
+            }
+            Ok(Some(_)) | Err(StorageError::Conflict(_)) => {
+                Err(away("this is another storage: its mark differs"))
+            }
+            Ok(None) => Err(away("it does not show its mark; is the disk mounted?")),
+            Err(e) => Err(e),
+        }
+    }
+
+    async fn here(&self) -> StorageResult<()> {
+        let seen = *self.seen.lock().expect("mark");
+        if seen.is_some_and(|t| t.elapsed() < self.keep) {
+            return Ok(());
+        }
+        self.look().await
+    }
+}
+
+/// Every operation on the target itself, but a write, a deletion and the
+/// answer that nothing is there count only from a target with its mark.
+#[async_trait]
+impl StorageAdapter for Marked {
+    fn target_id(&self) -> &str {
+        self.inner.target_id()
+    }
+
+    fn kind(&self) -> &str {
+        self.inner.kind()
+    }
+
+    fn location(&self) -> String {
+        self.inner.location()
+    }
+
+    async fn write_new(&self, key: &str, bytes: Bytes) -> StorageResult<Written> {
+        self.here().await?;
+        self.inner.write_new(key, bytes).await
+    }
+
+    async fn stat(&self, key: &str) -> StorageResult<Option<ObjectStat>> {
+        let found = self.inner.stat(key).await?;
+        if found.is_none() {
+            self.here().await?;
+        }
+        Ok(found)
+    }
+
+    async fn range_read(
+        &self,
+        key: &str,
+        range: Range<u64>,
+        version: Option<&str>,
+    ) -> StorageResult<Bytes> {
+        self.inner.range_read(key, range, version).await
+    }
+
+    async fn read(&self, key: &str, limit: u64) -> StorageResult<Option<Bytes>> {
+        let found = self.inner.read(key, limit).await?;
+        if found.is_none() {
+            self.here().await?;
+        }
+        Ok(found)
+    }
+
+    async fn list_for_recovery(
+        &self,
+        prefix: &str,
+        after: Option<&str>,
+        page: usize,
+    ) -> StorageResult<Vec<String>> {
+        let keys = self.inner.list_for_recovery(prefix, after, page).await?;
+        if keys.is_empty() {
+            self.here().await?;
+        }
+        Ok(keys)
+    }
+
+    async fn delete_exact_replica(&self, key: &str, version: Option<&str>) -> StorageResult<()> {
+        self.here().await?;
+        self.inner.delete_exact_replica(key, version).await
+    }
+
+    async fn replace_damaged(&self, key: &str, bytes: Bytes) -> StorageResult<()> {
+        self.here().await?;
+        self.inner.replace_damaged(key, bytes).await
+    }
+
+    async fn probe(&self) -> StorageResult<()> {
+        self.look().await
     }
 }
 
@@ -158,12 +319,12 @@ pub struct LocalDisk {
 }
 
 impl LocalDisk {
-    pub fn open(id: &str, root: &Path) -> Result<Self, String> {
-        fs::create_dir_all(root).map_err(|e| format!("target {id}: {}: {e}", root.display()))?;
-        Ok(Self {
+    /// The folder is made with the first write, never by opening it.
+    pub fn open(id: &str, root: &Path) -> Self {
+        Self {
             id: id.into(),
             root: root.to_path_buf(),
-        })
+        }
     }
 
     pub fn root(&self) -> &Path {
@@ -237,6 +398,19 @@ fn write_new_file(path: &Path, bytes: &[u8]) -> StorageResult<Written> {
     }
 }
 
+/// A file of the test that the armed fault makes unreadable, as a bad
+/// sector does.
+const BAD_SECTOR: &[u8] = b"bad sector";
+
+fn read_failed(path: &Path, e: std::io::Error) -> StorageError {
+    const EIO: i32 = 5;
+    let text = format!("{}: {e}", path.display());
+    match e.raw_os_error() {
+        Some(EIO) => StorageError::Damaged(text),
+        _ => StorageError::Failed(text),
+    }
+}
+
 fn read_file(path: &Path, limit: u64) -> StorageResult<Option<Vec<u8>>> {
     match fs::metadata(path) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -249,9 +423,34 @@ fn read_file(path: &Path, limit: u64) -> StorageResult<Option<Vec<u8>>> {
         }
         Ok(_) => {}
     }
-    fs::read(path)
-        .map(Some)
-        .map_err(|e| StorageError::Failed(format!("{}: {e}", path.display())))
+    let bytes = fs::read(path).map_err(|e| read_failed(path, e))?;
+    if crate::fault::armed("bad-sectors") && bytes.starts_with(BAD_SECTOR) {
+        return Err(read_failed(path, std::io::Error::from_raw_os_error(5)));
+    }
+    Ok(Some(bytes))
+}
+
+/// Writes the bytes beside the file and renames them over it.
+fn replace_file(path: &Path, bytes: &[u8]) -> StorageResult<()> {
+    let fail = |e: std::io::Error| StorageError::Failed(format!("{}: {e}", path.display()));
+    let dir = path
+        .parent()
+        .ok_or_else(|| StorageError::Failed("a key has no directory".into()))?;
+    let tmp = dir.join(format!(".tmp-{}", drive_archive::Id::random().hex()));
+    let result = (|| -> std::io::Result<()> {
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        fs::rename(&tmp, path)?;
+        sync_dir(dir)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    result.map_err(fail)
 }
 
 async fn blocking<T: Send + 'static>(
@@ -363,6 +562,15 @@ impl StorageAdapter for LocalDisk {
             Ok(())
         })
         .await
+    }
+
+    async fn replace_damaged(&self, key: &str, bytes: Bytes) -> StorageResult<()> {
+        let path = self.path(key)?;
+        blocking(move || replace_file(&path, &bytes)).await
+    }
+
+    async fn probe(&self) -> StorageResult<()> {
+        self.stat(MARK_KEY).await.map(|_| ())
     }
 }
 
@@ -549,6 +757,18 @@ impl StorageAdapter for S3Target {
             .delete(&self.path(key)?)
             .await
             .map_err(Self::failed)
+    }
+
+    async fn replace_damaged(&self, key: &str, bytes: Bytes) -> StorageResult<()> {
+        self.store
+            .put(&self.path(key)?, PutPayload::from_bytes(bytes))
+            .await
+            .map(|_| ())
+            .map_err(Self::failed)
+    }
+
+    async fn probe(&self) -> StorageResult<()> {
+        self.stat(MARK_KEY).await.map(|_| ())
     }
 }
 

@@ -30,5 +30,5 @@ COPY --from=build /src/target/release/drive-service /src/target/release/drive-re
 COPY --from=web /src/web/app/dist /usr/share/drive/web
 USER drive
 EXPOSE 8080
-HEALTHCHECK --interval=30s --timeout=5s --start-period=20s CMD curl -fsS http://127.0.0.1:8080/healthz
+HEALTHCHECK --interval=30s --timeout=5s --start-period=20s CMD curl -fsS http://127.0.0.1:8080/readyz
 ENTRYPOINT ["drive-service", "--config", "/etc/drive/service.toml"]

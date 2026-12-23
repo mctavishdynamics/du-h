@@ -29,7 +29,6 @@ use futures::TryStreamExt;
 use sqlx::Row;
 
 use crate::problem::{Problem, Result};
-use crate::storage::StorageError;
 use crate::vaults::{authorize, index_of};
 use crate::{fault, parse_id, path_and_query, AppState, SharedState};
 
@@ -482,10 +481,7 @@ pub async fn run_plans(state: &AppState) -> Res<usize> {
                 Ok(None) => "absent".to_string(),
                 Ok(Some(_)) => match target.delete_exact_replica(&l.key, None).await {
                     Ok(()) => "deleted".to_string(),
-                    Err(StorageError::Failed(m)) | Err(StorageError::Conflict(m)) => {
-                        format!("failed: {m}")
-                    }
-                    Err(StorageError::InvalidRange) => "failed".to_string(),
+                    Err(x) => format!("failed: {x}"),
                 },
                 Err(x) => format!("failed: {x}"),
             };

@@ -29,6 +29,12 @@ export anchor StorageTargets:
             of provider checksums.
     rules:
         - The service reaches every target through @{StorageAdapter}.
+        - A target gets a mark of its own when it is first used: a small object
+            with its identifier and a random value, which the service also keeps
+            in its database. A target that does not show its mark is away: a
+            disk that is not mounted or a wrong bucket never counts as empty,
+            and nothing is written to it. The mark is not part of the archive
+            format, and readers ignore it.
         - Hetzner Object Storage is the first S3 provider; its limits are in
             @{HetznerLimits}.
         - A target with expired credentials pauses the work that depends on it
