@@ -13,6 +13,9 @@ and these, which stay yours:
   audience `drive-desktop` and the owner's Pocket ID user as `owner_subject`.
 - `secrets/`: `database-password`, `database-url`, `oidc-client-secret`, `pocket-id-key`.
   Keep a copy of `pocket-id-key`: Pocket ID cannot read its data without it.
+  For S3 targets also `s3-access-key` and `s3-secret-key`, with
+  `S3_ACCESS_KEY_FILE=./secrets/s3-access-key` and
+  `S3_SECRET_KEY_FILE=./secrets/s3-secret-key` in `.env`.
 - `Caddyfile`: the two sites for the proxy, with the limits that uploads need.
 
 Pocket ID lets its first visitor become its administrator. Make that account, for example
