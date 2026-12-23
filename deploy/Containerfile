@@ -24,7 +24,7 @@ RUN npm run build
 FROM docker.io/library/debian:bookworm-slim
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl \
  && rm -rf /var/lib/apt/lists/* \
- && useradd --system --uid 10001 --home-dir /nonexistent drive \
+ && useradd --uid 10001 --no-create-home --home-dir /nonexistent drive \
  && install -d -o drive -g drive /var/lib/drive/objects
 COPY --from=build /src/target/release/drive-service /src/target/release/drive-recover /usr/local/bin/
 COPY --from=web /src/web/app/dist /usr/share/drive/web
