@@ -31,7 +31,10 @@ fn a_vault_set_aside_comes_back_with_its_transfers() {
     let mut d = DaemonProc::spawn(&bin, &home, "");
     let create = |d: &DaemonProc, who: &str, pass: &str| {
         let token = file(&format!("token-{who}"), w.idp.token(who).as_bytes());
-        let kit = s(&w.dir.path().join(format!("kit-{}", drive_archive::Id::random().hex())));
+        let kit = s(&w
+            .dir
+            .path()
+            .join(format!("kit-{}", drive_archive::Id::random().hex())));
         let (code, v) = d.cli(&[
             "create-vault",
             "--service",

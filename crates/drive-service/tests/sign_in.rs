@@ -111,6 +111,16 @@ fn a_web_session_is_a_strict_cookie_with_a_proof() {
     }
     assert_eq!(get(&format!("{u}/some/page"), "", None).0, 200);
 
+    // Not every request writes when the session was used.
+    w.sql("UPDATE web_sessions SET last_seen = now() + interval '1 hour'");
+    let seen = || query(&w, "SELECT last_seen FROM web_sessions");
+    let before = seen();
+    for _ in 0..5 {
+        assert_eq!(create(Some(&csrf)), 400);
+    }
+    assert_eq!(seen(), before);
+    w.sql("UPDATE web_sessions SET last_seen = now()");
+
     // Three sign-ins began and two came back; the provider was asked for its
     // addresses once. More than a thousand never wait at a time.
     assert_eq!(get(&format!("{u}/auth/sign-in"), "", None).0, 303);
