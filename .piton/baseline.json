@@ -330,7 +330,7 @@
         "fingerprints": {
           "declared": "00e2a0a2747afaff",
           "resolved": "f4bdd34506cdae91",
-          "dependencies": "8c07a228871ebb11"
+          "dependencies": "8d597f1e56b0da42"
         }
       }
     },
@@ -1082,6 +1082,27 @@
                 ]
               }
             },
+            "contentTypeHint": {
+              "value": {
+                "parts": [
+                  {
+                    "item": {
+                      "prose": "The writer chooses the hint from the extension of the name that it uploads, without case, and leaves it empty for a name without an extension or with another one."
+                    }
+                  },
+                  {
+                    "item": {
+                      "prose": "jpg and jpeg give image/jpeg, png gives image/png, gif gives image/gif, webp gives image/webp, mp4 and m4v give video/mp4, mov gives video/quicktime, mkv gives video/x-matroska, pdf gives application/pdf, and txt and md give text/plain."
+                    }
+                  },
+                  {
+                    "item": {
+                      "prose": "A reader treats the hint as advice about a preview and never as a rule about the content."
+                    }
+                  }
+                ]
+              }
+            },
             "rules": {
               "value": {
                 "parts": [
@@ -1177,10 +1198,16 @@
             "The original size and the whole-file digest of the plaintext.",
             "The window size and the window hash index, one digest per window of plaintext, for sparse reads.",
             "Source modification time and a content type hint for previews."
+          ],
+          "contentTypeHint": [
+            "The writer chooses the hint from the extension of the name that it uploads, without case, and leaves it empty for a name without an extension or with another one.",
+            "jpg and jpeg give image/jpeg, png gives image/png, gif gives image/gif, webp gives image/webp, mp4 and m4v give video/mp4, mov gives video/quicktime, mkv gives video/x-matroska, pdf gives application/pdf, and txt and md give text/plain.",
+            "A reader treats the hint as advice about a preview and never as a rule about the content."
           ]
         },
         "owners": {
           "binds": "spec/archive/VersionManifest.pi#VersionManifest",
+          "contentTypeHint": "spec/archive/VersionManifest.pi#VersionManifest",
           "description": "spec/archive/VersionManifest.pi#VersionManifest",
           "encryptedPart": "spec/archive/VersionManifest.pi#VersionManifest",
           "publicPart": "spec/archive/VersionManifest.pi#VersionManifest",
@@ -1196,8 +1223,8 @@
           "references spec/keys/Grants.pi#Grants"
         ],
         "fingerprints": {
-          "declared": "64fa9ba943993a56",
-          "resolved": "9507a81d942b5a8a",
+          "declared": "73f803c6b2ba5c09",
+          "resolved": "2e0adae7abdeace4",
           "dependencies": "229e9c59cba726ed"
         }
       }
@@ -2281,6 +2308,11 @@
                     "item": {
                       "prose": "Symbolic links are not stored in v1. Upload preflight lists each link as skipped and never follows one."
                     }
+                  },
+                  {
+                    "item": {
+                      "prose": "An entry that is neither a regular file nor a folder, such as a named pipe, a socket or a device, is listed as skipped by the upload preflight and never read."
+                    }
                   }
                 ]
               }
@@ -2338,7 +2370,8 @@
             "Siblings whose collision keys are equal exist only when one upload brings both from a source folder that holds both, such as file.txt and FILE.txt from a Linux folder. Clients show such siblings with a similar names marker.",
             "Any other new name, rename or move whose collision key equals that of a sibling is a name collision and goes to the collision dialog.",
             "Clients validate names; the service cannot. An authorized writer can still write an invalid name, so a reader that restores refuses a node whose name breaks a rule, with its subtree, and reports the restore as incomplete.",
-            "Symbolic links are not stored in v1. Upload preflight lists each link as skipped and never follows one."
+            "Symbolic links are not stored in v1. Upload preflight lists each link as skipped and never follows one.",
+            "An entry that is neither a regular file nor a folder, such as a named pipe, a socket or a device, is listed as skipped by the upload preflight and never read."
           ],
           "fixtures": [
             "file.txt and FILE.txt in one folder.",
@@ -2361,8 +2394,8 @@
         },
         "relations": [],
         "fingerprints": {
-          "declared": "a1e1d5de072313ad",
-          "resolved": "3027eec3505a6927",
+          "declared": "1baed22f11bf8f87",
+          "resolved": "644b1a7a39c78058",
           "dependencies": "4f53cda18c2baa0c"
         }
       }

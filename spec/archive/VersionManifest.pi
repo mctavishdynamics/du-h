@@ -30,6 +30,16 @@ export anchor VersionManifest extends ArchiveRecord:
         - The window size and the window hash index, one digest per window of
             plaintext, for sparse reads.
         - Source modification time and a content type hint for previews.
+    contentTypeHint:
+        - The writer chooses the hint from the extension of the name that it
+            uploads, without case, and leaves it empty for a name without an
+            extension or with another one.
+        - jpg and jpeg give image/jpeg, png gives image/png, gif gives
+            image/gif, webp gives image/webp, mp4 and m4v give video/mp4, mov
+            gives video/quicktime, mkv gives video/x-matroska, pdf gives
+            application/pdf, and txt and md give text/plain.
+        - A reader treats the hint as advice about a preview and never as a rule
+            about the content.
     rules:
         + {super.rules}
         - The secret part describes the same number of segments as the public

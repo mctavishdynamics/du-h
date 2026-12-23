@@ -234,19 +234,19 @@
         "spec/archive/DataSegment.pi#DataSegment": {
           "places": [
             {
-              "path": "crates/drive-archive/src/archive.rs",
-              "symbol": "Archive::open_segment"
+              "path": "crates/drive-client/src/stage.rs",
+              "symbol": "seal_segment"
             },
             {
-              "path": "crates/drive-archive/src/archive.rs",
-              "symbol": "Archive::fetch_segment"
+              "path": "crates/drive-client/src/stage.rs",
+              "symbol": "Session::stage_reader"
             },
             {
               "path": "crates/drive-archive/src/model.rs",
-              "symbol": "segment_ciphertext"
+              "symbol": "segment_record"
             }
           ],
-          "ground": "crates/drive-archive/src/archive.rs `Archive::open_segment` by its name"
+          "ground": "crates/drive-client/src/stage.rs `seal_segment` by its name"
         },
         "spec/archive/HeadCheckpoint.pi#HeadCheckpoint": {
           "places": [
@@ -288,19 +288,23 @@
         "spec/archive/VersionManifest.pi#VersionManifest": {
           "places": [
             {
-              "path": "crates/drive-archive/src/archive.rs",
-              "symbol": "Archive::manifest"
+              "path": "crates/drive-client/src/stage.rs",
+              "symbol": "Session::build_manifest"
             },
             {
-              "path": "crates/drive-archive/src/archive.rs",
-              "symbol": "Archive::version_key"
+              "path": "crates/drive-client/src/stage.rs",
+              "symbol": "content_type"
             },
             {
-              "path": "crates/drive-archive/src/catalog.rs",
-              "symbol": "KeyRing::open"
+              "path": "crates/drive-archive/src/model.rs",
+              "symbol": "ManifestSecret"
+            },
+            {
+              "path": "crates/drive-archive/src/model.rs",
+              "symbol": "Manifest::seal"
             }
           ],
-          "ground": "crates/drive-archive/src/archive.rs `Archive::manifest` by the value of recordType"
+          "ground": "crates/drive-client/src/stage.rs `Session::build_manifest` by the value of recordType"
         }
       },
       "note": "",
@@ -469,7 +473,9 @@
         "crates/drive-archive/src/model.rs": "162c3adbf94091fb",
         "crates/drive-archive/src/names.rs": "ea483956b504a448",
         "crates/drive-client/src/session.rs": "fd8f2a11075dba97",
+        "crates/drive-client/src/stage.rs": "948dece1846b2607",
         "crates/drive-recover/src/restore.rs": "026c267ec96b0e78",
+        "crates/drive-writer/src/upload.rs": "bc3f15c0f7d4ef39",
         "readers/go/internal/names/names.go": "bde570473cd35420"
       },
       "adopted": {
@@ -550,38 +556,23 @@
         "spec/names/NodeNames.pi#NodeNames": {
           "places": [
             {
-              "path": "crates/drive-archive/src/names.rs",
-              "symbol": "check"
-            },
-            {
-              "path": "crates/drive-archive/src/names.rs",
-              "symbol": "collision_key"
-            },
-            {
-              "path": "crates/drive-archive/src/names.rs",
-              "symbol": "nfc"
-            },
-            {
-              "path": "crates/drive-archive/src/names.rs",
-              "symbol": "simple_fold"
-            },
-            {
-              "path": "crates/drive-archive/src/names.rs",
-              "symbol": "NAME_KEY_VERSION"
+              "path": "crates/drive-client/src/stage.rs",
+              "symbol": "plan_listing"
             },
             {
               "path": "crates/drive-client/src/session.rs",
               "symbol": "Session::check_name"
             },
             {
-              "path": "crates/drive-recover/src/restore.rs",
-              "symbol": "collect"
+              "path": "crates/drive-writer/src/upload.rs",
+              "symbol": "preflight"
             },
             {
-              "path": "readers/go/internal/names/names.go"
+              "path": "crates/drive-writer/src/upload.rs",
+              "symbol": "walk"
             }
           ],
-          "ground": "crates/drive-archive/src/names.rs `check` by the terms contains, empty, nul, slash"
+          "ground": "crates/drive-client/src/stage.rs `plan_listing` by the terms cannot, empty, entry, fold, folder, folding, invalid, listed, lists, preflight, rename, renames, sibling, siblings, skips"
         }
       },
       "note": "CatalogReplay cannot be adopted while q6 is open, because q6 names it. Every rule of CatalogReplay is in the code of both readers except three, which q6 records: the Rust reader purges the root instead of skipping the operation, it restores a node whose original parent is purged or absent instead of skipping, and it accepts a version identifier that a create-file operation reuses. Both readers agree with the opening rule, the order of replay, the stop at the first unreadable or invalid revision, the anomaly skip that keeps the other operations, the storage roots and the revision number, the root created once by revision 1, the parent folder, the cycle check, the trash and restore rules, the version restore with its manifest digest, the purge of versions and descendants, the placement on folders, and the exact name bytes. When the user answers q6, CatalogReplay and Node can be adopted with crates/drive-archive/src/catalog.rs Catalog::replay, Catalog::replay_on, open_body, Catalog::apply, Catalog::apply_op, Catalog::insert_new, Catalog::require_folder, Catalog::live_mut, Catalog::is_ancestor_or_self, and readers/go/internal/reader/catalog.go Catalog.apply.",
@@ -1093,11 +1084,13 @@
       "after": [
         "client-core-session"
       ],
-      "state": "check",
-      "seen": {},
+      "state": "adopted",
+      "seen": {
+        "crates/drive-client/src/stage.rs": "948dece1846b2607"
+      },
       "adopted": {},
       "note": "",
-      "omitted": "",
+      "omitted": "The wording of each diagnostic stays out of the specification, as in the earlier areas: the declarations fix the outcome, and the implementer chooses the text that reports it. These are the preflight line that names an entry that cannot be uploaded and says to rename or skip it, the report text of a skipped symbolic link and of a skipped entry that is neither a regular file nor a folder, the refusal of a sibling with the same bytes, the refusal of a name that looks or folds like another, the two lines that report a source that changed while it was read, and the decoder label of a segment secret. The internal guards stay out too, because the platform listing and the client cannot produce what they refuse: an entry of a listing without a name, an entry that comes before its folder, a duplicated entry of one listing, and a manifest that is built with a different count of segments and secrets. The internal shapes and values stay with the implementer: the listing entry, the plan entry and the upload report with their field names, the buffer of one segment read, the largest object length that the client sends with a session, the internal state of the two hashers, and the text and the name of the probe version. The transfer rules that the daemon and the browser own are checked with the daemon and the browser areas.",
       "covered": [
         "spec/transfer/UploadContract.pi#UploadContract",
         "spec/archive/DataSegment.pi#DataSegment",
@@ -3271,6 +3264,44 @@
       ],
       "difference": true,
       "at": "2026-12-23T20:41:11Z",
+      "fix": false,
+      "fixed": ""
+    },
+    {
+      "id": "q23",
+      "area": "client-core-upload",
+      "text": "UploadContract.staging says that a client keeps the sealed ciphertext of unconfirmed segments in a bounded encrypted spool on disk, so that an uncertain send can resend identical bytes, and that it never keeps a second plaintext copy. No client keeps sealed ciphertext on disk. The desktop daemon seals a segment from the source with a fresh encryption operation and a new object key each time it sends that segment, and its journal holds only the plaintext digest, the attempt, the object identifier and the ciphertext length and digest. Inside one attempt the relay client resends the identical sealed bytes to the same object key, and it asks for the receipt first after a lost reply. The browser keeps the sealed bytes of an unconfirmed segment in the memory of the page, and the upload that it saves holds only the confirmed segments and their digests. A segment whose sealed bytes are gone is therefore always retired with a new object key, and the source is read and encrypted again.",
+      "evidence": "crates/drive-daemon/src/daemon.rs:1727 send_segment seals again with a fresh encryption operation and a new object key; crates/drive-daemon/src/journal.rs:36 the segments table holds no ciphertext; crates/drive-remote/src/lib.rs:1068 RemoteUpload::put_segment and 1132 RemoteStore::put_segment resend the identical bytes of the current attempt and query the receipt; crates/drive-web/src/connected.rs:473 the sealed bytes of an unconfirmed segment stay in the memory of the page; crates/drive-web/src/connected.rs:149 the saved upload holds only confirmed segments; spec/transfer/UploadContract.pi:39; spec/qualification/QualityTargets.pi:24",
+      "options": [
+        "The declaration is right: a client keeps sealed ciphertext of unconfirmed segments in a bounded encrypted spool on disk, and after a restart or a lost attempt it resends the identical bytes to the same object key. The daemon, its journal and the browser gain the spool.",
+        "The code is right: a client keeps no spool of ciphertext on disk. Within one attempt it resends the identical sealed bytes to the same object key after a lost reply, and sealed bytes that are gone are made again from the source with a fresh encryption operation and a new object key. UploadContract.staging states that rule, and QualityTargets no longer gives a spool a quota."
+      ],
+      "answer": null,
+      "weight": "choice",
+      "declarations": [
+        "UploadContract"
+      ],
+      "difference": true,
+      "at": "2026-12-23T20:45:01Z",
+      "fix": false,
+      "fixed": ""
+    },
+    {
+      "id": "q24",
+      "area": "client-core-upload",
+      "text": "SourceConsistency.rules says that a client reads its source through an immutable snapshot where the file system offers one that the user can create without extra privileges, that the fingerprint checks then guard the snapshot, and that the transfer details say whether a snapshot was used. The client reads the source file directly. The daemon records the fingerprint of the source when it queues the job, as device, inode, size, modification time and change time, compares it before and after the read of each segment and before publishing, and blocks the job as source changed when it differs. No code takes a snapshot or a reflink of the source, and the job details that the daemon reports hold no field about a snapshot.",
+      "evidence": "crates/drive-daemon/src/journal.rs:66 Fingerprint of dev, ino, size, mtime_ns and ctime_ns; crates/drive-daemon/src/daemon.rs:562 the fingerprint is recorded when the job is queued; crates/drive-daemon/src/daemon.rs:1534 check_source; crates/drive-daemon/src/daemon.rs:1715 and 1719 before and after the read of one segment; crates/drive-daemon/src/daemon.rs:1108 the fields that the daemon reports for a job; spec/transfer/SourceConsistency.pi:15 and 22; spec/interface/TransferPanel.pi:17",
+      "options": [
+        "The declaration is right: a client reads its source through an immutable snapshot where the file system offers one without extra privileges, the fingerprint guards that snapshot, and the transfer details say whether a snapshot was used. The daemon and the transfer details gain it.",
+        "The code is right: a client reads the source file directly and guards it with the fingerprint before and after each segment and before publishing, and a file that changes while it is read blocks the job. SourceConsistency drops the snapshot rules, and TransferPanel says nothing about a snapshot."
+      ],
+      "answer": null,
+      "weight": "choice",
+      "declarations": [
+        "SourceConsistency"
+      ],
+      "difference": true,
+      "at": "2026-12-23T20:45:01Z",
       "fix": false,
       "fixed": ""
     }

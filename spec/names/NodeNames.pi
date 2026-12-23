@@ -37,6 +37,9 @@ export anchor NodeNames:
             restore as incomplete.
         - Symbolic links are not stored in v1. Upload preflight lists each link
             as skipped and never follows one.
+        - An entry that is neither a regular file nor a folder, such as a named
+            pipe, a socket or a device, is listed as skipped by the upload
+            preflight and never read.
     fixtures:
         - file.txt and FILE.txt in one folder.
         - The NFC and the NFD spelling of one name, such as café, in one folder.
