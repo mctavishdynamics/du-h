@@ -1,0 +1,33 @@
+# A second computer that makes previews while the others are off. It runs as a
+# user of its own; "A worker" in deploy/README.md shows how to set it up. Copy
+# it to /etc/systemd/system/drive-worker.service.
+[Unit]
+Description=Drive: a worker that makes previews
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+User=drive-worker
+StateDirectory=drive-worker
+StateDirectoryMode=0700
+RuntimeDirectory=drive-worker
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+Environment=HOME=/var/lib/drive-worker XDG_RUNTIME_DIR=/run/drive-worker
+ExecStart=/usr/local/bin/drive daemon --worker
+Restart=on-failure
+RestartSec=2
+UMask=0077
+NoNewPrivileges=yes
+LockPersonality=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateDevices=yes
+# Keys and plaintext never go into a core dump.
+LimitCORE=0
+# The limits of a guest on this computer.
+Nice=10
+MemoryMax=4G
+
+[Install]
+WantedBy=multi-user.target

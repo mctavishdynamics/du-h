@@ -152,3 +152,37 @@ service. To update, run `git pull` and the same command again. It restarts the d
 which then resumes its transfers.
 
 Then open `drive-desktop`, or use `drive create-vault` and `drive pair`.
+
+## A worker
+
+A second computer that is left on can make the previews that a browser or a small computer
+cannot. Nothing depends on it. **It can read the whole vault**, so use only a computer that
+you control, and not a rented one that also runs the service.
+
+Install `drive`, FFmpeg and bubblewrap there, and run the daemon as a user of its own:
+
+```sh
+sudo useradd --system --home-dir /var/lib/drive-worker --shell /usr/bin/nologin drive-worker
+sudo install -m 755 target/release/drive /usr/local/bin/drive
+sudo install -m 644 deploy/drive-worker.service /etc/systemd/system/
+sudo systemctl enable --now drive-worker
+```
+
+Then pair it, with the right to read and to make previews and no other. `worker` below stands
+for the command as that user:
+
+```sh
+worker() { sudo -u drive-worker env HOME=/var/lib/drive-worker XDG_RUNTIME_DIR=/run/drive-worker drive "$@"; }
+worker sign-in --service https://<host> --no-browser     # open the address in a browser of this computer
+sudo -u drive-worker sh -c 'umask 077; head -c 32 /dev/urandom | base64 >/var/lib/drive-worker/passphrase'
+worker pair --service https://<host> --label worker --capabilities read,derive --passphrase-file /var/lib/drive-worker/passphrase
+```
+
+Approve it on your own computer with the code that it shows, then run `worker pair-wait`.
+After a restart of the computer it waits until you unlock it:
+
+```sh
+worker unlock --passphrase-file /var/lib/drive-worker/passphrase
+```
+
+To stop using it, remove it in the devices view like any device.
