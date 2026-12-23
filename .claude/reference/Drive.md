@@ -85,7 +85,7 @@ deferred
 ## Technology
 
 ```
-desktop: Rust, GPUI and gpuikit, Linux first
+desktop: Rust, GPUI, Linux first
 daemonJournal: SQLite
 web: SolidJS, Zag.js, TypeScript and Vite
 sharedCore: Rust, native and WebAssembly

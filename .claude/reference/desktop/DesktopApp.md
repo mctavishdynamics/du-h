@@ -8,7 +8,7 @@ The native desktop client for dependable large transfers: a GPUI window that con
 
 ```
 language: Rust
-ui: GPUI with gpuikit
+ui: The gpui crate that Zed publishes, with widgets of its own. gpuikit is not used: it builds on a republication of GPUI by others, and the window shows decrypted names and previews.
 firstPlatform: Linux
 otherPlatforms: Open; chosen later from the desktop platform matrix.
 ```

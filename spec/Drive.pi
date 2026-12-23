@@ -67,7 +67,7 @@ export anchor Drive:
         @{RequirementLevels} say how firm each statement is. A statement without
         a level is required.
     technology:
-        desktop: Rust, GPUI and gpuikit, Linux first
+        desktop: Rust, GPUI, Linux first
         daemonJournal: SQLite
         web: SolidJS, Zag.js, TypeScript and Vite
         sharedCore: Rust, native and WebAssembly
