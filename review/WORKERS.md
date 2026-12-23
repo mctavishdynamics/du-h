@@ -37,6 +37,7 @@ Finish what you began; a later worker takes the rest. Quality counts, not the nu
 - Do not start further agents. Stop only processes that you started, by PID. Leave docker containers alone.
 
 ## The machine is shared
+- Your scripts and temporary files go to `<your copy>/target/tmp-work/`, never to a shared folder: others use the same names.
 - In each shell: `cd` to your copy, then `. ./work-env.sh` (tools, test database, low priority, small builds).
 - Do not run the whole suite. Use `cargo test -p ... --test ...` or `JOBS=2 scripts/test-parallel.sh name...`. Put checks that do not
   depend on each other side by side, and keep a command under about two minutes where that gives a sound answer.
