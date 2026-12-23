@@ -1,4 +1,5 @@
 from ./ArchiveRecord import ArchiveRecord
+from ./VersionManifest import VersionManifest
 
 export anchor DataSegment extends ArchiveRecord:
     description:
@@ -24,3 +25,6 @@ export anchor DataSegment extends ArchiveRecord:
             reader checks the record's length and digest against the manifest
             before it decodes the frame, and rejects a segment that carries a
             signature.
+        - A reader that decrypts a whole segment checks the plaintext length and
+            the plaintext digest against the @{VersionManifest} before it uses
+            the plaintext, and reports a difference as damaged ciphertext.

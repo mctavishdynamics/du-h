@@ -1,8 +1,10 @@
 from ../archive/ArchiveFormat import ArchiveFormat
+from ../archive/VaultReading import VaultReading
 from ../keys/RecoveryKit import RecoveryKit
 from ../publication/HistoryVerification import HistoryVerification
 from ./ReaderCommands import ReaderCommands
 from ./ReaderConformance import ReaderConformance
+from ./ReaderFindings import ReaderFindings
 from ./ReaderOutcomes import ReaderOutcomes
 from ./RestoreWriting import RestoreWriting
 
@@ -24,8 +26,10 @@ export anchor RecoveryReader:
         login, account, token, database dump, license check, telemetry, key
         broker or application endpoint, and makes no network request other than
         reads from the given storage.
+    reading: @{VaultReading}
     commands: @{ReaderCommands}
     outcomes: @{ReaderOutcomes}
+    findings: @{ReaderFindings}
     writing: @{RestoreWriting}
     conformance: @{ReaderConformance}
     technology:

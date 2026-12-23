@@ -285,6 +285,11 @@
                     "item": {
                       "prose": "A data segment carries no signature. The manifest binds its bytes: a reader checks the record's length and digest against the manifest before it decodes the frame, and rejects a segment that carries a signature."
                     }
+                  },
+                  {
+                    "item": {
+                      "prose": "A reader that decrypts a whole segment checks the plaintext length and the plaintext digest against the @{VersionManifest} before it uses the plaintext, and reports a difference as damaged ciphertext."
+                    }
                   }
                 ]
               }
@@ -306,7 +311,8 @@
             "Its object key is unique and random. A retry of the same attempt resends the identical ciphertext to the same key.",
             "Changed input, or sealed bytes that were lost before confirmation, get a fresh encryption operation and a new object key.",
             "Its plaintext length is at most the maximum segment size of the format, so a reader can bound memory before it reads.",
-            "A data segment carries no signature. The manifest binds its bytes: a reader checks the record's length and digest against the manifest before it decodes the frame, and rejects a segment that carries a signature."
+            "A data segment carries no signature. The manifest binds its bytes: a reader checks the record's length and digest against the manifest before it decodes the frame, and rejects a segment that carries a signature.",
+            "A reader that decrypts a whole segment checks the plaintext length and the plaintext digest against the @{spec/archive/VersionManifest.pi#VersionManifest} before it uses the plaintext, and reports a difference as damaged ciphertext."
           ]
         },
         "owners": {
@@ -318,12 +324,13 @@
         },
         "relations": [
           "inherits spec/archive/ArchiveRecord.pi#ArchiveRecord",
-          "reads spec/archive/ArchiveRecord.pi#ArchiveRecord.rules"
+          "reads spec/archive/ArchiveRecord.pi#ArchiveRecord.rules",
+          "references spec/archive/VersionManifest.pi#VersionManifest"
         ],
         "fingerprints": {
-          "declared": "950e456c138106f5",
-          "resolved": "5914bbe5ed16eb1e",
-          "dependencies": "a9413091308a72f1"
+          "declared": "00e2a0a2747afaff",
+          "resolved": "f4bdd34506cdae91",
+          "dependencies": "8c07a228871ebb11"
         }
       }
     },
@@ -757,6 +764,231 @@
         }
       }
     },
+    "spec/archive/VaultReading.pi#VaultReading": {
+      "reached": true,
+      "snapshot": {
+        "key": "spec/archive/VaultReading.pi#VaultReading",
+        "keyword": "anchor",
+        "abstract": false,
+        "exported": true,
+        "bases": [],
+        "declared": {
+          "header": {
+            "keyword": "anchor",
+            "abstract": false,
+            "exported": true,
+            "alias": null,
+            "extends": []
+          },
+          "properties": {
+            "description": {
+              "value": {
+                "prose": "How a reader finds a vault across read-only sources, loads and authenticates the records that they hold, and reports each problem with the copy that has it."
+              }
+            },
+            "sources": {
+              "value": {
+                "parts": [
+                  {
+                    "item": {
+                      "prose": "A reader only reads. It lists and reads the objects of the given sources and writes nothing to them."
+                    }
+                  },
+                  {
+                    "item": {
+                      "prose": "A reader takes one or more sources at once. Each source is a storage root of @{ArchiveFormat} or a replica of one, and a vault can be whole in one source and partial in another."
+                    }
+                  },
+                  {
+                    "item": {
+                      "prose": "A server-local source is a directory of files below its root, and the keys of @{ArchiveFormat} are the relative paths of those files. A reader refuses a key that is absolute, or that has an empty component, a `.` or a `..`. It ignores an entry whose name starts with a dot, and an entry that is not a file."
+                    }
+                  },
+                  {
+                    "item": {
+                      "prose": "A source that cannot be listed or read is an access problem of that source. The reader goes on with the other sources."
+                    }
+                  }
+                ]
+              }
+            },
+            "discovery": {
+              "value": {
+                "parts": [
+                  {
+                    "item": {
+                      "prose": "A reader reads the bootstrap object of the vault at the discovery key from every source, with a bound on its size."
+                    }
+                  },
+                  {
+                    "item": {
+                      "prose": "Sources that hold different bootstrap bytes are conflicting histories."
+                    }
+                  },
+                  {
+                    "item": {
+                      "prose": "A @{BootstrapRecord} that names another vault, or whose trust anchor is not the anchor of the kit, is a wrong key."
+                    }
+                  },
+                  {
+                    "item": {
+                      "prose": "When no source gives a usable bootstrap, the reader reports the first of these cases that applies: insufficient access, when no source can be read; unsupported format, when a source holds a bootstrap that needs a newer reader; damaged ciphertext, when a bootstrap is there and does not verify; a wrong key, when the sources hold other vaults but not this one; missing objects, when no source holds a bootstrap of the vault."
+                    }
+                  },
+                  {
+                    "item": {
+                      "prose": "A source without a bootstrap still gives the records of the vault that it holds."
+                    }
+                  }
+                ]
+              }
+            },
+            "records": {
+              "value": {
+                "parts": [
+                  {
+                    "item": {
+                      "prose": "A reader lists the records area of the vault in every source, and reads each object there with the size bound of a record."
+                    }
+                  },
+                  {
+                    "item": {
+                      "prose": "A copy that cannot be read, or that breaks the rules of its record kind, is a problem of that source and that object key. The reader goes on and uses a valid copy of the same record from another source."
+                    }
+                  },
+                  {
+                    "item": {
+                      "prose": "A reader classifies each record by its type. Copies with the same bytes in several sources are one record, which the reader opens once and keeps once."
+                    }
+                  },
+                  {
+                    "item": {
+                      "prose": "A reader opens a revision, a manifest, a key envelope, a checkpoint and a snapshot with the rules of its kind. A revision, a manifest or a key envelope that names another vault is a problem. A checkpoint or a snapshot that names another vault is ignored."
+                    }
+                  },
+                  {
+                    "item": {
+                      "prose": "A bootstrap or a @{DataSegment} in the records area is a malformed record."
+                    }
+                  },
+                  {
+                    "item": {
+                      "prose": "An inventory or a sidecar in the records area is counted and ignored."
+                    }
+                  },
+                  {
+                    "item": {
+                      "prose": "A reader keeps a snapshot once for each digest."
+                    }
+                  }
+                ]
+              }
+            },
+            "report": {
+              "value": {
+                "parts": [
+                  {
+                    "item": {
+                      "prose": "For each source the reader keeps its name, the digest of the bootstrap that it holds, the count of records that it read, the numbers of the revisions whose records it holds with their digests, and the reason when the source cannot be accessed."
+                    }
+                  },
+                  {
+                    "item": {
+                      "prose": "A problem names the kind of the failure, the source, the object key and the reason."
+                    }
+                  }
+                ]
+              }
+            },
+            "reload": {
+              "value": {
+                "item": {
+                  "prose": "A reader that loads the sources again after an earlier load takes the records that it verified before, and verifies the same bytes no second time. The digest covers the exact bytes."
+                }
+              }
+            },
+            "segments": {
+              "value": {
+                "parts": [
+                  {
+                    "item": {
+                      "prose": "A reader fetches a @{DataSegment} of a version from the sources in the order given, and uses the first copy whose length and digest are the ones that the @{VersionManifest} names for that segment."
+                    }
+                  },
+                  {
+                    "item": {
+                      "prose": "A copy whose length or digest differs is damaged, with its source and the reason, also when it is larger than the largest segment object of the format. The reader goes on to the next source and counts the sources that lack the object."
+                    }
+                  },
+                  {
+                    "item": {
+                      "prose": "When no copy is the right one, the reader reports missing objects when no source holds the object, and damaged ciphertext when every copy is damaged."
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "resolved": {
+          "description": "How a reader finds a vault across read-only sources, loads and authenticates the records that they hold, and reports each problem with the copy that has it.",
+          "sources": [
+            "A reader only reads. It lists and reads the objects of the given sources and writes nothing to them.",
+            "A reader takes one or more sources at once. Each source is a storage root of @{spec/archive/ArchiveFormat.pi#ArchiveFormat} or a replica of one, and a vault can be whole in one source and partial in another.",
+            "A server-local source is a directory of files below its root, and the keys of @{spec/archive/ArchiveFormat.pi#ArchiveFormat} are the relative paths of those files. A reader refuses a key that is absolute, or that has an empty component, a `.` or a `..`. It ignores an entry whose name starts with a dot, and an entry that is not a file.",
+            "A source that cannot be listed or read is an access problem of that source. The reader goes on with the other sources."
+          ],
+          "discovery": [
+            "A reader reads the bootstrap object of the vault at the discovery key from every source, with a bound on its size.",
+            "Sources that hold different bootstrap bytes are conflicting histories.",
+            "A @{spec/archive/BootstrapRecord.pi#BootstrapRecord} that names another vault, or whose trust anchor is not the anchor of the kit, is a wrong key.",
+            "When no source gives a usable bootstrap, the reader reports the first of these cases that applies: insufficient access, when no source can be read; unsupported format, when a source holds a bootstrap that needs a newer reader; damaged ciphertext, when a bootstrap is there and does not verify; a wrong key, when the sources hold other vaults but not this one; missing objects, when no source holds a bootstrap of the vault.",
+            "A source without a bootstrap still gives the records of the vault that it holds."
+          ],
+          "records": [
+            "A reader lists the records area of the vault in every source, and reads each object there with the size bound of a record.",
+            "A copy that cannot be read, or that breaks the rules of its record kind, is a problem of that source and that object key. The reader goes on and uses a valid copy of the same record from another source.",
+            "A reader classifies each record by its type. Copies with the same bytes in several sources are one record, which the reader opens once and keeps once.",
+            "A reader opens a revision, a manifest, a key envelope, a checkpoint and a snapshot with the rules of its kind. A revision, a manifest or a key envelope that names another vault is a problem. A checkpoint or a snapshot that names another vault is ignored.",
+            "A bootstrap or a @{spec/archive/DataSegment.pi#DataSegment} in the records area is a malformed record.",
+            "An inventory or a sidecar in the records area is counted and ignored.",
+            "A reader keeps a snapshot once for each digest."
+          ],
+          "report": [
+            "For each source the reader keeps its name, the digest of the bootstrap that it holds, the count of records that it read, the numbers of the revisions whose records it holds with their digests, and the reason when the source cannot be accessed.",
+            "A problem names the kind of the failure, the source, the object key and the reason."
+          ],
+          "reload": [
+            "A reader that loads the sources again after an earlier load takes the records that it verified before, and verifies the same bytes no second time. The digest covers the exact bytes."
+          ],
+          "segments": [
+            "A reader fetches a @{spec/archive/DataSegment.pi#DataSegment} of a version from the sources in the order given, and uses the first copy whose length and digest are the ones that the @{spec/archive/VersionManifest.pi#VersionManifest} names for that segment.",
+            "A copy whose length or digest differs is damaged, with its source and the reason, also when it is larger than the largest segment object of the format. The reader goes on to the next source and counts the sources that lack the object.",
+            "When no copy is the right one, the reader reports missing objects when no source holds the object, and damaged ciphertext when every copy is damaged."
+          ]
+        },
+        "owners": {
+          "description": "spec/archive/VaultReading.pi#VaultReading",
+          "discovery": "spec/archive/VaultReading.pi#VaultReading",
+          "records": "spec/archive/VaultReading.pi#VaultReading",
+          "reload": "spec/archive/VaultReading.pi#VaultReading",
+          "report": "spec/archive/VaultReading.pi#VaultReading",
+          "segments": "spec/archive/VaultReading.pi#VaultReading",
+          "sources": "spec/archive/VaultReading.pi#VaultReading"
+        },
+        "relations": [
+          "references spec/archive/ArchiveFormat.pi#ArchiveFormat",
+          "references spec/archive/BootstrapRecord.pi#BootstrapRecord",
+          "references spec/archive/DataSegment.pi#DataSegment",
+          "references spec/archive/VersionManifest.pi#VersionManifest"
+        ],
+        "fingerprints": {
+          "declared": "5a90664628993177",
+          "resolved": "ecf6310b0a1ff0d2",
+          "dependencies": "7ec5a51e64861ab7"
+        }
+      }
+    },
     "spec/archive/VersionManifest.pi#VersionManifest": {
       "reached": true,
       "snapshot": {
@@ -890,6 +1122,21 @@
                     "item": {
                       "prose": "A manifest becomes part of history only when a committed catalog revision binds its digest."
                     }
+                  },
+                  {
+                    "item": {
+                      "prose": "The signer of a manifest holds the contribute capability over the vault scope at the revision that commits the version, under the rules of @{Grants}. A reader rejects a manifest of a device without that capability, and a manifest that names another vault."
+                    }
+                  },
+                  {
+                    "item": {
+                      "prose": "A reader that finds no manifest of a version in any source reports missing objects. A version whose committing revision is not in the verified history is invalid."
+                    }
+                  },
+                  {
+                    "item": {
+                      "prose": "A reader opens the version key from the envelopes of the manifest, or from a supplementary @{KeyEnvelopeRecord} that names the manifest as its owner, with the scope access key of the scope of the manifest and the epoch of the envelope, or with the recovery identity of the epoch of the envelope. When no key of the reader opens an envelope, the reader reports a wrong key that names the recovery epochs that the manifest wraps the key for."
+                    }
                   }
                 ]
               }
@@ -914,7 +1161,10 @@
             "A reader rejects a manifest where a plaintext length exceeds the maximum segment size of the format, a segment of a non-empty file is empty, or a segment ciphertext length exceeds the largest segment object of the format.",
             "An empty file has zero segments, size zero and the digest of empty input. A small file has one segment.",
             "The window size is a power of two within the limits of the published format, and the window hash index has one digest per window of plaintext. A reader rejects a manifest that breaks either.",
-            "A manifest becomes part of history only when a committed catalog revision binds its digest."
+            "A manifest becomes part of history only when a committed catalog revision binds its digest.",
+            "The signer of a manifest holds the contribute capability over the vault scope at the revision that commits the version, under the rules of @{spec/keys/Grants.pi#Grants}. A reader rejects a manifest of a device without that capability, and a manifest that names another vault.",
+            "A reader that finds no manifest of a version in any source reports missing objects. A version whose committing revision is not in the verified history is invalid.",
+            "A reader opens the version key from the envelopes of the manifest, or from a supplementary @{spec/archive/KeyEnvelopeRecord.pi#KeyEnvelopeRecord} that names the manifest as its owner, with the scope access key of the scope of the manifest and the epoch of the envelope, or with the recovery identity of the epoch of the envelope. When no key of the reader opens an envelope, the reader reports a wrong key that names the recovery epochs that the manifest wraps the key for."
           ],
           "publicPart": [
             "Vault, version and scope identifiers, signer device, access epoch and recovery epoch.",
@@ -941,12 +1191,14 @@
         "relations": [
           "inherits spec/archive/ArchiveRecord.pi#ArchiveRecord",
           "reads spec/archive/ArchiveRecord.pi#ArchiveRecord.rules",
-          "references spec/archive/FormatQualification.pi#FormatQualification.candidates"
+          "references spec/archive/FormatQualification.pi#FormatQualification.candidates",
+          "references spec/archive/KeyEnvelopeRecord.pi#KeyEnvelopeRecord",
+          "references spec/keys/Grants.pi#Grants"
         ],
         "fingerprints": {
-          "declared": "9ebbc87e36e42a41",
-          "resolved": "78fcafd207592436",
-          "dependencies": "15b191d3c5b5743d"
+          "declared": "64fa9ba943993a56",
+          "resolved": "9507a81d942b5a8a",
+          "dependencies": "229e9c59cba726ed"
         }
       }
     },
@@ -2177,6 +2429,137 @@
           "declared": "0ace6affbcaf59e6",
           "resolved": "dc646d4caa110c9c",
           "dependencies": "8c0494456664b349"
+        }
+      }
+    },
+    "spec/recovery/ReaderFindings.pi#ReaderFindings": {
+      "reached": true,
+      "snapshot": {
+        "key": "spec/recovery/ReaderFindings.pi#ReaderFindings",
+        "keyword": "anchor",
+        "abstract": false,
+        "exported": true,
+        "bases": [],
+        "declared": {
+          "header": {
+            "keyword": "anchor",
+            "abstract": false,
+            "exported": true,
+            "alias": null,
+            "extends": []
+          },
+          "properties": {
+            "description": {
+              "value": {
+                "prose": "The findings that a reader records while it opens a vault from raw sources, so that the same objects give the same findings in every reader and each finding names its reason."
+              }
+            },
+            "opening": {
+              "value": {
+                "parts": [
+                  {
+                    "item": {
+                      "prose": "A reader opens a vault from the given sources and the recovery kit, with the history selector of @{ReaderCommands.options}, a revision when it is asked for one, and a saved head checkpoint when one is given."
+                    }
+                  },
+                  {
+                    "item": {
+                      "prose": "When the vault cannot be loaded, the reader reports the finding of the failure and an unsupported format finding for each problem that needs a newer reader. Nothing is then left to read."
+                    }
+                  },
+                  {
+                    "item": {
+                      "prose": "Of the problems that the load reports, one that needs a newer reader is an unsupported format finding, and an access problem is an insufficient access finding. Other damaged copies are no findings, because a valid copy replaces them or because a version or a key that they leave unavailable reports its own."
+                    }
+                  },
+                  {
+                    "item": {
+                      "prose": "The kit opens only its own recovery epoch. The recovery recipient of the kit is the one that the history pins for the epoch of the kit at the verified head, or the recipient that the bootstrap pins for the bootstrap epoch. Otherwise the finding is a wrong key and nothing is left to read."
+                    }
+                  }
+                ]
+              }
+            },
+            "findings": {
+              "value": {
+                "parts": [
+                  {
+                    "item": {
+                      "prose": "A fork that no continuation resolved is conflicting histories, with its branches and the selector that names one of them."
+                    }
+                  },
+                  {
+                    "item": {
+                      "prose": "No verified revision after the bootstrap is a missing revision, and so is a revision that the records name above every verified head."
+                    }
+                  },
+                  {
+                    "item": {
+                      "prose": "A revision record that does not verify is damaged ciphertext, or an unsupported format when it needs a newer reader. It is a finding only when no valid revision replaces it at its number, and its reason names its revision, its digest and the cause."
+                    }
+                  },
+                  {
+                    "item": {
+                      "prose": "A selected revision above the verified head is a missing revision."
+                    }
+                  },
+                  {
+                    "item": {
+                      "prose": "A replay that stops gives a wrong key for a key that the reader lacks, an unsupported format for a newer format, a missing revision for an invalid body, and damaged ciphertext otherwise."
+                    }
+                  },
+                  {
+                    "item": {
+                      "prose": "A checkpoint that does not verify is damaged ciphertext, one that names another vault or another revision at its number is conflicting histories, and one that is newer than the verified head is a missing revision."
+                    }
+                  },
+                  {
+                    "item": {
+                      "prose": "A snapshot gives its own report and changes no finding."
+                    }
+                  },
+                  {
+                    "item": {
+                      "prose": "The reader records each finding once. When several findings apply, the outcome of the reader is the first of them in the order of @{ReaderOutcomes}."
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "resolved": {
+          "description": "The findings that a reader records while it opens a vault from raw sources, so that the same objects give the same findings in every reader and each finding names its reason.",
+          "opening": [
+            "A reader opens a vault from the given sources and the recovery kit, with the history selector of @{spec/recovery/ReaderCommands.pi#ReaderCommands.options}, a revision when it is asked for one, and a saved head checkpoint when one is given.",
+            "When the vault cannot be loaded, the reader reports the finding of the failure and an unsupported format finding for each problem that needs a newer reader. Nothing is then left to read.",
+            "Of the problems that the load reports, one that needs a newer reader is an unsupported format finding, and an access problem is an insufficient access finding. Other damaged copies are no findings, because a valid copy replaces them or because a version or a key that they leave unavailable reports its own.",
+            "The kit opens only its own recovery epoch. The recovery recipient of the kit is the one that the history pins for the epoch of the kit at the verified head, or the recipient that the bootstrap pins for the bootstrap epoch. Otherwise the finding is a wrong key and nothing is left to read."
+          ],
+          "findings": [
+            "A fork that no continuation resolved is conflicting histories, with its branches and the selector that names one of them.",
+            "No verified revision after the bootstrap is a missing revision, and so is a revision that the records name above every verified head.",
+            "A revision record that does not verify is damaged ciphertext, or an unsupported format when it needs a newer reader. It is a finding only when no valid revision replaces it at its number, and its reason names its revision, its digest and the cause.",
+            "A selected revision above the verified head is a missing revision.",
+            "A replay that stops gives a wrong key for a key that the reader lacks, an unsupported format for a newer format, a missing revision for an invalid body, and damaged ciphertext otherwise.",
+            "A checkpoint that does not verify is damaged ciphertext, one that names another vault or another revision at its number is conflicting histories, and one that is newer than the verified head is a missing revision.",
+            "A snapshot gives its own report and changes no finding.",
+            "The reader records each finding once. When several findings apply, the outcome of the reader is the first of them in the order of @{spec/recovery/ReaderOutcomes.pi#ReaderOutcomes}."
+          ]
+        },
+        "owners": {
+          "description": "spec/recovery/ReaderFindings.pi#ReaderFindings",
+          "findings": "spec/recovery/ReaderFindings.pi#ReaderFindings",
+          "opening": "spec/recovery/ReaderFindings.pi#ReaderFindings"
+        },
+        "relations": [
+          "references spec/recovery/ReaderCommands.pi#ReaderCommands.options",
+          "references spec/recovery/ReaderOutcomes.pi#ReaderOutcomes"
+        ],
+        "fingerprints": {
+          "declared": "eba5c33d12507862",
+          "resolved": "12846cf5baf470a1",
+          "dependencies": "286623286cdaa19d"
         }
       }
     }

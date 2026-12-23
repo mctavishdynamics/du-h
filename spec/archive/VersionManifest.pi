@@ -1,5 +1,7 @@
+from ../keys/Grants import Grants
 from ./ArchiveRecord import ArchiveRecord
 from ./FormatQualification import FormatQualification
+from ./KeyEnvelopeRecord import KeyEnvelopeRecord
 
 export anchor VersionManifest extends ArchiveRecord:
     description:
@@ -47,3 +49,17 @@ export anchor VersionManifest extends ArchiveRecord:
             plaintext. A reader rejects a manifest that breaks either.
         - A manifest becomes part of history only when a committed catalog
             revision binds its digest.
+        - The signer of a manifest holds the contribute capability over the
+            vault scope at the revision that commits the version, under the
+            rules of @{Grants}. A reader rejects a manifest of a device without
+            that capability, and a manifest that names another vault.
+        - A reader that finds no manifest of a version in any source reports
+            missing objects. A version whose committing revision is not in the
+            verified history is invalid.
+        - A reader opens the version key from the envelopes of the manifest, or
+            from a supplementary @{KeyEnvelopeRecord} that names the manifest as
+            its owner, with the scope access key of the scope of the manifest
+            and the epoch of the envelope, or with the recovery identity of the
+            epoch of the envelope. When no key of the reader opens an envelope,
+            the reader reports a wrong key that names the recovery epochs that
+            the manifest wraps the key for.

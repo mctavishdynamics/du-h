@@ -234,26 +234,19 @@
         "spec/archive/DataSegment.pi#DataSegment": {
           "places": [
             {
-              "path": "crates/drive-archive/src/model.rs",
-              "symbol": "segment_record"
+              "path": "crates/drive-archive/src/archive.rs",
+              "symbol": "Archive::open_segment"
+            },
+            {
+              "path": "crates/drive-archive/src/archive.rs",
+              "symbol": "Archive::fetch_segment"
             },
             {
               "path": "crates/drive-archive/src/model.rs",
               "symbol": "segment_ciphertext"
-            },
-            {
-              "path": "crates/drive-archive/src/model.rs"
-            },
-            {
-              "path": "crates/drive-archive/src/record.rs",
-              "symbol": "unsigned"
-            },
-            {
-              "path": "crates/drive-archive/src/crypto.rs",
-              "symbol": "MAX_SEGMENT_PLAINTEXT"
             }
           ],
-          "ground": "crates/drive-archive/src/model.rs `segment_record` by its name"
+          "ground": "crates/drive-archive/src/archive.rs `Archive::open_segment` by its name"
         },
         "spec/archive/HeadCheckpoint.pi#HeadCheckpoint": {
           "places": [
@@ -306,30 +299,19 @@
         "spec/archive/VersionManifest.pi#VersionManifest": {
           "places": [
             {
-              "path": "crates/drive-archive/src/model.rs",
-              "symbol": "Manifest"
+              "path": "crates/drive-archive/src/archive.rs",
+              "symbol": "Archive::manifest"
             },
             {
-              "path": "crates/drive-archive/src/model.rs",
-              "symbol": "Manifest::open"
+              "path": "crates/drive-archive/src/archive.rs",
+              "symbol": "Archive::version_key"
             },
             {
-              "path": "crates/drive-archive/src/model.rs",
-              "symbol": "Manifest::open_secret"
-            },
-            {
-              "path": "crates/drive-archive/src/model.rs",
-              "symbol": "ManifestSecret"
-            },
-            {
-              "path": "crates/drive-archive/src/model.rs"
-            },
-            {
-              "path": "crates/drive-archive/src/crypto.rs",
-              "symbol": "ALGORITHMS"
+              "path": "crates/drive-archive/src/catalog.rs",
+              "symbol": "KeyRing::open"
             }
           ],
-          "ground": "crates/drive-archive/src/model.rs `Manifest` by the value of recordType"
+          "ground": "crates/drive-archive/src/archive.rs `Archive::manifest` by the value of recordType"
         }
       },
       "note": "",
@@ -646,11 +628,77 @@
         "archive-history",
         "archive-catalog"
       ],
-      "state": "check",
-      "seen": {},
-      "adopted": {},
+      "state": "adopted",
+      "seen": {
+        "crates/drive-archive/src/archive.rs": "6518e93d0feb36b7",
+        "crates/drive-archive/src/recover.rs": "6e0bfc43c816778c",
+        "crates/drive-archive/src/source.rs": "27e6be6a3b06878d"
+      },
+      "adopted": {
+        "spec/archive/VaultReading.pi#VaultReading": {
+          "places": [
+            {
+              "path": "crates/drive-archive/src/archive.rs",
+              "symbol": "Archive::load_after"
+            },
+            {
+              "path": "crates/drive-archive/src/archive.rs",
+              "symbol": "Archive::read_records"
+            },
+            {
+              "path": "crates/drive-archive/src/archive.rs",
+              "symbol": "Archive::classify"
+            },
+            {
+              "path": "crates/drive-archive/src/archive.rs",
+              "symbol": "Archive::fetch_segment"
+            },
+            {
+              "path": "crates/drive-archive/src/source.rs",
+              "symbol": "Source"
+            },
+            {
+              "path": "crates/drive-archive/src/source.rs",
+              "symbol": "LocalDir::list"
+            },
+            {
+              "path": "crates/drive-archive/src/source.rs",
+              "symbol": "LocalDir::get"
+            },
+            {
+              "path": "crates/drive-archive/src/source.rs",
+              "symbol": "check_key"
+            }
+          ],
+          "ground": "crates/drive-archive/src/archive.rs `Archive::load_after` by the terms accessed, anchor, bootstrap, checkpoint, different, digests, empty, envelope, failure, finds, hold, holds, ignored, kind, kit, listed, lists, load, loads, manifest, missing, opens, problem, reads, record, records, report, reports, revisions, root, snapshot, source, sources, trust, unsupported, vaults, verifies, verify, wrong"
+        },
+        "spec/recovery/ReaderFindings.pi#ReaderFindings": {
+          "places": [
+            {
+              "path": "crates/drive-archive/src/recover.rs",
+              "symbol": "Finding"
+            },
+            {
+              "path": "crates/drive-archive/src/recover.rs",
+              "symbol": "finding_of"
+            },
+            {
+              "path": "crates/drive-archive/src/recover.rs",
+              "symbol": "Findings::add"
+            },
+            {
+              "path": "crates/drive-archive/src/recover.rs",
+              "symbol": "open"
+            },
+            {
+              "path": "crates/drive-archive/src/recover.rs"
+            }
+          ],
+          "ground": "crates/drive-archive/src/recover.rs `Finding` by the terms conflicting, copy, damaged, finding, findings, histories, insufficient, missing, objects, unsupported, wrong"
+        }
+      },
       "note": "",
-      "omitted": "",
+      "omitted": "The wording of each diagnostic stays out of the specification, as in the earlier areas: the declarations fix the outcome of each check, and the texts that report it, such as the bootstrap that does not verify in any source, the roots that disagree, the other vaults that the sources hold, the revision that does not verify, the segment object that is damaged in every source, the kit that does not open its recovery epoch, and the key that opens no envelope, are wording that the implementer chooses. The internal bounds stay out too: the 1 MiB read bound of a bootstrap object, the record limit as the largest record plus a frame header and the maximum signature count, the one extra byte of the segment fetch that turns an over-long copy into a length mismatch, the pre-allocation of the covering windows, and the source-level helper that builds keys. The order in which copies of one record are visited across sources and the digest map that removes a duplicate copy are internal to the load. The checks of the history itself belong to HistoryVerification and the replay rules to CatalogReplay, which the earlier areas cover.",
       "covered": [
         "spec/archive/ArchiveFormat.pi#ArchiveFormat",
         "spec/archive/SparseReads.pi#SparseReads",
@@ -2754,6 +2802,25 @@
       ],
       "difference": true,
       "at": "2026-12-23T20:20:03Z",
+      "fix": false,
+      "fixed": ""
+    },
+    {
+      "id": "q7",
+      "area": "archive-reading",
+      "text": "SparseReads says that a seek of a large version reads only the ciphertext ranges that cover the requested windows, without fetching whole segments, over coalesced range requests, and that seek fixtures run against the native, browser and independent readers. The native reader fetches each whole segment object that covers the requested windows from the source, decrypts only the byte ranges of those segments that cover the windows with the seekable reader of the age library, and verifies each window against the window hash index of the manifest before it returns a byte. The storage interface lists and reads whole objects with a size bound, so no range request leaves the reader, and a seek inside a segment of 32 MiB transfers all of that segment. The independent reader has no ranged seek and reads a whole file through its window checker, the browser reader reads whole objects, and the fixture set has no seek case: its damage cases are a changed byte, a truncated segment, reordered and substituted segments and a missing object.",
+      "evidence": "crates/drive-archive/src/archive.rs:513 Archive::read_range (covering segments, windows verified); crates/drive-archive/src/archive.rs:457 Archive::fetch_segment (whole object with limit); crates/drive-archive/src/archive.rs:582 read_age_range (seekable reader over one segment); crates/drive-archive/src/source.rs:10 Source::list and Source::get (whole objects); crates/drive-remote/src/lib.rs:1299 a whole object is one range read; readers/go/internal/reader/content.go:319 Checker over the whole stream; fixtures/manifest.json damage cases without a seek case; spec/archive/SparseReads.pi:8",
+      "options": [
+        "The code is right: a seek fetches the segment objects that cover the requested windows and decrypts only the covered ranges, and the independent reader need not seek. SparseReads states that rule, no longer requires a range source, and a seek fixture runs against the native and browser readers",
+        "The declaration is right: a reader fetches only the byte ranges that cover the requested windows through a source that can read a range, and a seek fixture runs against all three readers. The storage interface and both readers gain a ranged seek"
+      ],
+      "answer": null,
+      "weight": "choice",
+      "declarations": [
+        "SparseReads"
+      ],
+      "difference": true,
+      "at": "2026-12-23T20:25:01Z",
       "fix": false,
       "fixed": ""
     }
