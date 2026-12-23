@@ -388,22 +388,6 @@
           ],
           "ground": "crates/drive-archive/src/history.rs `AuthorityState::apply` by the terms above, authority, ceiling, malicious, number, pin, pinned, pins, policy, revisions, threshold, tolerated, valid, verifies, verify, witness, witnesses"
         },
-        "spec/publication/HistoryContinuation.pi#HistoryContinuation": {
-          "places": [
-            {
-              "path": "crates/drive-archive/src/history.rs",
-              "symbol": "check_child"
-            },
-            {
-              "path": "crates/drive-archive/src/history.rs",
-              "symbol": "verify"
-            },
-            {
-              "path": "crates/drive-recover/src/lib.rs"
-            }
-          ],
-          "ground": "crates/drive-archive/src/history.rs `check_child` by the terms checks, continuation, continued, continues, number, open, readers, reads, records, revisions, signs, valid, versions"
-        },
         "spec/publication/HistoryVerification.pi#HistoryVerification": {
           "places": [
             {
@@ -1756,6 +1740,7 @@
       "seen": {
         "crates/drive-service/src/catalog.rs": "cc82a06b6ca2ff83",
         "crates/drive-service/src/db.rs": "375cc12cc458b757",
+        "crates/drive-service/src/export.rs": "d17de206995d6909",
         "crates/drive-service/src/lib.rs": "e5098b0924792c32",
         "crates/drive-service/src/main.rs": "47f4a20ea689adcf",
         "crates/drive-service/src/restored.rs": "851dbb46e5877dd7",
@@ -1768,36 +1753,26 @@
         "spec/operations/DatabaseOperations.pi#DatabaseOperations": {
           "places": [
             {
-              "path": "crates/drive-service/src/db.rs",
-              "symbol": "connect"
-            },
-            {
-              "path": "crates/drive-service/src/db.rs"
-            },
-            {
-              "path": "deploy/backup/backup.sh"
-            },
-            {
-              "path": "deploy/backup/backup.sh"
-            },
-            {
-              "path": "deploy/backup/backup.sh"
-            },
-            {
-              "path": "deploy/backup/restore.sh"
-            },
-            {
-              "path": "deploy/backup/restore.sh"
-            },
-            {
-              "path": "deploy/README.md"
+              "path": "crates/drive-service/src/export.rs",
+              "symbol": "run_once"
             },
             {
               "path": "crates/drive-service/src/restored.rs",
               "symbol": "reconcile"
+            },
+            {
+              "path": "crates/drive-service/src/restored.rs",
+              "symbol": "new_timeline"
+            },
+            {
+              "path": "crates/drive-service/src/restored.rs",
+              "symbol": "fence"
+            },
+            {
+              "path": "crates/drive-service/src/lib.rs"
             }
           ],
-          "ground": "crates/drive-service/src/db.rs `connect` by the terms database, know, postgre, schema, sql, start, transaction"
+          "ground": "crates/drive-service/src/export.rs `run_once` by the terms accepts, jobs, leases, rows, second, state, visible"
         },
         "spec/service/ServiceSchema.pi#ServiceSchema": {
           "places": [
@@ -1996,11 +1971,16 @@
       "after": [
         "service-catalog"
       ],
-      "state": "check",
-      "seen": {},
+      "state": "adopted",
+      "seen": {
+        "crates/drive-service/src/export.rs": "d17de206995d6909",
+        "crates/drive-service/src/lib.rs": "e5098b0924792c32",
+        "crates/drive-service/src/main.rs": "47f4a20ea689adcf",
+        "crates/drive-service/src/restored.rs": "851dbb46e5877dd7"
+      },
       "adopted": {},
-      "note": "",
-      "omitted": "",
+      "note": "not adopted: ArchiveFormat",
+      "omitted": "Left out of the specification on purpose: the wording of every diagnostic, such as the export of a revision that does not match its digest, a manifest of the revision that is not stored, a target whose bootstrap or revision did not read back, the restore that skips a root, a record that is damaged, a revision that does not follow the history, a manifest that no recovery root holds, a revision whose signer has no grant, an object that is in no storage target, a vault that only storage knows, and the message that says the database was restored; the SQL statements and the column names, which ServiceSchema leaves to the implementer; the lease of an export job, the growth of the backoff of a failed export and the number that the fence adds to a lease epoch, which are internal; the page of a hundred records of a listing; the second between two passes of the worker and the hour between two expiries of upload sessions; and the internal shapes Found, Res and Job, the fault point names, and the numbers that a fork message names.",
       "covered": [
         "spec/publication/Publication.pi#Publication",
         "spec/publication/HistoryContinuation.pi#HistoryContinuation",
@@ -4581,6 +4561,83 @@
       "at": "2026-12-23T21:39:42Z",
       "fix": false,
       "fixed": ""
+    },
+    {
+      "id": "q65",
+      "area": "service-export",
+      "text": "Publication.lifecycle.exported says the accepted bytes are written to every recovery root, read back and \"checked to bind the manifest, the required objects and the recovery envelopes\". The exporter checks that the stored bytes match their digest, and that every manifest digest that the revision names has a stored manifest record; then it writes the exact bytes under the key fixed at acceptance to each recovery root and reads each back against its length and digest. It checks no segment object and no envelope of the revision. The segment objects were checked against the receipts when the reservation was granted, the catalog key envelopes travel inside the signed revision, and the other targets receive objects and manifests after visibility, as Replication says. What should the exporter bind before a revision counts as exported?",
+      "evidence": "crates/drive-service/src/export.rs:111 compares Digest::of(&bytes) with the stored digest; crates/drive-service/src/export.rs:116 counts each manifest digest in the manifests table; crates/drive-service/src/export.rs:132-168 writes the bootstrap with revision 1 and the revision bytes to every root and verifies each read back; crates/drive-service/src/catalog.rs:486-503 refuses a reservation whose versions lack receipts; crates/drive-service/src/model.rs:475 the revision carries its catalog key envelopes; spec/storage/Replication.pi:14-18 objects and manifests reach another target after visibility",
+      "options": [
+        "Publication is right: before a revision counts as exported, the exporter checks that each manifest the revision names is stored, that every segment object of those manifests is in the recovery roots, and that the envelopes of the revision are bound. The exporter gains the checks.",
+        "The code is right: the exporter checks the exact bytes against their digest and that each manifest the revision names is stored; the objects were checked against the receipts at the reservation, and the envelopes travel inside the signed revision. Publication states the exported record in those terms."
+      ],
+      "answer": null,
+      "weight": "choice",
+      "declarations": [
+        "Publication"
+      ],
+      "difference": true,
+      "at": "2026-12-23T21:43:42Z",
+      "fix": false,
+      "fixed": ""
+    },
+    {
+      "id": "q66",
+      "area": "service-export",
+      "text": "Publication.lifecycle.visible says the record of the visible state holds \"the version marked visible and a durable receipt, with media and replica jobs queued\". The service queues neither. The advance of visibility marks the manifests and the revision visible in one transaction and wakes the commits that wait. Replication follows from the visible head: a target receives a revision when its coverage is below the highest visible revision of its vault, and no replica job is recorded. No media job is created by the service at all: a device creates a derivative job through JobProtocol.createJob, and ProcessingJobs.rules says the uploading client creates the jobs that it could not make itself right after the version is committed. Which is right?",
+      "evidence": "crates/drive-service/src/export.rs:173-216 advance_visible sets manifests.visible and the revision state, then notifies the waiting commits; crates/drive-service/src/replicate.rs:237-253 advances the coverage of a target while it is below the highest visible revision; crates/drive-service/src/jobs.rs:118 is the only insert into jobs and runs from createJob; crates/drive-daemon/src/media.rs:380 derivatives_after_upload asks for the derivatives after the commit; spec/media/ProcessingJobs.pi:33",
+      "options": [
+        "Publication is right: when a revision becomes visible, the service itself records the media jobs that its versions need and the replica jobs, so the work does not depend on a device asking for it.",
+        "The code is right: visibility marks the index and wakes the waiting commits; replication follows from the visible head and needs no job row, and the derivatives are jobs that a device creates. Publication states the visible record without queued jobs."
+      ],
+      "answer": null,
+      "weight": "defect",
+      "declarations": [
+        "Publication"
+      ],
+      "difference": true,
+      "at": "2026-12-23T21:43:42Z",
+      "fix": false,
+      "fixed": ""
+    },
+    {
+      "id": "q67",
+      "area": "service-export",
+      "text": "HistoryContinuation.serviceRestore says two valid stored revisions with the same number are a fork, the service does not choose and does not start until the owner resolved it; Publication.rules says two valid revisions on one predecessor stop automatic advancement as a fork. In the code the restore takes in only the stored revisions that follow the accepted digest that the database holds. Two valid stored revisions with the same number beyond that head make the service refuse to start. A valid stored revision at a number that the database already holds, with another digest and a predecessor in the history, is only noted in the log as a revision that does not follow the history: the service starts from the head of the database, the owner is not told, and the next revision is published on that head.",
+      "evidence": "crates/drive-service/src/restored.rs:135-170 takes in only revisions whose predecessor is the accepted digest, fails with a fork message when two of them follow the head, and notes the others; crates/drive-service/src/restored.rs:178-216 look reads an unknown stored record; spec/publication/HistoryContinuation.pi:30-32 fork; spec/publication/Publication.pi:88-89",
+      "options": [
+        "The declarations are right: a valid stored revision at a number that the database already holds, with another digest, is a fork. The service names the two revisions to the owner and does not start until the owner resolves it.",
+        "The code is right: a stored revision that does not follow the history is reported in the log and the service continues from the head of the database; only two valid revisions that both follow that head stop the start."
+      ],
+      "answer": null,
+      "weight": "risk",
+      "declarations": [
+        "HistoryContinuation",
+        "Publication"
+      ],
+      "difference": true,
+      "at": "2026-12-23T21:43:42Z",
+      "fix": false,
+      "fixed": ""
+    },
+    {
+      "id": "q68",
+      "area": "service-export",
+      "text": "HistoryContinuation.serviceRestore says that after the operator restores PostgreSQL from a backup the service fences old workers and leases. The code runs the restore check on every start, before it accepts a write, and fences only when it finds a new timeline of the database or takes in at least one revision that only storage held. A restore of a base backup into a cluster of the same timeline, with no history in storage beyond the backup, therefore leaves the lease epochs and the active reservations of the backup as they are. A lease of the backup ends by its own expiry, the reservation expires the same way, and the export reconciliation frees every export lease at each start. Should the fence follow a detected restore or every restore?",
+      "evidence": "crates/drive-service/src/restored.rs:65-67 fences when new_timeline or adopted is non-zero; crates/drive-service/src/restored.rs:517-540 compares pg_control_checkpoint with serviceState timeline; crates/drive-service/src/restored.rs:544-563 bumps the lease epochs and releases active reservations; crates/drive-service/src/export.rs:264-268 frees every export lease at start; spec/publication/HistoryContinuation.pi:9-13",
+      "options": [
+        "HistoryContinuation is right: the service fences old workers, leases and active reservations after every restore, so a restore that changes nothing in the history still voids what an old holder had.",
+        "The code is right: the service fences when it detects a restore, by a new database timeline or by history that only storage held; an ordinary start leaves leases to their own expiry and frees the export leases."
+      ],
+      "answer": null,
+      "weight": "choice",
+      "declarations": [
+        "HistoryContinuation"
+      ],
+      "difference": true,
+      "at": "2026-12-23T21:43:42Z",
+      "fix": false,
+      "fixed": ""
     }
   ],
   "decisions": [],
@@ -4591,7 +4648,8 @@
     "spec/catalog/CatalogReplay.pi#CatalogReplay",
     "spec/catalog/Trash.pi#Trash",
     "spec/media/DerivativeRecipes.pi#DerivativeRecipes",
-    "spec/names/NodeNames.pi#NodeNames"
+    "spec/names/NodeNames.pi#NodeNames",
+    "spec/publication/HistoryContinuation.pi#HistoryContinuation"
   ],
   "accepted": {},
   "reviewed": false,
