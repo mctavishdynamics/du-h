@@ -274,6 +274,7 @@ try {
   await field(q, "Name of this device", "Second browser");
   await press(q, "Join an existing vault");
   const code = await (await q.waitForSelector(".code")).evaluate((e) => e.textContent.trim());
+  await q.evaluate(async () => void (await document.fonts.ready));
   await shot(q, "13-join");
   // The button copies exactly the code that the page shows.
   await q.evaluate(() => {
