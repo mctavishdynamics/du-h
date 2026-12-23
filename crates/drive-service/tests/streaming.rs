@@ -357,7 +357,7 @@ fn a_worker_makes_a_copy_that_plays_until_it_is_revoked() {
 
     // A purge takes the derivatives with it.
     assert!(!stored(&w).is_empty());
-    assert_eq!(owner.cli(&["purge", "/clip.mov", "--yes"]).0, 0);
+    assert_eq!(owner.cli(&["purge", "/clip.mov", "--live", "--yes"]).0, 0);
     let (code, r) = owner.cli(&["gc", "plan"]);
     assert_eq!(code, 0, "{r}");
     assert!(stored(&w).is_empty(), "{:?}", stored(&w));

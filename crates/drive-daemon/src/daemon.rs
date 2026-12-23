@@ -900,9 +900,8 @@ impl Daemon {
     pub fn devices(&self) -> Result<Value, String> {
         self.owner_session(|s, remote| {
             let list = remote.devices(s.state.vault()).map_err(|e| e.message)?;
-            let catalog = s.keys.catalog.clone_identity();
             Ok(json!({ "devices": list.iter().map(|d| {
-                let label = drive_archive::crypto::open(&d.label, &[&catalog], 4096)
+                let label = s.open_with_catalog(&d.label, 4096)
                     .ok()
                     .map(|l| String::from_utf8_lossy(&l).into_owned());
                 json!({ "device": d.device_id, "label": label, "state": d.state,
@@ -1825,6 +1824,8 @@ impl Daemon {
         let remote = self.device_remote().map_err(Stop::Network)?;
         let mut session = self.session.lock().expect("session");
         let s = session.as_mut().ok_or(Stop::Network("no session".into()))?;
+        // A version of today belongs to the keys of today.
+        s.reload()?;
         let (bytes, digest) = s
             .build_manifest(
                 &key,
@@ -2341,13 +2342,10 @@ fn version_secret(
         .archive
         .manifest(digest, &s.history, revision)
         .map_err(|e| e.message)?;
-    let mut keyring = drive_archive::catalog::KeyRing::default();
-    keyring.scope_access.push((
-        s.state.scope(),
-        s.state.access_epoch,
-        s.keys.scope_access.clone_identity(),
-    ));
-    let key = s.archive.version_key(m, &keyring).map_err(|e| e.message)?;
+    let key = s
+        .archive
+        .version_key(m, &s.device_keyring())
+        .map_err(|e| e.message)?;
     let secret = m.manifest.open_secret(&key).map_err(|e| e.message)?;
     Ok((secret, (key, m.manifest.clone())))
 }

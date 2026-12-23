@@ -282,6 +282,23 @@ impl Catalog {
         Ok(())
     }
 
+    /// Whether every operation of a new revision `number` would apply. The
+    /// error is the reason for which replay would skip the first that does
+    /// not.
+    pub fn check_operations(
+        &self,
+        number: u64,
+        operations: &[Operation],
+    ) -> std::result::Result<(), String> {
+        if operations.is_empty() {
+            return Ok(());
+        }
+        let mut next = self.clone();
+        operations
+            .iter()
+            .try_for_each(|op| next.apply_op(number, op))
+    }
+
     fn apply_op(&mut self, number: u64, op: &Operation) -> std::result::Result<(), String> {
         match op.kind {
             OpKind::CreateRoot => {

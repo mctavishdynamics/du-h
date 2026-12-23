@@ -5,13 +5,18 @@
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use drive_archive::source::{check_key, LocalDir, Source};
 use drive_archive::{ArchiveError, Id};
-use drive_client::{DirectUpload, Store, VersionUpload};
+use drive_client::{DirectUpload, GrantEnvelope, Store, VersionUpload};
 
 pub struct LocalStore {
     root: PathBuf,
+    /// A directory has no service that relays envelopes to other devices, so
+    /// they stay in this process. The device that made them keeps its keys in
+    /// its own state.
+    envelopes: Mutex<Vec<GrantEnvelope>>,
 }
 
 impl LocalStore {
@@ -21,6 +26,7 @@ impl LocalStore {
         })?;
         Ok(Self {
             root: root.to_path_buf(),
+            envelopes: Mutex::default(),
         })
     }
 
@@ -78,6 +84,18 @@ impl Store for LocalStore {
         _bounds: &[u64],
     ) -> Result<Box<dyn VersionUpload + 'a>, ArchiveError> {
         Ok(Box::new(DirectUpload::new(self, vault)))
+    }
+
+    fn put_envelopes(&self, _vault: Id, new: &[GrantEnvelope]) -> Result<(), ArchiveError> {
+        self.envelopes
+            .lock()
+            .expect("envelopes")
+            .extend(new.iter().cloned());
+        Ok(())
+    }
+
+    fn envelopes(&self, _vault: Id) -> Result<Vec<GrantEnvelope>, ArchiveError> {
+        Ok(self.envelopes.lock().expect("envelopes").clone())
     }
 
     fn source(&self) -> Result<Box<dyn Source>, ArchiveError> {

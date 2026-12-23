@@ -146,7 +146,12 @@ impl JobDetails {
 
     /// Decrypts the spec and checks that it is the job of its key.
     pub fn open(&self, scope_access: &Identity) -> Result<JobSpec, ArchiveError> {
-        let spec = JobSpec::decode(&crypto::open(&self.sealed, &[scope_access], 1 << 20)?)?;
+        self.open_any(&[scope_access])
+    }
+
+    /// Opens the details with the keys of several access epochs.
+    pub fn open_any(&self, scope_access: &[&Identity]) -> Result<JobSpec, ArchiveError> {
+        let spec = JobSpec::decode(&crypto::open(&self.sealed, scope_access, 1 << 20)?)?;
         if spec.key() != self.job_key {
             return Err(ArchiveError::invalid("the job spec does not match its key"));
         }

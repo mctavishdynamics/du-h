@@ -372,29 +372,34 @@ impl Session {
             mtime_ns,
             content_type: content_type(name_hint).to_string(),
         };
-        let recovery = crypto::Recipient::parse(&self.state.recovery_recipient)?;
+        let mut key_envelopes = vec![Envelope::wrap(
+            version_key,
+            RecipientKind::ScopeAccess,
+            self.state.access_epoch,
+            &self.keys.scope_access.recipient(),
+        )];
+        // While a recovery key is being replaced, both kits open what is new.
+        for (epoch, recipient) in &self.recovery {
+            key_envelopes.push(Envelope::wrap(
+                version_key,
+                RecipientKind::Recovery,
+                *epoch,
+                &crypto::Recipient::parse(recipient)?,
+            ));
+        }
+        let recovery_epoch = self
+            .recovery
+            .last()
+            .map_or(self.state.recovery_epoch, |r| r.0);
         let manifest = Manifest {
             vault_id: self.state.vault(),
             version_id,
             signer_device: self.state.device(),
             scope_id: self.state.scope(),
             access_epoch: self.state.access_epoch,
-            recovery_epoch: self.state.recovery_epoch,
+            recovery_epoch,
             segments,
-            key_envelopes: vec![
-                Envelope::wrap(
-                    version_key,
-                    RecipientKind::ScopeAccess,
-                    self.state.access_epoch,
-                    &self.keys.scope_access.recipient(),
-                ),
-                Envelope::wrap(
-                    version_key,
-                    RecipientKind::Recovery,
-                    self.state.recovery_epoch,
-                    &recovery,
-                ),
-            ],
+            key_envelopes,
             algorithms: crypto::ALGORITHMS.into(),
             secret: crypto::seal(&secret.encode(), &[&version_key.recipient()]),
         };

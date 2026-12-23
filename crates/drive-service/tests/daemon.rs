@@ -520,3 +520,53 @@ fn a_rolled_back_history_is_a_security_warning() {
     d.cli(&["unlock", "--passphrase-file", &s(&pass)]);
     assert!(warned(), "{}", d.cli(&["status"]).1);
 }
+
+#[test]
+fn a_purge_takes_the_item_of_the_trash_and_not_the_live_one() {
+    let Some(w) = World::new() else {
+        eprintln!("skipped: DRIVE_TEST_DATABASE_URL is not set");
+        return;
+    };
+    let dir = w.dir.path().to_path_buf();
+    let s = |p: &Path| p.display().to_string();
+    let (token, pass) = (dir.join("token"), dir.join("pass"));
+    fs::write(&token, w.idp.token("owner")).unwrap();
+    fs::write(&pass, "correct horse battery staple\n").unwrap();
+    let d = DaemonProc::spawn(
+        &workspace_bin("drive-daemon", "drive"),
+        &dir.join("device"),
+        "",
+    );
+    let kit = s(&dir.join("vault.kit"));
+    let args = [
+        ["--service", &w.service.url],
+        ["--token-file", &s(&token)],
+        ["--passphrase-file", &s(&pass)],
+        ["--kit-out", &kit],
+        ["--label", "desktop"],
+    ];
+    let mut create = vec!["create-vault"];
+    create.extend(args.iter().flatten().copied());
+    assert_eq!(d.cli(&create).0, 0);
+    let a = dir.join("a.txt");
+    let save = |d: &DaemonProc, data: &str| {
+        fs::write(&a, data).unwrap();
+        let job = d.cli(&["upload", &s(&a), "/"]).1["job"].as_i64().unwrap();
+        assert_eq!(d.cli(&["wait", &job.to_string(), "--timeout", "60"]).0, 0);
+    };
+    save(&d, "old");
+    assert_eq!(d.cli(&["trash", "/a.txt"]).0, 0);
+    save(&d, "new");
+    let (code, r) = d.cli(&["purge", "/a.txt", "--yes"]);
+    assert_eq!(code, 0, "{r}");
+    assert_eq!((&r["was"], &r["kind"]), (&"trash".into(), &"file".into()));
+    let listed = |d: &DaemonProc| d.cli(&["ls", "/"]).1.to_string().contains("a.txt");
+    assert!(listed(&d));
+    // Nothing is left in the trash: the live file needs its own flag.
+    let (code, r) = d.cli(&["purge", "/a.txt", "--yes"]);
+    assert!(code != 0 && r.to_string().contains("--live"), "{r}");
+    assert!(listed(&d));
+    let (code, r) = d.cli(&["purge", "/a.txt", "--live", "--yes"]);
+    assert_eq!((code, &r["was"]), (0, &"live".into()), "{r}");
+    assert!(!listed(&d));
+}

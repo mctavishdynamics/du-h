@@ -10,7 +10,11 @@ export anchor TrashView extends Surface:
         - Each trashed item with its original location, trash date and days
             left, and whether independent backups still hold it.
     actions:
-        - Restore, and purge with explicit confirmation.
+        - Restore, and purge with explicit confirmation. A purge takes the item
+            only as the confirmation showed it. When it was restored meanwhile,
+            also on another device, nothing is purged and the view says so.
+        - The command line purges what is in the trash. An item in use needs a
+            flag of its own, and the answer names what was purged.
     states:
         empty: Trash is empty.
         offline: Cached; restore and purge disabled.

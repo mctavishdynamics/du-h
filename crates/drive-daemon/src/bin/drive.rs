@@ -239,14 +239,17 @@ enum Command {
     Trash { path: String },
     /// Restore a file or folder from the trash, by its former path.
     Untrash { path: String },
-    /// On an owner device: purge a file or folder with its whole history, or
-    /// one retained version, from the vault. This cannot be undone; copies
+    /// On an owner device: purge a file or folder of the trash with its whole
+    /// history, or one retained version, from the vault. This cannot be undone; copies
     /// on independent backups stay until their own retention ends.
     Purge {
         path: String,
         /// Purge only the version committed at this revision.
         #[arg(long)]
         version: Option<u64>,
+        /// Purge the item that is in use at this path, not one in the trash.
+        #[arg(long)]
+        live: bool,
         /// Confirm that the history is removed.
         #[arg(long)]
         yes: bool,
@@ -666,7 +669,12 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
         )?),
         Command::Devices => out(ipc::call(&paths, json!({"op": "devices"}))?),
         Command::Snapshot => out(ipc::call(&paths, json!({"op": "snapshot"}))?),
-        Command::Purge { path, version, yes } => {
+        Command::Purge {
+            path,
+            version,
+            live,
+            yes,
+        } => {
             if !yes {
                 return Err("a purge removes the version history and cannot be undone; \
                     independent backups keep their copies until their own retention ends. \
@@ -675,7 +683,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             }
             out(ipc::call(
                 &paths,
-                json!({"op": "purge", "path": path, "version": version}),
+                json!({"op": "purge", "path": path, "version": version, "live": live}),
             )?)
         }
         Command::Gc(g) => match g {

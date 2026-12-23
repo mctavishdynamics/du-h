@@ -141,6 +141,19 @@ CREATE TABLE IF NOT EXISTS pairings (
 );
 CREATE INDEX IF NOT EXISTS pairings_by_vault ON pairings (vault_id, state);
 
+-- The keys of later access epochs for each grant, sealed by an owner device
+-- for the device of the grant. They are stored before the revision that needs
+-- them, so an epoch can have several; the device proves which one is right.
+CREATE TABLE IF NOT EXISTS device_envelopes (
+    vault_id BYTEA NOT NULL REFERENCES vaults(vault_id),
+    grant_id BYTEA NOT NULL,
+    access_epoch BIGINT NOT NULL,
+    digest BYTEA NOT NULL,
+    envelope BYTEA NOT NULL,
+    stored_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (vault_id, grant_id, digest)
+);
+
 -- The copy of each vault to each target other than the primary: revisions
 -- 1..covered have their objects, manifests and records there. A
 -- confirmation is what a client found through its own read path.

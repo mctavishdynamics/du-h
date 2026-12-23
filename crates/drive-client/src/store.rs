@@ -8,6 +8,7 @@ use drive_archive::crypto::SigningKey;
 use drive_archive::source::{check_key, Source};
 use drive_archive::{layout, ArchiveError, Digest, Id};
 
+use crate::epochs::GrantEnvelope;
 use crate::Result;
 
 /// The writing of the objects of one version: its segments in any order,
@@ -91,6 +92,13 @@ pub trait Store: Send + Sync {
         self.put(&layout::new_record_key(&vault), revision)
     }
 
+    /// Stores the envelopes of devices, which are no part of the archive.
+    /// They are there before a revision needs them.
+    fn put_envelopes(&self, vault: Id, envelopes: &[GrantEnvelope]) -> Result<()>;
+
+    /// The envelopes for the device that asks.
+    fn envelopes(&self, vault: Id) -> Result<Vec<GrantEnvelope>>;
+
     /// A reader of the same storage root.
     fn source(&self) -> Result<Box<dyn Source>>;
     /// The kind of the storage root, for the root hint of the first
@@ -129,6 +137,7 @@ impl VersionUpload for DirectUpload<'_> {
 #[derive(Clone, Default)]
 pub struct MemoryStore {
     objects: Arc<Mutex<BTreeMap<String, Vec<u8>>>>,
+    envelopes: Arc<Mutex<Vec<GrantEnvelope>>>,
     location: String,
 }
 
@@ -136,6 +145,7 @@ impl MemoryStore {
     pub fn new(location: impl Into<String>) -> Self {
         Self {
             objects: Arc::default(),
+            envelopes: Arc::default(),
             location: location.into(),
         }
     }
@@ -176,6 +186,16 @@ impl Store for MemoryStore {
         _bounds: &[u64],
     ) -> Result<Box<dyn VersionUpload + 'a>> {
         Ok(Box::new(DirectUpload::new(self, vault)))
+    }
+
+    fn put_envelopes(&self, _vault: Id, envelopes: &[GrantEnvelope]) -> Result<()> {
+        let mut all = self.envelopes.lock().expect("store lock");
+        all.extend(envelopes.iter().cloned());
+        Ok(())
+    }
+
+    fn envelopes(&self, _vault: Id) -> Result<Vec<GrantEnvelope>> {
+        Ok(self.envelopes.lock().expect("store lock").clone())
     }
 
     fn source(&self) -> Result<Box<dyn Source>> {

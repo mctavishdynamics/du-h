@@ -361,6 +361,12 @@ pub struct Envelopes {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct EnvelopesStored {
+    pub stored: u64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct DeviceInfo {
     pub device_id: String,
     pub grant_id: String,

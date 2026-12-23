@@ -7,7 +7,7 @@ use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 
 use drive_archive::catalog::{Node, NodeKind, VersionEntry};
-use drive_archive::crypto::{self, Identity};
+use drive_archive::crypto::Identity;
 use drive_archive::model::{caps, ManifestSecret, OpKind, Operation, FLAG_SYSTEM};
 use drive_archive::{names, ArchiveError, Digest, Id};
 use serde_json::{json, Value};
@@ -78,6 +78,9 @@ impl Views {
                     "root": s.state.root().hex(),
                     "name": vault_name(s).map(|n| n.name_text()),
                     "witnesses": h.state.witness_keys.len(),
+                    // With one owner device, its loss ends the administration
+                    // of the vault: the apps say so until there is another.
+                    "ownerDevices": s.owner_devices().len(),
                 })
             }
             // -- the tree -------------------------------------------------------------
@@ -189,6 +192,7 @@ impl Views {
                     "id": n.id.hex(), "name": n.name_text(),
                     "kind": if n.kind == NodeKind::Folder { "folder" } else { "file" },
                     "from": s.catalog.display_path(t.original_parent), "at": at,
+                    "trashed": t.revision,
                     "daysLeft": (TRASH_DAYS * 86400).saturating_sub(now.saturating_sub(at)).div_ceil(86400),
                 }));
                 }
@@ -229,6 +233,7 @@ impl Views {
                     return Err(ArchiveError::invalid("an item has this identifier already"));
                 }
                 let n = commit(s, &[], |s| {
+                    destination(s, folder)?;
                     s.check_name(folder, name.as_bytes(), None, &[])?;
                     let mut op = Operation::new(OpKind::CreateFolder, id);
                     op.parent_id = Some(folder);
@@ -278,13 +283,14 @@ impl Views {
                 let ids = nodes(s, req)?;
                 let folder = node(s, &json!({ "id": text(req, "folder")? }))?.id;
                 let n = commit_all(s, &[], |s| {
+                    destination(s, folder)?;
                     let mut taken = HashSet::new();
                     let mut ops = Vec::new();
                     for id in &ids {
                         if s.catalog.is_ancestor_or_self(*id, folder) {
                             return Err(ArchiveError::invalid("a folder cannot move into itself"));
                         }
-                        let name = s.catalog.nodes[id].name.clone();
+                        let name = present(s, *id)?.name.clone();
                         s.check_name(folder, &name, Some(*id), &[])?;
                         alone(&mut taken, folder, &name)?;
                         let mut op = Operation::new(OpKind::Move, *id);
@@ -297,9 +303,13 @@ impl Views {
             }
             "trashItem" => {
                 let ids = nodes(s, req)?;
-                let n = commit_all(s, &[], |_| {
-                    let op = |id: &Id| Operation::new(OpKind::Trash, *id);
-                    Ok(ids.iter().map(op).collect())
+                let n = commit_all(s, &[], |s| {
+                    ids.iter()
+                        .map(|id| {
+                            present(s, *id)?;
+                            Ok(Operation::new(OpKind::Trash, *id))
+                        })
+                        .collect()
                 })?;
                 json!({ "revision": n })
             }
@@ -309,7 +319,7 @@ impl Views {
                     let mut taken = HashSet::new();
                     let mut ops = Vec::new();
                     for id in &ids {
-                        let n = &s.catalog.nodes[id];
+                        let n = present(s, *id)?;
                         let t = n
                             .trashed
                             .as_ref()
@@ -333,14 +343,33 @@ impl Views {
                 })?;
                 json!({ "revision": n })
             }
+            // Deletes an item of the trash for good. What the owner confirmed
+            // is the item as the trash showed it: `trashed` names the revision
+            // that moved it there, else the one that this session shows.
             "purgeItem" => {
-                let id = node(s, req)?.id;
-                let n = commit(s, &[], |_| Ok(Operation::new(OpKind::Purge, id)))?;
+                let n = node(s, req)?;
+                let id = n.id;
+                let confirmed = match req["trashed"].as_u64() {
+                    Some(r) => r,
+                    None => n
+                        .trashed
+                        .as_ref()
+                        .map(|t| t.revision)
+                        .ok_or_else(restored)?,
+                };
+                let n = commit(s, &[], |s| {
+                    match &present(s, id)?.trashed {
+                        Some(t) if t.revision == confirmed => {}
+                        _ => return Err(restored()),
+                    }
+                    Ok(Operation::new(OpKind::Purge, id))
+                })?;
                 json!({ "revision": n })
             }
             "restoreItemVersion" => {
                 let (n, v) = version(s, req)?;
-                let r = commit(s, &[], |_| {
+                let r = commit(s, &[], |s| {
+                    present(s, n.id)?;
                     let mut op = Operation::new(OpKind::RestoreVersion, n.id);
                     op.version_id = Some(v.version_id);
                     op.manifest_digest = Some(v.manifest_digest);
@@ -412,6 +441,39 @@ pub fn node<'a>(s: &'a Session, req: &Value) -> Result<&'a Node> {
         .get(&id)
         .filter(|n| !n.purged && !n.is_system())
         .ok_or_else(|| ArchiveError::missing("the item is no longer in the vault"))
+}
+
+/// An item that a change names, looked up again after each reload.
+fn present(s: &Session, id: Id) -> Result<&Node> {
+    s.catalog
+        .nodes
+        .get(&id)
+        .filter(|n| !n.purged)
+        .ok_or_else(|| ArchiveError::missing("the item is no longer in the vault"))
+}
+
+fn restored() -> ArchiveError {
+    ArchiveError::invalid(
+        "the item is not in the trash as it was shown; it was restored, maybe on another device, and nothing was deleted",
+    )
+}
+
+/// Refuses a folder that takes nothing new: one that is gone, or that is in
+/// the trash, itself or with a folder above it. What lands there would not
+/// be seen, and would be deleted with it.
+pub fn destination(s: &Session, folder: Id) -> Result<()> {
+    let why = match s.catalog.nodes.get(&folder) {
+        Some(n) if !n.purged && n.kind == NodeKind::Folder => {
+            if !s.catalog.in_trash(folder) {
+                return Ok(());
+            }
+            "the folder is in the trash"
+        }
+        _ => "the folder is no longer in the vault",
+    };
+    Err(ArchiveError::missing(format!(
+        "missing destination: {why}; choose another folder"
+    )))
 }
 
 /// The items that a request names, by `ids` or by one `id`.
@@ -554,7 +616,7 @@ pub fn labels(s: &Session) -> HashMap<Id, String> {
         .grants
         .values()
         .filter_map(|g| {
-            let label = crypto::open(&g.grant.label, &[&s.keys.catalog], 4096).ok()?;
+            let label = s.open_with_catalog(&g.grant.label, 4096).ok()?;
             Some((
                 g.grant.device_id,
                 String::from_utf8_lossy(&label).into_owned(),

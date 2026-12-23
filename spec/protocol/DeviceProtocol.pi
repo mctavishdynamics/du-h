@@ -33,6 +33,15 @@ export anchor DeviceProtocol:
             errors:
                 bindingMismatch when the grant does not name the keys of the
                 request.
+        putEnvelopes:
+            input: Envelopes for current grants, each with its access epoch.
+            rules:
+                - Only an owner device stores them. The service keeps them as
+                    opaque bytes and refuses one for a grant that is not
+                    current.
+                - They arrive before the revision that starts the epoch, so
+                    several of one epoch can exist. The device finds the right
+                    one by the signed history.
         getEnvelopes:
             needs: Device and scope.
             returns: The opaque envelopes for that device's current grants.

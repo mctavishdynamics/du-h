@@ -22,7 +22,7 @@ use drive_client::media::{proxy_for, recipe, recipe_for, ProxyIndex};
 use drive_client::pairing::{complete_pairing, fingerprint, PairingKeys, PAIRABLE};
 use drive_client::state::{DeviceState, RecoveryStatus};
 use drive_client::view::{
-    commit, has_caps, labels, node, numbered, siblings, status_text, version, Views,
+    commit, destination, has_caps, labels, node, numbered, siblings, version, Views,
 };
 use drive_client::{seal_segment, Clock, Session, SourceHasher, StagedVersion};
 use drive_protocol as wire;
@@ -289,7 +289,11 @@ pub fn pairing_op(
                     signing_key: hex::encode(keys.signing.public()),
                     unwrap_recipient: keys.unwrap_recipient(),
                     platform: "browser".into(),
-                    capabilities: PAIRABLE & (caps::READ | caps::CONTRIBUTE | caps::DERIVE),
+                    capabilities: if req["owner"].as_bool() == Some(true) {
+                        caps::ALL
+                    } else {
+                        PAIRABLE & (caps::READ | caps::CONTRIBUTE | caps::DERIVE)
+                    },
                 })?;
             let (bootstrap, _) = Bootstrap::open(&created.bootstrap)?;
             let request = Id::parse_hex(&created.request_id)?;
@@ -405,18 +409,18 @@ pub fn dispatch(
             &Digest::of(&[]),
         ),
         // The last verified head, for a page that opens this device again:
-        // a store that shows an older history is then a rollback. Only this
-        // device can read or make it.
+        // a store that shows an older history is then a rollback. It also
+        // holds what changed in the state of the device since the page sealed
+        // that, such as the keys of a new access epoch. Only this device can
+        // read or make it.
         "sealHead" => {
-            let (n, d) = s.head();
-            let mark = json!({ "n": n, "d": d.hex(), "t": s.state.last_verified_at,
-                               "r": status_text(s.state.status) });
-            *output = crypto::seal(mark.to_string().as_bytes(), &[&s.keys.catalog.recipient()]);
-            json!({ "head": n })
+            *output = head_mark(s);
+            json!({ "head": s.head().0 })
         }
         // -- uploads --------------------------------------------------------------
         "uploadStart" => {
             let folder = node(s, req)?.id;
+            destination(s, folder)?;
             let name = text(req, "name")?;
             names::validate(name.as_bytes())?;
             let size = number(req, "size")?;
@@ -525,7 +529,7 @@ pub fn dispatch(
         // chose the file again; its confirmed segments are read back first.
         "uploadResume" => {
             let saved = Zeroizing::new(
-                crypto::open(input, &[&s.keys.catalog], 64 << 20)
+                s.open_with_catalog(input, 64 << 20)
                     .map_err(|e| e.context("the saved upload"))?
                     .to_vec(),
             );
@@ -560,10 +564,15 @@ pub fn dispatch(
             u.hash(index, input)?;
             json!({})
         }
+        // `folder` names another destination, for an upload whose folder is
+        // gone: the stored segments stay and are not sent again.
         "uploadFinish" => {
             let id = text(req, "upload")?.to_string();
             let policy = opt_text(req, "collision").unwrap_or("ask").to_string();
             let u = svc.upload(req)?;
+            if let Some(other) = opt_text(req, "folder") {
+                u.folder = Id::parse_hex(other)?;
+            }
             if u.next != u.segments.len() as u64
                 || u.segments.iter().any(|x| x.as_ref().is_none_or(|x| !x.3))
             {
@@ -575,6 +584,11 @@ pub fn dispatch(
                 .flatten()
                 .map(|(r, p, _, _)| (r.clone(), p.clone()))
                 .unzip();
+            // The keys can have changed since this page last read the head: a
+            // version of today belongs to the epoch of today.
+            if u.manifest.is_none() {
+                s.reload()?;
+            }
             // The manifest is built once, so that a commit that failed can
             // run again with the same version.
             if u.manifest.is_none() {
@@ -602,6 +616,7 @@ pub fn dispatch(
             let new_node = Id::random();
             let version_id = staged.version_id;
             let revision = commit(s, std::slice::from_ref(&staged), |s| {
+                destination(s, folder)?;
                 let have = siblings(s, folder);
                 let key = names::collision_key(&name);
                 let same = have.iter().find(|x| x.1 == name.as_bytes());
@@ -849,7 +864,8 @@ pub fn dispatch(
                 Id::parse_hex(text(req, "request")?)?,
                 text(req, "code")?,
                 text(req, "label")?,
-                None,
+                // An owner device only by an explicit choice.
+                (req["owner"].as_bool() == Some(true)).then_some(caps::ALL),
             )?;
             json!({ "state": "approved" })
         }
@@ -865,6 +881,17 @@ pub fn dispatch(
             )?;
             json!({ "state": "rejected" })
         }
+        // This device asks to become an owner device. An owner device types
+        // the code, as for a new device.
+        "askOwner" => {
+            let (request, code, expires) = drive_remote::ask_owner(s, &svc.remote, "browser")?;
+            json!({ "request": request.hex(), "fingerprint": code, "expiresAt": expires })
+        }
+        "ownerStatus" => {
+            let request = Id::parse_hex(text(req, "request")?)?;
+            json!({ "state": drive_remote::owner_status(s, &svc.remote, request)? })
+        }
+        "sendKeys" => json!({ "sent": s.send_keys()? }),
         "revokeDevice" => {
             let n = s.revoke_device(Id::parse_hex(text(req, "device")?)?)?;
             json!({ "revoked": n })
@@ -896,13 +923,50 @@ fn role(req: &Value) -> Result<&str> {
     Ok(role)
 }
 
-/// Raises the last verified head and the recovery status of a state to a
-/// mark that `sealHead` made.
+/// Authenticates a head mark: only the device knows its seed.
+fn mark_code(state: &DeviceState, text: &str) -> Result<String> {
+    let key = Zeroizing::new(blake3::derive_key(
+        "drive device head mark v2",
+        &*state_seed(state)?,
+    ));
+    Ok(blake3::keyed_hash(&key, text.as_bytes())
+        .to_hex()
+        .to_string())
+}
+
+fn head_mark(s: &Session) -> Vec<u8> {
+    let text = Zeroizing::new(serde_json::to_string(&s.state).expect("state serializes"));
+    let code = mark_code(&s.state, &text).expect("an open device has a seed");
+    let mark = Zeroizing::new(json!({ "v": 2, "state": *text, "code": code }).to_string());
+    crypto::seal(mark.as_bytes(), &[&s.keys.device_unwrap.recipient()])
+}
+
+/// Raises a state to a mark that `sealHead` made. The mark of an older page
+/// holds only the head and the recovery status, for the catalog key.
 pub fn apply_head_mark(state: &mut DeviceState, sealed: &[u8]) -> Result<()> {
-    let key = Identity::parse(&state.catalog_key)?;
-    let plain = crypto::open(sealed, &[&key], 4096)?;
+    let keys = state.keys()?;
+    let mut open: Vec<&Identity> = vec![&keys.device_unwrap, &keys.catalog];
+    open.extend(keys.earlier.iter().map(|e| &e.2));
+    let plain = crypto::open(sealed, &open, 1 << 20)?;
     let bad = || ArchiveError::malformed("the head mark does not parse");
     let v: Value = serde_json::from_slice(&plain).map_err(|_| bad())?;
+    if v["v"] == 2 {
+        let text = v["state"].as_str().ok_or_else(bad)?;
+        let code =
+            blake3::Hash::from_hex(v["code"].as_str().ok_or_else(bad)?).map_err(|_| bad())?;
+        // The comparison of hashes takes constant time.
+        if blake3::Hash::from_hex(mark_code(state, text)?).ok() != Some(code) {
+            return Err(ArchiveError::auth("the head mark is not from this device"));
+        }
+        let marked: DeviceState = serde_json::from_str(text).map_err(|_| bad())?;
+        if marked.vault_id != state.vault_id || marked.device_id != state.device_id {
+            return Err(ArchiveError::auth("the head mark is of another vault"));
+        }
+        if marked.last_head_number >= state.last_head_number {
+            *state = marked;
+        }
+        return Ok(());
+    }
     let n = v["n"].as_u64().ok_or_else(bad)?;
     if n > state.last_head_number {
         state.last_head_number = n;

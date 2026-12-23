@@ -220,7 +220,11 @@ fn handle(daemon: &Arc<Daemon>, req: &Value, token: &str) -> Value {
                 req["role"].as_str().unwrap_or("thumbnail"),
                 Path::new(text(req, "out")?),
             ),
-            "purge" => daemon.purge(text(req, "path")?, req["version"].as_u64()),
+            "purge" => daemon.purge(
+                text(req, "path")?,
+                req["version"].as_u64(),
+                req["live"].as_bool().unwrap_or(false),
+            ),
             "gc-plan" => daemon.gc_plan(req["expireTrash"].as_bool().unwrap_or(false)),
             "gc-list" => daemon.gc_list(),
             "gc-cancel" => daemon.gc_cancel(text(req, "plan")?),

@@ -404,3 +404,95 @@ fn a_browser_uses_a_vault_behind_the_service() {
     )
     .unwrap();
 }
+
+/// Another page: the calls of one thread, one at a time.
+struct Page(std::sync::mpsc::Sender<Ask>, std::thread::JoinHandle<()>);
+type Answer = Result<(Value, Vec<u8>), String>;
+type Ask = (Value, Vec<u8>, std::sync::mpsc::Sender<Answer>);
+
+impl Page {
+    fn new() -> Self {
+        let (tx, rx) = std::sync::mpsc::channel::<Ask>();
+        let run = std::thread::spawn(move || {
+            for (req, input, back) in rx {
+                back.send(try_call(req, &input)).unwrap();
+            }
+        });
+        Self(tx, run)
+    }
+    fn ask(&self, req: Value, input: &[u8]) -> Answer {
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.0.send((req, input.to_vec(), tx)).unwrap();
+        rx.recv().unwrap()
+    }
+    fn call(&self, req: Value) -> Value {
+        self.ask(req.clone(), &[])
+            .unwrap_or_else(|e| panic!("{req}: {e}"))
+            .0
+    }
+    fn close(self) {
+        drop(self.0);
+        self.1.join().unwrap();
+    }
+}
+
+#[test]
+fn what_another_device_did_meanwhile_never_loses_a_file() {
+    let Some(w) = World::new() else {
+        eprintln!("skipped: DRIVE_TEST_DATABASE_URL is not set");
+        return;
+    };
+    let connect = json!({"op": "connect", "base": w.service.url, "token": w.idp.token("owner")});
+    call(connect.clone());
+    call(json!({"op": "createVault", "label": "one"}));
+    let root = call(json!({"op": "vault"}))["root"].clone();
+    let folder = |name: &str| call(json!({"op": "newFolder", "name": name}))["id"].clone();
+    let (purged, trashed, kept) = (folder("purged"), folder("trashed"), folder("kept"));
+    let file = upload(root.as_str().unwrap(), "a.txt", b"restored", "ask").unwrap()["id"].clone();
+    call(json!({"op": "trashItem", "id": file}));
+    let state =
+        call(json!({"op": "sealState", "passphrase": "unlock", "workFactor": 10}))["state"].clone();
+    let other = Page::new();
+    other.call(connect);
+    other.call(json!({"op": "openVault", "state": state, "passphrase": "unlock"}));
+
+    // A restores, and B still shows the old trash.
+    other.call(json!({"op": "untrashItem", "id": file}));
+    let e = try_call(json!({"op": "purgeItem", "id": file}), &[]).unwrap_err();
+    assert!(e.contains("restored"), "{e}");
+    assert_eq!(read(file.as_str().unwrap(), None), b"restored");
+
+    // The folder of an upload is purged, or goes to the trash, before the
+    // upload ends.
+    for (dest, gone) in [(&purged, true), (&trashed, false)] {
+        call(json!({"op": "refresh"}));
+        let u = call(
+            json!({"op": "uploadStart", "id": dest, "name": "late.txt", "size": 4, "mtimeMs": 0}),
+        );
+        let id = u["upload"].as_str().unwrap().to_string();
+        seal_and_send(&id, 0, b"late");
+        other.call(json!({"op": "refresh"}));
+        other.call(json!({"op": "trashItem", "id": dest}));
+        if gone {
+            other.call(json!({"op": "purgeItem", "id": dest}));
+        }
+        let head = other.call(json!({"op": "vault"}))["head"].clone();
+        for _ in 0..2 {
+            let e = try_call(json!({"op": "uploadFinish", "upload": id}), &[]).unwrap_err();
+            assert!(e.starts_with("missing destination"), "{e}");
+        }
+        assert_eq!(call(json!({"op": "refresh"}))["head"], head);
+        // Another folder takes it, and nothing is sent again.
+        let done = call(
+            json!({"op": "uploadFinish", "upload": id, "folder": kept, "collision": "keepBoth"}),
+        );
+        assert_eq!(read(done["id"].as_str().unwrap(), None), b"late");
+        let into = json!({"op": "uploadStart", "id": dest, "name": "x", "size": 1, "mtimeMs": 0});
+        assert!(try_call(into, &[]).is_err());
+    }
+    assert_eq!(
+        names(&call(json!({"op": "folder", "id": kept}))),
+        ["late (2).txt", "late.txt"]
+    );
+    other.close();
+}

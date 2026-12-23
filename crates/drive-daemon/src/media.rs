@@ -677,7 +677,7 @@ impl Daemon {
                     if details.vault_id != vault {
                         continue;
                     }
-                    let spec = match details.open(&s.keys.scope_access) {
+                    let spec = match details.open_any(&s.scope_identities()) {
                         Ok(spec) => spec,
                         Err(e) => {
                             skip(&format!("the details do not open: {}", e.message));
