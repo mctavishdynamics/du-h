@@ -49,6 +49,29 @@ export anchor ReaderCommands:
         - Forced Windows naming rules for a destination.
         - Salvage mode, explicit, writes unauthenticated bytes to a separate
             folder named as unverified, never as verified.
+        - The reserved system area of the vault is left out of the listing, the
+            verification and the restore unless the owner asks for it.
+    interface:
+        - The commands are `inspect`, `list`, `verify`, `restore` and
+            `export-catalog`.
+        - Every command takes the kit with `--key-file`, one or more `--source`
+            roots, a `--branch` selector for a fork, a `--revision` number for
+            the catalog at that revision, a `--checkpoint` file and the option
+            that includes the reserved system area.
+        - The passphrase of a protected kit comes from the file named by
+            `--passphrase-file`, whose first line is the passphrase, and from
+            the terminal when no file is given. A reader that has no terminal
+            and no passphrase file ends with the usage outcome.
+        - An S3 root takes `--endpoint`, `--region`, `--profile` and
+            `--virtual-hosted`. Without them the credential profile gives the
+            endpoint and the region. Without an endpoint the reader uses the
+            provider endpoint of the region, and without a region us-east-1.
+        - Verify takes a `--path` to one entry, and `--full` to read every byte.
+        - Restore takes `--output`, a `--path`, a `--version` selector, an
+            option for only the current versions, the option for trash, a
+            collision policy of `skip`, `keep-both` or `overwrite`, the forced
+            Windows rules and the salvage mode.
+        - Export takes the file path with `--output`.
     illustrations:
         - drive-recover inspect --source s3://archive/vault/ --endpoint
             https://fsn1.your-objectstorage.com --profile archive-read

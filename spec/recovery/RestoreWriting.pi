@@ -22,6 +22,6 @@ export anchor RestoreWriting:
             entries and durable ranges, so that a restore resumes after power
             loss.
         - Trashed nodes are restored only when selected or with the include
-            trash option, into a folder for restored trash at the output root,
-            recorded in the name map with their original location.
-        - Restored files get their recorded modification time.
+            trash option, into a folder named `Restored trash` at the output
+            root, recorded in the name map with their original location.
+        - Restored files and folders get their recorded modification time.

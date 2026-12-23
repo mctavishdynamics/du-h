@@ -40,7 +40,13 @@ export anchor RecoveryReader:
     rules:
         - It never writes to the archive.
         - Key material is never accepted as command-line text or an environment
-            variable, only as a file path.
+            variable. A kit and a passphrase file are given by their paths, and
+            the passphrase of a protected kit is asked on the terminal when no
+            file holds it.
+        - Credentials for an S3 source come only from the local credential
+            profile. The reader reads no credential from an environment
+            variable, asks no instance metadata endpoint, and follows no
+            redirect to another host.
         - With a complete archive, the kit and read access are sufficient to
             restore every readable retained version. An unavailable object
             cannot be rebuilt from its digest; the reader reports it.

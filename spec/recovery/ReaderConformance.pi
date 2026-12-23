@@ -23,6 +23,8 @@ export anchor ReaderConformance:
             substituted segments, a missing object, a missing revision, a
             replayed old head, a fork and a tampered signed name.
         - Name fixtures of the vault name rules.
+        - One manifest of cases that every reader runs with the same command
+            names and the same arguments.
         - Hostile path fixtures: traversal, absolute names and symbolic link
             escapes.
     level: The language of the second reader is an author default.

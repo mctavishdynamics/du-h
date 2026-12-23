@@ -2843,6 +2843,217 @@
           "dependencies": "286623286cdaa19d"
         }
       }
+    },
+    "spec/recovery/RecoveryReader.pi#RecoveryReader": {
+      "reached": true,
+      "snapshot": {
+        "key": "spec/recovery/RecoveryReader.pi#RecoveryReader",
+        "keyword": "anchor",
+        "abstract": false,
+        "exported": true,
+        "bases": [],
+        "declared": {
+          "header": {
+            "keyword": "anchor",
+            "abstract": false,
+            "exported": true,
+            "alias": null,
+            "extends": []
+          },
+          "properties": {
+            "description": {
+              "value": {
+                "prose": "The open-source standalone program that discovers, authenticates, lists, verifies and restores a vault from raw objects and one recovery kit, with every application service gone."
+              }
+            },
+            "workingName": {
+              "value": {
+                "prose": "drive-recover"
+              }
+            },
+            "inputs": {
+              "value": {
+                "parts": [
+                  {
+                    "item": {
+                      "prose": "One applicable @{RecoveryKit}, given as a file path."
+                    }
+                  },
+                  {
+                    "item": {
+                      "prose": "Read access to the surviving storage: an S3 endpoint with bucket or prefix and read-only credentials from a local AWS-compatible credential profile, or a local directory holding a copy. Several sources can be given at once."
+                    }
+                  },
+                  {
+                    "item": {
+                      "prose": "Optionally, a saved head checkpoint."
+                    }
+                  }
+                ]
+              }
+            },
+            "dependsOn": {
+              "value": {
+                "prose": "Only @{ArchiveFormat} and @{HistoryVerification}. It needs no service, login, account, token, database dump, license check, telemetry, key broker or application endpoint, and makes no network request other than reads from the given storage."
+              }
+            },
+            "reading": {
+              "value": {
+                "prose": "@{VaultReading}"
+              }
+            },
+            "commands": {
+              "value": {
+                "prose": "@{ReaderCommands}"
+              }
+            },
+            "outcomes": {
+              "value": {
+                "prose": "@{ReaderOutcomes}"
+              }
+            },
+            "findings": {
+              "value": {
+                "prose": "@{ReaderFindings}"
+              }
+            },
+            "writing": {
+              "value": {
+                "prose": "@{RestoreWriting}"
+              }
+            },
+            "conformance": {
+              "value": {
+                "prose": "@{ReaderConformance}"
+              }
+            },
+            "technology": {
+              "value": {
+                "parts": [
+                  {
+                    "property": {
+                      "language": {
+                        "value": {
+                          "prose": "Rust"
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "property": {
+                      "distribution": {
+                        "value": {
+                          "prose": "A standalone binary per platform, with documented source, checksums and build instructions, also offered as an offline bundle."
+                        }
+                      }
+                    }
+                  }
+                ]
+              }
+            },
+            "rules": {
+              "value": {
+                "parts": [
+                  {
+                    "item": {
+                      "prose": "It never writes to the archive."
+                    }
+                  },
+                  {
+                    "item": {
+                      "prose": "Key material is never accepted as command-line text or an environment variable. A kit and a passphrase file are given by their paths, and the passphrase of a protected kit is asked on the terminal when no file holds it."
+                    }
+                  },
+                  {
+                    "item": {
+                      "prose": "Credentials for an S3 source come only from the local credential profile. The reader reads no credential from an environment variable, asks no instance metadata endpoint, and follows no redirect to another host."
+                    }
+                  },
+                  {
+                    "item": {
+                      "prose": "With a complete archive, the kit and read access are sufficient to restore every readable retained version. An unavailable object cannot be rebuilt from its digest; the reader reports it."
+                    }
+                  },
+                  {
+                    "item": {
+                      "prose": "It verifies history from the kit's trust anchor and reports the latest visible verified revision; it claims freshness only with a checkpoint that meets the witness threshold."
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "resolved": {
+          "description": "The open-source standalone program that discovers, authenticates, lists, verifies and restores a vault from raw objects and one recovery kit, with every application service gone.",
+          "workingName": "drive-recover",
+          "inputs": [
+            "One applicable @{spec/keys/RecoveryKit.pi#RecoveryKit}, given as a file path.",
+            "Read access to the surviving storage: an S3 endpoint with bucket or prefix and read-only credentials from a local AWS-compatible credential profile, or a local directory holding a copy. Several sources can be given at once.",
+            "Optionally, a saved head checkpoint."
+          ],
+          "dependsOn": "Only @{spec/archive/ArchiveFormat.pi#ArchiveFormat} and @{spec/publication/HistoryVerification.pi#HistoryVerification}. It needs no service, login, account, token, database dump, license check, telemetry, key broker or application endpoint, and makes no network request other than reads from the given storage.",
+          "reading": {
+            "$ref": "spec/archive/VaultReading.pi#VaultReading"
+          },
+          "commands": {
+            "$ref": "spec/recovery/ReaderCommands.pi#ReaderCommands"
+          },
+          "outcomes": {
+            "$ref": "spec/recovery/ReaderOutcomes.pi#ReaderOutcomes"
+          },
+          "findings": {
+            "$ref": "spec/recovery/ReaderFindings.pi#ReaderFindings"
+          },
+          "writing": {
+            "$ref": "spec/recovery/RestoreWriting.pi#RestoreWriting"
+          },
+          "conformance": {
+            "$ref": "spec/recovery/ReaderConformance.pi#ReaderConformance"
+          },
+          "technology": {
+            "language": "Rust",
+            "distribution": "A standalone binary per platform, with documented source, checksums and build instructions, also offered as an offline bundle."
+          },
+          "rules": [
+            "It never writes to the archive.",
+            "Key material is never accepted as command-line text or an environment variable. A kit and a passphrase file are given by their paths, and the passphrase of a protected kit is asked on the terminal when no file holds it.",
+            "Credentials for an S3 source come only from the local credential profile. The reader reads no credential from an environment variable, asks no instance metadata endpoint, and follows no redirect to another host.",
+            "With a complete archive, the kit and read access are sufficient to restore every readable retained version. An unavailable object cannot be rebuilt from its digest; the reader reports it.",
+            "It verifies history from the kit's trust anchor and reports the latest visible verified revision; it claims freshness only with a checkpoint that meets the witness threshold."
+          ]
+        },
+        "owners": {
+          "commands": "spec/recovery/RecoveryReader.pi#RecoveryReader",
+          "conformance": "spec/recovery/RecoveryReader.pi#RecoveryReader",
+          "dependsOn": "spec/recovery/RecoveryReader.pi#RecoveryReader",
+          "description": "spec/recovery/RecoveryReader.pi#RecoveryReader",
+          "findings": "spec/recovery/RecoveryReader.pi#RecoveryReader",
+          "inputs": "spec/recovery/RecoveryReader.pi#RecoveryReader",
+          "outcomes": "spec/recovery/RecoveryReader.pi#RecoveryReader",
+          "reading": "spec/recovery/RecoveryReader.pi#RecoveryReader",
+          "rules": "spec/recovery/RecoveryReader.pi#RecoveryReader",
+          "technology": "spec/recovery/RecoveryReader.pi#RecoveryReader",
+          "workingName": "spec/recovery/RecoveryReader.pi#RecoveryReader",
+          "writing": "spec/recovery/RecoveryReader.pi#RecoveryReader"
+        },
+        "relations": [
+          "references spec/archive/ArchiveFormat.pi#ArchiveFormat",
+          "references spec/archive/VaultReading.pi#VaultReading",
+          "references spec/keys/RecoveryKit.pi#RecoveryKit",
+          "references spec/publication/HistoryVerification.pi#HistoryVerification",
+          "references spec/recovery/ReaderCommands.pi#ReaderCommands",
+          "references spec/recovery/ReaderConformance.pi#ReaderConformance",
+          "references spec/recovery/ReaderFindings.pi#ReaderFindings",
+          "references spec/recovery/ReaderOutcomes.pi#ReaderOutcomes",
+          "references spec/recovery/RestoreWriting.pi#RestoreWriting"
+        ],
+        "fingerprints": {
+          "declared": "8d632c06169dd956",
+          "resolved": "0d4ed3be2acc3fa9",
+          "dependencies": "3699d44c619badbc"
+        }
+      }
     }
   },
   "unconfirmed": {

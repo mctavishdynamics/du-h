@@ -824,11 +824,77 @@
         "archive-reading",
         "recovery-kit"
       ],
-      "state": "check",
-      "seen": {},
-      "adopted": {},
+      "state": "adopted",
+      "seen": {
+        "crates/drive-archive/src/source.rs": "27e6be6a3b06878d",
+        "crates/drive-recover/Cargo.toml": "b880ba0fc86ea3e4",
+        "crates/drive-recover/src/lib.rs": "73fac4bf3e9334e3",
+        "crates/drive-recover/src/main.rs": "6cbc5b6c50abfaf2",
+        "crates/drive-recover/src/restore.rs": "026c267ec96b0e78",
+        "crates/drive-recover/src/s3.rs": "0613f028b960e240",
+        "crates/drive-service/tests/drill.rs": "c23ceceed7abce94"
+      },
+      "adopted": {
+        "spec/recovery/RecoveryReader.pi#RecoveryReader": {
+          "places": [
+            {
+              "path": "crates/drive-recover/Cargo.toml"
+            },
+            {
+              "path": "crates/drive-recover/src/main.rs",
+              "symbol": "Cli"
+            },
+            {
+              "path": "crates/drive-recover/src/main.rs",
+              "symbol": "Common"
+            },
+            {
+              "path": "crates/drive-recover/src/lib.rs",
+              "symbol": "read_kit"
+            },
+            {
+              "path": "crates/drive-recover/src/lib.rs",
+              "symbol": "open_sources"
+            },
+            {
+              "path": "crates/drive-recover/src/lib.rs",
+              "symbol": "open"
+            },
+            {
+              "path": "crates/drive-recover/src/lib.rs",
+              "symbol": "inspect"
+            },
+            {
+              "path": "crates/drive-recover/src/s3.rs",
+              "symbol": "S3Source::open"
+            },
+            {
+              "path": "crates/drive-recover/src/s3.rs",
+              "symbol": "profile_settings"
+            },
+            {
+              "path": "crates/drive-recover/src/s3.rs"
+            },
+            {
+              "path": "crates/drive-recover/src/s3.rs"
+            },
+            {
+              "path": "crates/drive-recover/src/s3.rs"
+            },
+            {
+              "path": "crates/drive-archive/src/source.rs",
+              "symbol": "Source"
+            },
+            {
+              "path": "crates/drive-service/tests/drill.rs",
+              "symbol": "operator_loss_drill"
+            }
+          ],
+          "ground": "crates/drive-recover/Cargo.toml by the value of workingName"
+        }
+      },
       "note": "",
-      "omitted": "",
+      "omitted": "The wording of each diagnostic the commands print stays out of the specification: the lines of inspect, list, verify and the restore report, and the reason text of each outcome. The reader's own files in the output and the form of its journal stay with the implementer, as does the text of a probe that did not run. The transport numbers stay out too: the connect and read timeouts, the three attempts with their backoff, the listing page size, the read bounds of a listing and an object, the signature arithmetic, and the addressing form of a bucket. The packaging of releases, with checksums and the offline bundle that RecoveryReader.technology names, is not in this crate and belongs to the deploy area.",
       "covered": [
         "spec/recovery/RecoveryReader.pi#RecoveryReader",
         "spec/recovery/ReaderCommands.pi#ReaderCommands",
@@ -2877,6 +2943,103 @@
       ],
       "difference": true,
       "at": "2026-12-23T20:25:01Z",
+      "fix": false,
+      "fixed": ""
+    },
+    {
+      "id": "q8",
+      "area": "recovery-reader",
+      "text": "RestoreNames.windowsRules says that a full path longer than 260 characters is reported before writing, unless the probe showed that longer paths work. The Rust reader probes no path length: the probe tests case, normalization, the forbidden characters, the reserved base names and the trailing period or space. It lists a path longer than 260 characters in the report of the restore, after the files are written, and only when the destination applies Windows rules, that is when the probe did not run or refused a Windows name. The Go reader reports a long path nowhere.",
+      "evidence": "crates/drive-recover/src/destnames.rs:97 probe; crates/drive-recover/src/restore.rs:435 long path pushed to the report when windows_rules holds; crates/drive-recover/src/main.rs:300 long paths printed after the restore; readers/go/internal/reader/restore.go:190 runProbe, which tests no path length; spec/names/RestoreNames.pi:29",
+      "options": [
+        "The declaration is right: the probe also tests whether a long path can be created, and the reader reports every path over 260 characters before it writes any file when the probe did not show that longer paths work. Both readers gain it.",
+        "The Rust reader is right: the probe tests no path length, and when the destination applies Windows rules the reader lists the long paths of the restored set in its report. RestoreNames states that rule and the Go reader follows."
+      ],
+      "answer": null,
+      "weight": "defect",
+      "declarations": [
+        "RestoreNames"
+      ],
+      "difference": true,
+      "at": "2026-12-23T20:32:19Z",
+      "fix": false,
+      "fixed": ""
+    },
+    {
+      "id": "q9",
+      "area": "recovery-reader",
+      "text": "ReaderCommands.restore writes one version, a subtree or the whole vault into an output directory, and RestoreWriting gives no rule for where a selected folder lands. The Rust reader writes the children of the selected folder at the output root, as a restore of the whole vault writes the children of the root. The Go reader writes the selected folder at the output root under its own name, and the published format document says the same. Both readers agree for a selected file, which lands at the output root under its own name, and for the whole vault. The conformance manifest has no case that selects a folder.",
+      "evidence": "crates/drive-recover/src/restore.rs:297 collect of the selected folder with an empty path, so its children are planned at the output root; readers/go/internal/reader/restore.go:296 the selected node is added under the output root under its own name; docs/ARCHIVE-FORMAT.md:474; fixtures/manifest.json selects only the file /Photos/large.bin",
+      "options": [
+        "The published format and the Go reader are right: a restore of one path writes the selected folder or file at the output root under its own name. RestoreWriting states it and the Rust reader gains it.",
+        "The Rust reader is right: a restore of a selected folder writes its children at the output root, as a restore of the whole vault does. RestoreWriting states it, and the Go reader and the published format follow."
+      ],
+      "answer": null,
+      "weight": "defect",
+      "declarations": [
+        "ReaderCommands",
+        "RestoreWriting"
+      ],
+      "difference": true,
+      "at": "2026-12-23T20:32:23Z",
+      "fix": false,
+      "fixed": ""
+    },
+    {
+      "id": "q10",
+      "area": "recovery-reader",
+      "text": "ReaderCommands.exportCatalog writes the recovered catalog, without content, to a file that a fresh vault can import, and DeviceLoss says the import runs from the reader's catalog export. The specification gives the form of that file nowhere, and the two readers write different documents under the same format identifier `drive-catalog-export/1`. The Rust reader writes the head digest, the freshness text and the root identifier, and for each node its path, its kind, its purged flag, the trash object of revision and original parent, and for each version its file digest, size and modification time. The Go reader writes a revision digest and a freshness text, no root identifier, the system flag and the revision that trashed a node, and for each version its committed revision. No importer of the file exists yet.",
+      "evidence": "crates/drive-recover/src/lib.rs:558 export_catalog; readers/go/internal/reader/commands.go:402 ExportCatalog; spec/keys/DeviceLoss.pi:21; spec/recovery/ReaderCommands.pi:37",
+      "options": [
+        "The Rust reader's document is the export format: ReaderCommands states its fields and that they freeze, and the Go reader follows it.",
+        "The Go reader's document is the export format: ReaderCommands states its fields and that they freeze, and the Rust reader follows it.",
+        "The form stays open until a vault imports the file: the declaration keeps what the file holds and states no field, and each reader keeps its document."
+      ],
+      "answer": null,
+      "weight": "defect",
+      "declarations": [
+        "ReaderCommands"
+      ],
+      "difference": true,
+      "at": "2026-12-23T20:32:23Z",
+      "fix": false,
+      "fixed": ""
+    },
+    {
+      "id": "q11",
+      "area": "recovery-reader",
+      "text": "ReaderCommands.restore restores one version, and the specification does not say how the option that names it takes the version. The Rust reader takes the revision number that committed the version and restores the version of that revision. The Go reader takes the hexadecimal prefix of a version identifier. The conformance manifest has no case with this option.",
+      "evidence": "crates/drive-recover/src/main.rs:141 --version is a revision number; crates/drive-recover/src/restore.rs:555 push_file matches the version of that revision; readers/go/cmd/drive-recover-go/main.go:77 --version is a version identifier; readers/go/internal/reader/restore.go:280 matches the identifier prefix",
+      "options": [
+        "The Rust reader is right: `--version` takes the revision number that committed the version.",
+        "The Go reader is right: `--version` takes the hexadecimal prefix of a version identifier."
+      ],
+      "answer": null,
+      "weight": "choice",
+      "declarations": [
+        "ReaderCommands"
+      ],
+      "difference": true,
+      "at": "2026-12-23T20:32:26Z",
+      "fix": false,
+      "fixed": ""
+    },
+    {
+      "id": "q12",
+      "area": "recovery-reader",
+      "text": "ReaderOutcomes.summary says that the summary lists missing ranges. Neither reader lists a range. The Rust reader prints how many versions verified and how many objects authenticate, are missing or are damaged, the damaged copies of each source, and every entry it did not restore with the object of the segment that failed. The Go reader prints the counts of verified versions, verified objects, missing objects and damaged objects.",
+      "evidence": "spec/recovery/ReaderOutcomes.pi:37; crates/drive-recover/src/lib.rs:544 the verify summary; crates/drive-recover/src/restore.rs:483 entries not restored with the segment object; crates/drive-recover/src/main.rs:269 print_restore; readers/go/internal/reader/commands.go:359",
+      "options": [
+        "The summary lists the missing objects and the entries that were not restored, and names no ranges. ReaderOutcomes stops naming missing ranges.",
+        "The declaration is right: the summary lists the missing byte ranges of each selected version, and both readers gain that report."
+      ],
+      "answer": null,
+      "weight": "choice",
+      "declarations": [
+        "ReaderOutcomes"
+      ],
+      "difference": true,
+      "at": "2026-12-23T20:32:26Z",
       "fix": false,
       "fixed": ""
     }
