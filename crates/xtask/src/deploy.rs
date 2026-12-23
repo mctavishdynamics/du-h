@@ -47,7 +47,7 @@ start || back
 rm -rf .old
 # The version before stays for a return by hand; older ones go.
 for image in drive-service drive-backup; do
-  docker images --format '{{.Tag}}' "$image" | grep -vxF -e "$new" -e "$old" -e '<none>' | while read -r t; do
+  docker images --format '{{.Tag}}' "$image" | grep -xE '[0-9a-f]{7,40}' | grep -vxF -e "$new" -e "$old" | while read -r t; do
     docker rmi "$image:$t" >/dev/null || true
   done
 done
