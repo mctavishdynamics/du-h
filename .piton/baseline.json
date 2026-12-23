@@ -2989,6 +2989,118 @@
         }
       }
     },
+    "spec/qualification/FaultMatrix.pi#FaultMatrix": {
+      "reached": true,
+      "snapshot": {
+        "key": "spec/qualification/FaultMatrix.pi#FaultMatrix",
+        "keyword": "anchor",
+        "abstract": false,
+        "exported": true,
+        "bases": [],
+        "declared": {
+          "header": {
+            "keyword": "anchor",
+            "abstract": false,
+            "exported": true,
+            "alias": null,
+            "extends": []
+          },
+          "properties": {
+            "description": {
+              "value": {
+                "prose": "The faults that the transfer, publication and recovery tests inject."
+              }
+            },
+            "faults": {
+              "value": {
+                "parts": [
+                  {
+                    "item": {
+                      "prose": "Kill processes before and after the object receipt, the database commit, the catalog export, the range sync and the final rename."
+                    }
+                  },
+                  {
+                    "item": {
+                      "prose": "Drop the response to a successful request."
+                    }
+                  },
+                  {
+                    "item": {
+                      "prose": "Sleep and resume, change networks, expire credentials and grants."
+                    }
+                  },
+                  {
+                    "item": {
+                      "prose": "Inject 429 and 503 responses, fill storage and the destination disk."
+                    }
+                  },
+                  {
+                    "item": {
+                      "prose": "Corrupt one segment and restore it from another replica."
+                    }
+                  },
+                  {
+                    "item": {
+                      "prose": "Try a stale overwrite, an unauthorized cross-user read and an old signed catalog with a missing tail."
+                    }
+                  }
+                ]
+              }
+            },
+            "corpus": {
+              "value": {
+                "item": {
+                  "prose": "One large file, 100000 tiny files, deep Unicode paths and a mixed media collection."
+                }
+              }
+            },
+            "soak": {
+              "value": {
+                "prose": "An interrupted 1 TiB round trip runs only after disk, traffic and cost budgets are checked. At 100 Mbit/s one direction takes at least 24.4 hours. It has not run."
+              }
+            },
+            "killPoints": {
+              "value": {
+                "item": {
+                  "prose": "A test names, in the environment of a process, the kill points that it arms. The process ends at once when it reaches an armed point, as a killed process does. Production arms none."
+                }
+              }
+            }
+          }
+        },
+        "resolved": {
+          "description": "The faults that the transfer, publication and recovery tests inject.",
+          "faults": [
+            "Kill processes before and after the object receipt, the database commit, the catalog export, the range sync and the final rename.",
+            "Drop the response to a successful request.",
+            "Sleep and resume, change networks, expire credentials and grants.",
+            "Inject 429 and 503 responses, fill storage and the destination disk.",
+            "Corrupt one segment and restore it from another replica.",
+            "Try a stale overwrite, an unauthorized cross-user read and an old signed catalog with a missing tail."
+          ],
+          "corpus": [
+            "One large file, 100000 tiny files, deep Unicode paths and a mixed media collection."
+          ],
+          "soak": "An interrupted 1 TiB round trip runs only after disk, traffic and cost budgets are checked. At 100 Mbit/s one direction takes at least 24.4 hours. It has not run.",
+          "killPoints": [
+            "A test names, in the environment of a process, the kill points that it arms. The process ends at once when it reaches an armed point, as a killed process does. Production arms none."
+          ]
+        },
+        "owners": {
+          "corpus": "spec/qualification/FaultMatrix.pi#FaultMatrix",
+          "description": "spec/qualification/FaultMatrix.pi#FaultMatrix",
+          "faults": "spec/qualification/FaultMatrix.pi#FaultMatrix",
+          "killPoints": "spec/qualification/FaultMatrix.pi#FaultMatrix",
+          "soak": "spec/qualification/FaultMatrix.pi#FaultMatrix"
+        },
+        "relations": [],
+        "fingerprints": {
+          "declared": "d6c95061b3057e5b",
+          "resolved": "2da626aeb1632049",
+          "dependencies": "4f53cda18c2baa0c"
+        }
+      }
+    },
     "spec/recovery/ReaderConformance.pi#ReaderConformance": {
       "reached": true,
       "snapshot": {
@@ -3456,6 +3568,203 @@
           "declared": "8d632c06169dd956",
           "resolved": "0d4ed3be2acc3fa9",
           "dependencies": "f17d4823acb41a1d"
+        }
+      }
+    },
+    "spec/service/Service.pi#Service": {
+      "reached": true,
+      "snapshot": {
+        "key": "spec/service/Service.pi#Service",
+        "keyword": "anchor",
+        "abstract": false,
+        "exported": true,
+        "bases": [],
+        "declared": {
+          "header": {
+            "keyword": "anchor",
+            "abstract": false,
+            "exported": true,
+            "alias": null,
+            "extends": []
+          },
+          "properties": {
+            "description": {
+              "value": {
+                "prose": "The one deployable application that manages ciphertext, quotas, authorization and coordination for clients. It never holds a key that decrypts content, names or previews."
+              }
+            },
+            "technology": {
+              "value": {
+                "parts": [
+                  {
+                    "property": {
+                      "language": {
+                        "value": {
+                          "prose": "Rust"
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "property": {
+                      "runtime": {
+                        "value": {
+                          "prose": "Tokio"
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "property": {
+                      "http": {
+                        "value": {
+                          "prose": "Axum"
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "property": {
+                      "database": {
+                        "value": {
+                          "prose": "PostgreSQL"
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "property": {
+                      "storage": {
+                        "value": {
+                          "prose": "Apache object_store"
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "property": {
+                      "proxy": {
+                        "value": {
+                          "prose": "Caddy"
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "property": {
+                      "packaging": {
+                        "value": {
+                          "prose": "Docker Compose"
+                        }
+                      }
+                    }
+                  }
+                ]
+              }
+            },
+            "provides": {
+              "value": {
+                "item": {
+                  "prose": "@{CatalogProtocol}, @{TransferProtocol}, @{DeviceProtocol} and @{JobProtocol}, authenticated as @{AccessControl} describes."
+                }
+              }
+            },
+            "responsibilities": {
+              "value": {
+                "parts": [
+                  {
+                    "item": {
+                      "prose": "@{Publication} and its export jobs."
+                    }
+                  },
+                  {
+                    "item": {
+                      "prose": "Relay of ciphertext and receipts through @{StorageAdapter}."
+                    }
+                  },
+                  {
+                    "item": {
+                      "prose": "@{Placement}, @{Replication} and execution of @{GarbageCollection} plans."
+                    }
+                  },
+                  {
+                    "item": {
+                      "prose": "Background work in the same process at first."
+                    }
+                  }
+                ]
+              }
+            },
+            "lifecycle": {
+              "value": {
+                "item": {
+                  "prose": "A termination request ends the service cleanly. It takes no new request, gives the requests in flight a few seconds to end, and exits."
+                }
+              }
+            },
+            "operations": {
+              "value": {
+                "item": {
+                  "prose": "@{Installation}, @{Observability} and @{DatabaseOperations}."
+                }
+              }
+            }
+          }
+        },
+        "resolved": {
+          "description": "The one deployable application that manages ciphertext, quotas, authorization and coordination for clients. It never holds a key that decrypts content, names or previews.",
+          "technology": {
+            "language": "Rust",
+            "runtime": "Tokio",
+            "http": "Axum",
+            "database": "PostgreSQL",
+            "storage": "Apache object_store",
+            "proxy": "Caddy",
+            "packaging": "Docker Compose"
+          },
+          "provides": [
+            "@{spec/protocol/CatalogProtocol.pi#CatalogProtocol}, @{spec/protocol/TransferProtocol.pi#TransferProtocol}, @{spec/protocol/DeviceProtocol.pi#DeviceProtocol} and @{spec/protocol/JobProtocol.pi#JobProtocol}, authenticated as @{spec/trust/AccessControl.pi#AccessControl} describes."
+          ],
+          "responsibilities": [
+            "@{spec/publication/Publication.pi#Publication} and its export jobs.",
+            "Relay of ciphertext and receipts through @{spec/protocol/StorageAdapter.pi#StorageAdapter}.",
+            "@{spec/storage/Placement.pi#Placement}, @{spec/storage/Replication.pi#Replication} and execution of @{spec/storage/GarbageCollection.pi#GarbageCollection} plans.",
+            "Background work in the same process at first."
+          ],
+          "lifecycle": [
+            "A termination request ends the service cleanly. It takes no new request, gives the requests in flight a few seconds to end, and exits."
+          ],
+          "operations": [
+            "@{spec/operations/Installation.pi#Installation}, @{spec/operations/Observability.pi#Observability} and @{spec/operations/DatabaseOperations.pi#DatabaseOperations}."
+          ]
+        },
+        "owners": {
+          "description": "spec/service/Service.pi#Service",
+          "lifecycle": "spec/service/Service.pi#Service",
+          "operations": "spec/service/Service.pi#Service",
+          "provides": "spec/service/Service.pi#Service",
+          "responsibilities": "spec/service/Service.pi#Service",
+          "technology": "spec/service/Service.pi#Service"
+        },
+        "relations": [
+          "references spec/operations/DatabaseOperations.pi#DatabaseOperations",
+          "references spec/operations/Installation.pi#Installation",
+          "references spec/operations/Observability.pi#Observability",
+          "references spec/protocol/CatalogProtocol.pi#CatalogProtocol",
+          "references spec/protocol/DeviceProtocol.pi#DeviceProtocol",
+          "references spec/protocol/JobProtocol.pi#JobProtocol",
+          "references spec/protocol/StorageAdapter.pi#StorageAdapter",
+          "references spec/protocol/TransferProtocol.pi#TransferProtocol",
+          "references spec/publication/Publication.pi#Publication",
+          "references spec/storage/GarbageCollection.pi#GarbageCollection",
+          "references spec/storage/Placement.pi#Placement",
+          "references spec/storage/Replication.pi#Replication",
+          "references spec/trust/AccessControl.pi#AccessControl"
+        ],
+        "fingerprints": {
+          "declared": "0798f9faa6771929",
+          "resolved": "82a6f0e4459368d7",
+          "dependencies": "15d0d8034586cbb7"
         }
       }
     }

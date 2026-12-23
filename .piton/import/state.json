@@ -1346,11 +1346,77 @@
       "after": [
         "protocol-wire"
       ],
-      "state": "check",
-      "seen": {},
-      "adopted": {},
+      "state": "adopted",
+      "seen": {
+        "crates/drive-archive/src/error.rs": "b36ea031a9a8639b",
+        "crates/drive-archive/src/ids.rs": "64fc4053166685c7",
+        "crates/drive-client/src/state.rs": "132b88e3d55e2f1c",
+        "crates/drive-service/src/catalog.rs": "cc82a06b6ca2ff83",
+        "crates/drive-service/src/export.rs": "d17de206995d6909",
+        "crates/drive-service/src/fault.rs": "1e6b45897627a241",
+        "crates/drive-service/src/lib.rs": "e5098b0924792c32",
+        "crates/drive-service/src/main.rs": "47f4a20ea689adcf",
+        "crates/drive-service/src/problem.rs": "efef8240355d6d06",
+        "crates/drive-service/src/replicate.rs": "cc232d94dffc1be5",
+        "crates/drive-service/src/storage.rs": "02df05b3e60124ab",
+        "crates/drive-service/src/transfer.rs": "658122fa4fb29458"
+      },
+      "adopted": {
+        "spec/qualification/FaultMatrix.pi#FaultMatrix": {
+          "places": [
+            {
+              "path": "crates/drive-service/src/fault.rs",
+              "symbol": "point"
+            },
+            {
+              "path": "crates/drive-service/src/fault.rs"
+            },
+            {
+              "path": "crates/drive-service/src/catalog.rs"
+            },
+            {
+              "path": "crates/drive-service/src/export.rs"
+            },
+            {
+              "path": "crates/drive-service/src/transfer.rs"
+            },
+            {
+              "path": "crates/drive-service/src/storage.rs"
+            },
+            {
+              "path": "crates/drive-service/src/replicate.rs"
+            }
+          ],
+          "ground": "crates/drive-service/src/fault.rs `point` by the terms faults, point, points, process, processes"
+        },
+        "spec/service/Service.pi#Service": {
+          "places": [
+            {
+              "path": "crates/drive-service/src/lib.rs",
+              "symbol": "router"
+            },
+            {
+              "path": "crates/drive-service/src/lib.rs",
+              "symbol": "serve"
+            },
+            {
+              "path": "crates/drive-service/src/lib.rs",
+              "symbol": "start"
+            },
+            {
+              "path": "crates/drive-service/src/lib.rs",
+              "symbol": "asked_to_stop"
+            },
+            {
+              "path": "crates/drive-service/src/main.rs",
+              "symbol": "main"
+            }
+          ],
+          "ground": "crates/drive-service/src/lib.rs `router` by its name"
+        }
+      },
       "note": "",
-      "omitted": "",
+      "omitted": "Out of the specification on purpose: the wording of every diagnostic, such as the problem messages, the summary line of the target check, the answer of the test message and the error of a configuration that does not load; the exit status of the program, of a clean stop and of an armed kill point; the name of the version header, the version path prefix, the path of every route and the field names of the version, health and problem answers, which ProtocolConventions.level leaves to the implementer; the bound of an ordinary request body and of a segment body; the names of the kill points; and the internal shapes, AppState, SharedState, Alerts, Writes and Writing, now, parse_id and path_and_query. The arrival note of a request and the sign-in routes belong to AccessControl. Installation is not adopted while q55 is open, and ProtocolConventions is not adopted while q43, q44, q49, q50, q54 and q56 are open.",
       "covered": [
         "spec/service/Service.pi#Service",
         "spec/protocol/ProtocolConventions.pi#ProtocolConventions",
@@ -3884,6 +3950,64 @@
       ],
       "difference": true,
       "at": "2026-12-23T21:17:12Z",
+      "fix": false,
+      "fixed": ""
+    },
+    {
+      "id": "q54",
+      "area": "service-api",
+      "text": "ProtocolConventions.versioning says that a client sends the protocol versions it supports and that the service answers with the one it chose, or with unsupported version and the minimum version it needs. The service keeps one protocol version, the number 1. It refuses a request whose version header names no version it speaks, with the code `unsupportedVersion` and the minimum version it needs. An accepted request is answered under the path prefix of that version, and no field or header of the answer names the version chosen. A request that sends no protocol version at all is served as version 1. Which is right?",
+      "evidence": "crates/drive-service/src/lib.rs:223 versions() refuses with unsupportedVersion, minimumVersion and the versions it speaks; crates/drive-service/src/lib.rs:229 a request without the header passes; crates/drive-service/src/lib.rs:337 the routes sit under the prefix /v1; crates/drive-protocol/src/lib.rs:8 PROTOCOL_VERSIONS = [1]; crates/drive-remote/src/lib.rs:223 the client sends the one version it speaks as the header; spec/protocol/ProtocolConventions.pi:47",
+      "options": [
+        "The declaration is right: the answer names the version the service chose, and a request that names no protocol version is refused.",
+        "The code is right: version 1 is the only version, the path prefix names the version of an answer, a refusal names the minimum version the service needs, and a request that names no version is served the version of the prefix. ProtocolConventions.versioning states this."
+      ],
+      "answer": null,
+      "weight": "choice",
+      "declarations": [
+        "ProtocolConventions"
+      ],
+      "difference": true,
+      "at": "2026-12-23T21:22:18Z",
+      "fix": false,
+      "fixed": ""
+    },
+    {
+      "id": "q55",
+      "area": "service-api",
+      "text": "ProtocolConventions.authentication says that every request carries an account session as AccessControl describes. The service answers two requests without a session and without a device signature. The version request under the versioned prefix names the protocol versions the service speaks. The health request, outside the versioned prefix, reports whether the database answers and, for each storage target, whether it answers, naming each target by its identifier. Neither request is an operation of CatalogProtocol, TransferProtocol, DeviceProtocol or JobProtocol. Anybody who reaches the service can ask both. Which is right?",
+      "evidence": "crates/drive-service/src/lib.rs:246 protocol() answers the versions and reads no session; crates/drive-service/src/lib.rs:250 health() answers the database and each target by identifier; crates/drive-service/src/lib.rs:336 the health route sits outside the versioned prefix; deploy/Containerfile:33 the container health check asks the health path; deploy/README.md:62 the public address shows the health answer; spec/protocol/ProtocolConventions.pi:17; spec/operations/Installation.pi:14",
+      "options": [
+        "The declarations are right: a request under the versioned prefix carries an account session, the version request included. The health request is the operator request of the deployment, and Installation names it as the one request that needs none.",
+        "The code is right: the version request and the health request need no session, and the operations carry one. ProtocolConventions.authentication says that these two belong to no protocol operation."
+      ],
+      "answer": null,
+      "weight": "risk",
+      "declarations": [
+        "ProtocolConventions",
+        "Installation"
+      ],
+      "difference": true,
+      "at": "2026-12-23T21:22:21Z",
+      "fix": false,
+      "fixed": ""
+    },
+    {
+      "id": "q56",
+      "area": "service-api",
+      "text": "ProtocolConventions.errors says that errors use problem details with a stable machine code, a message for people and a retry-after time where retrying helps. Every refusal that the service's own code makes has that form. Three refusals do not. An unknown path under the versioned prefix answers the page of the browser client where web assets are configured, and an empty not-found where they are not. A method that a path does not serve answers a status without a body. A request body over the size bound is refused before a handler reads it, with a status and a text of the framework. The last two carry no machine code and no message. A client turns an answer that is not a problem body into the code `http` with the status. Which is right?",
+      "evidence": "crates/drive-service/src/lib.rs:334 DefaultBodyLimit::max(64 * 1024 * 1024) and :320 the bound of a segment body; crates/drive-service/src/lib.rs:269 router() adds no fallback of its own; crates/drive-service/src/web.rs:46 the page of the client is the fallback of the whole router when web assets are configured; crates/drive-remote/src/lib.rs:277 a body that is not a problem body becomes the code http with the status; crates/drive-service/src/problem.rs:79 the problem answer that the service's own code makes; spec/protocol/ProtocolConventions.pi:43",
+      "options": [
+        "The declaration is right: every refusal of the service is a problem with a stable machine code and a message, an unknown path, an unserved method and an oversized body included.",
+        "The code is right: the problem answer covers the refusals that the operations make, and the framework answers an unknown path, an unserved method and an oversized body as it does. ProtocolConventions.errors states this."
+      ],
+      "answer": null,
+      "weight": "choice",
+      "declarations": [
+        "ProtocolConventions"
+      ],
+      "difference": true,
+      "at": "2026-12-23T21:22:24Z",
       "fix": false,
       "fixed": ""
     }

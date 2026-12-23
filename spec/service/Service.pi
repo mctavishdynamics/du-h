@@ -34,5 +34,9 @@ export anchor Service:
         - @{Placement}, @{Replication} and execution of @{GarbageCollection}
             plans.
         - Background work in the same process at first.
+    lifecycle:
+        - A termination request ends the service cleanly. It takes no new
+            request, gives the requests in flight a few seconds to end, and
+            exits.
     operations:
         - @{Installation}, @{Observability} and @{DatabaseOperations}.

@@ -1,4 +1,5 @@
 from ../storage/StorageTargets import StorageTargets
+from ./Observability import Observability
 
 export anchor Installation:
     description:
@@ -11,11 +12,18 @@ export anchor Installation:
         - Caddy terminates TLS, streams request and response bodies with
             timeouts suited to large transfers, and bounds request buffering.
         - Health checks cover the service, the database and each storage target.
+            The service answers a health request that reports the database and
+            each target, and answers that it is unavailable when one of them
+            fails.
     configuration:
         - One configuration file with the public address, the identity provider,
             the storage targets of @{StorageTargets}, quotas and the backup
             destinations. Secrets come from separate secret files.
         - No part of the service needs a client's or worker's keys to start.
+    commands:
+        - The same program runs the service and two operator commands, each with
+            the same configuration file. One checks a single storage target. The
+            other sends the test message of @{Observability}.
     leastPrivilege:
         - The service holds only the storage credentials its tasks need. The
             deletion identity is separate and used only by plan execution.
