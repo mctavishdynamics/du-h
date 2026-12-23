@@ -1,0 +1,20 @@
+# The configuration of try.sh. Not for a real installation.
+listen = "0.0.0.0:8080"
+database = { file = "/run/secrets/database-url" }
+
+[identity]
+issuer = "http://dex.localhost:5556/dex"
+# Dex gives each client tokens with the client as the audience.
+audience = "drive-desktop"
+desktop_client_id = "drive-desktop"
+
+[web]
+root = "/usr/share/drive/web"
+public_url = "http://localhost:8088"
+client_id = "drive-web"
+client_secret = { file = "/run/secrets/oidc-client-secret" }
+
+[[targets]]
+kind = "server-local"
+id = "this-computer"
+root = "/var/lib/drive/objects"

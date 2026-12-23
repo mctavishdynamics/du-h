@@ -16,7 +16,16 @@ fi
 export DRIVE_HOST=http://localhost:8088
 compose() { docker compose -p drive-try -f compose.yaml -f try/compose.yaml "$@"; }
 if [ $# -gt 0 ]; then compose "$@"; exit; fi
-compose up -d --build --wait
+# The containers run as users of their own and must read these files, also
+# where the umask keeps new files private.
+chmod 755 try try/secrets
+chmod 644 try/service.toml try/dex.yaml try/oidc-client-secret try/secrets/database-*
+if ! compose up -d --build --wait; then
+  echo
+  echo "It did not start. The last lines of the service and the database:"
+  compose logs --tail 15 service database
+  exit 1
+fi
 cat <<'END'
 
 The drive is at     http://localhost:8088

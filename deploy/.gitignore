@@ -1,2 +1,2 @@
-service.toml
-.env
+/service.toml
+/.env
