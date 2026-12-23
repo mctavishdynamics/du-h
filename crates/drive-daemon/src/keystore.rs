@@ -69,7 +69,7 @@ pub struct Unlocked {
     work_factor: Option<u8>,
 }
 
-/// The scrypt work factor; tests may lower it.
+/// A lower scrypt cost for tests; without it the fixed one counts.
 pub fn work_factor() -> Option<u8> {
     std::env::var("DRIVE_TEST_KDF_LOG_N")
         .ok()
