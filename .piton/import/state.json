@@ -2008,10 +2008,12 @@
         "service-auth",
         "service-catalog"
       ],
-      "state": "check",
-      "seen": {},
+      "state": "failed",
+      "seen": {
+        "crates/drive-service/src/transfer.rs": "658122fa4fb29458"
+      },
       "adopted": {},
-      "note": "",
+      "note": "No declaration of this area can be adopted now, because each is named by an open difference or belongs to a later area. TransferProtocol is named by q45 and q52, TransferRoutes by q45 and the new q70, StorageAdapter by q58, q59 and q60, SparseReads by q7, and UploadSession by the new q69. DownloadContract is the client's download path, which the daemon's transfer jobs compare; of it, this file holds one rule, in holder(): the service reads an object from the first target that has it, the primary before the replicas, and calls the object missing only when every target answered, shows other objects of the vault and lacks this one, while a target that is away or shows nothing of the vault is waited for. The rest of the file agrees with the declarations: a session is resumed by its operation identifier and refused to another device with operationConflict; a geometry is bounded by the largest ciphertext length of a segment; a session reserves its bounds against the quota of the vault with the confirmed segments, and quotaExceeded names the quota and the bytes used; a segment body must be a parsed segment record of age ciphertext with no signature; an attempt is recorded and retires the earlier writing attempts of the index, a late or lost attempt is refused with attemptRetired and never replaces the receipt of the winner; a receipt is written only after writeNew and a read back of the exact bytes, and a repeated write of the confirmed bytes returns its receipt while other bytes are conflictingBytes; the receipts of a session are paged with missing ranges and a next cursor; a manifest is stored under a new key, read back, and recorded only when it binds the vault, the session's device with a current contribute grant, the segment count and every receipt, and a stored manifest answers with its receipt again before the fence is checked; cancel sets the session to fenced and waits for the writes in flight before it answers; the read of a range authorizes with read, serves only objects of a visible version, answers 206, 416 with the length, 200 without a range, and a pin applies to the primary target. The specification gained what the code did and the declarations did not state: ciphertext-only segment bodies, the reservation against the quota, the conditions and read back of a manifest, the repeat of a stored manifest, the capabilities of each operation and the rule that a session of another device is not found, the error codes of startUpload, putSegment, putManifest and readRange, and the rule that readRange serves only objects of a visible version.",
       "omitted": "",
       "covered": [
         "spec/protocol/TransferProtocol.pi#TransferProtocol",
@@ -4636,6 +4638,44 @@
       ],
       "difference": true,
       "at": "2026-12-23T21:43:42Z",
+      "fix": false,
+      "fixed": ""
+    },
+    {
+      "id": "q69",
+      "area": "service-transfer",
+      "text": "UploadSession.rules says that cancel and revocation fence the session: no new attempt is accepted, and outstanding writes settle before capacity is released. Cancellation does that: cancelUpload sets the session to fenced and waits for the writes in flight. Revocation does not touch the sessions of the removed device. The service learns of a revocation from the vault index, and every request of that device is then refused with grantDenied. The session stays open, its bounds still reserve capacity in the quota of the vault, and it ends only when it expires after the paused upload grace. Which is right?",
+      "evidence": "crates/drive-service/src/transfer.rs:687 cancel sets the state to fenced and :695 waits for the writes in flight; crates/drive-service/src/transfer.rs:202 session_request authorizes with contribute through the vault index; crates/drive-service/src/vaults.rs:174 authorize refuses a device whose grant at the accepted head is revoked with grantDenied; crates/drive-service/src/export.rs:298 expire_sessions is the only other change of the state of a session; crates/drive-service/src/transfer.rs:102 the bounds of open sessions count in the quota; spec/transfer/UploadSession.pi:54",
+      "options": [
+        "The declaration is right: a revocation fences the sessions of the removed device, after their outstanding writes settle, and releases their reservation of capacity then.",
+        "The code is right: a revocation acts through authorization alone. The service refuses the requests of the removed device with grantDenied, and its open sessions expire after the paused upload grace like any session without activity. UploadSession states this."
+      ],
+      "answer": null,
+      "weight": "choice",
+      "declarations": [
+        "UploadSession"
+      ],
+      "difference": true,
+      "at": "2026-12-23T21:47:05Z",
+      "fix": false,
+      "fixed": ""
+    },
+    {
+      "id": "q70",
+      "area": "service-transfer",
+      "text": "TransferRoutes.transport says that ciphertext reads support HTTP ranges, validators, 206 and 416. The service answers a range with 206, an invalid range with 416, and sends the length, the total length of a partial answer and Accept-Ranges. It sends no validator: no ETag and no Last-Modified in the answer, and no conditional request is read. A read names its exact version and may name the provider version of the object, which the primary target pins. Which is right?",
+      "evidence": "crates/drive-service/src/transfer.rs:803 the answer carries Content-Type, Accept-Ranges, Content-Length and Content-Range only; no ETag, Last-Modified or If-None-Match in crates/drive-service/src; crates/drive-service/src/transfer.rs:705 ReadQuery carries the version and the provider version pin; crates/drive-service/src/transfer.rs:797 the pin applies to the primary target; spec/transfer/TransferRoutes.pi:39",
+      "options": [
+        "The declaration is right: a ciphertext read answers with a validator, such as a digest or the provider version of the immutable object, and a conditional read is answered from it or refused. The service and the client gain it.",
+        "The code is right: a read already names its exact version and, where the target has one, the provider version pin, so it needs no validator. TransferRoutes.transport names the version and the provider version pin in place of validators."
+      ],
+      "answer": null,
+      "weight": "choice",
+      "declarations": [
+        "TransferRoutes"
+      ],
+      "difference": true,
+      "at": "2026-12-23T21:47:07Z",
       "fix": false,
       "fixed": ""
     }
