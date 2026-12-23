@@ -3,6 +3,7 @@ name = "drive-service"
 description = "The service of the drive: catalog publication, the ciphertext relay and the storage adapter. It never holds a key that decrypts content, names or previews."
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 

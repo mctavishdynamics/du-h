@@ -1,9 +1,15 @@
 **
 !Cargo.toml
 !Cargo.lock
+!LICENSE
 !crates
+!deploy/licenses
 !web/drive.mjs
 !web/drive.d.mts
 !web/app
+crates/*/tests
+crates/drive-daemon/src
+crates/xtask/src
 web/app/node_modules
 web/app/dist
+web/app/test

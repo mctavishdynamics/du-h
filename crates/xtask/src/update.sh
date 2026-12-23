@@ -1,0 +1,116 @@
+# `cargo xtask deploy` runs this on the server, with `sh -s` in the folder of
+# deploy/shared: $1 the folder, $2 the new version, $3 "update" or "prepare",
+# $4 "no-way-back" when a version is allowed that the old one cannot follow.
+# The new files wait in the folder .new.
+#
+# It ends with 0 when the new version runs, 1 when the version before runs
+# (or nothing was changed), and 3 when the drive is down.
+set -eu
+# A connection that ends does not stop an update in the middle.
+trap '' HUP PIPE
+
+running() { docker compose config --services | grep -vE '^(id-)?backup$'; }
+start() { docker compose up -d --quiet-pull --remove-orphans && docker compose up -d --wait --wait-timeout 150 $(running); }
+version() {
+  if grep -q '^DRIVE_VERSION=' .env; then sed "s/^DRIVE_VERSION=.*/DRIVE_VERSION=$1/" .env >.env.part
+  else { cat .env; echo "DRIVE_VERSION=$1"; } >.env.part; fi
+  chmod --reference=.env .env.part
+  mv .env.part .env
+}
+# The schema version that a service makes and the oldest one that can work
+# with it. A service from before this question knows version 1 alone.
+schema() { docker run --rm --pull never --network none --entrypoint drive-service "drive-service:$1" schema 2>/dev/null || echo "1 only"; }
+can_return() {
+  before="$(schema "$old")" after="$(schema "$new")"
+  case "$before" in
+    *only) [ "${after% *}" = 1 ] ;;
+    *) [ "${before% *}" -ge "${after#* }" ] ;;
+  esac
+}
+
+down() { # <what happened>
+  {
+    echo
+    echo "THE DRIVE IS DOWN: $1"
+    docker compose ps --all --format 'table {{.Service}}\t{{.Status}}' || true
+    echo "The last lines of the service:"
+    docker compose logs --no-log-prefix --tail 20 duh-service || true
+    echo
+    echo "Try next, in $PWD on the server:"
+    echo "  docker compose up -d                          # start it again"
+    echo "  docker compose logs --tail 100 duh-service duh-database"
+    [ -z "${2:-}" ] || echo "$2"
+  } >&2
+  exit 3
+}
+
+back() {
+  echo "the new version is not healthy; its last lines:" >&2
+  docker compose logs --no-log-prefix --tail 20 duh-service >&2 || true
+  if [ -n "$oneway" ]; then
+    down "$new did not become healthy, and $old cannot use the database any more" "$oneway"
+  fi
+  echo "going back to $old" >&2
+  if cp -p .old/* . && version "$old" && start; then
+    echo "$old runs again; the update to $new was undone" >&2
+    exit 1
+  fi
+  down "neither $new nor $old became healthy"
+}
+
+main() {
+  cd "$1"
+  new="$2" mode="$3" oneway=
+  old="$(sed -n 's/^DRIVE_VERSION=//p' .env)"
+  if [ "$mode" = prepare ]; then
+    if [ -e compose.yaml ] && [ -n "$old" ] && [ -n "$(docker compose ps -q)" ]; then
+      rm -rf .new
+      echo "a drive runs in $1 already; update it without --prepare" >&2
+      exit 1
+    fi
+    mv .new/* . && rmdir .new
+    version "$new"
+    return
+  fi
+  if [ -z "$old" ]; then
+    rm -rf .new
+    echo "no DRIVE_VERSION in $1/.env; a new server is set up with --prepare" >&2
+    exit 1
+  fi
+  if ! can_return; then
+    if [ "${4:-}" != no-way-back ]; then
+      rm -rf .new
+      echo "$new changes the database so that $old cannot use it afterwards. Nothing was changed." >&2
+      echo "To update without a way back except a restore of the backup, add --no-way-back." >&2
+      exit 1
+    fi
+    oneway="To return to $old, set DRIVE_VERSION=$old in .env and restore the database of before the update:
+  ./restore.sh - '$(date -u '+%F %T+00')'     # with the backup key on standard input"
+    echo "$oneway"
+  fi
+  rm -rf .old && mkdir .old
+  for f in compose.yaml restore.sh; do if [ -e "$f" ]; then cp -p "$f" .old/; fi; done
+  mv .new/* . && rmdir .new
+  version "$new"
+  start || back
+  rm -rf .old
+  # The version before stays for a return by hand; older ones go.
+  for image in drive-service drive-backup; do
+    docker images --format '{{.Tag}}' "$image" | grep -xE '[0-9a-f]{7,40}' | grep -vxF -e "$new" -e "$old" | while read -r t; do
+      docker rmi "$image:$t" >/dev/null || true
+    done
+  done
+  docker compose ps --format 'table {{.Service}}\t{{.Status}}'
+  # A first round needs a moment. The update is good without it, the owner
+  # is not.
+  for i in 1 2 3 4 5 6; do
+    if docker compose exec -T backup backup.sh healthy >/dev/null 2>&1 &&
+      docker compose exec -T id-backup id.sh healthy >/dev/null 2>&1; then return; fi
+    sleep 10
+  done
+  echo
+  echo "WARNING: THE DATABASE OR THE SIGN-IN HAS NO GOOD BACKUP NOW. The last lines of the backups:"
+  docker compose logs --tail 5 backup id-backup || true
+}
+# Read as a whole before it runs.
+main "$@"

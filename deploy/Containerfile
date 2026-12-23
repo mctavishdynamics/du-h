@@ -2,32 +2,65 @@
 # anything and needs none to start.
 #
 #   docker build -f deploy/Containerfile -t drive-service .
+#
+# The base images are named by their content, so a build gives the same
+# system each time. A new one renews every step below it, also the packages.
+# Images as of 2026-12-23; `cargo xtask update-images` looks for newer ones.
 
-FROM docker.io/library/rust:1.100-bookworm AS build
-WORKDIR /src
+FROM docker.io/library/rust:1.100.1-bookworm@sha256:ee8a3230f0354f37138a93947f3e75893448215e160623e125340aa2da114b1d AS rust
+# The toolchain of this image, whatever rust-toolchain.toml would fetch.
+ENV RUSTUP_TOOLCHAIN=1.100.1
 RUN rustup target add wasm32-unknown-unknown
+
+# Lists the licences of the libraries.
+FROM rust AS about
+RUN cargo install --locked --root /about cargo-about@0.9.3 --features cli
+
+FROM rust AS build
+WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY crates crates
-RUN cargo build --release --locked -p drive-service -p drive-recover \
- && cargo build --release --locked -p drive-web --target wasm32-unknown-unknown
+COPY deploy/licenses /licenses
+COPY --from=about /about/bin/cargo-about /usr/local/bin/
+# The context leaves out programs that the image does not have. The workspace
+# still wants to see them.
+#
+# Libraries stay compiled between builds. The own crates are always compiled
+# again: Cargo compares times, and the files of an older commit look old.
+RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,target=/src/target,sharing=locked \
+    mkdir -p crates/drive-daemon/src/bin crates/xtask/src /out \
+ && echo 'fn main() {}' | tee crates/drive-daemon/src/bin/drive.rs >crates/xtask/src/main.rs \
+ && find crates -type f -exec touch {} + \
+ && cargo build --release --locked -p drive-service -p drive-recover \
+ && cargo build --release --locked -p drive-web --target wasm32-unknown-unknown \
+ && cp target/release/drive-service target/release/drive-recover target/wasm32-unknown-unknown/release/drive_web.wasm /out/ \
+ && cargo fetch --locked \
+ && cargo about -L error generate --offline --workspace -c /licenses/about.toml -o /out/rust.txt /licenses/about.hbs
 
-FROM docker.io/library/node:26-bookworm-slim AS web
+FROM docker.io/library/node:26-bookworm-slim@sha256:91800df00693b328158b9ed5ed77eb28d63afdba500fed37789eed57dc17e214 AS web
 WORKDIR /src/web/app
 COPY web/app/package.json web/app/package-lock.json ./
 # No package runs a script of its own.
 RUN npm ci --ignore-scripts --no-audit --no-fund
 COPY web/drive.mjs web/drive.d.mts /src/web/
 COPY web/app /src/web/app
-COPY --from=build /src/target/wasm32-unknown-unknown/release/drive_web.wasm /src/web/drive_web.wasm
+COPY --from=build /out/drive_web.wasm /src/web/drive_web.wasm
 RUN npm run build
+COPY deploy/licenses/web.mjs /licenses/
+RUN node /licenses/web.mjs /src/web/app >/licenses/web.txt
 
-FROM docker.io/library/debian:bookworm-slim
+FROM docker.io/library/debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl \
  && rm -rf /var/lib/apt/lists/* \
  && useradd --uid 10001 --no-create-home --home-dir /nonexistent drive \
  && install -d -o drive -g drive /var/lib/drive/objects
-COPY --from=build /src/target/release/drive-service /src/target/release/drive-recover /usr/local/bin/
+COPY --from=build /out/drive-service /out/drive-recover /usr/local/bin/
 COPY --from=web /src/web/app/dist /usr/share/drive/web
+COPY LICENSE /usr/share/doc/drive/LICENSE
+COPY --from=build /out/rust.txt /tmp/rust.txt
+COPY --from=web /licenses/web.txt /tmp/web.txt
+RUN cat /tmp/rust.txt /tmp/web.txt >/usr/share/doc/drive/THIRD-PARTY.txt && rm /tmp/rust.txt /tmp/web.txt
 USER drive
 EXPOSE 8080
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s CMD curl -fsS http://127.0.0.1:8080/healthz

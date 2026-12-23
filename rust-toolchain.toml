@@ -1,0 +1,6 @@
+# The compiler of every build, also that of the image: deploy/Containerfile
+# names the same number, and a test of xtask compares them.
+[toolchain]
+channel = "1.100.1"
+components = ["clippy", "rustfmt"]
+targets = ["wasm32-unknown-unknown"]

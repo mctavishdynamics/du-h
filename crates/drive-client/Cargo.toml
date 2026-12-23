@@ -3,6 +3,7 @@ name = "drive-client"
 description = "The client core shared by every client: vault creation, catalog changes, upload staging and the device state, with no platform input or output."
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
