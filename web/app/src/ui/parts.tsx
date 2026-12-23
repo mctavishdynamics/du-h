@@ -95,6 +95,20 @@ export function FileButton(p: { label: string; accept?: string; primary?: boolea
   );
 }
 
+/** The same for many files, or for a folder with all its files. */
+export function FilesButton(p: { label: string; primary?: boolean; folder?: boolean; onFiles: (f: File[]) => void }) {
+  return (
+    <label class="btn file" classList={{ primary: p.primary }}>
+      {p.label}
+      <input type="file" class="sr" multiple {...(p.folder ? { webkitdirectory: true } : {})} onChange={(e) => {
+        const f = [...(e.currentTarget.files ?? [])];
+        e.currentTarget.value = "";
+        if (f.length) p.onFiles(f);
+      }} />
+    </label>
+  );
+}
+
 /** A passphrase, which the owner may look at while typing. */
 export function Secret(p: { label: string; value: string; onInput: (v: string) => void; autocomplete: string; error?: string; autofocus?: boolean }) {
   const id = createUniqueId();

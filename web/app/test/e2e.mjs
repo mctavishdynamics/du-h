@@ -5,25 +5,13 @@
 // SHOTS=<folder> also saves screenshots of the surfaces.
 
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import puppeteer from "puppeteer-core";
+import {
+  browser, button, choose, downloads, field, files, go, gone, menu, offered, pattern, pick, press, problems, row, see, shot, shots,
+  signIn, sleep, step, until, url, work,
+} from "./lib.mjs";
 
-const [url, work] = process.argv.slice(2);
-const shots = process.env.SHOTS;
-const files = join(work, "files");
-const downloads = join(work, "downloads");
-for (const d of [files, downloads, shots].filter(Boolean)) mkdirSync(d, { recursive: true });
-
-function pattern(length, marker) {
-  const out = Buffer.alloc(length);
-  let x = 7;
-  for (let i = 0; i < length; i++) {
-    x = (Math.imul(x, 1103515245) + 12345) >>> 0;
-    out[i] = i % 64 < marker.length ? marker.charCodeAt(i % 64) : x >>> 16;
-  }
-  return out;
-}
 const big = pattern(20 * 1024 * 1024 + 777, "E2E-PLAINTEXT");
 writeFileSync(join(files, "big.bin"), big);
 writeFileSync(join(files, "report.txt"), "E2E-PLAINTEXT first report\n");
@@ -33,105 +21,6 @@ ff("-f", "lavfi", "-i", "testsrc=size=480x270:rate=24", "-t", "6", "-c:v", "libv
 
 // Firefox cannot decode this one, so only the streaming copy plays.
 ff("-f", "lavfi", "-i", "testsrc=size=1920x1080:rate=24", "-t", "20", "-vf", "noise=alls=40:allf=t+u", "-c:v", "mpeg4", "-b:v", "8M", join(files, "tour.mkv"));
-
-const problems = [];
-const started = Date.now();
-const step = (t) => console.log(`${((Date.now() - started) / 1000).toFixed(1).padStart(5)} s  ${t}`);
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-
-async function browser(name, prefs = {}) {
-  const b = await puppeteer.launch({
-    browser: "firefox",
-    executablePath: "/usr/bin/firefox",
-    headless: true,
-    userDataDir: join(work, `profile-${name}`),
-    defaultViewport: { width: 1280, height: 800 },
-    extraPrefsFirefox: {
-      "browser.download.folderList": 2,
-      "browser.download.dir": downloads,
-      "browser.download.useDownloadDir": true,
-      "browser.download.always_ask_before_handling_new_types": false,
-      "media.autoplay.default": 0,
-      "media.autoplay.blocking_policy": 0,
-      "dom.disable_beforeunload": true,
-      ...prefs,
-    },
-  });
-  const p = (await b.pages())[0] ?? (await b.newPage());
-  p.on("console", (m) => {
-    if (m.type() === "error" || /Content-Security-Policy/i.test(m.text())) problems.push(`${name}: ${m.text()}`);
-  });
-  // Firefox writes this when it gives up a video that it cannot decode,
-  // which the steps do on purpose; the worker answered and saw a cancel.
-  const givenUp = /^Failed to load ‘’\. A ServiceWorker intercepted/;
-  p.on("pageerror", (e) => givenUp.test(e.message) || problems.push(`${name}: ${e.message}`));
-  await p.evaluateOnNewDocument(() => addEventListener("unhandledrejection", (e) => console.error(`unhandled: ${e.reason?.op}`)));
-  p.setDefaultTimeout(15000);
-  return { b, p };
-}
-
-/** Waits for an element by role and name, as assistive technology sees it. */
-const button = (p, name) => p.waitForSelector(`::-p-xpath(//button[normalize-space()=${JSON.stringify(name)} or @aria-label=${JSON.stringify(name)}])`, { visible: true });
-const press = async (p, name) => {
-  const b = await button(p, name);
-  await p.waitForFunction((x) => !x.disabled, {}, b);
-  await b.click();
-};
-/** A place in the sidebar, whatever its count says. */
-const go = async (p, name) => {
-  const h = await p.waitForSelector(`::-p-xpath(//nav[@aria-label="Vault"]//button[starts-with(@aria-label, ${JSON.stringify(name)}) or normalize-space()=${JSON.stringify(name)}])`, { visible: true });
-  await h.click();
-};
-const see = (p, text) => p.waitForFunction((t) => document.body.innerText.includes(t), {}, text);
-const gone = (p, text) => p.waitForFunction((t) => !document.body.innerText.includes(t), {}, text);
-const field = async (p, label, text) => {
-  const h = await p.waitForSelector(`::-p-xpath(//label[starts-with(normalize-space(), ${JSON.stringify(label)})]//input | //input[@id=//label[starts-with(normalize-space(), ${JSON.stringify(label)})]/@for])`, { visible: true });
-  await h.focus();
-  await h.evaluate((e) => e.select());
-  await h.type(text);
-};
-const shot = async (p, name) => shots && (await p.screenshot({ path: join(shots, `${name}.png`) }));
-const row = (p, name) => p.waitForSelector(`::-p-xpath(//*[@role="option"][contains(@aria-label, ${JSON.stringify(name)})])`, { visible: true });
-/** Clicks a row once no dialog covers the page. A list that arrives draws
- * its rows anew; the click then goes to the new row, as a person's would. */
-const pick = async (p, name, options) => {
-  for (let tries = 3; ; tries--) {
-    const h = await row(p, name);
-    await p.waitForFunction(() => !document.querySelector(".dialog") && getComputedStyle(document.body).pointerEvents !== "none");
-    try {
-      return await h.click(options);
-    } catch (e) {
-      if (tries === 1 || !/detached/.test(e.message)) throw e;
-    }
-  }
-};
-const choose = async (p, names) => {
-  const h = await p.waitForSelector('input[type="file"][multiple]');
-  await h.uploadFile(...names.map((n) => join(files, n)));
-};
-async function menu(p, name, item) {
-  await press(p, name);
-  const h = await p.waitForSelector(`::-p-xpath(//*[@role="menuitem"][normalize-space()=${JSON.stringify(item)}])`, { visible: true });
-  await h.click();
-}
-/** Whether a person sees an item of a menu: it is on top, in the window. */
-const offered = (p, item) =>
-  p.evaluate((t) => [...document.querySelectorAll('[role="menuitem"]')].some((e) => {
-    const r = e.getBoundingClientRect();
-    return e.innerText.trim() === t && r.width > 0 && e.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
-  }), item);
-async function until(what, f, ms = 30000) {
-  for (const end = Date.now() + ms; Date.now() < end; await sleep(100)) {
-    const r = await f();
-    if (r) return r;
-  }
-  throw new Error(`timed out: ${what}`);
-}
-
-async function signIn(p) {
-  await p.goto(url);
-  await press(p, "Sign in");
-}
 
 const PASS = "correct horse battery";
 const one = await browser("one");
@@ -523,6 +412,8 @@ try {
   await go(p, "Holiday");
   await choose(p, ["tour.mkv"]);
   await pick(p, "tour.mkv", { count: 2 });
+  // The other computer makes the poster; the open panel shows it by itself.
+  await until("the poster without another click", () => p.$(".show img"), 60000);
   await until("the streaming copy", async () => {
     await press(p, "Play");
     await p.waitForFunction(() => /Playing the streaming copy|cannot decode/.test(document.querySelector(".panel").innerText));

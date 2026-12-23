@@ -1,0 +1,81 @@
+//! More steps of the browser client in a real Firefox, beside those of
+//! `web_app`: each test is a script in `web/app/test` with a service of its
+//! own, so that they run side by side. Needs what `web_app` needs.
+
+mod common;
+
+use std::path::Path;
+use std::process::Command;
+
+use common::*;
+
+/// Runs a script. With `relayed`, the browser reaches the service through a
+/// relay in the script, which can hold, slow down and refuse requests.
+fn run(script: &str, relayed: bool) {
+    let app = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../web/app");
+    let dist = app.join("dist");
+    if !dist.join("index.html").exists() || !app.join("node_modules/puppeteer-core").exists() {
+        eprintln!("skipped: web/app is not built");
+        return;
+    }
+    if !Path::new("/usr/bin/firefox").exists() {
+        eprintln!("skipped: Firefox is missing");
+        return;
+    }
+    let page = if relayed {
+        format!("http://127.0.0.1:{}", free_port())
+    } else {
+        "{url}".into()
+    };
+    let web = format!(
+        "[web]\nroot = \"{}\"\npublic_url = \"{page}\"\nclient_id = \"drive-web\"\nclient_secret = \"web secret\"\n",
+        dist.canonicalize().unwrap().display()
+    );
+    let Some(w) = World::configured("", &format!("\n{web}")) else {
+        eprintln!("skipped: DRIVE_TEST_DATABASE_URL is not set");
+        return;
+    };
+    let out = Command::new("node")
+        .arg(app.join("test").join(script))
+        .arg(page.replace("{url}", &w.service.url))
+        .arg(w.dir.path())
+        .env("SERVICE", &w.service.url)
+        .env("TARGET", &w.target)
+        .output()
+        .unwrap();
+    println!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(out.status.success(), "{script} failed, see above");
+    assert!(
+        !contains(&every_stored_byte(&w.target), b"WEB-PLAINTEXT"),
+        "the storage holds plaintext"
+    );
+}
+
+#[test]
+fn uploads_are_never_lost_without_a_word() {
+    run("transfers.mjs", false);
+}
+
+#[test]
+fn the_only_key_stays_and_damage_is_told_from_a_lost_connection() {
+    run("safety.mjs", true);
+}
+
+#[test]
+fn a_slow_and_a_silent_connection_end_no_transfer() {
+    run("slow.mjs", true);
+}
+
+#[test]
+fn what_an_earlier_version_kept_still_works() {
+    run("earlier.mjs", false);
+}
+
+#[test]
+fn many_small_files_leave_the_page_free() {
+    run("many.mjs", false);
+}

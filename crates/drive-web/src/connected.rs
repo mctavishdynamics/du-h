@@ -10,6 +10,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use std::time::Duration;
 
+use base64::Engine;
 use drive_archive::archive::Archive;
 use drive_archive::catalog::{NodeKind, VersionEntry};
 use drive_archive::crypto::{self, Identity};
@@ -31,11 +32,14 @@ use drive_remote::{media_job, Backoff, RemoteStore, VaultStore};
 use serde_json::{json, Value};
 use zeroize::Zeroizing;
 
-use crate::{number, opt_text, text, Result};
+use crate::{number, opt_text, text, Result, B64};
 
 /// The plaintext segment size of a browser upload. A browser holds a few
 /// segments in memory at once, so it uses smaller ones than the desktop.
 pub const SEGMENT_BYTES: usize = 8 << 20;
+
+/// The longest note that the page keeps with `sealNotes`.
+const NOTE_LIMIT: usize = 64 << 10;
 
 /// Where the service is and the account session that requests carry.
 #[derive(Clone)]
@@ -413,6 +417,33 @@ pub fn dispatch(
                                "r": status_text(s.state.status) });
             *output = crypto::seal(mark.to_string().as_bytes(), &[&s.keys.catalog.recipient()]);
             json!({ "head": n })
+        }
+        // Small texts that the page keeps beside the device, such as which
+        // files wait for an upload. Only this device can read them.
+        "sealNotes" => {
+            let to = s.keys.catalog.recipient();
+            let sealed: Vec<String> = req["notes"]
+                .as_array()
+                .ok_or_else(|| ArchiveError::invalid("the request needs a list of notes"))?
+                .iter()
+                .map(|n| B64.encode(crypto::seal(n.to_string().as_bytes(), &[&to])))
+                .collect();
+            json!({ "sealed": sealed })
+        }
+        // A note that this device cannot read is null: the others still open.
+        "openNotes" => {
+            let open = |v: &Value| -> Option<Value> {
+                let sealed = B64.decode(v.as_str()?).ok()?;
+                let plain = crypto::open(&sealed, &[&s.keys.catalog], NOTE_LIMIT).ok()?;
+                serde_json::from_slice(&plain).ok()
+            };
+            let notes: Vec<Option<Value>> = req["sealed"]
+                .as_array()
+                .ok_or_else(|| ArchiveError::invalid("the request needs a list of notes"))?
+                .iter()
+                .map(open)
+                .collect();
+            json!({ "notes": notes })
         }
         // -- uploads --------------------------------------------------------------
         "uploadStart" => {

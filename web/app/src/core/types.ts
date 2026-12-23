@@ -88,6 +88,8 @@ export type ToWorker =
   | { t: "pause" | "cancel"; job: string }
   | { t: "resume"; job: string; collision?: Collision }
   | { t: "limit"; bytesPerSecond: number }
+  /** The service answers again: what waits for it tries at once. */
+  | { t: "nudge" }
   | { t: "segment"; id: number; item: string; version: string; index: number; copy?: boolean }
   | { t: "copyPlan"; id: number; item: string; version: string }
   | { t: "sidecar"; id: number; item: string; version: string; role: string }
@@ -96,7 +98,14 @@ export type ToWorker =
 
 export type FromWorker =
   | { t: "ready" }
+  /** The core could not be loaded. */
+  | { t: "dead" }
   | { t: "answer"; id: number; ok?: any; data?: Uint8Array; error?: { kind: string; message: string } }
   | { t: "job"; job: Job }
-  | { t: "saved"; job: string; data: Uint8Array | null; name: string; size: number; mtimeMs: number }
+  /** What a later page needs to go on, or null when nothing is left. */
+  | { t: "saved"; job: string; data: Uint8Array | null }
+  /** A request about the vault left, or its wait ended. */
+  | { t: "asked"; open: 1 | -1 }
+  /** This browser made the previews of a version. */
+  | { t: "previews"; version: string }
   | { t: "changed" };

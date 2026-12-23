@@ -2,12 +2,13 @@
 // upload with preflight, and the preview panel.
 
 import { createEffect, createMemo, createSignal, For, on, onCleanup, onMount, Show } from "solid-js";
-import type { Collision, Entry } from "../core/types";
+import type { Entry } from "../core/types";
+import { dropped, picked } from "./intake";
 import { coarse, covering, evidence, Icon, IconButton, Menu, State, roomy, Strip, worst, Dialog, type Choice } from "./parts";
 import { Panel, Versions } from "./Panel";
 import {
-  attempt, change, core, download, edit, edited, enqueue, epoch, facts, folder, folderError, folderId, jobs, key, loadFolder,
-  loadingFolder, offline, onLock, openFolder, say, setPreviewed, title, vault, wantFacts, type Incoming,
+  attempt, change, core, download, edit, edited, epoch, facts, folder, folderError, folderId, jobs, key, loadFolder,
+  loadingFolder, offline, onLock, openFolder, remade, say, setPreviewed, title, vault, visits, wantFacts,
 } from "./store";
 import { plain, plural, size, time } from "./format";
 
@@ -20,12 +21,12 @@ onLock(() => {
 });
 
 /** A preview picture, asked for while its item is in view only. */
-export function Picture(p: { entry: Entry; role: string; class?: string; onState?: (s: string) => void }) {
+export function Picture(p: { entry: Entry; role: string; class?: string; again?: number; onState?: (s: string) => void }) {
   const id = createMemo(() => `${p.entry.version}/${p.role}`);
   const [url, setUrl] = createSignal(pictures.get(id()) ?? "");
   createEffect(
     // A preview may be made after its file shows: a change asks again.
-    on([id, epoch], ([k]) => {
+    on([id, epoch, () => remade[p.entry.version ?? ""], () => p.again], ([k]) => {
       const have = pictures.get(k);
       setUrl(have ?? "");
       if (have) return p.onState?.("ready");
@@ -147,91 +148,8 @@ export function FolderPicker(p: { title: string; button: string; exclude: string
   );
 }
 
-interface Clash {
-  name: string;
-  state: "identical" | "similar";
-  existing: { id: string; name: string; kind: string };
-  incoming?: File;
-}
-
-/** One collision at a time; nothing is chosen by default. */
-function CollisionDialog(p: { clash: Clash; left: number; onChoice: (c: "skip" | Collision, all: boolean) => void; onCancel: () => void }) {
-  const [all, setAll] = createSignal(false);
-  const folderThere = () => p.clash.existing.kind === "folder";
-  const known = () => {
-    const e = folder()?.entries.find((x) => x.id === p.clash.existing.id);
-    return e && facts[key(e)];
-  };
-  return (
-    <Dialog title={p.clash.state === "identical" ? "This name is taken" : "These names look alike"} onClose={p.onCancel} alert>
-      <dl class="facts">
-        <dt>In the vault</dt>
-        <dd>
-          {p.clash.existing.name}
-          <Show when={known()?.size !== undefined}>
-            <span class="dim">, {size(known()!.size)}, {time(known()!.mtimeMs)}</span>
-          </Show>
-        </dd>
-        <dt>Incoming</dt>
-        <dd>
-          {p.clash.name}
-          <Show when={p.clash.incoming}>
-            <span class="dim">, {size(p.clash.incoming!.size)}, {time(p.clash.incoming!.lastModified)}</span>
-          </Show>
-        </dd>
-      </dl>
-      <Show when={p.clash.state !== "identical"}>
-        <p class="dim">The names differ only in case or in how accents are written. Some systems cannot keep both in one folder.</p>
-      </Show>
-      <Show when={p.left > 0}>
-        <label class="check">
-          <input type="checkbox" checked={all()} onChange={(e) => setAll(e.currentTarget.checked)} />
-          <span>Do the same for {plural(p.left, "more collision")}</span>
-        </label>
-      </Show>
-      <footer>
-        <button class="btn" onClick={() => p.onChoice("skip", all())}>Skip</button>
-        <button class="btn" onClick={() => p.onChoice("keepBoth", all())}>Keep both</button>
-        <Show when={!folderThere()}>
-          <button class="btn" onClick={() => p.onChoice("newVersion", all())}>Add as new version</button>
-        </Show>
-      </footer>
-    </Dialog>
-  );
-}
-
-// -- upload ----------------------------------------------------------------------------------
-
-async function readEntry(e: FileSystemEntry, path: string[], files: Incoming[], dirs: string[][], bad: string[]) {
-  if (e.isFile) {
-    await new Promise<void>((done) =>
-      (e as FileSystemFileEntry).file(
-        (file) => (files.push({ file, path }), done()),
-        () => (bad.push([...path, e.name].join("/")), done()),
-      ),
-    );
-    return;
-  }
-  const own = [...path, e.name];
-  dirs.push(own);
-  const reader = (e as FileSystemDirectoryEntry).createReader();
-  for (;;) {
-    const some = await new Promise<FileSystemEntry[]>((done) => reader.readEntries(done, () => (bad.push(own.join("/")), done([]))));
-    if (!some.length) return;
-    for (const x of some) await readEntry(x, own, files, dirs, bad);
-  }
-}
-
-interface Refusal {
-  invalid: { name: string; reason: string }[];
-  unreadable: string[];
-  duplicates: string[];
-}
-
 export function Files(p: { onMenu: () => void }) {
   const [selected, setSelected] = createSignal<Set<string>>(new Set<string>());
-  const [focus, setFocus] = createSignal(0);
-  const [anchor, setAnchor] = createSignal(0);
   const [grid, setGrid] = createSignal(localStorage.getItem("view") === "grid");
   const [panel, setPanel] = createSignal(false);
   const [query, setQuery] = createSignal("");
@@ -243,10 +161,9 @@ export function Files(p: { onMenu: () => void }) {
   const [naming, setNaming] = createSignal<"folder" | Entry | null>(null);
   const [moving, setMoving] = createSignal<string[] | null>(null);
   const [versions, setVersions] = createSignal<Entry | null>(null);
-  const [clash, setClash] = createSignal<{ clash: Clash; left: number; done: (c: "skip" | Collision | "cancel", all: boolean) => void } | null>(null);
-  const [refusal, setRefusal] = createSignal<Refusal | null>(null);
   const [context, setContext] = createSignal<{ x: number; y: number } | null>(null);
-  const [dropping, setDropping] = createSignal(false);
+  /** The folder that a drag points at, by its id, or null without a drag. */
+  const [dropping, setDropping] = createSignal<{ id: string; name: string; moves: boolean } | null>(null);
   const [top, setTop] = createSignal(0);
   const [box, setBox] = createSignal({ w: 800, h: 600 });
   let content!: HTMLDivElement;
@@ -269,12 +186,28 @@ export function Files(p: { onMenu: () => void }) {
       return down ? -o : o;
     });
   });
+  /** A place in the list belongs to its item: sorting and changes by other
+   *  devices move it along. When the item is gone, its row stays the place. */
+  const place = () => {
+    const [at, setAt] = createSignal<{ id?: string; row: number }>({ row: 0 });
+    const index = createMemo(() => {
+      const a = at();
+      const list = entries();
+      const i = a.id ? list.findIndex((e) => e.id === a.id) : -1;
+      if (i >= 0) a.row = i;
+      return i >= 0 ? i : Math.max(0, Math.min(a.row, list.length - 1));
+    });
+    return [index, (row: number) => setAt({ id: entries()[row]?.id, row })] as const;
+  };
+  const [focus, setFocus] = place();
+  const [anchor, setAnchor] = place();
   /** An empty folder has its own upload button, the only primary one. */
   const bare = () => writable() && !!folder() && !entries().length && !found() && !filter();
-  const picked = () => entries().filter((e) => selected().has(e.id));
-  const one = () => (picked().length === 1 ? picked()[0] : null);
+  const chosen = () => entries().filter((e) => selected().has(e.id));
+  const one = () => (chosen().length === 1 ? chosen()[0] : null);
 
-  createEffect(on(folderId, () => {
+  // Opening the folder that is open already leaves the search, too.
+  createEffect(on([folderId, visits], () => {
     setSelected(new Set<string>());
     setFocus(0);
     setAnchor(0);
@@ -413,89 +346,13 @@ export function Files(p: { onMenu: () => void }) {
     );
   };
   const move = (ids: string[], to: string) => {
-    if (to === folderId() && !found()) return;
+    // A slip while clicking drags a folder onto itself.
+    if ((to === folderId() && !found()) || ids.includes(to)) return;
     setSelected(new Set<string>());
     void edit(without(ids, to), () => core.call("moveItem", { ids, folder: to })).then((ok) => ok && say(`Moved ${plural(ids.length, "item")}.`));
   };
 
-  async function upload(files: Incoming[], dirs: string[][], bad: string[], into = folderId()) {
-    // Folders first, so that empty ones are kept and names are checked
-    // before anything is sent.
-    const invalid: Refusal["invalid"] = [];
-    const duplicates: string[] = [];
-    const made = new Map<string, string | null>([["", into]]);
-    const all = new Map<string, string[]>();
-    for (const d of [...dirs, ...files.map((f) => f.path)])
-      for (let i = 1; i <= d.length; i++) all.set(d.slice(0, i).join("/"), d.slice(0, i));
-    try {
-      for (const d of [...all.values()].sort((a, b) => a.length - b.length)) {
-        const parent = made.get(d.slice(0, -1).join("/"));
-        const path = d.join("/");
-        if (!parent) {
-          made.set(path, null);
-          continue;
-        }
-        const name = d.at(-1)!;
-        const { names } = await core.call("preflight", { id: parent, names: [name] });
-        const n = names[0];
-        if (n.state === "ok") made.set(path, (await core.call("newFolder", { id: parent, name })).id);
-        else if (n.state === "invalid") {
-          invalid.push({ name: path, reason: n.reason });
-          made.set(path, null);
-        } else if (n.existing.kind === "folder" && n.state === "identical") made.set(path, n.existing.id);
-        else {
-          invalid.push({ name: path, reason: `${n.existing.name} is in the way` });
-          made.set(path, null);
-        }
-      }
-      const batchId = crypto.randomUUID();
-      const groups = new Map<string, Incoming[]>();
-      for (const f of files) groups.set(f.path.join("/"), [...(groups.get(f.path.join("/")) ?? []), f]);
-      const ready: { f: Incoming; target: string }[] = [];
-      const clashes: { f: Incoming; target: string; clash: Clash }[] = [];
-      for (const [path, group] of groups) {
-        const target = made.get(path);
-        if (!target) continue;
-        const { names } = await core.call("preflight", { id: target, names: group.map((g) => g.file.name) });
-        names.forEach((n: any, i: number) => {
-          const f = group[i];
-          if (n.state === "ok") ready.push({ f, target });
-          else if (n.state === "invalid") invalid.push({ name: [...f.path, n.name].join("/"), reason: n.reason });
-          else if (n.state === "duplicate") duplicates.push([...f.path, n.name].join("/"));
-          else clashes.push({ f, target, clash: { ...n, incoming: f.file } });
-        });
-      }
-      const chosen: { f: Incoming; target: string; c: Collision }[] = [];
-      let always: "skip" | Collision | null = null;
-      for (let i = 0; i < clashes.length; i++) {
-        const x = clashes[i];
-        let c: "skip" | Collision | null = always;
-        if (c === "newVersion" && x.clash.existing.kind === "folder") c = null;
-        if (!c) {
-          const a: { c: "skip" | Collision | "cancel"; all: boolean } = await new Promise((done) =>
-            setClash({ clash: x.clash, left: clashes.length - i - 1, done: (c, all) => done({ c, all }) }),
-          );
-          setClash(null);
-          if (a.c === "cancel") return;
-          c = a.c;
-          if (a.all) always = c;
-        }
-        if (c !== "skip") chosen.push({ f: x.f, target: x.target, c });
-      }
-      for (const r of ready) enqueue(r.f.file, r.target, "ask", batchId);
-      for (const r of chosen) enqueue(r.f.file, r.target, r.c, batchId);
-      if (all.size) await change("refresh", {});
-    } catch (e) {
-      say(plain(e));
-    } finally {
-      if (invalid.length || bad.length || duplicates.length) setRefusal({ invalid, unreadable: bad, duplicates });
-    }
-  }
-
-  const fromInput = (list: FileList | null) => {
-    const files = [...(list ?? [])].map((file) => ({ file, path: file.webkitRelativePath.split("/").slice(0, -1).filter(Boolean) }));
-    if (files.length) void upload(files, [], []);
-  };
+  const fromInput = (list: FileList | null) => void picked(list, folderId());
 
   // -- selection and keyboard ----------------------------------------------------------
   const range = (a: number, b: number) => new Set(entries().slice(Math.min(a, b), Math.max(a, b) + 1).map((e) => e.id));
@@ -542,7 +399,7 @@ export function Files(p: { onMenu: () => void }) {
       return;
     }
     const at = entries()[focus()];
-    const list = picked().length ? picked() : at ? [at] : [];
+    const list = chosen().length ? chosen() : at ? [at] : [];
     if (e.key === "Enter" && at) open(at);
     else if (e.key === " " && at) {
       setSelected(new Set([at.id]));
@@ -562,7 +419,7 @@ export function Files(p: { onMenu: () => void }) {
   };
 
   const act = (id: string) => {
-    const list = picked();
+    const list = chosen();
     const e = list[0];
     if (!e) return;
     if (id === "open") open(e);
@@ -574,7 +431,7 @@ export function Files(p: { onMenu: () => void }) {
     else if (id === "reveal") void openFolder(e.parent!);
   };
   const choices = (): Choice[] => {
-    const list = picked();
+    const list = chosen();
     const out: Choice[] = [];
     if (list.length === 1) out.push({ id: "open", label: list[0].kind === "folder" ? "Open" : "Preview" });
     if (found() && list.length === 1) out.push({ id: "reveal", label: "Show in folder" });
@@ -587,23 +444,35 @@ export function Files(p: { onMenu: () => void }) {
     return out;
   };
 
-  const drop = async (e: DragEvent, into?: string) => {
+  // -- dropping: on a folder row, or anywhere else into the open folder ---------------
+  const ITEMS = "application/x-drive-items";
+  /** What a drag in this page moves; a page may not read it from the event
+   *  before the drop. */
+  let dragged: string[] = [];
+  const over = (e: DragEvent, row?: Entry) => {
+    const types = e.dataTransfer?.types ?? [];
+    const moves = types.includes(ITEMS);
+    // The nearest place that takes the drop says so; a file never does.
+    if (e.defaultPrevented || !(moves ? row : types.includes("Files")) || !writable()) return;
+    if (moves && dragged.includes(row!.id)) return void setDropping(null);
     e.preventDefault();
-    e.stopPropagation();
-    setDropping(false);
-    const inner = e.dataTransfer?.getData("application/x-drive-items");
+    e.dataTransfer!.dropEffect = moves ? "move" : "copy";
+    const to = row ?? { id: folderId(), name: folder()?.path.at(-1)?.name ?? title() };
+    if (dropping()?.id !== to.id) setDropping({ id: to.id, name: to.name, moves });
+  };
+  const drop = (e: DragEvent, into?: string) => {
+    if (e.defaultPrevented) return;
+    e.preventDefault();
+    setDropping(null);
+    const inner = e.dataTransfer?.getData(ITEMS);
     if (inner) {
       if (into) move(JSON.parse(inner), into);
       return;
     }
+    const items = [...(e.dataTransfer?.items ?? [])];
+    if (!items.some((i) => i.kind === "file")) return;
     if (!writable()) return void say(offline() ? "The service is unreachable." : "This device may not add files.");
-    // The entries are gone after the first pause, so they are taken now.
-    const items = [...(e.dataTransfer?.items ?? [])].filter((i) => i.kind === "file").map((i) => i.webkitGetAsEntry());
-    const files: Incoming[] = [];
-    const dirs: string[][] = [];
-    const bad: string[] = [];
-    for (const x of items) if (x) await readEntry(x, [], files, dirs, bad);
-    await upload(files, dirs, bad, into);
+    void dropped(items, into ?? folderId());
   };
 
   const label = (e: Entry) => {
@@ -636,18 +505,15 @@ export function Files(p: { onMenu: () => void }) {
       queueMicrotask(() => setContext({ x: x.clientX, y: x.clientY }));
     },
     onDragStart: (x: DragEvent) => {
-      const ids = selected().has(e.id) ? [...selected()] : [e.id];
+      const ids = (dragged = selected().has(e.id) ? [...selected()] : [e.id]);
       x.dataTransfer!.setData("application/x-drive-items", JSON.stringify(ids));
       x.dataTransfer!.effectAllowed = "move";
     },
     onDragOver: (x: DragEvent) => {
-      if (e.kind === "folder") {
-        x.preventDefault();
-        x.stopPropagation();
-      }
+      if (e.kind === "folder") over(x, e);
     },
     onDrop: (x: DragEvent) => {
-      if (e.kind === "folder") void drop(x, e.id);
+      if (e.kind === "folder") drop(x, e.id);
     },
   });
 
@@ -681,7 +547,13 @@ export function Files(p: { onMenu: () => void }) {
   );
 
   return (
-    <>
+    <div
+      class="files"
+      onDragOver={(e) => over(e)}
+      onDragLeave={(e) => !e.currentTarget.contains(e.relatedTarget as Node | null) && setDropping(null)}
+      onDragEnd={() => setDropping(null)}
+      onDrop={(e) => drop(e)}
+    >
       <h1 class="sr">{folder()?.path.at(-1)?.name ?? title()}</h1>
       <div class="bar tools">
         <IconButton class="menubtn" icon="menu" label="Vault menu" onClick={p.onMenu} />
@@ -696,9 +568,9 @@ export function Files(p: { onMenu: () => void }) {
             )}
           </For>
         </nav>
-        <Show when={picked().length}>
+        <Show when={chosen().length}>
           <Menu label="Actions for the selection" items={choices()} onSelect={act} trigger={(t) => (
-            <button {...t} class="btn">{picked().length === 1 ? "Actions" : `${picked().length} selected`}</button>
+            <button {...t} class="btn">{chosen().length === 1 ? "Actions" : `${chosen().length} selected`}</button>
           )} />
         </Show>
         <Menu
@@ -742,10 +614,12 @@ export function Files(p: { onMenu: () => void }) {
         </div>
       </Show>
       <div class="body">
+        <Show when={dropping()}>
+          {(to) => <div class="drop-hint"><span class="cut">{to().moves ? "Move" : "Drop to upload"} into {to().name}</span></div>}
+        </Show>
         <div
           ref={content}
           class="content"
-          classList={{ drop: dropping() }}
           tabindex="0"
           role="listbox"
           aria-multiselectable="true"
@@ -755,14 +629,6 @@ export function Files(p: { onMenu: () => void }) {
           onScroll={() => setTop(content.scrollTop)}
           onKeyDown={keydown}
           onClick={(e) => e.target === content && setSelected(new Set<string>())}
-          onDragOver={(e) => {
-            if (e.dataTransfer?.types.includes("Files")) {
-              e.preventDefault();
-              setDropping(true);
-            }
-          }}
-          onDragLeave={(e) => !content.contains(e.relatedTarget as Node) && setDropping(false)}
-          onDrop={(e) => void drop(e)}
         >
           <Show when={!folderError()} fallback={
             <State>
@@ -799,7 +665,7 @@ export function Files(p: { onMenu: () => void }) {
                       {(id) => {
                         const s = rowOf(id);
                         return (
-                        <div {...common(s.entry, s.index)} class="tile" classList={{ focus: focus() === s.index, saving: s.entry.saving }}
+                        <div {...common(s.entry, s.index)} class="tile" classList={{ focus: focus() === s.index, saving: s.entry.saving, target: dropping()?.id === s.entry.id }}
                           style={{ transform: `translate(${8 + (s.index % across()) * TILE.w}px, ${8 + Math.floor(s.index / across()) * TILE.h}px)` }}>
                           <div class="pic"><Picture entry={s.entry} role="thumbnail" /></div>
                           <div class="name">
@@ -826,7 +692,7 @@ export function Files(p: { onMenu: () => void }) {
                         const s = rowOf(id);
                         const f = () => facts[key(s.entry)];
                         return (
-                          <div {...common(s.entry, s.index)} class="item cols" classList={{ focus: focus() === s.index, saving: s.entry.saving }}
+                          <div {...common(s.entry, s.index)} class="item cols" classList={{ focus: focus() === s.index, saving: s.entry.saving, target: dropping()?.id === s.entry.id }}
                             style={{ transform: `translateY(${s.index * row()}px)`, height: `${row()}px` }}>
                             <div class="name">
                               <Show when={s.entry.media} fallback={<Icon name={s.entry.kind} />}>
@@ -853,7 +719,7 @@ export function Files(p: { onMenu: () => void }) {
           </Show>
         </div>
         <Show when={panel()}>
-          <Panel entry={one()} count={picked().length} onClose={() => (setPanel(false), content.focus())} onVersions={() => setVersions(one())}
+          <Panel entry={one()} count={chosen().length} onClose={() => (setPanel(false), content.focus())} onVersions={() => setVersions(one())}
             onRename={() => setNaming(one())} onMove={() => setMoving([one()!.id])} onTrash={() => trash([one()!])} writable={writable()} />
         </Show>
       </div>
@@ -874,18 +740,6 @@ export function Files(p: { onMenu: () => void }) {
           onPick={(to) => { const ids = moving()!; setMoving(null); move(ids, to); }} />
       </Show>
       <Show when={versions()} keyed>{(e) => <Versions entry={e} onClose={() => setVersions(null)} />}</Show>
-      <Show when={clash()} keyed>
-        {(c) => <CollisionDialog clash={c.clash} left={c.left} onChoice={c.done} onCancel={() => c.done("cancel", false)} />}
-      </Show>
-      <Show when={refusal()}>
-        <Dialog title="Some items were not uploaded" onClose={() => setRefusal(null)} footer={<button class="btn primary" onClick={() => setRefusal(null)}>Close</button>}>
-          <ul class="table">
-            <For each={refusal()!.invalid}>{(x) => <li class="line"><span class="grow cut">{x.name}</span><span class="dim">{x.reason}</span></li>}</For>
-            <For each={refusal()!.duplicates}>{(x) => <li class="line"><span class="grow cut">{x}</span><span class="dim">Another chosen file has this name</span></li>}</For>
-            <For each={refusal()!.unreadable}>{(x) => <li class="line"><span class="grow cut">{x}</span><span class="dim">The browser could not read it</span></li>}</For>
-          </ul>
-        </Dialog>
-      </Show>
-    </>
+    </div>
   );
 }

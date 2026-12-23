@@ -8,6 +8,7 @@ mod common;
 
 use std::io::Read;
 
+use base64::Engine;
 use common::*;
 use serde_json::{json, Value};
 
@@ -157,6 +158,18 @@ fn a_browser_uses_a_vault_behind_the_service() {
     let state =
         call(json!({"op": "sealState", "passphrase": "unlock", "workFactor": 10}))["state"].clone();
     let mark = try_call(json!({"op": "sealHead"}), &[]).unwrap().1;
+    // What waits for an upload is kept without a readable name, and one
+    // damaged note does not hide the others.
+    let waiting = json!([{"name": "Steuer 2025.pdf", "size": 3}, {"name": "b"}]);
+    let mut sealed = call(json!({"op": "sealNotes", "notes": waiting}))["sealed"].clone();
+    let first = base64::engine::general_purpose::STANDARD
+        .decode(sealed[0].as_str().unwrap())
+        .unwrap();
+    assert!(!contains(&first, b"Steuer"), "a note is encrypted");
+    sealed
+        .as_array_mut()
+        .unwrap()
+        .push(json!("bm90IHNlYWxlZA=="));
 
     // The page reloads: another thread is another page of this browser.
     let (c2, st2, big2, m2) = (connect.clone(), state.clone(), big.clone(), mark.clone());
@@ -172,6 +185,10 @@ fn a_browser_uses_a_vault_behind_the_service() {
             &m2,
         )
         .unwrap();
+        assert_eq!(
+            call(json!({"op": "openNotes", "sealed": sealed}))["notes"],
+            json!([waiting[0], waiting[1], null])
+        );
         let r = try_call(json!({"op": "uploadResume"}), &saved).unwrap().0;
         assert_eq!(r["confirmed"], json!([true, false]));
         let id = r["upload"].as_str().unwrap().to_string();

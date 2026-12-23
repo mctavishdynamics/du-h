@@ -16,6 +16,6 @@ export anchor VersionHistory extends Surface:
         - Download a version to a chosen destination.
     states:
         empty: Only the current version exists.
-        partial: Older versions purged show as purged.
+        partial: Older versions purged show as deleted for good.
         offline: Cached list; restore disabled.
         failed: The error with retry.

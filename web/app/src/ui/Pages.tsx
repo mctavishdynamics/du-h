@@ -1,13 +1,13 @@
 // The other surfaces: transfers, trash, devices, storage and settings.
 
-import { createMemo, createResource, createSignal, For, onCleanup, Show, type ParentProps } from "solid-js";
+import { createMemo, createResource, createSignal, For, onCleanup, Show, type JSX, type ParentProps } from "solid-js";
 import type { Job } from "../core/types";
 import { KitFile } from "./Kit";
-import { Dialog, FileButton, Icon, IconButton, Loaded, Secret, Skeleton, Standing, State, type Mark } from "./parts";
+import { Dialog, FileButton, FilesButton, Icon, IconButton, Loaded, Secret, Skeleton, Standing, State, type Mark } from "./parts";
 import {
-  active, attempt, change, clearFinished, core, coverage, coverageError, dropSaved, epoch, forgetDevice, interrupted, jobs,
-  keepDevice, kitKept, limit, limitUploads, loadCoverage, offline, openFolder, resumeSaved, say, setEpoch, setPhase, signOut, vault,
-  type Target,
+  active, attempt, change, clearFinished, core, coverage, coverageError, dismiss, epoch, forget, forgetDevice, interrupted, jobs,
+  keepDevice, kitKept, limit, limitUploads, loadCoverage, go, offline, openFolder, persistent, resumeSaved, say, setEpoch, setPhase, signOut, vault,
+  type Interrupted, type Target,
 } from "./store";
 import { left, plain, plural, save, size, when } from "./format";
 
@@ -76,19 +76,71 @@ function JobRow(p: { job: Job }) {
           <Show when={up() && (moving() || ["paused", "blocked", "failed"].includes(j().state))}>
             <IconButton icon="close" label={`Cancel ${j().name}`} onClick={() => core.post({ t: "cancel", job: j().id })} />
           </Show>
+          <Show when={!up() && j().state === "failed"}><IconButton icon="close" label={`Dismiss ${j().name}`} onClick={() => dismiss([j().id])} /></Show>
           <Show when={j().state === "complete" && up() && j().folder}><button class="btn quiet" onClick={() => void openFolder(j().folder)}>Show in folder</button></Show>
         </div>
       </div>
       <Show when={open()}>
         <dl class="facts small">
           <dt>Confirmed</dt><dd>{size(j().done)} of {size(j().size)}</dd>
-          <dt>Route</dt><dd>Through the service, encrypted</dd>
-          <dt>Retries</dt><dd>{j().retries ? `${j().retries}, ${size(j().retried)} sent again` : "none"}</dd>
-          <Show when={up() && moving()}><dt>If you close this tab</dt><dd>The upload stops. Choose the same file again to continue where it was.</dd></Show>
+          <Show when={j().retries}><dt>Retries</dt><dd>{j().retries}, {size(j().retried)} sent again</dd></Show>
+          <Show when={moving()}><dt>If you close this tab</dt><dd>{up() ? "The upload stops. Choose the same file again to continue where it was." : "The download stops."}</dd></Show>
           <Show when={j().error}><dt>Error</dt><dd class="mono">{j().error}</dd></Show>
         </dl>
       </Show>
     </li>
+  );
+}
+
+/** Rows of the interrupted uploads that show at once. */
+const LISTED = 100;
+
+/** Uploads that a closed page left. A browser may not open a file again by
+ *  itself, so the owner chooses them, many at once. */
+function InterruptedList() {
+  const [more, setMore] = createSignal(1);
+  const by = (u: Interrupted) => [...u.path, u.name ?? ""].join("/");
+  const list = createMemo(() => [...interrupted()].sort((a, b) => by(a).localeCompare(by(b), undefined, { numeric: true })));
+  const resume = (files: File[], of?: Interrupted) => {
+    const unknown = resumeSaved(files, of ? [of] : undefined);
+    if (!unknown) return;
+    say(files.length === 1
+      ? `${files[0].name} is not the file that was interrupted, or it changed since. Upload it as a new file instead.`
+      : `${plural(unknown, "file")} ${unknown === 1 ? "is" : "are"} not among the interrupted ones, or changed since.`);
+  };
+  const where = (u: Interrupted) => (u.path.length ? `In ${u.path.join("/")}, ` : "");
+  return (
+    <section class="section">
+      <h2>Interrupted when this page closed</h2>
+      <p class="dim">
+        {plural(list().length, "file")} {list().length === 1 ? "is" : "are"} not in the vault yet. Choose the same {list().length === 1 ? "file" : "files"} again;
+        parts that arrived are checked and not sent twice.
+      </p>
+      <Show when={list().length > 1}>
+        <div class="actions">
+          <FilesButton label="Choose the files" primary onFiles={(f) => resume(f)} />
+          <Show when={list().some((u) => u.path.length)}><FilesButton label="Choose the folder" folder onFiles={(f) => resume(f)} /></Show>
+          <button class="btn" onClick={() => forget(list().map((u) => u.job))}>Forget all</button>
+        </div>
+      </Show>
+      <ul class="table">
+        <For each={list().slice(0, more() * LISTED)}>
+          {(u) => (
+            <li class="line">
+              <span class="grow">
+                <span class="lead file-name">{u.name ?? "A file whose name was not kept"}</span><br />
+                <span class="small dim">{where(u)}{size(u.size)}, from {when(u.mtimeMs)}</span>
+              </span>
+              <Show when={list().length === 1}><FileButton label="Choose the file" primary onFile={(f) => resume([f], u)} /></Show>
+              <button class="btn" aria-label={list().length === 1 ? undefined : `Forget ${u.name ?? "it"}`} onClick={() => forget([u.job])}>Forget it</button>
+            </li>
+          )}
+        </For>
+      </ul>
+      <Show when={list().length > more() * LISTED}>
+        <div><button class="btn" onClick={() => setMore((n) => n + 1)}>Show {Math.min(LISTED, list().length - more() * LISTED)} more of {list().length}</button></div>
+      </Show>
+    </section>
   );
 }
 
@@ -122,21 +174,7 @@ export function Transfers(p: { onMenu: () => void }) {
       </>
     }>
       <Show when={interrupted().length}>
-        <section class="section">
-          <h2>Interrupted when this page closed</h2>
-          <p class="dim">Choose the same file again. Its confirmed parts are checked and not sent twice.</p>
-          <ul class="table">
-            <For each={interrupted()}>
-              {(u) => (
-                <li class="line">
-                  <span class="grow"><span class="lead">An upload of {size(u.size)}</span><br /><span class="small dim">The file is from {when(u.mtimeMs)}</span></span>
-                  <FileButton label="Choose the file" primary onFile={(f) => void resumeSaved(u, f).catch((x) => say(plain(x)))} />
-                  <button class="btn" onClick={() => void dropSaved(u)}>Forget it</button>
-                </li>
-              )}
-            </For>
-          </ul>
-        </section>
+        <InterruptedList />
       </Show>
       <Show when={list().length} fallback={<Show when={!interrupted().length}><State><h2>No transfers</h2><p>Drop files anywhere in a folder to upload them. What moves shows here, with the reason when it stops.</p></State></Show>}>
         <For each={groups().map((g) => g.title)}>
@@ -147,8 +185,8 @@ export function Transfers(p: { onMenu: () => void }) {
             </section>
           )}
         </For>
-        <Show when={active().some((j) => j.direction === "upload")}>
-          <p class="small dim">Uploads run while this tab is open. For very large uploads the desktop app is more dependable: it goes on in the background.</p>
+        <Show when={active().length}>
+          <p class="small dim">Transfers run while this tab is open. For very large uploads the desktop app is more dependable: it goes on in the background.</p>
         </Show>
       </Show>
     </Page>
@@ -180,7 +218,7 @@ export function Trash(p: { onMenu: () => void }) {
                   <Show when={vault()?.contribute}>
                     <button class="btn" disabled={offline()} onClick={() => void attempt(async () => { await change("untrashItem", { id: t.id }); say(`${t.name} is back.`); })}>Restore</button>
                   </Show>
-                  <Show when={vault()?.owner}><button class="btn danger" disabled={offline()} onClick={() => setPurge(t)}>Purge</button></Show>
+                  <Show when={vault()?.owner}><button class="btn danger" disabled={offline()} onClick={() => setPurge(t)}>Delete for good</button></Show>
                 </li>
               )}
             </For>
@@ -189,22 +227,21 @@ export function Trash(p: { onMenu: () => void }) {
       </Loaded>
       <Show when={purge()}>
         {(t) => (
-          <Dialog title={`Purge ${t().name}?`} alert onClose={() => setPurge(null)} footer={
+          <Dialog title={`Delete ${t().name} for good?`} alert onClose={() => setPurge(null)} footer={
             <>
               <button class="btn" onClick={() => setPurge(null)}>Keep it</button>
               <button class="btn danger" disabled={busy()} onClick={async () => {
                 setBusy(true);
                 const x = t();
-                await attempt(async () => { await change("purgeItem", { id: x.id }); say(`${x.name} was purged.`); });
+                await attempt(async () => { await change("purgeItem", { id: x.id }); say(`${x.name} was deleted for good.`); });
                 setBusy(false);
                 setPurge(null);
-              }}>{busy() ? "Purging…" : "Purge for good"}</button>
+              }}>{busy() ? "Deleting…" : "Delete for good"}</button>
             </>
           }>
             <p>This removes {t().kind === "folder" ? "the folder, everything in it" : "the file"} and every version. It cannot be undone.</p>
             <p class="dim">
-              The encrypted data is deleted later through a signed deletion plan.
-              {copies() ? " Copies at other storage targets stay until then, and" : ""} copies that someone already downloaded cannot be erased.
+              The storage is freed later, after a waiting period{copies() ? ", at the other places too" : ""}. Copies that someone already downloaded stay.
             </p>
           </Dialog>
         )}
@@ -249,7 +286,7 @@ function Approve(p: { ask: Ask; onClose: () => void }) {
         <label class="field">Name for the device
           <input class="input" value={label()} onInput={(e) => setLabel(e.currentTarget.value)} />
         </label>
-        <p class="dim">It will be able to {can(p.ask.capabilities)}. It can never approve devices or purge files.</p>
+        <p class="dim">It will be able to {can(p.ask.capabilities)}. It can never approve devices or delete files for good.</p>
         <Show when={error()}><p class="error" role="alert">{error()}</p></Show>
         <footer>
           <button type="button" class="btn" onClick={p.onClose}>Cancel</button>
@@ -409,7 +446,7 @@ export function Storage(p: { onMenu: () => void }) {
       </Show>
       <section class="section">
         <h2>Deletion plans</h2>
-        <p class="dim">Purged data is deleted only through a plan that an owner device signed, after a waiting period. The desktop app makes the plans.</p>
+        <p class="dim">What was deleted for good leaves the storage only through a plan that an owner device signed, after a waiting period. The desktop app makes the plans.</p>
         <Loaded of={plans} retry={() => void refetch()}>
           <Show when={plans.latest?.halted}>
             <p class="stalled">{plans.latest.halted}. Cancel the plan to let deletion go on.</p>
@@ -440,7 +477,7 @@ export function Storage(p: { onMenu: () => void }) {
 // -- settings ------------------------------------------------------------------------------------------
 
 /** One setting: what it is, and the button that changes it. */
-function Setting(p: ParentProps<{ title: string; text: string }>) {
+function Setting(p: ParentProps<{ title: JSX.Element; text: string }>) {
   return (
     <li class="line">
       <span class="grow"><span class="lead">{p.title}</span><br /><span class="small dim">{p.text}</span></span>
@@ -538,6 +575,59 @@ function Recovery() {
   );
 }
 
+/** Removing the device deletes its keys. The only way into the vault is not
+ *  removed at all; everything else asks for the name of the device. */
+function RemoveDevice(p: { onClose: () => void }) {
+  const owner = () => !!vault()?.owner;
+  const tested = () => vault()?.recovery === "recovery-ready";
+  const [others] = createResource(
+    () => owner() && !tested(),
+    async () =>
+      ((await core.call("devices")).devices as DeviceRow[]).some((d) => !d.thisDevice && d.state === "current" && d.capabilities.includes("manage")),
+  );
+  const checking = () => owner() && !tested() && others.loading;
+  const only = () => owner() && !tested() && (!!others.error || others.latest !== true);
+  const [typed, setTyped] = createSignal("");
+  const label = () => vault()?.label ?? "";
+  const fits = () => typed().trim() === label().trim();
+  return (
+    <Dialog title={only() && !checking() ? "This browser has the only key" : "Remove this device?"} alert onClose={p.onClose} footer={
+      <>
+        <button class="btn" classList={{ primary: !checking() && only() && !kitKept() }} onClick={p.onClose}>Keep it</button>
+        <Show when={!checking() && only() && kitKept()}>
+          <button class="btn primary" onClick={() => (p.onClose(), setPhase("kit"))}>Save and test the kit</button>
+        </Show>
+        <Show when={!checking() && !only()}>
+          <button class="btn danger" disabled={!fits()} onClick={() => void forgetDevice()}>Remove it</button>
+        </Show>
+      </>
+    }>
+      <Show when={!checking()} fallback={<Skeleton rows={2} />}>
+        <Show when={!only()} fallback={
+          <>
+            <p>
+              {others.error
+                ? "The service does not say whether another owner device exists, and the recovery kit is not tested."
+                : "The recovery kit is not tested, and no other device owns this vault."}{" "}
+              Without this browser nobody could open the files again, so it cannot be removed now.
+            </p>
+            <Show when={!kitKept()}><p class="dim">Test a saved kit under Recovery first.</p></Show>
+          </>
+        }>
+          <p>
+            This browser forgets its keys. To open the vault here again, you pair it from an owner device.
+            {owner() ? " Keep the recovery kit: it opens the vault when no owner device is left." : ""}
+          </p>
+          <label class="field">
+            <span>Type <b>{label()}</b> to remove it</span>
+            <input class="input" autocomplete="off" spellcheck={false} value={typed()} onInput={(e) => setTyped(e.currentTarget.value)} />
+          </label>
+        </Show>
+      </Show>
+    </Dialog>
+  );
+}
+
 export function Settings(p: { onMenu: () => void }) {
   const [name, setName] = createSignal(vault()?.name ?? "");
   const [changing, setChanging] = createSignal(false);
@@ -562,6 +652,14 @@ export function Settings(p: { onMenu: () => void }) {
       <section class="section">
         <h2>This browser</h2>
         <ul class="table">
+          <Show when={persistent() === false}>
+            <Setting title={<span class="stalled">This browser may delete its keys when space is short</span>}
+              text={vault()?.owner
+                ? "It did not promise to keep them. Pair a second device and keep a tested recovery kit, so that you never depend on this browser."
+                : "It did not promise to keep them. If that happens, pair this browser again from an owner device."}>
+              <button class="btn" onClick={() => go("devices")}>Show devices</button>
+            </Setting>
+          </Show>
           <Setting title="Unlock passphrase" text="It protects the keys in this browser. The vault locks when you choose Lock or close the tab.">
             <button class="btn" onClick={() => setChanging(true)}>Change the passphrase</button>
           </Setting>
@@ -585,15 +683,7 @@ export function Settings(p: { onMenu: () => void }) {
       </section>
       <Show when={changing()}><NewPassphrase onClose={() => setChanging(false)} /></Show>
       <Show when={removing()}>
-        <Dialog title="Remove this device?" alert onClose={() => setRemoving(false)} footer={
-          <>
-            <button class="btn" onClick={() => setRemoving(false)}>Keep it</button>
-            <button class="btn danger" onClick={() => void forgetDevice()}>Remove it</button>
-          </>
-        }>
-          <p>This browser forgets its keys. To open the vault here again, you pair it from an owner device.</p>
-          <Show when={vault()?.owner}><p class="error">This browser owns the vault. Without another owner device or the recovery kit, nobody can open the files again.</p></Show>
-        </Dialog>
+        <RemoveDevice onClose={() => setRemoving(false)} />
       </Show>
     </Page>
   );

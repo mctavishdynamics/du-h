@@ -28,26 +28,43 @@ interface Stream {
 }
 
 const streams = new Map<string, Stream>();
+// The browser ends a service worker that hears nothing for a while, and
+// with it the answers that it still sends.
+setInterval(() => streams.size && navigator.serviceWorker?.controller?.postMessage("alive"), 10_000);
+
 let ready: Promise<boolean> | null = null;
 
+/** Whether the service worker answers for this page. A failure is not
+ *  remembered: the next download or player tries again. */
 export function register(): Promise<boolean> {
-  ready ??= (async () => {
-    if (!("serviceWorker" in navigator)) return false;
-    try {
-      await navigator.serviceWorker.register("/sw.js");
-      await navigator.serviceWorker.ready;
-      if (!navigator.serviceWorker.controller)
-        await Promise.race([
-          new Promise((r) => navigator.serviceWorker.addEventListener("controllerchange", r, { once: true })),
-          new Promise((r) => setTimeout(r, 3000)),
-        ]);
-      return !!navigator.serviceWorker.controller;
-    } catch {
-      return false;
-    }
-  })();
+  ready ??= control().then((ok) => {
+    if (!ok) ready = null;
+    return ok;
+  });
   return ready;
 }
+
+/** The largest file that is put together in memory. */
+const IN_MEMORY = 256 << 20;
+
+const control = async () => {
+  if (!("serviceWorker" in navigator)) return false;
+  try {
+    await navigator.serviceWorker.register("/sw.js");
+    const { active } = await navigator.serviceWorker.ready;
+    // After a forced reload the worker leaves the page alone until it is
+    // asked to take it.
+    if (!navigator.serviceWorker.controller) active?.postMessage("claim");
+    if (!navigator.serviceWorker.controller)
+      await Promise.race([
+        new Promise((r) => navigator.serviceWorker.addEventListener("controllerchange", r, { once: true })),
+        new Promise((r) => setTimeout(r, 3000)),
+      ]);
+    return !!navigator.serviceWorker.controller;
+  } catch {
+    return false;
+  }
+};
 
 navigator.serviceWorker?.addEventListener("message", async (e) => {
   const { t, token, index } = e.data ?? {};
@@ -55,6 +72,8 @@ navigator.serviceWorker?.addEventListener("message", async (e) => {
   const s = streams.get(token);
   if (!port) return;
   if (!s) return port.postMessage({ error: "no such stream" });
+  // A part of a large file takes long on a slow connection.
+  const reading = setInterval(() => port.postMessage({ wait: true }), 10_000);
   try {
     if (t === "stream") {
       port.postMessage({ ...s.plan, download: s.download });
@@ -87,6 +106,8 @@ navigator.serviceWorker?.addEventListener("message", async (e) => {
     const message = (err as Error).message;
     s.onEnd?.(message);
     port.postMessage({ error: message });
+  } finally {
+    clearInterval(reading);
   }
 });
 
@@ -128,6 +149,7 @@ export async function download(
     a.click();
     return plan;
   }
+  if (plan.size > IN_MEMORY) throw new Error("this page cannot stream a file of this size; reload it and try again");
   // Without a service worker the file is assembled in memory first.
   const parts: BlobPart[] = [];
   for (let i = 0; i < plan.segments.length; i++) {
