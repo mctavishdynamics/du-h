@@ -17,6 +17,8 @@ export anchor TransferJournal:
             file is readable by the user only.
         - The journal never holds a private key, a recovery kit or a storage
             grant URL.
+        - A job that ended keeps no segment records, and leaves the list 30 days
+            after its end or when the owner clears the list.
         - The durability behaviour on each supported file system is covered by
             crash tests.
         - A browser keeps session metadata in IndexedDB under the same rules,

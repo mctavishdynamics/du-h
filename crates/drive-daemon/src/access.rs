@@ -92,7 +92,7 @@ impl Daemon {
         }
         // A path that does not open is refused before it is kept.
         open_source(&path)?;
-        self.with_keys(|k| {
+        self.change_keys(|k, _| {
             k.contents.access_paths.insert(name.to_string(), path);
             k.contents.access_checks.remove(name);
             Ok(())
@@ -101,7 +101,7 @@ impl Daemon {
     }
 
     pub fn access_remove(&self, name: &str) -> Result<Value, String> {
-        let removed = self.with_keys(|k| {
+        let removed = self.change_keys(|k, _| {
             k.contents.access_checks.remove(name);
             Ok(k.contents.access_paths.remove(name).is_some())
         })?;
@@ -113,7 +113,7 @@ impl Daemon {
 
     pub fn access_list(&self) -> Result<Value, String> {
         let now = drive_client::system_clock();
-        self.with_keys(|k| {
+        self.read_keys(|k| {
             Ok(
                 json!({ "paths": k.contents.access_paths.iter().map(|(n, p)| {
                 let mut v = view(p, k.contents.access_checks.get(n), now);
@@ -126,7 +126,7 @@ impl Daemon {
 
     /// Checks one read path, or every one when `name` is None.
     pub fn access_check(&self, name: Option<&str>) -> Result<Value, String> {
-        let paths: Vec<(String, AccessPath)> = self.with_keys(|k| {
+        let paths: Vec<(String, AccessPath)> = self.read_keys(|k| {
             Ok(k.contents
                 .access_paths
                 .iter()
@@ -145,7 +145,7 @@ impl Daemon {
         for (n, path) in paths {
             let check = self.check_one(&path, now)?;
             let v = view(&path, Some(&check), now);
-            self.with_keys(|k| {
+            self.change_keys(|k, _| {
                 k.contents.access_checks.insert(n.clone(), check);
                 Ok(())
             })?;
@@ -158,7 +158,7 @@ impl Daemon {
 
     fn check_one(&self, path: &AccessPath, now: u64) -> Result<AccessCheck, String> {
         let source = open_source(path);
-        let (check, confirmed_target) = self.owner_session(|s, remote| {
+        let (check, confirmed_target) = self.reading(|s, remote| {
             let check = match source {
                 Ok(src) => check_root(s, src, SAMPLE, now),
                 Err(e) => drive_client::access::RootCheck {
@@ -204,7 +204,7 @@ impl Daemon {
     /// Runs the checks that are due; called by the scheduler when idle.
     pub fn access_due(&self) {
         let now = drive_client::system_clock();
-        let due: Vec<String> = match self.with_keys(|k| {
+        let due: Vec<String> = match self.read_keys(|k| {
             Ok(k.contents
                 .access_paths
                 .keys()
@@ -233,7 +233,7 @@ impl Daemon {
     /// revision that a passed, unexpired check covered.
     pub fn independent_status(&self) -> Value {
         let now = drive_client::system_clock();
-        self.with_keys(|k| {
+        self.read_keys(|k| {
             let best = k
                 .contents
                 .access_checks

@@ -59,6 +59,25 @@ impl Paths {
         Ok(())
     }
 
+    /// Makes this process the only daemon of the state folder, as long as
+    /// the file stays open. A program that starts in its place takes it anew.
+    pub fn lock(&self) -> Result<fs::File, String> {
+        use std::os::unix::fs::OpenOptionsExt;
+        let path = self.state.join("daemon.lock");
+        let file = fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .open(&path)
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+        file.try_lock().map_err(|e| match e {
+            fs::TryLockError::WouldBlock => "a daemon already runs for this user".to_string(),
+            fs::TryLockError::Error(e) => format!("{}: {e}", path.display()),
+        })?;
+        Ok(file)
+    }
+
     pub fn socket(&self) -> PathBuf {
         self.runtime.join("daemon.sock")
     }
@@ -83,22 +102,30 @@ impl Paths {
     pub fn held(&self) -> PathBuf {
         self.runtime.join("locked")
     }
+    /// Readable copies for the programs that open them, until the next lock.
+    pub fn opened(&self) -> PathBuf {
+        self.state.join("opened")
+    }
     pub fn limits(&self) -> PathBuf {
         self.state.join("limits.json")
     }
 }
 
 /// Writes a file readable by the user only, through a synced temporary
-/// file and a rename.
+/// file and a rename. The temporary file is always a new one.
 pub fn write_private(path: &std::path::Path, bytes: &[u8]) -> Result<(), String> {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
-    let tmp = path.with_extension("tmp");
-    let fail = |e: std::io::Error| format!("{}: {e}", path.display());
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(format!(".{}.tmp", &drive_archive::Id::random().hex()[..12]));
+    let tmp = path.with_file_name(name);
+    let fail = |e: std::io::Error| {
+        let _ = fs::remove_file(&tmp);
+        format!("{}: {e}", path.display())
+    };
     let mut f = fs::OpenOptions::new()
         .write(true)
-        .create(true)
-        .truncate(true)
+        .create_new(true)
         .mode(0o600)
         .open(&tmp)
         .map_err(fail)?;

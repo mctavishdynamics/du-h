@@ -77,6 +77,11 @@ impl Idp {
     pub fn token(&self, subject: &str) -> String {
         issue(&self.issuer, &self.key, subject, AUDIENCE, 3600, None)
     }
+
+    /// A session that was good until an hour ago.
+    pub fn ended_token(&self, subject: &str) -> String {
+        issue(&self.issuer, &self.key, subject, AUDIENCE, -3600, None)
+    }
 }
 
 /// A signed session of the test identity provider.
@@ -85,7 +90,7 @@ fn issue(
     key: &SigningKey,
     subject: &str,
     audience: &str,
-    seconds: u64,
+    seconds: i64,
     nonce: Option<&str>,
 ) -> String {
     // PKCS#8 v1 of an Ed25519 seed.
@@ -94,8 +99,7 @@ fn issue(
     let mut header = Header::new(Algorithm::EdDSA);
     header.kid = Some("k1".into());
     let now = drive_service::now();
-    let mut claims =
-        json!({"iss": issuer, "sub": subject, "aud": audience, "iat": now, "exp": now + seconds});
+    let mut claims = json!({"iss": issuer, "sub": subject, "aud": audience, "iat": now, "exp": now as i64 + seconds});
     if let Some(n) = nonce {
         claims["nonce"] = json!(n);
     }
@@ -138,6 +142,7 @@ mod signin {
             .route("/.well-known/openid-configuration", get(discovery))
             .route("/authorize", get(authorize))
             .route("/token", post(token))
+            .route("/revoke", post(revoke))
             .with_state(p)
     }
 
@@ -145,7 +150,8 @@ mod signin {
         let i = &p.issuer;
         Json(
             json!({"issuer": i, "authorization_endpoint": format!("{i}/authorize"),
-                    "token_endpoint": format!("{i}/token"), "jwks_uri": format!("{i}/jwks")}),
+                    "token_endpoint": format!("{i}/token"),
+                    "revocation_endpoint": format!("{i}/revoke"), "jwks_uri": format!("{i}/jwks")}),
         )
         .into_response()
     }
@@ -169,8 +175,14 @@ mod signin {
     }
 
     fn refused() -> Response {
-        let e = Json(json!({"error": "invalid_grant"}));
+        // As most providers do, with words for people beside the code.
+        let e = Json(json!({"error": "invalid_grant", "error_description": "Token is not active"}));
         (StatusCode::BAD_REQUEST, e).into_response()
+    }
+
+    async fn revoke(State(p): State<Arc<Provider>>, Form(f): Form<Params>) -> StatusCode {
+        p.refresh.lock().unwrap().remove(&f["token"]);
+        StatusCode::OK
     }
 
     async fn token(State(p): State<Arc<Provider>>, Form(f): Form<Params>) -> Response {
@@ -686,12 +698,12 @@ impl DaemonProc {
         let child = Command::new(bin)
             .arg("daemon")
             .args(args)
-            .envs(envs.iter().copied())
             .env("DRIVE_HOME", home)
             .env("DRIVE_SEGMENT_BYTES", "1048576")
             .env("DRIVE_TEST_KDF_LOG_N", "10")
             .env("DRIVE_BACKOFF_MS", "50")
             .env("DRIVE_DAEMON_FAULT", faults)
+            .envs(envs.iter().copied())
             .stdout(Stdio::null())
             .stderr(log)
             .spawn()
@@ -756,6 +768,129 @@ impl Drop for DaemonProc {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
+    }
+}
+
+/// A daemon whose computer holds a new vault, and what its tests ask often.
+pub struct Desk {
+    pub d: DaemonProc,
+    pub dir: PathBuf,
+    pub pass: PathBuf,
+}
+
+impl Desk {
+    pub fn new(w: &World) -> Self {
+        Self::with(w, &[])
+    }
+
+    pub fn with(w: &World, envs: &[(&str, &str)]) -> Self {
+        let bin = workspace_bin("drive-daemon", "drive");
+        let dir = w.dir.path().to_path_buf();
+        let pass = dir.join("pass");
+        fs::write(dir.join("token"), w.idp.token("owner")).unwrap();
+        fs::write(&pass, "a passphrase\n").unwrap();
+        let d = DaemonProc::spawn_with(&bin, &dir.join("device"), "", &[], envs);
+        let desk = Self { d, dir, pass };
+        desk.ok(&[
+            "create-vault",
+            "--service",
+            &w.service.url,
+            "--token-file",
+            &desk.at("token"),
+            "--passphrase-file",
+            &desk.at("pass"),
+            "--kit-out",
+            &desk.at("kit"),
+        ]);
+        desk
+    }
+
+    pub fn at(&self, name: &str) -> String {
+        self.dir.join(name).display().to_string()
+    }
+
+    /// A command that must work.
+    pub fn ok(&self, args: &[&str]) -> serde_json::Value {
+        let (code, r) = self.d.cli(args);
+        assert_eq!(code, 0, "{args:?}: {r}");
+        r
+    }
+
+    /// The reason of a command that must not work.
+    pub fn refused(&self, args: &[&str]) -> String {
+        let (code, r) = self.d.cli(args);
+        assert_ne!(code, 0, "{args:?}: {r}");
+        r["error"].as_str().unwrap_or_default().to_string()
+    }
+
+    /// Any operation of the local interface.
+    pub fn call(&self, request: serde_json::Value) -> Result<serde_json::Value, String> {
+        let paths = drive_daemon::paths::Paths {
+            state: self.d.home.join("state"),
+            runtime: self.d.home.join("run"),
+        };
+        drive_daemon::ipc::call(&paths, request)
+    }
+
+    /// Writes a file with these bytes and returns its path.
+    pub fn file(&self, name: &str, data: &[u8]) -> String {
+        fs::write(self.dir.join(name), data).unwrap();
+        self.at(name)
+    }
+
+    pub fn folder(&self, name: &str) -> String {
+        fs::create_dir_all(self.dir.join(name)).unwrap();
+        self.at(name)
+    }
+
+    pub fn entries(&self, folder: &str) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(self.dir.join(folder))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    pub fn job(&self, id: i64) -> serde_json::Value {
+        self.call(serde_json::json!({"op": "job", "job": id}))
+            .unwrap()
+    }
+
+    /// Waits until a job is in this state.
+    pub fn wait(&self, id: i64, state: &str) -> serde_json::Value {
+        let end = Instant::now() + Duration::from_secs(60);
+        loop {
+            let j = self.job(id);
+            if j["state"] == state {
+                return j;
+            }
+            assert!(Instant::now() < end, "never {state}: {j}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    pub fn unlock(&self) {
+        self.ok(&["unlock", "--passphrase-file", &self.at("pass")]);
+    }
+
+    /// The vault as the core of this device opens it, past the rules that
+    /// the daemon keeps.
+    pub fn session(&self, w: &World) -> Session {
+        use drive_daemon::keystore::{Opener, Unlocked};
+        let file = self.d.home.join("state/keystore.sealed");
+        let state = Unlocked::open(&file, Opener::Passphrase("a passphrase".to_string().into()))
+            .unwrap()
+            .contents
+            .device;
+        let seed: [u8; 32] = hex::decode(&state.device_seed).unwrap().try_into().unwrap();
+        let store = VaultStore {
+            remote: w.store("owner").with_device(state.device(), &seed),
+            vault: state.vault(),
+        };
+        let mut s = Session::open(Arc::new(store), state, clock).unwrap();
+        s.segment_bytes = 1024 * 1024;
+        s
     }
 }
 

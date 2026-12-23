@@ -63,6 +63,15 @@ impl Views {
 
     /// Answers one operation; `Ok(None)` when it is none of these.
     pub fn answer(&mut self, s: &mut Session, op: &str, req: &Value) -> Result<Option<Value>> {
+        match self.look(s, op, req)? {
+            Some(v) => Ok(Some(v)),
+            None => change(s, op, req),
+        }
+    }
+
+    /// Answers one operation that changes nothing; `Ok(None)` when it is
+    /// none of these.
+    pub fn look(&mut self, s: &Session, op: &str, req: &Value) -> Result<Option<Value>> {
         let answer = match op {
             "vault" => {
                 let h = s.history.head().expect("open session");
@@ -216,138 +225,6 @@ impl Views {
                     "coverage": { "indexed": c.indexed, "total": c.total },
                 })
             }
-            // -- changes --------------------------------------------------------------
-            "newFolder" => {
-                let folder = node(s, req)?.id;
-                let name = text(req, "name")?.to_string();
-                // A client that shows the folder before it is saved names it.
-                let id = match opt_text(req, "newId") {
-                    Some(t) => Id::parse_hex(t)?,
-                    None => Id::random(),
-                };
-                if s.catalog.nodes.contains_key(&id) {
-                    return Err(ArchiveError::invalid("an item has this identifier already"));
-                }
-                let n = commit(s, &[], |s| {
-                    s.check_name(folder, name.as_bytes(), None, &[])?;
-                    let mut op = Operation::new(OpKind::CreateFolder, id);
-                    op.parent_id = Some(folder);
-                    op.name = Some(name.as_bytes().to_vec());
-                    Ok(op)
-                })?;
-                json!({ "id": id.hex(), "revision": n })
-            }
-            "nameVault" => {
-                if !has_caps(s, caps::MANAGE) {
-                    return Err(ArchiveError::invalid(
-                        "only an owner device names the vault",
-                    ));
-                }
-                let name = text(req, "name")?.trim().to_string();
-                names::check(name.as_bytes()).map_err(|p| ArchiveError::invalid(p.text()))?;
-                let fresh = Id::random();
-                let n = commit(s, &[], |s| {
-                    let mut op = match vault_name(s) {
-                        Some(n) => Operation::new(OpKind::Rename, n.id),
-                        None => {
-                            let mut op = Operation::new(OpKind::CreateFolder, fresh);
-                            op.parent_id = Some(s.state.system());
-                            op.flags = FLAG_SYSTEM;
-                            op
-                        }
-                    };
-                    op.name = Some(name.as_bytes().to_vec());
-                    Ok(op)
-                })?;
-                json!({ "revision": n })
-            }
-            "renameItem" => {
-                let id = node(s, req)?.id;
-                let name = text(req, "name")?.to_string();
-                let n = commit(s, &[], |s| {
-                    let parent = node(s, req)?.parent;
-                    s.check_name(parent, name.as_bytes(), Some(id), &[])?;
-                    let mut op = Operation::new(OpKind::Rename, id);
-                    op.name = Some(name.as_bytes().to_vec());
-                    Ok(op)
-                })?;
-                json!({ "revision": n })
-            }
-            // One item or several: together they are one signed revision.
-            "moveItem" => {
-                let ids = nodes(s, req)?;
-                let folder = node(s, &json!({ "id": text(req, "folder")? }))?.id;
-                let n = commit_all(s, &[], |s| {
-                    let mut taken = HashSet::new();
-                    let mut ops = Vec::new();
-                    for id in &ids {
-                        if s.catalog.is_ancestor_or_self(*id, folder) {
-                            return Err(ArchiveError::invalid("a folder cannot move into itself"));
-                        }
-                        let name = s.catalog.nodes[id].name.clone();
-                        s.check_name(folder, &name, Some(*id), &[])?;
-                        alone(&mut taken, folder, &name)?;
-                        let mut op = Operation::new(OpKind::Move, *id);
-                        op.parent_id = Some(folder);
-                        ops.push(op);
-                    }
-                    Ok(ops)
-                })?;
-                json!({ "revision": n })
-            }
-            "trashItem" => {
-                let ids = nodes(s, req)?;
-                let n = commit_all(s, &[], |_| {
-                    let op = |id: &Id| Operation::new(OpKind::Trash, *id);
-                    Ok(ids.iter().map(op).collect())
-                })?;
-                json!({ "revision": n })
-            }
-            "untrashItem" => {
-                let ids = nodes(s, req)?;
-                let n = commit_all(s, &[], |s| {
-                    let mut taken = HashSet::new();
-                    let mut ops = Vec::new();
-                    for id in &ids {
-                        let n = &s.catalog.nodes[id];
-                        let t = n
-                            .trashed
-                            .as_ref()
-                            .ok_or_else(|| ArchiveError::invalid("the item is not in the trash"))?;
-                        let home = t.original_parent;
-                        // A folder that comes back in the same change is no
-                        // longer gone.
-                        let gone = s.catalog.nodes.get(&home).is_none_or(|p| p.purged)
-                            || (s.catalog.in_trash(home) && !ids.contains(&home));
-                        // Its folder may be gone: then it returns to the top.
-                        let parent = if gone { s.state.root() } else { home };
-                        s.check_name(parent, &n.name, Some(*id), &[])?;
-                        alone(&mut taken, parent, &n.name)?;
-                        let mut op = Operation::new(OpKind::RestoreFromTrash, *id);
-                        if gone {
-                            op.parent_id = Some(parent);
-                        }
-                        ops.push(op);
-                    }
-                    Ok(ops)
-                })?;
-                json!({ "revision": n })
-            }
-            "purgeItem" => {
-                let id = node(s, req)?.id;
-                let n = commit(s, &[], |_| Ok(Operation::new(OpKind::Purge, id)))?;
-                json!({ "revision": n })
-            }
-            "restoreItemVersion" => {
-                let (n, v) = version(s, req)?;
-                let r = commit(s, &[], |_| {
-                    let mut op = Operation::new(OpKind::RestoreVersion, n.id);
-                    op.version_id = Some(v.version_id);
-                    op.manifest_digest = Some(v.manifest_digest);
-                    Ok(op)
-                })?;
-                json!({ "revision": r })
-            }
             "preflight" => {
                 let folder = node(s, req)?.id;
                 let have = siblings(s, folder);
@@ -376,6 +253,145 @@ impl Views {
         };
         Ok(Some(answer))
     }
+}
+
+/// Answers one operation that changes the vault.
+fn change(s: &mut Session, op: &str, req: &Value) -> Result<Option<Value>> {
+    let answer = match op {
+        "newFolder" => {
+            let folder = node(s, req)?.id;
+            let name = text(req, "name")?.to_string();
+            // A client that shows the folder before it is saved names it.
+            let id = match opt_text(req, "newId") {
+                Some(t) => Id::parse_hex(t)?,
+                None => Id::random(),
+            };
+            if s.catalog.nodes.contains_key(&id) {
+                return Err(ArchiveError::invalid("an item has this identifier already"));
+            }
+            let n = commit(s, &[], |s| {
+                s.check_name(folder, name.as_bytes(), None, &[])?;
+                let mut op = Operation::new(OpKind::CreateFolder, id);
+                op.parent_id = Some(folder);
+                op.name = Some(name.as_bytes().to_vec());
+                Ok(op)
+            })?;
+            json!({ "id": id.hex(), "revision": n })
+        }
+        "nameVault" => {
+            if !has_caps(s, caps::MANAGE) {
+                return Err(ArchiveError::invalid(
+                    "only an owner device names the vault",
+                ));
+            }
+            let name = text(req, "name")?.trim().to_string();
+            names::check(name.as_bytes()).map_err(|p| ArchiveError::invalid(p.text()))?;
+            let fresh = Id::random();
+            let n = commit(s, &[], |s| {
+                let mut op = match vault_name(s) {
+                    Some(n) => Operation::new(OpKind::Rename, n.id),
+                    None => {
+                        let mut op = Operation::new(OpKind::CreateFolder, fresh);
+                        op.parent_id = Some(s.state.system());
+                        op.flags = FLAG_SYSTEM;
+                        op
+                    }
+                };
+                op.name = Some(name.as_bytes().to_vec());
+                Ok(op)
+            })?;
+            json!({ "revision": n })
+        }
+        "renameItem" => {
+            let id = node(s, req)?.id;
+            let name = text(req, "name")?.to_string();
+            let n = commit(s, &[], |s| {
+                let parent = node(s, req)?.parent;
+                s.check_name(parent, name.as_bytes(), Some(id), &[])?;
+                let mut op = Operation::new(OpKind::Rename, id);
+                op.name = Some(name.as_bytes().to_vec());
+                Ok(op)
+            })?;
+            json!({ "revision": n })
+        }
+        // One item or several: together they are one signed revision.
+        "moveItem" => {
+            let ids = nodes(s, req)?;
+            let folder = node(s, &json!({ "id": text(req, "folder")? }))?.id;
+            let n = commit_all(s, &[], |s| {
+                let mut taken = HashSet::new();
+                let mut ops = Vec::new();
+                for id in &ids {
+                    if s.catalog.is_ancestor_or_self(*id, folder) {
+                        return Err(ArchiveError::invalid("a folder cannot move into itself"));
+                    }
+                    let name = s.catalog.nodes[id].name.clone();
+                    s.check_name(folder, &name, Some(*id), &[])?;
+                    alone(&mut taken, folder, &name)?;
+                    let mut op = Operation::new(OpKind::Move, *id);
+                    op.parent_id = Some(folder);
+                    ops.push(op);
+                }
+                Ok(ops)
+            })?;
+            json!({ "revision": n })
+        }
+        "trashItem" => {
+            let ids = nodes(s, req)?;
+            let n = commit_all(s, &[], |_| {
+                let op = |id: &Id| Operation::new(OpKind::Trash, *id);
+                Ok(ids.iter().map(op).collect())
+            })?;
+            json!({ "revision": n })
+        }
+        "untrashItem" => {
+            let ids = nodes(s, req)?;
+            let n = commit_all(s, &[], |s| {
+                let mut taken = HashSet::new();
+                let mut ops = Vec::new();
+                for id in &ids {
+                    let n = &s.catalog.nodes[id];
+                    let t = n
+                        .trashed
+                        .as_ref()
+                        .ok_or_else(|| ArchiveError::invalid("the item is not in the trash"))?;
+                    let home = t.original_parent;
+                    // A folder that comes back in the same change is no
+                    // longer gone.
+                    let gone = s.catalog.nodes.get(&home).is_none_or(|p| p.purged)
+                        || (s.catalog.in_trash(home) && !ids.contains(&home));
+                    // Its folder may be gone: then it returns to the top.
+                    let parent = if gone { s.state.root() } else { home };
+                    s.check_name(parent, &n.name, Some(*id), &[])?;
+                    alone(&mut taken, parent, &n.name)?;
+                    let mut op = Operation::new(OpKind::RestoreFromTrash, *id);
+                    if gone {
+                        op.parent_id = Some(parent);
+                    }
+                    ops.push(op);
+                }
+                Ok(ops)
+            })?;
+            json!({ "revision": n })
+        }
+        "purgeItem" => {
+            let id = node(s, req)?.id;
+            let n = commit(s, &[], |_| Ok(Operation::new(OpKind::Purge, id)))?;
+            json!({ "revision": n })
+        }
+        "restoreItemVersion" => {
+            let (n, v) = version(s, req)?;
+            let r = commit(s, &[], |_| {
+                let mut op = Operation::new(OpKind::RestoreVersion, n.id);
+                op.version_id = Some(v.version_id);
+                op.manifest_digest = Some(v.manifest_digest);
+                Ok(op)
+            })?;
+            json!({ "revision": r })
+        }
+        _ => return Ok(None),
+    };
+    Ok(Some(answer))
 }
 
 /// The revision times of the verified chain, for versions and trash.

@@ -30,6 +30,9 @@ CREATE TABLE IF NOT EXISTS jobs (
     revision INTEGER,
     segments_sent INTEGER NOT NULL DEFAULT 0,
     priority INTEGER NOT NULL DEFAULT 0,
+    commit_sent INTEGER NOT NULL DEFAULT 0,
+    partial INTEGER NOT NULL DEFAULT 0,
+    done INTEGER NOT NULL DEFAULT 0,
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL
 );
@@ -45,7 +48,28 @@ CREATE TABLE IF NOT EXISTS segments (
     confirmed INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (job, idx)
 );
+CREATE TABLE IF NOT EXISTS fences (
+    session_id BLOB PRIMARY KEY,
+    operation_id BLOB NOT NULL
+);
 ";
+
+/// A job that ended keeps how far it came, and none of its segments.
+const ENDED: &str = "
+CREATE TRIGGER IF NOT EXISTS job_ended AFTER UPDATE OF state ON jobs
+WHEN NEW.state IN ('complete', 'canceled', 'failed')
+    AND OLD.state NOT IN ('complete', 'canceled', 'failed')
+BEGIN
+    UPDATE jobs SET done = CASE NEW.state WHEN 'complete' THEN NEW.size ELSE
+        (SELECT coalesce(sum(plain_len), 0) FROM segments WHERE job = NEW.id AND confirmed = 1)
+        END WHERE id = NEW.id;
+    DELETE FROM segments WHERE job = NEW.id;
+END;
+CREATE INDEX IF NOT EXISTS jobs_state ON jobs (state, id);
+";
+
+/// How long the list keeps a job that ended.
+const KEEP_DAYS: i64 = 30;
 
 /// The local metadata of a job, kept encrypted.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -60,6 +84,10 @@ pub struct Meta {
     /// For a download, the revision that committed the pinned version.
     #[serde(default)]
     pub revision: u64,
+    /// For an upload, the identifier of the folder: it stays the same when
+    /// the folder is renamed or moved. Older jobs have only the path.
+    #[serde(default)]
+    pub folder: Option<String>,
 }
 
 /// The identity of a source file as Linux gives it.
@@ -102,6 +130,23 @@ pub struct Job {
     pub segments_sent: u64,
     /// 1 before the others, 0 normal, -1 after the others.
     pub priority: i64,
+    /// An upload: its commit may have been sent. A download: its file gets
+    /// the final name now.
+    pub commit_sent: bool,
+    /// The bytes that are safe: of an ended job, when it ended.
+    pub done: u64,
+}
+
+/// A download to queue: a version that is pinned and whose manifest was
+/// authenticated.
+pub struct NewDownload {
+    /// Sealed; see [`Journal::seal_meta`].
+    pub meta: Vec<u8>,
+    pub size: u64,
+    pub version: Id,
+    pub manifest: Digest,
+    /// The length and the digest of each segment in the clear.
+    pub plain: Vec<(u64, Digest)>,
 }
 
 #[derive(Clone, Debug)]
@@ -126,9 +171,24 @@ pub const RESUMABLE: &[&str] = &[
 ];
 /// The states that end a job.
 pub const TERMINAL: &[&str] = &["complete", "canceled", "failed"];
+const TERMINAL_SQL: &str = "('complete', 'canceled', 'failed')";
+
+/// Which ended jobs leave the list.
+pub enum Forget {
+    One(i64),
+    All,
+    Old,
+}
+
+fn quoted(states: &[&str]) -> String {
+    let list: Vec<String> = states.iter().map(|s| format!("'{s}'")).collect();
+    list.join(",")
+}
 
 pub struct Journal {
     conn: Connection,
+    /// Goes up with every change.
+    changes: u64,
 }
 
 fn now() -> i64 {
@@ -178,23 +238,53 @@ impl Journal {
         conn.execute_batch("PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON;")
             .map_err(sql)?;
         conn.execute_batch(SCHEMA).map_err(sql)?;
-        // Journals of older versions have no priorities.
-        let known: bool = conn
-            .query_row(
-                "SELECT EXISTS (SELECT 1 FROM pragma_table_info('jobs') WHERE name = 'priority')",
-                [],
-                |r| r.get(0),
-            )
-            .map_err(sql)?;
-        if !known {
-            conn.execute_batch("ALTER TABLE jobs ADD COLUMN priority INTEGER NOT NULL DEFAULT 0")
+        // What journals of older versions lack.
+        for (column, fill) in [
+            ("priority", ""),
+            (
+                "commit_sent",
+                "UPDATE jobs SET commit_sent = 1 WHERE direction = 'upload' AND \
+                 manifest_digest IS NOT NULL;",
+            ),
+            (
+                "partial",
+                "UPDATE jobs SET partial = 1 WHERE direction = 'download' AND state <> 'complete';",
+            ),
+            (
+                "done",
+                "UPDATE jobs SET done = CASE state WHEN 'complete' THEN size ELSE \
+                 (SELECT coalesce(sum(plain_len), 0) FROM segments WHERE job = jobs.id AND \
+                 confirmed = 1) END WHERE state IN ('complete', 'canceled', 'failed'); \
+                 DELETE FROM segments WHERE job IN (SELECT id FROM jobs WHERE state IN \
+                 ('complete', 'canceled', 'failed'));",
+            ),
+        ] {
+            let known: bool = conn
+                .query_row(
+                    "SELECT EXISTS (SELECT 1 FROM pragma_table_info('jobs') WHERE name = ?1)",
+                    [column],
+                    |r| r.get(0),
+                )
                 .map_err(sql)?;
+            if !known {
+                conn.execute_batch(&format!(
+                    "BEGIN; ALTER TABLE jobs ADD COLUMN {column} INTEGER NOT NULL DEFAULT 0; \
+                     {fill} COMMIT;"
+                ))
+                .map_err(sql)?;
+            }
         }
-        Ok(Self { conn })
+        conn.execute_batch(ENDED).map_err(sql)?;
+        Ok(Self {
+            conn,
+            // Never the same count again after a restart.
+            changes: now() as u64 * 1_000_000,
+        })
     }
 
     /// After a restart: every job that was moving reconciles first.
     pub fn after_restart(&mut self) -> Sql<usize> {
+        self.changes += 1;
         let marks = RESUMABLE
             .iter()
             .map(|s| format!("'{s}'"))
@@ -219,6 +309,7 @@ impl Journal {
     }
 
     pub fn add_upload(&mut self, operation: Id, sealed_meta: &[u8], size: u64) -> Sql<i64> {
+        self.changes += 1;
         let t = now();
         self.conn
             .execute(
@@ -230,38 +321,52 @@ impl Journal {
         Ok(self.conn.last_insert_rowid())
     }
 
-    /// Queues a download of a pinned version.
-    pub fn add_download(
-        &mut self,
-        operation: Id,
-        sealed_meta: &[u8],
-        size: u64,
-        version: Id,
-        manifest: &Digest,
-        plain: &[(u64, Digest)],
-    ) -> Sql<i64> {
+    /// Queues downloads of pinned versions: all of them or none.
+    pub fn add_downloads(&mut self, list: &[NewDownload]) -> Sql<Vec<i64>> {
+        self.changes += 1;
         let t = now();
         let tx = self.conn.transaction().map_err(sql)?;
-        tx.execute(
-            "INSERT INTO jobs (operation_id, direction, state, meta, size, version_id, manifest_digest, \
-             created_at, updated_at) VALUES (?1, 'download', 'queued', ?2, ?3, ?4, ?5, ?6, ?6)",
-            params![operation.0.as_slice(), sealed_meta, size as i64, version.0.as_slice(), manifest.0.as_slice(), t],
-        )
-        .map_err(sql)?;
-        let job = tx.last_insert_rowid();
-        for (i, (len, digest)) in plain.iter().enumerate() {
-            tx.execute(
-                "INSERT INTO segments (job, idx, plain_len, plain_digest) VALUES (?1, ?2, ?3, ?4)",
-                params![job, i as i64, *len as i64, digest.0.as_slice()],
-            )
-            .map_err(sql)?;
+        let mut ids = Vec::new();
+        {
+            let mut job = tx
+                .prepare_cached(
+                    "INSERT INTO jobs (operation_id, direction, state, meta, size, version_id, \
+                     manifest_digest, created_at, updated_at) \
+                     VALUES (?1, 'download', 'queued', ?2, ?3, ?4, ?5, ?6, ?6)",
+                )
+                .map_err(sql)?;
+            let mut segment = tx
+                .prepare_cached(
+                    "INSERT INTO segments (job, idx, plain_len, plain_digest) \
+                     VALUES (?1, ?2, ?3, ?4)",
+                )
+                .map_err(sql)?;
+            for d in list {
+                let id = job
+                    .insert(params![
+                        Id::random().0.as_slice(),
+                        d.meta,
+                        d.size as i64,
+                        d.version.0.as_slice(),
+                        d.manifest.0.as_slice(),
+                        t
+                    ])
+                    .map_err(sql)?;
+                for (i, (len, digest)) in d.plain.iter().enumerate() {
+                    segment
+                        .execute(params![id, i as i64, *len as i64, digest.0.as_slice()])
+                        .map_err(sql)?;
+                }
+                ids.push(id);
+            }
         }
         tx.commit().map_err(sql)?;
-        Ok(job)
+        Ok(ids)
     }
 
     /// Records a downloaded range as durable, after its bytes were synced.
     pub fn durable(&mut self, job: i64, idx: u64) -> Sql<()> {
+        self.changes += 1;
         self.conn
             .execute(
                 "UPDATE segments SET confirmed = 1 WHERE job = ?1 AND idx = ?2",
@@ -273,6 +378,7 @@ impl Journal {
 
     /// Forgets a range whose bytes did not verify.
     pub fn not_durable(&mut self, job: i64, idx: u64) -> Sql<()> {
+        self.changes += 1;
         self.conn
             .execute(
                 "UPDATE segments SET confirmed = 0 WHERE job = ?1 AND idx = ?2",
@@ -297,11 +403,15 @@ impl Journal {
             revision: r.get::<_, Option<i64>>(10)?.map(|v| v as u64),
             segments_sent: r.get::<_, i64>(11)? as u64,
             priority: r.get(12)?,
+            commit_sent: r.get(13)?,
+            done: r.get::<_, i64>(14)? as u64,
         })
     }
 
     const JOB_COLUMNS: &'static str = "id, operation_id, direction, state, reason, meta, size, \
-        version_id, session_id, manifest_digest, revision, segments_sent, priority";
+        version_id, session_id, manifest_digest, revision, segments_sent, priority, commit_sent, \
+        CASE WHEN state IN ('complete', 'canceled', 'failed') THEN done ELSE (SELECT \
+        coalesce(sum(plain_len), 0) FROM segments WHERE job = jobs.id AND confirmed = 1) END";
 
     pub fn job(&self, job: i64) -> Sql<Option<Job>> {
         self.conn
@@ -314,16 +424,141 @@ impl Journal {
             .map_err(sql)
     }
 
-    pub fn jobs(&self) -> Sql<Vec<Job>> {
+    /// The jobs that have not ended, and the last `ended` of the others with
+    /// a smaller number than `before`; by number.
+    pub fn jobs(&self, ended: usize, before: Option<i64>) -> Sql<Vec<Job>> {
+        let columns = Self::JOB_COLUMNS;
         let mut st = self
             .conn
-            .prepare(&format!(
-                "SELECT {} FROM jobs ORDER BY id",
-                Self::JOB_COLUMNS
+            .prepare_cached(&format!(
+                "SELECT * FROM (SELECT {columns} FROM jobs WHERE state NOT IN {TERMINAL_SQL} \
+                 AND ?2 IS NULL UNION ALL SELECT * FROM (SELECT {columns} FROM jobs WHERE state \
+                 IN {TERMINAL_SQL} AND (?2 IS NULL OR id < ?2) ORDER BY id DESC LIMIT ?1)) \
+                 ORDER BY 1"
             ))
             .map_err(sql)?;
-        let rows = st.query_map([], Self::job_of).map_err(sql)?;
+        let rows = st
+            .query_map(params![ended as i64, before], Self::job_of)
+            .map_err(sql)?;
         rows.collect::<rusqlite::Result<Vec<_>>>().map_err(sql)
+    }
+
+    /// How many jobs are in each state.
+    pub fn counts(&self) -> Sql<Vec<(String, u64)>> {
+        let mut st = self
+            .conn
+            .prepare_cached("SELECT state, count(*) FROM jobs GROUP BY state")
+            .map_err(sql)?;
+        let rows = st
+            .query_map([], |r| Ok((r.get(0)?, r.get::<_, i64>(1)? as u64)))
+            .map_err(sql)?;
+        rows.collect::<rusqlite::Result<Vec<_>>>().map_err(sql)
+    }
+
+    /// Changes with every change of the journal, for clients that ask often.
+    pub fn changes(&self) -> u64 {
+        self.changes
+    }
+
+    /// The jobs in one of these states.
+    pub fn in_states(&self, states: &[&str]) -> Sql<Vec<i64>> {
+        self.ids(&format!(
+            "SELECT id FROM jobs WHERE state IN ({}) ORDER BY id",
+            quoted(states)
+        ))
+    }
+
+    fn ids(&self, query: &str) -> Sql<Vec<i64>> {
+        let mut st = self.conn.prepare_cached(query).map_err(sql)?;
+        let rows = st.query_map([], |r| r.get(0)).map_err(sql)?;
+        rows.collect::<rusqlite::Result<Vec<_>>>().map_err(sql)
+    }
+
+    /// Removes ended jobs from the list: one, all, or those that ended long
+    /// ago. A job with a partial file on the disk stays until that is gone.
+    pub fn forget(&mut self, which: Forget) -> Sql<usize> {
+        let (rule, value) = match which {
+            Forget::One(id) => ("id = ?1", id),
+            Forget::All => ("?1 = 0", 0),
+            Forget::Old => ("updated_at < ?1", now() - KEEP_DAYS * 86400),
+        };
+        self.changes += 1;
+        self.conn
+            .execute(
+                &format!(
+                    "DELETE FROM jobs WHERE state IN {TERMINAL_SQL} AND partial = 0 AND {rule}"
+                ),
+                [value],
+            )
+            .map_err(sql)
+    }
+
+    /// The upload session of a canceled job, until the service ended it.
+    pub fn add_fence(&mut self, session: Id, operation: Id) -> Sql<()> {
+        self.conn
+            .execute(
+                "INSERT OR IGNORE INTO fences VALUES (?1, ?2)",
+                params![session.0.as_slice(), operation.0.as_slice()],
+            )
+            .map_err(sql)?;
+        Ok(())
+    }
+
+    pub fn end_fence(&mut self, session: Id) -> Sql<()> {
+        self.conn
+            .execute(
+                "DELETE FROM fences WHERE session_id = ?1",
+                [session.0.as_slice()],
+            )
+            .map_err(sql)?;
+        Ok(())
+    }
+
+    pub fn fences(&self) -> Sql<Vec<(Id, Id)>> {
+        let mut st = self
+            .conn
+            .prepare_cached("SELECT session_id, operation_id FROM fences")
+            .map_err(sql)?;
+        let rows = st
+            .query_map([], |r| Ok((id(r.get(0)?), id(r.get(1)?))))
+            .map_err(sql)?;
+        let all = rows.collect::<rusqlite::Result<Vec<_>>>().map_err(sql)?;
+        Ok(all
+            .into_iter()
+            .filter_map(|(s, o)| Some((s?, o?)))
+            .collect())
+    }
+
+    /// Remembers whether decrypted bytes of a download are in a partial file.
+    pub fn set_partial(&mut self, job: i64, there: bool) -> Sql<()> {
+        self.conn
+            .execute(
+                "UPDATE jobs SET partial = ?2 WHERE id = ?1",
+                params![job, there],
+            )
+            .map_err(sql)?;
+        Ok(())
+    }
+
+    /// The ended downloads whose partial file may still be there.
+    pub fn leftovers(&self) -> Sql<Vec<i64>> {
+        self.ids(&format!(
+            "SELECT id FROM jobs WHERE partial = 1 AND state IN {TERMINAL_SQL}"
+        ))
+    }
+
+    /// Records that the step that cannot be taken back comes now. False when
+    /// the job was canceled or locked before it.
+    pub fn commit_now(&mut self, job: i64) -> Sql<bool> {
+        self.changes += 1;
+        let n = self
+            .conn
+            .execute(
+                "UPDATE jobs SET commit_sent = 1 WHERE id = ?1 AND state = 'publishing'",
+                [job],
+            )
+            .map_err(sql)?;
+        Ok(n == 1)
     }
 
     /// The jobs that can run, in the order in which they get their turn: by
@@ -345,6 +580,7 @@ impl Journal {
 
     /// Changes the priority of a job that has not ended.
     pub fn set_priority(&mut self, job: i64, priority: i64) -> Sql<bool> {
+        self.changes += 1;
         let n = self
             .conn
             .execute(
@@ -358,6 +594,7 @@ impl Journal {
 
     /// Records a state; the interface sees it only after this.
     pub fn set_state(&mut self, job: i64, state: &str, reason: &str) -> Sql<()> {
+        self.changes += 1;
         self.conn
             .execute(
                 "UPDATE jobs SET state = ?2, reason = ?3, updated_at = ?4 WHERE id = ?1",
@@ -369,6 +606,7 @@ impl Journal {
 
     /// Changes the state only when the job is in one of `from`.
     pub fn transition(&mut self, job: i64, from: &[&str], to: &str, reason: &str) -> Sql<bool> {
+        self.changes += 1;
         let list = from
             .iter()
             .map(|s| format!("'{s}'"))
@@ -391,6 +629,7 @@ impl Journal {
         session: Id,
         plain_lens: &[u64],
     ) -> Sql<()> {
+        self.changes += 1;
         let tx = self.conn.transaction().map_err(sql)?;
         tx.execute(
             "UPDATE jobs SET version_id = ?2, session_id = ?3, updated_at = ?4 WHERE id = ?1",
@@ -442,6 +681,7 @@ impl Journal {
         attempt: Id,
         object: Id,
     ) -> Sql<()> {
+        self.changes += 1;
         let tx = self.conn.transaction().map_err(sql)?;
         tx.execute(
             "UPDATE segments SET plain_digest = ?3, attempt_id = ?4, object_id = ?5, \
@@ -472,6 +712,7 @@ impl Journal {
         len: u64,
         digest: &Digest,
     ) -> Sql<()> {
+        self.changes += 1;
         self.conn
             .execute(
                 "UPDATE segments SET confirmed = 1, cipher_len = ?4, cipher_digest = ?5 \
@@ -489,6 +730,7 @@ impl Journal {
     }
 
     pub fn set_manifest(&mut self, job: i64, digest: &Digest) -> Sql<()> {
+        self.changes += 1;
         self.conn
             .execute(
                 "UPDATE jobs SET manifest_digest = ?2, updated_at = ?3 WHERE id = ?1",
@@ -499,6 +741,7 @@ impl Journal {
     }
 
     pub fn complete(&mut self, job: i64, revision: u64) -> Sql<()> {
+        self.changes += 1;
         self.conn
             .execute(
                 "UPDATE jobs SET state = 'complete', reason = '', revision = ?2, updated_at = ?3 WHERE id = ?1",
@@ -507,15 +750,89 @@ impl Journal {
             .map_err(sql)?;
         Ok(())
     }
+}
 
-    pub fn confirmed_bytes(&self, job: i64) -> Sql<u64> {
-        self.conn
-            .query_row(
-                "SELECT coalesce(sum(plain_len), 0) FROM segments WHERE job = ?1 AND confirmed = 1",
-                params![job],
-                |r| r.get::<_, i64>(0),
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A journal of the version before `commit_sent`, `partial` and `done`.
+    #[test]
+    fn a_journal_of_an_older_version_goes_on() {
+        let dir = std::env::temp_dir().join(format!("drive-journal-{}", Id::random()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("journal.sqlite");
+        let old = Connection::open(&file).unwrap();
+        old.execute_batch(
+            "CREATE TABLE jobs (id INTEGER PRIMARY KEY, operation_id BLOB NOT NULL UNIQUE,
+                direction TEXT NOT NULL, state TEXT NOT NULL, reason TEXT NOT NULL DEFAULT '',
+                meta BLOB NOT NULL, size INTEGER NOT NULL, version_id BLOB, session_id BLOB,
+                manifest_digest BLOB, revision INTEGER, segments_sent INTEGER NOT NULL DEFAULT 0,
+                priority INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL);
+             CREATE TABLE segments (job INTEGER NOT NULL REFERENCES jobs(id), idx INTEGER NOT NULL,
+                plain_len INTEGER NOT NULL, plain_digest BLOB, attempt_id BLOB, object_id BLOB,
+                cipher_len INTEGER, cipher_digest BLOB, confirmed INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (job, idx));
+             INSERT INTO jobs (id, operation_id, direction, state, meta, size, manifest_digest,
+                created_at, updated_at) VALUES
+                (1, randomblob(16), 'upload', 'complete', x'', 30, randomblob(32), 1, 4000000000),
+                (2, randomblob(16), 'upload', 'blocked', x'', 30, randomblob(32), 1, 1),
+                (3, randomblob(16), 'download', 'paused', x'', 30, randomblob(32), 1, 1),
+                (4, randomblob(16), 'download', 'failed', x'', 30, randomblob(32), 1, 4000000000);
+             INSERT INTO segments (job, idx, plain_len, confirmed) SELECT id, i, 10, i < 2
+                FROM jobs, (SELECT 0 AS i UNION SELECT 1 UNION SELECT 2);",
+        )
+        .unwrap();
+        drop(old);
+        for _ in 0..2 {
+            let j = Journal::open(&file).unwrap();
+            let jobs = j.jobs(10, None).unwrap();
+            let facts: Vec<_> = jobs.iter().map(|j| (j.id, j.commit_sent, j.done)).collect();
+            // The outcome of a commit is not known, so the history is asked.
+            assert_eq!(
+                facts,
+                [(1, true, 30), (2, true, 20), (3, false, 20), (4, false, 20)]
+            );
+            assert_eq!(j.segments(1).unwrap().len(), 0);
+            assert_eq!(j.segments(3).unwrap().len(), 3);
+            assert_eq!(j.leftovers().unwrap(), [4]);
+        }
+        // A job that ends now keeps its sum and no segments.
+        let mut j = Journal::open(&file).unwrap();
+        assert!(j.transition(3, &["paused"], "canceled", "").unwrap());
+        assert_eq!(j.job(3).unwrap().unwrap().done, 20);
+        assert_eq!(j.segments(3).unwrap().len(), 0);
+        // What may have left a partial file stays until that is gone.
+        assert_eq!(j.forget(Forget::All).unwrap(), 1);
+        j.set_partial(3, false).unwrap();
+        assert_eq!(j.forget(Forget::One(3)).unwrap(), 1);
+        let meta = r#"{"source":"/a","dest":"/","name":"a","fingerprint":{"dev":1,"ino":1,"size":1,"mtime_ns":1,"ctime_ns":1}}"#;
+        assert_eq!(serde_json::from_str::<Meta>(meta).unwrap().folder, None);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_folder_of_downloads_is_noted_whole_or_not_at_all() {
+        let dir = std::env::temp_dir().join(format!("drive-journal-{}", Id::random()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut j = Journal::open(&dir.join("journal.sqlite")).unwrap();
+        let one = |len| NewDownload {
+            meta: Vec::new(),
+            size: 1,
+            version: Id::random(),
+            manifest: Digest([0; 32]),
+            plain: vec![(len, Digest([0; 32]))],
+        };
+        j.conn
+            .execute_batch(
+                "CREATE TRIGGER full BEFORE INSERT ON segments WHEN NEW.plain_len = 7
+                 BEGIN SELECT RAISE(ABORT, 'disk full'); END;",
             )
-            .map(|v| v as u64)
-            .map_err(sql)
+            .unwrap();
+        assert!(j.add_downloads(&[one(1), one(7)]).is_err());
+        assert!(j.jobs(10, None).unwrap().is_empty());
+        assert_eq!(j.add_downloads(&[one(1), one(1)]).unwrap().len(), 2);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

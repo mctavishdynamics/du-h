@@ -1,0 +1,273 @@
+//! What the daemon holds while it is unlocked: the keys, and the session
+//! with the verified history and the decrypted catalog. Nobody waits for the
+//! network with one of these locks in hand, so that lock and status always
+//! answer at once. A read of the history happens beside the present session
+//! and replaces it when it verified; changes take turns.
+
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+
+use drive_archive::{ArchiveError, ErrorKind};
+use drive_client::state::DeviceState;
+use drive_client::Session;
+use drive_remote::http::{Http, Native};
+use drive_remote::{RemoteStore, VaultStore};
+
+use crate::daemon::Daemon;
+use crate::keystore::Unlocked;
+use crate::schedule::{Interactive, Line};
+
+/// The time from one lock to the next. A lock ends the exchanges of its era,
+/// and what one of them still brings is dropped.
+#[derive(Clone)]
+pub(crate) struct Era {
+    number: u64,
+    stop: Arc<AtomicBool>,
+    /// The connections of interactive work, kept between requests.
+    http: Arc<dyn Http>,
+    /// Whose turn it is to read the history or to change it.
+    turn: Arc<Mutex<()>>,
+}
+
+impl Era {
+    pub(crate) fn new(number: u64, line: Arc<Line>) -> Self {
+        let stop = Arc::new(AtomicBool::new(false));
+        let meter = Arc::new(Interactive {
+            line,
+            stop: stop.clone(),
+        });
+        Self {
+            number,
+            stop,
+            http: Arc::new(Native::metered(meter)),
+            turn: Arc::default(),
+        }
+    }
+}
+
+const LOCKED: &str = "the device is locked";
+const AWAY: &str = "the service is not reachable; try again";
+
+/// The service refused the account session, not the device.
+pub(crate) fn unauthorized(e: &ArchiveError) -> bool {
+    e.kind == ErrorKind::Authentication && e.message.contains("refused: unauthorized")
+}
+
+impl Daemon {
+    pub(crate) fn era(&self) -> Era {
+        self.era.lock().expect("era").clone()
+    }
+
+    /// The service as this device, for interactive work: it gives up early
+    /// and ends on lock.
+    pub(crate) fn device_remote(&self) -> Result<RemoteStore, String> {
+        self.remote_in(&self.era())
+    }
+
+    fn remote_in(&self, era: &Era) -> Result<RemoteStore, String> {
+        let mut r = self.remote_over(era.http.clone())?;
+        r.backoff.attempts = r.backoff.attempts.min(2);
+        Ok(r)
+    }
+
+    /// The session that was verified last. It never waits for the network.
+    pub(crate) fn last(&self) -> Result<Arc<Session>, String> {
+        if self.is_locked() {
+            return Err(LOCKED.into());
+        }
+        let session = self.session.lock().expect("session");
+        session.clone().ok_or_else(|| AWAY.into())
+    }
+
+    pub(crate) fn has_session(&self) -> bool {
+        self.session.lock().expect("session").is_some()
+    }
+
+    /// The session after a new read of the history.
+    pub(crate) fn fresh(&self) -> Result<Arc<Session>, ArchiveError> {
+        let era = self.era();
+        let _turn = era.turn.lock().expect("turn");
+        let next = self.read(&era)?;
+        self.install(&era, next).map_err(ArchiveError::invalid)
+    }
+
+    /// Runs `f` on a session with a new read of the history. Its changes are
+    /// signed revisions; two of them never run at once.
+    pub(crate) fn changing<T, E: From<ArchiveError>>(
+        &self,
+        f: impl FnOnce(&mut Session) -> Result<T, E>,
+    ) -> Result<T, E> {
+        let era = self.era();
+        let _turn = era.turn.lock().expect("turn");
+        let mut s = self.read(&era)?;
+        let done = f(&mut s);
+        // Also after a failure: an earlier step may have changed the head.
+        // After a lock nothing is kept, but a change that was made was made.
+        let _ = self.install(&era, s);
+        done
+    }
+
+    /// A change by the person, with the service at hand.
+    pub(crate) fn owner_session<T>(
+        &self,
+        f: impl FnOnce(&mut Session, &RemoteStore) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let remote = self.device_remote()?;
+        self.changing(|s| f(s, &remote).map_err(ArchiveError::invalid))
+            .map_err(|e| e.message)
+    }
+
+    /// Reads the history again, then runs `f` beside all other work.
+    pub(crate) fn reading<T>(
+        &self,
+        f: impl FnOnce(&Session, &RemoteStore) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let s = self.fresh().map_err(|e| e.message)?;
+        f(&s, &self.device_remote()?)
+    }
+
+    /// Reads the history and verifies it on top of what this device knows.
+    /// The caller holds its turn. A history that was rolled back or replaced
+    /// is kept as a warning: it is never a network problem.
+    fn read(&self, era: &Era) -> Result<Session, ArchiveError> {
+        if self.is_locked() {
+            return Err(ArchiveError::invalid(LOCKED));
+        }
+        let mut read = self.read_once(era);
+        if let Err(e) = &read {
+            if unauthorized(e) && self.renew_refused() {
+                read = self.read_once(era);
+            }
+        }
+        if self.era().number != era.number {
+            // What a request from before the lock says is of no use now.
+            return read;
+        }
+        match &read {
+            Ok(_) => {
+                self.away.store(false, Ordering::SeqCst);
+                *self.refused.lock().expect("refused") = None;
+                *self.warning.lock().expect("warning") = None;
+            }
+            Err(e) => {
+                self.away
+                    .store(e.kind == ErrorKind::Access, Ordering::SeqCst);
+                if e.message.contains("security warning")
+                    || e.message.contains("history of this vault forks")
+                {
+                    *self.warning.lock().expect("warning") = Some(e.message.clone());
+                }
+            }
+        }
+        read
+    }
+
+    fn read_once(&self, era: &Era) -> Result<Session, ArchiveError> {
+        let known = self.session.lock().expect("session").clone();
+        let store = match known {
+            Some(s) => s.store.clone(),
+            None => {
+                let vault = self.device_state().map_err(ArchiveError::invalid)?.vault();
+                Arc::new(VaultStore {
+                    remote: self.remote_in(era).map_err(ArchiveError::invalid)?,
+                    vault,
+                })
+            }
+        };
+        // Only sealed records and the request key wait here for the network.
+        let source = store.source()?;
+        if self.era().number != era.number {
+            return Err(ArchiveError::invalid(LOCKED));
+        }
+        let before = self.session.lock().expect("session").clone();
+        let state = match &before {
+            Some(s) => s.state.clone(),
+            None => self.device_state().map_err(ArchiveError::invalid)?,
+        };
+        let clock = drive_client::system_clock;
+        let mut s = Session::open_on(store, source, state, clock, before.as_deref())?;
+        s.segment_bytes = self.segment_bytes;
+        Ok(s)
+    }
+
+    /// Makes a session the present one and saves its head, unless the device
+    /// was locked since `era`.
+    fn install(&self, era: &Era, s: Session) -> Result<Arc<Session>, String> {
+        let mut session = self.session.lock().expect("session");
+        if self.era().number != era.number {
+            return Err(LOCKED.into());
+        }
+        let mut keys = self.keys.lock().expect("keys");
+        let k = keys.as_mut().ok_or(LOCKED)?;
+        // On a full disk the vault still opens; the next read tries again.
+        if let Err(e) = k.keep_device(&self.paths.keystore(), &s.state) {
+            eprintln!("the last verified head was not saved: {e}");
+        }
+        let s = Arc::new(s);
+        *session = Some(s.clone());
+        Ok(s)
+    }
+
+    /// Forgets the open vault but not the keys: the account signed out.
+    pub(crate) fn drop_session(&self) {
+        *self.session.lock().expect("session") = None;
+        self.wake();
+    }
+
+    /// Goes on with the new account session after a sign-in.
+    pub(crate) fn signed_in(&self) {
+        *self.refused.lock().expect("refused") = None;
+        self.use_token();
+        self.go_on();
+    }
+
+    /// Removes the keys and everything decrypted. It waits for nothing:
+    /// exchanges that run end by themselves, and their results are dropped.
+    pub(crate) fn evict(&self) {
+        {
+            let mut era = self.era.lock().expect("era");
+            era.stop.store(true, Ordering::SeqCst);
+            *era = Era::new(era.number + 1, self.line());
+        }
+        *self.session.lock().expect("session") = None;
+        *self.keys.lock().expect("keys") = None;
+        *self.search.lock().expect("search") = None;
+        *self.views.lock().expect("views") = Default::default();
+        self.metas.lock().expect("metas").clear();
+    }
+
+    /// Opens the keys, unless the device was locked since `era`.
+    pub(crate) fn admit(&self, era: &Era, keys: Unlocked) -> Result<(), String> {
+        let now = self.era.lock().expect("era");
+        if now.number != era.number {
+            return Err("the device was locked again meanwhile".into());
+        }
+        *self.keys.lock().expect("keys") = Some(keys);
+        Ok(())
+    }
+
+    fn device_state(&self) -> Result<DeviceState, String> {
+        self.read_keys(|k| Ok(k.contents.device.clone()))
+    }
+
+    /// Runs `f` on the unlocked keystore, which it does not change.
+    pub(crate) fn read_keys<T>(
+        &self,
+        f: impl FnOnce(&Unlocked) -> Result<T, String>,
+    ) -> Result<T, String> {
+        f(self.keys.lock().expect("keys").as_ref().ok_or(LOCKED)?)
+    }
+
+    /// Runs `f` on the unlocked keystore and saves it after.
+    pub(crate) fn change_keys<T>(
+        &self,
+        f: impl FnOnce(&mut Unlocked, &Path) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let mut keys: MutexGuard<Option<Unlocked>> = self.keys.lock().expect("keys");
+        let k = keys.as_mut().ok_or(LOCKED)?;
+        let r = f(k, &self.paths.keystore())?;
+        k.save(&self.paths.keystore())?;
+        Ok(r)
+    }
+}

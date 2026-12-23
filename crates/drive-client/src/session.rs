@@ -13,6 +13,7 @@ use drive_archive::model::{
     caps, AuthorityChange, Bootstrap, CatalogKeyEnvelope, Continuation, Envelope, Grant, OpKind,
     Operation, RecipientKind, Revision, RevisionBody, SignedAuthority, StorageRoot, FLAG_SYSTEM,
 };
+use drive_archive::source::Source;
 use drive_archive::{crypto, names, ArchiveError, Digest, Id, FORMAT_VERSION};
 
 use crate::state::{DeviceState, Keys, RecoveryStatus};
@@ -212,19 +213,22 @@ impl Session {
     /// Opens the vault and verifies every revision from the last verified
     /// head to the head in the store.
     pub fn open(store: Arc<dyn Store>, state: DeviceState, clock: Clock) -> Result<Self> {
-        Self::open_after(store, state, clock, None)
+        let source = store.source()?;
+        Self::open_on(store, source, state, clock, None)
     }
 
-    /// Opens as [`Session::open`] does. What the session `before` verified
-    /// and replayed is not done again; every rule is still checked.
-    fn open_after(
+    /// Opens as [`Session::open`] does, on records that were read from the
+    /// store before, so that nothing decrypted waits for a network. What the
+    /// session `before` verified and replayed is not done again; every rule
+    /// is still checked.
+    pub fn open_on(
         store: Arc<dyn Store>,
+        source: Box<dyn Source>,
         state: DeviceState,
         clock: Clock,
         before: Option<&Session>,
     ) -> Result<Self> {
         let keys = state.keys()?;
-        let source = store.source()?;
         let trust_anchor: [u8; 32] = hex::decode(&state.trust_anchor)
             .ok()
             .and_then(|b| b.try_into().ok())
@@ -284,6 +288,9 @@ impl Session {
             segment_bytes: crypto::MAX_SEGMENT_PLAINTEXT,
             window_bytes: 1024 * 1024,
         };
+        if let Some(b) = before {
+            (session.segment_bytes, session.window_bytes) = (b.segment_bytes, b.window_bytes);
+        }
         session.remember_head();
         Ok(session)
     }
@@ -544,16 +551,13 @@ impl Session {
     pub fn reload(&mut self) -> Result<()> {
         // On failure the session keeps the state it had, so that a caller
         // never saves a lost state.
-        let (segment_bytes, window_bytes) = (self.segment_bytes, self.window_bytes);
-        let reopened = Session::open_after(
+        *self = Session::open_on(
             self.store.clone(),
+            self.store.source()?,
             self.state.clone(),
             self.clock,
             Some(self),
         )?;
-        *self = reopened;
-        self.segment_bytes = segment_bytes;
-        self.window_bytes = window_bytes;
         Ok(())
     }
 

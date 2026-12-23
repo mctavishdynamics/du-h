@@ -122,6 +122,10 @@ enum Command {
         path: String,
         #[arg(default_value = ".")]
         dest: PathBuf,
+        /// The version of a file committed at this revision, instead of the
+        /// current one.
+        #[arg(long)]
+        version: Option<u64>,
         #[arg(long)]
         wait: bool,
     },
@@ -263,8 +267,30 @@ enum Command {
     /// through the service, and their checks.
     #[command(subcommand)]
     Access(AccessCommand),
-    /// List the jobs.
-    Jobs,
+    /// List the jobs that go on and the last ones that ended.
+    Jobs {
+        /// Take the jobs that ended off the list.
+        #[arg(long)]
+        clear: bool,
+    },
+    /// Queue a job again that failed, or whose source file changed.
+    Restart { job: i64 },
+    /// Read a file from the vault and check every byte of it.
+    Verify {
+        path: String,
+        /// The version committed at this revision, instead of the current one.
+        #[arg(long)]
+        version: Option<u64>,
+    },
+    /// Change the passphrase that unlocks this computer.
+    ChangePassphrase {
+        /// The file that holds the present passphrase.
+        #[arg(long)]
+        passphrase_file: PathBuf,
+        /// The file that holds the new one.
+        #[arg(long)]
+        new_passphrase_file: PathBuf,
+    },
     /// Pause a job, or all jobs.
     Pause { job: Option<i64> },
     /// Resume a job, or all jobs.
@@ -449,6 +475,13 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
     };
     match cli.command {
         Command::Daemon { worker } => {
+            // After a panic a lock can stay poisoned, and nothing would be
+            // answered any more. Every job goes on after a new start.
+            let say = std::panic::take_hook();
+            std::panic::set_hook(Box::new(move |info| {
+                say(info);
+                std::process::exit(70);
+            }));
             let d = daemon::Daemon::open(paths)?;
             d.worker.store(worker, std::sync::atomic::Ordering::Relaxed);
             let s = d.clone();
@@ -569,12 +602,13 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
         Command::Download {
             path,
             dest,
+            version,
             wait: w,
         } => {
             let dest = std::path::absolute(&dest).map_err(|e| e.to_string())?;
             let r = ipc::call(
                 &paths,
-                json!({"op": "download", "path": path, "dest": dest}),
+                json!({"op": "download", "path": path, "dest": dest, "version": version}),
             )?;
             if !w {
                 return out(r);
@@ -783,7 +817,25 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 Ok(ExitCode::from(if failed { 3 } else { 0 }))
             }
         },
-        Command::Jobs => out(ipc::call(&paths, json!({"op": "jobs"}))?),
+        Command::Jobs { clear: true } => out(ipc::call(&paths, json!({"op": "forget-jobs"}))?),
+        Command::Jobs { clear: false } => out(ipc::call(&paths, json!({"op": "jobs"}))?),
+        Command::Restart { job } => out(ipc::call(&paths, json!({"op": "restart", "job": job}))?),
+        Command::Verify { path, version } => {
+            let r = ipc::call(
+                &paths,
+                json!({"op": "verify", "path": path, "version": version}),
+            )?;
+            print(&r, cli.json);
+            Ok(ExitCode::from(if r["verified"] == true { 0 } else { 3 }))
+        }
+        Command::ChangePassphrase {
+            passphrase_file,
+            new_passphrase_file,
+        } => out(ipc::call(
+            &paths,
+            json!({"op": "change-passphrase", "passphrase": read_secret(&passphrase_file)?,
+                   "newPassphrase": read_secret(&new_passphrase_file)?}),
+        )?),
         Command::Pause { job } => out(ipc::call(&paths, json!({"op": "pause", "job": job}))?),
         Command::Resume { job } => out(ipc::call(&paths, json!({"op": "resume", "job": job}))?),
         Command::Cancel { job } => out(ipc::call(&paths, json!({"op": "cancel", "job": job}))?),

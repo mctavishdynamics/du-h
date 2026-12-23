@@ -22,10 +22,12 @@ use drive_remote::{Backoff, RemoteStore, VaultStore};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::journal::{Fingerprint, Job, Journal, Meta, TERMINAL};
-use crate::keystore::Unlocked;
+use crate::held::{unauthorized, Era};
+use crate::journal::{Fingerprint, Forget, Job, Journal, Meta, NewDownload, TERMINAL};
+use crate::keystore::{Opener, Unlocked};
 use crate::paths::{write_private, Paths};
-use crate::schedule::{Interactive, JobMeter, Limits, Line, MAX_JOBS, MAX_WORKERS, SLOWEST};
+use crate::place::put_in_place;
+use crate::schedule::{JobMeter, Limits, Line, MAX_JOBS, MAX_WORKERS, SLOWEST};
 
 /// How the daemon reaches the service. The account session token is read
 /// from its file on every use.
@@ -41,6 +43,9 @@ pub struct Settings {
 enum Stop {
     /// The service or the network failed; the job waits and retries.
     Network(String),
+    /// The service refused the account session; the job goes on by itself
+    /// with a new one.
+    SignedOut,
     /// A condition that needs a person.
     Blocked(String),
     /// A failure that retrying cannot fix.
@@ -53,6 +58,7 @@ impl From<ArchiveError> for Stop {
     fn from(e: ArchiveError) -> Self {
         match e.kind {
             ErrorKind::Access => Stop::Network(e.message),
+            _ if unauthorized(&e) => Stop::SignedOut,
             ErrorKind::Authentication => Stop::Blocked(format!("refused grant: {}", e.message)),
             _ if e.message.contains("quotaExceeded") => {
                 Stop::Blocked(format!("exceeded quota: {}", e.message))
@@ -89,6 +95,13 @@ impl Faults {
     }
 
     fn point(&self, name: &str) {
+        if self
+            .points
+            .iter()
+            .any(|p| p.strip_prefix("panic-") == Some(name))
+        {
+            panic!("daemon fault point {name}");
+        }
         if self.points.iter().any(|p| p == name) {
             eprintln!("daemon fault point {name}: exiting");
             std::process::exit(87);
@@ -106,21 +119,37 @@ impl Faults {
 
 pub struct Daemon {
     pub paths: Paths,
+    /// Held while this process lives; a second daemon does not start.
+    _alone: fs::File,
+    /// Failed attempts to cancel sessions at the service, and the next one.
+    fence_at: Mutex<(u32, Instant)>,
     journal: Mutex<Journal>,
-    keys: Mutex<Option<Unlocked>>,
-    session: Mutex<Option<Session>>,
+    pub(crate) keys: Mutex<Option<Unlocked>>,
+    /// See `held` for how these change.
+    pub(crate) session: Mutex<Option<Arc<Session>>>,
+    pub(crate) era: Mutex<Era>,
+    /// The service did not answer the last read of the history.
+    pub(crate) away: AtomicBool,
+    /// A job lost the service: the next turn finds out whether it is away.
+    look: AtomicBool,
+    /// The account session that the service refused, until a new one works.
+    pub(crate) refused: Mutex<Option<String>>,
+    /// One renewal at a time: a refresh token works once.
+    pub(crate) renewing: Mutex<()>,
+    /// The opened metadata of jobs, dropped on lock.
+    pub(crate) metas: Mutex<HashMap<i64, Arc<Meta>>>,
     wake: (Mutex<bool>, Condvar),
-    segment_bytes: usize,
+    pub(crate) segment_bytes: usize,
     /// The line that all transfers share, with the limits of the user.
     line: Arc<Line>,
     /// The jobs that run now, each with its meter.
     running: Mutex<HashMap<i64, Arc<JobMeter>>>,
     /// Failed attempts of waiting jobs and the time of the next one.
     retry: Mutex<HashMap<i64, (u32, Instant)>>,
-    /// The service did not answer the last time.
+    /// No job could start the last time, because the service was away.
     down: AtomicBool,
     /// The account session that open stores read before each request.
-    token: Arc<Mutex<String>>,
+    pub(crate) token: Arc<Mutex<String>>,
     faults: Faults,
     /// The pairing that this new device asked for, until it ends.
     pairing: Mutex<Option<PendingPairing>>,
@@ -136,13 +165,13 @@ pub struct Daemon {
     /// Uploaded videos that are still here, by version.
     pub(crate) sources: Mutex<HashMap<Id, PathBuf>>,
     /// The local search index, in memory only, dropped on lock.
-    search: Mutex<Option<drive_client::search::SearchIndex>>,
+    pub(crate) search: Mutex<Option<drive_client::search::SearchIndex>>,
     /// Opened manifests for the views of a window, dropped on lock.
-    views: Mutex<drive_client::view::Views>,
+    pub(crate) views: Mutex<drive_client::view::Views>,
     /// The sign-in that waits for the browser, or how the last one went.
     sign_in: Mutex<crate::account::SignIn>,
     /// Why the history of the vault cannot be trusted, until it verifies.
-    warning: Mutex<Option<String>>,
+    pub(crate) warning: Mutex<Option<String>>,
     /// The local playback server, stopped on lock.
     pub(crate) player: Mutex<Option<crate::player::Player>>,
     /// Use the keyring when this computer has joined.
@@ -170,21 +199,34 @@ struct PendingPairing {
 impl Daemon {
     pub fn open(paths: Paths) -> Result<Arc<Self>, String> {
         paths.prepare()?;
+        // Before anything is touched: another daemon may be at work here.
+        let alone = paths.lock()?;
         crate::kept::finish(&paths)?;
         let mut journal = Journal::open(&paths.journal())?;
         // Every moving job reconciles after a restart; paused, locked and
         // blocked jobs keep their state.
         journal.after_restart()?;
+        journal.forget(Forget::Old)?;
         let segment_bytes = std::env::var("DRIVE_SEGMENT_BYTES")
             .ok()
             .and_then(|v| v.parse().ok())
             .unwrap_or(drive_archive::crypto::MAX_SEGMENT_PLAINTEXT);
         crate::media::clean_scratch(&paths.state);
+        let _ = fs::remove_dir_all(paths.opened());
         let limits = match fs::read(paths.limits()) {
             Ok(b) => serde_json::from_slice(&b).map_err(|e| format!("limits: {e}"))?,
             Err(_) => Limits::default(),
         };
+        let line = Line::new(limits);
         Ok(Arc::new(Self {
+            _alone: alone,
+            fence_at: Mutex::new((0, Instant::now())),
+            era: Mutex::new(Era::new(1, line.clone())),
+            away: AtomicBool::new(false),
+            look: AtomicBool::new(false),
+            refused: Mutex::default(),
+            renewing: Mutex::default(),
+            metas: Mutex::default(),
             worker: std::sync::atomic::AtomicBool::new(false),
             catching_up: AtomicBool::new(false),
             working: AtomicBool::new(false),
@@ -201,7 +243,7 @@ impl Daemon {
             session: Mutex::new(None),
             wake: (Mutex::new(false), Condvar::new()),
             segment_bytes,
-            line: Line::new(limits),
+            line,
             running: Mutex::default(),
             retry: Mutex::default(),
             down: AtomicBool::new(false),
@@ -214,13 +256,19 @@ impl Daemon {
         }))
     }
 
+    /// Lets every waiting job try again now.
+    pub(crate) fn go_on(&self) {
+        self.retry.lock().expect("retry").clear();
+        self.wake();
+    }
+
     pub fn wake(&self) {
         let (lock, cvar) = &self.wake;
         *lock.lock().expect("wake") = true;
         cvar.notify_all();
     }
 
-    fn settings(&self) -> Result<Settings, String> {
+    pub(crate) fn settings(&self) -> Result<Settings, String> {
         let text = fs::read(self.paths.settings())
             .map_err(|_| "this device holds no vault; create or pair one".to_string())?;
         serde_json::from_slice(&text).map_err(|e| format!("settings: {e}"))
@@ -245,7 +293,8 @@ impl Daemon {
         }
     }
 
-    fn read_token(settings: &Settings) -> Result<String, String> {
+    pub(crate) fn read_token(settings: &Settings) -> Result<String, String> {
+        crate::account::private_address(&settings.service)?;
         fs::read_to_string(&settings.token_file)
             .map(|t| t.trim().to_string())
             .map_err(|e| format!("the account session {}: {e}", settings.token_file.display()))
@@ -258,11 +307,6 @@ impl Daemon {
             Some((id, seed)) => r.with_device(id, &seed),
             None => r,
         })
-    }
-
-    /// The service as this device, for interactive work.
-    pub(crate) fn device_remote(&self) -> Result<RemoteStore, String> {
-        self.metered_remote(Arc::new(Interactive(self.line.clone())))
     }
 
     /// Reads a renewed account session for every open store.
@@ -285,80 +329,34 @@ impl Daemon {
         &self,
         meter: Arc<dyn drive_remote::http::Meter>,
     ) -> Result<RemoteStore, String> {
+        self.remote_over(Arc::new(drive_remote::http::Native::metered(meter)))
+    }
+
+    /// The service as this device, over a transport.
+    pub(crate) fn remote_over(
+        &self,
+        http: Arc<dyn drive_remote::http::Http>,
+    ) -> Result<RemoteStore, String> {
         let settings = self.settings()?;
-        let keys = self.keys.lock().expect("keys");
-        let k = keys.as_ref().ok_or("the device is locked")?;
-        let seed: [u8; 32] = hex::decode(&k.contents.device.device_seed)
-            .ok()
-            .and_then(|b| b.try_into().ok())
-            .ok_or("the device seed")?;
+        let (device, seed) = self.read_keys(|k| {
+            let d = &k.contents.device;
+            let seed: [u8; 32] = hex::decode(&d.device_seed)
+                .ok()
+                .and_then(|b| b.try_into().ok())
+                .ok_or("the device seed")?;
+            Ok((d.device(), seed))
+        })?;
         let token = Self::read_token(&settings)?;
-        let mut r = RemoteStore::metered(&settings.service, &token, meter)
+        let mut r = RemoteStore::with_http(&settings.service, &token, http)
             .share_token(self.token.clone())
-            .with_device(k.contents.device.device(), &seed);
+            .with_device(device, &seed);
         r.backoff = Self::backoff();
         Ok(r)
     }
 
-    /// Opens the session from the unlocked state, when the service answers.
-    /// A history that was rolled back or replaced is kept as a warning: it
-    /// is never a network problem.
-    fn open_session(&self) -> Result<(), String> {
-        let r = self.try_session();
-        self.judge(r.as_ref().map(|_| ()).map_err(String::as_str));
-        r
-    }
-
-    /// Keeps or clears the warning after a read of the history.
-    fn judge(&self, read: Result<(), &str>) {
-        let mut warning = self.warning.lock().expect("warning");
-        match read {
-            Ok(()) => *warning = None,
-            Err(e)
-                if e.contains("security warning") || e.contains("history of this vault forks") =>
-            {
-                *warning = Some(e.to_string());
-            }
-            Err(_) => {}
-        }
-    }
-
-    fn try_session(&self) -> Result<(), String> {
-        let settings = self.settings()?;
-        let state = {
-            let keys = self.keys.lock().expect("keys");
-            keys.as_ref()
-                .ok_or("the device is locked")?
-                .contents
-                .device
-                .clone()
-        };
-        let vault = state.vault();
-        let store = VaultStore {
-            remote: self.device_remote()?,
-            vault,
-        };
-        let mut session = Session::open(Arc::new(store), state, drive_client::system_clock)
-            .map_err(|e| e.message)?;
-        session.segment_bytes = self.segment_bytes;
-        *self.session.lock().expect("session") = Some(session);
-        let _ = settings;
-        self.save_state()
-    }
-
-    /// Saves the last verified head of the session into the keystore.
-    fn save_state(&self) -> Result<(), String> {
-        let session = self.session.lock().expect("session");
-        let mut keys = self.keys.lock().expect("keys");
-        if let (Some(s), Some(k)) = (session.as_ref(), keys.as_mut()) {
-            k.contents.device = s.state.clone();
-            k.save(&self.paths.keystore())?;
-        }
-        Ok(())
-    }
-
     // -- Commands ------------------------------------------------------------
 
+    #[allow(clippy::too_many_arguments)] // The fields of one request.
     pub fn create_vault(
         &self,
         service: &str,
@@ -366,26 +364,25 @@ impl Daemon {
         label: &str,
         passphrase: SecretString,
         kit_out: &Path,
+        kit_passphrase: Option<SecretString>,
         keyring: bool,
     ) -> Result<Value, String> {
         if self.paths.keystore().exists() {
             return Err("this device already holds a vault".into());
         }
-        if kit_out.exists() {
-            return Err(format!(
-                "{} exists; the kit is never written over a file",
-                kit_out.display()
-            ));
-        }
+        crate::account::private_address(service)?;
         let settings = Settings {
             service: service.into(),
             token_file: token_file.into(),
             vault: String::new(),
         };
         let remote = Self::remote(&settings, None)?;
+        // The place of the kit is taken before the service makes a vault: a
+        // vault without its kit is of no use to anybody.
+        let kit = KitPlace::take(kit_out)?;
         let created = drive_client::create_vault(&remote, label, drive_client::system_clock)
             .map_err(|e| e.message)?;
-        write_kit(kit_out, &created.kit, None)?;
+        kit.write(&created.kit, kit_passphrase)?;
         let vault = created.state.vault_id.clone();
         let unlocked = Unlocked::create(&self.paths.keystore(), created.state, passphrase)?;
         write_private(
@@ -396,9 +393,10 @@ impl Daemon {
             })
             .expect("settings"),
         )?;
-        *self.keys.lock().expect("keys") = Some(unlocked);
+        let _ = fs::remove_file(self.paths.held());
+        self.admit(&self.era(), unlocked)?;
         let keyring = keyring.then(|| self.set_keyring(true).err());
-        self.open_session()?;
+        self.fresh().map_err(|e| e.message)?;
         Ok(
             json!({ "vault": vault, "kit": kit_out.display().to_string(), "keyringProblem": keyring.flatten(),
                    "recovery": "created: export done; reopen the kit and verify it before you rely on it" }),
@@ -406,60 +404,87 @@ impl Daemon {
     }
 
     pub fn unlock(&self, passphrase: SecretString) -> Result<Value, String> {
-        let unlocked = Unlocked::open(&self.paths.keystore(), passphrase)?;
+        self.unlock_with(self.era(), Opener::Passphrase(passphrase))
+    }
+
+    fn unlock_with(&self, era: Era, with: Opener) -> Result<Value, String> {
+        let unlocked = Unlocked::open(&self.paths.keystore(), with)?;
         let _ = fs::remove_file(self.paths.held());
-        *self.keys.lock().expect("keys") = Some(unlocked);
+        self.admit(&era, unlocked)?;
         {
             let mut j = self.journal.lock().expect("journal");
-            for job in j.jobs()? {
-                if job.state == "locked" {
-                    j.set_state(job.id, "reconciling", "")?;
-                }
+            for id in j.in_states(&["locked"])? {
+                j.transition(id, &["locked"], "reconciling", "")?;
             }
         }
-        let network = self.open_session().err();
+        self.remove_leftovers();
+        let network = self.fresh().err().map(|e| e.message);
         self.wake();
         Ok(json!({ "unlocked": true, "online": network.is_none(), "note": network }))
     }
 
     /// Lock evicts the keys and the decrypted catalog; work that needs
-    /// them waits in the locked state.
+    /// them waits in the locked state. It never waits for the network.
     pub fn lock(&self) -> Result<Value, String> {
-        write_private(&self.paths.held(), b"")?;
+        self.evict();
         self.stop_playing();
-        *self.search.lock().expect("search") = None;
-        *self.views.lock().expect("views") = Default::default();
-        *self.session.lock().expect("session") = None;
-        *self.keys.lock().expect("keys") = None;
-        let mut j = self.journal.lock().expect("journal");
-        for job in j.jobs()? {
-            if crate::journal::RESUMABLE.contains(&job.state.as_str()) || job.state == "queued" {
-                j.set_state(job.id, "locked", "the device is locked")?;
-                self.stop_job(job.id);
+        {
+            let mut j = self.journal.lock().expect("journal");
+            let mut moving = crate::journal::RESUMABLE.to_vec();
+            moving.push("queued");
+            for id in j.in_states(&moving)? {
+                j.transition(id, &moving, "locked", "the device is locked")?;
+                self.stop_job(id);
             }
         }
+        // The copies for other programs are decrypted files of this client.
+        let _ = fs::remove_dir_all(self.paths.opened());
+        write_private(&self.paths.held(), b"")?;
         Ok(json!({ "locked": true }))
+    }
+
+    /// Replaces the unlock passphrase. The present one is asked for again:
+    /// an unlocked computer that somebody finds does not give it away.
+    pub fn change_passphrase(&self, old: SecretString, new: SecretString) -> Result<Value, String> {
+        use age::secrecy::ExposeSecret;
+        if new.expose_secret().is_empty() {
+            return Err("the new passphrase is empty".into());
+        }
+        // Deriving the keys is slow; it happens beside the lock command.
+        let sealed = self.read_keys(|k| Ok(k.sealed_key()))?;
+        sealed.check(old)?;
+        let next = crate::keystore::NewKey::under(new);
+        self.change_keys(|k, _| {
+            k.replace_key(next);
+            Ok(())
+        })?;
+        // The keyring holds the former key, which opens nothing any more.
+        let problem = self
+            .paths
+            .keyring()
+            .exists()
+            .then(|| self.set_keyring(true).err())
+            .flatten();
+        if problem.is_some() {
+            let _ = crate::keyring::forget(&self.paths.keyring());
+        }
+        Ok(json!({ "changed": true, "keyringProblem": problem }))
     }
 
     /// Unlocks with the keyring, which may ask the person to open it.
     pub fn unlock_with_keyring(&self) -> Result<Value, String> {
-        self.unlock(crate::keyring::passphrase(&self.paths.keyring(), true)?)
+        let era = self.era();
+        self.unlock_with(era, crate::keyring::opener(&self.paths.keyring(), true)?)
     }
 
     /// Lets the keyring of the session unlock this computer, or stops that.
     /// The passphrase always works.
     pub fn set_keyring(&self, on: bool) -> Result<Value, String> {
         if on {
-            let passphrase = {
-                let keys = self.keys.lock().expect("keys");
-                keys.as_ref()
-                    .ok_or("the device is locked")?
-                    .passphrase()
-                    .clone()
-            };
-            crate::keyring::keep(&self.paths.keyring(), &passphrase)?;
+            let key = self.read_keys(|k| Ok(k.key().clone_identity()))?;
+            crate::keyring::keep(&self.paths.keyring(), &key)?;
             // The way back is proven before anybody relies on it.
-            if let Err(e) = crate::keyring::passphrase(&self.paths.keyring(), false) {
+            if let Err(e) = crate::keyring::opener(&self.paths.keyring(), false) {
                 let _ = crate::keyring::forget(&self.paths.keyring());
                 return Err(e);
             }
@@ -477,11 +502,12 @@ impl Daemon {
                 return;
             }
             if self.paths.keyring().exists() {
-                if let Ok(p) = crate::keyring::passphrase(&self.paths.keyring(), false) {
+                let era = self.era();
+                if let Ok(p) = crate::keyring::opener(&self.paths.keyring(), false) {
                     if self.paths.held().exists() {
                         return;
                     }
-                    if let Err(e) = self.unlock(p) {
+                    if let Err(e) = self.unlock_with(era, p) {
                         eprintln!("the keyring did not unlock the drive: {e}");
                     }
                     return;
@@ -505,12 +531,13 @@ impl Daemon {
         json!({ "on": self.paths.keyring().exists(), "state": k.1.map(|s| s.word()) })
     }
 
-    /// The coverage of each storage target, as the service states it.
+    /// The coverage of each storage target, as the service states it now.
     pub fn coverage(&self) -> Result<Value, String> {
-        self.owner_session(|s, remote| {
-            let c = remote.coverage(s.state.vault()).map_err(|e| e.message)?;
-            serde_json::to_value(c).map_err(|e| e.to_string())
-        })
+        let c = self
+            .device_remote()?
+            .coverage(self.last()?.state.vault())
+            .map_err(|e| e.message)?;
+        serde_json::to_value(c).map_err(|e| e.to_string())
     }
 
     /// Queues an upload under another name when the folder already holds
@@ -522,12 +549,9 @@ impl Daemon {
             .ok_or("the file name is not UTF-8")?
             .to_string();
         let free = {
-            let session = self.session.lock().expect("session");
-            let s = session
-                .as_ref()
-                .ok_or("the service is not reachable; try again")?;
+            let s = self.last()?;
             let folder = s.resolve(dest).map_err(|e| e.message)?;
-            let have = drive_client::view::siblings(s, folder);
+            let have = drive_client::view::siblings(&s, folder);
             if have.iter().any(|x| x.1 == name.as_bytes()) {
                 let taken = have.into_iter().map(|x| x.0).collect();
                 drive_client::view::numbered(&name, &taken)
@@ -577,6 +601,11 @@ impl Daemon {
                 name,
                 fingerprint,
                 revision: 0,
+                folder: self
+                    .last()
+                    .ok()
+                    .and_then(|s| s.resolve(dest).ok())
+                    .map(|f| f.hex()),
             },
         );
         let id =
@@ -588,94 +617,174 @@ impl Daemon {
         Ok(json!({ "job": id }))
     }
 
-    /// Queues the download of a file, or of everything in a folder, into a
-    /// local folder. Each version is pinned and its manifest authenticated
-    /// now, before anything is scheduled.
-    pub fn download(&self, vault_path: &str, dest: &Path) -> Result<Value, String> {
-        let journal_key = {
-            let keys = self.keys.lock().expect("keys");
-            keys.as_ref()
-                .ok_or("the device is locked; unlock it to queue downloads")?
-                .journal_key()?
-        };
+    /// Queues the download of a file, of one version of it, or of everything
+    /// in a folder, into a local folder. Each version is pinned and its
+    /// manifest authenticated now, before anything is scheduled. What cannot
+    /// be read is named in the answer and holds up nothing else.
+    pub fn download(&self, what: &Value, dest: &Path) -> Result<Value, String> {
         let dest = fs::canonicalize(dest).map_err(|e| format!("{}: {e}", dest.display()))?;
         if !dest.is_dir() {
             return Err(format!("{} is not a folder", dest.display()));
         }
-        let (node, plan) = {
-            let session = self.session.lock().expect("session");
-            let s = session
-                .as_ref()
-                .ok_or("the service is not reachable; try again")?;
-            let id = s.resolve(vault_path).map_err(|e| e.message)?;
-            let node = s.catalog.nodes[&id].clone();
-            let plan = match node.kind {
-                NodeKind::Folder => Some(plan_folder(&s.catalog, &node, &dest)?),
-                NodeKind::File => None,
+        let journal_key = self.read_keys(|k| k.journal_key())?;
+        let s = self.last()?;
+        let node = item(&s, what)?;
+        if node.kind == NodeKind::File {
+            let version = version_of(node, &what["version"])?;
+            let file = PlannedFile {
+                path: s.catalog.display_path(node.id),
+                name: local_name(node, &dest)?,
+                version: version.clone(),
+                folder: dest,
             };
-            (node, plan)
-        };
-        let Some(plan) = plan else {
-            let version = node.current_version().ok_or("the file has no version")?;
-            let name = node.name_text();
-            let job = self.queue_version(&journal_key, vault_path, &name, version, &dest)?;
-            self.wake();
-            return Ok(json!({ "job": job }));
-        };
-        for d in &plan.folders {
-            fs::create_dir(d).map_err(|e| format!("{}: {e}", d.display()))?;
+            let job = new_download(&s, &journal_key, &file)?;
+            let jobs = self.add_downloads(&[job])?;
+            return Ok(json!({ "job": jobs[0] }));
         }
-        let top = &plan.folders[0];
-        if !plan.mapped.is_empty() {
-            drive_recover::restore::write_name_map(top, &plan.mapped)
-                .map_err(|e| format!("the name map: {e}"))?;
-        }
+        let mut plan = plan_folder(&s.catalog, node, &dest)?;
         let mut jobs = Vec::new();
         for f in &plan.files {
-            jobs.push(self.queue_version(&journal_key, &f.path, &f.name, &f.version, &f.folder)?);
+            match new_download(&s, &journal_key, f) {
+                Ok(j) => jobs.push(j),
+                Err(e) => plan.skipped.push((f.path.clone(), e)),
+            }
         }
-        self.wake();
-        Ok(json!({ "folder": top, "jobs": jobs, "renamed": plan.mapped.len() }))
+        drop(s);
+        let top = plan.folders[0].clone();
+        // A download that cannot start leaves no half of a folder.
+        let made = (|| {
+            for d in &plan.folders {
+                fs::create_dir(d).map_err(|e| format!("{}: {e}", d.display()))?;
+            }
+            if !plan.mapped.is_empty() {
+                drive_recover::restore::write_name_map(&top, &plan.mapped)
+                    .map_err(|e| format!("the name map: {e}"))?;
+            }
+            self.add_downloads(&jobs)
+        })();
+        let jobs = made.inspect_err(|_| {
+            for d in plan.folders.iter().rev() {
+                let _ = fs::remove_file(d.join(drive_recover::restore::NAME_MAP));
+                let _ = fs::remove_dir(d);
+            }
+        })?;
+        Ok(
+            json!({ "folder": top, "jobs": jobs, "renamed": plan.mapped.len(),
+                   "skipped": plan.skipped.iter().map(|(path, reason)| {
+                       json!({ "path": path, "reason": reason })
+                   }).collect::<Vec<_>>() }),
+        )
     }
 
-    fn queue_version(
-        &self,
-        journal_key: &Identity,
-        vault_path: &str,
-        name: &str,
-        version: &VersionEntry,
-        dest: &Path,
-    ) -> Result<i64, String> {
-        let secret = {
-            let session = self.session.lock().expect("session");
-            let s = session
-                .as_ref()
-                .ok_or("the service is not reachable; try again")?;
-            version_secret(s, &version.manifest_digest, version.revision)?.0
+    fn add_downloads(&self, list: &[NewDownload]) -> Result<Vec<i64>, String> {
+        let ids = self.journal.lock().expect("journal").add_downloads(list)?;
+        self.wake();
+        Ok(ids)
+    }
+
+    /// Reads a version and checks every window of it, without keeping a
+    /// byte. The answer says what is wrong with it, if anything is.
+    pub fn verify(&self, what: &Value) -> Result<Value, String> {
+        let (path, version, size, digest) = {
+            let s = self.last()?;
+            let node = item(&s, what)?;
+            let v = version_of(node, &what["version"])?.clone();
+            let secret = version_secret(&s, &v.manifest_digest, v.revision)?.0;
+            (
+                s.catalog.display_path(node.id),
+                v,
+                secret.size,
+                secret.file_digest,
+            )
         };
-        let plain: Vec<(u64, drive_archive::Digest)> = secret
-            .segments
-            .iter()
-            .map(|g| (g.plaintext_length, g.plaintext_digest))
-            .collect();
-        let sealed = Journal::seal_meta(
-            journal_key,
-            &Meta {
-                source: vault_path.into(),
-                dest: dest.display().to_string(),
-                name: name.into(),
-                fingerprint: Fingerprint::default(),
-                revision: version.revision,
-            },
-        );
-        self.journal.lock().expect("journal").add_download(
-            Id::random(),
-            &sealed,
-            secret.size,
-            version.version_id,
-            &version.manifest_digest,
-            &plain,
-        )
+        let mut whole = SourceHasher::new(u64::MAX);
+        let mut at = 0;
+        let mut problem = None;
+        while at < size {
+            match self.read_verified(&version, at, (size - at).min(8 << 20)) {
+                Ok(b) if !b.is_empty() => {
+                    whole.update(&b);
+                    at += b.len() as u64;
+                }
+                Ok(_) => {
+                    problem = Some("the version ends early".to_string());
+                    break;
+                }
+                Err(e) => {
+                    // A lock is no finding about the file.
+                    self.last()?;
+                    problem = Some(e);
+                    break;
+                }
+            }
+        }
+        if problem.is_none() && whole.finish().file_digest != digest {
+            problem = Some("the whole file does not match its digest".into());
+        }
+        Ok(json!({ "path": path, "version": version.version_id.hex(),
+                   "revision": version.revision, "size": size, "verifiedBytes": at,
+                   "verified": problem.is_none(), "problem": problem }))
+    }
+
+    /// Makes a readable copy of a file for the program that opens it, in a
+    /// private folder that the next lock or start empties. The answer names
+    /// the job and the file, which is there when the job is complete.
+    pub fn open_file(&self, what: &Value) -> Result<Value, String> {
+        use std::os::unix::fs::DirBuilderExt;
+        let dir = self.paths.opened().join(Id::random().hex());
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&dir)
+            .map_err(|e| format!("{}: {e}", dir.display()))?;
+        let made = {
+            let s = self.last()?;
+            let node = item(&s, what)?;
+            if node.kind != NodeKind::File {
+                Err("a folder has no program; browse it".to_string())
+            } else {
+                local_name(node, &dir)
+            }
+        }
+        .and_then(|name| Ok((self.download(what, &dir)?, name)));
+        match made {
+            Ok((r, name)) => Ok(json!({ "job": r["job"], "file": dir.join(name) })),
+            Err(e) => {
+                let _ = fs::remove_dir(&dir);
+                Err(e)
+            }
+        }
+    }
+
+    /// Queues an upload again whose source changed or that failed, or a
+    /// download that failed: a new job with the file as it is now.
+    pub fn restart(&self, id: i64) -> Result<Value, String> {
+        let job = self.find_job(id)?;
+        if !matches!(job.state.as_str(), "blocked" | "failed" | "canceled") {
+            return Err(format!("job {id} is {}; it needs no restart", job.state));
+        }
+        let meta = self.meta(&job).map_err(|_| "the device is locked")?;
+        if job.state == "blocked" {
+            self.cancel(id)?;
+        }
+        if job.direction == "upload" {
+            let folder = meta.folder.as_ref().and_then(|f| Id::parse_hex(f).ok());
+            let to = match folder {
+                Some(f) => self.last()?.catalog.display_path(f),
+                None => meta.dest.clone(),
+            };
+            return self.upload_as(Path::new(&meta.source), &to, Some(meta.name.clone()));
+        }
+        let version = job.version_id.ok_or("no pinned version")?;
+        let s = self.last()?;
+        let node = s
+            .catalog
+            .nodes
+            .values()
+            .find(|n| n.versions.iter().any(|v| v.version_id == version))
+            .ok_or("this version is no longer in the vault")?;
+        let what = json!({ "id": node.id.hex(), "version": version.hex() });
+        self.download(&what, Path::new(&meta.dest))
     }
 
     // -- Pairing ---------------------------------------------------------------
@@ -695,6 +804,7 @@ impl Daemon {
         if self.paths.keystore().exists() {
             return Err("this device already holds a vault".into());
         }
+        crate::account::private_address(service)?;
         let settings = Settings {
             service: service.into(),
             token_file: token_file.into(),
@@ -794,63 +904,32 @@ impl Daemon {
         )?;
         *pending = None;
         drop(pending);
-        *self.keys.lock().expect("keys") = Some(unlocked);
+        let _ = fs::remove_file(self.paths.held());
+        self.admit(&self.era(), unlocked)?;
         let problem = self
             .use_keyring
             .swap(false, Ordering::Relaxed)
             .then(|| self.set_keyring(true).err());
-        self.open_session()?;
+        self.fresh().map_err(|e| e.message)?;
         self.wake();
         Ok(json!({ "state": "paired", "keyringProblem": problem.flatten() }))
     }
 
-    pub(crate) fn owner_session<T>(
-        &self,
-        f: impl FnOnce(&mut Session, &RemoteStore) -> Result<T, String>,
-    ) -> Result<T, String> {
-        let remote = self.device_remote()?;
-        let mut session = self.session.lock().expect("session");
-        let s = session
-            .as_mut()
-            .ok_or("the service is not reachable; try again")?;
-        let read = s.reload().map_err(|e| e.message);
-        self.judge(read.as_ref().map(|_| ()).map_err(String::as_str));
-        read?;
-        let r = f(s, &remote)?;
-        drop(session);
-        self.save_state()?;
-        Ok(r)
+    /// On a new device: gives up the pairing that it asked for. The request
+    /// at the service ends by itself, and nothing can approve this device
+    /// any more, because its keys are gone.
+    pub fn pair_cancel(&self) -> Result<Value, String> {
+        let had = self.pairing.lock().expect("pairing").take().is_some();
+        self.use_keyring.store(false, Ordering::Relaxed);
+        Ok(json!({ "canceled": had }))
     }
 
     pub(crate) fn sign_in_state(&self) -> std::sync::MutexGuard<'_, crate::account::SignIn> {
         self.sign_in.lock().expect("sign-in")
     }
 
-    /// Opens the vault again on the next step, with the current token.
-    pub(crate) fn drop_session(&self) {
-        *self.session.lock().expect("session") = None;
-        self.wake();
-    }
-
-    /// The session, for readers that hold it only briefly.
-    pub(crate) fn session_ref(&self) -> &Mutex<Option<Session>> {
-        &self.session
-    }
-
-    /// Runs `f` on the unlocked keystore and saves it after.
-    pub(crate) fn with_keys<T>(
-        &self,
-        f: impl FnOnce(&mut Unlocked) -> Result<T, String>,
-    ) -> Result<T, String> {
-        let mut keys = self.keys.lock().expect("keys");
-        let k = keys.as_mut().ok_or("the device is locked")?;
-        let r = f(k)?;
-        k.save(&self.paths.keystore())?;
-        Ok(r)
-    }
-
     pub fn pairings(&self) -> Result<Value, String> {
-        self.owner_session(|s, remote| {
+        self.reading(|s, remote| {
             let list = remote.list_pairings(s.state.vault()).map_err(|e| e.message)?;
             Ok(json!({ "pairings": list.iter().map(|p| json!({
                 "request": p.request_id, "device": p.device_id, "platform": p.platform,
@@ -898,7 +977,7 @@ impl Daemon {
     }
 
     pub fn devices(&self) -> Result<Value, String> {
-        self.owner_session(|s, remote| {
+        self.reading(|s, remote| {
             let list = remote.devices(s.state.vault()).map_err(|e| e.message)?;
             let catalog = s.keys.catalog.clone_identity();
             Ok(json!({ "devices": list.iter().map(|d| {
@@ -955,29 +1034,23 @@ impl Daemon {
             "purgeItem",
             "restoreItemVersion",
         ];
-        let answer = |s: &mut Session| {
-            self.views
-                .lock()
-                .expect("views")
-                .answer(s, op, req)
-                .map_err(|e| e.message)?
+        let known = |r: Result<Option<Value>, ArchiveError>| {
+            r.map_err(|e| e.message)?
                 .ok_or_else(|| format!("unknown view {op}"))
         };
         if CHANGES.contains(&op) {
-            return self.owner_session(|s, _| answer(s));
+            // The shared views are not held while the service is asked.
+            return self.owner_session(|s, _| {
+                known(drive_client::view::Views::default().answer(s, op, req))
+            });
         }
         if !READS.contains(&op) {
             return Err(format!("unknown view {op}"));
         }
-        if self.keys.lock().expect("keys").is_none() {
-            return Err("the device is locked".into());
-        }
-        let mut session = self.session.lock().expect("session");
-        answer(
-            session
-                .as_mut()
-                .ok_or("the service is not reachable; try again")?,
-        )
+        // In this order a lock that comes now still drops what this keeps.
+        let mut views = self.views.lock().expect("views");
+        let s = self.last()?;
+        known(views.look(&s, op, req))
     }
 
     /// Proves a saved kit: it must open this vault and restore a probe from
@@ -1006,27 +1079,30 @@ impl Daemon {
         path: &Path,
         out: &Path,
         passphrase: Option<SecretString>,
+        new_passphrase: Option<SecretString>,
     ) -> Result<Value, String> {
         let (kit, protected) = read_kit(path, passphrase.clone())?;
-        self.owner_session(|s, remote| {
+        self.reading(|s, remote| {
             let c = remote.coverage(s.state.vault()).map_err(|e| e.message)?;
             let at: Vec<String> = c.targets.iter().map(|t| t.location.clone()).collect();
             let kit = s.refresh_kit(kit, at.clone()).map_err(|e| e.message)?;
-            write_kit(out, &kit, passphrase.filter(|_| protected))?;
+            KitPlace::take(out)?
+                .write(&kit, new_passphrase.or(passphrase.filter(|_| protected)))?;
             Ok(json!({ "kit": out.display().to_string(), "locations": at }))
         })
     }
 
     /// Reads the history again, for changes of other devices.
     pub fn refresh(&self) -> Result<Value, String> {
-        self.owner_session(|s, _| Ok(json!({ "head": s.head().0 })))
+        self.reading(|s, _| Ok(json!({ "head": s.head().0 })))
     }
 
     /// A local search over names and paths at the verified head. The query
     /// never leaves this device.
     pub fn search(&self, query: &str, include_trash: bool) -> Result<Value, String> {
-        let index = self.owner_session(|s, _| {
+        let index = self.reading(|s, _| {
             let mut cached = self.search.lock().expect("search");
+            self.last()?;
             if cached
                 .as_ref()
                 .is_none_or(|i| i.coverage().revision != s.catalog.revision)
@@ -1049,7 +1125,7 @@ impl Daemon {
 
     /// The children of a folder at the verified head, from the catalog.
     pub fn ls(&self, path: &str) -> Result<Value, String> {
-        self.owner_session(|s, _| {
+        self.reading(|s, _| {
             let id = s.resolve(path).map_err(|e| e.message)?;
             let c = &s.catalog;
             let entries: Vec<Value> = c
@@ -1073,7 +1149,7 @@ impl Daemon {
     /// On an owner device: writes a snapshot of the head and a head
     /// checkpoint to every recovery root.
     pub fn snapshot(&self) -> Result<Value, String> {
-        self.owner_session(|s, remote| {
+        self.reading(|s, remote| {
             let vault = s.state.vault();
             let snap = s.snapshot().map_err(|e| e.message)?;
             let stored = remote.put_record(vault, &snap).map_err(|e| e.message)?;
@@ -1095,72 +1171,128 @@ impl Daemon {
         })
     }
 
-    pub fn jobs(&self) -> Result<Value, String> {
-        let key = self
-            .keys
-            .lock()
-            .expect("keys")
-            .as_ref()
-            .and_then(|k| k.journal_key().ok());
-        let speeds: HashMap<i64, u64> = self
-            .running
-            .lock()
-            .expect("running")
-            .iter()
-            .map(|(id, m)| (*id, m.speed()))
-            .collect();
-        let j = self.journal.lock().expect("journal");
-        let mut out = Vec::new();
-        for job in j.jobs()? {
-            let meta = key
-                .as_ref()
-                .and_then(|k| Journal::open_meta(k, &job.meta).ok());
-            out.push(json!({
-                "job": job.id,
-                "direction": job.direction,
-                "state": job.state,
-                "reason": job.reason,
-                "name": meta.as_ref().map(|m| m.name.clone()),
-                "dest": meta.as_ref().map(|m| m.dest.clone()),
-                "size": job.size,
-                "confirmedBytes": j.confirmed_bytes(job.id)?,
-                "bytesPerSecond": speeds.get(&job.id),
-                "priority": job.priority,
-                "segmentsSent": job.segments_sent,
-                "revision": job.revision,
-            }));
-        }
-        Ok(json!({ "jobs": out }))
+    /// The jobs that go on and the last ones that ended: at most `ended`,
+    /// with a smaller number than `before` for a look further back. With the
+    /// `change` of an earlier answer as `since`, an answer without news is
+    /// short.
+    pub fn jobs(&self, req: &Value) -> Result<Value, String> {
+        let ended = req["ended"].as_u64().unwrap_or(200).min(2000) as usize;
+        let before = req["before"].as_i64();
+        let speeds = self.speeds();
+        let locked = self.is_locked();
+        let (list, change) = {
+            let j = self.journal.lock().expect("journal");
+            // Names come and go with the keys.
+            let change = format!("{}-{}", j.changes(), u8::from(locked));
+            if speeds.is_empty() && req["since"] == change.as_str() {
+                return Ok(json!({ "change": change, "unchanged": true }));
+            }
+            (j.jobs(ended, before)?, change)
+        };
+        let jobs: Vec<Value> = list.iter().map(|j| self.show(j, &speeds)).collect();
+        Ok(json!({ "jobs": jobs, "change": change }))
     }
 
     pub fn job(&self, id: i64) -> Result<Value, String> {
-        let all = self.jobs()?;
-        all["jobs"]
-            .as_array()
-            .and_then(|a| a.iter().find(|j| j["job"] == id).cloned())
-            .ok_or_else(|| format!("no job {id}"))
+        let job = self.find_job(id)?;
+        Ok(self.show(&job, &self.speeds()))
+    }
+
+    fn find_job(&self, id: i64) -> Result<Job, String> {
+        let job = self.journal.lock().expect("journal").job(id)?;
+        job.ok_or_else(|| format!("no job {id}"))
+    }
+
+    fn speeds(&self) -> HashMap<i64, u64> {
+        let running = self.running.lock().expect("running");
+        running.iter().map(|(id, m)| (*id, m.speed())).collect()
+    }
+
+    fn show(&self, job: &Job, speeds: &HashMap<i64, u64>) -> Value {
+        let meta = self.meta(job).ok();
+        json!({
+            "job": job.id,
+            "direction": job.direction,
+            "state": job.state,
+            "reason": job.reason,
+            "name": meta.as_ref().map(|m| &m.name),
+            "dest": meta.as_ref().map(|m| &m.dest),
+            "size": job.size,
+            "confirmedBytes": job.done,
+            "bytesPerSecond": speeds.get(&job.id),
+            "priority": job.priority,
+            "segmentsSent": job.segments_sent,
+            "revision": job.revision,
+        })
+    }
+
+    /// Takes ended jobs off the list: one, or all.
+    pub fn forget_jobs(&self, id: Option<i64>) -> Result<Value, String> {
+        self.remove_leftovers();
+        let which = id.map_or(Forget::All, Forget::One);
+        let n = self.journal.lock().expect("journal").forget(which)?;
+        if let Some(id) = id.filter(|_| n == 0) {
+            let state = self.find_job(id)?.state;
+            return Err(format!("job {id} is {state} and stays in the list"));
+        }
+        self.metas.lock().expect("metas").clear();
+        Ok(json!({ "forgotten": n }))
+    }
+
+    /// Removes the decrypted bytes that a canceled or failed download left
+    /// in its folder. While the device is locked nobody knows where they
+    /// are; the next unlock removes them.
+    fn remove_leftovers(&self) {
+        let list = self.journal.lock().expect("journal").leftovers();
+        for id in list.unwrap_or_default() {
+            if let Ok(job) = self.find_job(id) {
+                self.remove_partial(&job);
+            }
+        }
+    }
+
+    fn remove_partial(&self, job: &Job) {
+        let Ok(meta) = self.meta(job) else { return };
+        match fs::remove_file(Self::partial_path(&meta, job)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                eprintln!("the partial file of job {}: {e}", job.id);
+            }
+            _ => {
+                let mut j = self.journal.lock().expect("journal");
+                let _ = j.set_partial(job.id, false);
+            }
+        }
+    }
+
+    /// What a job that ended without its file leaves behind.
+    fn clean_after(&self, id: i64) {
+        let Ok(job) = self.find_job(id) else { return };
+        if !matches!(job.state.as_str(), "canceled" | "failed") {
+            return;
+        }
+        if job.direction == "download" {
+            self.remove_partial(&job);
+        } else if let Err(e) = self.forget_version_key(&job) {
+            eprintln!("the key of job {id}: {e}");
+        }
     }
 
     pub fn pause(&self, id: Option<i64>) -> Result<Value, String> {
         let mut j = self.journal.lock().expect("journal");
+        let from = [
+            "queued",
+            "preparing",
+            "transferring",
+            "reconciling",
+            "waitingForNetwork",
+            "locked",
+        ];
         let mut n = 0;
-        for job in j.jobs()? {
-            if id.is_none_or(|i| i == job.id)
-                && j.transition(
-                    job.id,
-                    &[
-                        "queued",
-                        "preparing",
-                        "transferring",
-                        "reconciling",
-                        "waitingForNetwork",
-                        "locked",
-                    ],
-                    "paused",
-                    "paused by the user",
-                )?
+        for job in j.in_states(&from)? {
+            if id.is_none_or(|i| i == job)
+                && j.transition(job, &from, "paused", "paused by the user")?
             {
-                self.stop_job(job.id);
+                self.stop_job(job);
                 n += 1;
             }
         }
@@ -1170,16 +1302,10 @@ impl Daemon {
     pub fn resume(&self, id: Option<i64>) -> Result<Value, String> {
         let mut j = self.journal.lock().expect("journal");
         let mut n = 0;
-        for job in j.jobs()? {
-            if id.is_none_or(|i| i == job.id)
-                && j.transition(
-                    job.id,
-                    &["paused", "blocked", "waitingForNetwork"],
-                    "reconciling",
-                    "",
-                )?
-            {
-                self.retry.lock().expect("retry").remove(&job.id);
+        let from = ["paused", "blocked", "waitingForNetwork"];
+        for job in j.in_states(&from)? {
+            if id.is_none_or(|i| i == job) && j.transition(job, &from, "reconciling", "")? {
+                self.retry.lock().expect("retry").remove(&job);
                 n += 1;
             }
         }
@@ -1188,70 +1314,104 @@ impl Daemon {
         Ok(json!({ "resumed": n }))
     }
 
-    /// Cancel before the signature fences the session; it never changes an
-    /// existing file.
+    /// Cancel fences the upload session; it never changes an existing file.
+    /// When the commit of an upload may have been sent, the history decides:
+    /// a version that exists is never reported as canceled.
     pub fn cancel(&self, id: i64) -> Result<Value, String> {
-        let job = self
-            .journal
-            .lock()
-            .expect("journal")
-            .job(id)?
-            .ok_or_else(|| format!("no job {id}"))?;
+        let job = self.find_job(id)?;
         if TERMINAL.contains(&job.state.as_str()) {
             return Err(format!("job {id} is {}", job.state));
         }
-        if job.state == "publishing" || job.manifest_digest.is_some() {
-            return Err(
-                "the signature of this version may be sent; it publishes and can then go to trash"
-                    .into(),
-            );
+        let upload = job.direction == "upload";
+        let mut fenced = false;
+        if job.commit_sent && (upload || job.state == "publishing") {
+            if job.state == "publishing" {
+                return Err(if upload {
+                    "the signature of this version is sent; it publishes and can then go to trash"
+                } else {
+                    "the file is complete and gets its name now"
+                }
+                .into());
+            }
+            self.prove_unpublished(&job)?;
+            fenced = true;
         }
-        let moved = self.journal.lock().expect("journal").transition(
-            id,
-            &[
-                "queued",
-                "preparing",
-                "transferring",
-                "reconciling",
-                "waitingForNetwork",
-                "paused",
-                "blocked",
-                "locked",
-            ],
-            "canceled",
-            "canceled by the user before the signature",
-        )?;
-        if !moved {
-            return Err(format!("job {id} cannot be canceled now"));
+        let from = [
+            "queued",
+            "preparing",
+            "transferring",
+            "reconciling",
+            "waitingForNetwork",
+            "publishing",
+            "paused",
+            "blocked",
+            "locked",
+        ];
+        {
+            let mut j = self.journal.lock().expect("journal");
+            // The commit may have been sent since.
+            let now = j.job(id)?.ok_or_else(|| format!("no job {id}"))?;
+            let committing = now.state == "publishing" && now.commit_sent;
+            if committing || !j.transition(id, &from, "canceled", "canceled by the user")? {
+                return Err(format!("job {id} cannot be canceled now"));
+            }
+            self.stop_job(id);
+            if let (Some(session), false) = (job.session_id, fenced) {
+                j.add_fence(session, job.operation_id)?;
+            }
         }
-        self.stop_job(id);
-        if let (Some(session), Ok(remote)) = (job.session_id, self.device_remote()) {
-            let _ = remote.cancel_upload(session, job.operation_id);
-        }
-        self.forget_version_key(&job)?;
+        // The service hears of it beside this answer, or when it is back.
+        *self.fence_at.lock().expect("fences") = (0, Instant::now());
+        self.wake();
+        // A running job cleans up when it ends; this is for all others.
+        self.clean_after(id);
         Ok(json!({ "canceled": id }))
+    }
+
+    /// An error unless the history shows that the version of this upload
+    /// does not exist, and its session can publish nothing any more.
+    fn prove_unpublished(&self, job: &Job) -> Result<(), String> {
+        let unpublished = || {
+            let s = self.fresh().map_err(|e| {
+                format!(
+                    "whether this version was published is not known yet: {}",
+                    e.message
+                )
+            })?;
+            match job.manifest_digest.and_then(|d| committed_at(&s, &d)) {
+                Some(_) => Err("this version is published; it can go to trash".to_string()),
+                None => Ok(()),
+            }
+        };
+        unpublished()?;
+        if let Some(session) = job.session_id {
+            self.device_remote()?
+                .cancel_upload(session, job.operation_id)
+                .map_err(|e| e.message)?;
+        }
+        unpublished()
     }
 
     pub fn status(self: &Arc<Self>) -> Result<Value, String> {
         let settings = self.settings().ok();
         let locked = self.keys.lock().expect("keys").is_none();
         let independent = self.independent_status();
-        let session = self.session.lock().expect("session");
+        let session = self.last().ok();
         let head = session.as_ref().map(|s| s.head().0);
-        let mut counts: HashMap<String, u64> = HashMap::new();
-        for job in self.journal.lock().expect("journal").jobs()? {
-            *counts.entry(job.state).or_default() += 1;
-        }
+        let online = session.is_some() && !self.away.load(Ordering::SeqCst);
+        let counts = self.journal.lock().expect("journal").counts()?;
+        let counts: HashMap<String, u64> = counts.into_iter().collect();
         Ok(json!({
             "protocol": crate::ipc::IPC_VERSION,
             "vault": settings.as_ref().map(|s| s.vault.clone()),
             "service": settings.map(|s| s.service),
             "locked": locked,
-            "online": session.is_some(),
+            "online": online,
             "head": head,
             "jobs": counts,
             "independent": independent,
             "account": self.account(),
+            "sessionRefused": self.refused.lock().expect("refused").is_some(),
             "kept": crate::kept::list(&self.paths),
             "keyring": self.keyring_status(),
             "limits": self.line.limits(),
@@ -1267,11 +1427,8 @@ impl Daemon {
     fn forget_version_key(&self, job: &Job) -> Result<(), String> {
         let mut keys = self.keys.lock().expect("keys");
         if let Some(k) = keys.as_mut() {
-            if k.contents
-                .version_keys
-                .remove(&job.operation_id.hex())
-                .is_some()
-            {
+            let of = job.operation_id.hex();
+            if k.contents.version_keys.remove(&of).is_some() {
                 k.save(&self.paths.keystore())?;
             }
         }
@@ -1283,9 +1440,11 @@ impl Daemon {
     /// Runs jobs until the process ends.
     pub fn run_scheduler(self: &Arc<Self>) {
         loop {
-            let busy = self.schedule();
-            // A long transfer outlives an account session.
+            // A long transfer outlives an account session. After a night of
+            // sleep a new one comes before the first request.
             self.renew_account();
+            self.try_new_token();
+            let busy = self.schedule();
             if !busy {
                 self.look_for_work();
                 self.access_due();
@@ -1317,15 +1476,19 @@ impl Daemon {
         if self.keys.lock().expect("keys").is_none() {
             return busy();
         }
-        if self.session.lock().expect("session").is_none() {
-            if self.open_session().is_err() {
+        self.send_fences();
+        let gone = || !self.has_session() || self.away.load(Ordering::SeqCst);
+        if self.look.swap(false, Ordering::SeqCst) || gone() {
+            let _ = self.fresh();
+            if gone() {
                 self.down.store(true, Ordering::SeqCst);
+                self.wait_for_service();
                 return busy();
             }
-            if self.down.swap(false, Ordering::SeqCst) {
-                // The service is back: nobody waits for the rest of a pause.
-                self.retry.lock().expect("retry").clear();
-            }
+        }
+        if self.down.swap(false, Ordering::SeqCst) {
+            // The service is back: nobody waits for the rest of a pause.
+            self.retry.lock().expect("retry").clear();
         }
         let Ok(list) = self.journal.lock().expect("journal").runnable() else {
             return busy();
@@ -1373,7 +1536,73 @@ impl Daemon {
         !running.is_empty()
     }
 
+    /// Says of every job that cannot start now what it waits for.
+    fn wait_for_service(&self) {
+        // Never both locks at once: cancel takes them the other way round.
+        let running: Vec<i64> = {
+            let running = self.running.lock().expect("running");
+            running.keys().copied().collect()
+        };
+        let mut j = self.journal.lock().expect("journal");
+        let from = ["preparing", "transferring", "reconciling", "publishing"];
+        for id in j.in_states(&from).unwrap_or_default() {
+            if !running.contains(&id) {
+                let _ = j.transition(
+                    id,
+                    &from,
+                    "waitingForNetwork",
+                    "the service is not reachable",
+                );
+            }
+        }
+    }
+
+    /// Tells the service of canceled uploads, so that it gives their space
+    /// back. It is tried until the service confirms or knows no such session.
+    fn send_fences(&self) {
+        if self.fence_at.lock().expect("fences").1 > Instant::now() {
+            return;
+        }
+        let list = self.journal.lock().expect("journal").fences();
+        for (session, operation) in list.unwrap_or_default() {
+            let Ok(remote) = self.device_remote() else {
+                return;
+            };
+            match remote.cancel_upload(session, operation) {
+                Err(e) if e.kind == ErrorKind::Access || unauthorized(&e) => {
+                    let mut at = self.fence_at.lock().expect("fences");
+                    let wait = Self::backoff().delay(at.0 + 2, None);
+                    *at = (at.0 + 1, Instant::now() + wait);
+                    return;
+                }
+                _ => {
+                    let mut j = self.journal.lock().expect("journal");
+                    let _ = j.end_fence(session);
+                }
+            }
+        }
+    }
+
+    /// Lets waiting jobs go on once there is another account session than
+    /// the one that the service refused.
+    fn try_new_token(&self) {
+        let mut refused = self.refused.lock().expect("refused");
+        let Some(old) = refused.as_ref() else { return };
+        let now = self.settings().and_then(|s| Self::read_token(&s));
+        if now.is_ok_and(|t| t != *old) {
+            *refused = None;
+            drop(refused);
+            self.use_token();
+            self.retry.lock().expect("retry").clear();
+        }
+    }
+
     fn run_job(self: &Arc<Self>, id: i64, meter: &Arc<JobMeter>) {
+        self.run_to_stop(id, meter);
+        self.clean_after(id);
+    }
+
+    fn run_to_stop(self: &Arc<Self>, id: i64, meter: &Arc<JobMeter>) {
         let job = match self.journal.lock().expect("journal").job(id) {
             Ok(Some(j)) => j,
             _ => return,
@@ -1403,21 +1632,40 @@ impl Daemon {
             // The user or the lock recorded the new state already.
             return;
         }
+        drop(j);
+        let mut renewed = false;
         let (to, why) = match stop {
             Stop::Interrupted => return,
+            Stop::SignedOut => {
+                renewed = self.renew_refused();
+                let why = if renewed {
+                    "a new account session"
+                } else {
+                    "the account session ended; sign in again"
+                };
+                ("waitingForNetwork", why.into())
+            }
             Stop::Network(m) => ("waitingForNetwork", m),
             Stop::Blocked(m) => ("blocked", m),
             Stop::Failed(m) => ("failed", m),
         };
-        let _ = j.transition(id, crate::journal::RESUMABLE, to, &why);
-        drop(j);
+        let _ = self.journal.lock().expect("journal").transition(
+            id,
+            crate::journal::RESUMABLE,
+            to,
+            &why,
+        );
         if to == "waitingForNetwork" {
             let mut retry = self.retry.lock().expect("retry");
             let tries = retry.get(&id).map_or(0, |(n, _)| *n);
-            let at = Instant::now() + Self::backoff().delay(tries, None);
+            let mut at = Instant::now();
+            if !renewed || tries > 0 {
+                at += Self::backoff().delay(tries, None);
+            }
             retry.insert(id, (tries + 1, at));
             drop(retry);
-            *self.session.lock().expect("session") = None;
+            // One object that cannot be read is no reason to go offline.
+            self.look.store(true, Ordering::SeqCst);
         }
     }
 
@@ -1526,16 +1774,32 @@ impl Daemon {
         Ok(key)
     }
 
-    fn meta(&self, job: &Job) -> Result<Meta, Stop> {
+    fn meta(&self, job: &Job) -> Result<Arc<Meta>, Stop> {
+        // In this order a lock that comes now still drops what this keeps.
+        let mut metas = self.metas.lock().expect("metas");
+        if self.is_locked() {
+            return Err(Stop::Interrupted);
+        }
+        if let Some(m) = metas.get(&job.id) {
+            return Ok(m.clone());
+        }
         let key = self
-            .keys
-            .lock()
-            .expect("keys")
-            .as_ref()
-            .ok_or(Stop::Interrupted)?
-            .journal_key()
-            .map_err(Stop::Failed)?;
-        Journal::open_meta(&key, &job.meta).map_err(Stop::Failed)
+            .read_keys(|k| k.journal_key())
+            .map_err(|_| Stop::Interrupted)?;
+        let meta = Arc::new(Journal::open_meta(&key, &job.meta).map_err(Stop::Failed)?);
+        metas.insert(job.id, meta.clone());
+        Ok(meta)
+    }
+
+    /// The session that was verified last, for a job.
+    fn opened(&self) -> Result<Arc<Session>, Stop> {
+        self.last().map_err(|e| {
+            if self.is_locked() {
+                Stop::Interrupted
+            } else {
+                Stop::Network(e)
+            }
+        })
     }
 
     fn changed(why: &str) -> Stop {
@@ -1562,9 +1826,11 @@ impl Daemon {
             self.set(job.id, &["queued"], "preparing")?;
             job.state = "preparing".into();
         }
-        if job.state == "reconciling" && job.manifest_digest.is_some() {
+        if matches!(job.state.as_str(), "reconciling" | "waitingForNetwork")
+            && job.manifest_digest.is_some()
+        {
             // A commit may have been sent: its outcome comes first.
-            self.set(job.id, &["reconciling"], "publishing")?;
+            self.set(job.id, &[job.state.as_str()], "publishing")?;
             job.state = "publishing".into();
         }
         if matches!(
@@ -1574,10 +1840,9 @@ impl Daemon {
             Self::check_source(&meta)?;
             let key = self.version_key(&job)?;
             let _ = key;
-            let remote = self.device_remote().map_err(Stop::Network)?;
+            let remote = self.metered_remote(meter.clone()).map_err(Stop::Network)?;
             let (vault, bounds, lens) = {
-                let session = self.session.lock().expect("session");
-                let s = session.as_ref().ok_or(Stop::Network("no session".into()))?;
+                let s = self.opened()?;
                 let lens = plain_lengths(job.size, s.segment_bytes as u64);
                 (s.state.vault(), s.segment_bounds(job.size), lens)
             };
@@ -1628,7 +1893,7 @@ impl Daemon {
             job.state = "publishing".into();
         }
         if job.state == "publishing" {
-            self.publish(&job, &meta)?;
+            self.publish(&job, &meta, meter)?;
         }
         Ok(())
     }
@@ -1645,13 +1910,7 @@ impl Daemon {
             .ok_or(Stop::Failed("no upload session".into()))?;
         let key = self.version_key(job)?;
         let remote = Arc::new(self.metered_remote(meter.clone()).map_err(Stop::Network)?);
-        let segment_bytes = self
-            .session
-            .lock()
-            .expect("session")
-            .as_ref()
-            .map(|s| s.segment_bytes as u64)
-            .ok_or(Stop::Network("no session".into()))?;
+        let segment_bytes = self.opened()?.segment_bytes as u64;
         let pending: Vec<_> = self
             .journal
             .lock()
@@ -1764,17 +2023,20 @@ impl Daemon {
     /// Reads the whole source again, builds the manifest from the journal
     /// and commits the version. After a restart, the outcome of an earlier
     /// commit is checked first.
-    fn publish(self: &Arc<Self>, job: &Job, meta: &Meta) -> Result<(), Stop> {
-        if let Some(md) = job.manifest_digest {
-            let mut session = self.session.lock().expect("session");
-            let s = session.as_mut().ok_or(Stop::Network("no session".into()))?;
-            s.reload()?;
-            if let Some(rev) = committed_at(s, &md) {
-                drop(session);
-                self.finish_upload(job, rev, meta, &md)?;
-                return Ok(());
-            }
+    fn publish(
+        self: &Arc<Self>,
+        job: &Job,
+        meta: &Meta,
+        meter: &Arc<JobMeter>,
+    ) -> Result<(), Stop> {
+        // Nothing is signed for a folder that is gone or a name that is
+        // taken; the job can still be canceled then.
+        let s = self.fresh()?;
+        if let Some(rev) = job.manifest_digest.and_then(|d| committed_at(&s, &d)) {
+            return self.finish_upload(job, rev, meta, &job.manifest_digest.expect("checked"));
         }
+        destination(&s, meta)?;
+        drop(s);
         let segments = self
             .journal
             .lock()
@@ -1786,13 +2048,10 @@ impl Daemon {
         }
         Self::check_source(meta)?;
         let key = self.version_key(job)?;
-        let window = self
-            .session
-            .lock()
-            .expect("session")
-            .as_ref()
-            .map(|s| (s.window_bytes, s.segment_bytes as u64))
-            .ok_or(Stop::Network("no session".into()))?;
+        let window = {
+            let s = self.opened()?;
+            (s.window_bytes, s.segment_bytes as u64)
+        };
         let file = fs::File::open(&meta.source).map_err(|e| Self::changed(&e.to_string()))?;
         let mut hasher = SourceHasher::new(window.0);
         let mut refs = Vec::new();
@@ -1822,10 +2081,9 @@ impl Daemon {
         Self::check_source(meta)?;
         let version = job.version_id.ok_or(Stop::Failed("no version".into()))?;
         let session_id = job.session_id.ok_or(Stop::Failed("no session".into()))?;
-        let remote = self.device_remote().map_err(Stop::Network)?;
-        let mut session = self.session.lock().expect("session");
-        let s = session.as_mut().ok_or(Stop::Network("no session".into()))?;
-        let (bytes, digest) = s
+        let remote = self.metered_remote(meter.clone()).map_err(Stop::Network)?;
+        let (bytes, digest) = self
+            .opened()?
             .build_manifest(
                 &key,
                 version,
@@ -1836,7 +2094,7 @@ impl Daemon {
                 &meta.name,
             )
             .map_err(|e| Stop::Failed(e.message))?;
-        // The manifest digest is the evidence that a commit was sent.
+        // The digest of the manifest shows later whether it was committed.
         self.journal
             .lock()
             .expect("journal")
@@ -1847,46 +2105,42 @@ impl Daemon {
             version_id: version,
             manifest_digest: digest,
         };
+        let revision = self.changing(|s| self.commit_version(s, job, meta, &staged))?;
+        self.finish_upload(job, revision, meta, &digest)
+    }
+
+    fn commit_version(
+        &self,
+        s: &mut Session,
+        job: &Job,
+        meta: &Meta,
+        staged: &StagedVersion,
+    ) -> Result<u64, Stop> {
         let mut attempt = 0;
         loop {
-            let parent = s
-                .resolve(&meta.dest)
-                .map_err(|e| Stop::Blocked(format!("missing destination: {}", e.message)))?;
-            if s.catalog.nodes[&parent].kind != NodeKind::Folder {
-                return Err(Stop::Blocked(format!("{} is not a folder", meta.dest)));
-            }
-            let existing = s.child_map(parent).get(meta.name.as_bytes()).copied();
-            let op = match existing {
-                Some(id) if s.catalog.nodes[&id].kind == NodeKind::File => {
-                    let mut op = Operation::new(OpKind::AddVersion, id);
-                    op.version_id = Some(version);
-                    op.manifest_digest = Some(digest);
-                    op
-                }
-                Some(_) => {
-                    return Err(Stop::Blocked(format!(
-                        "name collision: {} is a folder",
-                        meta.name
-                    )))
-                }
+            let (parent, existing) = destination(s, meta)?;
+            let mut op = match existing {
+                Some(id) => Operation::new(OpKind::AddVersion, id),
                 None => {
-                    s.check_name(parent, meta.name.as_bytes(), None, &[])
-                        .map_err(|e| Stop::Blocked(format!("name collision: {}", e.message)))?;
                     let mut op = Operation::new(OpKind::CreateFile, Id::random());
                     op.parent_id = Some(parent);
                     op.name = Some(meta.name.as_bytes().to_vec());
-                    op.version_id = Some(version);
-                    op.manifest_digest = Some(digest);
                     op.mtime_ns = Some(meta.fingerprint.mtime_ns);
                     op
                 }
             };
+            op.version_id = Some(staged.version_id);
+            op.manifest_digest = Some(staged.manifest_digest);
+            // From here on only the history says whether it was published.
+            let mine = self.journal.lock().expect("journal").commit_now(job.id);
+            if !mine.map_err(Stop::Failed)? {
+                return Err(Stop::Interrupted);
+            }
             self.faults.point("before-commit");
-            match s.commit(vec![op], std::slice::from_ref(&staged)) {
+            match s.commit(vec![op], std::slice::from_ref(staged)) {
                 Ok(rev) => {
                     self.faults.point("after-commit");
-                    drop(session);
-                    return self.finish_upload(job, rev, meta, &digest);
+                    return Ok(rev);
                 }
                 // Another writer moved the head: read it again and retry.
                 Err(e) if e.message.contains("staleHead") && attempt < 3 => {
@@ -1896,9 +2150,8 @@ impl Daemon {
                 Err(e) => {
                     // The outcome may be unknown: the manifest decides.
                     if s.reload().is_ok() {
-                        if let Some(rev) = committed_at(s, &digest) {
-                            drop(session);
-                            return self.finish_upload(job, rev, meta, &digest);
+                        if let Some(rev) = committed_at(s, &staged.manifest_digest) {
+                            return Ok(rev);
                         }
                     }
                     return Err(e.into());
@@ -1915,13 +2168,17 @@ impl Daemon {
 
     fn run_download(self: &Arc<Self>, job: &Job, meter: &Arc<JobMeter>) -> Result<(), Stop> {
         let meta = self.meta(job)?;
+        if !one_name(&meta.name) {
+            return Err(Stop::Failed(
+                "the name of this file would put it outside the folder".into(),
+            ));
+        }
         let digest = job
             .manifest_digest
             .ok_or(Stop::Failed("no pinned version".into()))?;
         let (secret, (key, manifest)) = {
-            let session = self.session.lock().expect("session");
-            let s = session.as_ref().ok_or(Stop::Network("no session".into()))?;
-            version_secret(s, &digest, meta.revision).map_err(Stop::Failed)?
+            let s = self.opened()?;
+            version_secret(&s, &digest, meta.revision).map_err(Stop::Failed)?
         };
         let final_path = Path::new(&meta.dest).join(&meta.name);
         let partial = Self::partial_path(&meta, job);
@@ -1988,6 +2245,11 @@ impl Daemon {
         meter: &Arc<JobMeter>,
     ) -> Result<(), Stop> {
         use std::os::unix::fs::OpenOptionsExt;
+        self.journal
+            .lock()
+            .expect("journal")
+            .set_partial(job.id, true)
+            .map_err(Stop::Failed)?;
         let file = fs::OpenOptions::new()
             .read(true)
             .write(true)
@@ -2138,25 +2400,35 @@ impl Daemon {
             for i in bad {
                 j.not_durable(job.id, i).map_err(Stop::Failed)?;
             }
-            j.set_state(
+            j.transition(
                 job.id,
+                &["publishing"],
                 "reconciling",
                 "a range did not verify; it is fetched again",
             )
             .map_err(Stop::Failed)?;
             return Err(Stop::Interrupted);
         }
-        match fs::hard_link(partial, final_path) {
-            Ok(()) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                return Err(Stop::Blocked(format!(
+        // The file is as old as its source. A file system that cannot keep
+        // the time still gets the file.
+        let _ = fs::File::options()
+            .write(true)
+            .open(partial)
+            .and_then(|f| f.set_modified(time_of(secret.mtime_ns)));
+        let mine = self.journal.lock().expect("journal").commit_now(job.id);
+        if !mine.map_err(Stop::Failed)? {
+            return Err(Stop::Interrupted);
+        }
+        put_in_place(partial, final_path).map_err(|e| {
+            Stop::Blocked(if e.kind() == std::io::ErrorKind::AlreadyExists {
+                format!(
                     "name collision: {} exists; it is never overwritten",
                     final_path.display()
-                )))
-            }
-            Err(e) => return Err(Stop::Blocked(format!("denied permission: {e}"))),
-        }
-        fs::remove_file(partial).map_err(|e| Stop::Blocked(format!("denied permission: {e}")))?;
+                )
+            } else {
+                format!("denied permission: {e}")
+            })
+        })?;
         if let Some(dir) = final_path.parent() {
             fs::File::open(dir)
                 .and_then(|d| d.sync_all())
@@ -2167,11 +2439,9 @@ impl Daemon {
     }
 
     fn finish_download(&self, job: &Job) -> Result<(), Stop> {
-        self.journal
-            .lock()
-            .expect("journal")
-            .complete(job.id, 0)
-            .map_err(Stop::Failed)
+        let mut j = self.journal.lock().expect("journal");
+        j.set_partial(job.id, false).map_err(Stop::Failed)?;
+        j.complete(job.id, 0).map_err(Stop::Failed)
     }
 
     /// Completes an upload, then makes its derivatives or a job for them.
@@ -2197,9 +2467,73 @@ impl Daemon {
             .expect("journal")
             .complete(job.id, revision)
             .map_err(Stop::Failed)?;
-        self.forget_version_key(job).map_err(Stop::Failed)?;
-        self.save_state().map_err(Stop::Failed)?;
-        Ok(())
+        self.forget_version_key(job).map_err(Stop::Failed)
+    }
+}
+
+/// The folder that receives an upload and the file with its name there. The
+/// folder is found by its identifier, so that it can be renamed and moved.
+fn destination(s: &Session, meta: &Meta) -> Result<(Id, Option<Id>), Stop> {
+    let gone = || Stop::Blocked(format!("missing destination: {} is gone", meta.dest));
+    let parent = match &meta.folder {
+        Some(id) => Id::parse_hex(id).map_err(|_| gone())?,
+        None => s.resolve(&meta.dest).map_err(|_| gone())?,
+    };
+    let folder = s.catalog.nodes.get(&parent).ok_or_else(gone)?;
+    if folder.purged || s.catalog.in_trash(parent) {
+        return Err(gone());
+    }
+    if folder.kind != NodeKind::Folder {
+        return Err(Stop::Blocked(format!("{} is not a folder", meta.dest)));
+    }
+    let name = meta.name.as_bytes();
+    match s.child_map(parent).get(name).copied() {
+        Some(id) if s.catalog.nodes[&id].kind == NodeKind::File => Ok((parent, Some(id))),
+        Some(_) => Err(Stop::Blocked(format!(
+            "name collision: {} is a folder",
+            meta.name
+        ))),
+        None => {
+            s.check_name(parent, name, None, &[])
+                .map_err(|e| Stop::Blocked(format!("name collision: {}", e.message)))?;
+            Ok((parent, None))
+        }
+    }
+}
+
+/// Whether a name is one entry of a folder, and never a way out of it.
+fn one_name(name: &str) -> bool {
+    let mut parts = Path::new(name).components();
+    matches!(parts.next(), Some(std::path::Component::Normal(n)) if n == name)
+        && parts.next().is_none()
+}
+
+/// The name of one file in a local folder, by the rules of that folder. A
+/// device that may contribute can write any bytes as a name.
+fn local_name(node: &Node, dest: &Path) -> Result<String, String> {
+    use drive_recover::destnames::{probe, Assigned, CollisionPolicy, FolderNames};
+    if let Some(p) = node.name_problem() {
+        return Err(format!("{:?}: {}", node.name_text(), p.text()));
+    }
+    let none: Vec<String> = Vec::new();
+    let rules = probe(dest, false);
+    let mut names = FolderNames::new(&rules, none);
+    let name = match names.assign(&node.name_text(), None, CollisionPolicy::KeepBoth, false) {
+        Assigned::Write { name, .. } | Assigned::SkipExisting { name } => name,
+    };
+    if one_name(&name) {
+        Ok(name)
+    } else {
+        Err(format!("{name:?} is no name for a file here"))
+    }
+}
+
+fn time_of(ns: i64) -> std::time::SystemTime {
+    let d = Duration::from_nanos(ns.unsigned_abs());
+    if ns < 0 {
+        std::time::UNIX_EPOCH - d
+    } else {
+        std::time::UNIX_EPOCH + d
     }
 }
 
@@ -2247,6 +2581,62 @@ struct FolderPlan {
     folders: Vec<PathBuf>,
     files: Vec<PlannedFile>,
     mapped: Vec<drive_recover::restore::MapEntry>,
+    /// What is left out, by path, and why.
+    skipped: Vec<(String, String)>,
+}
+
+/// The file or folder that a request names by `id` or by `path`.
+fn item<'a>(s: &'a Session, what: &Value) -> Result<&'a Node, String> {
+    if what["id"].is_string() {
+        return drive_client::view::node(s, what).map_err(|e| e.message);
+    }
+    let path = what["path"]
+        .as_str()
+        .ok_or("the request needs path or id")?;
+    let id = s.resolve(path).map_err(|e| e.message)?;
+    Ok(&s.catalog.nodes[&id])
+}
+
+/// A version by its identifier or by the revision that committed it; the
+/// current one when the request names none.
+fn version_of<'a>(node: &'a Node, which: &Value) -> Result<&'a VersionEntry, String> {
+    if which.is_null() {
+        return node
+            .current_version()
+            .ok_or_else(|| "the file has no version".into());
+    }
+    node.versions
+        .iter()
+        .filter(|v| !v.purged)
+        .find(|v| match which {
+            Value::String(id) => v.version_id.hex() == *id,
+            n => n.as_u64() == Some(v.revision),
+        })
+        .ok_or_else(|| "the file has no such version any more".into())
+}
+
+/// Authenticates the manifest of a version and pins it for a job.
+fn new_download(s: &Session, key: &Identity, f: &PlannedFile) -> Result<NewDownload, String> {
+    let secret = version_secret(s, &f.version.manifest_digest, f.version.revision)?.0;
+    let meta = Meta {
+        source: f.path.clone(),
+        dest: f.folder.display().to_string(),
+        name: f.name.clone(),
+        fingerprint: Fingerprint::default(),
+        revision: f.version.revision,
+        folder: None,
+    };
+    Ok(NewDownload {
+        meta: Journal::seal_meta(key, &meta),
+        size: secret.size,
+        version: f.version.version_id,
+        manifest: f.version.manifest_digest,
+        plain: secret
+            .segments
+            .iter()
+            .map(|g| (g.plaintext_length, g.plaintext_digest))
+            .collect(),
+    })
 }
 
 /// Plans the download of a folder into `dest`. The written names follow
@@ -2282,6 +2672,7 @@ fn plan_folder(catalog: &Catalog, node: &Node, dest: &Path) -> Result<FolderPlan
         folders: vec![top.clone()],
         files: Vec::new(),
         mapped: Vec::new(),
+        skipped: Vec::new(),
     };
     let mut work = vec![(node.id, top.clone())];
     while let Some((id, folder)) = work.pop() {
@@ -2291,7 +2682,9 @@ fn plan_folder(catalog: &Catalog, node: &Node, dest: &Path) -> Result<FolderPlan
                 continue;
             }
             if let Some(p) = n.name_problem() {
-                return Err(format!("{}: {}", catalog.display_path(n.id), p.text()));
+                plan.skipped
+                    .push((catalog.display_path(n.id), p.text().to_string()));
+                continue;
             }
             let (name, reason) = write(&mut names, &n.name_text());
             let to = folder.join(&name);
@@ -2390,18 +2783,63 @@ fn read_kit(path: &Path, passphrase: Option<SecretString>) -> Result<(Kit, bool)
     }
 }
 
-fn write_kit(path: &Path, kit: &Kit, passphrase: Option<SecretString>) -> Result<(), String> {
-    use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
-    let mut f = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(path)
-        .map_err(|e| format!("{}: {e}", path.display()))?;
-    f.write_all(kit.render(passphrase, None).as_bytes())
-        .and_then(|_| f.sync_all())
-        .map_err(|e| format!("{}: {e}", path.display()))
+/// The place of a kit file, taken before the kit exists. Nothing that is
+/// there is overwritten, and a place that is not used is given back.
+struct KitPlace {
+    path: PathBuf,
+    file: Option<fs::File>,
+}
+
+impl KitPlace {
+    fn take(path: &Path) -> Result<Self, String> {
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        let fail = |e: std::io::Error| {
+            if e.kind() == std::io::ErrorKind::AlreadyExists {
+                format!(
+                    "{} exists; the kit is never written over a file",
+                    path.display()
+                )
+            } else {
+                format!("{}: {e}", path.display())
+            }
+        };
+        let file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(path)
+            .map_err(fail)?;
+        let mut place = Self {
+            path: path.into(),
+            file: Some(file),
+        };
+        // More than a kit needs, so that a full disk shows now.
+        let file = place.file.as_mut().expect("open");
+        file.write_all(&[b'\n'; 16 << 10])
+            .and_then(|_| file.sync_all())
+            .map_err(fail)?;
+        Ok(place)
+    }
+
+    fn write(mut self, kit: &Kit, passphrase: Option<SecretString>) -> Result<(), String> {
+        let text = kit.render(passphrase, None);
+        let file = self.file.as_ref().expect("open");
+        file.write_all_at(text.as_bytes(), 0)
+            .and_then(|_| file.set_len(text.len() as u64))
+            .and_then(|_| file.sync_all())
+            .map_err(|e| format!("{}: {e}", self.path.display()))?;
+        self.file = None;
+        Ok(())
+    }
+}
+
+impl Drop for KitPlace {
+    fn drop(&mut self) {
+        if self.file.is_some() {
+            let _ = fs::remove_file(&self.path);
+        }
+    }
 }
 
 #[cfg(test)]

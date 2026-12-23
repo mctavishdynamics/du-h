@@ -210,8 +210,75 @@ fn the_desktop_signs_in_through_the_browser_and_renews() {
         std::thread::sleep(Duration::from_millis(300));
     }
 
-    // Signed out: the service is out of reach, the vault stays unlocked.
-    assert_eq!(d.cli(&["sign-out"]).0, 0);
+    // The session of another service never replaces the one of this vault.
+    let sign_in = |service: &str| {
+        drive_daemon::ipc::call(
+            &paths,
+            serde_json::json!({"op": "sign-in", "service": service}),
+        )
+    };
+    let before = fs::read(&file).unwrap();
+    let other = sign_in("https://127.0.0.1:1").unwrap_err();
+    assert!(other.contains("this computer uses"), "{other}");
+    assert_eq!(fs::read(&file).unwrap(), before);
+
+    // Of two sign-ins only the newer one counts, also when the older ends
+    // after it.
+    let first = sign_in(&w.service.url).unwrap();
+    let second = sign_in(&w.service.url).unwrap();
+    let (_, back, _, _) = get(second["url"].as_str().unwrap(), "", None);
+    assert_eq!(get(&back, "", None).0, 200);
+    let end = Instant::now() + Duration::from_secs(10);
+    while account()["waiting"] == true {
+        assert!(Instant::now() < end, "{}", account());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let (_, back, _, _) = get(first["url"].as_str().unwrap(), "", None);
+    assert!(ureq::get(&back).call().is_err(), "the first still listens");
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(account()["error"].is_null(), "{}", account());
+
+    // A refused renewal ends the session once, and says what to do.
+    let end = Instant::now() + Duration::from_secs(20);
+    while kept("expiresAt").as_u64().unwrap() < clock() + 600 {
+        assert!(Instant::now() < end, "the token was not renewed");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let json = home.join("state/account.json");
+    let good = fs::read(&json).unwrap();
+    let token = fs::read(&file).unwrap();
+    let mut spent: Value = serde_json::from_slice(&good).unwrap();
+    spent["refreshToken"] = "spent".into();
+    spent["expiresAt"] = 0.into();
+    fs::write(&json, spent.to_string()).unwrap();
+    let end = Instant::now() + Duration::from_secs(10);
+    while account()["signedIn"] == true {
+        assert!(Instant::now() < end, "{}", account());
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(
+        account()["error"]
+            .as_str()
+            .unwrap()
+            .contains("sign in again"),
+        "{}",
+        account()
+    );
+    fs::write(&json, &good).unwrap();
+    fs::write(&file, &token).unwrap();
+
+    // Signed out: the service is out of reach, the vault stays unlocked, and
+    // a copy of the files gives no session any more.
+    let (code, r) = d.cli(&["sign-out"]);
+    assert_eq!(code, 0);
+    assert_eq!(r["endedAtProvider"], true, "{r}");
+    let good: Value = serde_json::from_slice(&good).unwrap();
+    let used = ureq::post(good["tokenEndpoint"].as_str().unwrap()).send_form(&[
+        ("grant_type", "refresh_token"),
+        ("refresh_token", good["refreshToken"].as_str().unwrap()),
+        ("client_id", "drive-desktop"),
+    ]);
+    assert!(matches!(used, Err(ureq::Error::Status(400, _))), "{used:?}");
     assert!(!file.exists());
     assert_ne!(d.cli(&["mkdir", "/Three"]).0, 0);
     assert_eq!(d.cli(&["status"]).1["locked"], false);

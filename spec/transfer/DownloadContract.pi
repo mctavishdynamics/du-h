@@ -15,12 +15,19 @@ export anchor DownloadContract:
         - Write verified plaintext at its offset into a private temporary file
             in the destination folder, sync it, and only then record the range
             as durable in the @{TransferJournal}.
-        - Read the whole file in order, check the whole-file digest, sync it,
-            then rename it to the final name without replacing any existing
-            entry, and sync the folder.
+        - Read the whole file in order, check the whole-file digest, set the
+            modification time of the source, then rename it to the final name
+            without replacing any existing entry, and sync the folder. This also
+            works on file systems without hard links.
         - Record completion in the journal.
     names:
-        Destination names follow @{RestoreNames}.
+        Destination names follow @{RestoreNames}, for one file as in a folder. A
+        name in the vault that would lead out of the chosen folder is refused.
+    cancellation:
+        - A download can be canceled in every state until the moment of the final
+            rename.
+        - A canceled or failed download removes its temporary file. What a crash
+            or a lock left is removed at the next unlock.
     recovery:
         - After an interruption, ranges not recorded as durable are fetched
             again; recorded ranges whose verification is uncertain are checked
@@ -40,4 +47,6 @@ export anchor DownloadContract:
             every target answers, shows other objects of the vault and lacks
             this one, the object is missing and the job fails with that reason.
             A target that is away or shows nothing of the vault is waited for.
+        - One object that cannot be read holds up only its own job. Browsing and
+            the other jobs go on.
     playback: Sparse reads follow @{SparseReads}.

@@ -11,9 +11,11 @@ use common::*;
 
 fn journal_counts(home: &Path, job: i64) -> (u64, u64) {
     let conn = rusqlite::Connection::open(home.join("state/journal.sqlite")).unwrap();
+    // A complete job keeps only how many bytes are safe.
     let confirmed: i64 = conn
         .query_row(
-            "SELECT count(*) FROM segments WHERE job = ?1 AND confirmed = 1",
+            "SELECT CASE state WHEN 'complete' THEN (done + 1048575) / 1048576 ELSE (SELECT \
+             count(*) FROM segments WHERE job = ?1 AND confirmed = 1) END FROM jobs WHERE id = ?1",
             [job],
             |r| r.get(0),
         )
@@ -519,4 +521,54 @@ fn a_rolled_back_history_is_a_security_warning() {
     d.cli(&["lock"]);
     d.cli(&["unlock", "--passphrase-file", &s(&pass)]);
     assert!(warned(), "{}", d.cli(&["status"]).1);
+}
+
+/// The other tests use a cheap key derivation. With the real one, nothing
+/// but an unlock may be slow, and looking at the vault writes nothing.
+#[test]
+fn the_daemon_is_quiet_and_quick_with_the_real_keystore() {
+    let Some(w) = World::new() else {
+        eprintln!("skipped: DRIVE_TEST_DATABASE_URL is not set");
+        return;
+    };
+    let desk = Desk::with(&w, &[("DRIVE_TEST_KDF_LOG_N", "")]);
+    let keystore = desk.d.home.join("state/keystore.sealed");
+    let written = || fs::metadata(&keystore).unwrap().modified().unwrap();
+    desk.ok(&["ls", "/"]);
+    let before = written();
+    let cpu = || {
+        let stat = fs::read_to_string(format!("/proc/{}/stat", desk.d.child.id())).unwrap();
+        let f: Vec<&str> = stat
+            .rsplit(')')
+            .next()
+            .unwrap()
+            .split_whitespace()
+            .collect();
+        // User and system time, in hundredths of a second.
+        f[11].parse::<u64>().unwrap() + f[12].parse::<u64>().unwrap()
+    };
+    let used = cpu();
+    for _ in 0..20 {
+        desk.ok(&["status"]);
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    }
+    assert!(
+        cpu() - used < 100,
+        "{} hundredths of a second",
+        cpu() - used
+    );
+    desk.ok(&["ls", "/"]);
+    assert_eq!(written(), before, "looking wrote the keystore");
+
+    let used = cpu();
+    for i in 0..10 {
+        let f = desk.file(&format!("{i}.txt"), &[i; 100]);
+        desk.ok(&["upload", &f, "/", "--wait"]);
+    }
+    // One derivation alone costs about a second.
+    assert!(
+        cpu() - used < 500,
+        "{} hundredths of a second",
+        cpu() - used
+    );
 }

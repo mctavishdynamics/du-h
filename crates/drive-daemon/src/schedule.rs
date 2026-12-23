@@ -299,15 +299,19 @@ impl Meter for JobMeter {
     }
 }
 
-/// The meter of interactive work: catalog reads, previews and playback.
-pub struct Interactive(pub Arc<Line>);
+/// The meter of interactive work: catalog reads, previews and playback. It
+/// ends when the device locks.
+pub struct Interactive {
+    pub line: Arc<Line>,
+    pub stop: Arc<AtomicBool>,
+}
 
 impl Meter for Interactive {
     fn pass(&self, up: bool, bytes: usize) -> bool {
-        self.0.pass(up, bytes, false, &|| false)
+        self.line.pass(up, bytes, false, &|| self.stopped())
     }
     fn stopped(&self) -> bool {
-        false
+        self.stop.load(Ordering::SeqCst)
     }
     fn answered(&self, _: Option<u16>) {}
 }

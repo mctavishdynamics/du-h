@@ -112,6 +112,12 @@ fn text<'a>(req: &'a Value, key: &str) -> Result<&'a str, String> {
         .ok_or_else(|| format!("the request needs {key}"))
 }
 
+/// A passphrase; an empty one is none.
+fn secret(req: &Value, key: &str) -> Option<SecretString> {
+    let text = req[key].as_str().filter(|t| !t.is_empty())?;
+    Some(SecretString::from(text.to_string()))
+}
+
 /// A token file that a script names, or the session of the sign-in.
 fn token_file(daemon: &Daemon, req: &Value) -> std::path::PathBuf {
     match req["tokenFile"].as_str() {
@@ -142,12 +148,19 @@ fn handle(daemon: &Arc<Daemon>, req: &Value, token: &str) -> Value {
         let op = text(req, "op")?;
         match op {
             "status" => daemon.status(),
+            "change-passphrase" => daemon.change_passphrase(
+                secret(req, "passphrase").ok_or("the request needs passphrase")?,
+                secret(req, "newPassphrase").ok_or("the request needs newPassphrase")?,
+            ),
+            "pair-cancel" => daemon.pair_cancel(),
+            "forget-jobs" => daemon.forget_jobs(req["job"].as_i64()),
             "create-vault" => daemon.create_vault(
                 text(req, "service")?,
                 &token_file(daemon, req),
                 text(req, "label")?,
                 SecretString::from(text(req, "passphrase")?.to_string()),
                 Path::new(text(req, "kitOut")?),
+                secret(req, "kitPassphrase"),
                 req["keyring"] == true,
             ),
             "unlock" => daemon.unlock(SecretString::from(text(req, "passphrase")?.to_string())),
@@ -165,22 +178,19 @@ fn handle(daemon: &Arc<Daemon>, req: &Value, token: &str) -> Value {
             "refresh-kit" => daemon.refresh_kit(
                 Path::new(text(req, "path")?),
                 Path::new(text(req, "out")?),
-                req["passphrase"]
-                    .as_str()
-                    .map(|p| SecretString::from(p.to_string())),
+                secret(req, "passphrase"),
+                secret(req, "newPassphrase"),
             ),
-            "test-kit" => daemon.test_kit(
-                Path::new(text(req, "path")?),
-                req["passphrase"]
-                    .as_str()
-                    .map(|p| SecretString::from(p.to_string())),
-            ),
+            "test-kit" => daemon.test_kit(Path::new(text(req, "path")?), secret(req, "passphrase")),
             "preview-data" => daemon.preview_data(
                 text(req, "path")?,
                 req["role"].as_str().unwrap_or("thumbnail"),
             ),
             "upload" => daemon.upload(Path::new(text(req, "source")?), text(req, "dest")?),
-            "download" => daemon.download(text(req, "path")?, Path::new(text(req, "dest")?)),
+            "download" => daemon.download(req, Path::new(text(req, "dest")?)),
+            "open" => daemon.open_file(req),
+            "verify" => daemon.verify(req),
+            "restart" => daemon.restart(req["job"].as_i64().ok_or("the request needs job")?),
             "pair" => daemon.pair(
                 text(req, "service")?,
                 &token_file(daemon, req),
@@ -240,7 +250,7 @@ fn handle(daemon: &Arc<Daemon>, req: &Value, token: &str) -> Value {
             "access-remove" => daemon.access_remove(text(req, "name")?),
             "access-list" => daemon.access_list(),
             "access-check" => daemon.access_check(req["name"].as_str()),
-            "jobs" => daemon.jobs(),
+            "jobs" => daemon.jobs(req),
             "job" => daemon.job(req["job"].as_i64().ok_or("the request needs job")?),
             "pause" => daemon.pause(req["job"].as_i64()),
             "resume" => daemon.resume(req["job"].as_i64()),

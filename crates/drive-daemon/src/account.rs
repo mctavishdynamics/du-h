@@ -32,6 +32,9 @@ struct Session {
     refresh_token: Option<String>,
     /// Unix seconds.
     expires_at: u64,
+    /// Where a refresh token is ended, when the provider has such a place.
+    #[serde(default)]
+    revocation_endpoint: Option<String>,
 }
 
 /// How the last sign-in of this process went.
@@ -39,6 +42,56 @@ struct Session {
 pub struct SignIn {
     pub waiting: bool,
     pub error: Option<String>,
+    /// The number of the newest sign-in: only that one reports here.
+    turn: u64,
+}
+
+/// A refusal of the identity provider, or no answer.
+struct Refusal {
+    /// The code of OAuth, such as `invalid_grant`.
+    code: Option<String>,
+    text: String,
+}
+
+impl From<String> for Refusal {
+    fn from(text: String) -> Self {
+        Self { code: None, text }
+    }
+}
+
+impl std::fmt::Display for Refusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str(&self.text)
+    }
+}
+
+/// Refuses an address that would carry an account session in the clear.
+/// Plain HTTP is good only inside this computer.
+pub fn private_address(url: &str) -> Result<(), String> {
+    let bad = |why: &str| Err(format!("{url} {why}"));
+    if let Some(rest) = url.strip_prefix("https://") {
+        return match rest.is_empty() || rest.starts_with('/') {
+            true => bad("names no server"),
+            false => Ok(()),
+        };
+    }
+    let Some(rest) = url.strip_prefix("http://") else {
+        return bad("is no address of a service; it starts with https://");
+    };
+    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let name = match host.strip_prefix('[') {
+        Some(v6) => v6.split(']').next().unwrap_or(""),
+        None => host.split(':').next().unwrap_or(""),
+    };
+    let here = name == "localhost"
+        || name
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback());
+    if here && !host.contains('@') {
+        Ok(())
+    } else {
+        bad("is not encrypted; use https://")
+    }
 }
 
 fn session_file(paths: &Paths) -> std::path::PathBuf {
@@ -106,7 +159,8 @@ fn form(fields: &[(&str, &str)]) -> String {
         .join("&")
 }
 
-fn fetch(http: &Native, url: &str, body: Option<&str>) -> Result<Value, String> {
+fn fetch(http: &Native, url: &str, body: Option<&str>) -> Result<Value, Refusal> {
+    private_address(url)?;
     let head = [(
         "content-type",
         "application/x-www-form-urlencoded".to_string(),
@@ -120,10 +174,13 @@ fn fetch(http: &Native, url: &str, body: Option<&str>) -> Result<Value, String> 
     })?;
     let v: Value = serde_json::from_slice(&r.body).unwrap_or(Value::Null);
     if r.status != 200 {
-        return Err(v["error_description"]
-            .as_str()
-            .or(v["error"].as_str())
-            .map_or(format!("status {}", r.status), str::to_string));
+        let text = |k: &str| v[k].as_str().map(str::to_string);
+        return Err(Refusal {
+            code: text("error"),
+            text: text("error_description")
+                .or(text("error"))
+                .unwrap_or(format!("status {}", r.status)),
+        });
     }
     Ok(v)
 }
@@ -173,6 +230,15 @@ impl Daemon {
     /// browser. The daemon waits for the redirect beside other work.
     pub fn sign_in(self: &Arc<Self>, service: &str) -> Result<Value, String> {
         let service = service.trim_end_matches('/').to_string();
+        private_address(&service)?;
+        if let Ok(s) = self.settings() {
+            if s.service.trim_end_matches('/') != service {
+                return Err(format!(
+                    "this computer uses {}; set that vault aside first",
+                    s.service
+                ));
+            }
+        }
         let http = Native::default();
         let c = fetch(&http, &format!("{service}/v1/client-config"), None)
             .map_err(|e| format!("the service does not answer: {e}"))?;
@@ -195,6 +261,7 @@ impl Daemon {
         let token_endpoint =
             text(&d, "token_endpoint").ok_or("the identity provider is incomplete")?;
 
+        private_address(&authorize)?;
         let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
         let port = listener.local_addr().map_err(|e| e.to_string())?.port();
         let redirect = format!("http://127.0.0.1:{port}/callback");
@@ -213,9 +280,14 @@ impl Daemon {
                 ("code_challenge_method", "S256"),
             ])
         );
-        *self.sign_in_state() = SignIn {
-            waiting: true,
-            error: None,
+        let turn = {
+            let mut s = self.sign_in_state();
+            *s = SignIn {
+                waiting: true,
+                error: None,
+                turn: s.turn + 1,
+            };
+            s.turn
         };
         let me = self.clone();
         let session = Session {
@@ -225,9 +297,11 @@ impl Daemon {
             audience,
             refresh_token: None,
             expires_at: 0,
+            revocation_endpoint: text(&d, "revocation_endpoint"),
         };
         std::thread::spawn(move || {
-            let r = wait_for_code(&listener, &state).and_then(|code| {
+            let newest = || me.sign_in_state().turn == turn;
+            let r = wait_for_code(&listener, &state, &newest).and_then(|code| {
                 let answer = fetch(
                     &http,
                     &session.token_endpoint,
@@ -245,14 +319,19 @@ impl Daemon {
                         return Err("the answer belongs to another sign-in".into());
                     }
                 }
+                // A renewal of the former session does not write over this.
+                let _one = me.renewing.lock().expect("renewing");
                 keep(&me.paths, session.clone(), &answer, now())
             });
-            *me.sign_in_state() = SignIn {
-                waiting: false,
-                error: r.as_ref().err().cloned(),
-            };
+            {
+                let mut s = me.sign_in_state();
+                if s.turn == turn {
+                    s.waiting = false;
+                    s.error = r.as_ref().err().cloned();
+                }
+            }
             if r.is_ok() {
-                me.drop_session();
+                me.signed_in();
             }
         });
         Ok(json!({ "url": url }))
@@ -272,7 +351,41 @@ impl Daemon {
         })
     }
 
+    /// Removes the account session from this computer, and ends it at the
+    /// identity provider when that answers.
     pub fn sign_out(&self) -> Result<Value, String> {
+        let kept = self.kept_session();
+        self.end_session()?;
+        let ended = match kept {
+            Some(Session {
+                refresh_token: Some(token),
+                revocation_endpoint: Some(at),
+                client_id,
+                ..
+            }) => {
+                let (tx, rx) = std::sync::mpsc::channel();
+                std::thread::spawn(move || {
+                    let fields = [
+                        ("token", token.as_str()),
+                        ("token_type_hint", "refresh_token"),
+                        ("client_id", &client_id),
+                    ];
+                    let r = fetch(&Native::default(), &at, Some(&form(&fields)));
+                    let _ = tx.send(r.is_ok());
+                });
+                rx.recv_timeout(Duration::from_secs(5)).unwrap_or(false)
+            }
+            _ => false,
+        };
+        Ok(json!({ "signedIn": false, "endedAtProvider": ended }))
+    }
+
+    fn kept_session(&self) -> Option<Session> {
+        let b = std::fs::read(session_file(&self.paths)).ok()?;
+        serde_json::from_slice(&b).ok()
+    }
+
+    fn end_session(&self) -> Result<(), String> {
         for f in [session_file(&self.paths), token_file(&self.paths)] {
             match std::fs::remove_file(&f) {
                 Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
@@ -282,27 +395,41 @@ impl Daemon {
             }
         }
         self.drop_session();
-        Ok(json!({ "signedIn": false }))
+        Ok(())
     }
 
     /// Replaces the token before it ends. An unreachable provider is asked
     /// again later; a refused refresh token ends the session.
     pub fn renew_account(&self) {
-        let Some(s) = std::fs::read(session_file(&self.paths))
-            .ok()
-            .and_then(|b| serde_json::from_slice::<Session>(&b).ok())
-        else {
-            return;
-        };
-        if s.expires_at > now() + EARLY {
-            return;
+        let _one = self.renewing.lock().expect("renewing");
+        if let Some(s) = self.kept_session() {
+            if s.expires_at <= now() + EARLY {
+                self.renew(s);
+            }
         }
+    }
+
+    /// The service refused the account session that open stores use. True
+    /// when there is another one now.
+    pub(crate) fn renew_refused(&self) -> bool {
+        let _one = self.renewing.lock().expect("renewing");
+        let used = self.token.lock().expect("token").clone();
+        // A script or an earlier refusal may have brought a new one.
+        self.use_token();
+        let good = *self.token.lock().expect("token") != used
+            || self.kept_session().is_some_and(|s| self.renew(s));
+        if !good {
+            *self.refused.lock().expect("refused") = Some(used);
+        }
+        good
+    }
+
+    fn renew(&self, s: Session) -> bool {
         let Some(refresh) = s.refresh_token.clone() else {
-            return;
+            return false;
         };
-        let http = Native::default();
         let answer = fetch(
-            &http,
+            &Native::default(),
             &s.token_endpoint,
             Some(&form(&[
                 ("grant_type", "refresh_token"),
@@ -312,20 +439,27 @@ impl Daemon {
         );
         match answer {
             Ok(a) => {
-                if let Err(e) = keep(&self.paths, s, &a, now()) {
+                let kept = keep(&self.paths, s, &a, now());
+                if let Err(e) = &kept {
                     eprintln!("account: {e}");
                 }
                 // Open sessions and running transfers go on with it.
                 self.use_token();
+                kept.is_ok()
             }
-            Err(e) if e == "invalid_grant" => {
-                let _ = self.sign_out();
-                *self.sign_in_state() = SignIn {
-                    waiting: false,
-                    error: Some("the account session ended; sign in again".into()),
-                };
+            Err(e) if e.code.as_deref() == Some("invalid_grant") => {
+                eprintln!("account: the session ended: {e}");
+                let _ = self.end_session();
+                let mut s = self.sign_in_state();
+                if !s.waiting {
+                    s.error = Some("the account session ended; sign in again".into());
+                }
+                false
             }
-            Err(e) => eprintln!("account: the session was not renewed: {e}"),
+            Err(e) => {
+                eprintln!("account: the session was not renewed: {e}");
+                false
+            }
         }
     }
 }
@@ -336,10 +470,17 @@ fn now() -> u64 {
 
 /// Takes the redirect of the browser. Other requests to the port get an
 /// empty answer and do not end the wait.
-fn wait_for_code(listener: &TcpListener, state: &str) -> Result<String, String> {
+fn wait_for_code(
+    listener: &TcpListener,
+    state: &str,
+    newest: &dyn Fn() -> bool,
+) -> Result<String, String> {
     listener.set_nonblocking(true).map_err(|e| e.to_string())?;
     let end = Instant::now() + WAIT;
     while Instant::now() < end {
+        if !newest() {
+            return Err("another sign-in replaced this one".into());
+        }
         match listener.accept() {
             Ok((conn, _)) => {
                 if let Some(r) = answer(conn, state) {
@@ -410,6 +551,29 @@ fn answer(mut conn: TcpStream, state: &str) -> Option<Result<String, String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_account_session_never_goes_out_in_the_clear() {
+        for good in [
+            "https://example.org",
+            "http://127.0.0.1:1",
+            "http://localhost:8080/x",
+            "http://[::1]:9/",
+        ] {
+            private_address(good).unwrap();
+        }
+        for bad in [
+            "http://example.org",
+            "http://127.0.0.1.example.org",
+            "http://127.0.0.1:1@example.org/",
+            "http://localhost@example.org",
+            "ftp://example.org",
+            "example.org",
+            "https://",
+        ] {
+            assert!(private_address(bad).is_err(), "{bad}");
+        }
+    }
 
     #[test]
     fn addresses_and_challenges() {
