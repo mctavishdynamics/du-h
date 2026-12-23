@@ -24,5 +24,7 @@ snapshotCompaction: An owner device with full scope; meanwhile signed deltas rem
 - Leases are renewed during work; an expired lease can be claimed by another device.
 - Each output is a [MediaSidecar](../archive/MediaSidecar.md#media-sidecar) signed by a device holding derive under [Grants](../keys/Grants.md#grants), bound to its source version and recipe version.
 - A result is refused when its lease epoch is stale, its recipe is older than the current one, its source version was superseded, or its device was revoked before submission. The first valid result for a job key wins; a duplicate valid result is discarded.
+- A result in pieces names them. The service deletes the pieces of the same version that the winning result does not name, which are left over from work that stopped.
+- When an owner device purges a version, its derivatives and their jobs are deleted too.
 - Clients verify the binding of every derivative before they show it, so a result that the service accepted wrongly still never displays.
 - The service can suppress work but cannot make a client run anything outside its recipes.

@@ -1,0 +1,261 @@
+//! The streaming copy of a video: whether a source needs one, and the
+//! decoder run that makes it. The copy is an MP4 with its index first, so
+//! any player can seek in it through verified byte ranges.
+
+use std::path::Path;
+
+use serde_json::Value;
+
+use crate::media::{ffmpeg, Limits};
+
+/// The sizes of MediaDefaults.
+const EDGE: u64 = 720;
+const KEYFRAME_SECONDS: u64 = 2;
+const BITRATE: u64 = 2_000_000;
+const AUDIO_BITRATE: u64 = 128_000;
+/// A source that needs more than this gets a copy even when every client
+/// can decode it.
+const HIGH_BITRATE: u64 = 2 * BITRATE;
+
+pub const OUT: &str = "proxy.mp4";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum How {
+    /// The original plays well as it is.
+    Original,
+    /// Only the container, and perhaps the sound, does not suit players.
+    Remux,
+    Transcode,
+}
+
+#[derive(Clone, Debug)]
+pub struct Plan {
+    pub how: How,
+    /// Zero when the file does not tell.
+    pub duration_ms: u64,
+    copy_audio: bool,
+    /// The picture has a high dynamic range, which 8 bits cannot hold.
+    hdr: bool,
+}
+
+/// The first real video stream; a cover picture is none.
+pub fn video(described: &Value) -> Option<&Value> {
+    described["streams"]
+        .as_array()?
+        .iter()
+        .find(|s| s["codec_type"] == "video" && s["disposition"]["attached_pic"] != 1)
+}
+
+pub fn plan(described: &Value, name: &str, size: u64) -> Plan {
+    let seconds = described["format"]["duration"]
+        .as_str()
+        .and_then(|d| d.parse::<f64>().ok())
+        .filter(|d| d.is_finite() && *d > 0.)
+        .unwrap_or(0.);
+    let v = video(described).unwrap_or(&Value::Null);
+    let codec = v["codec_name"].as_str().unwrap_or("");
+    let plain = matches!(v["pix_fmt"].as_str(), Some("yuv420p" | "yuvj420p"));
+    let audio = described["streams"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|s| s["codec_type"] == "audio")
+        .map(|s| s["codec_name"].as_str().unwrap_or(""));
+    let copy_audio = matches!(audio, None | Some("aac" | "mp3"));
+    let low = seconds > 0. && size as f64 * 8. / seconds <= HIGH_BITRATE as f64;
+    let ext = name
+        .rsplit_once('.')
+        .map(|(_, e)| e.to_ascii_lowercase())
+        .unwrap_or_default();
+    let how = if !low || !plain {
+        How::Transcode
+    } else {
+        match (codec, ext.as_str()) {
+            ("h264", "mp4" | "m4v") if copy_audio => How::Original,
+            ("vp8" | "vp9", "webm") if matches!(audio, None | Some("opus" | "vorbis")) => {
+                How::Original
+            }
+            ("h264", _) => How::Remux,
+            _ => How::Transcode,
+        }
+    };
+    Plan {
+        how,
+        duration_ms: (seconds * 1000.) as u64,
+        copy_audio,
+        hdr: matches!(
+            v["color_transfer"].as_str(),
+            Some("smpte2084" | "arib-std-b67")
+        ),
+    }
+}
+
+impl Plan {
+    /// The length to plan with: six hours when the file does not tell.
+    fn seconds(&self) -> u64 {
+        match self.duration_ms {
+            0 => 6 * 3600,
+            ms => ms / 1000 + 1,
+        }
+    }
+
+    /// An upper bound of the size of the result.
+    pub fn most_bytes(&self, source: u64) -> u64 {
+        const SLACK: u64 = 64 << 20;
+        match self.how {
+            How::Original => 0,
+            How::Remux => source + source / 4 + SLACK,
+            How::Transcode => self.seconds() * (BITRATE + AUDIO_BITRATE) / 8 * 3 / 2 + SLACK,
+        }
+    }
+}
+
+fn args(plan: &Plan, threads: u64, tone: bool) -> Vec<String> {
+    let threads = threads.to_string();
+    let mut a: Vec<String> = [
+        "-loglevel",
+        "error",
+        "-nostdin",
+        "-y",
+        "-threads",
+        &threads,
+        "-i",
+        "/work/in",
+        "-map",
+        "0:V:0",
+        "-map",
+        "0:a:0?",
+        "-sn",
+        "-dn",
+        "-map_metadata",
+        "-1",
+        "-map_chapters",
+        "-1",
+    ]
+    .map(String::from)
+    .to_vec();
+    if plan.how == How::Remux {
+        a.extend(["-c:v", "copy"].map(String::from));
+    } else {
+        // The shorter edge has the ceiling, so a tall video keeps its
+        // sharpness; nothing is enlarged and every edge is even.
+        let mut filter = format!(
+            "scale='if(gte(iw,ih),-2,trunc(min(iw,{EDGE})/2)*2)':\
+             'if(gte(iw,ih),trunc(min(ih,{EDGE})/2)*2,-2)'"
+        );
+        if tone {
+            filter += ",zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,\
+                       tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv";
+        }
+        filter += ",format=yuv420p";
+        let (rate, buffer) = (BITRATE.to_string(), (2 * BITRATE).to_string());
+        let keys = format!("expr:gte(t,n_forced*{KEYFRAME_SECONDS})");
+        a.extend(
+            [
+                "-vf",
+                &filter,
+                "-fpsmax",
+                "60",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "veryfast",
+                "-profile:v",
+                "high",
+                "-crf",
+                "23",
+                "-maxrate",
+                &rate,
+                "-bufsize",
+                &buffer,
+                "-force_key_frames",
+                &keys,
+                "-threads",
+                &threads,
+            ]
+            .map(String::from),
+        );
+    }
+    if plan.how == How::Remux && plan.copy_audio {
+        a.extend(["-c:a", "copy"].map(String::from));
+    } else {
+        a.extend(
+            [
+                "-c:a",
+                "aac",
+                "-b:a",
+                &AUDIO_BITRATE.to_string(),
+                "-ac",
+                "2",
+            ]
+            .map(String::from),
+        );
+    }
+    a.extend(
+        [
+            "-movflags",
+            "+faststart",
+            "-f",
+            "mp4",
+            &format!("/work/{OUT}"),
+        ]
+        .map(String::from),
+    );
+    a
+}
+
+/// Writes the copy of `work/in` to `work/proxy.mp4`.
+pub fn run(work: &Path, plan: &Plan, source: u64, stop: &dyn Fn() -> bool) -> Result<(), String> {
+    // Half of the processors, so that the computer stays usable.
+    let threads = std::thread::available_parallelism()
+        .map_or(1, |n| n.get() as u64 / 2)
+        .clamp(1, 8);
+    let seconds = (600 + plan.seconds() * 8).min(24 * 3600);
+    let limits = Limits {
+        memory: 8 << 30,
+        seconds,
+        cpu: seconds * (threads + 1),
+        file: plan.most_bytes(source),
+        background: true,
+    };
+    let made = ffmpeg(work, &args(plan, threads, plan.hdr), limits, stop);
+    if made.is_err() && plan.hdr && !stop() {
+        // Flat colours are better than no copy.
+        return ffmpeg(work, &args(plan, threads, false), limits, stop);
+    }
+    made
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn how(name: &str, video: &str, pix: &str, audio: Option<&str>, mbit: u64) -> How {
+        let mut streams = vec![
+            json!({"codec_type": "video", "codec_name": "mjpeg", "disposition": {"attached_pic": 1}}),
+            json!({"codec_type": "video", "codec_name": video, "pix_fmt": pix}),
+        ];
+        streams.extend(audio.map(|a| json!({"codec_type": "audio", "codec_name": a})));
+        let d = json!({"streams": streams, "format": {"duration": "80.0"}});
+        plan(&d, name, mbit * 10_000_000).how
+    }
+
+    #[test]
+    fn only_sources_that_need_it_get_a_copy() {
+        let p = "yuv420p";
+        assert_eq!(how("a.mp4", "h264", p, Some("aac"), 3), How::Original);
+        assert_eq!(how("a.webm", "vp9", p, Some("opus"), 3), How::Original);
+        assert_eq!(how("a.MKV", "h264", p, Some("ac3"), 3), How::Remux);
+        assert_eq!(how("a.mov", "h264", p, None, 3), How::Remux);
+        assert_eq!(how("a.mp4", "h264", p, Some("aac"), 20), How::Transcode);
+        assert_eq!(how("a.mp4", "hevc", p, Some("aac"), 3), How::Transcode);
+        assert_eq!(how("a.mp4", "h264", "yuv420p10le", None, 3), How::Transcode);
+    }
+
+    #[test]
+    fn a_file_without_a_length_is_made_again() {
+        let d = json!({"streams": [{"codec_type": "video", "codec_name": "h264", "pix_fmt": "yuv420p"}], "format": {}});
+        assert_eq!(plan(&d, "a.mp4", 1000).how, How::Transcode);
+    }
+}

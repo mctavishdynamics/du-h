@@ -494,8 +494,8 @@ async fn adopt_sidecars(state: &AppState, vault: Id, index: &VaultIndex) -> Res<
             continue;
         }
         sqlx::query(
-            "INSERT INTO sidecars (vault_id, digest, source_version, record_key, signer_device, signer_key) \
-             SELECT $1, $2, $3, $4, $5, $6 WHERE EXISTS (SELECT 1 FROM manifests \
+            "INSERT INTO sidecars (vault_id, digest, source_version, record_key, signer_device, signer_key, role) \
+             SELECT $1, $2, $3, $4, $5, $6, $8 WHERE EXISTS (SELECT 1 FROM manifests \
                WHERE vault_id = $1 AND version_id = $3 AND digest = $7) ON CONFLICT DO NOTHING",
         )
         .bind(vault.0.as_slice())
@@ -505,6 +505,7 @@ async fn adopt_sidecars(state: &AppState, vault: Id, index: &VaultIndex) -> Res<
         .bind(s.sidecar.signer_device.0.as_slice())
         .bind(s.signer_key.as_slice())
         .bind(s.sidecar.source_manifest.0.as_slice())
+        .bind(&s.sidecar.role)
         .execute(&state.db)
         .await
         .map_err(e)?;

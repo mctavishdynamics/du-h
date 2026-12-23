@@ -78,8 +78,12 @@ export class Core {
     return this.ask((id) => ({ t: "call", id, req: { op, ...params }, input }));
   }
 
-  segment(item: string, version: string, index: number, signal?: AbortSignal) {
-    return this.ask((id) => ({ t: "segment", id, item, version, index }), signal).then((r) => r.data!);
+  segment(item: string, version: string, index: number, copy = false, signal?: AbortSignal) {
+    return this.ask((id) => ({ t: "segment", id, item, version, index, copy }), signal).then((r) => r.data!);
+  }
+
+  copyPlan(item: string, version: string): Promise<any> {
+    return this.ask((id) => ({ t: "copyPlan", id, item, version })).then((r) => r.ok);
   }
 
   sidecar(item: string, version: string, role: string, signal?: AbortSignal) {

@@ -1576,6 +1576,27 @@ impl Drive {
             .into_any_element()
     }
 
+    /// Opens the player of this computer on the verified video and says
+    /// which form of it plays.
+    fn play(&mut self, path: &str, original: bool, cx: &mut Context<Self>) {
+        let request = json!({"op": "play", "path": path, "original": original});
+        self.ask(request, cx, |this, r, cx| match r {
+            Ok(v) => {
+                let bytes = ui::size(v["size"].as_u64().unwrap_or(0));
+                this.say(
+                    if v["playing"] == "copy" {
+                        format!("Playing the streaming copy, {} by {}, {bytes}.", v["width"], v["height"])
+                    } else {
+                        format!("Playing the original, {bytes}.")
+                    },
+                    cx,
+                );
+                cx.open_url(text(&v, "url"));
+            }
+            Err(e) => this.say(ui::sentence(&e), cx),
+        });
+    }
+
     fn side(&mut self, t: Theme, cx: &mut Context<Self>) -> El {
         let picked = self.picked();
         let one = (picked.len() == 1).then(|| picked[0].clone());
@@ -1593,6 +1614,7 @@ impl Drive {
                 let flags = self.evidence(&e);
                 let f = self.facts.get(&key(&e)).cloned().unwrap_or(Value::Null);
                 let path = self.path_of(&e);
+                let whole = path.clone();
                 let entry = e.clone();
                 body = body
                     .child(div().h(px(200.)).flex_none().rounded(px(6.)).bg(t.sunken).flex().items_center().justify_center().overflow_hidden().child(match picture {
@@ -1601,10 +1623,10 @@ impl Drive {
                     }))
                     .child(row()
                         .when(video, |d| d.child(button(t, "play", "Play", Kind::Plain, self.online, cx.listener(move |this, _, _, cx| {
-                            this.ask(json!({"op": "play", "path": path}), cx, |this, r, cx| match r {
-                                Ok(v) => cx.open_url(text(&v, "url")),
-                                Err(e) => this.say(ui::sentence(&e), cx),
-                            });
+                            this.play(&path, false, cx);
+                        }))))
+                        .when(video, |d| d.child(button(t, "play-original", "Play original", Kind::Plain, self.online, cx.listener(move |this, _, _, cx| {
+                            this.play(&whole, true, cx);
                         }))))
                         .child(button(t, "side-download", "Download", Kind::Plain, self.online, cx.listener(|this, _, _, cx| this.download(cx))))
                         .child(button(t, "versions", "Versions", Kind::Plain, true, cx.listener(move |this, _, _, cx| this.show_versions(&entry, cx)))))

@@ -85,7 +85,8 @@ export type ToWorker =
   | { t: "pause" | "cancel"; job: string }
   | { t: "resume"; job: string; collision?: Collision }
   | { t: "limit"; bytesPerSecond: number }
-  | { t: "segment"; id: number; item: string; version: string; index: number }
+  | { t: "segment"; id: number; item: string; version: string; index: number; copy?: boolean }
+  | { t: "copyPlan"; id: number; item: string; version: string }
   | { t: "sidecar"; id: number; item: string; version: string; role: string }
   | { t: "abort"; id: number }
   | { t: "verify"; id: number; item: string; version: string };

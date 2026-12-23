@@ -253,6 +253,8 @@ CREATE TABLE IF NOT EXISTS sidecars (
     PRIMARY KEY (vault_id, digest)
 );
 CREATE INDEX IF NOT EXISTS sidecars_by_version ON sidecars (vault_id, source_version);
+-- The public output role: the pieces of a proxy are fetched one by one.
+ALTER TABLE sidecars ADD COLUMN IF NOT EXISTS role TEXT NOT NULL DEFAULT '';
 
 -- Sign-ins of the browser client that wait for the identity provider.
 CREATE TABLE IF NOT EXISTS sign_ins (

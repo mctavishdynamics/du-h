@@ -18,7 +18,7 @@ use drive_archive::model::{
     SidecarContent,
 };
 use drive_archive::{names, ArchiveError, Digest, Id};
-use drive_client::media::{recipe, recipe_for};
+use drive_client::media::{proxy_for, recipe, recipe_for, ProxyIndex};
 use drive_client::pairing::{complete_pairing, fingerprint, PairingKeys, PAIRABLE};
 use drive_client::state::{DeviceState, RecoveryStatus};
 use drive_client::view::{
@@ -221,6 +221,8 @@ pub struct Service {
     views: Views,
     /// Whole files that the page reads back, by a number.
     verifies: HashMap<u64, blake3::Hasher>,
+    /// The checked indexes of the streaming copies that the page plays.
+    proxies: HashMap<Id, ProxyIndex>,
     counter: u64,
 }
 
@@ -232,6 +234,7 @@ impl Service {
             uploads: BTreeMap::new(),
             views: Views::default(),
             verifies: HashMap::new(),
+            proxies: HashMap::new(),
             counter: 0,
         })
     }
@@ -352,6 +355,14 @@ pub fn pairing_op(
 pub enum PairingAnswer {
     Value(Value),
     Paired(Box<DeviceState>),
+}
+
+fn piece(svc: &Service, v: &VersionEntry, at: u64) -> Result<(Digest, u64)> {
+    svc.proxies
+        .get(&v.version_id)
+        .and_then(|i| i.pieces.get(at as usize))
+        .copied()
+        .ok_or_else(|| ArchiveError::invalid("the streaming copy has no such piece"))
 }
 
 /// Answers the operations of a vault behind the service. `input` is the
@@ -694,6 +705,44 @@ pub fn dispatch(
                 None => json!({ "state": "pending" }),
             }
         }
+        // The plan of the streaming copy, in the form of `readPlan`; the
+        // attachment is the answer to `sidecarsRequest`.
+        "proxyPlan" => {
+            let (n, v) = version(s, req)?;
+            let list: wire::Sidecars = serde_json::from_slice(input)
+                .map_err(|_| ArchiveError::malformed("the derivatives do not parse"))?;
+            let records: Vec<Vec<u8>> = list.sidecars.into_iter().map(|x| x.record).collect();
+            match s.proxy(&records, &v) {
+                Some((index, c)) if !index.pieces.is_empty() => {
+                    let plan = json!({
+                        "state": "ready", "name": n.name_text(), "size": index.size(),
+                        "contentType": c.content_type, "version": v.version_id.hex(),
+                        "width": c.width, "height": c.height,
+                        "segments": index.pieces.iter().map(|p| p.1).collect::<Vec<_>>(),
+                    });
+                    svc.proxies.insert(v.version_id, index);
+                    plan
+                }
+                Some(_) => json!({ "state": "original" }),
+                None => json!({ "state": "pending" }),
+            }
+        }
+        "pieceRequest" => {
+            let (_, v) = version(s, req)?;
+            let (digest, _) = piece(svc, &v, number(req, "index")?)?;
+            svc.signed(
+                "GET",
+                &RemoteStore::sidecar_path(vault, &digest),
+                &Digest::of(&[]),
+            )
+        }
+        "pieceOpen" => {
+            let (_, v) = version(s, req)?;
+            let at = number(req, "index")?;
+            piece(svc, &v, at)?;
+            *output = s.open_piece(input, &v, &svc.proxies[&v.version_id], at as usize)?;
+            json!({})
+        }
         // Previews that the page made, as one attachment of the payloads.
         "publishPreviews" => {
             let (n, v) = version(s, req)?;
@@ -732,6 +781,10 @@ pub fn dispatch(
         "requestPreviews" => {
             let (n, v) = version(s, req)?;
             if let Some(r) = recipe_for(&n.name, "") {
+                svc.remote.request_derivatives(s, &v, r)?;
+            }
+            // No browser makes the streaming copy of a video.
+            if let Some(r) = proxy_for(&n.name, "") {
                 svc.remote.request_derivatives(s, &v, r)?;
             }
             json!({})

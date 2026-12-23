@@ -257,6 +257,11 @@ pub fn router(state: SharedState) -> Router {
             "/vaults/{vault}/sidecars",
             get(jobs::get_sidecars).post(jobs::publish_sidecars),
         )
+        .route("/vaults/{vault}/sidecars/{digest}", get(jobs::get_sidecar))
+        .route(
+            "/vaults/{vault}/derivative-drops",
+            post(jobs::drop_derivatives),
+        )
         .route(
             "/vaults/{vault}/deletion-plans",
             post(gc::submit_plan).get(gc::list_plans),

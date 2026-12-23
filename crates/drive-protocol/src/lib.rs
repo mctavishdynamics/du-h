@@ -573,6 +573,10 @@ pub struct SubmitResult {
     pub epoch: u64,
     /// Signed sidecar records.
     pub sidecars: Vec<SidecarBytes>,
+    /// The digests of the published pieces that the result names. Other
+    /// pieces of the same version are left over from work that stopped.
+    #[serde(default)]
+    pub pieces: Vec<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -595,6 +599,17 @@ pub struct FailJob {
 #[serde(rename_all = "camelCase")]
 pub struct Sidecars {
     pub sidecars: Vec<SidecarBytes>,
+}
+
+/// The purged versions whose derivatives go.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct DropDerivatives {
+    pub versions: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct DerivativesDropped {
+    pub dropped: u64,
 }
 
 /// Sidecars that a device publishes outside a job, such as the previews

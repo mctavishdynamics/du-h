@@ -13,4 +13,5 @@ pub mod maintenance;
 pub mod media;
 pub mod paths;
 pub mod player;
+pub mod proxy;
 pub mod schedule;

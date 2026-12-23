@@ -8,7 +8,8 @@
 
 use axum::body::Bytes as BodyBytes;
 use axum::extract::{OriginalUri, Path, Query, State};
-use axum::http::{HeaderMap, Method, StatusCode};
+use axum::http::{header, HeaderMap, Method, StatusCode};
+use axum::response::{IntoResponse, Response};
 use axum::Json;
 use bytes::Bytes;
 use drive_archive::model::{caps, Sidecar};
@@ -348,8 +349,8 @@ async fn store_sidecar(
         ));
     }
     sqlx::query(
-        "INSERT INTO sidecars (vault_id, digest, job_id, source_version, record_key, signer_device, signer_key) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT DO NOTHING",
+        "INSERT INTO sidecars (vault_id, digest, job_id, source_version, record_key, signer_device, signer_key, role) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8) ON CONFLICT DO NOTHING",
     )
     .bind(vault.0.as_slice())
     .bind(digest.0.as_slice())
@@ -358,6 +359,7 @@ async fn store_sidecar(
     .bind(&key)
     .bind(who.device.0.as_slice())
     .bind(opened.signer_key.as_slice())
+    .bind(&s.role)
     .execute(&state.db)
     .await?;
     Ok(digest)
@@ -408,7 +410,40 @@ pub async fn submit_result(
     .fetch_optional(&state.db)
     .await?
     .ok_or_else(|| Problem::conflict("stale", "another result won"))?;
+    // The pieces of earlier attempts that stopped halfway have no index.
+    // The result stands without this; the pieces also go with a purge.
+    if let Err(e) = sweep_pieces(&state, vault, &req).await {
+        tracing::warn!(vault = %vault, "pieces of stopped work stay: {}", e.message);
+    }
     Ok(Json(info(&row)))
+}
+
+async fn sweep_pieces(state: &AppState, vault: Id, req: &wire::SubmitResult) -> Result<()> {
+    let keep = req
+        .pieces
+        .iter()
+        .filter_map(|p| hex::decode(p).ok())
+        .collect::<Vec<_>>();
+    for s in &req.sidecars {
+        let Ok(o) = Sidecar::open(&s.record) else {
+            continue;
+        };
+        if o.sidecar.role != "proxy" {
+            continue;
+        }
+        let rows = sqlx::query(
+            "SELECT digest, record_key FROM sidecars WHERE vault_id = $1 \
+             AND source_version = $2 AND role = $3 AND digest <> ALL($4)",
+        )
+        .bind(vault.0.as_slice())
+        .bind(o.sidecar.source_version.0.as_slice())
+        .bind(PIECE)
+        .bind(&keep)
+        .fetch_all(&state.db)
+        .await?;
+        delete_sidecars(state, vault, &rows).await?;
+    }
+    Ok(())
 }
 
 pub async fn fail_job(
@@ -474,7 +509,125 @@ pub struct SidecarQuery {
     version: String,
 }
 
-/// The sidecars of a source version whose signer still holds derive.
+/// The role of the pieces of a proxy, which are many and large.
+const PIECE: &str = "proxy-piece";
+
+/// One sidecar by its digest, as the stored bytes.
+pub async fn get_sidecar(
+    State(state): State<SharedState>,
+    Path((vault, digest)): Path<(String, String)>,
+    method: Method,
+    OriginalUri(uri): OriginalUri,
+    headers: HeaderMap,
+) -> Result<Response> {
+    let vault = parse_id(&vault)?;
+    let (index, _) = vault_auth(&state, vault, &headers, &method, &uri, &[], caps::READ).await?;
+    let digest = hex::decode(&digest)
+        .ok()
+        .and_then(|d| Digest::from_slice(&d).ok())
+        .ok_or_else(|| Problem::bad_request("the digest"))?;
+    let row = sqlx::query(
+        "SELECT record_key, signer_device, signer_key FROM sidecars \
+         WHERE vault_id = $1 AND digest = $2",
+    )
+    .bind(vault.0.as_slice())
+    .bind(digest.0.as_slice())
+    .fetch_optional(&state.db)
+    .await?
+    .ok_or_else(Problem::not_found)?;
+    let device =
+        Id::from_slice(&row.get::<Vec<u8>, _>(1)).map_err(|e| Problem::internal(e.message))?;
+    let key: Vec<u8> = row.get(2);
+    // A revoked worker's derivatives are never served.
+    if !index
+        .device_keys(device, caps::DERIVE, crate::now())
+        .iter()
+        .any(|k| k.as_slice() == key.as_slice())
+    {
+        return Err(Problem::not_found());
+    }
+    let record_key: String = row.get(0);
+    let bytes = state
+        .primary()
+        .read(&record_key, 64 * 1024 * 1024)
+        .await
+        .map_err(|e| Problem::unavailable("targetUnavailable", e.to_string(), 5))?
+        .filter(|b| Digest::of(b) == digest)
+        .ok_or_else(Problem::not_found)?;
+    Ok((
+        [
+            (header::CONTENT_TYPE, "application/octet-stream"),
+            (header::CACHE_CONTROL, "no-store"),
+        ],
+        bytes,
+    )
+        .into_response())
+}
+
+/// Deletes sidecars, given as rows of digest and record key.
+async fn delete_sidecars(
+    state: &AppState,
+    vault: Id,
+    rows: &[sqlx::postgres::PgRow],
+) -> Result<()> {
+    for r in rows {
+        // The object first: a stop in between is repeated by the next call.
+        state
+            .primary()
+            .delete_exact_replica(&r.get::<String, _>(1), None)
+            .await
+            .map_err(|e| Problem::unavailable("targetUnavailable", e.to_string(), 5))?;
+        sqlx::query("DELETE FROM sidecars WHERE vault_id = $1 AND digest = $2")
+            .bind(vault.0.as_slice())
+            .bind(r.get::<Vec<u8>, _>(0))
+            .execute(&state.db)
+            .await?;
+    }
+    Ok(())
+}
+
+/// Deletes the derivatives of versions that an owner device purged. They
+/// can always be made again from a version that still exists.
+pub async fn drop_derivatives(
+    State(state): State<SharedState>,
+    Path(vault): Path<String>,
+    method: Method,
+    OriginalUri(uri): OriginalUri,
+    headers: HeaderMap,
+    body: BodyBytes,
+) -> Result<Json<wire::DerivativesDropped>> {
+    let vault = parse_id(&vault)?;
+    vault_auth(&state, vault, &headers, &method, &uri, &body, caps::MANAGE).await?;
+    let req: wire::DropDerivatives = serde_json::from_slice(&body)
+        .map_err(|e| Problem::bad_request(format!("the body: {e}")))?;
+    let versions = req
+        .versions
+        .iter()
+        .map(|v| Ok(parse_id(v)?.0.to_vec()))
+        .collect::<Result<Vec<_>>>()?;
+    let rows = sqlx::query(
+        "SELECT digest, record_key, job_id FROM sidecars \
+         WHERE vault_id = $1 AND source_version = ANY($2)",
+    )
+    .bind(vault.0.as_slice())
+    .bind(&versions)
+    .fetch_all(&state.db)
+    .await?;
+    delete_sidecars(&state, vault, &rows).await?;
+    // Without its results a finished job would be offered again.
+    let jobs: Vec<Vec<u8>> = rows.iter().filter_map(|r| r.get(2)).collect();
+    sqlx::query("DELETE FROM jobs WHERE vault_id = $1 AND job_id = ANY($2)")
+        .bind(vault.0.as_slice())
+        .bind(&jobs)
+        .execute(&state.db)
+        .await?;
+    Ok(Json(wire::DerivativesDropped {
+        dropped: rows.len() as u64,
+    }))
+}
+
+/// The sidecars of a source version whose signer still holds derive,
+/// without the pieces of a proxy, which its index names.
 pub async fn get_sidecars(
     State(state): State<SharedState>,
     Path(vault): Path<String>,
@@ -488,10 +641,11 @@ pub async fn get_sidecars(
     let version = parse_id(&q.version)?;
     let rows = sqlx::query(
         "SELECT record_key, signer_device, signer_key, digest FROM sidecars \
-         WHERE vault_id = $1 AND source_version = $2 ORDER BY published_at",
+         WHERE vault_id = $1 AND source_version = $2 AND role <> $3 ORDER BY published_at",
     )
     .bind(vault.0.as_slice())
     .bind(version.0.as_slice())
+    .bind(PIECE)
     .fetch_all(&state.db)
     .await?;
     let now = crate::now();

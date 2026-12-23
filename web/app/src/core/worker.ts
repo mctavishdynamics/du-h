@@ -385,8 +385,8 @@ function remember(key: string, bytes: Uint8Array) {
   }
 }
 
-async function readSegment(item: string, version: string, index: number, signal?: AbortSignal) {
-  const key = `${version}/${index}`;
+async function readSegment(item: string, version: string, index: number, signal?: AbortSignal, copy = false) {
+  const key = `${copy ? "copy/" : ""}${version}/${index}`;
   const hit = cache.get(key);
   if (hit) {
     remember(key, hit);
@@ -394,9 +394,9 @@ async function readSegment(item: string, version: string, index: number, signal?
   }
   for (let attempt = 0; ; attempt++) {
     try {
-      const s = core.call({ op: "segmentRequest", id: item, version, index });
+      const s = core.call({ op: copy ? "pieceRequest" : "segmentRequest", id: item, version, index });
       const object = await exchange(s, null, signal);
-      const { data } = core.callWith({ op: "segmentOpen", id: item, version, index }, object);
+      const { data } = core.callWith({ op: copy ? "pieceOpen" : "segmentOpen", id: item, version, index }, object);
       remember(key, data);
       return data;
     } catch (e) {
@@ -428,6 +428,12 @@ async function sidecar(item: string, version: string, role: string, signal: Abor
   if (r.ok.state !== "ready") sidecars.delete(version);
   if (sidecars.size > 400) sidecars.delete(sidecars.keys().next().value!);
   return r;
+}
+
+/** The plan of the streaming copy of a video, when there is one. */
+async function copyPlan(item: string, version: string, signal: AbortSignal) {
+  const list = await exchange(core.call({ op: "sidecarsRequest", id: item, version }), null, signal);
+  return { ok: core.callWith({ op: "proxyPlan", id: item, version }, list).ok };
 }
 
 /** Reads the whole version back and compares its whole-file digest. */
@@ -534,8 +540,10 @@ self.onmessage = async (event: MessageEvent<ToWorker>) => {
       return;
     case "segment":
       return answer(m.id, async () => ({
-        data: await readSegment(m.item, m.version, m.index, abortable(m.id)),
+        data: await readSegment(m.item, m.version, m.index, abortable(m.id), m.copy),
       }));
+    case "copyPlan":
+      return answer(m.id, () => copyPlan(m.item, m.version, abortable(m.id)));
     case "sidecar":
       return answer(m.id, () => sidecar(m.item, m.version, m.role, abortable(m.id)));
     case "verify":

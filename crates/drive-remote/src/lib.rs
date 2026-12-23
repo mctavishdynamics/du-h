@@ -756,9 +756,11 @@ impl RemoteStore {
         job: &str,
         epoch: u64,
         sidecars: Vec<Vec<u8>>,
+        pieces: &[Digest],
     ) -> Result<wire::JobInfo> {
         let body = serde_json::to_vec(&wire::SubmitResult {
             epoch,
+            pieces: pieces.iter().map(|d| d.hex()).collect(),
             sidecars: sidecars
                 .into_iter()
                 .map(|record| wire::SidecarBytes { record })
@@ -813,6 +815,34 @@ impl RemoteStore {
             })
             .map_err(Failure::into_error)?;
         Ok(s.sidecars.into_iter().map(|s| s.record).collect())
+    }
+
+    pub fn sidecar_path(vault: Id, digest: &Digest) -> String {
+        Self::path(&format!("/vaults/{vault}/sidecars/{}", digest.hex()))
+    }
+
+    /// One sidecar record by its digest, such as a piece of a proxy.
+    pub fn sidecar(&self, vault: Id, digest: &Digest) -> Result<Vec<u8>> {
+        self.retrying(|| self.exchange("GET", &Self::sidecar_path(vault, digest), &[], JSON_LIMIT))
+            .map_err(Failure::into_error)
+    }
+
+    /// Deletes the derivatives of purged versions.
+    pub fn drop_derivatives(&self, vault: Id, versions: &[Id]) -> Result<u64> {
+        let body = serde_json::to_vec(&wire::DropDerivatives {
+            versions: versions.iter().map(|v| v.hex()).collect(),
+        })
+        .map_err(|e| ArchiveError::malformed(e.to_string()))?;
+        let d: wire::DerivativesDropped = self
+            .retrying(|| {
+                self.send(
+                    "POST",
+                    &Self::path(&format!("/vaults/{vault}/derivative-drops")),
+                    &body,
+                )
+            })
+            .map_err(Failure::into_error)?;
+        Ok(d.dropped)
     }
 
     /// The coverage of each storage target of the vault.

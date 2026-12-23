@@ -31,10 +31,19 @@ fn the_browser_client_works_end_to_end() {
         eprintln!("skipped: DRIVE_TEST_DATABASE_URL is not set");
         return;
     };
+    // A headless client on another computer, which makes streaming copies.
+    // The browser approves it in the steps.
+    let bin = workspace_bin("drive-daemon", "drive");
+    let home = w.dir.path().join("worker");
+    std::fs::write(w.dir.path().join("token"), w.idp.token("owner")).unwrap();
+    std::fs::write(w.dir.path().join("pass"), "worker passphrase\n").unwrap();
+    let _worker = DaemonProc::spawn_with(&bin, &home, "", &["--worker"], &[]);
     let out = Command::new("node")
         .arg(app.join("test/e2e.mjs"))
         .arg(&w.service.url)
         .arg(w.dir.path())
+        .env("DRIVE_BIN", &bin)
+        .env("DRIVE_HOME", &home)
         .output()
         .unwrap();
     let report = format!(

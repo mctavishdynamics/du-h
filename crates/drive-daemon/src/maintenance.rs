@@ -107,6 +107,21 @@ impl Daemon {
                     s.commit(ops, &[]).map_err(|e| e.message)?;
                 }
             }
+            // Previews and streaming copies of purged versions go at once:
+            // the purge is signed and final.
+            let purged: Vec<Id> = s
+                .catalog
+                .nodes
+                .values()
+                .flat_map(|n| &n.versions)
+                .filter(|v| v.purged)
+                .map(|v| v.version_id)
+                .collect();
+            if !purged.is_empty() {
+                remote
+                    .drop_derivatives(vault, &purged)
+                    .map_err(|e| e.message)?;
+            }
             let dead = unreferenced(s);
             if dead.is_empty() {
                 return Ok(json!({ "plan": null, "expiredFromTrash": expired,

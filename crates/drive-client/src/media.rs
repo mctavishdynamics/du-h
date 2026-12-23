@@ -4,6 +4,7 @@
 //! revoked is never shown, whenever it was made.
 
 use drive_archive::catalog::{KeyRing, VersionEntry};
+use drive_archive::encoding::{decode, Encoder};
 use drive_archive::model::{caps, OpenedSidecar, Sidecar, SidecarContent};
 use drive_archive::{ArchiveError, Digest, Id};
 
@@ -36,7 +37,76 @@ pub const VIDEO_POSTER: Recipe = Recipe {
     roles: &["placeholder", "thumbnail", "poster"],
 };
 
-pub const RECIPES: &[Recipe] = &[IMAGE_PREVIEWS, VIDEO_POSTER];
+/// A smaller streaming copy of a video. Its one result is the index; the
+/// pieces are published before it (format section 18.1).
+pub const VIDEO_PROXY: Recipe = Recipe {
+    id: "video-proxy",
+    version: 1,
+    roles: &[PROXY],
+};
+
+/// The role of the index of a proxy, and of each of its pieces.
+pub const PROXY: &str = "proxy";
+pub const PROXY_PIECE: &str = "proxy-piece";
+
+/// The plaintext of one piece: at the proxy bitrate about eight seconds,
+/// so a seek fetches little.
+pub const PIECE_BYTES: usize = 2 << 20;
+/// More than a day of video.
+const MAX_PIECES: usize = 100_000;
+
+pub const RECIPES: &[Recipe] = &[IMAGE_PREVIEWS, VIDEO_POSTER, VIDEO_PROXY];
+
+/// The payload of a `proxy` sidecar: the pieces of the stream in order. No
+/// pieces means that the original plays well as it is.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ProxyIndex {
+    pub duration_ms: u64,
+    /// The digest of each piece's sidecar record, and its plaintext length.
+    pub pieces: Vec<(Digest, u64)>,
+}
+
+impl ProxyIndex {
+    pub fn size(&self) -> u64 {
+        self.pieces.iter().map(|p| p.1).sum()
+    }
+
+    pub fn encode(&self) -> Vec<u8> {
+        let mut e = Encoder::new();
+        e.u64(1, self.duration_ms).list(
+            2,
+            self.pieces.iter().map(|(digest, length)| {
+                let mut p = Encoder::new();
+                p.bytes(1, &digest.0).u64(2, *length);
+                p.finish()
+            }),
+        );
+        e.finish()
+    }
+
+    pub fn decode(bytes: &[u8]) -> Result<Self> {
+        let f = decode(bytes, "proxy index")?;
+        f.check_known(&[1, 2])?;
+        let list = f.list(2)?;
+        if list.len() > MAX_PIECES {
+            return Err(ArchiveError::malformed("a proxy has too many pieces"));
+        }
+        let mut pieces = Vec::with_capacity(list.len());
+        for item in &list {
+            let p = f.nested(item, "proxy piece")?;
+            p.check_known(&[1, 2])?;
+            let length = p.u64(2)?;
+            if length == 0 || length > PIECE_BYTES as u64 {
+                return Err(ArchiveError::malformed("the length of a proxy piece"));
+            }
+            pieces.push((p.digest(1)?, length));
+        }
+        Ok(Self {
+            duration_ms: f.u64(1)?,
+            pieces,
+        })
+    }
+}
 
 pub fn recipe(id: &str) -> Option<Recipe> {
     RECIPES.iter().copied().find(|r| r.id == id)
@@ -69,6 +139,11 @@ pub fn recipe_for(name: &[u8], content_type: &str) -> Option<Recipe> {
     } else {
         None
     }
+}
+
+/// The proxy recipe of a file that is a video.
+pub fn proxy_for(name: &[u8], content_type: &str) -> Option<Recipe> {
+    (recipe_for(name, content_type) == Some(VIDEO_POSTER)).then_some(VIDEO_PROXY)
 }
 
 impl Session {
@@ -216,6 +291,47 @@ impl Session {
             })
     }
 
+    /// The checked index of the proxy of a version, with its content type,
+    /// width and height.
+    pub fn proxy(
+        &self,
+        records: &[Vec<u8>],
+        version: &VersionEntry,
+    ) -> Option<(ProxyIndex, SidecarContent)> {
+        let (_, mut c) = self.best_sidecar(records, version, PROXY)?;
+        let index = ProxyIndex::decode(&std::mem::take(&mut c.payload)).ok()?;
+        Some((index, c))
+    }
+
+    /// Opens piece `at` of a proxy. The index names the exact record, and
+    /// the record passes the check of every derivative by itself.
+    pub fn open_piece(
+        &self,
+        record: &[u8],
+        version: &VersionEntry,
+        index: &ProxyIndex,
+        at: usize,
+    ) -> Result<Vec<u8>> {
+        let (digest, length) = index
+            .pieces
+            .get(at)
+            .ok_or_else(|| ArchiveError::invalid("the proxy has no such piece"))?;
+        if Digest::of(record) != *digest {
+            return Err(ArchiveError::auth(
+                "a proxy piece is not the one that its index names",
+            ));
+        }
+        let o = self.check_sidecar(record, version)?;
+        if o.sidecar.role != PROXY_PIECE {
+            return Err(ArchiveError::invalid("the record is no proxy piece"));
+        }
+        let c = o.sidecar.content(&self.keys.scope_access)?;
+        if c.payload.len() as u64 != *length {
+            return Err(ArchiveError::auth("a proxy piece has another length"));
+        }
+        Ok(c.payload)
+    }
+
     /// The version that a job names, when it is still in the catalog.
     pub fn find_version(&self, version: Id, manifest: Digest) -> Option<(Vec<u8>, VersionEntry)> {
         self.catalog.nodes.values().find_map(|n| {
@@ -224,5 +340,29 @@ impl Session {
                 .find(|v| v.version_id == version && v.manifest_digest == manifest && !v.purged)
                 .map(|v| (n.name.clone(), v.clone()))
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_proxy_index_round_trips_and_refuses_odd_lengths() {
+        let mut i = ProxyIndex {
+            duration_ms: 90_500,
+            pieces: vec![
+                (Digest::of(b"a"), PIECE_BYTES as u64),
+                (Digest::of(b"b"), 7),
+            ],
+        };
+        assert_eq!(ProxyIndex::decode(&i.encode()).unwrap(), i);
+        assert_eq!(i.size(), PIECE_BYTES as u64 + 7);
+        for bad in [0, PIECE_BYTES as u64 + 1] {
+            i.pieces[1].1 = bad;
+            assert!(ProxyIndex::decode(&i.encode()).is_err());
+        }
+        let none = ProxyIndex::default();
+        assert_eq!(ProxyIndex::decode(&none.encode()).unwrap(), none);
     }
 }

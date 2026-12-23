@@ -176,9 +176,13 @@ enum Command {
     },
     /// Serve the verified plaintext of a file to a player on this machine,
     /// at a loopback address with a random token, with seeking; every byte
-    /// is authenticated before it is served. Stops on lock or with --stop.
+    /// is authenticated before it is served. Plays the smaller streaming
+    /// copy when there is one. Stops on lock or with --stop.
     Play {
         path: Option<String>,
+        /// Play the original also when a streaming copy exists.
+        #[arg(long)]
+        original: bool,
         #[arg(long)]
         stop: bool,
     },
@@ -618,12 +622,19 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 json!({"op": "preview", "path": path, "role": role, "out": file}),
             )?)
         }
-        Command::Play { path, stop } => {
+        Command::Play {
+            path,
+            original,
+            stop,
+        } => {
             if stop {
                 out(ipc::call(&paths, json!({"op": "stop-playing"}))?)
             } else {
                 let path = path.ok_or("give the file to play, or --stop")?;
-                out(ipc::call(&paths, json!({"op": "play", "path": path}))?)
+                out(ipc::call(
+                    &paths,
+                    json!({"op": "play", "path": path, "original": original}),
+                )?)
             }
         }
         Command::Search { terms, trash } => out(ipc::call(

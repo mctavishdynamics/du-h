@@ -13,23 +13,28 @@ const PLAYS = /\.(mp4|m4v|mov|webm|mkv|mp3|m4a|flac|ogg|opus|wav)$/i;
 function Player(p: { entry: Entry }) {
   const [src, setSrc] = createSignal("");
   const [error, setError] = createSignal("");
+  const [original, setOriginal] = createSignal(false);
+  const [playing, setPlaying] = createSignal<{ copy: boolean; has: boolean; plan: streams.Plan }>();
   let release = () => {};
   createEffect(
     on(
-      () => p.entry.version,
-      async (version) => {
-        release();
+      () => [p.entry.version, original()] as const,
+      async ([version, whole]) => {
         setSrc("");
+        release();
         setError("");
-        const s = await attempt(() => streams.playable(core, p.entry.id, version!));
+        setPlaying();
+        const s = await attempt(() => streams.playable(core, p.entry.id, version!, whole));
         if (!s) return setError("This browser cannot play from the vault. Download the file to play it.");
         release = s.release;
+        setPlaying(s);
         setSrc(s.url);
       },
     ),
   );
   onCleanup(() => release());
   return (
+    <>
     <Show when={!error()} fallback={<p class="dim">{error()}</p>}>
       <Show when={src()} fallback={<p class="dim">Opening</p>}>
         <video
@@ -41,6 +46,23 @@ function Player(p: { entry: Entry }) {
         />
       </Show>
     </Show>
+    <Show when={playing()}>
+      {(s) => (
+        <p class="small dim">
+          <Show when={!error()}>
+            {s().copy
+              ? `Playing the streaming copy, ${s().plan.width} by ${s().plan.height}, ${size(s().plan.size)}. `
+              : `Playing the original, ${size(s().plan.size)}. `}
+            Every part is verified before the player gets it.{" "}
+          </Show>
+          <Show when={error() && !s().has}>If a computer of this vault makes a streaming copy, it plays here.</Show>
+          <Show when={s().has}>
+            <button class="btn" onClick={() => setOriginal(!original())}>{s().copy ? "Play the original" : "Play the streaming copy"}</button>
+          </Show>
+        </p>
+      )}
+    </Show>
+    </>
   );
 }
 
@@ -108,9 +130,6 @@ export function Panel(p: {
                 <button class="btn" disabled={verifying() || offline()} onClick={() => void verify(e())}>{verifying() ? "Reading back" : "Verify now"}</button>
                 <button class="btn" onClick={p.onVersions}>{e().versions > 1 ? `${e().versions} versions` : "Versions"}</button>
               </div>
-              <Show when={playing()}>
-                <p class="small dim">Playing the original. Every part is verified before the player gets it.</p>
-              </Show>
               <dl class="facts">
                 <dt>Size</dt><dd>{size(facts[key(e())]?.size)}</dd>
                 <dt>Modified</dt><dd>{when(facts[key(e())]?.mtimeMs)}</dd>

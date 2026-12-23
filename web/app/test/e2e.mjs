@@ -31,6 +31,9 @@ const ff = (...a) => execFileSync("/usr/bin/ffmpeg", ["-loglevel", "error", "-y"
 ff("-f", "lavfi", "-i", "testsrc=size=1400x900:rate=1", "-frames:v", "1", join(files, "photo.png"));
 ff("-f", "lavfi", "-i", "testsrc=size=480x270:rate=24", "-t", "6", "-c:v", "libvpx", "-b:v", "900k", join(files, "clip.webm"));
 
+// Firefox cannot decode this one, so only the streaming copy plays.
+ff("-f", "lavfi", "-i", "testsrc=size=1920x1080:rate=24", "-t", "20", "-vf", "noise=alls=40:allf=t+u", "-c:v", "mpeg4", "-b:v", "8M", join(files, "tour.mkv"));
+
 const problems = [];
 const started = Date.now();
 const step = (t) => console.log(`${((Date.now() - started) / 1000).toFixed(1).padStart(5)} s  ${t}`);
@@ -57,7 +60,10 @@ async function browser(name) {
   p.on("console", (m) => {
     if (m.type() === "error" || /Content-Security-Policy/i.test(m.text())) problems.push(`${name}: ${m.text()}`);
   });
-  p.on("pageerror", (e) => problems.push(`${name}: ${e.message}`));
+  // Firefox writes this when it gives up a video that it cannot decode,
+  // which the steps do on purpose; the worker answered and saw a cancel.
+  const givenUp = /^Failed to load ‘’\. A ServiceWorker intercepted/;
+  p.on("pageerror", (e) => givenUp.test(e.message) || problems.push(`${name}: ${e.message}`));
   await p.evaluateOnNewDocument(() => addEventListener("unhandledrejection", (e) => console.error(`unhandled: ${e.reason?.op}`)));
   p.setDefaultTimeout(15000);
   return { b, p };
@@ -287,6 +293,50 @@ try {
   await see(p, "There is only one copy");
   await shot(p, "16-storage");
   step("a second browser paired; a wrong code was refused");
+
+  // A headless client joins and makes the streaming copy of a video that
+  // no browser decodes.
+  const drive = (...a) => {
+    const lines = execFileSync(process.env.DRIVE_BIN, ["--json", ...a], { encoding: "utf8" }).trim().split("\n");
+    return JSON.parse(lines.at(-1));
+  };
+  const asked = drive("pair", "--service", url, "--token-file", join(work, "token"), "--passphrase-file", join(work, "pass"), "--label", "Home server", "--capabilities", "read,derive");
+  await go(p, "Devices");
+  await press(p, "Type its code");
+  await field(p, "Code on the new device", asked.fingerprint);
+  await field(p, "Name for the device", "Home server");
+  await press(p, "Approve");
+  await see(p, "Home server");
+  drive("pair-wait", "--timeout", "30");
+  await go(p, "Holiday");
+  await choose(p, ["tour.mkv"]);
+  await pick(p, "tour.mkv", { count: 2 });
+  await until("the streaming copy", async () => {
+    await press(p, "Play");
+    await p.waitForFunction(() => /Playing the streaming copy|cannot decode/.test(document.querySelector(".panel").innerText));
+    if (await p.evaluate(() => document.body.innerText.includes("Playing the streaming copy, 1280 by 720"))) return true;
+    await press(p, "Stop");
+    await sleep(500);
+  }, 60000);
+  const copy = await until("the copy to play", () =>
+    p.evaluate(async () => {
+      const v = document.querySelector("video");
+      if (!v || !(v.duration > 19)) return null;
+      v.currentTime = 15;
+      await new Promise((r) => v.addEventListener("seeked", r, { once: true }));
+      return { at: v.currentTime, w: v.videoWidth };
+    }),
+  );
+  if (copy.w !== 1280 || Math.abs(copy.at - 15) > 0.5) throw new Error(`the copy: ${JSON.stringify(copy)}`);
+  const cut = await p.$eval(".panel .show", (e) => e.scrollHeight > e.clientHeight + 1);
+  if (cut) throw new Error("the player or the line that says what plays is cut off");
+  await shot(p, "20-streaming-copy");
+  await press(p, "Play the original");
+  await see(p, "cannot decode this format");
+  await press(p, "Play the streaming copy");
+  await until("the copy again", () => p.$(".show video"));
+  await press(p, "Stop");
+  step("played and sought the streaming copy that another computer made");
 
   if (shots) {
     await go(p, "Holiday");

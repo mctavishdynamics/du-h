@@ -126,6 +126,12 @@ pub struct Daemon {
     pairing: Mutex<Option<PendingPairing>>,
     /// Takes processing jobs when idle: the headless client.
     pub worker: std::sync::atomic::AtomicBool,
+    /// A processing job runs beside the scheduler.
+    pub(crate) working: AtomicBool,
+    /// When this client next looks for jobs that it made itself.
+    pub(crate) own_work: Mutex<Instant>,
+    /// Uploaded videos that are still here, by version.
+    pub(crate) sources: Mutex<HashMap<Id, PathBuf>>,
     /// The local search index, in memory only, dropped on lock.
     search: Mutex<Option<drive_client::search::SearchIndex>>,
     /// Opened manifests for the views of a window, dropped on lock.
@@ -174,6 +180,9 @@ impl Daemon {
         };
         Ok(Arc::new(Self {
             worker: std::sync::atomic::AtomicBool::new(false),
+            working: AtomicBool::new(false),
+            own_work: Mutex::new(Instant::now()),
+            sources: Mutex::default(),
             search: Mutex::new(None),
             views: Mutex::default(),
             player: Mutex::new(None),
@@ -251,7 +260,15 @@ impl Daemon {
         }
     }
 
-    fn metered_remote(
+    pub(crate) fn line(&self) -> Arc<Line> {
+        self.line.clone()
+    }
+
+    pub(crate) fn is_locked(&self) -> bool {
+        self.keys.lock().expect("keys").is_none()
+    }
+
+    pub(crate) fn metered_remote(
         &self,
         meter: Arc<dyn drive_remote::http::Meter>,
     ) -> Result<RemoteStore, String> {
@@ -1243,13 +1260,7 @@ impl Daemon {
             // A long transfer outlives an account session.
             self.renew_account();
             if !busy {
-                if self.worker.load(Ordering::Relaxed) {
-                    match self.work_one() {
-                        Ok(true) => continue,
-                        Ok(false) => {}
-                        Err(e) => eprintln!("worker: {e}"),
-                    }
-                }
+                self.look_for_work();
                 self.access_due();
             }
             let now = Instant::now();
@@ -2315,7 +2326,7 @@ fn version_secret(
 }
 
 /// Free bytes for this user on the file system of `dir`.
-fn free_bytes(dir: &Path) -> Option<u64> {
+pub(crate) fn free_bytes(dir: &Path) -> Option<u64> {
     use std::os::unix::ffi::OsStrExt;
     let c = std::ffi::CString::new(dir.as_os_str().as_bytes()).ok()?;
     let mut st: libc::statvfs = unsafe { std::mem::zeroed() };

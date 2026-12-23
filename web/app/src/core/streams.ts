@@ -9,6 +9,9 @@ export interface Plan {
   contentType: string;
   version: string;
   segments: number[];
+  /** Of a streaming copy. */
+  width?: number;
+  height?: number;
 }
 
 interface Stream {
@@ -16,6 +19,8 @@ interface Stream {
   item: string;
   plan: Plan;
   download: boolean;
+  /** The parts are pieces of the streaming copy. */
+  copy?: boolean;
   verify?: number;
   next: number;
   onPart?(index: number, bytes: number): void;
@@ -54,7 +59,7 @@ navigator.serviceWorker?.addEventListener("message", async (e) => {
     if (t === "stream") {
       port.postMessage({ ...s.plan, download: s.download });
     } else if (t === "part") {
-      const bytes = await s.core.segment(s.item, s.plan.version, index);
+      const bytes = await s.core.segment(s.item, s.plan.version, index, s.copy);
       if (s.download && index === s.next) {
         await s.core.callWith("verifyUpdate", { verify: s.verify }, bytes);
         s.next++;
@@ -87,13 +92,21 @@ navigator.serviceWorker?.addEventListener("message", async (e) => {
 
 const token = () => [...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, "0")).join("");
 
-/** An address that a media element of this page can play and seek. */
-export async function playable(core: Core, item: string, version: string) {
+/**
+ * An address that a media element of this page can play and seek: the
+ * smaller streaming copy when there is one, unless the original is wanted.
+ */
+export async function playable(core: Core, item: string, version: string, original: boolean) {
   if (!(await register())) return null;
-  const plan: Plan = await core.call("readPlan", { id: item, version });
+  const found = await core.copyPlan(item, version).catch(() => ({ state: "pending" }));
+  const has = found.state === "ready";
+  const copy = has && !original;
+  const plan: Plan = copy ? found : await core.call("readPlan", { id: item, version });
   const id = token();
-  streams.set(id, { core, item, plan, download: false, next: 0 });
-  return { url: `/_stream/${id}/media`, plan, release: () => streams.delete(id) };
+  streams.set(id, { core, item, plan, copy, download: false, next: 0 });
+  // The browser ends the reads of a player a moment after it is gone.
+  const release = () => void setTimeout(() => streams.delete(id), 5000);
+  return { url: `/_stream/${id}/media`, plan, copy, has, release };
 }
 
 /** Starts a download that streams to the browser's own download list. */

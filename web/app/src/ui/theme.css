@@ -181,7 +181,7 @@ svg.i { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor;
 /* -- side panel -- */
 .panel { width: 360px; border-left: 1px solid var(--border); background: var(--surface); display: flex; flex-direction: column; min-height: 0; }
 .panel header { display: flex; align-items: center; gap: 8px; padding: 8px 8px 8px 12px; border-bottom: 1px solid var(--border); }
-.panel .scroll { overflow: auto; padding: 12px; display: grid; gap: 16px; align-content: start; }
+.panel .scroll { overflow: auto; padding: 12px; display: grid; gap: 16px; align-content: start; grid-auto-rows: max-content; }
 .panel .show { grid-template-columns: minmax(0, 1fr); justify-items: center; background: var(--sunken); border-radius: var(--radius); min-height: 160px; display: grid; place-items: center; overflow: hidden; }
 .panel .show img, .panel .show video { display: block; width: 100%; height: auto; max-height: 340px; min-width: 0; object-fit: contain; }
 .panel .show p { padding: 16px; text-align: center; }

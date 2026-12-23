@@ -3,23 +3,37 @@
 //! player on this machine. Every range is read with sparse reads, so each
 //! window that it touches is authenticated against the window hash index
 //! before any byte of it is served; a player never sees ciphertext or an
-//! unverified byte. The address holds a random token, buffers are bounded
+//! unverified byte. It serves the streaming copy when there is one, whose
+//! pieces each pass the check of a derivative, and else the original. The
+//! address holds a random token, buffers are bounded
 //! per response, and the server stops when the device locks.
 
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use drive_archive::catalog::VersionEntry;
 use drive_archive::Id;
+use drive_client::media::{ProxyIndex, PIECE_BYTES};
 use serde_json::{json, Value};
 
 use crate::daemon::Daemon;
 
 /// The most bytes that one response reads at once.
 const CHUNK: u64 = 4 << 20;
+
+/// The opened pieces of a streaming copy that a player reads around in.
+const PIECES_KEPT: usize = 8;
+
+type Opened = Mutex<Vec<(usize, Arc<Vec<u8>>)>>;
+
+/// What a player gets.
+enum Media {
+    Original,
+    Proxy { index: ProxyIndex, opened: Opened },
+}
 
 pub struct Player {
     pub token: String,
@@ -75,8 +89,9 @@ fn parse_range(v: &str, size: u64) -> Option<(u64, u64)> {
 
 impl Daemon {
     /// Serves the current version of a file to local players, until the
-    /// device locks or `stop_playing` is called.
-    pub fn play(self: &Arc<Self>, path: &str) -> Result<Value, String> {
+    /// device locks or `stop_playing` is called: its streaming copy when
+    /// there is one, unless the caller wants the original.
+    pub fn play(self: &Arc<Self>, path: &str, original: bool) -> Result<Value, String> {
         let (version, name, size, hint) = self.owner_session(|s, _| {
             let id = s.resolve(path).map_err(|e| e.message)?;
             let n = &s.catalog.nodes[&id];
@@ -87,6 +102,45 @@ impl Daemon {
             let (_, hint, size) = s.version_facts(&v).map_err(|e| e.message)?;
             Ok((v, n.name_text(), size, hint))
         })?;
+        // Without an answer about the copy the original plays.
+        let vault = self
+            .session_ref()
+            .lock()
+            .expect("session")
+            .as_ref()
+            .map(|s| s.state.vault())
+            .ok_or("the device is locked")?;
+        let records = self
+            .device_remote()?
+            .sidecars(vault, version.version_id)
+            .unwrap_or_default();
+        let copy = self
+            .session_ref()
+            .lock()
+            .expect("session")
+            .as_ref()
+            .and_then(|s| s.proxy(&records, &version));
+        let state = match &copy {
+            Some((i, _)) if !i.pieces.is_empty() => "ready",
+            Some(_) => "not-needed",
+            None => "none",
+        };
+        let mut facts = json!({ "playing": "original", "copy": state });
+        let (media, size, ctype) = match copy {
+            Some((index, c)) if !index.pieces.is_empty() && !original => {
+                facts["playing"] = json!("copy");
+                facts["width"] = json!(c.width);
+                facts["height"] = json!(c.height);
+                facts["originalSize"] = json!(size);
+                let size = index.size();
+                let opened = Mutex::default();
+                (Media::Proxy { index, opened }, size, c.content_type)
+            }
+            _ => (Media::Original, size, content_type(&name, &hint)),
+        };
+        facts["size"] = json!(size);
+        facts["contentType"] = json!(ctype);
+        let media = Arc::new(media);
         self.stop_playing();
         let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
         listener.set_nonblocking(true).map_err(|e| e.to_string())?;
@@ -94,22 +148,27 @@ impl Daemon {
         let token = Id::random().hex();
         let stop = Arc::new(AtomicBool::new(false));
         let url = format!("http://127.0.0.1:{port}/{token}");
+        facts["url"] = json!(url);
         *self.player.lock().expect("player") = Some(Player {
             token: token.clone(),
             stop: stop.clone(),
             url: url.clone(),
         });
         let me = self.clone();
-        let ctype = content_type(&name, &hint);
         std::thread::spawn(move || {
             while !stop.load(Ordering::Relaxed) {
                 match listener.accept() {
                     Ok((conn, _)) => {
                         let me = me.clone();
-                        let (token, version, ctype, stop) =
-                            (token.clone(), version.clone(), ctype.clone(), stop.clone());
+                        let (token, version, ctype, stop, media) = (
+                            token.clone(),
+                            version.clone(),
+                            ctype.clone(),
+                            stop.clone(),
+                            media.clone(),
+                        );
                         std::thread::spawn(move || {
-                            let _ = me.serve(conn, &token, &version, size, &ctype, &stop);
+                            let _ = me.serve(conn, &token, &version, &media, size, &ctype, &stop);
                         });
                     }
                     Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
@@ -119,7 +178,7 @@ impl Daemon {
                 }
             }
         });
-        Ok(json!({ "url": url, "size": size, "contentType": content_type(&name, &hint) }))
+        Ok(facts)
     }
 
     pub fn stop_playing(&self) {
@@ -128,11 +187,13 @@ impl Daemon {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn serve(
         &self,
         mut conn: TcpStream,
         token: &str,
         version: &VersionEntry,
+        media: &Media,
         size: u64,
         ctype: &str,
         stop: &AtomicBool,
@@ -209,17 +270,86 @@ impl Daemon {
                         return Ok(());
                     }
                     let n = (end - at).min(CHUNK);
-                    let bytes = self
-                        .read_verified(version, at, n)
-                        .map_err(std::io::Error::other)?;
+                    let bytes = match media {
+                        Media::Original => self.read_verified(version, at, n),
+                        Media::Proxy { index, opened } => {
+                            self.read_copy(version, index, opened, at, n)
+                        }
+                    }
+                    .map_err(std::io::Error::other)?;
                     conn.write_all(&bytes)?;
-                    at += n;
+                    at += bytes.len() as u64;
                 }
             }
             if close {
                 return Ok(());
             }
         }
+    }
+
+    /// Up to `len` bytes of a streaming copy at `offset`, from one piece,
+    /// which is checked before any byte of it is served.
+    fn read_copy(
+        &self,
+        version: &VersionEntry,
+        index: &ProxyIndex,
+        opened: &Opened,
+        offset: u64,
+        len: u64,
+    ) -> Result<Vec<u8>, String> {
+        let mut start = 0;
+        let at = index
+            .pieces
+            .iter()
+            .position(|(_, n)| {
+                let here = offset < start + n;
+                if !here {
+                    start += n;
+                }
+                here
+            })
+            .ok_or("the range is past the end")?;
+        let held = opened
+            .lock()
+            .expect("pieces")
+            .iter()
+            .find(|p| p.0 == at)
+            .map(|p| p.1.clone());
+        let piece = match held {
+            Some(p) => p,
+            None => {
+                let vault = {
+                    let session = self.session_ref().lock().expect("session");
+                    session
+                        .as_ref()
+                        .ok_or("the device is locked")?
+                        .state
+                        .vault()
+                };
+                // The request runs without the session, so that playback
+                // never holds up browsing.
+                let record = self
+                    .device_remote()?
+                    .sidecar(vault, &index.pieces[at].0)
+                    .map_err(|e| e.message)?;
+                let session = self.session_ref().lock().expect("session");
+                let s = session.as_ref().ok_or("the device is locked")?;
+                let p = Arc::new(
+                    s.open_piece(&record, version, index, at)
+                        .map_err(|e| e.message)?,
+                );
+                let mut o = opened.lock().expect("pieces");
+                if o.len() == PIECES_KEPT {
+                    o.remove(0);
+                }
+                o.push((at, p.clone()));
+                p
+            }
+        };
+        debug_assert!(piece.len() <= PIECE_BYTES);
+        let from = (offset - start) as usize;
+        let to = piece.len().min(from + len as usize);
+        Ok(piece[from..to].to_vec())
     }
 
     /// A range of a version, every window of it authenticated first.

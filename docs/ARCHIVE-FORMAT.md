@@ -602,7 +602,8 @@ reported with its step and ignored.
 ## 18. Media sidecar (type 8)
 
 A sidecar is an encrypted derivative of one file version: a placeholder, a
-thumbnail, a preview, a poster or a search index fragment. It lives in the
+thumbnail, a preview, a poster, a playback proxy in pieces or a search index
+fragment. It lives in the
 derivative area of its source version, never in the records area, and no recovery
 reader reads it: the original stays recoverable when every derivative is missing.
 
@@ -616,7 +617,7 @@ Public part:
 | 4 | manifest digest of the source version | digest |
 | 5 | recipe identifier, such as `image-thumbnail` | text |
 | 6 | recipe version | u64 |
-| 7 | output role: `placeholder`, `thumbnail`, `preview`, `poster` or `index` | text |
+| 7 | output role: `placeholder`, `thumbnail`, `preview`, `poster`, `proxy`, `proxy-piece` or `index` | text |
 | 8 | provisional: 1 when bound to a pending upload, else 0 | u64 |
 | 9 | signer device id | id |
 | 10 | creation time, Unix seconds | u64 |
@@ -635,3 +636,27 @@ derive for the vault scope at the client's verified head and has never been
 revoked; fields 3 and 4 name a version of its catalog with that manifest; and the
 recipe version is not older than the client's current recipe. A sidecar from a
 revoked device is never shown, whenever it was made.
+
+### 18.1 Playback proxy
+
+A playback proxy (recipe `video-proxy`) is a smaller copy of a video: an MP4 file
+with its index first, cut into pieces so that a seek reads and authenticates only
+the pieces that it touches. Each piece is a sidecar of its own with the role
+`proxy-piece`, whose payload is the next bytes of the file, at most 2 MiB
+(2,097,152 bytes). The pieces are published first. One sidecar with the role
+`proxy` then names them; its content type, width and height are those of the
+video, and its payload is this body:
+
+| Tag | Field | Form |
+| --- | --- | --- |
+| 1 | duration in milliseconds, 0 when unknown | u64 |
+| 2 | pieces in the order of the file | list of body |
+
+Piece body: 1 digest of the complete record of the piece (digest), 2 length of its
+payload in bytes (u64), from 1 to 2,097,152.
+
+A list with no pieces says that the original plays well as it is. A client checks
+the `proxy` sidecar as above. It then checks each piece before it uses a byte of
+it: the digest of the record equals the one in the list, the record passes the same
+check as every sidecar, its role is `proxy-piece`, and its payload has the length
+in the list. A piece that no shown `proxy` sidecar names is never used.
