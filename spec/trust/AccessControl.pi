@@ -94,7 +94,9 @@ export anchor AccessControl:
             device holds over the vault scope at the latest accepted revision
             and the current time, with the capabilities that the operation
             needs. A device that holds no such grant is refused with
-            grantDenied.
+            grantDenied, except the new device of a pairing request, which signs
+            its request and the read of its outcome with the key that the
+            request names.
         - Each request that a device signs records the time the service last saw
             that device, for the device list.
         - Sign-out ends the session on the service; removing a device revokes

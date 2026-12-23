@@ -1448,95 +1448,6 @@
         "crates/drive-service/tests/sign_in.rs": "b4afe16502cdbbbe"
       },
       "adopted": {
-        "spec/trust/AccessControl.pi#AccessControl": {
-          "places": [
-            {
-              "path": "crates/drive-service/src/auth.rs",
-              "symbol": "Account"
-            },
-            {
-              "path": "crates/drive-service/src/auth.rs",
-              "symbol": "Oidc::discovery"
-            },
-            {
-              "path": "crates/drive-service/src/auth.rs",
-              "symbol": "Oidc::jwks_uri"
-            },
-            {
-              "path": "crates/drive-service/src/auth.rs",
-              "symbol": "Oidc::refresh"
-            },
-            {
-              "path": "crates/drive-service/src/auth.rs",
-              "symbol": "Oidc::account"
-            },
-            {
-              "path": "crates/drive-service/src/auth.rs",
-              "symbol": "Oidc::web_session"
-            },
-            {
-              "path": "crates/drive-service/src/auth.rs",
-              "symbol": "Oidc::verify"
-            },
-            {
-              "path": "crates/drive-service/src/auth.rs",
-              "symbol": "csrf_of"
-            },
-            {
-              "path": "crates/drive-service/src/auth.rs",
-              "symbol": "since_arrival"
-            },
-            {
-              "path": "crates/drive-service/src/auth.rs",
-              "symbol": "DeviceClaim::from_headers"
-            },
-            {
-              "path": "crates/drive-service/src/auth.rs",
-              "symbol": "DeviceClaim::verify"
-            },
-            {
-              "path": "crates/drive-service/src/web.rs",
-              "symbol": "client_config"
-            },
-            {
-              "path": "crates/drive-service/src/web.rs",
-              "symbol": "sign_in"
-            },
-            {
-              "path": "crates/drive-service/src/web.rs",
-              "symbol": "callback"
-            },
-            {
-              "path": "crates/drive-service/src/web.rs",
-              "symbol": "exchange"
-            },
-            {
-              "path": "crates/drive-service/src/web.rs",
-              "symbol": "session"
-            },
-            {
-              "path": "crates/drive-service/src/web.rs",
-              "symbol": "sign_out"
-            },
-            {
-              "path": "crates/drive-service/src/web.rs",
-              "symbol": "set_cookie"
-            },
-            {
-              "path": "crates/drive-service/src/vaults.rs",
-              "symbol": "authorize"
-            },
-            {
-              "path": "crates/drive-service/src/vaults.rs",
-              "symbol": "VaultIndex::device_keys"
-            },
-            {
-              "path": "crates/drive-service/tests/sign_in.rs",
-              "symbol": "a_web_session_is_a_strict_cookie_with_a_proof"
-            }
-          ],
-          "ground": "crates/drive-service/src/auth.rs `Account` by the terms account, accounts, subject"
-        },
         "spec/trust/CapabilityMatrix.pi#CapabilityMatrix": {
           "places": [
             {
@@ -2043,10 +1954,12 @@
         "service-api",
         "service-auth"
       ],
-      "state": "check",
-      "seen": {},
+      "state": "failed",
+      "seen": {
+        "crates/drive-service/src/devices.rs": "3f6de20e8e961818"
+      },
       "adopted": {},
-      "note": "",
+      "note": "No declaration of this area can be adopted now: DeviceProtocol is named by q47 and by the new q71, DevicePairing by q39, and Grants by q5. The code agrees with the declarations on the whole relay: the service decides no pairing, a request is consumed once in one database step guarded by pending and unexpired, an owner device sees the pending requests and the request itself, the new device learns the outcome, an approval is relayed only when an accepted revision records a grant with the device keys of the request, the envelopes are the ones of the grants that are current at the latest accepted revision, and the device list carries the label, last-seen time, scope, capabilities and state. Added to DeviceProtocol for what the code does and the declarations did not state: a pairing request asks for a non-empty set of the capabilities of Grants, and tooManyPairings with a retry-after time answers a vault that holds its limit of unexpired pending requests; the two requests of a new device are signed with the key of its request and need no grant, listPairings and decidePairing need manage, getEnvelopes and listDevices need read; an owner device reads a request without the envelope and the grant identifier; the decision answers approved or rejected, alreadyDecided and expired are errors, and bindingMismatch also covers a grant that a later revision revoked, that carries manage, or that carries a capability the request did not ask for; an approval carries an age envelope; a request is expired once its lifetime passed and the pending requests of a vault are the unexpired ones; a device list entry is one grant, revoked grants included, and the last-seen time is absent for a device the service never saw. AccessControl gained the matching exception. Left out on purpose: the wording of every diagnostic, such as the account with no single vault, the capabilities that are not valid, the platform name that is too long, the request signed for another device, the grant that no accepted revision records, the envelope that is not an age envelope, the decision that is neither approve nor reject, and the request decided or expired meanwhile; the 64 bytes of a platform name, the 4096 bytes of an envelope and the 60 seconds of the retry, which the value of ServiceConfiguration.alerts does not own; the SQL statements and column names, which ServiceSchema owns; and the internal shapes parse_json, key32, vault_index, PAIRING_COLUMNS, pairing_of and the computed expired state of the query.",
       "omitted": "",
       "covered": [
         "spec/protocol/DeviceProtocol.pi#DeviceProtocol",
@@ -4678,6 +4591,25 @@
       "at": "2026-12-23T21:47:07Z",
       "fix": false,
       "fixed": ""
+    },
+    {
+      "id": "q71",
+      "area": "service-devices",
+      "text": "DeviceProtocol.getEnvelopes says that the request needs a device and a scope. The request carries the vault only: the device is the one the signature of the request names, and the answer holds the envelope of each current grant of that device, with the grant identifier and the access epoch of the grant. No client and no service names a scope. Which is right?",
+      "evidence": "crates/drive-service/src/devices.rs:391 get_envelopes takes the vault path and no scope, and reads who.device from authorize; crates/drive-service/src/devices.rs:411 selects the approved pairings of that vault and that device; crates/drive-remote/src/lib.rs:681 RemoteStore::envelopes(vault) sends no scope; crates/drive-service/tests/pairing.rs:171 envelopes(vault); spec/protocol/DeviceProtocol.pi:42",
+      "options": [
+        "The declaration is right: getEnvelopes names a scope, and the answer holds the envelope of the current grants of the device for that scope.",
+        "The code is right for version 1: the request names the vault, the device is the one the signature names, and the answer holds the envelope of each current grant of that device, each with its grant identifier and access epoch. DeviceProtocol states this."
+      ],
+      "answer": null,
+      "weight": "choice",
+      "declarations": [
+        "DeviceProtocol"
+      ],
+      "difference": true,
+      "at": "2026-12-23T21:49:27Z",
+      "fix": false,
+      "fixed": ""
     }
   ],
   "decisions": [],
@@ -4689,7 +4621,8 @@
     "spec/catalog/Trash.pi#Trash",
     "spec/media/DerivativeRecipes.pi#DerivativeRecipes",
     "spec/names/NodeNames.pi#NodeNames",
-    "spec/publication/HistoryContinuation.pi#HistoryContinuation"
+    "spec/publication/HistoryContinuation.pi#HistoryContinuation",
+    "spec/trust/AccessControl.pi#AccessControl"
   ],
   "accepted": {},
   "reviewed": false,
