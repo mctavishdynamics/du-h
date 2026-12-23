@@ -605,3 +605,68 @@ fn a_folder_arrives_without_what_cannot_be_read() {
     let got = fs::metadata(desk.dir.join("dl/In/dated.txt")).unwrap();
     assert_eq!(got.modified().unwrap(), old);
 }
+
+#[test]
+fn a_kit_with_a_passphrase_opens_only_with_it() {
+    let w = world!();
+    let bin = workspace_bin("drive-daemon", "drive");
+    let d = DaemonProc::spawn(&bin, &w.dir.path().join("device"), "");
+    let at = |n: &str| w.dir.path().join(n).display().to_string();
+    fs::write(at("token"), w.idp.token("owner")).unwrap();
+    let paths = drive_daemon::paths::Paths {
+        state: d.home.join("state"),
+        runtime: d.home.join("run"),
+    };
+    let call = |r: serde_json::Value| drive_daemon::ipc::call(&paths, r);
+    call(json!({
+        "op": "create-vault", "service": w.service.url, "tokenFile": at("token"),
+        "label": "desk", "passphrase": "a passphrase", "kitOut": at("kit"),
+        "kitPassphrase": "for the kit",
+    }))
+    .unwrap();
+    let test = |kit: &str, p: Option<&str>| {
+        call(json!({"op": "test-kit", "path": at(kit), "passphrase": p}))
+    };
+    assert!(test("kit", None).is_err());
+    assert!(test("kit", Some("a passphrase")).is_err());
+    test("kit", Some("for the kit")).unwrap();
+    // The new kit has its own passphrase.
+    call(json!({
+        "op": "refresh-kit", "path": at("kit"), "out": at("kit2"),
+        "passphrase": "for the kit", "newPassphrase": "another",
+    }))
+    .unwrap();
+    assert!(test("kit2", Some("for the kit")).is_err());
+    test("kit2", Some("another")).unwrap();
+}
+
+#[test]
+fn a_pairing_can_be_canceled_and_begun_again() {
+    let w = world!();
+    let _owner = Desk::new(&w);
+    let bin = workspace_bin("drive-daemon", "drive");
+    let d = DaemonProc::spawn(&bin, &w.dir.path().join("second"), "");
+    let token = w.dir.path().join("token2").display().to_string();
+    fs::write(&token, w.idp.token("owner")).unwrap();
+    let paths = drive_daemon::paths::Paths {
+        state: d.home.join("state"),
+        runtime: d.home.join("run"),
+    };
+    let call = |r: serde_json::Value| drive_daemon::ipc::call(&paths, r);
+    let pair = || {
+        call(json!({
+            "op": "pair", "service": w.service.url, "tokenFile": token,
+            "label": "second", "passphrase": "a passphrase",
+        }))
+        .unwrap()
+    };
+    let first = pair();
+    assert_eq!(
+        call(json!({"op": "pair-cancel"})).unwrap()["canceled"],
+        true
+    );
+    let again = pair();
+    assert!(first["fingerprint"].is_string(), "{first}");
+    assert_ne!(first["fingerprint"], again["fingerprint"], "{again}");
+    call(json!({"op": "pair-cancel"})).unwrap();
+}
