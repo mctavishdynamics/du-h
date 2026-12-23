@@ -21,7 +21,8 @@ use drive_client::{Session, Store};
 use drive_protocol as wire;
 use drive_protocol::plan::{DeletionPlan, Locator};
 
-const LIMITS: &str = "deletion_grace_seconds = 3\nabandoned_staging_seconds = 2\nstaging_cleanup_seconds = 1\n";
+const LIMITS: &str =
+    "deletion_grace_seconds = 3\nabandoned_staging_seconds = 2\nstaging_cleanup_seconds = 1\n";
 
 fn replica_target(dir: &Path) -> String {
     format!(
@@ -430,7 +431,7 @@ fn refusal(s: &mut Session, bytes: usize) -> String {
 /// upload give their bytes back.
 #[test]
 fn the_quota_counts_what_is_stored() {
-    let Some(w) = World::configured("", &format!("{LIMITS}quota_bytes = 1000000\n")) else {
+    let Some(w) = World::configured("", &format!("{LIMITS}quota_bytes = 1100000\n")) else {
         eprintln!("skipped: DRIVE_TEST_DATABASE_URL is not set");
         return;
     };
@@ -439,7 +440,7 @@ fn the_quota_counts_what_is_stored() {
     add_file(&mut s, "first.bin", &sample(450_000, "1"));
     let first = used(&w, &dev, vault);
     assert!((450_000..470_000).contains(&first.used_bytes), "{first:?}");
-    assert_eq!((first.reserved_bytes, first.quota_bytes), (0, 1_000_000));
+    assert_eq!((first.reserved_bytes, first.quota_bytes), (0, 1_100_000));
     add_file(&mut s, "second.bin", &sample(200_000, "2"));
     assert!(refusal(&mut s, 400_000).contains("quotaExceeded"));
 
@@ -450,8 +451,14 @@ fn the_quota_counts_what_is_stored() {
     assert_eq!(used(&w, &dev, vault).reserved_bytes, bound);
     let sealed = drive_client::seal_segment(&Identity::generate(), &sample(300_000, "3"));
     let sid = Id::parse_hex(&open.session_id).unwrap();
-    dev.put_segment(sid, 0, Id::random(), sealed.reference.object_id, &sealed.object)
-        .unwrap();
+    dev.put_segment(
+        sid,
+        0,
+        Id::random(),
+        sealed.reference.object_id,
+        &sealed.object,
+    )
+    .unwrap();
     let full = used(&w, &dev, vault);
     assert_eq!(full.reserved_bytes, 0);
     assert!(refusal(&mut s, 100_000).contains("quotaExceeded"));
@@ -460,7 +467,10 @@ fn the_quota_counts_what_is_stored() {
     dev.cancel_upload(sid, operation).unwrap();
     let deadline = Instant::now() + Duration::from_secs(30);
     while used(&w, &dev, vault).used_bytes == full.used_bytes {
-        assert!(Instant::now() < deadline, "the canceled upload still counts");
+        assert!(
+            Instant::now() < deadline,
+            "the canceled upload still counts"
+        );
         std::thread::sleep(Duration::from_millis(200));
     }
     add_file(&mut s, "third.bin", &sample(300_000, "4"));
@@ -487,7 +497,9 @@ fn a_commit_after_the_cleanup_of_its_upload_is_refused() {
     let data = sample(100_000, "late");
     let staged = s.stage_bytes(&data, 0, "late.bin").unwrap();
     let (number, digest) = s.head();
-    w.sql("UPDATE upload_sessions SET state = 'expired', last_activity = now() - interval '31 days'");
+    w.sql(
+        "UPDATE upload_sessions SET state = 'expired', last_activity = now() - interval '31 days'",
+    );
     let deadline = Instant::now() + Duration::from_secs(30);
     while !object_files(&w.target, vault).is_empty() {
         assert!(Instant::now() < deadline, "the staged object stays");
@@ -556,7 +568,10 @@ fn the_cleanup_passes_committed_uploads_by() {
     let before = ticks();
     std::thread::sleep(Duration::from_secs(5));
     let spent = ticks() - before;
-    assert!(spent < 50, "{spent} hundredths of a second in five idle seconds");
+    assert!(
+        spent < 50,
+        "{spent} hundredths of a second in five idle seconds"
+    );
     assert_eq!(query(&w, "SELECT count(*) FROM staging_removed"), "1");
     assert_eq!(object_files(&w.target, vault).len(), 1);
 }
@@ -608,6 +623,22 @@ fn a_dry_run_of_thousands_of_objects_is_quick() {
     let start = Instant::now();
     let info = dev.submit_plan(vault, &bytes, &sig).unwrap();
     let took = start.elapsed();
-    assert_eq!((info.report.delete.len(), info.report.keep.len()), (9999, 1));
+    assert_eq!(
+        (info.report.delete.len(), info.report.keep.len()),
+        (9999, 1)
+    );
+
+    // Through another vault the plan cannot be found, and its identifier
+    // cannot be used for another plan.
+    let (theirs, _, other) = new_vault(&w);
+    let through = device_store(&w, &theirs);
+    let refused = through.cancel_plan(other, &info.plan_id).unwrap_err();
+    assert!(refused.message.contains("nothing matches"), "{refused:?}");
+    let mut second = plan;
+    second.vault_id = other;
+    second.signer_device = theirs.state.device();
+    let (bytes, sig) = second.sign(&theirs.keys.device);
+    let refused = through.submit_plan(other, &bytes, &sig).unwrap_err();
+    assert!(refused.message.contains("operationConflict"), "{refused:?}");
     assert!(took < Duration::from_secs(4), "{took:?}");
 }

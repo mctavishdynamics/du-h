@@ -322,16 +322,29 @@ pub async fn submit_plan(
     .bind(serde_json::to_value(&report).map_err(|x| Problem::internal(x.to_string()))?)
     .execute(&state.db)
     .await?;
-    let info = plan_info(&state, plan.plan_id).await?;
+    // The identifier of another plan gives that plan to nobody.
+    let kept: Option<Vec<u8>> =
+        sqlx::query_scalar("SELECT plan FROM deletion_plans WHERE plan_id = $1")
+            .bind(plan.plan_id.0.as_slice())
+            .fetch_optional(&state.db)
+            .await?;
+    if kept.as_deref() != Some(req.plan.as_slice()) {
+        return Err(Problem::conflict(
+            "operationConflict",
+            "a plan with this identifier exists with other bytes",
+        ));
+    }
+    let info = plan_info(&state, vault, plan.plan_id).await?;
     Ok((StatusCode::CREATED, Json(info)))
 }
 
-async fn plan_info(state: &AppState, plan: Id) -> Result<wire::PlanInfo> {
+async fn plan_info(state: &AppState, vault: Id, plan: Id) -> Result<wire::PlanInfo> {
     let r = sqlx::query(
         "SELECT plan_id, number, state, reason, extract(epoch from execute_after)::bigint, report, deleted \
-         FROM deletion_plans WHERE plan_id = $1",
+         FROM deletion_plans WHERE plan_id = $1 AND vault_id = $2",
     )
     .bind(plan.0.as_slice())
+    .bind(vault.0.as_slice())
     .fetch_optional(&state.db)
     .await?
     .ok_or_else(Problem::not_found)?;
@@ -408,7 +421,7 @@ pub async fn cancel_plan(
     .bind(vault.0.as_slice())
     .execute(&state.db)
     .await?;
-    Ok(Json(plan_info(&state, plan).await?))
+    Ok(Json(plan_info(&state, vault, plan).await?))
 }
 
 // -- execution ---------------------------------------------------------------------
@@ -513,6 +526,7 @@ pub async fn run_plans(state: &AppState) -> Res<usize> {
                 .await
                 .map_err(e)?;
             deleted += 1;
+            state.round("plans");
             fault::point("after-delete");
         }
         finish(state, &plan_id, epoch, "done", &report, deleted).await?;
@@ -722,6 +736,7 @@ async fn delete_given_up(state: &AppState) -> Res<usize> {
     let mut problem = None;
     let mut gone = Vec::new();
     for key in &keys {
+        state.round("staging");
         let mut everywhere = true;
         for (t, failed) in state.targets.iter().zip(&mut failed) {
             if *failed >= 3 {
@@ -757,6 +772,7 @@ async fn delete_given_up(state: &AppState) -> Res<usize> {
 /// Runs the deletion plans whose grace is over.
 pub async fn worker(state: SharedState) {
     loop {
+        state.round("plans");
         if let Err(x) = run_plans(&state).await {
             tracing::warn!("deletion plans: {x}");
         }
@@ -768,6 +784,7 @@ pub async fn worker(state: SharedState) {
 pub async fn staging_worker(state: SharedState) {
     let every = Duration::from_secs(state.limits.staging_cleanup_seconds.max(1));
     loop {
+        state.round("staging");
         if let Err(x) = clean_staging(&state).await {
             tracing::warn!("staging cleanup: {x}");
         }

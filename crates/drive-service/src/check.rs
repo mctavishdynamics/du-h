@@ -26,6 +26,8 @@ pub struct Report {
     pub checked: u64,
     /// Written because it was not there.
     pub copied: u64,
+    /// Those of them that had been there before.
+    pub vanished: u64,
     /// Written again because the bytes were wrong.
     pub repaired: u64,
     /// Deleted because a finished deletion plan covers it.
@@ -46,6 +48,8 @@ enum Kind {
 enum Found {
     Good,
     Copied,
+    /// It was there before, and is again.
+    Returned,
     Repaired,
     Lost,
     /// It was deleted meanwhile.
@@ -271,8 +275,12 @@ async fn check_item(
             .map_err(at)?;
         return Ok(Found::Unwanted);
     }
+    // Everything that the database knows was on the primary once.
+    let primary = tid == state.primary().target_id();
     Ok(if there {
         Found::Repaired
+    } else if primary || crate::replicate::recorded(state, tid, &item.key).await? {
+        Found::Returned
     } else {
         Found::Copied
     })
@@ -308,6 +316,7 @@ pub async fn check_target(state: &SharedState, id: &str) -> Res<Report> {
         };
         let (key, found) = done.map_err(e)?;
         report.checked += 1;
+        state.round("check");
         let found = match found {
             Ok(f) => f,
             Err(why) => {
@@ -323,6 +332,11 @@ pub async fn check_target(state: &SharedState, id: &str) -> Res<Report> {
         match found {
             Found::Good => {}
             Found::Copied => report.copied += 1,
+            Found::Returned => {
+                tracing::warn!("target {id}: {key} had vanished and is back");
+                report.copied += 1;
+                report.vanished += 1;
+            }
             Found::Repaired => {
                 tracing::warn!("target {id}: {key} was damaged and is repaired");
                 report.repaired += 1;
@@ -339,9 +353,10 @@ pub async fn check_target(state: &SharedState, id: &str) -> Res<Report> {
         }
     }
     sqlx::query(
-        "INSERT INTO target_checks (target_id, checked, copied, repaired, lost, unreadable) \
-         VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (target_id) DO UPDATE SET \
-         finished_at = now(), checked = $2, copied = $3, repaired = $4, lost = $5, unreadable = $6",
+        "INSERT INTO target_checks (target_id, checked, copied, repaired, lost, unreadable, \
+         vanished) VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT (target_id) DO UPDATE SET \
+         finished_at = now(), checked = $2, copied = $3, repaired = $4, lost = $5, unreadable = $6, \
+         vanished = $7",
     )
     .bind(id)
     .bind(report.checked as i64)
@@ -349,6 +364,7 @@ pub async fn check_target(state: &SharedState, id: &str) -> Res<Report> {
     .bind(report.repaired as i64)
     .bind(report.lost.len() as i64)
     .bind(report.unreadable.len() as i64)
+    .bind(report.vanished as i64)
     .execute(&state.db)
     .await
     .map_err(e)?;
@@ -423,6 +439,7 @@ async fn check_if_due(state: &SharedState, at: usize) -> Res<()> {
 
 pub async fn worker(state: SharedState) {
     loop {
+        state.round("check");
         let _ = round(&state).await;
         tokio::time::sleep(Duration::from_secs(600)).await;
     }

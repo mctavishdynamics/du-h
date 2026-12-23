@@ -10,7 +10,9 @@ export anchor AccessControl:
         - Sign-in goes through an OpenID Connect identity provider that the
             deployment configures. v1 has no built-in password accounts.
         - A self-hosted deployment has one owner account and an administrator
-            role for infrastructure, which may belong to the same person.
+            role for infrastructure, which may belong to the same person. Where
+            the configuration names no owner, the first account that creates a
+            vault is the owner, and no other account can create one.
         - In the managed-hosting phase, accounts gain a full lifecycle:
             invitation, suspension, closure and data export.
     sessions:

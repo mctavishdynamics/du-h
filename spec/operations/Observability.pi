@@ -10,7 +10,7 @@ export anchor Observability:
         - The service watches its storage targets and tells the owner, at an
             address that the operator sets, when a target does not answer, a
             copy stays behind, the check of a target never ended or does not
-            finish, damage was repaired, an object could not be read, an object
+            finish, damaged or vanished objects were restored, an object could not be read, an object
             has no good copy left, or the restore test of the database backup
             failed or is overdue.
         - A problem must last before it becomes a message. A message repeats
@@ -18,7 +18,13 @@ export anchor Observability:
             over. A message counts as sent only when it was accepted.
         - A message names a target and a count, never a vault, a file or a key.
             Its address is a secret and never appears in a log.
-        - The operator can send a test message.
+        - A database that takes no changes is told without its help: the state of
+            that alert is in memory.
+        - Work in the background that breaks is logged and starts again. When it
+            shows no sign of life for an hour, the health of the deployment
+            fails and the owner is told.
+        - The operator can send a test message. It needs neither the database
+            nor a storage.
         - The backups, the containers and the server itself are watched from
             outside the service. The silence of the server is a message too.
     redaction:

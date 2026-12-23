@@ -320,6 +320,7 @@ async fn expire_sessions(state: &AppState) -> Result<(), String> {
 pub async fn worker(state: SharedState) {
     let mut ticks = 0u64;
     loop {
+        state.round("export");
         if let Err(e) = run_once(&state).await {
             tracing::warn!("export: {e}");
         }

@@ -132,10 +132,11 @@ fn the_owner_hears_of_an_absent_target_once_and_of_its_return() {
         .unwrap()
         .path();
     fs::write(&object, b"damaged").unwrap();
+    let config = w.service.config.clone();
     let run = |args: &[&str]| {
         let out = Command::new(env!("CARGO_BIN_EXE_drive-service"))
             .arg("--config")
-            .arg(&w.service.config)
+            .arg(&config)
             .args(args)
             .output()
             .unwrap();
@@ -153,6 +154,17 @@ fn the_owner_hears_of_an_absent_target_once_and_of_its_return() {
     std::thread::sleep(Duration::from_secs(2));
     assert_eq!(count("1 damaged objects"), 1);
     assert_eq!(copy_of(&dev).check.unwrap().repaired, 1);
+    assert_eq!(count("missing objects"), 0, "the first copy is no message");
+
+    // So is an object that is gone from the main storage.
+    w.service.stop();
+    let main = w.target.join("archive/objects").join(vault.hex());
+    fs::remove_file(main.join(object.file_name().unwrap())).unwrap();
+    run(&["check-target", "local-1"]);
+    w.service.restart("");
+    wait_for("the restore is told", || {
+        count("1 missing objects at the storage local-1") == 1
+    });
 
     // The restore test of the database backup, as the backup container
     // writes it: a failure is told, and so is the next good one.
@@ -179,7 +191,10 @@ fn health(w: &World, path: &str) -> (u16, serde_json::Value) {
         Ok(r) | Err(ureq::Error::Status(_, r)) => r,
         Err(e) => panic!("{e}"),
     };
-    (r.status(), r.into_json().unwrap())
+    (
+        r.status(),
+        serde_json::from_str(&r.into_string().unwrap()).unwrap(),
+    )
 }
 
 /// An empty folder in the place of the main disk is a disk that is away.
@@ -270,7 +285,9 @@ fn a_copy_that_was_never_checked_is_told() {
     fs::set_permissions(&copy, fs::Permissions::from_mode(0o755)).unwrap();
 
     w.sql("DELETE FROM target_checks WHERE target_id = 'copy'");
-    w.sql("UPDATE target_health SET first_seen = now() - interval '10 days' WHERE target_id = 'copy'");
+    w.sql(
+        "UPDATE target_health SET first_seen = now() - interval '10 days' WHERE target_id = 'copy'",
+    );
     wait_for("the alert", || {
         told("check of the storage copy does not finish")
     });
@@ -297,12 +314,20 @@ fn a_database_that_refuses_changes_is_told() {
     let name = w.db.rsplit_once('/').unwrap().1.to_string();
     let connections = "SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity \
          WHERE datname = current_database() AND pid <> pg_backend_pid()";
-    w.admin(&[format!("ALTER DATABASE {name} SET default_transaction_read_only = on")]);
+    w.admin(&[format!(
+        "ALTER DATABASE {name} SET default_transaction_read_only = on"
+    )]);
     w.sql(connections);
     wait_for("the alert", || count("does not accept changes") == 1);
     std::thread::sleep(Duration::from_secs(3));
-    assert_eq!(count("does not accept changes"), 1, "one problem, one message");
-    w.admin(&[format!("ALTER DATABASE {name} RESET default_transaction_read_only")]);
+    assert_eq!(
+        count("does not accept changes"),
+        1,
+        "one problem, one message"
+    );
+    w.admin(&[format!(
+        "ALTER DATABASE {name} RESET default_transaction_read_only"
+    )]);
     w.sql(connections);
     wait_for("its end", || count("No longer the case: The database") == 1);
 
@@ -319,6 +344,10 @@ fn a_database_that_refuses_changes_is_told() {
         .arg("test-alert")
         .output()
         .unwrap();
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     assert_eq!(count("Alerts of the drive arrive here"), 1);
 }

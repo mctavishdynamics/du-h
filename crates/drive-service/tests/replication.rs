@@ -582,3 +582,20 @@ fn the_service_starts_without_its_second_root() {
         dev.head(vault).unwrap().pending.is_empty()
     });
 }
+
+/// A panic in a background loop is logged, and the loop goes on.
+#[test]
+fn a_loop_that_breaks_starts_again() {
+    let tmp = tempfile::tempdir().unwrap();
+    let Some(mut w) = World::with_targets(&copy_target("copy", &tmp.path().join("copy"))) else {
+        eprintln!("skipped: DRIVE_TEST_DATABASE_URL is not set");
+        return;
+    };
+    let (mut session, _kit, _vault) = new_vault(&w);
+    wait_covered(&w, &session, "copy");
+    w.service.restart("panic-in-replication");
+    add_file(&mut session, "note.txt", b"a note");
+    wait_covered(&w, &session, "copy");
+    let log = fs::read_to_string(&w.service.log).unwrap();
+    assert!(log.contains("\"replicate\" broke and starts again"), "{log}");
+}

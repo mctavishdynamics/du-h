@@ -88,7 +88,9 @@ pub(crate) async fn take_into_use(state: &AppState, at: usize) -> Res<()> {
             .await
             .map_err(e)?;
             if used && !shows_a_vault(state, target.bare()).await? {
-                return Err(away("it shows none of its objects; is the disk mounted?".into()));
+                return Err(away(
+                    "it shows none of its objects; is the disk mounted?".into(),
+                ));
             }
             let mark = new_mark();
             target
@@ -236,6 +238,15 @@ async fn problems(state: &AppState) -> Res<Vec<Problem>> {
             });
         }
     }
+    for name in state.stalled() {
+        out.push(Problem {
+            key: format!("stalled:{name}"),
+            text: format!(
+                "The background work \"{name}\" of the drive does not go on. Restart the service."
+            ),
+            after: 0.0,
+        });
+    }
     // Without a row no backup of this kind is set up here.
     let row = sqlx::query(
         "SELECT (SELECT problem FROM backup_tests WHERE finished_at IS NOT NULL \
@@ -341,16 +352,25 @@ pub async fn tell(state: &AppState) -> Res<()> {
     }
     // A repair needs no action, but a disk that damages files does.
     let repaired = sqlx::query(
-        "SELECT target_id, repaired, finished_at::text FROM target_checks \
-         WHERE repaired > 0 AND told_at IS DISTINCT FROM finished_at",
+        "SELECT target_id, repaired, finished_at::text, vanished FROM target_checks \
+         WHERE repaired + vanished > 0 AND told_at IS DISTINCT FROM finished_at",
     )
     .fetch_all(&state.db)
     .await
     .map_err(e)?;
     for r in repaired {
+        let counted = [
+            (r.get::<i64, _>(1), "damaged"),
+            (r.get::<i64, _>(3), "missing"),
+        ];
+        let what: Vec<String> = counted
+            .iter()
+            .filter(|(n, _)| *n > 0)
+            .map(|(n, what)| format!("{n} {what} objects"))
+            .collect();
         let text = format!(
-            "{} damaged objects at the storage {} were repaired from another copy.",
-            r.get::<i64, _>(1),
+            "{} at the storage {} were restored from another copy.",
+            what.join(" and "),
             r.get::<String, _>(0)
         );
         send(state, "Drive: damage repaired", &text, true).await?;
@@ -378,7 +398,8 @@ pub async fn test(alerts: Option<&Alerts>) -> Res<()> {
     .await
 }
 
-const DATABASE: &str = "The database of the drive does not accept changes: nothing can be uploaded. \
+const DATABASE: &str =
+    "The database of the drive does not accept changes: nothing can be uploaded. \
      Its disk may be full.";
 
 /// The state of the database, in memory: a database that takes no change
@@ -444,6 +465,7 @@ pub async fn worker(state: SharedState) {
         .map_or(60.0, |a| (a.after / 10.0).clamp(1.0, 60.0));
     let mut database = Database::default();
     loop {
+        state.round("health");
         round(&state, &mut database).await;
         tokio::time::sleep(Duration::from_secs_f64(every)).await;
     }

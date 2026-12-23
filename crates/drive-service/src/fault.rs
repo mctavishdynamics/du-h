@@ -21,6 +21,14 @@ pub fn armed(name: &str) -> bool {
     points().iter().any(|p| p == name)
 }
 
+/// Panics the first time, when the test armed `name`.
+pub fn panic_once(name: &str) {
+    static DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if armed(name) && !DONE.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        panic!("fault point {name}");
+    }
+}
+
 /// Exits the process with status 86 when the test armed `name`.
 pub fn point(name: &str) {
     if armed(name) {

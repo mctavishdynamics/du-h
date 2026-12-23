@@ -108,7 +108,7 @@ async fn items_of(
     Ok(out)
 }
 
-async fn recorded(state: &AppState, target: &str, key: &str) -> std::result::Result<bool, String> {
+pub(crate) async fn recorded(state: &AppState, target: &str, key: &str) -> std::result::Result<bool, String> {
     let n: i64 =
         sqlx::query_scalar("SELECT count(*) FROM replicas WHERE target_id = $1 AND key = $2")
             .bind(target)
@@ -177,6 +177,8 @@ async fn copy_item(
     vault: Id,
     item: &Item,
 ) -> std::result::Result<(), String> {
+    state.round("replicate");
+    fault::panic_once("panic-in-replication");
     let tid = target.target_id();
     if recorded(state, tid, &item.key).await? {
         return Ok(());
@@ -452,6 +454,7 @@ pub async fn worker(state: SharedState) {
         return;
     }
     loop {
+        state.round("replicate");
         if let Err(e) = run_once(&state).await {
             tracing::debug!("replication: {e}");
         }

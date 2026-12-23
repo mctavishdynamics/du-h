@@ -130,6 +130,8 @@ pub struct AppState {
     pub marked: Vec<Arc<storage::Marked>>,
     /// What each target last answered: when, and the problem if any.
     pub answers: Mutex<HashMap<String, (std::time::Instant, Option<String>)>>,
+    /// When each background loop last gave a sign of life.
+    rounds: Mutex<HashMap<&'static str, std::time::Instant>>,
     /// For each target, whether it is an asynchronous replica.
     pub replica: Vec<bool>,
     /// The recovery roots of publication: every target that is not a
@@ -160,6 +162,24 @@ pub type SharedState = Arc<AppState>;
 impl AppState {
     pub fn primary(&self) -> &Arc<dyn StorageAdapter> {
         &self.targets[0]
+    }
+
+    /// Notes that a background loop is alive: at each round, and within a
+    /// long one at each step.
+    pub fn round(&self, name: &'static str) {
+        let mut rounds = self.rounds.lock().expect("rounds");
+        rounds.insert(name, std::time::Instant::now());
+    }
+
+    /// The background loops without a sign of life for more than an hour.
+    pub fn stalled(&self) -> Vec<&'static str> {
+        let limit = Duration::from_secs(3600 + self.limits.staging_cleanup_seconds);
+        let rounds = self.rounds.lock().expect("rounds");
+        rounds
+            .iter()
+            .filter(|(_, at)| at.elapsed() > limit)
+            .map(|(name, _)| *name)
+            .collect()
     }
 }
 
@@ -198,6 +218,7 @@ async fn open(config: &Config) -> Result<SharedState, String> {
         targets,
         marked,
         answers: Mutex::default(),
+        rounds: Mutex::default(),
         replica,
         roots,
         replicate_notify: Notify::new(),
@@ -328,7 +349,10 @@ async fn protocol() -> Json<serde_json::Value> {
 
 async fn database_answers(state: &AppState) -> bool {
     let ask = sqlx::query("SELECT 1").execute(&state.db);
-    matches!(tokio::time::timeout(Duration::from_secs(2), ask).await, Ok(Ok(_)))
+    matches!(
+        tokio::time::timeout(Duration::from_secs(2), ask).await,
+        Ok(Ok(_))
+    )
 }
 
 fn answer(ok: bool, body: serde_json::Value) -> Response {
@@ -355,7 +379,8 @@ async fn health(State(state): State<SharedState>) -> Response {
     let database = database_answers(&state).await;
     let mut targets = serde_json::Map::new();
     let mut degraded = Vec::new();
-    let mut healthy = database;
+    let stalled = state.stalled();
+    let mut healthy = database && stalled.is_empty();
     let answers = state.answers.lock().expect("answers").clone();
     for (t, replica) in state.targets.iter().zip(&state.replica) {
         let id = t.target_id();
@@ -368,8 +393,9 @@ async fn health(State(state): State<SharedState>) -> Response {
         }
         healthy &= ok || *replica;
     }
-    let body =
-        serde_json::json!({ "database": database, "targets": targets, "degraded": degraded });
+    let body = serde_json::json!({
+        "database": database, "targets": targets, "degraded": degraded, "stalled": stalled
+    });
     answer(healthy, body)
 }
 
@@ -378,31 +404,42 @@ pub fn router(state: SharedState) -> Router {
     let records = || DefaultBodyLimit::max(RECORD_BODY);
     let lists = || DefaultBodyLimit::max(LIST_BODY);
     let signed = Router::new()
-        .route(
-            "/vaults",
-            post(catalog::create_vault).layer(records()),
-        )
+        .route("/vaults", post(catalog::create_vault).layer(records()))
         .route("/vaults/{vault}/head", get(catalog::get_head))
         .route("/vaults/{vault}/revisions", get(catalog::get_revisions))
         .route("/vaults/{vault}/records", post(catalog::get_records))
-        .route("/vaults/{vault}/reservations", post(catalog::reserve).layer(lists()))
-        .route("/vaults/{vault}/commits", post(catalog::commit).layer(records()))
+        .route(
+            "/vaults/{vault}/reservations",
+            post(catalog::reserve).layer(lists()),
+        )
+        .route(
+            "/vaults/{vault}/commits",
+            post(catalog::commit).layer(records()),
+        )
         .route(
             "/vaults/{vault}/commits/{operation}",
             get(catalog::commit_status),
         )
         .route("/vaults/{vault}/coverage", get(replicate::get_coverage))
         .route("/vaults/{vault}/usage", get(transfer::get_usage))
-        .route("/vaults/{vault}/record-uploads", post(records::put_record).layer(records()))
+        .route(
+            "/vaults/{vault}/record-uploads",
+            post(records::put_record).layer(records()),
+        )
         .route("/vaults/{vault}/jobs", post(jobs::create_job))
         .route("/vaults/{vault}/jobs/offers", get(jobs::list_offers))
         .route("/jobs/{job}/lease", post(jobs::claim_lease))
         .route("/jobs/{job}/lease/renew", post(jobs::renew_lease))
-        .route("/jobs/{job}/result", post(jobs::submit_result).layer(records()))
+        .route(
+            "/jobs/{job}/result",
+            post(jobs::submit_result).layer(records()),
+        )
         .route("/jobs/{job}/fail", post(jobs::fail_job))
         .route(
             "/vaults/{vault}/sidecars",
-            get(jobs::get_sidecars).post(jobs::publish_sidecars).layer(records()),
+            get(jobs::get_sidecars)
+                .post(jobs::publish_sidecars)
+                .layer(records()),
         )
         .route("/vaults/{vault}/sidecars/{digest}", get(jobs::get_sidecar))
         .route(
@@ -421,7 +458,10 @@ pub fn router(state: SharedState) -> Router {
             "/vaults/{vault}/coverage/confirmations",
             post(replicate::confirm_coverage),
         )
-        .route("/vaults/{vault}/uploads", post(transfer::start_upload).layer(lists()))
+        .route(
+            "/vaults/{vault}/uploads",
+            post(transfer::start_upload).layer(lists()),
+        )
         .route(
             "/vaults/{vault}/objects/{object}",
             get(transfer::read_range),
@@ -440,7 +480,10 @@ pub fn router(state: SharedState) -> Router {
         .route("/vaults/{vault}/envelopes", get(devices::get_envelopes))
         .route("/vaults/{vault}/devices", get(devices::list_devices))
         .route("/uploads/{session}/receipts", get(transfer::query_receipts))
-        .route("/uploads/{session}/manifest", post(transfer::put_manifest).layer(records()))
+        .route(
+            "/uploads/{session}/manifest",
+            post(transfer::put_manifest).layer(records()),
+        )
         .route("/uploads/{session}/cancel", post(transfer::cancel_upload))
         .layer(DefaultBodyLimit::max(SMALL_BODY))
         .layer(middleware::from_fn_with_state(state.clone(), signed_in));
@@ -467,11 +510,30 @@ async fn arrival(request: Request, next: Next) -> Response {
 /// Removes what ran out, once a minute.
 async fn tidy(state: SharedState) {
     loop {
+        state.round("tidy");
         if let Err(e) = auth::forget_nonces(&state.db).await {
             tracing::warn!("old nonces: {e}");
         }
         tokio::time::sleep(Duration::from_secs(60)).await;
     }
+}
+
+/// Runs a background loop for as long as the process lives. A panic ends one
+/// task, not the loop: it is logged, and the loop starts again.
+fn keep_running<F>(state: &SharedState, name: &'static str, work: fn(SharedState) -> F)
+where
+    F: std::future::Future<Output = ()> + Send + 'static,
+{
+    let state = state.clone();
+    state.round(name);
+    tokio::spawn(async move {
+        while let Err(e) = tokio::spawn(work(state.clone())).await {
+            tracing::error!("the background work \"{name}\" broke and starts again: {e}");
+            tokio::time::sleep(Duration::from_secs(5)).await;
+        }
+        // It ended because this deployment has nothing for it.
+        state.rounds.lock().expect("rounds").remove(name);
+    });
 }
 
 /// Serves until the process ends.
@@ -483,13 +545,13 @@ pub async fn serve(config: Config) -> Result<(), String> {
         health::round(&state, &mut health::Database::default()).await;
         return Err(e);
     }
-    tokio::spawn(export::worker(state.clone()));
-    tokio::spawn(replicate::worker(state.clone()));
-    tokio::spawn(gc::worker(state.clone()));
-    tokio::spawn(gc::staging_worker(state.clone()));
-    tokio::spawn(check::worker(state.clone()));
-    tokio::spawn(health::worker(state.clone()));
-    tokio::spawn(tidy(state.clone()));
+    keep_running(&state, "export", export::worker);
+    keep_running(&state, "replicate", replicate::worker);
+    keep_running(&state, "plans", gc::worker);
+    keep_running(&state, "staging", gc::staging_worker);
+    keep_running(&state, "check", check::worker);
+    keep_running(&state, "health", health::worker);
+    keep_running(&state, "tidy", tidy);
     let listener = tokio::net::TcpListener::bind(&config.listen)
         .await
         .map_err(|e| format!("cannot listen on {}: {e}", config.listen))?;

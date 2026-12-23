@@ -405,6 +405,10 @@ CREATE INDEX sidecars_by_key ON sidecars (record_key);
 CREATE INDEX sidecars_by_job ON sidecars (job_id) WHERE job_id IS NOT NULL;
 CREATE INDEX staging_removed_by_key ON staging_removed (key);
 "#,
+    // 5: what was there before and had to be written again.
+    r#"
+ALTER TABLE target_checks ADD COLUMN vanished BIGINT NOT NULL DEFAULT 0;
+"#,
 ];
 
 /// Runs at every start: marks what a service without step 2 left unmarked,
