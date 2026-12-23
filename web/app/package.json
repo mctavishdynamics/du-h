@@ -1,0 +1,27 @@
+{
+  "name": "drive-web-app",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "The browser client of the drive.",
+  "scripts": {
+    "check": "tsc --noEmit",
+    "build": "tsc --noEmit && vite build",
+    "test": "node test/run.mjs"
+  },
+  "dependencies": {
+    "@fontsource-variable/inter": "5.3.2",
+    "@fontsource-variable/jetbrains-mono": "5.3.1",
+    "@zag-js/dialog": "1.49.5",
+    "@zag-js/menu": "1.49.5",
+    "@zag-js/solid": "1.49.5",
+    "@zag-js/toast": "1.49.5",
+    "solid-js": "1.9.21"
+  },
+  "devDependencies": {
+    "puppeteer-core": "26.3.0",
+    "typescript": "7.1.2",
+    "vite": "8.4.5",
+    "vite-plugin-solid": "2.11.17"
+  }
+}

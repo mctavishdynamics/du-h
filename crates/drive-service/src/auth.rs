@@ -51,6 +51,14 @@ impl Oidc {
         }
     }
 
+    pub fn issuer(&self) -> &str {
+        &self.config.issuer
+    }
+
+    pub fn audience(&self) -> &str {
+        &self.config.audience
+    }
+
     async fn jwks_uri(&self) -> std::result::Result<String, String> {
         if let Some(u) = &self.config.jwks_uri {
             return Ok(u.clone());

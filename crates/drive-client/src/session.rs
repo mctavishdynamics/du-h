@@ -400,6 +400,28 @@ impl Session {
         authority: Vec<SignedAuthority>,
     ) -> Result<u64> {
         let vault = self.state.vault();
+        // The service cannot see operations, and every reader refuses a
+        // revision whose signer lacks a capability for one of them. Such a
+        // revision would end the history for everyone, so it is never
+        // signed.
+        let held = self.history.head().map_or(0, |h| {
+            h.state.capabilities(
+                self.state.device(),
+                &self.keys.device.public(),
+                h.number,
+                (self.clock)(),
+            )
+        });
+        let mut needed = operations.iter().fold(0, |n, o| n | o.kind.needs());
+        if !authority.is_empty() || continuation.is_some() {
+            needed |= caps::MANAGE;
+        }
+        if held & needed != needed {
+            return Err(ArchiveError::auth(format!(
+                "this device holds no {} grant for this change; an owner device can make it",
+                caps::names(needed & !held)
+            )));
+        }
         let versions: Vec<Id> = operations
             .iter()
             .filter_map(|o| o.version_id)

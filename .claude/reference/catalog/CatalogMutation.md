@@ -17,4 +17,5 @@ How clients change the tree under encrypted names: each change is a predecessor-
 - A move into another scope checks the capabilities of the writer in both scopes before the source is retired.
 - A move into a folder with another storage placement changes the catalog at once. Existing objects stay where they are until placement moves them; new versions use the new placement.
 - Compatible operations of one writer can go into one revision.
+- Before it signs, a writer checks that its own grant holds the capability of every operation of the revision. The service cannot see operations, and every reader stops at a revision whose signer lacked one, so an unauthorized operation is refused on the device and never published.
 - The service enforces only opaque preconditions: the predecessor revision, the expected current version of a node and grants. It cannot sort or compare names.

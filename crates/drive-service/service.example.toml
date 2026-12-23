@@ -37,3 +37,10 @@ reservation_seconds = 30
 paused_upload_grace_days = 30
 transfer_budget_bytes = 1073741824
 signature_skew_seconds = 300
+
+# The browser client, built with web/app (npm ci --ignore-scripts, npm run
+# build). The client identifier belongs to a public client of the identity
+# provider that signs in with PKCE and allows this address as a redirect.
+# [web]
+# root = "/usr/share/drive/web"
+# client_id = "drive-web"

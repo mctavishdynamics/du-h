@@ -15,13 +15,12 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use drive_archive::catalog::VersionEntry;
 use drive_archive::model::{caps, SidecarContent};
 use drive_archive::{Digest, Id};
 use drive_client::media::{recipe, recipe_for, role_pixels, Recipe};
 use drive_client::Session;
-use drive_protocol as wire;
-use drive_protocol::job::{JobDetails, JobSpec};
+use drive_protocol::job::JobDetails;
+use drive_remote::media_job;
 use serde_json::{json, Value};
 
 use crate::daemon::Daemon;
@@ -255,17 +254,6 @@ fn has_caps(s: &Session, need: u64) -> bool {
     })
 }
 
-/// The job spec of a version for a recipe.
-fn spec_of(v: &VersionEntry, r: Recipe) -> JobSpec {
-    JobSpec {
-        source_version: v.version_id,
-        source_manifest: v.manifest_digest,
-        recipe: r.id.into(),
-        recipe_version: r.version,
-        roles: r.roles.iter().map(|x| x.to_string()).collect(),
-    }
-}
-
 impl Daemon {
     fn scratch(&self) -> PathBuf {
         scratch_root(&self.paths.state)
@@ -299,7 +287,7 @@ impl Daemon {
                     .filter(|b| Digest::of(b) == file_digest);
                 if let Some(plain) = plain {
                     if let Ok(made) = derive(&plain, r, &scratch) {
-                        let job_key = spec_of(&v, r).key();
+                        let job_key = media_job(&v, r).key();
                         let records = made
                             .iter()
                             .map(|(role, c)| s.seal_sidecar(&v, r, role, job_key, c))
@@ -311,24 +299,8 @@ impl Daemon {
                     }
                 }
             }
-            let spec = spec_of(&v, r);
-            let details = JobDetails::create(
-                s.state.vault(),
-                s.state.device(),
-                (s.clock)(),
-                &spec,
-                &s.keys.scope_access.recipient(),
-            );
-            let (bytes, sig) = details.sign(&s.keys.device);
             remote
-                .create_job(
-                    s.state.vault(),
-                    &wire::CreateJob {
-                        job_key: spec.key().hex(),
-                        details: bytes,
-                        signature: sig.to_vec(),
-                    },
-                )
+                .request_derivatives(s, &v, r)
                 .map_err(|e| e.message)?;
             Ok(())
         })

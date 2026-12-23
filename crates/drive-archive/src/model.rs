@@ -638,6 +638,14 @@ pub enum OpKind {
 }
 
 impl OpKind {
+    /// The capability that the signer of an operation needs.
+    pub fn needs(self) -> u64 {
+        match self {
+            OpKind::CreateRoot | OpKind::Purge | OpKind::SetPlacement => caps::MANAGE,
+            _ => caps::CONTRIBUTE,
+        }
+    }
+
     fn from_u64(value: u64) -> Result<Self> {
         Ok(match value {
             1 => Self::CreateRoot,

@@ -239,10 +239,7 @@ impl Catalog {
     ) -> Result<()> {
         let r = &rev.revision;
         for op in &body.operations {
-            let needed = match op.kind {
-                OpKind::CreateRoot | OpKind::Purge | OpKind::SetPlacement => caps::MANAGE,
-                _ => caps::CONTRIBUTE,
-            };
+            let needed = op.kind.needs();
             if signer_caps & needed == 0 {
                 return Err(ArchiveError::invalid(format!(
                     "revision {} has a {:?} operation but its signer lacks the {} capability",

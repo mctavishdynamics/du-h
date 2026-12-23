@@ -3,11 +3,14 @@
 //! module holds one store in memory and at most one open session; the page
 //! keeps the objects and the sealed device state where it chooses.
 //!
-//! The module imports two functions from the page, under `env`:
+//! The module imports four functions from the page, under `env`:
 //! `drive_random(ptr, len) -> u32` fills memory from the platform's secure
-//! random source and returns 0, and `drive_now() -> f64` returns seconds
-//! since the Unix epoch. It exports `drive_alloc`, `drive_free` and
-//! `drive_call`; see [`wasm`].
+//! random source and returns 0; `drive_now() -> f64` returns seconds since
+//! the Unix epoch; `drive_sleep(ms)` waits; and `drive_http` sends one
+//! request to the service, see [`wasm`]. The last two work only in a
+//! dedicated worker. Large bytes travel beside the JSON as an attachment.
+
+mod connected;
 
 use std::cell::RefCell;
 use std::sync::Arc;
@@ -24,7 +27,10 @@ use drive_archive::{ArchiveError, ErrorKind, Id};
 use drive_client::recovery;
 use drive_client::state::{DeviceState, RecoveryStatus};
 use drive_client::{create_vault, plan_listing, Clock, ListedEntry, MemoryStore, Session, Store};
+use drive_remote::http::Http;
 use serde_json::{json, Map, Value};
+
+use connected::Connection;
 
 type Result<T> = std::result::Result<T, ArchiveError>;
 
@@ -33,27 +39,150 @@ type Result<T> = std::result::Result<T, ArchiveError>;
 const DEFAULT_WORK_FACTOR: u8 = 18;
 
 struct Web {
-    store: MemoryStore,
+    /// The store of a vault without a service.
+    store: Option<MemoryStore>,
     session: Option<Session>,
     kit: Option<Kit>,
+    /// The service behind the vault.
+    service: Option<connected::Service>,
+}
+
+/// Everything that the module keeps between calls.
+#[derive(Default)]
+struct Module {
+    web: Option<Web>,
+    connection: Option<Connection>,
+    pairing: Option<connected::Pairing>,
 }
 
 thread_local! {
-    static WEB: RefCell<Option<Web>> = const { RefCell::new(None) };
+    static MODULE: RefCell<Module> = RefCell::new(Module::default());
 }
 
 /// Answers one request. The answer is `{"ok": ...}` or `{"error":
 /// {"kind", "message"}}`.
 pub fn call(request: &str, clock: Clock) -> String {
+    call_with(request, &[], clock).0
+}
+
+/// Answers one request with a binary attachment; the second value is the
+/// attachment of the answer.
+pub fn call_with(request: &str, input: &[u8], clock: Clock) -> (String, Vec<u8>) {
+    let mut output = Vec::new();
     let answer = match serde_json::from_str::<Value>(request) {
-        Ok(req) => WEB.with(|w| dispatch(&mut w.borrow_mut(), &req, clock)),
+        Ok(req) => MODULE.with(|m| route(&mut m.borrow_mut(), &req, input, &mut output, clock)),
         Err(e) => Err(ArchiveError::invalid(format!(
             "the request is not JSON: {e}"
         ))),
     };
     match answer {
-        Ok(v) => json!({ "ok": v }).to_string(),
-        Err(e) => json!({ "error": { "kind": kind(e.kind), "message": e.message } }).to_string(),
+        Ok(v) => (json!({ "ok": v }).to_string(), output),
+        Err(e) => (
+            json!({ "error": { "kind": kind(e.kind), "message": e.message } }).to_string(),
+            Vec::new(),
+        ),
+    }
+}
+
+/// The operations of a vault behind the service first, then those of a
+/// vault in memory.
+fn route(
+    m: &mut Module,
+    req: &Value,
+    input: &[u8],
+    output: &mut Vec<u8>,
+    clock: Clock,
+) -> Result<Value> {
+    let op = text(req, "op")?;
+    let attach = |state: DeviceState, kit: Option<Kit>, c: &Connection| -> Result<Web> {
+        let session = connected::open_session(c, state, clock)?;
+        Ok(Web {
+            store: None,
+            service: Some(connected::Service::new(c.clone(), &session.state)?),
+            session: Some(session),
+            kit,
+        })
+    };
+    if op == "connect" {
+        let c = Connection::new(text(req, "base")?, text(req, "token")?, transport());
+        if let Some(Web {
+            session: Some(s),
+            service: Some(svc),
+            ..
+        }) = m.web.as_mut()
+        {
+            svc.reconnect(c.clone(), s, clock)?;
+        }
+        m.connection = Some(c);
+        return Ok(json!({}));
+    }
+    if let Some(c) = &m.connection {
+        match op {
+            "createVault" => {
+                let created = create_vault(
+                    &c.remote(),
+                    opt_text(req, "label").unwrap_or("browser"),
+                    clock,
+                )?;
+                let web = attach(created.state, Some(created.kit), c)?;
+                let vault = web.session.as_ref().map(|s| s.state.vault_id.clone());
+                m.web = Some(web);
+                return Ok(json!({ "vaultId": vault }));
+            }
+            // A device of this browser, from its sealed state. The
+            // attachment is the last head that it verified.
+            "openVault" => {
+                let pass = secret(req, "passphrase")
+                    .ok_or_else(|| ArchiveError::invalid("the request needs a passphrase"))?;
+                let mut state = DeviceState::unseal(&bytes(req, "state")?, pass)?;
+                if !input.is_empty() {
+                    connected::apply_head_mark(&mut state, input)?;
+                }
+                let web = attach(state, None, c)?;
+                let vault = web.session.as_ref().map(|s| s.state.vault_id.clone());
+                m.web = Some(web);
+                return Ok(json!({ "vaultId": vault }));
+            }
+            _ => match connected::pairing_op(&mut m.pairing, c, op, req, clock)? {
+                Some(connected::PairingAnswer::Value(v)) => return Ok(v),
+                Some(connected::PairingAnswer::Paired(state)) => {
+                    let web = attach(*state, None, c)?;
+                    let vault = web.session.as_ref().map(|s| s.state.vault_id.clone());
+                    m.web = Some(web);
+                    return Ok(json!({ "state": "paired", "vaultId": vault }));
+                }
+                None => {}
+            },
+        }
+    }
+    if let Some(Web {
+        session: Some(s),
+        service: Some(svc),
+        ..
+    }) = m.web.as_mut()
+    {
+        if let Some(v) = connected::dispatch(svc, s, op, req, input, output)? {
+            return Ok(v);
+        }
+    }
+    dispatch(&mut m.web, req, clock)
+}
+
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+fn transport() -> Arc<dyn Http> {
+    Arc::new(drive_remote::http::Native::default())
+}
+
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+fn transport() -> Arc<dyn Http> {
+    Arc::new(wasm::Worker)
+}
+
+fn status_text(status: RecoveryStatus) -> &'static str {
+    match status {
+        RecoveryStatus::Created => "created",
+        RecoveryStatus::KitExported => "kit-exported",
+        RecoveryStatus::RecoveryReady => "recovery-ready",
     }
 }
 
@@ -155,9 +284,10 @@ fn dispatch(web: &mut Option<Web>, req: &Value, clock: Clock) -> Result<Value> {
             tune(&mut s, req);
             let vault = s.state.vault_id.clone();
             *web = Some(Web {
-                store,
+                store: Some(store),
                 session: Some(s),
                 kit: Some(created.kit),
+                service: None,
             });
             Ok(json!({ "vaultId": vault }))
         }
@@ -173,9 +303,10 @@ fn dispatch(web: &mut Option<Web>, req: &Value, clock: Clock) -> Result<Value> {
             tune(&mut s, req);
             let vault = s.state.vault_id.clone();
             *web = Some(Web {
-                store,
+                store: Some(store),
                 session: Some(s),
                 kit: None,
+                service: None,
             });
             Ok(json!({ "vaultId": vault }))
         }
@@ -225,11 +356,7 @@ fn dispatch(web: &mut Option<Web>, req: &Value, clock: Clock) -> Result<Value> {
                 "deviceId": s.state.device_id,
                 "head": n,
                 "headDigest": d.hex(),
-                "recovery": match s.state.status {
-                    RecoveryStatus::Created => "created",
-                    RecoveryStatus::KitExported => "kit-exported",
-                    RecoveryStatus::RecoveryReady => "recovery-ready",
-                },
+                "recovery": status_text(s.state.status),
             }))
         }
         "upload" => upload(session(web)?, req),
@@ -277,6 +404,8 @@ fn dispatch(web: &mut Option<Web>, req: &Value, clock: Clock) -> Result<Value> {
                 .ok_or_else(|| ArchiveError::invalid("no vault is open"))?;
             let map: Map<String, Value> = w
                 .store
+                .as_ref()
+                .ok_or_else(|| ArchiveError::invalid("the objects are behind the service"))?
                 .objects()
                 .into_iter()
                 .map(|(k, v)| (k, Value::String(B64.encode(v))))
@@ -494,6 +623,74 @@ pub mod wasm {
     extern "C" {
         fn drive_random(ptr: *mut u8, len: usize) -> u32;
         fn drive_now() -> f64;
+        fn drive_sleep(ms: f64);
+        /// Sends the request whose JSON head (`method`, `url`, `headers`)
+        /// and body it is given. The answer is memory from `drive_alloc`:
+        /// a little-endian u32 status, a u32 length and the body. Status 0
+        /// means that no whole answer arrived; the body then says why.
+        fn drive_http(
+            head: *const u8,
+            head_len: usize,
+            body: *const u8,
+            body_len: usize,
+            limit: usize,
+        ) -> *mut u8;
+    }
+
+    /// The transport of a dedicated worker, where a request can block.
+    pub struct Worker;
+
+    impl drive_remote::http::Http for Worker {
+        fn send(
+            &self,
+            r: &drive_remote::http::Request,
+        ) -> Result<drive_remote::http::Response, String> {
+            let headers: serde_json::Map<String, serde_json::Value> = r
+                .headers
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.clone().into()))
+                .collect();
+            let head = serde_json::json!({ "method": r.method, "url": r.url, "headers": headers })
+                .to_string();
+            // SAFETY: the page reads both slices during the call and answers
+            // with a buffer from `drive_alloc` of 8 bytes and the length.
+            let (status, body) = unsafe {
+                let ptr = drive_http(
+                    head.as_ptr(),
+                    head.len(),
+                    r.body.as_ptr(),
+                    r.body.len(),
+                    r.limit,
+                );
+                let word = |at| u32::from_le_bytes(*(ptr.add(at) as *const [u8; 4]));
+                let len = word(4) as usize;
+                let all = Box::from_raw(std::ptr::slice_from_raw_parts_mut(ptr, 8 + len));
+                (
+                    u32::from_le_bytes([all[0], all[1], all[2], all[3]]),
+                    all[8..].to_vec(),
+                )
+            };
+            if status == 0 {
+                return Err(String::from_utf8_lossy(&body).into_owned());
+            }
+            if body.len() > r.limit {
+                return Err("the answer is larger than its limit".into());
+            }
+            Ok(drive_remote::http::Response {
+                status: status as u16,
+                body,
+            })
+        }
+
+        fn now(&self) -> f64 {
+            // SAFETY: an import without arguments.
+            unsafe { drive_now() }
+        }
+
+        fn sleep(&self, time: std::time::Duration) {
+            // SAFETY: a plain number.
+            unsafe { drive_sleep(time.as_secs_f64() * 1000.0) }
+        }
     }
 
     fn host_random(buf: &mut [u8]) -> Result<(), getrandom::Error> {
@@ -552,10 +749,38 @@ pub mod wasm {
                 r#"{"error":{"kind":"invalid","message":"the request is not UTF-8"}}"#.to_string()
             }
         };
+        pack(answer, Vec::new(), false)
+    }
+
+    /// Like [`drive_call`], with an attachment of `data_len` bytes at
+    /// `data` that is freed too. The answer is a little-endian u32 length
+    /// and the JSON, then a u32 length and the attachment.
+    ///
+    /// # Safety
+    /// Both buffers come from [`drive_alloc`].
+    #[no_mangle]
+    pub unsafe extern "C" fn drive_call_with(
+        ptr: *mut u8,
+        len: usize,
+        data: *mut u8,
+        data_len: usize,
+    ) -> *mut u8 {
+        let request = Box::from_raw(std::ptr::slice_from_raw_parts_mut(ptr, len));
+        let input = Box::from_raw(std::ptr::slice_from_raw_parts_mut(data, data_len));
+        let text = String::from_utf8_lossy(&request);
+        let (answer, output) = super::call_with(&text, &input, clock);
+        pack(answer, output, true)
+    }
+
+    fn pack(answer: String, output: Vec<u8>, attach: bool) -> *mut u8 {
         let body = answer.into_bytes();
-        let mut out = Vec::with_capacity(4 + body.len());
+        let mut out = Vec::with_capacity(8 + body.len() + output.len());
         out.extend_from_slice(&(body.len() as u32).to_le_bytes());
         out.extend_from_slice(&body);
+        if attach {
+            out.extend_from_slice(&(output.len() as u32).to_le_bytes());
+            out.extend_from_slice(&output);
+        }
         Box::into_raw(out.into_boxed_slice()) as *mut u8
     }
 }

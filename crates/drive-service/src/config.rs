@@ -18,6 +18,27 @@ pub struct Config {
     pub targets: Vec<Target>,
     #[serde(default)]
     pub limits: Limits,
+    /// The browser client that the service delivers, when it does.
+    #[serde(default)]
+    pub web: Option<Web>,
+}
+
+/// The assets of the browser client. An owner may host them elsewhere.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Web {
+    /// The folder of the built assets.
+    pub root: PathBuf,
+    /// The client identifier of the browser client at the identity
+    /// provider: a public client that signs in with PKCE.
+    pub client_id: String,
+    /// The scopes that a sign-in asks for.
+    #[serde(default = "default_scope")]
+    pub scope: String,
+}
+
+fn default_scope() -> String {
+    "openid".into()
 }
 
 /// A secret value: inline for development, or a file for deployment.

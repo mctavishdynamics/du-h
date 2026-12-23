@@ -11,11 +11,14 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use drive_archive::catalog::VersionEntry;
 use drive_archive::crypto::SigningKey;
 use drive_archive::model::{Manifest, Revision};
 use drive_archive::source::Source;
 use drive_archive::{layout, ArchiveError, Digest, Id};
-use drive_client::{Reservation, Store, VersionUpload};
+use drive_client::media::Recipe;
+use drive_client::{Reservation, Session, Store, VersionUpload};
+use drive_protocol::job::{JobDetails, JobSpec};
 use drive_protocol::{self as wire, headers};
 use serde::de::DeserializeOwned;
 use serde::Serialize;
@@ -166,16 +169,15 @@ impl RemoteStore {
         format!("{}{rest}", wire::PREFIX)
     }
 
-    /// One exchange with the account session and, when a device is set,
-    /// its signature. A problem answer is a failure.
-    fn exchange(
+    /// The address and the headers of one request, signed by the device
+    /// when one is set. A browser sends large bodies itself with them; each
+    /// signature is good for one attempt.
+    pub fn prepare(
         &self,
         method: &str,
         path: &str,
-        body: &[u8],
-        limit: usize,
-    ) -> std::result::Result<Vec<u8>, Failure> {
-        let url = format!("{}{path}", self.base);
+        body_digest: &Digest,
+    ) -> (String, Vec<(&'static str, String)>) {
         let mut head = vec![
             ("authorization", format!("Bearer {}", self.token)),
             (headers::PROTOCOL, "1".to_string()),
@@ -188,20 +190,27 @@ impl RemoteStore {
         if let Some(d) = self.device.lock().expect("device").as_ref() {
             let time = self.http.now() as u64;
             let nonce = Id::random().hex();
-            let message = wire::signing_message(
-                method,
-                path,
-                &blake3::hash(body).to_hex(),
-                &d.id.hex(),
-                time,
-                &nonce,
-            );
+            let message =
+                wire::signing_message(method, path, &body_digest.hex(), &d.id.hex(), time, &nonce);
             let sig = d.key.sign(&message);
             head.push((headers::DEVICE, d.id.hex()));
             head.push((headers::TIME, time.to_string()));
             head.push((headers::NONCE, nonce));
             head.push((headers::SIGNATURE, wire::b64::encode(&sig)));
         }
+        (format!("{}{path}", self.base), head)
+    }
+
+    /// One exchange with the account session and, when a device is set,
+    /// its signature. A problem answer is a failure.
+    fn exchange(
+        &self,
+        method: &str,
+        path: &str,
+        body: &[u8],
+        limit: usize,
+    ) -> std::result::Result<Vec<u8>, Failure> {
+        let (url, head) = self.prepare(method, path, &Digest::of(body));
         let resp = self
             .http
             .send(&http::Request {
@@ -913,6 +922,29 @@ impl RemoteStore {
         .map_err(Failure::into_error)
     }
 
+    /// The path of one attempt to send a sealed segment.
+    pub fn segment_path(
+        session: Id,
+        index: u64,
+        attempt: Id,
+        object_id: Id,
+        length: u64,
+        digest: &Digest,
+    ) -> String {
+        Self::path(&format!(
+            "/uploads/{session}/segments/{index}?attempt={attempt}&object={object_id}&length={}&digest={}",
+            length,
+            digest.hex()
+        ))
+    }
+
+    /// The path of a whole segment object of a version.
+    pub fn object_path(vault: Id, version: Id, object: Id) -> String {
+        Self::path(&format!(
+            "/vaults/{vault}/objects/{object}?version={version}"
+        ))
+    }
+
     /// Sends one sealed segment as `attempt`. After a lost reply the
     /// receipt decides before identical bytes go again.
     pub fn put_segment(
@@ -924,11 +956,14 @@ impl RemoteStore {
         object: &[u8],
     ) -> Result<wire::Receipt> {
         let digest = Digest::of(object);
-        let path = Self::path(&format!(
-            "/uploads/{session}/segments/{index}?attempt={attempt}&object={object_id}&length={}&digest={}",
-            object.len(),
-            digest.hex()
-        ));
+        let path = Self::segment_path(
+            session,
+            index,
+            attempt,
+            object_id,
+            object.len() as u64,
+            &digest,
+        );
         let mut tries = 0;
         loop {
             match self.send::<wire::Receipt>("PUT", &path, object) {
@@ -1067,10 +1102,7 @@ impl Source for RemoteSource {
             return Ok(None);
         };
         // A whole object is one range read.
-        let path = RemoteStore::path(&format!(
-            "/vaults/{}/objects/{object}?version={version}",
-            self.vault
-        ));
+        let path = RemoteStore::object_path(self.vault, *version, object);
         let bytes = self.store.read_bytes(&path, limit)?;
         Ok(Some(bytes))
     }
@@ -1083,5 +1115,45 @@ impl RemoteStore {
         }
         self.exchange("GET", path, &[], limit)
             .map_err(Failure::into_error)
+    }
+}
+
+/// The job that asks another device for the derivatives of a version.
+pub fn media_job(v: &VersionEntry, r: Recipe) -> JobSpec {
+    JobSpec {
+        source_version: v.version_id,
+        source_manifest: v.manifest_digest,
+        recipe: r.id.into(),
+        recipe_version: r.version,
+        roles: r.roles.iter().map(|x| x.to_string()).collect(),
+    }
+}
+
+impl RemoteStore {
+    /// Creates the job for the derivatives of a version, signed by the
+    /// device of the session. Creating it twice gives one job.
+    pub fn request_derivatives(
+        &self,
+        s: &Session,
+        v: &VersionEntry,
+        r: Recipe,
+    ) -> Result<wire::JobInfo> {
+        let spec = media_job(v, r);
+        let details = JobDetails::create(
+            s.state.vault(),
+            s.state.device(),
+            (s.clock)(),
+            &spec,
+            &s.keys.scope_access.recipient(),
+        );
+        let (bytes, sig) = details.sign(&s.keys.device);
+        self.create_job(
+            s.state.vault(),
+            &wire::CreateJob {
+                job_key: spec.key().hex(),
+                details: bytes,
+                signature: sig.to_vec(),
+            },
+        )
     }
 }

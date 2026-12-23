@@ -21,6 +21,7 @@ pub mod replicate;
 pub mod storage;
 pub mod transfer;
 pub mod vaults;
+pub mod web;
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -128,6 +129,7 @@ pub struct AppState {
     pub roots: Vec<Arc<dyn StorageAdapter>>,
     pub replicate_notify: Notify,
     pub limits: Limits,
+    pub web: Option<config::Web>,
     pub vaults: vaults::Vaults,
     pub export_notify: Notify,
     /// The relay buffer budget, in KiB permits.
@@ -168,6 +170,7 @@ pub async fn start(config: &Config) -> Result<SharedState, String> {
         roots,
         replicate_notify: Notify::new(),
         limits: config.limits.clone(),
+        web: config.web.clone(),
         vaults: vaults::Vaults::default(),
         export_notify: Notify::new(),
         budget: Semaphore::new(budget.min(Semaphore::MAX_PERMITS)),
@@ -228,6 +231,7 @@ async fn health(State(state): State<SharedState>) -> Response {
 pub fn router(state: SharedState) -> Router {
     let segment_limit = drive_archive::crypto::MAX_SEGMENT_CIPHERTEXT + 2 * 65536;
     let v1 = Router::new()
+        .merge(web::routes())
         .route("/protocol", get(protocol))
         .route("/vaults", post(catalog::create_vault))
         .route("/vaults/{vault}/head", get(catalog::get_head))
@@ -302,7 +306,6 @@ pub async fn serve(config: Config) -> Result<(), String> {
         .await
         .map_err(|e| format!("cannot listen on {}: {e}", config.listen))?;
     tracing::info!("listening on {}", config.listen);
-    axum::serve(listener, router(state))
-        .await
-        .map_err(|e| e.to_string())
+    let app = web::with_client(router(state), &config)?;
+    axum::serve(listener, app).await.map_err(|e| e.to_string())
 }
