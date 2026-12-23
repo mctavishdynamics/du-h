@@ -1,0 +1,71 @@
+# Every check that a change has to pass, on each push. The readers of the
+# archive format are the reason: each must read each version that shipped.
+name: check
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: check-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+
+jobs:
+  lint:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      # rustup reads rust-toolchain.toml.
+      - run: rustup toolchain install
+      - run: cargo fmt --check
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo test --locked -p xtask
+
+  # The three readers, the service, the daemon, the browser client and the
+  # window. A test that lacks what it needs fails here.
+  conformance:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with: { node-version: 26 }
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with: { go-version-file: readers/go/go.mod, cache-dependency-path: readers/go/go.sum }
+      - run: rustup toolchain install
+      - name: What the tests start
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends bubblewrap dbus ffmpeg gnome-keyring \
+            libfontconfig-dev libfreetype-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev \
+            mesa-vulkan-drivers xdotool xvfb
+          # The decoder sandbox needs user namespaces, and the window tests
+          # name the software renderer as Arch does.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          icd=/usr/share/vulkan/icd.d
+          [ -e $icd/lvp_icd.json ] || sudo ln -s "$(ls $icd/lvp_icd*.json | head -1)" $icd/lvp_icd.json
+      - run: cargo xtask test-setup
+      - run: |
+          . target/test-env.sh
+          scripts/conformance.sh
+
+  images:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - run: docker build -f deploy/Containerfile -t drive-service .
+      - run: docker run --rm drive-service --version
+      - run: deploy/backup/test.sh
+      - run: deploy/shared/test.sh
