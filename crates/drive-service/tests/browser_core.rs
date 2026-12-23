@@ -126,7 +126,7 @@ fn names(folder: &Value) -> Vec<String> {
 #[test]
 fn a_browser_uses_a_vault_behind_the_service() {
     let Some(w) = World::new() else {
-        eprintln!("skipped: DRIVE_TEST_DATABASE_URL is not set");
+        skip("DRIVE_TEST_DATABASE_URL is not set");
         return;
     };
     let connect = json!({"op": "connect", "base": w.service.url, "token": w.idp.token("owner")});

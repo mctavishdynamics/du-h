@@ -16,11 +16,11 @@ fn the_browser_client_works_end_to_end() {
     let app = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../web/app");
     let dist = app.join("dist");
     if !dist.join("index.html").exists() || !app.join("node_modules/puppeteer-core").exists() {
-        eprintln!("skipped: web/app is not built");
+        skip("web/app is not built");
         return;
     }
     if !Path::new("/usr/bin/firefox").exists() || !Path::new("/usr/bin/ffmpeg").exists() {
-        eprintln!("skipped: Firefox or FFmpeg is missing");
+        skip("Firefox or FFmpeg is missing");
         return;
     }
     let web = format!(
@@ -28,7 +28,7 @@ fn the_browser_client_works_end_to_end() {
         dist.canonicalize().unwrap().display()
     );
     let Some(w) = World::configured("", &web) else {
-        eprintln!("skipped: DRIVE_TEST_DATABASE_URL is not set");
+        skip("DRIVE_TEST_DATABASE_URL is not set");
         return;
     };
     // The program goes out compressed, and a browser keeps it; the page and

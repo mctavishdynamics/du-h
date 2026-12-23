@@ -1,10 +1,10 @@
 #![allow(dead_code)]
 //! The test world of the service: a real PostgreSQL, a mock identity
-//! provider and the service as a child process. The tests run when
-//! `DRIVE_TEST_DATABASE_URL` names a database that may create databases,
-//! such as `postgres://postgres:dev@127.0.0.1:55432/postgres`; each test
-//! uses a fresh database. A mock identity provider signs the account
-//! sessions.
+//! provider and the service as a child process. The tests need
+//! `DRIVE_TEST_DATABASE_URL`, a database server that may create databases;
+//! `cargo xtask test-setup` starts one. Each test uses a fresh database and
+//! drops it at its end, unless `DRIVE_TEST_KEEP=1`. A mock identity provider
+//! signs the account sessions.
 
 pub mod desk;
 pub mod screen;
@@ -26,6 +26,18 @@ use serde_json::json;
 
 pub const AUDIENCE: &str = "drive-test";
 
+/// A test that lacks what it needs did not pass. It fails and says why;
+/// only `DRIVE_TEST_ALLOW_SKIP=1` leaves it out, and `scripts/test-parallel.sh`
+/// shows the line.
+#[track_caller]
+pub fn skip(why: &str) {
+    assert!(
+        std::env::var("DRIVE_TEST_ALLOW_SKIP").is_ok_and(|v| v == "1"),
+        "this test cannot run: {why}. See `cargo xtask test-setup`, or set DRIVE_TEST_ALLOW_SKIP=1 to leave such tests out"
+    );
+    eprintln!("skipped: {why}");
+}
+
 pub fn admin_url() -> Option<String> {
     std::env::var("DRIVE_TEST_DATABASE_URL").ok()
 }
@@ -33,6 +45,8 @@ pub fn admin_url() -> Option<String> {
 /// A fresh database on the test server.
 pub fn fresh_database(rt: &tokio::runtime::Runtime, admin: &str) -> String {
     let name = format!("drive_test_{}", Id::random().hex());
+    static SWEEP: std::sync::Once = std::sync::Once::new();
+    SWEEP.call_once(|| rt.block_on(sweep(admin)));
     rt.block_on(async {
         let pool = sqlx::PgPool::connect(admin).await.expect("test database");
         sqlx::query(sqlx::AssertSqlSafe(format!("CREATE DATABASE {name}")))
@@ -42,6 +56,27 @@ pub fn fresh_database(rt: &tokio::runtime::Runtime, admin: &str) -> String {
     });
     let base = admin.rsplit_once('/').expect("a database URL").0;
     format!("{base}/{name}")
+}
+
+/// Drops some of the databases that killed tests left more than a day ago.
+/// Another test process may do the same, so a failure means nothing.
+async fn sweep(admin: &str) {
+    let Ok(pool) = sqlx::PgPool::connect(admin).await else {
+        return;
+    };
+    let old: Vec<String> = sqlx::query_scalar(
+        "SELECT datname::text FROM pg_database d WHERE datname LIKE 'drive\\_test\\_%' \
+           AND (pg_stat_file('base/' || oid || '/PG_VERSION', true)).modification < now() - interval '1 day' \
+           AND NOT EXISTS (SELECT 1 FROM pg_stat_activity a WHERE a.datname = d.datname) \
+         ORDER BY oid LIMIT 20",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap_or_default();
+    for name in old {
+        let drop = format!("DROP DATABASE IF EXISTS {name}");
+        let _ = sqlx::query(sqlx::AssertSqlSafe(drop)).execute(&pool).await;
+    }
 }
 
 /// An identity provider that serves one Ed25519 key and signs tokens.
@@ -379,6 +414,29 @@ pub struct World {
     pub dir: tempfile::TempDir,
     pub target: PathBuf,
     pub service: Service,
+}
+
+/// The database goes with its test.
+impl Drop for World {
+    fn drop(&mut self) {
+        let _ = self.service.child.kill();
+        let _ = self.service.child.wait();
+        if std::env::var("DRIVE_TEST_KEEP").is_ok_and(|v| v == "1") {
+            return;
+        }
+        let (Some(admin), name) = (admin_url(), self.db_name().to_string()) else {
+            return;
+        };
+        self._rt.block_on(async {
+            let Ok(pool) = sqlx::PgPool::connect(&admin).await else {
+                return;
+            };
+            for name in [&name, &format!("{name}_backup")] {
+                let drop = format!("DROP DATABASE IF EXISTS {name} WITH (FORCE)");
+                let _ = sqlx::query(sqlx::AssertSqlSafe(drop)).execute(&pool).await;
+            }
+        });
+    }
 }
 
 impl World {

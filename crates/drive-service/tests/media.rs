@@ -59,11 +59,11 @@ fn wait_preview(
 #[test]
 fn derivatives_with_the_worker_absent_slow_present_and_revoked() {
     if !Path::new("/usr/bin/bwrap").exists() || !Path::new("/usr/bin/ffmpeg").exists() {
-        eprintln!("skipped: bubblewrap or FFmpeg is missing");
+        skip("bubblewrap or FFmpeg is missing");
         return;
     }
     let Some(w) = World::configured("", "job_lease_seconds = 3\n") else {
-        eprintln!("skipped: DRIVE_TEST_DATABASE_URL is not set");
+        skip("DRIVE_TEST_DATABASE_URL is not set");
         return;
     };
     let bin = workspace_bin("drive-daemon", "drive");
@@ -261,11 +261,11 @@ fn derivatives_with_the_worker_absent_slow_present_and_revoked() {
 #[test]
 fn the_uploading_client_makes_its_own_previews() {
     if !Path::new("/usr/bin/bwrap").exists() || !Path::new("/usr/bin/ffmpeg").exists() {
-        eprintln!("skipped: bubblewrap or FFmpeg is missing");
+        skip("bubblewrap or FFmpeg is missing");
         return;
     }
     let Some(w) = World::new() else {
-        eprintln!("skipped: DRIVE_TEST_DATABASE_URL is not set");
+        skip("DRIVE_TEST_DATABASE_URL is not set");
         return;
     };
     let bin = workspace_bin("drive-daemon", "drive");

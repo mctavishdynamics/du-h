@@ -8,5 +8,5 @@ with its daemon. To build only the window, run `cargo build --release` here. On 
 `libxkbcommon-x11` beside a Vulkan driver.
 
 `crates/drive-service/tests/desktop_app.rs` drives the built window on a virtual
-display. It runs when `DRIVE_TEST_DESKTOP` names the window and `DRIVE_TEST_XDOTOOL`
-names xdotool.
+display. `cargo xtask test-setup` prepares it: `DRIVE_TEST_DESKTOP` names the window and
+`DRIVE_TEST_XDOTOOL` names xdotool.

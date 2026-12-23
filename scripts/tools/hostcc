@@ -1,0 +1,11 @@
+#!/bin/bash
+# The C compiler as linker, without the linker that rustup brings along: on
+# some computers that one does not find the system's libraries.
+args=()
+for x in "$@"; do
+  case "$x" in
+    -fuse-ld=lld | -B*gcc-ld) ;;
+    *) args+=("$x") ;;
+  esac
+done
+exec cc "${args[@]}"

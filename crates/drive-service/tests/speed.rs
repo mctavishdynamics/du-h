@@ -62,7 +62,7 @@ fn open(w: &World, like: &Session, http: Arc<Counted>) -> Session {
 #[test]
 fn a_change_costs_the_same_in_a_large_vault_and_a_rollback_still_shows() {
     let Some(w) = World::new() else {
-        eprintln!("skipped: DRIVE_TEST_DATABASE_URL is not set");
+        skip("DRIVE_TEST_DATABASE_URL is not set");
         return;
     };
     let (mut first, _kit, _) = new_vault(&w);

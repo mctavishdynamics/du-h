@@ -13,7 +13,7 @@ use common::*;
 fn a_vault_set_aside_comes_back_with_its_transfers() {
     // Paused uploads need time to be paused in the middle.
     let Some(w) = World::new() else {
-        eprintln!("skipped: DRIVE_TEST_DATABASE_URL is not set");
+        skip("DRIVE_TEST_DATABASE_URL is not set");
         return;
     };
     let bin = workspace_bin("drive-daemon", "drive");

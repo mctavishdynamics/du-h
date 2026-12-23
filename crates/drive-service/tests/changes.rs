@@ -33,7 +33,7 @@ fn names(s: &mut Session, id: &str) -> Vec<String> {
 #[test]
 fn a_named_vault_and_grouped_changes_restore_in_both_readers() {
     let Some(w) = World::new() else {
-        eprintln!("skipped: DRIVE_TEST_DATABASE_URL is not set");
+        skip("DRIVE_TEST_DATABASE_URL is not set");
         return;
     };
     let (mut s, kit, _) = new_vault(&w);
@@ -113,7 +113,7 @@ fn a_named_vault_and_grouped_changes_restore_in_both_readers() {
         .current_dir(readers)
         .status()
     else {
-        eprintln!("skipped: the Go reader, since Go is missing");
+        skip("the Go reader, since Go is missing");
         return;
     };
     assert!(built.success());

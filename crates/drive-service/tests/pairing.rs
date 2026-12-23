@@ -76,7 +76,7 @@ fn pending(owner: &RemoteStore, vault: Id, request: &str) -> drive_client::pairi
 #[test]
 fn a_device_pairs_only_with_the_typed_code_and_loses_access_on_revocation() {
     let Some(w) = World::new() else {
-        eprintln!("skipped: DRIVE_TEST_DATABASE_URL is not set");
+        skip("DRIVE_TEST_DATABASE_URL is not set");
         return;
     };
     let (mut owner, kit, vault) = new_vault(&w);
@@ -188,7 +188,7 @@ fn a_device_pairs_only_with_the_typed_code_and_loses_access_on_revocation() {
 #[test]
 fn forged_substituted_and_stale_pairings_are_refused() {
     let Some(w) = World::new() else {
-        eprintln!("skipped: DRIVE_TEST_DATABASE_URL is not set");
+        skip("DRIVE_TEST_DATABASE_URL is not set");
         return;
     };
     let (mut owner, _kit, vault) = new_vault(&w);

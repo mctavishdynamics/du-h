@@ -103,7 +103,7 @@ impl Drill {
 fn operator_loss_drill() {
     let tmp = tempfile::tempdir().unwrap();
     let Some(s3) = S3Server::start(tmp.path()) else {
-        eprintln!("skipped: DRIVE_TEST_S3FS is not set");
+        skip("DRIVE_TEST_S3FS is not set");
         return;
     };
     let targets = format!(
@@ -113,7 +113,7 @@ fn operator_loss_drill() {
     );
     let primary_root = s3.root.join("drive-primary/vault");
     let Some(mut w) = World::custom(&targets, primary_root.clone()) else {
-        eprintln!("skipped: DRIVE_TEST_DATABASE_URL is not set");
+        skip("DRIVE_TEST_DATABASE_URL is not set");
         return;
     };
 

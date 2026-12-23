@@ -84,7 +84,7 @@ const MIB: usize = 1 << 20;
 fn a_limit_holds_and_a_slow_segment_outlives_its_signature_time() {
     // One segment needs four seconds; a signature is good for two.
     let Some(b) = Bench::new("signature_skew_seconds = 2\n") else {
-        eprintln!("skipped: DRIVE_TEST_DATABASE_URL is not set");
+        skip("DRIVE_TEST_DATABASE_URL is not set");
         return;
     };
     b.ok(&["limit", "--upload", "256K"]);
@@ -115,7 +115,7 @@ fn a_limit_holds_and_a_slow_segment_outlives_its_signature_time() {
 #[test]
 fn a_raised_job_goes_first_and_pausing_acts_at_once() {
     let Some(mut b) = Bench::new("") else {
-        eprintln!("skipped: DRIVE_TEST_DATABASE_URL is not set");
+        skip("DRIVE_TEST_DATABASE_URL is not set");
         return;
     };
     b.ok(&["limit", "--upload", "512K", "--workers", "1"]);
@@ -170,7 +170,7 @@ fn a_raised_job_goes_first_and_pausing_acts_at_once() {
 #[test]
 fn a_folder_downloads_with_everything_in_it() {
     let Some(b) = Bench::new("") else {
-        eprintln!("skipped: DRIVE_TEST_DATABASE_URL is not set");
+        skip("DRIVE_TEST_DATABASE_URL is not set");
         return;
     };
     b.ok(&["mkdir", "/Trip"]);

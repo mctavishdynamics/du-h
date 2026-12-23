@@ -22,7 +22,7 @@ fn s(p: &Path) -> String {
 #[test]
 fn a_restored_service_continues_from_storage_without_a_fork_or_a_loss() {
     let Some(mut w) = World::configured("", "abandoned_staging_seconds = 2\n") else {
-        eprintln!("skipped: DRIVE_TEST_DATABASE_URL is not set");
+        skip("DRIVE_TEST_DATABASE_URL is not set");
         return;
     };
     let at = |name: &str| w.dir.path().join(name);
