@@ -36,5 +36,34 @@ root = "/var/lib/drive/objects"
 
 # Messages when a target is away, stays behind or holds damaged objects: an
 # ntfy topic with a long random name, in a secret file that compose.yaml names.
+# They also come when the backups of the database are off or stand still; the
+# last line switches that off, where something else backs it up.
 # [alerts]
 # url = { file = "/run/secrets/alerts-url" }
+# after_seconds = 600
+# database_backup = true
+
+# These are the values without this table; change what you need.
+# [limits]
+# What one vault may store: 1 TiB.
+# quota_bytes = 1099511627776
+# What all transfers together may hold in memory: 1 GiB. Use at most a quarter
+# of the memory of the server, and less than SERVICE_MEMORY in .env.
+# transfer_budget_bytes = 1073741824
+# An upload that stands still is given up after this time.
+# paused_upload_grace_days = 30
+# A deletion plan waits this long before it deletes: 7 days.
+# deletion_grace_seconds = 604800
+# What a broken upload left is removed after this time: 30 days.
+# abandoned_staging_seconds = 2592000
+# A browser is signed out after this time without use, and at the latest.
+# web_idle_seconds = 28800
+# web_absolute_seconds = 2592000
+# A request to pair a device, and how many may wait at once.
+# pairing_seconds = 600
+# pending_pairings = 8
+# How far the clock of a device may be off.
+# signature_skew_seconds = 300
+# Internal times of publishing and of jobs.
+# reservation_seconds = 30
+# job_lease_seconds = 60

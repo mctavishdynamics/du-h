@@ -113,7 +113,38 @@ async fn problems(state: &AppState) -> Res<Vec<Problem>> {
             });
         }
     }
-    // Without a row no backup of this kind is set up here.
+    // Backups that are switched off or stand still. The container writes a
+    // good state at least once an hour, and needs a while after an update.
+    if state.alerts.as_ref().is_some_and(|a| a.database_backup) {
+        let row = sqlx::query(
+            "SELECT coalesce((SELECT min(created_at) < now() - interval '1 day' FROM vaults), false), \
+               (SELECT state FROM backup_state), \
+               (SELECT at < now() - interval '1 day' FROM backup_state)",
+        )
+        .fetch_one(&state.db)
+        .await
+        .map_err(e)?;
+        let (used, now, late): (bool, Option<String>, Option<bool>) =
+            (row.get(0), row.get(1), row.get(2));
+        let why = match (now.as_deref(), late) {
+            (Some("off"), _) => Some((
+                "off",
+                "The backups of the database are switched off: the server has no valid BACKUP_RECIPIENT.",
+                0.0,
+            )),
+            (None, _) => Some(("never", "The database was never backed up.", 3600.0)),
+            (_, Some(true)) => Some(("late", "The database was not backed up for a day.", 3600.0)),
+            _ => None,
+        };
+        if let Some((key, text, after)) = why.filter(|_| used) {
+            out.push(Problem {
+                key: format!("backup-{key}"),
+                text: text.into(),
+                after,
+            });
+        }
+    }
+    // Without a row no restore test was made here yet.
     let row = sqlx::query(
         "SELECT (SELECT problem FROM backup_tests WHERE finished_at IS NOT NULL \
                  ORDER BY finished_at DESC LIMIT 1), \

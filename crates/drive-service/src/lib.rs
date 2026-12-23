@@ -147,6 +147,7 @@ pub struct AppState {
 pub struct Alerts {
     pub url: String,
     pub after: f64,
+    pub database_backup: bool,
 }
 
 pub type SharedState = Arc<AppState>;
@@ -178,6 +179,7 @@ pub async fn start(config: &Config) -> Result<SharedState, String> {
         Some(a) => Some(Alerts {
             url: a.url.value()?,
             after: a.after_seconds as f64,
+            database_backup: a.database_backup,
         }),
         None => None,
     };
