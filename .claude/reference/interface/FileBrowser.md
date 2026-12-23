@@ -23,7 +23,7 @@ An unlocked vault is open.
 ## Behaviour
 
 - Content pages by stable cursor. Only the visible window plus a modest overscan of rows loads and decodes; a 5000-photo folder scrolls without reading originals, through [ImagePreviews](../media/ImagePreviews.md#image-previews).
-- Dropping files or folders from the system starts an upload with preflight that lists unsupported names, inaccessible entries, links, quota, duplicate selections and collisions before anything is sent; relative paths and empty folders are kept.
+- Dropping files or folders from the system starts an upload with preflight that lists unsupported names, inaccessible entries, links, quota, duplicate selections and collisions before anything is sent; relative paths and empty folders are kept. The files go to the folder that was open, or under the pointer, when they were dropped. While a file is dragged, a hint that stays in view names that folder, and a folder row under the pointer is marked. Until the first file is queued, a tray says what is being prepared, with a way to stop.
 - Dragging items onto a folder moves them as [CatalogMutation](../catalog/CatalogMutation.md#catalog-mutation) describes; a move to another scope or storage placement asks for confirmation.
 - Name collisions open the [CollisionDialog](./CollisionDialog.md#collision-dialog).
 - Rename edits the name in place; invalid names explain the rule.

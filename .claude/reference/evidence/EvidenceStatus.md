@@ -21,7 +21,7 @@ independentlyRecoverable:
   shows: Latest covered revision, last access check and last recovery drill.
 verified:
   setBy: An authorized client read the whole version back from a named replica, authenticated it and matched the whole-file digest that it computed from the source.
-  clearedBy: Loss of that replica's copy or a failed re-check.
+  clearedBy: Loss of that replica's copy or a failed re-check. A check fails only when what the storage holds is missing or does not match; a check that a lost connection, an ended session or a lock cut short changes nothing.
   shows: Verification time and replica.
 backedUp:
   setBy: A second failure domain holds verified copies of every object and a complete usable recovery catalog covering the version.

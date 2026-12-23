@@ -25,7 +25,7 @@ Opened from a file's preview panel or context menu.
 
 ```
 empty: Only the current version exists.
-partial: Older versions purged show as purged.
+partial: Older versions purged show as deleted for good.
 offline: Cached list; restore disabled.
 failed: The error with retry.
 ```

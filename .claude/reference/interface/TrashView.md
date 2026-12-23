@@ -18,7 +18,7 @@ Opened from the sidebar.
 
 ## Actions
 
-- Restore, and purge with explicit confirmation.
+- Restore, and delete for good, which purges, with explicit confirmation.
 
 ## States
 

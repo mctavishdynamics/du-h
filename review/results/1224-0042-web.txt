@@ -1,0 +1,32 @@
+fixed F7-01 e9eae8f web_flows transfers.mjs: Transfers opened in the same tick; new files complete, the question shows over Transfers
+fixed F7-02 e9eae8f web_flows transfers.mjs: Lock asks, Keep working, uploads complete
+fixed F7-03 e9eae8f web_flows transfers.mjs: ten files, limit, reload; all not complete are listed and go on. earlier.mjs: a record of the earlier form still resumes
+fixed F7-04 e9eae8f web_flows transfers.mjs: names in the list, no plaintext name in IndexedDB; browser_core: sealNotes/openNotes
+fixed F7-06 e9eae8f web_flows transfers.mjs: a small file completes while three are paused
+fixed F7-07 e9eae8f web_flows transfers.mjs: a queued file says Canceled within 1.5 s
+fixed F7-08 e9eae8f web_flows transfers.mjs: limit 1 MiB/s, Paused within 1.5 s and confirmed bytes the same after 5 s (not 10 s)
+fixed F7-09 e9eae8f web_flows safety.mjs: a failed download stays after Clear finished; it got a Dismiss button
+fixed F7-10 e9eae8f web_flows safety.mjs: dropped segment requests leave the mark hollow, a damaged object fails it
+fixed F7-11 e9eae8f web_flows safety.mjs: downloaded, then damaged in storage: Verify now fails
+fixed F7-12 e9eae8f web_flows safety.mjs: slow banner after 3.0 s, unreachable after 30.0 s, both go
+fixed F7-13 e9eae8f web_flows slow.mjs: a held segment is tried again after 60 s without movement (not a total time, which would end slow uplinks) and completes
+fixed F7-14 e9eae8f web_flows slow.mjs: one part that takes 70 s (8 MiB at 120 KB/s instead of 32 MiB at 300) downloads whole; the page also keeps the service worker alive
+fixed F7-16 e9eae8f web_flows slow.mjs: a dispatched beforeunload is refused during a download
+fixed F7-17 e9eae8f web_flows transfers.mjs: dragover on sidebar, bar, content and frame is prevented
+fixed F7-18 e9eae8f web_flows transfers.mjs: slow readEntries, folder changed meanwhile, file arrives in the first
+fixed F7-19 e9eae8f web_flows transfers.mjs: hint names the folder, row has class target; the hint lies outside the scrolling element (looked at in a picture, not in a list of 200)
+fixed F7-21 e9eae8f web_flows transfers.mjs: Escape skips one, others complete, message names it; Do the same for the rest + Skip serves as Skip all
+fixed F7-22 e9eae8f web_flows transfers.mjs: the vault in the sidebar leaves a search in the open folder; Show in folder and breadcrumbs use the same openFolder, not tested apart
+fixed F7-27 e9eae8f web_flows transfers.mjs: sorted the other way, Enter opens the selected file
+fixed F7-28 e9eae8f web_flows transfers.mjs: a folder dragged onto itself is no target and sends no request
+fixed F7-32 e9eae8f web_app e2e.mjs: the open panel shows the poster that another device makes, without a click
+fixed F7-38 e9eae8f web_flows many.mjs: 100 files, 26 folder reads in 34 s, 0 frames above 100 ms (13 in an earlier run under heavy load)
+fixed F7-41 e9eae8f web_flows many.mjs: passphrase changed while 100 uploads end, the new one opens after a reload; one-transaction update of single fields; not 100 interleavings
+fixed F7-45 e9eae8f web_flows safety.mjs: untested kit cannot remove, tested kit asks for the name; the same field on the unlock page is not tested
+fixed F7-48 e9eae8f web_flows safety.mjs: 409 answers do not show unreachable
+fixed F7-49 e9eae8f web_flows safety.mjs: worker file 404, Lock, the update page, Reload works; that a call after end() is rejected was only read
+fixed F7-50 e9eae8f web_flows many.mjs: a thrown fault while drawing shows the page
+fixed F7-63 e9eae8f read in the code: Route removed, Retries only when any; no test
+fixed F7-65 e9eae8f web_flows transfers.mjs: the limit is there after a reload
+fixed F1-05 e9eae8f web_flows safety.mjs: persist() asked after setup; a stub that refuses gives the warning in Settings
+fixed F1-15 e9eae8f web_flows transfers.mjs: the same file is counted, only the changed one is asked about

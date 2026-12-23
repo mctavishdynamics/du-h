@@ -23,6 +23,8 @@ core: [ClientCore](../client/ClientCore.md#client-core) built to WebAssembly, in
 - The program files are served compressed. Files whose name holds their digest are kept by the browser for good; the page itself is always asked for again.
 - No background request blocks the core: the refresh first asks for the head beside it, and only a changed head makes the core read and verify the new revisions.
 - Uploads read browser File slices and use the same session protocol over HTTPS; session metadata lives in IndexedDB.
+- A request that has no answer for 3 seconds shows that the service is slow; after 30 seconds without an answer it counts as unreachable. A request that moves data ends only after a minute of silence, and then runs again. A slow part of a download or a playback keeps its reader waiting for as long as it moves.
+- While uploads run, the page reads the open folder again at most once a second, and everything else every ten.
 - Cryptography and media work run in dedicated workers, off the main thread, so input stays responsive.
 - Segments are sealed and signed in the worker and sent beside it, so that browsing goes on during a transfer.
 - The player and downloads read verified plaintext through a service worker of the same origin, one authenticated segment at a time. A download is also compared with the whole-file digest.

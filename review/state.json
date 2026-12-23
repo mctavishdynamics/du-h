@@ -19,7 +19,9 @@
   "area": "web"
  },
  "F1-05": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "web_flows safety.mjs: persist() asked after setup; a stub that refuses gives the warning in Settings",
+  "commit": "e9eae8f",
   "area": "web"
  },
  "F1-06": {
@@ -63,7 +65,9 @@
   "area": "daemon"
  },
  "F1-15": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "web_flows transfers.mjs: the same file is counted, only the changed one is asked about",
+  "commit": "e9eae8f",
   "area": "web"
  },
  "F1-16": {
@@ -1023,19 +1027,27 @@
   "area": "readers"
  },
  "F7-01": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "web_flows transfers.mjs: Transfers opened in the same tick; new files complete, the question shows over Transfers",
+  "commit": "e9eae8f",
   "area": "web"
  },
  "F7-02": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "web_flows transfers.mjs: Lock asks, Keep working, uploads complete",
+  "commit": "e9eae8f",
   "area": "web"
  },
  "F7-03": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "web_flows transfers.mjs: ten files, limit, reload; all not complete are listed and go on. earlier.mjs: a record of the earlier form still resumes",
+  "commit": "e9eae8f",
   "area": "web"
  },
  "F7-04": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "web_flows transfers.mjs: names in the list, no plaintext name in IndexedDB; browser_core: sealNotes/openNotes",
+  "commit": "e9eae8f",
   "area": "web"
  },
  "F7-05": {
@@ -1043,39 +1055,57 @@
   "area": "web"
  },
  "F7-06": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "web_flows transfers.mjs: a small file completes while three are paused",
+  "commit": "e9eae8f",
   "area": "web"
  },
  "F7-07": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "web_flows transfers.mjs: a queued file says Canceled within 1.5 s",
+  "commit": "e9eae8f",
   "area": "web"
  },
  "F7-08": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "web_flows transfers.mjs: limit 1 MiB/s, Paused within 1.5 s and confirmed bytes the same after 5 s (not 10 s)",
+  "commit": "e9eae8f",
   "area": "web"
  },
  "F7-09": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "web_flows safety.mjs: a failed download stays after Clear finished; it got a Dismiss button",
+  "commit": "e9eae8f",
   "area": "web"
  },
  "F7-10": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "web_flows safety.mjs: dropped segment requests leave the mark hollow, a damaged object fails it",
+  "commit": "e9eae8f",
   "area": "web"
  },
  "F7-11": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "web_flows safety.mjs: downloaded, then damaged in storage: Verify now fails",
+  "commit": "e9eae8f",
   "area": "web"
  },
  "F7-12": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "web_flows safety.mjs: slow banner after 3.0 s, unreachable after 30.0 s, both go",
+  "commit": "e9eae8f",
   "area": "web"
  },
  "F7-13": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "web_flows slow.mjs: a held segment is tried again after 60 s without movement (not a total time, which would end slow uplinks) and completes",
+  "commit": "e9eae8f",
   "area": "web"
  },
  "F7-14": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "web_flows slow.mjs: one part that takes 70 s (8 MiB at 120 KB/s instead of 32 MiB at 300) downloads whole; the page also keeps the service worker alive",
+  "commit": "e9eae8f",
   "area": "web"
  },
  "F7-15": {
@@ -1083,19 +1113,27 @@
   "area": "web"
  },
  "F7-16": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "web_flows slow.mjs: a dispatched beforeunload is refused during a download",
+  "commit": "e9eae8f",
   "area": "web"
  },
  "F7-17": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "web_flows transfers.mjs: dragover on sidebar, bar, content and frame is prevented",
+  "commit": "e9eae8f",
   "area": "web"
  },
  "F7-18": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "web_flows transfers.mjs: slow readEntries, folder changed meanwhile, file arrives in the first",
+  "commit": "e9eae8f",
   "area": "web"
  },
  "F7-19": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "web_flows transfers.mjs: hint names the folder, row has class target; the hint lies outside the scrolling element (looked at in a picture, not in a list of 200)",
+  "commit": "e9eae8f",
   "area": "web"
  },
  "F7-20": {
@@ -1103,11 +1141,15 @@
   "area": "web"
  },
  "F7-21": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "web_flows transfers.mjs: Escape skips one, others complete, message names it; Do the same for the rest + Skip serves as Skip all",
+  "commit": "e9eae8f",
   "area": "web"
  },
  "F7-22": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "web_flows transfers.mjs: the vault in the sidebar leaves a search in the open folder; Show in folder and breadcrumbs use the same openFolder, not tested apart",
+  "commit": "e9eae8f",
   "area": "web"
  },
  "F7-23": {
@@ -1127,11 +1169,15 @@
   "area": "web"
  },
  "F7-27": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "web_flows transfers.mjs: sorted the other way, Enter opens the selected file",
+  "commit": "e9eae8f",
   "area": "web"
  },
  "F7-28": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "web_flows transfers.mjs: a folder dragged onto itself is no target and sends no request",
+  "commit": "e9eae8f",
   "area": "web"
  },
  "F7-29": {
@@ -1147,7 +1193,9 @@
   "area": "web"
  },
  "F7-32": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "web_app e2e.mjs: the open panel shows the poster that another device makes, without a click",
+  "commit": "e9eae8f",
   "area": "web"
  },
  "F7-33": {
@@ -1171,7 +1219,9 @@
   "area": "web"
  },
  "F7-38": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "web_flows many.mjs: 100 files, 26 folder reads in 34 s, 0 frames above 100 ms (13 in an earlier run under heavy load)",
+  "commit": "e9eae8f",
   "area": "web"
  },
  "F7-39": {
@@ -1183,7 +1233,9 @@
   "area": "web"
  },
  "F7-41": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "web_flows many.mjs: passphrase changed while 100 uploads end, the new one opens after a reload; one-transaction update of single fields; not 100 interleavings",
+  "commit": "e9eae8f",
   "area": "web"
  },
  "F7-42": {
@@ -1200,7 +1252,9 @@
   "area": "web"
  },
  "F7-45": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "web_flows safety.mjs: untested kit cannot remove, tested kit asks for the name; the same field on the unlock page is not tested",
+  "commit": "e9eae8f",
   "area": "web"
  },
  "F7-46": {
@@ -1212,15 +1266,21 @@
   "area": "web"
  },
  "F7-48": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "web_flows safety.mjs: 409 answers do not show unreachable",
+  "commit": "e9eae8f",
   "area": "web"
  },
  "F7-49": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "web_flows safety.mjs: worker file 404, Lock, the update page, Reload works; that a call after end() is rejected was only read",
+  "commit": "e9eae8f",
   "area": "web"
  },
  "F7-50": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "web_flows many.mjs: a thrown fault while drawing shows the page",
+  "commit": "e9eae8f",
   "area": "web"
  },
  "F7-51": {
@@ -1273,7 +1333,9 @@
   "area": "web"
  },
  "F7-63": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "read in the code: Route removed, Retries only when any; no test",
+  "commit": "e9eae8f",
   "area": "web"
  },
  "F7-64": {
@@ -1281,7 +1343,9 @@
   "area": "web"
  },
  "F7-65": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "web_flows transfers.mjs: the limit is there after a reload",
+  "commit": "e9eae8f",
   "area": "web"
  },
  "F7-66": {

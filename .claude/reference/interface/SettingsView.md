@@ -23,6 +23,7 @@ caches: Size and budget of derivative caches, clear.
 independentAccess: The read path and checks of [DeploymentProfiles](../deployment/DeploymentProfiles.md#deployment-profiles).
 witnesses: Pinned witness keys and the threshold of [FreshnessWitness](../publication/FreshnessWitness.md#freshness-witness).
 account: Sign out, and on the desktop use another server, as [KeptVaults](../desktop/KeptVaults.md#kept-vaults) describes.
+removeDevice: Deletes the keys of this device after the owner typed its name. The only owner device of a vault whose recovery kit is not tested is not removed; the dialog leads to the kit instead.
 about: Versions, protocol version, and the review status of the protocol.
 ```
 
