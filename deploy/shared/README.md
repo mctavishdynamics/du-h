@@ -38,7 +38,9 @@ not become healthy, the server goes back to the version before.
 
 `backup` is off, and shown as unhealthy, until `BACKUP_RECIPIENT` in `.env` is the public
 half of a key made with `age-keygen`. Keep the private half with your recovery kit and
-never on the server. The volumes to copy to another place are `duh_backups` and
+never on the server. `BACKUP_REMOTE`, such as `remote:bucket/database`, and
+`BACKUP_RCLONE_CONFIG`, an rclone configuration file, send a copy to another place. The
+volumes to copy to another place are `duh_backups` and
 `duh_objects`, which hold only encrypted data, and `duh_id-data`.
 
 ```sh

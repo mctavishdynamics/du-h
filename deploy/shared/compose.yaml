@@ -86,11 +86,15 @@ services:
     environment: &backup-environment
       BACKUP_RECIPIENT: ${BACKUP_RECIPIENT:-}
       BACKUP_KEEP: ${BACKUP_KEEP:-7}
+      # A copy in another place: an rclone path, and the file with its account.
+      BACKUP_REMOTE: ${BACKUP_REMOTE:-}
+      RCLONE_CONFIG: /run/rclone.conf
     volumes:
       - database-socket:/var/run/postgresql
       - backup-log:/wal
       - backups:/backups
-    networks: [internal]
+      - ${BACKUP_RCLONE_CONFIG:-/dev/null}:/run/rclone.conf:ro
+    networks: [out]
     depends_on:
       duh-database: { condition: service_healthy }
     logging: *logging
@@ -111,12 +115,15 @@ services:
       - before-restore:/before-restore
       - backup-log:/wal
       - backups:/backups
+      - ${BACKUP_RCLONE_CONFIG:-/dev/null}:/run/rclone.conf:ro
     secrets: [database-password]
-    networks: [internal]
+    networks: [out]
 
 networks:
   edge: { external: true }
   internal: { internal: true }
+  # The way of the backup to its copy; it reaches the database by its socket.
+  out:
 
 volumes:
   # Ciphertext only.
