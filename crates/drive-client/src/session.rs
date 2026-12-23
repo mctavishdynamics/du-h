@@ -182,6 +182,7 @@ pub fn create_vault(store: &dyn Store, device_label: &str, clock: Clock) -> Resu
         archive_formats: vec![FORMAT_VERSION as u64],
         location_hints: vec![store.location()],
         created_at,
+        bootstrap: Some(bootstrap_bytes.clone()),
     };
     Ok(Created { state, kit })
 }
@@ -735,6 +736,7 @@ impl Session {
     pub fn refresh_kit(&self, mut kit: Kit, locations: Vec<String>) -> Result<Kit> {
         self.check_kit(&kit)?;
         kit.location_hints = locations;
+        kit.bootstrap = Some(self.archive.bootstrap_record.clone());
         kit.created_at = (self.clock)();
         Ok(kit)
     }

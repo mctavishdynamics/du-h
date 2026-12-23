@@ -7,6 +7,11 @@
 //! ciphertext are random, so the archives are generated once and committed.
 //!
 //! Usage: drive-fixtures <output directory>
+//!        drive-fixtures --add <fixtures directory>
+//!
+//! With `--add`, the fixtures that are there stay as they are, byte for
+//! byte: every reader must go on reading them. Only cases whose name the
+//! manifest lacks are made.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -36,10 +41,15 @@ struct Base {
 }
 
 fn main() -> Result<()> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if let [flag, dir] = args.as_slice() {
+        if flag == "--add" {
+            return add(Path::new(dir));
+        }
+    }
     let out = PathBuf::from(
-        std::env::args()
-            .nth(1)
-            .ok_or("usage: drive-fixtures <output directory>")?,
+        args.first()
+            .ok_or("usage: drive-fixtures [--add] <directory>")?,
     );
     if out.exists() {
         return Err(format!(
@@ -60,6 +70,7 @@ fn main() -> Result<()> {
     kit_cases(&out, &base, &mut cases)?;
     snapshot_cases(&out, &base, &mut cases)?;
     known_answers(&out)?;
+    later_cases(&out, &mut cases)?;
 
     let manifest = json!({
         "format": "drive-reader-fixtures/1",
@@ -75,6 +86,19 @@ fn main() -> Result<()> {
         manifest["cases"].as_array().map_or(0, Vec::len),
         out.display()
     );
+    Ok(())
+}
+
+/// Adds the cases that the manifest lacks.
+fn add(out: &Path) -> Result<()> {
+    let path = out.join("manifest.json");
+    let mut manifest: Value = serde_json::from_slice(&fs::read(&path)?)?;
+    let mut cases = manifest["cases"].as_array().ok_or("no cases")?.clone();
+    let before = cases.len();
+    later_cases(out, &mut cases)?;
+    println!("added {} cases to {}", cases.len() - before, out.display());
+    manifest["cases"] = json!(cases);
+    fs::write(&path, serde_json::to_vec_pretty(&manifest)?)?;
     Ok(())
 }
 
@@ -1306,5 +1330,431 @@ fn known_answers(out: &Path) -> Result<()> {
         "signatureContext": { "bootstrap": hex::encode(RecordType::Bootstrap.context()) },
     });
     fs::write(dir.join("vectors.json"), serde_json::to_vec_pretty(&doc)?)?;
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Cases that came after the first fixtures. They need nothing of the first
+// run but its archives, so that `--add` can make them.
+
+/// The cases under construction.
+struct Later<'a> {
+    out: &'a Path,
+    cases: &'a mut Vec<Value>,
+}
+
+impl Later<'_> {
+    fn lacks(&self, name: &str) -> bool {
+        !self.cases.iter().any(|c| c["name"] == name)
+    }
+
+    /// Adds a case that runs `command` with the kit and the stores of the
+    /// named archives, given as paths below `archives`.
+    fn push(
+        &mut self,
+        name: &str,
+        command: &str,
+        kit: &str,
+        stores: &[&str],
+        extra: &[&str],
+        exit: i32,
+        description: &str,
+    ) -> &mut Value {
+        let mut args = vec!["--key-file".to_string(), format!("archives/{kit}")];
+        for s in stores {
+            args.extend(["--source".to_string(), format!("archives/{s}")]);
+        }
+        if command == "restore" {
+            args.extend(["--output".to_string(), "{output}".to_string()]);
+        }
+        args.extend(extra.iter().map(|a| a.to_string()));
+        self.cases.push(json!({
+            "name": name, "command": command, "args": args,
+            "description": description, "expect": { "exit": exit },
+        }));
+        self.cases.last_mut().expect("pushed")
+    }
+
+    /// A vault of its own below `archives/<name>`.
+    fn vault(&self, name: &str) -> Result<(PathBuf, Session)> {
+        let dir = self.out.join("archives").join(name);
+        fs::create_dir_all(&dir)?;
+        let store = dir.join("store");
+        let created = create_vault(&store, "fixture writer")?;
+        write_kit(&dir, &created.kit)?;
+        Ok((dir, session(&store, created.state)?))
+    }
+
+    /// The bootstrap and the records of the history archive, without its
+    /// objects: enough for `inspect`.
+    fn history_records(&self, name: &str) -> Result<(PathBuf, Id)> {
+        let from = self.out.join("archives/history/store/archive");
+        let to = self.out.join("archives").join(name).join("store/archive");
+        copy_dir(&from.join("bootstrap"), &to.join("bootstrap"))?;
+        copy_dir(&from.join("records"), &to.join("records"))?;
+        let vault = fs::read_dir(from.join("bootstrap"))?
+            .next()
+            .ok_or("no vault")??
+            .file_name();
+        let vault = Id::parse_hex(vault.to_str().ok_or("vault")?)?;
+        Ok((self.out.join("archives").join(name), vault))
+    }
+}
+
+fn history_kit(out: &Path) -> Result<drive_archive::kit::Kit> {
+    let text = fs::read_to_string(out.join("archives/history/vault.kit"))?;
+    match drive_archive::kit::Kit::parse(&text)? {
+        drive_archive::kit::KitFile::Open(k) => Ok(k),
+        _ => Err("kit".into()),
+    }
+}
+
+fn op(kind: OpKind, node: Id, parent: Option<Id>) -> Operation {
+    let mut op = Operation::new(kind, node);
+    op.parent_id = parent;
+    op
+}
+
+/// Puts a signed revision with operations that this writer would refuse on
+/// the head, as a faulty client could.
+fn commit_unchecked(s: &Session, ops: Vec<Operation>, staged: &[StagedVersion]) -> Result<()> {
+    let head = s.history.head().ok_or("head")?;
+    let bytes = s.sign_revision(
+        head.number,
+        head.digest,
+        ops,
+        staged,
+        None,
+        &s.keys.device,
+        s.state.device(),
+    );
+    s.store
+        .put(&layout::new_record_key(&s.state.vault()), &bytes)?;
+    Ok(())
+}
+
+fn expect_files(case: &mut Value, files: &[(&str, &[u8])]) {
+    let map: BTreeMap<&str, String> = files.iter().map(|(p, d)| (*p, b3(d))).collect();
+    case["expect"]["files"] = json!(map);
+}
+
+fn later_cases(out: &Path, cases: &mut Vec<Value>) -> Result<()> {
+    let mut l = Later { out, cases };
+    damaged_record_cases(&mut l)?;
+    bootstrap_cases(&mut l)?;
+    checkpoint_cases(&mut l)?;
+    tree_cases(&mut l)?;
+    Ok(())
+}
+
+fn damaged_record_cases(l: &mut Later) -> Result<()> {
+    let flip = |l: &Later, name: &str, at: fn(usize) -> usize| -> Result<()> {
+        let (dir, vault) = l.history_records(name)?;
+        let revs = revision_files(&dir.join("store"), &vault)?;
+        let path = &revs.values().next_back().ok_or("no head")?[0];
+        let mut b = fs::read(path)?;
+        let at = at(b.len());
+        b[at] ^= 1;
+        fs::write(path, b)?;
+        Ok(())
+    };
+    if l.lacks("damage-head-signature") {
+        flip(l, "damage-head-signature", |len| len - 1)?;
+        l.push(
+            "damage-head-signature",
+            "inspect",
+            "history/vault.kit",
+            &["damage-head-signature/store"],
+            &[],
+            21,
+            "One bit of the signature of the newest revision is changed: a revision above the verified head is a gap.",
+        );
+    }
+    if l.lacks("damage-head-frame") {
+        flip(l, "damage-head-frame", |_| 0)?;
+        l.push(
+            "damage-head-frame",
+            "inspect",
+            "history/vault.kit",
+            &["damage-head-frame/store"],
+            &[],
+            22,
+            "The frame of the newest revision is broken, so nothing names its number: a damaged record is never passed over in silence.",
+        );
+        l.push(
+            "damage-head-one-replica",
+            "inspect",
+            "history/vault.kit",
+            &["damage-head-frame/store", "history/store"],
+            &[],
+            0,
+            "The newest revision is damaged in one source and good in the other under the same key.",
+        );
+    }
+    Ok(())
+}
+
+fn bootstrap_cases(l: &mut Later) -> Result<()> {
+    if l.lacks("damage-bootstrap-one-replica") {
+        let (dir, vault) = l.history_records("damage-bootstrap")?;
+        let path = dir.join("store").join(layout::bootstrap_key(&vault));
+        let mut b = fs::read(&path)?;
+        b[40] ^= 1;
+        fs::write(&path, b)?;
+        let (bad, good) = ("damage-bootstrap/store", "history/store");
+        for (name, stores) in [
+            ("damage-bootstrap-one-replica", [bad, good]),
+            ("damage-bootstrap-second-replica", [good, bad]),
+        ] {
+            l.push(
+                name,
+                "inspect",
+                "history/vault.kit",
+                &stores,
+                &[],
+                0,
+                "The bootstrap is damaged in one of two sources; the good copy is used, in either order.",
+            );
+        }
+        l.push(
+            "damage-bootstrap",
+            "inspect",
+            "history/vault.kit",
+            &[bad],
+            &[],
+            22,
+            "The only copy of the bootstrap is damaged and the kit, an older one, holds none.",
+        );
+    }
+    if l.lacks("kit-with-bootstrap") {
+        let dir = l.out.join("archives/kit-with-bootstrap");
+        copy_dir(&l.out.join("archives/history/store"), &dir.join("store"))?;
+        let mut kit = history_kit(l.out)?;
+        let path = dir.join("store").join(layout::bootstrap_key(&kit.vault_id));
+        kit.bootstrap = Some(fs::read(&path)?);
+        fs::remove_file(&path)?;
+        write_kit(&dir, &kit)?;
+        let files = l
+            .cases
+            .iter()
+            .find(|c| c["name"] == "history-restore-all")
+            .ok_or("history")?["expect"]["files"]
+            .clone();
+        l.push(
+            "kit-with-bootstrap",
+            "restore",
+            "kit-with-bootstrap/vault.kit",
+            &["kit-with-bootstrap/store"],
+            &["--include-trash"],
+            20,
+            "The bootstrap object is lost. The copy in the kit stands in for it: every file restores, and the lost object is reported.",
+        )["expect"]["files"] = files;
+        l.push(
+            "kit-with-bootstrap-wrong-source",
+            "inspect",
+            "kit-with-bootstrap/vault.kit",
+            &["names/store"],
+            &[],
+            10,
+            "A kit with a bootstrap does not hide that the source holds another vault.",
+        );
+    }
+    let spoiled =
+        |l: &mut Later, name: &str, desc: &str, change: fn(&mut Bootstrap)| -> Result<()> {
+            if !l.lacks(name) {
+                return Ok(());
+            }
+            let (dir, s) = l.vault(name)?;
+            let path = dir
+                .join("store")
+                .join(layout::bootstrap_key(&s.state.vault()));
+            let (mut boot, _) = Bootstrap::open(&fs::read(&path)?)?;
+            change(&mut boot);
+            fs::write(&path, boot.seal(s.keys.owner.as_ref().ok_or("owner")?))?;
+            l.push(
+                name,
+                "inspect",
+                &format!("{name}/vault.kit"),
+                &[&format!("{name}/store")],
+                &[],
+                12,
+                desc,
+            );
+            Ok(())
+        };
+    spoiled(
+        l,
+        "bootstrap-format-2",
+        "The bootstrap names archive format 2.",
+        |b| b.archive_format = 2,
+    )?;
+    spoiled(
+        l,
+        "bootstrap-name-key-unknown",
+        "The bootstrap names a name key version that no reader knows.",
+        |b| b.name_key_version = "nfc-simple-fold/unicode-99.0.0".into(),
+    )
+}
+
+fn checkpoint_cases(l: &mut Later) -> Result<()> {
+    if l.lacks("checkpoint-damaged") {
+        let dir = l.out.join("archives/checkpoint-damaged");
+        fs::create_dir_all(&dir)?;
+        let mut b = fs::read(l.out.join("archives/history/head.checkpoint"))?;
+        let last = b.len() - 1;
+        b[last] ^= 1;
+        fs::write(dir.join("head.checkpoint"), b)?;
+        l.push(
+            "checkpoint-damaged",
+            "inspect",
+            "history/vault.kit",
+            &["history/store"],
+            &[
+                "--checkpoint",
+                "archives/checkpoint-damaged/head.checkpoint",
+            ],
+            22,
+            "The checkpoint that the owner gave does not verify, so the check did not happen.",
+        );
+    }
+    if l.lacks("checkpoint-other-vault") {
+        let (dir, s) = l.vault("checkpoint-other-vault")?;
+        fs::write(dir.join("head.checkpoint"), s.checkpoint())?;
+        fs::remove_dir_all(dir.join("store"))?;
+        fs::remove_file(dir.join("vault.kit"))?;
+        l.push(
+            "checkpoint-other-vault",
+            "inspect",
+            "history/vault.kit",
+            &["history/store"],
+            &[
+                "--checkpoint",
+                "archives/checkpoint-other-vault/head.checkpoint",
+            ],
+            23,
+            "The checkpoint that the owner gave is of another vault.",
+        );
+    }
+    Ok(())
+}
+
+/// Operations that break a rule of the tree, and nested trash.
+fn tree_cases(l: &mut Later) -> Result<()> {
+    let skipped = |n: usize| format!("{n} catalog operations break a rule and were skipped");
+    if l.lacks("tree-root-operations") {
+        let (_, mut s) = l.vault("tree-root-operations")?;
+        let root = s.state.root();
+        let dir = folder(&mut s, root, b"Folder")?;
+        create_file(&mut s, root, b"kept.txt", b"kept\n", 1_700_000_000)?;
+        let mut place = op(OpKind::SetPlacement, root, None);
+        place.placement = Some(b"policy".to_vec());
+        commit_unchecked(
+            &s,
+            vec![
+                op(OpKind::Purge, root, None),
+                op(OpKind::Trash, root, None),
+                op(OpKind::Move, root, Some(dir)),
+                place,
+            ],
+            &[],
+        )?;
+        let c = l.push(
+            "tree-root-operations",
+            "restore",
+            "tree-root-operations/vault.kit",
+            &["tree-root-operations/store"],
+            &[],
+            0,
+            "A faulty client purges, trashes and moves the root and sets its placement. Each operation is skipped and counted.",
+        );
+        expect_files(c, &[("kept.txt", b"kept\n")]);
+        c["expect"]["stdoutContains"] = json!(skipped(4));
+    }
+    if l.lacks("tree-reused-version") {
+        let (_, mut s) = l.vault("tree-reused-version")?;
+        let root = s.state.root();
+        create_file(&mut s, root, b"first.txt", b"first\n", 1_700_000_000)?;
+        let staged = s.stage_bytes(b"second\n", 1_700_000_000 * 1_000_000_000, "")?;
+        let file = |name: &[u8], staged: &StagedVersion| {
+            let mut o = op(OpKind::CreateFile, Id::random(), Some(root));
+            o.name = Some(name.to_vec());
+            o.version_id = Some(staged.version_id);
+            o.manifest_digest = Some(staged.manifest_digest);
+            o
+        };
+        let mut no_version = file(b"no version.txt", &staged);
+        no_version.version_id = None;
+        commit_unchecked(
+            &s,
+            vec![
+                no_version,
+                file(b"second.txt", &staged),
+                file(b"again.txt", &staged),
+            ],
+            std::slice::from_ref(&staged),
+        )?;
+        let c = l.push(
+            "tree-reused-version",
+            "restore",
+            "tree-reused-version/vault.kit",
+            &["tree-reused-version/store"],
+            &[],
+            0,
+            "One new file names no version and another the version of a file before it. Neither exists in the tree.",
+        );
+        expect_files(c, &[("first.txt", b"first\n"), ("second.txt", b"second\n")]);
+        c["expect"]["stdoutContains"] = json!(skipped(2));
+    }
+    if l.lacks("tree-restore-cycle") {
+        let (_, mut s) = l.vault("tree-restore-cycle")?;
+        let root = s.state.root();
+        let a = folder(&mut s, root, b"A")?;
+        let b = folder(&mut s, a, b"B")?;
+        create_file(&mut s, a, b"precious.txt", b"precious\n", 1_700_000_000)?;
+        s.trash("/A")?;
+        commit_unchecked(&s, vec![op(OpKind::RestoreFromTrash, a, Some(b))], &[])?;
+        let c = l.push(
+            "tree-restore-cycle",
+            "restore",
+            "tree-restore-cycle/vault.kit",
+            &["tree-restore-cycle/store"],
+            &["--include-trash"],
+            0,
+            "A folder is restored from the trash into its own subfolder. The operation is skipped and the folder stays in the trash.",
+        );
+        expect_files(c, &[("Restored trash/A/precious.txt", b"precious\n")]);
+        c["expect"]["files"]["restore-name-map.json"] = Value::Null;
+        c["expect"]["stdoutContains"] = json!("1 catalog operation breaks a rule and was skipped");
+    }
+    if l.lacks("trash-nested") {
+        let (_, mut s) = l.vault("trash-nested")?;
+        let root = s.state.root();
+        let a = folder(&mut s, root, b"A")?;
+        let b = folder(&mut s, a, b"B")?;
+        create_file(&mut s, a, b"f.txt", b"f\n", 1_700_000_000)?;
+        create_file(&mut s, a, b"g.txt", b"g\n", 1_700_000_000)?;
+        create_file(&mut s, b, b"deep.txt", b"deep\n", 1_700_000_000)?;
+        s.trash("/A/f.txt")?;
+        s.trash("/A/B/deep.txt")?;
+        s.trash("/A")?;
+        let c = l.push(
+            "trash-nested",
+            "restore",
+            "trash-nested/vault.kit",
+            &["trash-nested/store"],
+            &["--include-trash"],
+            0,
+            "Files were in the trash before their folder followed them. They come back at their place in the folder.",
+        );
+        expect_files(
+            c,
+            &[
+                ("Restored trash/A/f.txt", b"f\n"),
+                ("Restored trash/A/g.txt", b"g\n"),
+                ("Restored trash/A/B/deep.txt", b"deep\n"),
+            ],
+        );
+        c["expect"]["files"]["restore-name-map.json"] = Value::Null;
+    }
     Ok(())
 }

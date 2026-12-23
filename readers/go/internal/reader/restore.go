@@ -304,8 +304,8 @@ func (r *restorer) plan() (*destDir, error) {
 		trash := &entry{stored: []byte(trashFolder), folder: true, synth: true, sub: &destDir{}}
 		for _, id := range sortedNodeIDs(c) {
 			n := c.Nodes[id]
-			if !n.Trashed || n.Purged || n.TrashParent == nil || n.TrashParent.InTrash() {
-				continue
+			if !n.Trashed || n.Purged || n.Parent.InTrash() {
+				continue // inside a trashed folder, it comes with that folder
 			}
 			if n.System && !r.opt.IncludeSystem {
 				continue
@@ -374,7 +374,7 @@ func (r *restorer) addNodeWith(d *destDir, n *Node, origLoc string) {
 		}
 		d.entries = append(d.entries, e)
 		for _, k := range n.SortedChildren() {
-			if k.Trashed {
+			if k.Trashed && !n.InTrash() {
 				continue // trashed separately; it shows up in Restored trash
 			}
 			r.addNodeWith(e.sub, k, "")
@@ -654,12 +654,14 @@ func (r *restorer) writeFile(e *entry) {
 		}
 		pt := sr.Plain
 		if !sr.OK() {
-			o := DamagedCiphertext
-			what := "fails authentication in every source"
-			if sr.Missing {
-				o, what = MissingObjects, "exists in no source"
+			o, why := sr.Why()
+			if o == InsufficientAccess {
+				// The next run continues after the durable segments.
+				f.Close()
+				r.a.Report.Add(o, "%s: segment %d (object %x) %s", e.rel, i, m.Segments[i].Object, why)
+				return
 			}
-			fail(o, "segment %d (object %x) %s", i, m.Segments[i].Object, what)
+			fail(o, "segment %d (object %x) %s", i, m.Segments[i].Object, why)
 			if r.opt.Salvage {
 				r.salvage(e, m)
 			}

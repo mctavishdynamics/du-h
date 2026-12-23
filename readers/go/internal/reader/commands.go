@@ -214,6 +214,13 @@ func (s *Session) catalog(c Common) *Catalog {
 		s.A.Report.AddErr(err)
 		return nil
 	}
+	switch n := len(cat.Anomalies); n {
+	case 0:
+	case 1:
+		fmt.Fprintln(s.Out, "1 catalog operation breaks a rule and was skipped")
+	default:
+		fmt.Fprintf(s.Out, "%d catalog operations break a rule and were skipped\n", n)
+	}
 	for _, an := range cat.Anomalies {
 		s.A.Notes = append(s.A.Notes, "anomaly: "+an)
 	}
@@ -234,7 +241,7 @@ func List(c Common, out io.Writer) Outcome {
 		fmt.Fprintln(out, "trash:")
 		for _, id := range sortedNodeIDs(cat) {
 			n := cat.Nodes[id]
-			if n.Trashed && !n.Purged && (n.TrashParent == nil || !n.TrashParent.InTrash()) && (c.IncludeSystem || !n.System) {
+			if n.Trashed && !n.Purged && !n.Parent.InTrash() && (c.IncludeSystem || !n.System) {
 				s.listNode(n, c, true)
 			}
 		}
@@ -306,7 +313,7 @@ func Verify(c Common, path string, full bool, out io.Writer) Outcome {
 		if sel != nil {
 			var vs []*Version
 			collectVersions(sel, c.IncludeSystem, &vs)
-			var okV, objs, missing, damaged int
+			var okV, objs, missing, damaged, unreadable int
 			for _, v := range vs {
 				good := true
 				m, err := s.A.LoadManifest(v)
@@ -322,13 +329,16 @@ func Verify(c Common, path string, full bool, out io.Writer) Outcome {
 					}
 					if !sr.OK() {
 						good = false
-						if sr.Missing {
+						o, why := sr.Why()
+						switch o {
+						case InsufficientAccess:
+							unreadable++
+						case MissingObjects:
 							missing++
-							s.A.Report.Add(MissingObjects, "%s version %x: segment %d is in no source", v.Node.Path(), v.ID[:8], i)
-						} else {
+						default:
 							damaged++
-							s.A.Report.Add(DamagedCiphertext, "%s version %x: segment %d fails authentication in every source", v.Node.Path(), v.ID[:8], i)
 						}
+						s.A.Report.Add(o, "%s version %x: segment %d %s", v.Node.Path(), v.ID[:8], i, why)
 						break
 					}
 					objs++
@@ -356,7 +366,7 @@ func Verify(c Common, path string, full bool, out io.Writer) Outcome {
 			if full {
 				mode = "every byte read and checked against the window index and whole-file digests"
 			}
-			fmt.Fprintf(out, "verify: %d of %d versions verified (%s); %d objects verified, %d missing, %d damaged\n", okV, len(vs), mode, objs, missing, damaged)
+			fmt.Fprintf(out, "verify: %d of %d versions verified (%s); %d objects verified, %d missing, %d damaged, %d unreadable\n", okV, len(vs), mode, objs, missing, damaged, unreadable)
 		}
 	}
 	return s.Finish()

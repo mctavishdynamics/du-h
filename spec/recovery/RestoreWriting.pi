@@ -23,5 +23,7 @@ export anchor RestoreWriting:
             loss.
         - Trashed nodes are restored only when selected or with the include
             trash option, into a folder for restored trash at the output root,
-            recorded in the name map with their original location.
+            recorded in the name map with their original location. What was in
+            the trash before its folder followed comes back at its place inside
+            that folder.
         - Restored files get their recorded modification time.

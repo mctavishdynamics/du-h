@@ -170,6 +170,9 @@ pub fn check_root(
                     layout::object_key(&vault, &seg.object_id)
                 ));
             }
+            if let Some((_, why)) = fetch.unreadable.first() {
+                out.problem = Some(format!("an object could not be read: {why}"));
+            }
             if fetch.missing > 0 {
                 out.missing.push(layout::object_key(&vault, &seg.object_id));
             }

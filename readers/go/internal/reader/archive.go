@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 
 	"filippo.io/age"
@@ -54,6 +55,85 @@ type Archive struct {
 	identities  []age.Identity
 	catalogKeys map[catKey]age.Identity
 	envelopes   map[wire.Digest][]*wire.Body // key envelope records by owner digest
+	damaged     []damagedCopy
+}
+
+// damagedCopy is a stored record that does not parse or verify.
+type damagedCopy struct {
+	name, source string
+	err          error
+	optional     bool // of a kind that changes no restore
+}
+
+// optionalRecord reports whether an intact header names a snapshot, an
+// inventory, a sidecar or a checkpoint.
+func optionalRecord(raw []byte) bool {
+	if len(raw) < 16 || string(raw[:8]) != "DRVREC\r\n" {
+		return false
+	}
+	switch raw[10] {
+	case wire.TypeSnapshot, wire.TypeInventory, wire.TypeSidecar, wire.TypeCheckpoint:
+		return true
+	}
+	return false
+}
+
+// checkRecord verifies what a record that recovery needs shows by itself:
+// its fields and its one signature.
+func checkRecord(rec *wire.Record) error {
+	var known []uint16
+	switch rec.Type {
+	case wire.TypeRevision:
+		known = []uint16{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16}
+	case wire.TypeManifest:
+		known = []uint16{1, 2, 3, 4, 5, 6, 7, 8, 9, 10}
+	case wire.TypeEnvelope:
+		known = []uint16{1, 2, 3, 4}
+	case wire.TypeBootstrap, wire.TypeSegment:
+		return fmt.Errorf("a %s record does not belong in the records area", wire.TypeName(rec.Type))
+	default:
+		return nil
+	}
+	body, err := wire.ParseBody(rec.Body)
+	if err != nil {
+		return err
+	}
+	if err := body.CheckKnown(wire.TypeName(rec.Type), known...); err != nil {
+		return nil // reported as unsupported where it is used
+	}
+	if len(rec.Sigs) != 1 || !rec.VerifySig(0) {
+		return errors.New("its signature does not verify")
+	}
+	return nil
+}
+
+// reportDamaged reports each damaged record, unless another source holds a
+// good record under the same key (section 7, rule 7).
+func (a *Archive) reportDamaged() {
+	good := map[string]bool{}
+	for _, d := range a.Order {
+		st := a.Records[d]
+		err := checkRecord(st.Rec)
+		for _, k := range st.Keys {
+			src, name, _ := strings.Cut(k, ":")
+			if err == nil {
+				good[name] = true
+				continue
+			}
+			i, _ := strconv.Atoi(src)
+			a.damaged = append(a.damaged, damagedCopy{name, a.Sources[i].Path, err, false})
+		}
+	}
+	for _, d := range a.damaged {
+		switch {
+		case d.optional:
+			a.Notes = append(a.Notes, fmt.Sprintf("record %s in %s is damaged and ignored: %v", d.name, d.source, d.err))
+		case good[d.name]:
+			a.Notes = append(a.Notes, fmt.Sprintf("record %s in %s is damaged; another source holds a good copy: %v", d.name, d.source, d.err))
+		default:
+			a.Report.Add(DamagedCiphertext, "record %s is damaged in %s and no source holds a good copy: %v", d.name, d.source, d.err)
+		}
+	}
 }
 
 type catKey struct {
@@ -89,6 +169,9 @@ func Open(kit *Kit, sources []string) (*Archive, error) {
 	}
 	vault := hex.EncodeToString(kit.VaultID[:])
 	var otherVaults []string
+	var readable []*Source
+	var refused []error // bootstrap copies that do not verify
+	bootFrom := ""
 	for i, p := range sources {
 		s := &Source{Index: i, Path: p, Revisions: map[wire.Digest]bool{}}
 		a.Sources = append(a.Sources, s)
@@ -101,18 +184,22 @@ func Open(kit *Kit, sources []string) (*Archive, error) {
 			a.Report.Add(InsufficientAccess, "source %s cannot be listed: %v", p, err)
 			continue
 		}
+		readable = append(readable, s)
 		raw, err := os.ReadFile(filepath.Join(p, bootstrapArea, vault))
 		switch {
 		case err == nil:
+			rec, boot, err := a.checkBootstrap(raw)
+			if err != nil {
+				// Another source may hold a good copy.
+				refused = append(refused, Fail(OutcomeOf(err), "%s: %v", p, err))
+				continue
+			}
 			s.HasBootstrap = true
 			if a.Bootstrap == nil {
-				rec, err := a.acceptBootstrap(raw)
-				if err != nil {
-					return nil, err
-				}
-				a.Bootstrap = rec
+				a.Bootstrap, a.Boot = rec, *boot
+				bootFrom = p
 			} else if !bytes.Equal(raw, a.Bootstrap.Raw) {
-				return nil, Fail(Conflicting, "the roots disagree: the bootstrap in %s differs from the bootstrap in %s", p, a.Sources[0].Path)
+				return nil, Fail(Conflicting, "the roots disagree: the bootstrap in %s differs from the bootstrap in %s", p, bootFrom)
 			}
 		case errors.Is(err, fs.ErrNotExist):
 			ents, _ := os.ReadDir(filepath.Join(p, bootstrapArea))
@@ -123,11 +210,30 @@ func Open(kit *Kit, sources []string) (*Archive, error) {
 			}
 		default:
 			a.Report.Add(InsufficientAccess, "cannot read the bootstrap in %s: %v", p, err)
-			continue
 		}
-		a.loadRecords(s, vault)
+	}
+	if a.Bootstrap == nil && kit.Bootstrap != nil && holdsRecords(readable, vault) {
+		// The kit holds a copy for a vault whose bootstrap object is lost.
+		if rec, boot, err := a.checkBootstrap(kit.Bootstrap); err == nil {
+			a.Bootstrap, a.Boot = rec, *boot
+			for _, err := range refused {
+				o := OutcomeOf(err)
+				if o == WrongKey {
+					o = DamagedCiphertext // an object that the kit refuses
+				}
+				a.Report.Add(o, "no source holds a good bootstrap object (%v); the copy in the kit is used and everything else goes on", err)
+			}
+			if len(refused) == 0 && !a.Report.Has(InsufficientAccess) {
+				a.Report.Add(MissingObjects, "the bootstrap object is in no source; the copy in the kit is used and everything else goes on")
+			}
+			refused = nil
+		}
 	}
 	if a.Bootstrap == nil {
+		if len(refused) > 0 {
+			sort.SliceStable(refused, func(i, j int) bool { return OutcomeOf(refused[i]) < OutcomeOf(refused[j]) })
+			return nil, refused[0]
+		}
 		if a.Report.Has(InsufficientAccess) {
 			return nil, Fail(InsufficientAccess, "%s", strings.Join(a.Report.found[InsufficientAccess], "; "))
 		}
@@ -136,6 +242,13 @@ func Open(kit *Kit, sources []string) (*Archive, error) {
 		}
 		return nil, Fail(MissingObjects, "no source holds the bootstrap of vault %s at %s/", vault, bootstrapArea)
 	}
+	for _, err := range refused {
+		a.Notes = append(a.Notes, fmt.Sprintf("damaged copy of the bootstrap, not used: %v", err))
+	}
+	for _, s := range readable {
+		a.loadRecords(s, vault)
+	}
+	a.reportDamaged()
 	for _, s := range a.Sources {
 		if !s.HasBootstrap && s.Listed > 0 {
 			a.Notes = append(a.Notes, fmt.Sprintf("root %s holds records of the vault but no bootstrap", s.Path))
@@ -153,7 +266,24 @@ func errOrNotDir(err error) error {
 	return errors.New("not a directory")
 }
 
-func (a *Archive) acceptBootstrap(raw []byte) (*wire.Record, error) {
+// holdsRecords reports whether a source holds any record of the vault.
+func holdsRecords(sources []*Source, vault string) bool {
+	for _, s := range sources {
+		if ents, err := os.ReadDir(filepath.Join(s.Path, recordsArea, vault)); err == nil && len(ents) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// checkBootstrap verifies one bootstrap record against the kit.
+func (a *Archive) checkBootstrap(raw []byte) (*wire.Record, *Bootstrap, error) {
+	b := &Bootstrap{}
+	rec, err := a.openBootstrap(raw, b)
+	return rec, b, err
+}
+
+func (a *Archive) openBootstrap(raw []byte, b *Bootstrap) (*wire.Record, error) {
 	rec, err := wire.ParseRecord(raw)
 	if err != nil {
 		return nil, recordFail(err, "the bootstrap")
@@ -168,7 +298,6 @@ func (a *Archive) acceptBootstrap(raw []byte) (*wire.Record, error) {
 	if err := body.CheckKnown("the bootstrap", 1, 2, 3, 4, 5, 6, 7, 8); err != nil {
 		return nil, Fail(Unsupported, "%v", err)
 	}
-	b := &a.Boot
 	errs := []error{}
 	var e error
 	b.VaultID, e = body.ID(1)
@@ -243,7 +372,7 @@ func (a *Archive) loadRecords(s *Source, vault string) {
 			if errors.As(err, &u) {
 				a.Report.Add(Unsupported, "record %s in %s: %v", name, s.Path, err)
 			} else {
-				a.Notes = append(a.Notes, fmt.Sprintf("record %s in %s is damaged and ignored: %v", name, s.Path, err))
+				a.damaged = append(a.damaged, damagedCopy{name, s.Path, err, optionalRecord(raw)})
 			}
 			continue
 		}

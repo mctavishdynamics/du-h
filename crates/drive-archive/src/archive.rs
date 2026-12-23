@@ -1,7 +1,7 @@
 //! Loading a vault from one or more storage roots, and reading verified
 //! version content from them.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::catalog::{Catalog, CatalogKeys, KeyRing, ReplayStop};
 use crate::crypto::{self, Identity};
@@ -27,6 +27,9 @@ pub struct Problem {
     pub source: String,
     pub key: String,
     pub message: String,
+    /// True when a record that recovery needs is damaged here and no source
+    /// holds a good copy under the same key.
+    pub lost: bool,
 }
 
 /// What one source holds.
@@ -45,6 +48,10 @@ pub struct Archive {
     pub sources: Vec<Box<dyn Source>>,
     pub bootstrap: Bootstrap,
     pub bootstrap_digest: Digest,
+    /// The exact bytes of the bootstrap record.
+    pub bootstrap_record: Vec<u8>,
+    /// Why the copy in the kit stood in for the bootstrap object.
+    pub bootstrap_lost: Option<ArchiveError>,
     pub revisions: HashMap<Digest, OpenedRevision>,
     pub manifests: HashMap<Digest, OpenedManifest>,
     pub envelopes: Vec<KeyEnvelopeRecord>,
@@ -55,6 +62,42 @@ pub struct Archive {
     pub ignored: BTreeMap<&'static str, usize>,
     pub problems: Vec<Problem>,
     pub reports: Vec<SourceReport>,
+    /// The highest number in any revision record of this vault that decodes,
+    /// also when its signature does not verify.
+    pub highest_revision: u64,
+}
+
+/// Opens a bootstrap record and checks it against the kit and against what
+/// this code reads.
+fn open_bootstrap(
+    bytes: &[u8],
+    vault_id: Id,
+    trust_anchor: &[u8; 32],
+) -> Result<(Bootstrap, Digest)> {
+    let (boot, digest) = Bootstrap::open(bytes)?;
+    if &boot.trust_anchor != trust_anchor {
+        return Err(ArchiveError::wrong_key(
+            "the trust anchor of the bootstrap is not the trust anchor of the kit",
+        ));
+    }
+    if boot.vault_id != vault_id {
+        return Err(ArchiveError::wrong_key("the bootstrap names another vault"));
+    }
+    if boot.archive_format != u64::from(crate::FORMAT_VERSION) {
+        return Err(ArchiveError::unsupported(format!(
+            "the bootstrap names archive format version {}; this reader reads version {}",
+            boot.archive_format,
+            crate::FORMAT_VERSION
+        )));
+    }
+    if boot.name_key_version != crate::names::NAME_KEY_VERSION {
+        return Err(ArchiveError::unsupported(format!(
+            "the bootstrap names name key version {:?}; this reader knows {:?}",
+            boot.name_key_version,
+            crate::names::NAME_KEY_VERSION
+        )));
+    }
+    Ok((boot, digest))
 }
 
 /// Why no vault could be loaded.
@@ -73,7 +116,22 @@ impl Archive {
         vault_id: Id,
         trust_anchor: &[u8; 32],
     ) -> std::result::Result<Self, LoadFailure> {
-        Self::load_after(sources, vault_id, trust_anchor, None)
+        Self::load_inner(sources, vault_id, trust_anchor, None, None)
+    }
+
+    /// Loads as [`Archive::load`] does, with the kit's own copy of the
+    /// bootstrap for a vault whose bootstrap object is lost.
+    pub fn load_with_kit(
+        sources: Vec<Box<dyn Source>>,
+        kit: &crate::kit::Kit,
+    ) -> std::result::Result<Self, LoadFailure> {
+        Self::load_inner(
+            sources,
+            kit.vault_id,
+            &kit.trust_anchor,
+            kit.bootstrap.as_deref(),
+            None,
+        )
     }
 
     /// Loads as [`Archive::load`] does, and takes over the records that
@@ -85,6 +143,16 @@ impl Archive {
         trust_anchor: &[u8; 32],
         known: Option<&Archive>,
     ) -> std::result::Result<Self, LoadFailure> {
+        Self::load_inner(sources, vault_id, trust_anchor, None, known)
+    }
+
+    fn load_inner(
+        sources: Vec<Box<dyn Source>>,
+        vault_id: Id,
+        trust_anchor: &[u8; 32],
+        kit_bootstrap: Option<&[u8]>,
+        known: Option<&Archive>,
+    ) -> std::result::Result<Self, LoadFailure> {
         let mut problems = Vec::new();
         let mut reports: Vec<SourceReport> = sources
             .iter()
@@ -94,37 +162,37 @@ impl Archive {
             })
             .collect();
         let key = layout::bootstrap_key(&vault_id);
-        let mut found: Vec<(Vec<u8>, Bootstrap, Digest, usize)> = Vec::new();
+        // The copies that verify with the kit, each with its bytes.
+        let mut found: Vec<(Vec<u8>, Bootstrap, Digest)> = Vec::new();
         let mut other_vaults = false;
         for (i, source) in sources.iter().enumerate() {
-            match source.get(&key, BOOTSTRAP_LIMIT) {
-                Ok(Some(bytes)) => match Bootstrap::open(&bytes) {
+            let e = match source.get(&key, BOOTSTRAP_LIMIT) {
+                Ok(Some(bytes)) => match open_bootstrap(&bytes, vault_id, trust_anchor) {
                     Ok((boot, digest)) => {
                         reports[i].bootstrap = Some(digest);
-                        found.push((bytes, boot, digest, i));
+                        found.push((bytes, boot, digest));
+                        continue;
                     }
-                    Err(e) => problems.push(Problem {
-                        kind: e.kind,
-                        source: source.name().into(),
-                        key: key.clone(),
-                        message: e.message,
-                    }),
+                    Err(e) => e,
                 },
                 Ok(None) => {
                     if let Ok(list) = source.list(layout::BOOTSTRAP_PREFIX) {
                         other_vaults |= !list.is_empty();
                     }
+                    continue;
                 }
                 Err(e) => {
                     reports[i].access_error = Some(e.message.clone());
-                    problems.push(Problem {
-                        kind: e.kind,
-                        source: source.name().into(),
-                        key: key.clone(),
-                        message: e.message,
-                    });
+                    e
                 }
-            }
+            };
+            problems.push(Problem {
+                kind: e.kind,
+                source: source.name().into(),
+                key: key.clone(),
+                message: e.message,
+                lost: false,
+            });
         }
         let fail =
             |error: ArchiveError, problems: Vec<Problem>, reports: Vec<SourceReport>| LoadFailure {
@@ -132,18 +200,43 @@ impl Archive {
                 problems,
                 reports,
             };
+        let mut bootstrap_lost = None;
         if found.is_empty() {
-            let error = if reports.iter().all(|r| r.access_error.is_some()) {
+            // The kit holds a copy. It stands in only for a vault whose
+            // records are here, so that a wrong source is still named.
+            let copy = kit_bootstrap.filter(|_| {
+                let records = layout::records_prefix(&vault_id);
+                sources
+                    .iter()
+                    .any(|s| s.list(&records).is_ok_and(|l| !l.is_empty()))
+            });
+            if let Some(bytes) = copy {
+                if let Ok((boot, digest)) = open_bootstrap(bytes, vault_id, trust_anchor) {
+                    bootstrap_lost = Some(match problems.first() {
+                        None => ArchiveError::missing(
+                            "the bootstrap object is in no source; the copy in the kit is used and everything else goes on",
+                        ),
+                        Some(p) => ArchiveError::new(
+                            p.kind,
+                            format!(
+                                "no source holds a good bootstrap object ({}); the copy in the kit is used and everything else goes on",
+                                p.message
+                            ),
+                        ),
+                    });
+                    found.push((bytes.to_vec(), boot, digest));
+                }
+            }
+        }
+        if found.is_empty() {
+            let of = |kind: ErrorKind| problems.iter().find(|p| p.kind == kind);
+            let error = if !reports.is_empty() && reports.iter().all(|r| r.access_error.is_some()) {
                 ArchiveError::access("no source can be read")
-            } else if problems.iter().any(|p| p.kind == ErrorKind::Unsupported) {
-                ArchiveError::unsupported(
-                    problems
-                        .iter()
-                        .find(|p| p.kind == ErrorKind::Unsupported)
-                        .unwrap()
-                        .message
-                        .clone(),
-                )
+            } else if let Some(p) = of(ErrorKind::Unsupported)
+                .or_else(|| of(ErrorKind::WrongKey))
+                .or_else(|| of(ErrorKind::Access))
+            {
+                ArchiveError::new(p.kind, p.message.clone())
             } else if !problems.is_empty() {
                 ArchiveError::auth(format!(
                     "the bootstrap of vault {} does not verify in any source",
@@ -158,26 +251,11 @@ impl Archive {
             };
             return Err(fail(error, problems, reports));
         }
-        let (_, bootstrap, bootstrap_digest, _) = found[0].clone();
-        if found.iter().any(|(_, _, d, _)| *d != bootstrap_digest) {
+        // Only copies that verify can disagree.
+        let (bootstrap_record, bootstrap, bootstrap_digest) = found[0].clone();
+        if found.iter().any(|(_, _, d)| *d != bootstrap_digest) {
             return Err(fail(
                 ArchiveError::new(ErrorKind::Invalid, "the sources hold different bootstrap records for this vault; the roots disagree"),
-                problems,
-                reports,
-            ));
-        }
-        if &bootstrap.trust_anchor != trust_anchor {
-            return Err(fail(
-                ArchiveError::wrong_key(
-                    "the trust anchor of the bootstrap is not the trust anchor of the kit",
-                ),
-                problems,
-                reports,
-            ));
-        }
-        if bootstrap.vault_id != vault_id {
-            return Err(fail(
-                ArchiveError::wrong_key("the bootstrap names another vault"),
                 problems,
                 reports,
             ));
@@ -187,6 +265,8 @@ impl Archive {
             sources,
             bootstrap,
             bootstrap_digest,
+            bootstrap_record,
+            bootstrap_lost,
             revisions: HashMap::new(),
             manifests: HashMap::new(),
             envelopes: Vec::new(),
@@ -195,6 +275,7 @@ impl Archive {
             ignored: BTreeMap::new(),
             problems,
             reports,
+            highest_revision: 0,
         };
         let known = known.filter(|k| k.bootstrap_digest == bootstrap_digest);
         archive.read_records(known);
@@ -203,7 +284,11 @@ impl Archive {
 
     fn read_records(&mut self, known: Option<&Archive>) {
         let prefix = layout::records_prefix(&self.bootstrap.vault_id);
-        let mut seen: HashMap<Digest, ()> = HashMap::new();
+        // Whether each distinct record is good.
+        let mut seen: HashMap<Digest, bool> = HashMap::new();
+        // Keys with a good record. One source has no second copy to look for.
+        let several = self.sources.len() > 1;
+        let mut good: HashSet<String> = HashSet::new();
         for i in 0..self.sources.len() {
             let keys = match self.sources[i].list(&prefix) {
                 Ok(keys) => keys,
@@ -225,7 +310,13 @@ impl Archive {
                 self.reports[i].records += 1;
                 let digest = Digest::of(&bytes);
                 if let Some(k) = known {
+                    if several
+                        && (k.revisions.contains_key(&digest) || k.manifests.contains_key(&digest))
+                    {
+                        good.insert(key.clone());
+                    }
                     if let Some(rev) = k.revisions.get(&digest) {
+                        self.highest_revision = self.highest_revision.max(rev.revision.number);
                         self.reports[i]
                             .revisions
                             .entry(rev.revision.number)
@@ -243,6 +334,9 @@ impl Archive {
                     if t == RecordType::Revision as u8 {
                         if let Ok(frame) = record::parse(&bytes) {
                             if let Ok(rev) = model::Revision::decode(frame.body) {
+                                if rev.vault_id == self.bootstrap.vault_id {
+                                    self.highest_revision = self.highest_revision.max(rev.number);
+                                }
                                 self.reports[i]
                                     .revisions
                                     .entry(rev.number)
@@ -252,13 +346,43 @@ impl Archive {
                         }
                     }
                 }
-                if seen.insert(digest, ()).is_some() {
-                    continue;
-                }
-                if let Err(e) = self.classify(&bytes) {
-                    self.problem(i, &key, e);
+                let ok = match seen.get(&digest) {
+                    Some(ok) => *ok,
+                    None => {
+                        let ok = match self.classify(&bytes) {
+                            Ok(()) => true,
+                            Err(e) => {
+                                // A snapshot, inventory, sidecar or
+                                // checkpoint changes no restore.
+                                let optional = record::peek(&bytes).is_ok_and(|(_, t)| {
+                                    matches!(
+                                        RecordType::from_u8(t),
+                                        Some(
+                                            RecordType::Snapshot
+                                                | RecordType::Inventory
+                                                | RecordType::Sidecar
+                                                | RecordType::Checkpoint
+                                        )
+                                    )
+                                });
+                                self.problem(i, &key, e);
+                                if optional {
+                                    self.problems.last_mut().expect("added").lost = false;
+                                }
+                                false
+                            }
+                        };
+                        seen.insert(digest, ok);
+                        ok
+                    }
+                };
+                if ok && several {
+                    good.insert(key);
                 }
             }
+        }
+        for p in self.problems.iter_mut().filter(|p| p.lost) {
+            p.lost = !good.contains(&p.key);
         }
     }
 
@@ -268,6 +392,8 @@ impl Archive {
             source: self.sources[source].name().into(),
             key: key.into(),
             message: e.message,
+            // Until the last source is read; see `read_records`.
+            lost: matches!(e.kind, ErrorKind::Malformed | ErrorKind::Authentication),
         });
     }
 
@@ -329,12 +455,14 @@ impl Archive {
 
     /// Verifies the history.
     pub fn history(&self, selector: &BranchSelector) -> History {
-        history::verify(
+        let mut h = history::verify(
             &self.bootstrap,
             self.bootstrap_digest,
             &self.revisions,
             selector,
-        )
+        );
+        h.highest_found = h.highest_found.max(self.highest_revision);
+        h
     }
 
     /// Replays the catalog along the selected chain, up to `upto` when
@@ -457,6 +585,7 @@ impl Archive {
     pub fn fetch_segment(&self, segment: &SegmentRef) -> SegmentFetch {
         let key = layout::object_key(&self.bootstrap.vault_id, &segment.object_id);
         let mut damaged = Vec::new();
+        let mut unreadable = Vec::new();
         let mut missing = 0;
         // Read up to the format limit, so that a copy of another length is
         // reported as a length mismatch.
@@ -468,18 +597,23 @@ impl Archive {
                         return SegmentFetch {
                             bytes: Some(bytes),
                             damaged,
+                            unreadable,
                             missing,
                         }
                     }
                     Err(e) => damaged.push((source.name().to_string(), e.message)),
                 },
                 Ok(None) => missing += 1,
+                Err(e) if e.kind == ErrorKind::Access => {
+                    unreadable.push((source.name().to_string(), e.message))
+                }
                 Err(e) => damaged.push((source.name().to_string(), e.message)),
             }
         }
         SegmentFetch {
             bytes: None,
             damaged,
+            unreadable,
             missing,
         }
     }
@@ -541,19 +675,7 @@ impl Archive {
             let seg_end = seg_start + s.plaintext_length;
             if seg_end > win_start && seg_start < win_end {
                 let fetch = self.fetch_segment(seg);
-                let bytes = fetch.bytes.ok_or_else(|| {
-                    if fetch.damaged.is_empty() {
-                        ArchiveError::missing(format!(
-                            "segment object {} is in no source",
-                            seg.object_id
-                        ))
-                    } else {
-                        ArchiveError::auth(format!(
-                            "segment object {} is damaged in every source",
-                            seg.object_id
-                        ))
-                    }
-                })?;
+                let bytes = fetch.into_bytes(&seg.object_id)?;
                 let ct = model::segment_ciphertext(&bytes, seg)?;
                 let from = win_start.max(seg_start) - seg_start;
                 let to = win_end.min(seg_end) - seg_start;
@@ -605,6 +727,31 @@ pub struct SegmentFetch {
     pub bytes: Option<Vec<u8>>,
     /// Sources whose copy failed, with the reason.
     pub damaged: Vec<(String, String)>,
+    /// Sources that could not be read, with the reason. Their copy may be
+    /// good.
+    pub unreadable: Vec<(String, String)>,
     /// The count of sources without a copy.
     pub missing: usize,
+}
+
+impl SegmentFetch {
+    /// The bytes, or why there are none. A source that could not be read
+    /// comes first: the object is damaged or missing only when every source
+    /// answered.
+    pub fn into_bytes(self, object: &Id) -> Result<Vec<u8>> {
+        if let Some(bytes) = self.bytes {
+            return Ok(bytes);
+        }
+        Err(if let Some((source, why)) = self.unreadable.first() {
+            ArchiveError::access(format!(
+                "object {object} could not be read from {source} ({why}); run the same command again"
+            ))
+        } else if let Some((_, why)) = self.damaged.first() {
+            ArchiveError::auth(format!(
+                "object {object} fails authentication in every source: {why}"
+            ))
+        } else {
+            ArchiveError::missing(format!("object {object} is in no source"))
+        })
+    }
 }

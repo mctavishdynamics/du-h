@@ -27,6 +27,9 @@ pub struct Kit {
     pub archive_formats: Vec<u64>,
     pub location_hints: Vec<String>,
     pub created_at: u64,
+    /// The bootstrap record of the vault, so that the loss of that one
+    /// object does not cost the vault. Older kits have none.
+    pub bootstrap: Option<Vec<u8>>,
 }
 
 /// What a kit file shows before its key block is opened.
@@ -47,6 +50,10 @@ impl Kit {
             .list(6, self.archive_formats.iter().map(|v| v.to_be_bytes()))
             .list(7, self.location_hints.iter().map(|h| h.as_bytes()))
             .u64(8, self.created_at);
+        // Not critical: readers of older versions ignore it.
+        if let Some(record) = &self.bootstrap {
+            e.optional_field(9, record);
+        }
         Zeroizing::new(e.finish())
     }
 
@@ -58,7 +65,7 @@ impl Kit {
                 "kit format {format}; this reader reads kit format {KIT_FORMAT}"
             )));
         }
-        f.check_known(&[1, 2, 3, 4, 5, 6, 7, 8])?;
+        f.check_known(&[1, 2, 3, 4, 5, 6, 7, 8, 9])?;
         let identity = std::str::from_utf8(f.bytes(5)?)
             .map_err(|_| ArchiveError::malformed("kit identity is not text"))?;
         let archive_formats = f
@@ -87,6 +94,7 @@ impl Kit {
             archive_formats,
             location_hints,
             created_at: f.u64(8)?,
+            bootstrap: f.get(9).map(<[u8]>::to_vec),
         })
     }
 
@@ -240,6 +248,7 @@ mod tests {
             archive_formats: vec![1],
             location_hints: vec!["/srv/archive".into()],
             created_at: 1_766_275_200,
+            bootstrap: Some(vec![7; 300]),
         }
     }
 

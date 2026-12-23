@@ -15,7 +15,7 @@ use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine;
 use drive_archive::archive::Archive;
 use drive_archive::catalog::{Node, NodeKind, VersionEntry};
-use drive_archive::{Digest, ErrorKind, Id};
+use drive_archive::{Digest, Id};
 
 use crate::destnames::{self, Assigned, CollisionPolicy, FolderNames, Probe};
 use crate::outcome::{Outcome, Outcomes};
@@ -233,6 +233,9 @@ pub fn write_synced(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 
 /// A planned destination folder with its entries.
 struct PlannedFolder<'a> {
+    /// The folder is inside a restored folder of the trash: what was in
+    /// the trash before it comes along, at its place.
+    in_trash: bool,
     /// The written relative path of the folder.
     rel: Vec<String>,
     entries: Vec<(Item<'a>, Option<String>)>,
@@ -290,6 +293,7 @@ pub fn restore(o: &Opened, opts: &RestoreOptions) -> (RestoreReport, Outcomes) {
         let mut entries = Vec::new();
         push_file(start_node, opts, &mut entries, None);
         plan.push(PlannedFolder {
+            in_trash: false,
             rel: Vec::new(),
             entries,
         });
@@ -334,6 +338,7 @@ pub fn restore(o: &Opened, opts: &RestoreOptions) -> (RestoreReport, Outcomes) {
                 }
             }
             plan.push(PlannedFolder {
+                in_trash: true,
                 rel: vec![TRASH_FOLDER.to_string()],
                 entries,
             });
@@ -344,6 +349,7 @@ pub fn restore(o: &Opened, opts: &RestoreOptions) -> (RestoreReport, Outcomes) {
     let mut index = 0;
     while index < plan.len() {
         let folder_rel = plan[index].rel.clone();
+        let in_trash = plan[index].in_trash;
         let entries = std::mem::take(&mut plan[index].entries);
         index += 1;
         let dir = rel_path(&opts.output, &folder_rel);
@@ -459,7 +465,7 @@ pub fn restore(o: &Opened, opts: &RestoreOptions) -> (RestoreReport, Outcomes) {
                         node.id,
                         rel.clone(),
                         opts,
-                        origin.is_some(),
+                        in_trash,
                         &mut sub,
                         &mut report,
                         &mut out,
@@ -635,7 +641,11 @@ fn collect<'a>(
             NodeKind::File => push_file(n, opts, &mut entries, None),
         }
     }
-    plan.push(PlannedFolder { rel, entries });
+    plan.push(PlannedFolder {
+        in_trash: inside_trash,
+        rel,
+        entries,
+    });
 }
 
 fn rel_path(output: &Path, rel: &[String]) -> PathBuf {
@@ -693,13 +703,7 @@ fn write_file(
     let m = o
         .archive
         .manifest(&version.manifest_digest, &o.history, version.revision)
-        .map_err(|e| {
-            let outcome = match e.kind {
-                ErrorKind::Missing => Outcome::MissingObjects,
-                _ => Outcome::DamagedCiphertext,
-            };
-            fail(outcome, e.message)
-        })?;
+        .map_err(|e| fail(crate::manifest_outcome(e.kind), e.message))?;
     let vkey = o
         .archive
         .version_key(m, &o.keyring)
@@ -763,25 +767,16 @@ fn write_file(
         .enumerate()
         .skip(start)
     {
-        let fetch = o.archive.fetch_segment(seg);
-        let bytes = match fetch.bytes {
-            Some(b) => b,
-            None if fetch.damaged.is_empty() => {
-                return Err(fail(
-                    Outcome::MissingObjects,
-                    format!("segment {i} (object {}) is in no source", seg.object_id),
-                ))
-            }
-            None => {
-                return Err(fail(
-                    Outcome::DamagedCiphertext,
-                    format!(
-                        "segment {i} (object {}) fails authentication in every source: {}",
-                        seg.object_id, fetch.damaged[0].1
-                    ),
-                ))
-            }
-        };
+        let bytes = o
+            .archive
+            .fetch_segment(seg)
+            .into_bytes(&seg.object_id)
+            .map_err(|e| {
+                fail(
+                    crate::kind_outcome(e.kind),
+                    format!("segment {i}: {}", e.message),
+                )
+            })?;
         let plain = Archive::open_segment(&bytes, seg, s, &vkey).map_err(|e| {
             fail(
                 Outcome::DamagedCiphertext,

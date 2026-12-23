@@ -59,6 +59,15 @@ pub fn kind_outcome(kind: ErrorKind) -> Outcome {
         .0
 }
 
+/// The outcome of a manifest that cannot be used. One that breaks a rule is
+/// damaged for the reader: it is no question of the history.
+pub(crate) fn manifest_outcome(kind: ErrorKind) -> Outcome {
+    match kind {
+        ErrorKind::Invalid => Outcome::DamagedCiphertext,
+        other => kind_outcome(other),
+    }
+}
+
 /// Reads the kit from a file path. Key material is never accepted as
 /// command-line text or an environment variable.
 pub fn read_kit(path: &Path, passphrase_file: Option<&Path>) -> Result<Kit, (Outcome, String)> {
@@ -300,6 +309,26 @@ pub fn inspect(o: &Opened) {
     }
 }
 
+/// Says that the tree differs from what was written, after every command
+/// that shows or uses it.
+pub fn print_skipped_operations(o: &Opened, all: bool) {
+    const SHOWN: usize = 10;
+    let skipped = &o.catalog.anomalies;
+    match skipped.len() {
+        0 => return,
+        1 => println!("1 catalog operation breaks a rule and was skipped"),
+        n => println!("{n} catalog operations break a rule and were skipped"),
+    }
+    if !all {
+        for a in skipped.iter().take(SHOWN) {
+            println!("  {a}");
+        }
+        if skipped.len() > SHOWN {
+            println!("  inspect lists all of them");
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // list
 
@@ -447,9 +476,10 @@ pub fn verify(o: &mut Opened, path: Option<&str>, full: bool, include_system: bo
             return out;
         }
     };
-    let (mut ok_objects, mut missing, mut damaged, mut ok_versions) =
-        (0usize, 0usize, 0usize, 0usize);
+    let (mut ok_objects, mut missing, mut damaged, mut unreadable, mut ok_versions) =
+        (0usize, 0usize, 0usize, 0usize, 0usize);
     let mut damaged_copies: BTreeMap<String, usize> = BTreeMap::new();
+    let mut unreadable_copies: BTreeMap<String, usize> = BTreeMap::new();
     for (node, v) in &versions {
         let label = format!(
             "{} (revision {})",
@@ -462,7 +492,7 @@ pub fn verify(o: &mut Opened, path: Option<&str>, full: bool, include_system: bo
         {
             Ok(m) => m,
             Err(e) => {
-                out.add(kind_outcome(e.kind), format!("{label}: {}", e.message));
+                out.add(manifest_outcome(e.kind), format!("{label}: {}", e.message));
                 continue;
             }
         };
@@ -490,11 +520,14 @@ pub fn verify(o: &mut Opened, path: Option<&str>, full: bool, include_system: bo
             for (source, _) in &fetch.damaged {
                 *damaged_copies.entry(source.clone()).or_default() += 1;
             }
-            match fetch.bytes {
+            for (source, _) in &fetch.unreadable {
+                *unreadable_copies.entry(source.clone()).or_default() += 1;
+            }
+            match &fetch.bytes {
                 Some(bytes) => {
                     ok_objects += 1;
                     if full {
-                        match Archive::open_segment(&bytes, seg, s, &key) {
+                        match Archive::open_segment(bytes, seg, s, &key) {
                             Ok(plain) => {
                                 whole.update(&plain);
                             }
@@ -509,24 +542,15 @@ pub fn verify(o: &mut Opened, path: Option<&str>, full: bool, include_system: bo
                         }
                     }
                 }
-                None if fetch.damaged.is_empty() => {
-                    version_ok = false;
-                    missing += 1;
-                    out.add(
-                        Outcome::MissingObjects,
-                        format!("{label}: segment object {} is in no source", seg.object_id),
-                    );
-                }
                 None => {
                     version_ok = false;
-                    damaged += 1;
-                    out.add(
-                        Outcome::DamagedCiphertext,
-                        format!(
-                            "{label}: segment object {} fails authentication in every source: {}",
-                            seg.object_id, fetch.damaged[0].1
-                        ),
-                    );
+                    let e = fetch.into_bytes(&seg.object_id).expect_err("no bytes");
+                    match e.kind {
+                        ErrorKind::Access => unreadable += 1,
+                        ErrorKind::Missing => missing += 1,
+                        _ => damaged += 1,
+                    }
+                    out.add(kind_outcome(e.kind), format!("{label}: {}", e.message));
                 }
             }
         }
@@ -542,12 +566,15 @@ pub fn verify(o: &mut Opened, path: Option<&str>, full: bool, include_system: bo
         }
     }
     println!(
-        "verified {ok_versions} of {} versions; {ok_objects} objects authenticate, {missing} missing, {damaged} damaged{}",
+        "verified {ok_versions} of {} versions; {ok_objects} objects authenticate, {missing} missing, {damaged} damaged, {unreadable} unreadable{}",
         versions.len(),
         if full { "; every byte read and checked" } else { "" }
     );
     for (source, count) in damaged_copies {
         println!("  {count} damaged copies in {source}");
+    }
+    for (source, count) in unreadable_copies {
+        println!("  {count} copies in {source} could not be read");
     }
     out
 }

@@ -83,7 +83,7 @@ pub struct Opened {
 /// its findings as the error.
 pub fn open(kit: Kit, sources: Vec<Box<dyn Source>>, opts: &Options) -> Result<Opened, Findings> {
     let mut findings = Findings::default();
-    let archive = match Archive::load(sources, kit.vault_id, &kit.trust_anchor) {
+    let archive = match Archive::load_with_kit(sources, &kit) {
         Ok(a) => a,
         Err(f) => {
             let mut outs = Findings::default();
@@ -100,6 +100,14 @@ pub fn open(kit: Kit, sources: Vec<Box<dyn Source>>, opts: &Options) -> Result<O
         }
     };
     let pinned = archive.bootstrap.recovery_recipient.clone();
+    if let Some(e) = &archive.bootstrap_lost {
+        let finding = match finding_of(e.kind) {
+            // A bootstrap that the kit refuses is a damaged object here.
+            Finding::WrongKey => Finding::DamagedCiphertext,
+            f => f,
+        };
+        findings.add(finding, e.message.clone());
+    }
     for p in &archive.problems {
         if p.kind == ErrorKind::Unsupported {
             findings.add(
@@ -111,6 +119,15 @@ pub fn open(kit: Kit, sources: Vec<Box<dyn Source>>, opts: &Options) -> Result<O
             findings.add(
                 Finding::InsufficientAccess,
                 format!("{}: {}", p.source, p.message),
+            );
+        }
+        if p.lost {
+            findings.add(
+                Finding::DamagedCiphertext,
+                format!(
+                    "record {} is damaged in {} and no source holds a good copy: {}",
+                    p.key, p.source, p.message
+                ),
             );
         }
     }
