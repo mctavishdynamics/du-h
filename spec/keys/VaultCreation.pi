@@ -46,5 +46,9 @@ export anchor VaultCreation:
         - A browser can create a vault, but the client recommends the desktop
             for creation because the kit export and the reader test are more
             dependable there.
+        - The first revision creates the root and, inside the root, the reserved
+            system area, a folder named `.drive-system`. That folder and every
+            node inside it carry the system mark, by which a file list hides the
+            area and another device finds it.
         - The probe version is hidden from file lists, counts in no quota shown
             to the owner, and is kept for later recovery drills.

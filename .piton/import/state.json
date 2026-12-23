@@ -251,22 +251,11 @@
         "spec/archive/HeadCheckpoint.pi#HeadCheckpoint": {
           "places": [
             {
-              "path": "crates/drive-archive/src/model.rs",
-              "symbol": "Checkpoint"
-            },
-            {
-              "path": "crates/drive-archive/src/model.rs",
-              "symbol": "Checkpoint::open"
-            },
-            {
-              "path": "crates/drive-archive/src/freshness.rs"
-            },
-            {
-              "path": "crates/drive-archive/src/record.rs",
-              "symbol": "cosign"
+              "path": "crates/drive-client/src/session.rs",
+              "symbol": "Session::checkpoint"
             }
           ],
-          "ground": "crates/drive-archive/src/model.rs `Checkpoint` by the value of recordType"
+          "ground": "crates/drive-client/src/session.rs `Session::checkpoint` by the value of recordType"
         },
         "spec/archive/MediaSidecar.pi#MediaSidecar": {
           "places": [
@@ -737,15 +726,15 @@
         "spec/keys/RecoveryKit.pi#RecoveryKit": {
           "places": [
             {
-              "path": "readers/go/internal/reader/kit.go",
-              "symbol": "LoadKit"
+              "path": "crates/drive-client/src/session.rs",
+              "symbol": "Session::check_kit"
             },
             {
-              "path": "readers/go/internal/reader/kit.go",
-              "symbol": "parseKitBody"
+              "path": "crates/drive-client/src/session.rs",
+              "symbol": "Session::refresh_kit"
             }
           ],
-          "ground": "readers/go/internal/reader/kit.go `LoadKit` by the terms base64, block, body, cannot, case, checksum, damaged, decrypted, encoding, fails, identity, kit, know, knows, matched, mistyped, open, opens, passphrase, payload, protect, protected, protection, protects, raw, reading, reads, ready, recovered, unsupported, valid, wrong"
+          "ground": "crates/drive-client/src/session.rs `Session::check_kit` by the terms anchor, challenge, decrypted, encoding, identity, kit, open, opens, recipient, recovered, states, trust, wrong"
         }
       },
       "note": "",
@@ -1047,11 +1036,34 @@
         "archive-catalog",
         "recovery-kit"
       ],
-      "state": "check",
-      "seen": {},
-      "adopted": {},
+      "state": "adopted",
+      "seen": {
+        "crates/drive-archive/src/model.rs": "162c3adbf94091fb",
+        "crates/drive-client/src/session.rs": "fd8f2a11075dba97",
+        "crates/drive-client/src/state.rs": "132b88e3d55e2f1c",
+        "crates/drive-client/src/store.rs": "01ea0288747ed47d"
+      },
+      "adopted": {
+        "spec/keys/KeyRoles.pi#KeyRoles": {
+          "places": [
+            {
+              "path": "crates/drive-client/src/session.rs",
+              "symbol": "create_vault"
+            },
+            {
+              "path": "crates/drive-client/src/state.rs",
+              "symbol": "DeviceState::keys"
+            },
+            {
+              "path": "crates/drive-archive/src/model.rs",
+              "symbol": "RecipientKind"
+            }
+          ],
+          "ground": "crates/drive-client/src/session.rs `create_vault` by the terms anchor, authority, capabilities, creation, devices, envelope, envelopes, epoch, folder, formats, generates, grant, identity, manifest, operator, parent, recipient, revisions, secret, secrets, sign, signing, signs, trust, wraps"
+        }
+      },
       "note": "",
-      "omitted": "",
+      "omitted": "The texts stay out of the specification, as in the earlier areas: the wording of each diagnostic is the implementer's, such as the fork and rollback errors, the refusal of a name or a collision, and the wrong-key message of the sealed device state. The internal helpers and values stay out too: the helpers that split a vault path, resolve a live or trashed node, list the live children of a folder and make the reservation of a store without a service, with the zero reservation identifier; the field names and the serialization form of the device state, which is a local record of one device; the in-memory store of the browser and the tests; and the text and the name of the probe version, which only the client reads back. The number of attempts of a retry on a stale head, and the code that drives it, belong to the blocks of the views and the daemon. The transfer rules of ClientCore, the first revision of VaultCreation, the fork handling of HistoryVerification, the snapshot of q4, the replay of q6 and the grant check of q5 stay open in their questions.",
       "covered": [
         "spec/client/ClientCore.pi#ClientCore",
         "spec/keys/VaultCreation.pi#VaultCreation",
@@ -3183,6 +3195,82 @@
       ],
       "difference": true,
       "at": "2026-12-23T20:35:55Z",
+      "fix": false,
+      "fixed": ""
+    },
+    {
+      "id": "q19",
+      "area": "client-core-session",
+      "text": "An unresolved fork in the clients. HistoryVerification.rules says that clients stop automatic advancement and show both branches until an owner resolves it through HistoryContinuation, and HistoryContinuation.fork says the owner resolves a fork with a continuation on the branch it keeps. The client core refuses to open a vault at an unresolved fork, so no client lists the branches and none can sign a continuation: the desktop daemon keeps the error as a status warning and the web application shows it as a security warning banner. The only code that builds a revision with a continuation is the fixture helper Session::commit_on, and a normal write always passes none. Options: The declaration is right: a client opens a vault at an unresolved fork, lists both branches with their heads, and lets an owner device sign a continuation that abandons one. The client core and the clients gain this.; The code is right: an unresolved fork stops every client with a security warning, and the owner resolves the fork on an owner device outside the clients. HistoryVerification and HistoryContinuation state that rule.",
+      "evidence": "crates/drive-client/src/session.rs:240 Session::open_after refuses an unresolved fork; crates/drive-client/src/session.rs:380 Session::commit_on and 471 Session::sign_revision take a continuation for fixtures only; crates/drive-daemon/src/daemon.rs:309 the daemon keeps the fork error as a warning; web/app/src/ui/store.ts:80 the web application shows it as a security warning; spec/publication/HistoryVerification.pi:32; spec/publication/HistoryContinuation.pi:34",
+      "options": [
+        "The declaration is right: a client opens a vault at an unresolved fork, lists both branches with their heads, and lets an owner device sign a continuation that abandons one. The client core and the clients gain this.",
+        "The code is right: an unresolved fork stops every client with a security warning, and the owner resolves the fork on an owner device outside the clients. HistoryVerification and HistoryContinuation state that rule."
+      ],
+      "answer": null,
+      "weight": "defect",
+      "declarations": [
+        "HistoryVerification"
+      ],
+      "difference": true,
+      "at": "2026-12-23T20:41:04Z",
+      "fix": false,
+      "fixed": ""
+    },
+    {
+      "id": "q20",
+      "area": "client-core-session",
+      "text": "The transfer rules in the shared client core. ClientCore.implements says the shared library implements the scheduling and reconciliation rules of UploadContract and DownloadContract, with platform input and output supplied by each client. The shared core holds the format, history verification, catalog rules, name validation and the upload staging, sealing and manifest building. Upload scheduling and the reconciliation after a restart are in the desktop daemon: its scheduler, its SQLite journal and its upload loop. The whole download path is there too. The browser seals and signs each segment and the page sends it. Options: The declaration is right: the shared core gains the scheduling and reconciliation rules of both contracts, so that the desktop daemon and the browser use one implementation.; The code is right: the shared core implements the planning, sealing and manifest building that both clients share, while the desktop daemon implements the scheduling, the journal and the download path. ClientCore.implements states that split, and TransferScheduling owns the scheduling rules.",
+      "evidence": "crates/drive-client/src/lib.rs:8 the modules of the shared core; crates/drive-client/src/stage.rs:59 plan_listing and 410 upload_plan; crates/drive-daemon/src/schedule.rs:92 Line the scheduler; crates/drive-daemon/src/journal.rs:196 Journal::after_restart; crates/drive-daemon/src/daemon.rs:1554 upload reconciliation and 1905 run_download; crates/drive-web/src/connected.rs:451 the browser seals a segment and the page sends it; spec/client/ClientCore.pi:12; spec/transfer/TransferScheduling.pi:3",
+      "options": [
+        "The declaration is right: the shared core gains the scheduling and reconciliation rules of both contracts, so that the desktop daemon and the browser use one implementation.",
+        "The code is right: the shared core implements the planning, sealing and manifest building that both clients share, while the desktop daemon implements the scheduling, the journal and the download path. ClientCore.implements states that split, and TransferScheduling owns the scheduling rules."
+      ],
+      "answer": null,
+      "weight": "choice",
+      "declarations": [
+        "ClientCore"
+      ],
+      "difference": true,
+      "at": "2026-12-23T20:41:07Z",
+      "fix": false,
+      "fixed": ""
+    },
+    {
+      "id": "q21",
+      "area": "client-core-session",
+      "text": "What the first revision records. VaultCreation.steps says the first catalog revision records the trust anchor, the recovery recipient, the first owner device grant and the storage roots. In the code and in BootstrapRecord, the bootstrap binds the vault identifier, the trust anchor and the first recovery recipient with its epoch. The first revision carries the recovery pin of that recipient for its epoch, the first device grant, the catalog key envelopes that wrap the catalog key for the scope access key and for the recovery recipient, the storage root, and the two operations that create the root and the reserved system area. A revision carries no trust anchor and no recovery recipient key. Options: The code is right: the bootstrap record binds the trust anchor and the first recovery recipient, and the first revision carries the recovery pin, the grant, the catalog key envelopes, the storage root and the two creation operations. VaultCreation.steps says that.; The declaration is right: the first revision also records the trust anchor and the recovery recipient, and BootstrapRecord and the code gain them.",
+      "evidence": "crates/drive-client/src/session.rs:50 Bootstrap; 64 Grant; 77 authority; 88 catalog_keys; 110 the root and system operations; 116 RevisionBody with the storage root; spec/archive/BootstrapRecord.pi:9; spec/keys/VaultCreation.pi:16",
+      "options": [
+        "The code is right: the bootstrap record binds the trust anchor and the first recovery recipient, and the first revision carries the recovery pin, the grant, the catalog key envelopes, the storage root and the two creation operations. VaultCreation.steps says that.",
+        "The declaration is right: the first revision also records the trust anchor and the recovery recipient, and BootstrapRecord and the code gain them."
+      ],
+      "answer": null,
+      "weight": "defect",
+      "declarations": [
+        "VaultCreation"
+      ],
+      "difference": true,
+      "at": "2026-12-23T20:41:09Z",
+      "fix": false,
+      "fixed": ""
+    },
+    {
+      "id": "q22",
+      "area": "client-core-session",
+      "text": "Where the desktop keeps its last verified head. HistoryVerification.clientState says the desktop keeps the trust anchor and the last verified head in its journal. In the code the desktop keeps them in the sealed device state file of the keystore, together with the device's keys, the vault and device identifiers, the epochs, the recovery recipient and the creation status; the transfer journal holds no head. The browser keeps them in the sealed state in browser storage and, beside it, a copy encrypted for the device. Options: The code is right: HistoryVerification.clientState says that a client keeps the trust anchor and the last verified head in its sealed device state with its keys, that the desktop keeps that state in its keystore file, and that a browser keeps a copy encrypted for the device beside the sealed state.; The declaration is right: the desktop keeps the head in its journal, and the daemon's journal gains that record.",
+      "evidence": "crates/drive-client/src/state.rs:26 DeviceState; crates/drive-client/src/session.rs:291 Session::remember_head; crates/drive-daemon/src/daemon.rs:341 Daemon::save_state writes the state into the keystore file; crates/drive-web/src/connected.rs:410 sealHead; spec/publication/HistoryVerification.pi:11; spec/keys/LockAndUnlock.pi:37; spec/transfer/TransferJournal.pi:18",
+      "options": [
+        "The code is right: HistoryVerification.clientState says that a client keeps the trust anchor and the last verified head in its sealed device state with its keys, that the desktop keeps that state in its keystore file, and that a browser keeps a copy encrypted for the device beside the sealed state.",
+        "The declaration is right: the desktop keeps the head in its journal, and the daemon's journal gains that record."
+      ],
+      "answer": null,
+      "weight": "choice",
+      "declarations": [
+        "HistoryVerification"
+      ],
+      "difference": true,
+      "at": "2026-12-23T20:41:11Z",
       "fix": false,
       "fixed": ""
     }
