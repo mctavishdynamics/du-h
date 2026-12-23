@@ -3,11 +3,23 @@
 import * as dialog from "@zag-js/dialog";
 import * as menu from "@zag-js/menu";
 import { normalizeProps, useMachine } from "@zag-js/solid";
-import { createMemo, createUniqueId, For, Show, type JSX, type ParentProps } from "solid-js";
+import { createMemo, createSignal, createUniqueId, For, Show, type JSX, type ParentProps } from "solid-js";
 import { Portal } from "solid-js/web";
 import type { Entry } from "../core/types";
 import { checked, coverage, previewed } from "./store";
 import { when } from "./format";
+
+/** Follows a media query. */
+function media(query: string) {
+  const m = matchMedia(query);
+  const [on, setOn] = createSignal(m.matches);
+  m.addEventListener("change", () => setOn(m.matches));
+  return on;
+}
+/** A finger points: no hover, no second button. */
+export const coarse = media("(pointer: coarse)");
+/** Where the theme makes every control 44 px high; the same query. */
+export const roomy = media("(max-width: 760px), (pointer: coarse)");
 
 const PATHS: Record<string, string> = {
   folder: "M1.8 4.2c0-.7.5-1.2 1.2-1.2h3l1.6 1.8H13c.7 0 1.2.5 1.2 1.2v6c0 .7-.5 1.2-1.2 1.2H3c-.7 0-1.2-.5-1.2-1.2z",
@@ -119,8 +131,11 @@ export function Menu(p: {
     id: createUniqueId(),
     "aria-label": p.label,
     defaultOpen: !!p.at,
-    anchorPoint: p.at ?? undefined,
-    positioning: { placement: "bottom-end" as const, strategy: "fixed" as const },
+    // The point goes in as the rectangle to stand beside: a menu that starts
+    // open does not read `anchorPoint`, and would open outside the window.
+    positioning: p.at
+      ? { placement: "bottom-start" as const, strategy: "fixed" as const, getAnchorRect: () => ({ ...p.at!, width: 0, height: 0 }) }
+      : { placement: "bottom-end" as const, strategy: "fixed" as const },
     onSelect: (d: { value: string }) => p.onSelect(d.value),
     onOpenChange: (d: { open: boolean }) => !d.open && p.onClose?.(),
   }));
@@ -187,13 +202,13 @@ export function evidence(e: Entry): Flag[] {
       id: "stored",
       label: "Stored",
       mark: "filled",
-      text: "The service holds every segment, each with a receipt for its length and digest.",
+      text: "The service holds every part of the file and confirmed the length and checksum of each.",
     },
     {
       id: "committed",
       label: "Catalog committed",
       mark: "filled",
-      text: `Revision ${e.revision} of the signed history names this version; this browser verified it.`,
+      text: `The signed history of the vault lists this version, at revision ${e.revision}; this browser checked it.`,
     },
     {
       id: "recoverable",
@@ -201,7 +216,7 @@ export function evidence(e: Entry): Flag[] {
       mark: "hollow",
       text: confirmed
         ? `This browser cannot check storage by itself. The service reports that a desktop confirmed ${confirmed.target} up to revision ${confirmed.number}, ${when(confirmed.at * 1000)}.`
-        : "This browser cannot check storage by itself, and no desktop has confirmed an independent read path that covers this version.",
+        : "A browser cannot check the storage without the service, and no desktop app has done so for this version yet.",
     },
     {
       id: "verified",
@@ -218,7 +233,7 @@ export function evidence(e: Entry): Flag[] {
       label: "Backed up",
       mark: copies.length && lagging.length === copies.length ? "pending" : "hollow",
       text: !copies.length
-        ? "No second storage target is configured."
+        ? "There is no second storage place."
         : covered.length
           ? `The service reports a copy at ${covered.map((t) => t.targetId).join(", ")}. That is its own statement until a desktop checks the copy.`
           : `Copying to ${lagging.map((t) => t.targetId).join(", ")}: ${lagging[0].lag} ${lagging[0].lag === 1 ? "revision" : "revisions"} behind.`,

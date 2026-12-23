@@ -225,6 +225,7 @@ fn a_new_computer_sets_up_and_moves_files_through_the_window() {
             .as_array()
             .is_some_and(|p| p.len() == 1)
     });
+    until("the code", || b.cli(&["status"])["pairingCode"].is_string());
     std::thread::sleep(Duration::from_secs(1));
     b.v.picture("27-code");
     let code = b.cli(&["status"])["pairingCode"]

@@ -15,7 +15,11 @@ export anchor FirstLaunch extends Surface:
             client shows its certificate status and protocol version.
         - Sign in through the identity provider, in the system browser on the
             desktop.
-        - The owner chooses to create a vault or to join an existing one.
+        - The first page says in one sentence what the product is.
+        - The owner chooses to create a vault or to join an existing one. The
+            suggested choice is to create while the account has no vault, and to
+            join when it has one.
+        - Creating asks for the name of the vault and proposes one.
         - What the operator sees: one screen that summarizes
             @{ObservableMetadata} in plain words, including that sizes, timing
             and network addresses are visible and names and content are not.

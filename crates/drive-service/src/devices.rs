@@ -85,9 +85,14 @@ pub async fn create_pairing(
                 .bind(&account.key)
                 .fetch_all(&state.db)
                 .await?;
-            if rows.len() != 1 {
+            if rows.is_empty() {
                 return Err(Problem::bad_request(
-                    "the account has no single vault; name the vault",
+                    "this account has no vault yet; create one first",
+                ));
+            }
+            if rows.len() > 1 {
+                return Err(Problem::bad_request(
+                    "this account has several vaults; name the vault",
                 ));
             }
             parse_id(&hex::encode(rows[0].get::<Vec<u8>, _>(0)))?

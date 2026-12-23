@@ -9,7 +9,7 @@ import * as streams from "../core/streams";
 import type { Collision, Entry, Facts, Folder, Job, Vault } from "../core/types";
 import { plain } from "./format";
 
-export type Phase = "loading" | "unreachable" | "signin" | "setup" | "unlock" | "open";
+export type Phase = "loading" | "unreachable" | "signin" | "setup" | "unlock" | "kit" | "open";
 export type View = "files" | "transfers" | "trash" | "devices" | "storage" | "settings";
 
 export interface Target {
@@ -51,6 +51,10 @@ export const [previewed, setPreviewed] = createStore<Record<string, boolean>>({}
 export const [toast, setToast] = createSignal<{ text: string; undo?: () => void } | null>(null);
 /** Bytes per second that uploads may use; 0 is no limit. */
 export const [limit, setLimit] = createSignal(0);
+/** How many vaults the account had when this page connected. */
+export const [vaults, setVaults] = createSignal(0);
+/** Whether this browser still holds the kit, because it is not tested. */
+export const [kitKept, setKitKept] = createSignal(false);
 /** Counts changes of the vault, for surfaces that load by themselves. */
 export const [epoch, setEpoch] = createSignal(0);
 
@@ -105,7 +109,8 @@ let csrf = "";
 async function connect(): Promise<boolean> {
   const proof = await auth.session();
   if (!proof) return false;
-  csrf = proof;
+  csrf = proof.csrf;
+  setVaults(proof.vaults);
   await core.call("connect", { base: location.origin, csrf });
   setExpired(false);
   return true;
@@ -141,12 +146,19 @@ export async function signOut() {
 
 // -- the device ----------------------------------------------------------------------
 
+/** The kit goes with the device until its test, and is gone after it. */
+async function untested() {
+  const { kit } = (await core.call("sealKit")) as { kit: string | null };
+  setKitKept(!!kit);
+  return { kit: kit ?? undefined };
+}
+
 /** Keeps the device in this browser, sealed with the passphrase. */
 export async function keepDevice(passphrase: string) {
   const v = (await core.call("vault")) as Vault;
   const { state } = await core.call("sealState", { passphrase });
   const mark = (await core.callWith("sealHead")).data;
-  await device.put({ vaultId: v.vaultId, label: v.label, state, mark });
+  await device.put({ vaultId: v.vaultId, label: v.label, state, mark, ...(await untested()) });
 }
 
 /** Moves the rollback mark forward with the verified head, and keeps the
@@ -155,13 +167,16 @@ export async function keepMark() {
   const d = await device.get();
   if (!d) return;
   const mark = (await core.callWith("sealHead")).data;
-  await device.put({ ...d, mark });
+  await device.put({ ...d, mark, ...(await untested()) });
 }
 
 export async function unlock(passphrase: string) {
   const d = (await device.get()) as Device;
-  await core.callWith("openVault", { state: d.state, passphrase }, d.mark);
-  await enter();
+  await core.callWith("openVault", { state: d.state, passphrase, ...(d.kit ? { kit: d.kit } : {}) }, d.mark);
+  const { recovery } = (await core.call("vault")) as Vault;
+  // Setup ended before a kit was saved: it goes on there, once.
+  if (d.kit && recovery === "created") setPhase("kit");
+  else await enter();
 }
 
 export async function enter() {

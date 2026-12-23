@@ -5,7 +5,7 @@ import type { Job } from "../core/types";
 import { Dialog, Icon, IconButton, State } from "./parts";
 import {
   active, attempt, change, clearFinished, core, coverage, dropSaved, epoch, forgetDevice, interrupted, jobs,
-  keepDevice, limit, limitUploads, loadCoverage, offline, openFolder, resumeSaved, say, setEpoch, signOut, vault,
+  keepDevice, keepMark, kitKept, limit, limitUploads, loadCoverage, offline, openFolder, resumeSaved, say, setEpoch, signOut, vault,
   type Target,
 } from "./store";
 import { left, plain, plural, save, size, when } from "./format";
@@ -15,12 +15,12 @@ function Page(p: ParentProps<{ title: string; onMenu: () => void; actions?: any 
     <>
       <div class="bar">
         <IconButton class="menubtn" icon="menu" label="Vault menu" onClick={p.onMenu} />
-        <h2 class="grow">{p.title}</h2>
+        <h1 class="grow">{p.title}</h1>
         {p.actions}
       </div>
-      <main class="content">
+      <div class="content">
         <div class="page">{p.children}</div>
-      </main>
+      </div>
     </>
   );
 }
@@ -111,7 +111,7 @@ export function Transfers(p: { onMenu: () => void }) {
     }>
       <Show when={interrupted().length}>
         <section class="section">
-          <h3>Interrupted when this page closed</h3>
+          <h2>Interrupted when this page closed</h2>
           <p class="dim">Choose the same file again. Its confirmed parts are checked and not sent twice.</p>
           <ul class="table">
             <For each={interrupted()}>
@@ -264,7 +264,7 @@ export function Devices(p: { onMenu: () => void }) {
     <Page title="Devices" onMenu={p.onMenu}>
       <Show when={asks.latest?.length}>
         <section class="section">
-          <h3>Waiting for your approval</h3>
+          <h2>Waiting for your approval</h2>
           <ul class="table">
             <For each={asks.latest}>
               {(a) => (
@@ -279,7 +279,7 @@ export function Devices(p: { onMenu: () => void }) {
         </section>
       </Show>
       <section class="section">
-        <h3>{vault()?.owner ? "Devices of this vault" : "This device"}</h3>
+        <h2>{vault()?.owner ? "Devices of this vault" : "This device"}</h2>
         <Show when={!rows.error} fallback={<><p class="error">{plain(rows.error)}</p><button class="btn" onClick={() => void refetch()}>Try again</button></>}>
           <ul class="table">
             <For each={current()}>
@@ -296,7 +296,7 @@ export function Devices(p: { onMenu: () => void }) {
       </section>
       <Show when={gone().length}>
         <section class="section">
-          <h3>Removed</h3>
+          <h2>Removed</h2>
           <ul class="table"><For each={gone()}>{(d) => <li class="line dim">{d.label ?? d.device.slice(0, 8)}</li>}</For></ul>
         </section>
       </Show>
@@ -344,7 +344,7 @@ export function Storage(p: { onMenu: () => void }) {
   return (
     <Page title="Storage and copies" onMenu={p.onMenu}>
       <section class="section">
-        <h3>Where the vault is stored</h3>
+        <h2>Where the vault is stored</h2>
         <ul class="table">
           <For each={coverage()?.targets}>
             {(t) => (
@@ -371,7 +371,7 @@ export function Storage(p: { onMenu: () => void }) {
         <p class="dim">A browser cannot read the storage without the service. The desktop client can check each copy through its own access.</p>
       </section>
       <section class="section">
-        <h3>Deletion plans</h3>
+        <h2>Deletion plans</h2>
         <p class="dim">Purged data is deleted only through a plan that an owner device signed, after a waiting period. The desktop client makes the plans.</p>
         <Show when={plans.latest?.halted}>
           <p class="stalled">{plans.latest.halted}. Cancel the plan to let deletion go on.</p>
@@ -401,22 +401,32 @@ export function Storage(p: { onMenu: () => void }) {
 // -- settings ------------------------------------------------------------------------------------------
 
 const KIT: Record<string, string> = {
-  created: "No kit was saved. If you lose this browser, the files are lost.",
+  created: "No kit was saved. If you lose this browser and have no other device, the files are lost.",
   "kit-exported": "A kit was saved but never tested.",
-  "recovery-ready": "The kit was reopened and restored a probe file from storage.",
+  "recovery-ready": "The kit was reopened and restored a test file from storage.",
 };
 
 export function Settings(p: { onMenu: () => void }) {
   const [name, setName] = createSignal(vault()?.name ?? "");
   const [pass, setPass] = createSignal("");
+  const [again, setAgain] = createSignal("");
   const [error, setError] = createSignal("");
   const [note, setNote] = createSignal("");
+  const untested = () => vault()?.recovery !== "recovery-ready";
+  const saveKit = () =>
+    attempt(async () => {
+      const k = await core.call("exportKit", kitPass() ? { passphrase: kitPass() } : {});
+      save(`drive-recovery-kit-${vault()!.vaultId.slice(0, 8)}.txt`, k.text);
+      await keepMark();
+      await change("refresh", {});
+      setNote("The kit was saved. Now test it: choose the file below.");
+    });
   const [kitPass, setKitPass] = createSignal("");
   const [removing, setRemoving] = createSignal(false);
   const test = async (file: File | undefined) => {
     if (!file) return;
     setError("");
-    setNote("Restoring the probe with the kit");
+    setNote("Restoring a test file with the kit");
     try {
       await core.call("verifyKit", { kit: await file.text(), ...(kitPass() ? { passphrase: kitPass() } : {}) });
       setNote("The kit works.");
@@ -446,7 +456,7 @@ export function Settings(p: { onMenu: () => void }) {
     <Page title="Settings" onMenu={p.onMenu}>
       <Show when={vault()?.owner}>
         <section class="section">
-          <h3>Vault</h3>
+          <h2>Vault</h2>
           <form class="actions" onSubmit={async (e) => {
             e.preventDefault();
             await attempt(async () => { await change("nameVault", { name: name() }); say("The vault has its new name on every device."); });
@@ -459,12 +469,21 @@ export function Settings(p: { onMenu: () => void }) {
         </section>
       </Show>
       <section class="section">
-        <h3>Recovery</h3>
+        <h2>Recovery</h2>
         <Show when={vault()?.owner} fallback={<p class="dim">The owner device keeps the recovery kit of this vault.</p>}>
           <p>{KIT[vault()!.recovery]}</p>
+          <Show when={untested() && !kitKept()}>
+            <p class="error">
+              This browser no longer holds the kit, and this version cannot make another. If you have the saved file, test
+              it below. If not, create a new vault, move your files there and save its kit.
+            </p>
+          </Show>
           <label class="field">Kit passphrase, if the kit has one
             <input class="input" type="password" autocomplete="off" value={kitPass()} onInput={(e) => setKitPass(e.currentTarget.value)} />
           </label>
+          <Show when={untested() && kitKept()}>
+            <div><button class="btn primary" disabled={!!kitPass() && kitPass().length < 8} onClick={() => void saveKit()}>Save the kit</button></div>
+          </Show>
           <label class="field">Test a saved kit
             <input class="input" type="file" accept=".txt,text/plain" onChange={(e) => void test(e.currentTarget.files?.[0])} />
           </label>
@@ -478,22 +497,26 @@ export function Settings(p: { onMenu: () => void }) {
         </Show>
       </section>
       <section class="section">
-        <h3>Unlock</h3>
+        <h2>Unlock</h2>
         <form class="section" onSubmit={async (e) => {
           e.preventDefault();
           if (pass().length < 10) return void say("Use at least 10 characters.");
-          await attempt(async () => { await keepDevice(pass()); setPass(""); say("The unlock passphrase is changed."); });
+          if (pass() !== again()) return void say("The two entries differ.");
+          await attempt(async () => { await keepDevice(pass()); setPass(""); setAgain(""); say("The unlock passphrase is changed."); });
         }}>
           <label class="field">New unlock passphrase
             <input class="input" type="password" autocomplete="new-password" value={pass()} onInput={(e) => setPass(e.currentTarget.value)} />
           </label>
-          <div><button class="btn" disabled={!pass()}>Change it</button></div>
+          <label class="field">Repeat the new passphrase
+            <input class="input" type="password" autocomplete="new-password" value={again()} onInput={(e) => setAgain(e.currentTarget.value)} />
+          </label>
+          <div><button class="btn" disabled={!pass() || !again()}>Change it</button></div>
         </form>
         <p class="dim">The vault locks when you choose Lock or close the tab.</p>
         <div class="actions"><button class="btn" onClick={() => void signOut()}>Sign out of the account</button><button class="btn danger" onClick={() => setRemoving(true)}>Remove this device from the browser</button></div>
       </section>
       <section class="section">
-        <h3>About</h3>
+        <h2>About</h2>
         <dl class="facts">
           <dt>Vault</dt><dd class="mono">{vault()?.vaultId}</dd>
           <dt>This device</dt><dd>{vault()?.label}</dd>

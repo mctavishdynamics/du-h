@@ -91,6 +91,13 @@ export anchor InteractionModel:
         The secondary mouse button opens the actions of the selection where the
         pointer is. The same actions are behind one visible control, so nothing
         is only in the context menu.
+    touch:
+        - On a narrow window or a coarse pointer every control is at least 44
+            pixels high.
+        - One tap opens an item. Each row has a visible control for its actions,
+            because a finger has no secondary button and no hover.
+        - The sidebar over the content closes on a tap beside it, on Escape and
+            after a choice.
     surfaceStates:
         loading: Skeleton rows in the layout of the content, never a blank view.
         empty: One sentence saying why it is empty and the action that fills it.

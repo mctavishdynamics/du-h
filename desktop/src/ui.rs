@@ -293,6 +293,11 @@ pub fn text<'a>(v: &'a Value, key: &str) -> &'a str {
 /// The first letter in upper case, as a sentence.
 pub fn sentence(s: &str) -> String {
     let s = s.strip_prefix("the service refused: ").unwrap_or(s);
+    // "the service: badRequest: why" is for programs up to the reason.
+    let s = s.strip_prefix("the service: ").map_or(s, |r| match r.split_once(": ") {
+        Some((code, why)) if code.chars().all(char::is_alphanumeric) => why,
+        _ => r,
+    });
     let mut c = s.chars();
     c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
 }

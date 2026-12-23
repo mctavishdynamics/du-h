@@ -31,14 +31,14 @@
   --on-accent: light-dark(#ffffff, #121211);
   /* Evidence and problems: the light values, lifted on dark surfaces to
      keep the contrast of the theme. */
-  --pending: light-dark(#9a6414, #e0a44a);
+  --pending: light-dark(#80510e, #e0a44a);
   --stored: light-dark(#6b7280, #a0a7b4);
   --committed: light-dark(#2f5bd3, #7a9bf0);
   --recoverable: light-dark(#0b7577, #3dbcbe);
   --verified: light-dark(#2e7d32, #6cc070);
   --backed-up: light-dark(#4e6e2e, #9dc270);
   --preview: light-dark(#7c6bb0, #ab9bdc);
-  --failure: light-dark(#c62828, #f1807c);
+  --failure: light-dark(#b71c1c, #f1807c);
   --warning: light-dark(#8e24aa, #d58be6);
   --hover: color-mix(in srgb, var(--text) 5%, transparent);
   --press: color-mix(in srgb, var(--text) 10%, transparent);
@@ -58,6 +58,8 @@ body {
 }
 h1 { font-size: 1.54rem; font-weight: 600; margin: 0 0 8px; letter-spacing: -0.01em; }
 h2 { font-size: 1.154rem; font-weight: 600; margin: 0; }
+.bar h1 { font-size: 1.154rem; margin: 0; letter-spacing: 0; }
+.section > h2 { font-size: 1rem; }
 h3 { font-size: 1rem; font-weight: 600; margin: 0; }
 p { margin: 0; }
 ul { margin: 0; padding: 0; list-style: none; }
@@ -228,7 +230,7 @@ svg.i { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor;
 .code { font: 600 1.7rem/1.5 "JetBrains Mono", monospace; letter-spacing: 0.04em; text-align: center; padding: 14px; border-radius: var(--radius); background: var(--sunken); user-select: all; }
 .toast { position: fixed; left: 50%; bottom: 20px; translate: -50% 0; z-index: 40; max-width: min(560px, calc(100% - 32px)); padding: 9px 14px; display: flex; gap: 12px; align-items: center; background: var(--text); color: var(--background); border-radius: var(--radius); box-shadow: var(--shadow); }
 
-.menubtn { display: none; }
+.menubtn, .shade { display: none; }
 @media (max-width: 1000px) {
   .panel { position: fixed; inset: 0 0 0 auto; width: min(360px, 100%); z-index: 10; box-shadow: var(--shadow); }
 }
@@ -237,14 +239,31 @@ svg.i { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor;
   .sidebar { position: fixed; inset: 0 auto 0 0; width: 260px; z-index: 12; display: none; box-shadow: var(--shadow); }
   .sidebar.open { display: flex; }
   .menubtn { display: inline-flex; }
-  .cols { --cols: minmax(0, 1fr) 84px 74px; }
+  .shade { display: block; position: fixed; inset: 0; z-index: 11; background: rgb(0 0 0 / 38%); }
+  .cols { --cols: minmax(0, 1fr) 84px 64px; gap: 8px; }
   .cols .when { display: none; }
   .bar { flex-wrap: wrap; padding: 6px 8px; }
-  .crumbs { flex-basis: 55%; }
-  .search { width: 100%; order: 9; }
+  .crumbs { flex: 1 1 90px; }
+  /* The search begins the second line, with the two view buttons. */
+  .tools .search { flex: 1 0 60%; width: auto; order: 8; }
+  .tools .search ~ .btn { order: 9; }
   .label-wide { display: none; }
   .job { grid-template-columns: 16px minmax(0, 1fr) auto; }
   .job .progress, .job .speed { display: none; }
+}
+/* Fingers: every control is 44 px high. */
+@media (max-width: 760px), (pointer: coarse) {
+  .btn, .line .btn, .input, .btn.low, .nav, .menu [role="menuitem"], .bar .crumbs button, .head button { min-height: 44px; }
+  .btn.icon { width: 44px; }
+  .twist { width: 28px; height: 44px; }
+  .check { min-height: 44px; }
+  .check input { width: 20px; height: 20px; }
+  .see li { grid-template-columns: 74px 1fr; }
+  .bar { min-height: 56px; }
+}
+@media (pointer: coarse) {
+  .cols { grid-template-columns: var(--cols) 44px; }
+  .tile .name .strip { display: none; }
 }
 @media (prefers-reduced-motion: reduce) {
   * { transition: none !important; animation: none !important; }

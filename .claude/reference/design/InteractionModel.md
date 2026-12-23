@@ -54,6 +54,12 @@ A file with an active or stalled transfer shows its state of [TransferStates](..
 
 The secondary mouse button opens the actions of the selection where the pointer is. The same actions are behind one visible control, so nothing is only in the context menu.
 
+## Touch
+
+- On a narrow window or a coarse pointer every control is at least 44 pixels high.
+- One tap opens an item. Each row has a visible control for its actions, because a finger has no secondary button and no hover.
+- The sidebar over the content closes on a tap beside it, on Escape and after a choice.
+
 ## Surface States
 
 ```

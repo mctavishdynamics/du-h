@@ -18,7 +18,7 @@ How the first client creates a vault locally and proves that it can be recovered
 
 ```
 creating: Keys exist only in memory. Closing the client discards the vault.
-created: The first revision is accepted. The vault works; recovery is not ready.
+created: The first revision is accepted. The vault works; recovery is not ready. Until the kit is tested, the device keeps it sealed with its own keys, so that a closed window or page never leaves a vault that can have no kit. The next unlock leads back to saving it.
 kitExported: The owner exported a kit; it has not been reopened.
 recoveryReady: The reopened kit passed the challenge and the reader round trip.
 ```

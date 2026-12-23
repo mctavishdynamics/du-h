@@ -3,7 +3,7 @@
 
 import { createEffect, createMemo, createSignal, For, on, onCleanup, onMount, Show } from "solid-js";
 import type { Collision, Entry } from "../core/types";
-import { evidence, Icon, IconButton, Menu, State, Strip, worst, Dialog, type Choice } from "./parts";
+import { coarse, evidence, Icon, IconButton, Menu, State, roomy, Strip, worst, Dialog, type Choice } from "./parts";
 import { Panel, Versions } from "./Panel";
 import {
   attempt, change, core, download, edit, edited, enqueue, epoch, facts, folder, folderError, folderId, jobs, key, loadFolder,
@@ -305,7 +305,7 @@ export function Files(p: { onMenu: () => void }) {
   }));
 
   // -- the window of rows ------------------------------------------------------
-  const rowPx = () => parseFloat(getComputedStyle(document.documentElement).fontSize) * 2 * (32 / 26);
+  const rowPx = () => (roomy() ? 44 : 0) || parseFloat(getComputedStyle(document.documentElement).fontSize) * 2 * (32 / 26);
   const [row, setRow] = createSignal(32);
   const TILE = { w: 176, h: 184 };
   const across = () => (grid() ? Math.max(1, Math.floor((box().w - 16) / TILE.w)) : 1);
@@ -612,7 +612,10 @@ export function Files(p: { onMenu: () => void }) {
     "aria-posinset": i + 1,
     "aria-setsize": entries().length,
     draggable: writable(),
-    onClick: (x: MouseEvent) => click(x, i),
+    onClick: (x: MouseEvent) => {
+      click(x, i);
+      if (coarse()) open(e);
+    },
     onDblClick: () => open(e),
     onContextMenu: (x: MouseEvent) => {
       x.preventDefault();
@@ -640,6 +643,24 @@ export function Files(p: { onMenu: () => void }) {
     },
   });
 
+  /** The actions of one row for a finger, which has no second button. */
+  const More = (m: { entry: Entry; index: number }) => (
+    <Show when={coarse()}>
+      <button class="btn quiet icon more" tabindex="-1" aria-label={`Actions for ${m.entry.name}`} onDblClick={(x) => x.stopPropagation()}
+        onClick={(x) => {
+          x.stopPropagation();
+          setSelected(new Set([m.entry.id]));
+          setAnchor(m.index);
+          setFocus(m.index);
+          setContext(null);
+          // After this tap has ended, or it would count as one outside.
+          setTimeout(() => setContext({ x: x.clientX, y: x.clientY }));
+        }}>
+        <Icon name="more" />
+      </button>
+    </Show>
+  );
+
   const Header = (h: { by: "name" | "size" | "time"; label: string; class?: string }) => (
     <button
       class={h.class}
@@ -653,7 +674,8 @@ export function Files(p: { onMenu: () => void }) {
 
   return (
     <>
-      <div class="bar">
+      <h1 class="sr">{folder()?.path.at(-1)?.name ?? title()}</h1>
+      <div class="bar tools">
         <IconButton class="menubtn" icon="menu" label="Vault menu" onClick={p.onMenu} />
         <nav class="crumbs" aria-label="Folder path">
           <button class="cut" aria-current={!folder()?.path.length ? "page" : undefined} onClick={() => void openFolder(vault()!.root)}>{title()}</button>
@@ -676,13 +698,13 @@ export function Files(p: { onMenu: () => void }) {
           items={[{ id: "files", label: "Files", icon: "file" }, { id: "folder", label: "A folder", icon: "folder" }]}
           onSelect={(id) => (id === "files" ? pick : pickFolder).click()}
           trigger={(t) => (
-            <button {...t} class="btn primary" disabled={!writable()} title={writable() ? undefined : offline() ? "The service is unreachable" : "This device may not add files"}>
+            <button {...t} class="btn primary" aria-label="Upload" disabled={!writable()} title={writable() ? undefined : offline() ? "The service is unreachable" : "This device may not add files"}>
               <Icon name="upload" />
               <span class="label-wide">Upload</span>
             </button>
           )}
         />
-        <button class="btn" disabled={!writable()} onClick={() => setNaming("folder")}>
+        <button class="btn" aria-label="New folder" disabled={!writable()} onClick={() => setNaming("folder")}>
           <Icon name="plus" />
           <span class="label-wide">New folder</span>
         </button>
@@ -747,7 +769,7 @@ export function Files(p: { onMenu: () => void }) {
                 <State>
                   <Show when={found() || filter()} fallback={
                     <>
-                      <p>This folder is empty. Drop files here, or:</p>
+                      <p>{coarse() ? "This folder is empty." : "This folder is empty. Drop files here, or:"}</p>
                       <Show when={writable()}>
                         <div class="actions">
                           <button class="btn primary" onClick={() => pick.click()}>Upload files</button>
@@ -772,6 +794,7 @@ export function Files(p: { onMenu: () => void }) {
                           <div class="name">
                             <span class="cut grow">{s.entry.name}</span>
                             <Show when={s.entry.kind === "file"}><Strip flags={evidence(s.entry)} /></Show>
+                            <More entry={s.entry} index={s.index} />
                           </div>
                         </div>
                         );
@@ -784,6 +807,7 @@ export function Files(p: { onMenu: () => void }) {
                     <span>Evidence</span>
                     <Header by="size" label="Size" class="right" />
                     <Header by="time" label="Modified" class="right when" />
+                    <Show when={coarse()}><span /></Show>
                   </div>
                   <div class="rows" style={{ height: `${entries().length * row()}px`, opacity: searching() ? 0.6 : 1 }}>
                     <For each={ids()}>
@@ -806,6 +830,7 @@ export function Files(p: { onMenu: () => void }) {
                             <span><Show when={s.entry.kind === "file"}><Strip flags={evidence(s.entry)} /></Show></span>
                             <span class="right dim">{s.entry.kind === "file" ? (f()?.error ? "unreadable" : size(f()?.size)) : ""}</span>
                             <span class="right dim when cut">{time(f()?.mtimeMs)}</span>
+                            <More entry={s.entry} index={s.index} />
                           </div>
                         );
                       }}

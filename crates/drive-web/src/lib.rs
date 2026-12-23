@@ -19,6 +19,7 @@ use age::secrecy::SecretString;
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine;
 use drive_archive::catalog::{Catalog, NodeKind};
+use drive_archive::crypto;
 use drive_archive::kit::{Kit, KitFile};
 use drive_archive::model::FLAG_SYSTEM;
 use drive_archive::recover::{self, finding_of, Finding, Options};
@@ -29,6 +30,7 @@ use drive_client::state::{DeviceState, RecoveryStatus};
 use drive_client::{create_vault, plan_listing, Clock, ListedEntry, MemoryStore, Session, Store};
 use drive_remote::http::Http;
 use serde_json::{json, Map, Value};
+use zeroize::Zeroizing;
 
 use connected::Connection;
 
@@ -143,7 +145,12 @@ fn route(
                 if !input.is_empty() {
                     connected::apply_head_mark(&mut state, input)?;
                 }
-                let web = attach(state, None, c)?;
+                let mut web = attach(state, None, c)?;
+                // The kit that was not tested yet. A damaged one counts as
+                // none, and never keeps the owner out of the vault.
+                if let (Some(_), Some(s)) = (opt_text(req, "kit"), web.session.as_ref()) {
+                    web.kit = kept_kit(s, &bytes(req, "kit")?).ok();
+                }
                 let vault = web.session.as_ref().map(|s| s.state.vault_id.clone());
                 m.web = Some(web);
                 return Ok(json!({ "vaultId": vault }));
@@ -258,6 +265,15 @@ fn tune(s: &mut Session, req: &Value) {
     }
 }
 
+/// Opens the kit that `sealKit` closed for this device.
+fn kept_kit(s: &Session, sealed: &[u8]) -> Result<Kit> {
+    let text = crypto::open(sealed, &[&s.keys.device_unwrap], 1 << 16)?;
+    let text = std::str::from_utf8(&text).map_err(|_| ArchiveError::malformed("the kept kit"))?;
+    let kit = parse_kit(text, None)?;
+    s.check_kit(&kit)?;
+    Ok(kit)
+}
+
 fn parse_kit(kit_text: &str, passphrase: Option<SecretString>) -> Result<Kit> {
     match Kit::parse(kit_text)? {
         KitFile::Open(k) => Ok(k),
@@ -321,6 +337,21 @@ fn dispatch(web: &mut Option<Web>, req: &Value, clock: Clock) -> Result<Value> {
                 }
             }
             Ok(json!({ "text": text }))
+        }
+        // The untested kit for the device itself, or null once it is tested.
+        "sealKit" => {
+            let w = web
+                .as_ref()
+                .ok_or_else(|| ArchiveError::invalid("no vault is open"))?;
+            let sealed = match (&w.kit, &w.session) {
+                (Some(kit), Some(s)) => {
+                    let text = Zeroizing::new(kit.render(None, None));
+                    let to = s.keys.device_unwrap.recipient();
+                    Some(B64.encode(crypto::seal(text.as_bytes(), &[&to])))
+                }
+                _ => None,
+            };
+            Ok(json!({ "kit": sealed }))
         }
         "verifyKit" => {
             let kit = parse_kit(text(req, "kit")?, secret(req, "passphrase"))?;

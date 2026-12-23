@@ -17,7 +17,7 @@ Opened from the sidebar.
 ```
 vault: The name of the vault, for an owner device.
 recovery: Kit status, epochs and coverage of [RecoveryKeyRotation](../keys/RecoveryKeyRotation.md#recovery-key-rotation), export a new kit, test a kit offline, renew the storage locations of a saved kit, last recovery drill.
-unlock: The policy of [LockAndUnlock](../keys/LockAndUnlock.md#lock-and-unlock), background transfers.
+unlock: The policy of [LockAndUnlock](../keys/LockAndUnlock.md#lock-and-unlock), background transfers. A new passphrase is typed twice.
 transfers: Bandwidth limit, worker count within bounds.
 caches: Size and budget of derivative caches, clear.
 independentAccess: The read path and checks of [DeploymentProfiles](../deployment/DeploymentProfiles.md#deployment-profiles).

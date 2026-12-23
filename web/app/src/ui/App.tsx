@@ -1,6 +1,6 @@
 // The frame: sidebar, banners, the surfaces and the shared dialogs.
 
-import { createMemo, createResource, createSignal, For, Match, onMount, Show, Switch } from "solid-js";
+import { createEffect, createMemo, createResource, createSignal, For, Match, onCleanup, onMount, Show, Switch } from "solid-js";
 import { Files } from "./Files";
 import { Launch } from "./Launch";
 import { Devices, Settings, Storage, Transfers, Trash } from "./Pages";
@@ -138,7 +138,7 @@ function Banners() {
       <Show when={offline() && !expired()}>
         <div class="banner" role="status">
           <Icon name="warn" />
-          <span class="grow">The service is unreachable. This list is from {time(refreshedAt())}; changes wait until it answers.</span>
+          <span class="grow">The service is unreachable. This list is from {time(refreshedAt())}; you can change files again when it answers.</span>
           <button class="btn" onClick={() => void refresh()}>
             Try now
           </button>
@@ -190,10 +190,16 @@ function Tray() {
 
 function Frame() {
   const [open, setOpen] = createSignal(false);
+  const key = (e: KeyboardEvent) => e.key === "Escape" && setOpen(false);
+  addEventListener("keydown", key);
+  onCleanup(() => removeEventListener("keydown", key));
   return (
     <div class="frame">
+      <Show when={open()}>
+        <div class="shade" onClick={() => setOpen(false)} />
+      </Show>
       <Sidebar open={open()} onGo={() => setOpen(false)} />
-      <div class="main">
+      <main class="main">
         <Banners />
         <Switch>
           <Match when={view() === "files"}>
@@ -215,7 +221,7 @@ function Frame() {
             <Settings onMenu={() => setOpen((o) => !o)} />
           </Match>
         </Switch>
-      </div>
+      </main>
       <Tray />
     </div>
   );
@@ -234,8 +240,15 @@ function Announcer() {
   );
 }
 
+const TITLES: Record<View, string> = {
+  files: "Files", transfers: "Transfers", trash: "Trash", devices: "Devices", storage: "Storage and copies", settings: "Settings",
+};
+
 export function App() {
   onMount(() => void start());
+  // The browser keeps titles in its history, so no name of the vault or of
+  // a file is in them.
+  createEffect(() => (document.title = phase() === "open" ? `${TITLES[view()]} - Drive` : "Drive"));
   return (
     <>
       <Show when={phase() === "open" && vault()} fallback={<Launch />}>

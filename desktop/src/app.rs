@@ -754,7 +754,7 @@ impl Drive {
         self.ask(json!({"op": "test-kit", "path": kit}), cx, move |this, r, cx| {
             this.busy = false;
             let (title, proof) = match r {
-                Ok(_) => ("The vault is ready", "The kit was opened again and restored a probe file from storage by itself.".to_string()),
+                Ok(_) => ("The vault is ready", "The kit was opened again and restored a test file from storage by itself.".to_string()),
                 Err(e) => ("The vault exists, but its kit did not pass", format!("{} Test it again under Settings before you rely on it.", ui::sentence(&e))),
             };
             this.modal = Some(Modal::Note {
@@ -955,7 +955,7 @@ impl Drive {
             .unwrap_or_default();
         let picture = self.pictures.get(&format!("{}/thumbnail", key(e))).is_some_and(|p| p.is_some());
         vec![
-            flag("Stored", Mark::Filled, "The service holds every segment, each with a receipt for its length and digest.".into()),
+            flag("Stored", Mark::Filled, "The service holds every part of the file and confirmed the length and checksum of each.".into()),
             flag("Catalog committed", Mark::Filled, format!("Revision {revision} of the signed history names this version; this device verified it.")),
             match (good, bad) {
                 (Some((a, c)), _) => flag("Independently recoverable", Mark::Filled, format!(
@@ -1981,7 +1981,7 @@ impl Drive {
         cx.spawn(async move |this, cx| {
             let r = chosen.await;
             this.update(cx, |this, cx| match r {
-                Ok(Ok(Some(p))) => this.change(json!({"op": "test-kit", "path": p[0]}), "The kit works: it restored a probe file from storage.", cx),
+                Ok(Ok(Some(p))) => this.change(json!({"op": "test-kit", "path": p[0]}), "The kit works: it restored a test file from storage.", cx),
                 Ok(Err(e)) => this.say(format!("The file dialog did not open: {e}"), cx),
                 _ => {}
             })
@@ -2026,7 +2026,7 @@ impl Drive {
     fn settings_page(&self, t: Theme, cx: &mut Context<Self>) -> El {
         let v = &self.vault;
         let kit = match text(v, "recovery") {
-            "recovery-ready" => "The kit was reopened and restored a probe file from storage.",
+            "recovery-ready" => "The kit was reopened and restored a test file from storage.",
             "kit-exported" => "A kit was saved but never tested.",
             _ => "No kit was saved. If you lose this computer, the files are lost.",
         };
@@ -2043,7 +2043,7 @@ impl Drive {
         body.extend([
             section("Recovery").into_any_element(),
             div().child(if self.owner() { kit } else { "The owner device keeps the recovery kit of this vault." }).into_any_element(),
-            row().when(self.owner(), |d| d.child(button(t, "test-kit", if self.busy { "Restoring the probe" } else { "Test a saved kit" }, Kind::Plain, !self.busy && self.online, cx.listener(|this, _, _, cx| this.test_kit(cx))))
+            row().when(self.owner(), |d| d.child(button(t, "test-kit", if self.busy { "Restoring a test file" } else { "Test a saved kit" }, Kind::Plain, !self.busy && self.online, cx.listener(|this, _, _, cx| this.test_kit(cx))))
                 .child(button(t, "renew-kit", "Renew a saved kit", Kind::Plain, !self.busy && self.online, cx.listener(|this, _, _, cx| this.renew_kit(cx))))).into_any_element(),
             div().text_color(t.text_2).child(independent).into_any_element(),
             section("Unlocking").into_any_element(),

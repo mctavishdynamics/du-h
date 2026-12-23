@@ -16,7 +16,9 @@ The client has no enrolled vault, or the owner adds one.
 
 - The owner enters the address of a self-hosted or hosted service; the client shows its certificate status and protocol version.
 - Sign in through the identity provider, in the system browser on the desktop.
-- The owner chooses to create a vault or to join an existing one.
+- The first page says in one sentence what the product is.
+- The owner chooses to create a vault or to join an existing one. The suggested choice is to create while the account has no vault, and to join when it has one.
+- Creating asks for the name of the vault and proposes one.
 - What the operator sees: one screen that summarizes [ObservableMetadata](../trust/ObservableMetadata.md#observable-metadata) in plain words, including that sizes, timing and network addresses are visible and names and content are not.
 - Create follows [VaultCreation](../keys/VaultCreation.md#vault-creation). Join follows [DevicePairing](../keys/DevicePairing.md#device-pairing) and shows the fingerprint large, in groups, with the instruction to compare it on an owner device.
 - Recovery kit: explains in plain words that no operator or support can restore data without the kit or an enrolled device, exports the [RecoveryKit](../keys/RecoveryKit.md#recovery-kit), asks to reopen it from where it was saved, and recommends a second copy elsewhere.
