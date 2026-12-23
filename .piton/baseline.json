@@ -949,6 +949,506 @@
           "dependencies": "15b191d3c5b5743d"
         }
       }
+    },
+    "spec/publication/FreshnessWitness.pi#FreshnessWitness": {
+      "reached": true,
+      "snapshot": {
+        "key": "spec/publication/FreshnessWitness.pi#FreshnessWitness",
+        "keyword": "anchor",
+        "abstract": false,
+        "exported": true,
+        "bases": [],
+        "declared": {
+          "header": {
+            "keyword": "anchor",
+            "abstract": false,
+            "exported": true,
+            "alias": null,
+            "extends": []
+          },
+          "properties": {
+            "description": {
+              "value": {
+                "prose": "The optional independent mechanism that can support a claim that a head is current: checkpoints cosigned by witnesses that an owner pinned. Without it, no client or reader claims freshness."
+              }
+            },
+            "configuration": {
+              "value": {
+                "parts": [
+                  {
+                    "property": {
+                      "witnessCount": {
+                        "value": {
+                          "prose": "n, the number of witness keys pinned in signed catalog revisions."
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "property": {
+                      "toleratedMalicious": {
+                        "value": {
+                          "prose": "m, the number of witnesses that may be malicious."
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "property": {
+                      "threshold": {
+                        "value": {
+                          "prose": "t, the number of cosignatures a @{HeadCheckpoint} needs."
+                        }
+                      }
+                    }
+                  }
+                ]
+              }
+            },
+            "rules": {
+              "value": {
+                "parts": [
+                  {
+                    "item": {
+                      "prose": "A configuration is accepted only when t is at least the ceiling of half of n plus m plus one and at most n, where n is the number of witness keys that the revisions up to it pin. Clients refuse to save another one, and a reader rejects a revision that records another one."
+                    }
+                  },
+                  {
+                    "item": {
+                      "prose": "A reader judges a checkpoint under the authority of the verified head. The witness keys and the policy are those that the history pins at that head."
+                    }
+                  },
+                  {
+                    "item": {
+                      "prose": "A checkpoint with at least t valid cosignatures supports the claim Verified current as of revision R, cosigned by k of n at time T. When the verified head is newer than revision R, the claim also names that newer revision as verified."
+                    }
+                  },
+                  {
+                    "item": {
+                      "prose": "Fewer than t cosignatures show as freshness unverified, never as current."
+                    }
+                  },
+                  {
+                    "item": {
+                      "prose": "A checkpoint that does not verify, that names another vault, that names another digest at its revision, or that names a revision above the verified head supports no claim. The last shows that the sources lag or replay an old head."
+                    }
+                  },
+                  {
+                    "item": {
+                      "prose": "A witness keeps one checkpoint per vault, trusts the first one it sees, and cosigns a new one only when the history between them verifies."
+                    }
+                  },
+                  {
+                    "item": {
+                      "prose": "Requests to a witness carry no account cookie, token or last-seen revision of the asker, and are not sent together with authenticated requests to the service."
+                    }
+                  },
+                  {
+                    "item": {
+                      "prose": "An independent replica root in another failure domain is also evidence. The reader and clients report the highest verified head across roots and name the roots that lag."
+                    }
+                  }
+                ]
+              }
+            },
+            "scope": {
+              "value": {
+                "prose": "v1 verifies checkpoints and cosignatures and lets the owner pin witness keys. It ships no witness service, and the absence of a witness is the default."
+              }
+            }
+          }
+        },
+        "resolved": {
+          "description": "The optional independent mechanism that can support a claim that a head is current: checkpoints cosigned by witnesses that an owner pinned. Without it, no client or reader claims freshness.",
+          "configuration": {
+            "witnessCount": "n, the number of witness keys pinned in signed catalog revisions.",
+            "toleratedMalicious": "m, the number of witnesses that may be malicious.",
+            "threshold": "t, the number of cosignatures a @{spec/archive/HeadCheckpoint.pi#HeadCheckpoint} needs."
+          },
+          "rules": [
+            "A configuration is accepted only when t is at least the ceiling of half of n plus m plus one and at most n, where n is the number of witness keys that the revisions up to it pin. Clients refuse to save another one, and a reader rejects a revision that records another one.",
+            "A reader judges a checkpoint under the authority of the verified head. The witness keys and the policy are those that the history pins at that head.",
+            "A checkpoint with at least t valid cosignatures supports the claim Verified current as of revision R, cosigned by k of n at time T. When the verified head is newer than revision R, the claim also names that newer revision as verified.",
+            "Fewer than t cosignatures show as freshness unverified, never as current.",
+            "A checkpoint that does not verify, that names another vault, that names another digest at its revision, or that names a revision above the verified head supports no claim. The last shows that the sources lag or replay an old head.",
+            "A witness keeps one checkpoint per vault, trusts the first one it sees, and cosigns a new one only when the history between them verifies.",
+            "Requests to a witness carry no account cookie, token or last-seen revision of the asker, and are not sent together with authenticated requests to the service.",
+            "An independent replica root in another failure domain is also evidence. The reader and clients report the highest verified head across roots and name the roots that lag."
+          ],
+          "scope": "v1 verifies checkpoints and cosignatures and lets the owner pin witness keys. It ships no witness service, and the absence of a witness is the default."
+        },
+        "owners": {
+          "configuration": "spec/publication/FreshnessWitness.pi#FreshnessWitness",
+          "description": "spec/publication/FreshnessWitness.pi#FreshnessWitness",
+          "rules": "spec/publication/FreshnessWitness.pi#FreshnessWitness",
+          "scope": "spec/publication/FreshnessWitness.pi#FreshnessWitness"
+        },
+        "relations": [
+          "references spec/archive/HeadCheckpoint.pi#HeadCheckpoint"
+        ],
+        "fingerprints": {
+          "declared": "edb27b2c36c88113",
+          "resolved": "fa5ec87434dfbccf",
+          "dependencies": "eae7f52307c71542"
+        }
+      }
+    },
+    "spec/publication/HistoryContinuation.pi#HistoryContinuation": {
+      "reached": true,
+      "snapshot": {
+        "key": "spec/publication/HistoryContinuation.pi#HistoryContinuation",
+        "keyword": "anchor",
+        "abstract": false,
+        "exported": true,
+        "bases": [],
+        "declared": {
+          "header": {
+            "keyword": "anchor",
+            "abstract": false,
+            "exported": true,
+            "alias": null,
+            "extends": []
+          },
+          "properties": {
+            "description": {
+              "value": {
+                "prose": "How a legitimate recovery of the service, a lost tail of history or a fork continues as a new signed forward event, instead of moving a head back."
+              }
+            },
+            "serviceRestore": {
+              "value": {
+                "parts": [
+                  {
+                    "item": {
+                      "prose": "After the operator restores PostgreSQL from a backup, the service fences old workers and leases, reads the authenticated heads of every recovery root, and indexes every valid exported revision beyond its database before it accepts writes or destructive maintenance."
+                    }
+                  },
+                  {
+                    "item": {
+                      "prose": "The service takes in a stored revision by the same checks as a commit, with its manifests, records and previews. An upload that was open at the backup and finished after it is never treated as abandoned."
+                    }
+                  },
+                  {
+                    "item": {
+                      "prose": "Two valid stored revisions with the same number are a fork. The service does not choose and does not start until the owner resolved it."
+                    }
+                  },
+                  {
+                    "item": {
+                      "prose": "A vault that only storage knows has no account in the database. The service names it to the operator and does not guess an account."
+                    }
+                  },
+                  {
+                    "item": {
+                      "prose": "When storage holds every revision that clients saw, nothing more happens and no client sees a difference."
+                    }
+                  }
+                ]
+              }
+            },
+            "lostTail": {
+              "value": {
+                "parts": [
+                  {
+                    "item": {
+                      "prose": "When no root holds revisions that a client verified, that client shows the security warning of a smaller head and lists the versions it knows were committed after the available head."
+                    }
+                  },
+                  {
+                    "item": {
+                      "prose": "The owner can wait for the operator, or declare a continuation on an owner device: a @{CatalogRevision} on the available head whose continuation field names the lost head and its digest."
+                    }
+                  },
+                  {
+                    "item": {
+                      "prose": "After a continuation, an owner device that still holds the source files of lost versions offers to upload them again as new versions."
+                    }
+                  }
+                ]
+              }
+            },
+            "fork": {
+              "value": {
+                "prose": "The owner resolves a fork with a continuation on the branch it keeps, naming the abandoned branch head. Readers then follow the continued branch and report the abandoned one."
+              }
+            },
+            "rules": {
+              "value": {
+                "parts": [
+                  {
+                    "item": {
+                      "prose": "Only an owner device signs a continuation, and only after the owner confirms a text that names the revisions that will be abandoned."
+                    }
+                  },
+                  {
+                    "item": {
+                      "prose": "A continuation never deletes the records of the abandoned branch; the reader still lists them as abandoned."
+                    }
+                  },
+                  {
+                    "item": {
+                      "prose": "When the operator retires a service or moves it after data loss, it publishes the final head it can provide, and clients that saw beyond it show the lost-tail warning."
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "resolved": {
+          "description": "How a legitimate recovery of the service, a lost tail of history or a fork continues as a new signed forward event, instead of moving a head back.",
+          "serviceRestore": [
+            "After the operator restores PostgreSQL from a backup, the service fences old workers and leases, reads the authenticated heads of every recovery root, and indexes every valid exported revision beyond its database before it accepts writes or destructive maintenance.",
+            "The service takes in a stored revision by the same checks as a commit, with its manifests, records and previews. An upload that was open at the backup and finished after it is never treated as abandoned.",
+            "Two valid stored revisions with the same number are a fork. The service does not choose and does not start until the owner resolved it.",
+            "A vault that only storage knows has no account in the database. The service names it to the operator and does not guess an account.",
+            "When storage holds every revision that clients saw, nothing more happens and no client sees a difference."
+          ],
+          "lostTail": [
+            "When no root holds revisions that a client verified, that client shows the security warning of a smaller head and lists the versions it knows were committed after the available head.",
+            "The owner can wait for the operator, or declare a continuation on an owner device: a @{spec/archive/CatalogRevision.pi#CatalogRevision} on the available head whose continuation field names the lost head and its digest.",
+            "After a continuation, an owner device that still holds the source files of lost versions offers to upload them again as new versions."
+          ],
+          "fork": "The owner resolves a fork with a continuation on the branch it keeps, naming the abandoned branch head. Readers then follow the continued branch and report the abandoned one.",
+          "rules": [
+            "Only an owner device signs a continuation, and only after the owner confirms a text that names the revisions that will be abandoned.",
+            "A continuation never deletes the records of the abandoned branch; the reader still lists them as abandoned.",
+            "When the operator retires a service or moves it after data loss, it publishes the final head it can provide, and clients that saw beyond it show the lost-tail warning."
+          ]
+        },
+        "owners": {
+          "description": "spec/publication/HistoryContinuation.pi#HistoryContinuation",
+          "fork": "spec/publication/HistoryContinuation.pi#HistoryContinuation",
+          "lostTail": "spec/publication/HistoryContinuation.pi#HistoryContinuation",
+          "rules": "spec/publication/HistoryContinuation.pi#HistoryContinuation",
+          "serviceRestore": "spec/publication/HistoryContinuation.pi#HistoryContinuation"
+        },
+        "relations": [
+          "references spec/archive/CatalogRevision.pi#CatalogRevision"
+        ],
+        "fingerprints": {
+          "declared": "e4801ee984455d5b",
+          "resolved": "3187a93e3c5fcda0",
+          "dependencies": "1f241b533e20c05b"
+        }
+      }
+    },
+    "spec/publication/HistoryVerification.pi#HistoryVerification": {
+      "reached": true,
+      "snapshot": {
+        "key": "spec/publication/HistoryVerification.pi#HistoryVerification",
+        "keyword": "anchor",
+        "abstract": false,
+        "exported": true,
+        "bases": [],
+        "declared": {
+          "header": {
+            "keyword": "anchor",
+            "abstract": false,
+            "exported": true,
+            "alias": null,
+            "extends": []
+          },
+          "properties": {
+            "description": {
+              "value": {
+                "prose": "How clients and the reader authenticate history from the pinned trust anchor, detect rollback and forks, and limit what they claim about freshness."
+              }
+            },
+            "clientState": {
+              "value": {
+                "parts": [
+                  {
+                    "item": {
+                      "prose": "Each client keeps, per vault, the pinned trust anchor and its last verified head: the revision number and its digest, with the time it verified it."
+                    }
+                  },
+                  {
+                    "item": {
+                      "prose": "The desktop keeps this state in its journal. A browser keeps it in browser storage, which can be lost, so a browser is the weakest observer."
+                    }
+                  }
+                ]
+              }
+            },
+            "rules": {
+              "value": {
+                "parts": [
+                  {
+                    "item": {
+                      "prose": "A client accepts a new head only after it verified every @{CatalogRevision} from its last head to the new one: the chain of predecessor digests, each signature and each signer's authority at that revision."
+                    }
+                  },
+                  {
+                    "item": {
+                      "prose": "In one session a client asks only for revisions from its last one on, that one included, and for manifests that it does not hold. When the service no longer shows that last revision with the same digest, the client reads everything again before it judges the history. It never verifies the same signed bytes twice in a session."
+                    }
+                  },
+                  {
+                    "item": {
+                      "prose": "A smaller head, or one that does not extend the last verified head, is an error and never a state to fall back to. The client stops writing to the vault and shows a security warning with both revision numbers and the time it verified its own."
+                    }
+                  },
+                  {
+                    "item": {
+                      "prose": "Two valid revisions on one predecessor are a fork. Clients stop automatic advancement and show both branches until an owner resolves it through @{HistoryContinuation}."
+                    }
+                  },
+                  {
+                    "item": {
+                      "prose": "A new or reset device trusts the history it receives first. It tells the user that it has not seen this vault before and that changes made before now could not be checked against an earlier view."
+                    }
+                  },
+                  {
+                    "item": {
+                      "prose": "A failed consistency check is shown at once. A head that cannot be fetched is shown as offline; after 24 hours online without a verified refresh, the client shows that the history could not be checked since the last verified time, as a security warning."
+                    }
+                  },
+                  {
+                    "item": {
+                      "prose": "Authenticated encryption and valid signatures alone never prove that a head is the latest."
+                    }
+                  }
+                ]
+              }
+            },
+            "checks": {
+              "value": {
+                "parts": [
+                  {
+                    "item": {
+                      "prose": "Verification starts from the bootstrap record of the recovery kit. The owner key is the trust anchor, the bootstrap recovery epoch is pinned to the bootstrap recovery recipient, and no grant and no witness key exists yet."
+                    }
+                  },
+                  {
+                    "item": {
+                      "prose": "The first revision has the revision identifier that the bootstrap names and the bootstrap digest as its predecessor. Its scope identifier becomes the vault scope."
+                    }
+                  },
+                  {
+                    "item": {
+                      "prose": "Version 1 has one scope for each vault. A grant over another scope gives no capability, and a reader refuses a revision over another scope as an unsupported format."
+                    }
+                  },
+                  {
+                    "item": {
+                      "prose": "A revision extends a verified revision when it names the same vault, the next revision number and the digest of that revision as its predecessor."
+                    }
+                  },
+                  {
+                    "item": {
+                      "prose": "The authority entries of a revision apply in their order, and each one is signed by the owner key that was valid before it. A successor owner key takes effect for the entries that follow it in the same revision. An entry that names another vault is invalid, the recipient of a recovery pin is a valid recipient text, and a recovery epoch is never pinned to two recipients. @{Grants} states what a grant and a revocation need, and @{FreshnessWitness} what a witness key and its policy need."
+                    }
+                  },
+                  {
+                    "item": {
+                      "prose": "A revision names a recovery epoch that a signed record pins."
+                    }
+                  },
+                  {
+                    "item": {
+                      "prose": "The signer of a revision holds, after the authority entries of that revision, a grant over the vault scope whose device identifier and signing key are its own: recorded at or before the revision, not revoked before it, and not expired at its creation time. It holds the manage capability when the revision carries authority entries or a @{HistoryContinuation}."
+                    }
+                  },
+                  {
+                    "item": {
+                      "prose": "The verified revisions form a tree below the bootstrap, and each leaf is a branch head. A branch head is abandoned when a revision on a verified branch carries a continuation that names its number and its digest. One remaining head is the history. Several remaining heads are a fork."
+                    }
+                  },
+                  {
+                    "item": {
+                      "prose": "A revision record that does not verify is reported with its number, its digest and the reason."
+                    }
+                  }
+                ]
+              }
+            },
+            "claims": {
+              "value": {
+                "parts": [
+                  {
+                    "property": {
+                      "withoutWitness": {
+                        "value": {
+                          "prose": "Latest visible verified revision, consistent with what this device saw before."
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "property": {
+                      "withWitness": {
+                        "value": {
+                          "prose": "As @{FreshnessWitness} states."
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "property": {
+                      "reader": {
+                        "value": {
+                          "prose": "Latest visible verified revision in the given sources, unless a checkpoint proves more."
+                        }
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "resolved": {
+          "description": "How clients and the reader authenticate history from the pinned trust anchor, detect rollback and forks, and limit what they claim about freshness.",
+          "clientState": [
+            "Each client keeps, per vault, the pinned trust anchor and its last verified head: the revision number and its digest, with the time it verified it.",
+            "The desktop keeps this state in its journal. A browser keeps it in browser storage, which can be lost, so a browser is the weakest observer."
+          ],
+          "rules": [
+            "A client accepts a new head only after it verified every @{spec/archive/CatalogRevision.pi#CatalogRevision} from its last head to the new one: the chain of predecessor digests, each signature and each signer's authority at that revision.",
+            "In one session a client asks only for revisions from its last one on, that one included, and for manifests that it does not hold. When the service no longer shows that last revision with the same digest, the client reads everything again before it judges the history. It never verifies the same signed bytes twice in a session.",
+            "A smaller head, or one that does not extend the last verified head, is an error and never a state to fall back to. The client stops writing to the vault and shows a security warning with both revision numbers and the time it verified its own.",
+            "Two valid revisions on one predecessor are a fork. Clients stop automatic advancement and show both branches until an owner resolves it through @{spec/publication/HistoryContinuation.pi#HistoryContinuation}.",
+            "A new or reset device trusts the history it receives first. It tells the user that it has not seen this vault before and that changes made before now could not be checked against an earlier view.",
+            "A failed consistency check is shown at once. A head that cannot be fetched is shown as offline; after 24 hours online without a verified refresh, the client shows that the history could not be checked since the last verified time, as a security warning.",
+            "Authenticated encryption and valid signatures alone never prove that a head is the latest."
+          ],
+          "checks": [
+            "Verification starts from the bootstrap record of the recovery kit. The owner key is the trust anchor, the bootstrap recovery epoch is pinned to the bootstrap recovery recipient, and no grant and no witness key exists yet.",
+            "The first revision has the revision identifier that the bootstrap names and the bootstrap digest as its predecessor. Its scope identifier becomes the vault scope.",
+            "Version 1 has one scope for each vault. A grant over another scope gives no capability, and a reader refuses a revision over another scope as an unsupported format.",
+            "A revision extends a verified revision when it names the same vault, the next revision number and the digest of that revision as its predecessor.",
+            "The authority entries of a revision apply in their order, and each one is signed by the owner key that was valid before it. A successor owner key takes effect for the entries that follow it in the same revision. An entry that names another vault is invalid, the recipient of a recovery pin is a valid recipient text, and a recovery epoch is never pinned to two recipients. @{spec/keys/Grants.pi#Grants} states what a grant and a revocation need, and @{spec/publication/FreshnessWitness.pi#FreshnessWitness} what a witness key and its policy need.",
+            "A revision names a recovery epoch that a signed record pins.",
+            "The signer of a revision holds, after the authority entries of that revision, a grant over the vault scope whose device identifier and signing key are its own: recorded at or before the revision, not revoked before it, and not expired at its creation time. It holds the manage capability when the revision carries authority entries or a @{spec/publication/HistoryContinuation.pi#HistoryContinuation}.",
+            "The verified revisions form a tree below the bootstrap, and each leaf is a branch head. A branch head is abandoned when a revision on a verified branch carries a continuation that names its number and its digest. One remaining head is the history. Several remaining heads are a fork.",
+            "A revision record that does not verify is reported with its number, its digest and the reason."
+          ],
+          "claims": {
+            "withoutWitness": "Latest visible verified revision, consistent with what this device saw before.",
+            "withWitness": "As @{spec/publication/FreshnessWitness.pi#FreshnessWitness} states.",
+            "reader": "Latest visible verified revision in the given sources, unless a checkpoint proves more."
+          }
+        },
+        "owners": {
+          "checks": "spec/publication/HistoryVerification.pi#HistoryVerification",
+          "claims": "spec/publication/HistoryVerification.pi#HistoryVerification",
+          "clientState": "spec/publication/HistoryVerification.pi#HistoryVerification",
+          "description": "spec/publication/HistoryVerification.pi#HistoryVerification",
+          "rules": "spec/publication/HistoryVerification.pi#HistoryVerification"
+        },
+        "relations": [
+          "references spec/archive/CatalogRevision.pi#CatalogRevision",
+          "references spec/keys/Grants.pi#Grants",
+          "references spec/publication/FreshnessWitness.pi#FreshnessWitness",
+          "references spec/publication/HistoryContinuation.pi#HistoryContinuation"
+        ],
+        "fingerprints": {
+          "declared": "0ace6affbcaf59e6",
+          "resolved": "dc646d4caa110c9c",
+          "dependencies": "8c0494456664b349"
+        }
+      }
     }
   }
 }

@@ -366,11 +366,104 @@
       "after": [
         "archive-records"
       ],
-      "state": "check",
-      "seen": {},
-      "adopted": {},
-      "note": "",
-      "omitted": "",
+      "state": "adopted",
+      "seen": {
+        "crates/drive-archive/src/freshness.rs": "967c9f4b26ebab04",
+        "crates/drive-archive/src/history.rs": "0eeb398e3dc5ed75",
+        "crates/drive-archive/src/model.rs": "162c3adbf94091fb",
+        "crates/drive-archive/src/recover.rs": "6e0bfc43c816778c",
+        "crates/drive-client/src/session.rs": "fd8f2a11075dba97",
+        "crates/drive-recover/src/lib.rs": "73fac4bf3e9334e3",
+        "readers/go/internal/reader/checkpoint.go": "d8a5340aa105a782"
+      },
+      "adopted": {
+        "spec/publication/FreshnessWitness.pi#FreshnessWitness": {
+          "places": [
+            {
+              "path": "crates/drive-archive/src/history.rs",
+              "symbol": "AuthorityState::apply"
+            },
+            {
+              "path": "crates/drive-archive/src/freshness.rs",
+              "symbol": "freshness"
+            },
+            {
+              "path": "crates/drive-archive/src/freshness.rs",
+              "symbol": "freshness"
+            },
+            {
+              "path": "crates/drive-archive/src/model.rs",
+              "symbol": "Checkpoint::open"
+            },
+            {
+              "path": "crates/drive-recover/src/lib.rs"
+            },
+            {
+              "path": "readers/go/internal/reader/checkpoint.go",
+              "symbol": "Checkpoint"
+            },
+            {
+              "path": "readers/go/internal/reader/checkpoint.go"
+            }
+          ],
+          "ground": "crates/drive-archive/src/history.rs `AuthorityState::apply` by the terms above, authority, ceiling, malicious, number, pin, pinned, pins, policy, revisions, threshold, tolerated, valid, verifies, verify, witness, witnesses"
+        },
+        "spec/publication/HistoryContinuation.pi#HistoryContinuation": {
+          "places": [
+            {
+              "path": "crates/drive-archive/src/history.rs",
+              "symbol": "check_child"
+            },
+            {
+              "path": "crates/drive-archive/src/history.rs",
+              "symbol": "verify"
+            },
+            {
+              "path": "crates/drive-recover/src/lib.rs"
+            }
+          ],
+          "ground": "crates/drive-archive/src/history.rs `check_child` by the terms checks, continuation, continued, continues, number, open, readers, reads, records, revisions, signs, valid, versions"
+        },
+        "spec/publication/HistoryVerification.pi#HistoryVerification": {
+          "places": [
+            {
+              "path": "crates/drive-archive/src/history.rs",
+              "symbol": "AuthorityState::initial"
+            },
+            {
+              "path": "crates/drive-archive/src/history.rs",
+              "symbol": "AuthorityState::apply"
+            },
+            {
+              "path": "crates/drive-archive/src/history.rs",
+              "symbol": "check_child"
+            },
+            {
+              "path": "crates/drive-archive/src/history.rs",
+              "symbol": "verify"
+            },
+            {
+              "path": "crates/drive-archive/src/freshness.rs",
+              "symbol": "freshness"
+            },
+            {
+              "path": "crates/drive-archive/src/recover.rs",
+              "symbol": "open"
+            },
+            {
+              "path": "crates/drive-client/src/session.rs",
+              "symbol": "Session::open_after"
+            },
+            {
+              "path": "crates/drive-client/src/session.rs",
+              "symbol": "Session::remember_head"
+            }
+          ],
+          "ground": "crates/drive-archive/src/history.rs `AuthorityState::initial` by the terms anchor, bootstrap, epoch, grant, grants, pins, policy, recipient, recipients, tree, trust, trusts, witness"
+        }
+      },
+      "note": "not adopted: Snapshot",
+      "omitted": "The wording of each diagnostic stays out of the specification, as in the earlier areas: the declarations fix the state of a clean history and the outcomes of a failed verification, and the texts that report them, such as a rejected record, a revocation of an unknown grant, an unpinned recovery epoch, a checkpoint that does not verify, and the reader's base line, are wording that the implementer chooses. The two fixed texts of the format are the outcome words of a snapshot report and the claim Verified current as of revision R, cosigned by k of n at time T, which the declarations carry. The internal helpers and derived values stay with the implementer: BranchSelector and its digest-prefix match, History::state_at, has_gap, device_key, path and fork_point, the order in which candidate revisions are visited, the window size of 1024 keys that the client session keeps, and the encoding of a snapshot authority entry. The service-restore and lost-tail parts of HistoryContinuation are implemented in the service and are checked with the storage rebuild area, and the client rules of HistoryVerification are checked with the client session area.",
       "covered": [
         "spec/publication/HistoryVerification.pi#HistoryVerification",
         "spec/publication/HistoryContinuation.pi#HistoryContinuation",
@@ -2504,6 +2597,25 @@
       ],
       "difference": true,
       "at": "2026-12-23T20:12:26Z",
+      "fix": false,
+      "fixed": ""
+    },
+    {
+      "id": "q5",
+      "area": "archive-history",
+      "text": "Grants.rules says that a record signed by a device is valid only between the revision that records its grant and the revision that records its revocation, and only for its capabilities and scope. freshness() checks the first signature of a checkpoint against every grant that the authority at the verified head ever recorded for that device and key: it accepts a checkpoint whose manage grant is revoked, has expired, or is over another scope. The Go reader computes the device's capabilities at the verified head with the time that the checkpoint names, so it refuses such a checkpoint.",
+      "evidence": "crates/drive-archive/src/freshness.rs:77 signer_ok over state.grants.values(); crates/drive-archive/src/history.rs:56 AuthorityState::capabilities (scope, revocation, expiry); readers/go/internal/reader/checkpoint.go:100 SignerCaps at the head with the checkpoint time; spec/keys/Grants.pi:41",
+      "options": [
+        "Grants and the Go reader are right: a checkpoint counts as signed by an owner device only when that device holds the manage capability over the vault scope at the verified head, at the time that the checkpoint names. The Rust reader gains this check.",
+        "The Rust code is right: a checkpoint counts as signed by an owner device when any grant that the history recorded for that device and key held manage. Grants states this rule for records outside the history, such as checkpoints, and the Go reader follows."
+      ],
+      "answer": null,
+      "weight": "risk",
+      "declarations": [
+        "Grants"
+      ],
+      "difference": true,
+      "at": "2026-12-23T20:16:38Z",
       "fix": false,
       "fixed": ""
     }

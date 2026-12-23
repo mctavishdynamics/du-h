@@ -1,3 +1,4 @@
+from ../publication/HistoryVerification import HistoryVerification
 from ./ArchiveRecord import ArchiveRecord
 
 export anchor Snapshot extends ArchiveRecord:
@@ -26,6 +27,26 @@ export anchor Snapshot extends ArchiveRecord:
             history and prunes nothing, so a v1 reader verifies each snapshot
             against its replay and reports whether it matches; a snapshot never
             changes what it restores or its outcome.
+        - A reader verifies a snapshot in this order and reports the first
+            failure. The snapshot is of the selected history at its revision
+            with that digest; its signer holds the manage capability over the
+            vault scope at its revision, at its creation time, under the grant
+            rules of @{HistoryVerification}; its authority entries are those of
+            the history; the history replays to its revision, and a key that the
+            reader holds opens the catalog of its scope and access epoch and the
+            image; the image equals the replay of the history byte for byte, and
+            the manifest digests are those of that image.
+        - A reader reports each snapshot with one of these outcomes: matches the
+            replay; is not applicable, for another vault or a revision that the
+            selected history does not have at that digest; does not verify, for
+            a signer without manage or authority entries that are not those of
+            the history; cannot be opened, for a history that does not replay to
+            its revision or a key or image that the reader cannot open; does not
+            match the replay, for an image or a manifest list that differs. The
+            report names the revision and the outcome in those words, followed
+            by the reason when the outcome is not a match.
+        - A reader reports the snapshots of the vault in ascending order of
+            revision number and then digest.
         - The image holds every node that is not purged, with its parent, name,
             flags, modification time, versions that are not purged, the current
             version, trash state and placement policy, in one canonical
