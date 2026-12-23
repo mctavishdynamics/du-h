@@ -62,7 +62,7 @@ continue only if it ends with `0 lost`:
 
 ```sh
 docker compose stop duh-service
-docker compose run --rm duh-service --config /etc/drive/service.toml check-target ID
+docker compose run --rm --no-deps duh-service check-target ID
 ```
 
 Then put its table first in `service.toml`, without `replica = true`, and run
