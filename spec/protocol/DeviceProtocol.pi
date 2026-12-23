@@ -38,7 +38,8 @@ export anchor DeviceProtocol:
             returns: The opaque envelopes for that device's current grants.
         listDevices:
             returns:
-                Devices of the vault with last-seen time, grant scope and state.
+                Devices of the vault with their label, last-seen time, grant
+                scope and capabilities, and state.
     rules:
         - The service never decides a pairing. It only relays the owner device's
             decision and the signed grant.

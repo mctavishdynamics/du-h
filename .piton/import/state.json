@@ -1299,10 +1299,13 @@
         "client-core-session",
         "protocol-wire"
       ],
-      "state": "check",
-      "seen": {},
+      "state": "failed",
+      "seen": {
+        "crates/drive-remote/src/http.rs": "e423609e7862e690",
+        "crates/drive-remote/src/lib.rs": "597f3f8353f887fe"
+      },
       "adopted": {},
-      "note": "",
+      "note": "The whole client of the service was compared with every declaration of the area, and no declaration can be adopted now, because each one is named by an open difference: CatalogProtocol by q46, q48 and q51; TransferProtocol by q45 and q52; DeviceProtocol by q47; JobProtocol by q53; ProtocolConventions by q43, q44, q49 and q50; HistoryVerification by the earlier q14 and q19. The other two declarations, TransferScheduling and AccessControl, are compared where their behaviour lives, the daemon's scheduler in the daemon-schedule area and the service's sign-in and authorization in the service-auth area; their client part was checked here and matches the declarations: a renewed session serves a transfer that already runs (RemoteStore::share_token), the transport paces the bytes of a transfer and ends its exchange when the meter refuses (http::Metered, Native::send, Native::sleep), the account session travels as a bearer token or as a CSRF proof beside the session cookie (RemoteStore::prepare, RemoteStore::with_web_session), and Retry-After and the backoff values of TransferDefaults are honoured (Backoff::delay, RemoteStore::retrying). Added to the declarations for what the client does that they did not state: a client follows no redirect, a client bounds the answer body that it reads, the retry rule with full jitter, the label and capabilities of a device in the list, and the last error, the failing time and the last complete check of a storage target in the coverage. Left out of the specification on purpose: the wording of the diagnostics, such as the answer that is larger than its limit, the stopped transfer, the answer that does not decode, and the service that created another vault; the transport timeouts of 10 seconds to connect and 120 seconds to read, the 100 millisecond poll of the commit status and the 60 second wait for a visible revision; the bound of a JSON answer; the attempt count of a retry; the 16 KiB piece of a paced exchange; the header names and the JSON field names of protocol version 1, which ProtocolConventions.level leaves to the implementer; and the internal shapes, such as the DeviceKey, the Seen cache, the RemoteSource and the Backoff structure.",
       "omitted": "",
       "covered": [
         "spec/protocol/CatalogProtocol.pi#CatalogProtocol",
@@ -3767,6 +3770,120 @@
       ],
       "difference": true,
       "at": "2026-12-23T21:11:50Z",
+      "fix": false,
+      "fixed": ""
+    },
+    {
+      "id": "q48",
+      "area": "remote-client",
+      "text": "CatalogProtocol.reserve needs, besides the predecessor, the expected current versions of the affected nodes. The wire request has a field for them, and the client always fills it with an empty list: the reserve of the client store takes only the referenced version identifiers, so no code can state an expected version. The service writes the list into the reservation row and no code reads it: reserve and commit check the predecessor, and nothing compares an expected version with the vault. Which is right?",
+      "evidence": "crates/drive-remote/src/lib.rs:568 RemoteStore::reserve sends expected_versions: Vec::new(); crates/drive-client/src/store.rs:76 Store::reserve takes only the referenced versions; crates/drive-protocol/src/lib.rs:152 ExpectedVersion; crates/drive-service/src/catalog.rs:539 writes the list into the reservation row; crates/drive-service/src/catalog.rs:475 the predecessor check; crates/drive-service/src/catalog.rs:681 commit consumes the reservation and never reads the list; spec/protocol/CatalogProtocol.pi:34 reserve needs the expected current versions of affected nodes",
+      "options": [
+        "The code is right: a reservation names its predecessor, and the predecessor check and the signed revision carry the concurrency rule. CatalogProtocol and the wire types drop the expected versions.",
+        "The declaration is right: a client sends the current version of each node that its operations touch, and the service refuses a reservation whose expected version is no longer current with a named conflict."
+      ],
+      "answer": null,
+      "weight": "choice",
+      "declarations": [
+        "CatalogProtocol"
+      ],
+      "difference": true,
+      "at": "2026-12-23T21:16:29Z",
+      "fix": false,
+      "fixed": ""
+    },
+    {
+      "id": "q49",
+      "area": "remote-client",
+      "text": "ProtocolConventions.idempotency says that every state-changing request carries the operation identifier of its logical operation, and that a repeated request with the same identifiers returns the original result. Five requests carry an operation identifier: createVault, reserve, commit, startUpload and cancelUpload. putRecord, submitPlan, cancelPlan, createJob, claimLease, renewLease, submitResult, failJob, publishSidecars, dropDerivatives, confirmCoverage, createPairing and decidePairing carry none. The service settles their repeats by their own identity: the job key, the digest of the plan or of the record, the lease epoch, or the pairing request identifier. A repeat of submitResult after the result was published answers stale, as JobProtocol states, and not the published result. Which is right?",
+      "evidence": "crates/drive-protocol/src/lib.rs:70, :160, :181, :199, :254 the five operation identifiers; crates/drive-protocol/src/lib.rs:459 PutRecord, :483 SubmitPlan, :543 CreateJob, :589 SubmitResult, :608 FailJob, :623 DropDerivatives, :636 PublishSidecars, :446 ConfirmCoverage, :274 CreatePairing, :329 DecidePairing carry no operation identifier; crates/drive-remote/src/lib.rs:704 put_record, :720 submit_plan, :760 create_job, :809 submit_result, :646 create_pairing; crates/drive-service/src/catalog.rs:437 a repeat of reserve; crates/drive-service/src/jobs.rs:431 a repeat of submitResult after the result was published answers stale; spec/protocol/ProtocolConventions.pi:21",
+      "options": [
+        "The code is right: a state-changing request carries an operation identifier where its logical operation has no other identity, and the others settle a repeat by their own identity, such as the job key, the plan digest, the record digest, the lease epoch or the pairing request. ProtocolConventions states this, and that a repeat of a published result answers stale as JobProtocol states.",
+        "The declaration is right: every state-changing request carries the operation identifier of its logical operation and an attempt identifier where attempts differ, and the service returns the original result for a repeat, submitResult included."
+      ],
+      "answer": null,
+      "weight": "choice",
+      "declarations": [
+        "ProtocolConventions"
+      ],
+      "difference": true,
+      "at": "2026-12-23T21:16:32Z",
+      "fix": false,
+      "fixed": ""
+    },
+    {
+      "id": "q50",
+      "area": "remote-client",
+      "text": "ProtocolConventions.transport says HTTPS only, with TLS verification on, and Drive.communication and AccessControl.rules say that every network path uses TLS. The native transport verifies TLS and follows no redirect. It does not check the scheme: the client takes the address of the service as the owner gives it and sends the account session to an http:// address when that is what the owner entered, as the service tests do on the loopback interface. No client refuses a plain address or warns about one. Which is right?",
+      "evidence": "crates/drive-remote/src/http.rs:90 the ureq agent with TLS verification and redirects(0); crates/drive-remote/src/lib.rs:150 RemoteStore::new takes the address as given; crates/drive-daemon/src/daemon.rs:355 Settings.service; crates/drive-daemon/src/account.rs:174 sign_in takes the address as given; crates/drive-service/tests/common/mod.rs:418 the http://127.0.0.1 service address of the tests; spec/protocol/ProtocolConventions.pi:8; spec/Drive.pi:52; spec/trust/AccessControl.pi:30",
+      "options": [
+        "The declarations are right: a client refuses a service address that is not https, except a loopback address, and says so. The native client and the browser gain the check.",
+        "The code is right: the deployment terminates TLS, and a client sends the address that the owner gives it, with TLS verification on the connection. ProtocolConventions and Drive.communication state that the address of a service is an https address."
+      ],
+      "answer": null,
+      "weight": "risk",
+      "declarations": [
+        "ProtocolConventions"
+      ],
+      "difference": true,
+      "at": "2026-12-23T21:16:35Z",
+      "fix": false,
+      "fixed": ""
+    },
+    {
+      "id": "q51",
+      "area": "remote-client",
+      "text": "CatalogProtocol.confirmCoverage needs the target, the revision number and digest that an authorized client found in that root through its own read path, and the objects it sampled. The request names the target, the revision number and digest and a count of the objects that the client sampled. No object identifier is sent, stored or returned: the confirmation that getCoverage gives back carries the same count. Which is right?",
+      "evidence": "crates/drive-protocol/src/lib.rs:446 ConfirmCoverage.sampled is a count; crates/drive-protocol/src/lib.rs:395 Confirmation.sampled; crates/drive-service/src/replicate.rs:642 stores confirmed_sampled; crates/drive-remote/src/lib.rs:910 confirm_coverage; crates/drive-daemon/src/access.rs:180 the client sends the count of its check; crates/drive-client/src/access.rs:24 SAMPLE; spec/protocol/CatalogProtocol.pi:95 confirmCoverage needs the objects it sampled",
+      "options": [
+        "The code is right: a confirmation names how many objects the client sampled in the root, and CatalogProtocol states a count.",
+        "The declaration is right: a confirmation names the objects that the client sampled, with their digests, and the service stores and returns them."
+      ],
+      "answer": null,
+      "weight": "choice",
+      "declarations": [
+        "CatalogProtocol"
+      ],
+      "difference": true,
+      "at": "2026-12-23T21:16:37Z",
+      "fix": false,
+      "fixed": ""
+    },
+    {
+      "id": "q52",
+      "area": "remote-client",
+      "text": "TransferProtocol.readRange needs a version, an object identifier, a provider version pin and a byte range, and returns ciphertext with 206, or 416 for an invalid range. The service has the operation and reads the range that the request carries. No client sends a range or a pin: the remote client reads a whole object with a request that carries no range, which the service answers with 200, and the local player seeks inside the bytes that it has verified, not in a request to the service. Which is right?",
+      "evidence": "crates/drive-remote/src/lib.rs:1300 RemoteSource::get reads the whole object through read_bytes; crates/drive-remote/src/lib.rs:1124 object_path carries no range and no pin; crates/drive-service/src/transfer.rs:773 the range and the pin are optional and an absent range reads the whole object with 200; crates/drive-daemon/src/player.rs:356 the player reads verified bytes and proxy pieces; spec/protocol/TransferProtocol.pi:45 readRange",
+      "options": [
+        "The declaration is right: a client that needs part of a version asks the service for a byte range and pins the provider version where the target supports one. The client gains ranged reads.",
+        "The code is right for version 1: a client reads whole objects through the service and seeks over verified bytes locally. TransferProtocol states that a read without a range answers the whole object with 200, and keeps the range and the pin for a reader that needs them."
+      ],
+      "answer": null,
+      "weight": "choice",
+      "declarations": [
+        "TransferProtocol"
+      ],
+      "difference": true,
+      "at": "2026-12-23T21:16:39Z",
+      "fix": false,
+      "fixed": ""
+    },
+    {
+      "id": "q53",
+      "area": "remote-client",
+      "text": "JobProtocol.submitResult returns Published, or stale when the lease, the recipe, the source version or the device grant no longer allows it. In the code the service answers stale only when the lease epoch or the job state no longer allows the result. A device that no longer holds derive is refused with grantDenied, and so is a sidecar whose signer lost derive. A sidecar that names a source version the service does not hold is refused with bindingMismatch, and a sidecar whose signature or binding is wrong with signatureInvalid or bindingMismatch. No code examines the recipe: the job details encrypt it, and a worker that does not know the recipe skips the job before it claims the lease. Which is right?",
+      "evidence": "crates/drive-service/src/jobs.rs:429 stale only when the lease epoch or the job state refuses the result; crates/drive-service/src/jobs.rs:349 grantDenied for the signer of a sidecar; crates/drive-service/src/jobs.rs:366 bindingMismatch for a sidecar whose source version is not stored; crates/drive-service/src/jobs.rs:96 create_job decodes the public header of the details only; crates/drive-daemon/src/media.rs:687 a worker skips a job whose recipe or recipe version it does not know; crates/drive-remote/src/lib.rs:802 submit_result; spec/protocol/JobProtocol.pi:24",
+      "options": [
+        "The code is right: a result is stale when the lease or the job no longer allows it, and is refused with grantDenied, bindingMismatch or signatureInvalid when its sidecars or their signer do not satisfy the rules. A worker that does not know the recipe skips the job and never claims it. JobProtocol states this.",
+        "The declaration is right: the service answers stale when the lease, the recipe, the source version or the device grant no longer allows the result, and it gains the check of the recipe and of the source version."
+      ],
+      "answer": null,
+      "weight": "choice",
+      "declarations": [
+        "JobProtocol"
+      ],
+      "difference": true,
+      "at": "2026-12-23T21:17:12Z",
       "fix": false,
       "fixed": ""
     }
