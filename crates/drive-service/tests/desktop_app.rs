@@ -24,7 +24,7 @@ fn the_window_unlocks_browses_and_changes_the_vault() {
         eprintln!("skipped: DRIVE_TEST_DESKTOP or DRIVE_TEST_XDOTOOL is not set");
         return;
     };
-    let Some(w) = World::new() else {
+    let Some(w) = World::configured("", "pairing_seconds = 600\n") else {
         eprintln!("skipped: DRIVE_TEST_DATABASE_URL is not set");
         return;
     };
@@ -160,4 +160,41 @@ fn the_window_unlocks_browses_and_changes_the_vault() {
     v.click(100, 612 + 5 * 29);
     until("the lock", locked);
     v.picture("09-locked-again");
+
+    // Another computer joins: its window copies the code, and the owner
+    // pastes it into the window of this computer.
+    let other = w.dir.path().join("other");
+    let e = DaemonProc::spawn(&drive, &other, "");
+    ok(&["unlock", "--passphrase-file", &s(&pass)]);
+    let (code, r) = e.cli(&[
+        "pair",
+        "--service",
+        &w.service.url,
+        "--token-file",
+        &s(&token),
+        "--passphrase-file",
+        &s(&pass),
+        "--label",
+        "other computer",
+    ]);
+    assert_eq!(code, 0, "{r}");
+    drop(v);
+    let mut v = Screen::open(&bin, &tool, &other);
+    v.picture("10-code");
+    v.keys(&["Tab", "Return"]);
+    v.picture("11-copied");
+    v.above(&bin, &home);
+    v.click(100, 612 + 3 * 29);
+    std::thread::sleep(Duration::from_secs(5));
+    v.picture("12-asks");
+    v.click(1038, 138);
+    v.keys(&["ctrl+v"]);
+    v.picture("13-pasted");
+    v.keys(&["Tab"]);
+    v.write("other computer");
+    v.keys(&["Tab", "Tab", "Return"]);
+    until("the pairing", || {
+        e.cli(&["pair-wait", "--timeout", "2"]).0 == 0
+    });
+    v.picture("14-approved");
 }

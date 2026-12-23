@@ -9,12 +9,13 @@ pub struct Screen {
     pub display: String,
     x: Child,
     window: Child,
+    more: Vec<Child>,
     tool: String,
 }
 
 impl Drop for Screen {
     fn drop(&mut self) {
-        for c in [&mut self.window, &mut self.x] {
+        for c in self.more.iter_mut().chain([&mut self.window, &mut self.x]) {
             let _ = c.kill();
             let _ = c.wait();
         }
@@ -56,10 +57,30 @@ impl Screen {
             display,
             x,
             window,
+            more: Vec::new(),
             tool: tool.into(),
         };
         std::thread::sleep(Duration::from_secs(4));
         s
+    }
+
+    /// Another window above this one, on the same display and clipboard.
+    /// The keyboard follows the pointer, so it takes the keys.
+    #[allow(dead_code)]
+    pub fn above(&mut self, bin: &str, home: &Path) {
+        let log = fs::File::create(home.join("window.log")).unwrap();
+        self.more.push(
+            Command::new(bin)
+                .env("DISPLAY", &self.display)
+                .env_remove("WAYLAND_DISPLAY")
+                .env("VK_ICD_FILENAMES", "/usr/share/vulkan/icd.d/lvp_icd.json")
+                .env("DRIVE_HOME", home)
+                .stdout(Stdio::null())
+                .stderr(log)
+                .spawn()
+                .unwrap(),
+        );
+        std::thread::sleep(Duration::from_secs(4));
     }
 
     pub fn act(&self, args: &[&str]) {

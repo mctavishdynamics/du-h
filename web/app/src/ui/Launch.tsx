@@ -106,6 +106,18 @@ export function Setup() {
     setBusy(false);
   };
 
+  const [copied, setCopied] = createSignal(false);
+  const copyCode = () =>
+    run(async () => {
+      try {
+        await navigator.clipboard.writeText(pairing()!.fingerprint);
+      } catch {
+        throw new Error("This browser did not allow the copy. Select the code and copy it.");
+      }
+      setCopied(true);
+      setTimeout(() => setCopied(false), 3000);
+    });
+
   const join = () =>
     run(async () => {
       const p = await core.call("pair", { label: label() });
@@ -280,14 +292,18 @@ export function Setup() {
               </>
             }
           >
-            <p>On a device that owns the vault, open Devices and type this code there.</p>
+            <p>On a device that owns the vault, open Devices and enter this code there.</p>
             <div class="code" aria-label="Pairing code">
               {pairing()!.fingerprint}
             </div>
             <p class="dim">
-              Type it, do not paste it from a message. The code proves that the service did not put another key in
-              between. Waiting for the owner device.
+              The code proves that the service did not put another key in between, so copy it only from this screen.
+              Waiting for the owner device.
             </p>
+            <button class="btn primary" onClick={() => void copyCode()}>
+              {copied() ? "Copied" : "Copy the code"}
+            </button>
+            <Failure text={error()} />
           </Show>
           <button class="btn quiet" onClick={() => (clearInterval(poll), setPairing(null), setStep("choose"))}>
             Cancel

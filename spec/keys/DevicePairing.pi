@@ -29,6 +29,11 @@ export anchor DevicePairing:
         requestLifetimeMinutes: 10
         fingerprintCharacters: 20
     rules:
+        - The new device has an action that copies the fingerprint it shows. The
+            owner may paste that copy instead of typing it, and case, spaces and
+            dashes do not count. The owner device never fills the fingerprint in
+            by itself, and both devices say that the code must come from the
+            screen of the new device and not from a message of someone else.
         - A pairing request expires after its lifetime and is consumed by one
             approval or one rejection. A second approval of the same request
             fails.

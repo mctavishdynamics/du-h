@@ -1342,11 +1342,15 @@ impl Drive {
                         .into_any_element(),
                 ]),
                 Setup::Waiting { code } => self.card(t, "Join your vault", vec![
-                    line("On a device that owns the vault, open Devices and type this code there."),
+                    line("On a device that owns the vault, open Devices and enter this code there."),
                     div().id("code").role(Role::Label).aria_label(code.clone()).py(px(14.)).rounded(px(6.)).bg(t.sunken).flex().justify_center()
-                        .font_family("JetBrains Mono").text_size(px(20.)).child(code).into_any_element(),
-                    line("The code proves that the service did not put another key in between. Waiting for the owner device."),
-                    row().child(button(t, "back", "Cancel", Kind::Plain, true, cx.listener(|this, _, _, cx| { { this.setup = Setup::Choose; this.refocus = true; } cx.notify() }))).into_any_element(),
+                        .font_family("JetBrains Mono").text_size(px(20.)).child(code.clone()).into_any_element(),
+                    line("The code proves that the service did not put another key in between, so copy it only from this screen. Waiting for the owner device."),
+                    row().child(button(t, "copy-code", "Copy the code", Kind::Primary, true, cx.listener(move |this, _, _, cx| {
+                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(code.clone()));
+                        this.say("The code is copied.", cx);
+                        cx.notify();
+                    }))).child(button(t, "back", "Cancel", Kind::Plain, true, cx.listener(|this, _, _, cx| { { this.setup = Setup::Choose; this.refocus = true; } cx.notify() }))).into_any_element(),
                 ]),
                 step => {
                     let create = step == Setup::Create;
@@ -1785,7 +1789,7 @@ impl Drive {
                 let r2 = request.clone();
                 body.push(line(t)
                     .child(two(t, format!("A new device ({})", text(a, "platform")), format!("Asks to {asks}; the request ends {}", ui::when(a["expiresAt"].as_i64().unwrap_or(0)))))
-                    .child(button(t, ("approve", i), "Type its code", Kind::Primary, true, cx.listener(move |this, _, w, cx| {
+                    .child(button(t, ("approve", i), "Enter its code", Kind::Primary, true, cx.listener(move |this, _, w, cx| {
                         this.error.clear();
                         this.fields.code.update(cx, |f, cx| f.set("", None, cx));
                         this.fields.label.update(cx, |f, cx| f.set("", None, cx));
@@ -2074,7 +2078,7 @@ impl Drive {
             Modal::Approve { request, asks } => {
                 let request = request.clone();
                 ("Approve a new device".into(), vec![
-                    p("Look at the new device and type the code that it shows. If you did not start this yourself, reject the request.".into()),
+                    p("Look at the new device and type or paste the code that it shows. Never use a code that someone sent you. If you did not start this yourself, reject the request.".into()),
                     self.field(t, "Code on the new device", &self.fields.code),
                     self.field(t, "Name for the device", &self.fields.label),
                     dim(&format!("It will be able to {asks}. It can never approve devices or purge files.")),

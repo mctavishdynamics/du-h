@@ -229,7 +229,7 @@ function Approve(p: { ask: Ask; onClose: () => void }) {
         }
         setBusy(false);
       }}>
-        <p>Look at the new device and type the code that it shows. If you did not start this yourself, reject the request.</p>
+        <p>Look at the new device and type or paste the code that it shows. Never use a code that someone sent you. If you did not start this yourself, reject the request.</p>
         <label class="field">Code on the new device
           <input class="input mono" autocomplete="off" spellcheck={false} value={code()} onInput={(e) => setCode(e.currentTarget.value.toUpperCase())} aria-invalid={!!error()} placeholder="XXXXX XXXXX XXXXX XXXXX" />
         </label>
@@ -270,7 +270,7 @@ export function Devices(p: { onMenu: () => void }) {
               {(a) => (
                 <li class="line">
                   <span class="grow">A new device ({a.platform})<br /><span class="small dim">Asks to {can(a.capabilities)}; the request ends {when(a.expiresAt * 1000)}</span></span>
-                  <button class="btn primary" onClick={() => setApprove(a)}>Type its code</button>
+                  <button class="btn primary" onClick={() => setApprove(a)}>Enter its code</button>
                   <button class="btn" onClick={() => void attempt(async () => { await core.call("rejectPairing", { request: a.request }); void asksCtl.refetch(); say("The request was rejected."); })}>Reject</button>
                 </li>
               )}

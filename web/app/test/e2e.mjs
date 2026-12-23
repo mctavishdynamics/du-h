@@ -275,8 +275,16 @@ try {
   await press(q, "Join an existing vault");
   const code = await (await q.waitForSelector(".code")).evaluate((e) => e.textContent.trim());
   await shot(q, "13-join");
+  // The button copies exactly the code that the page shows.
+  await q.evaluate(() => {
+    const real = navigator.clipboard.writeText.bind(navigator.clipboard);
+    navigator.clipboard.writeText = async (t) => { await real(t); window.copiedText = t; };
+  });
+  await press(q, "Copy the code");
+  await see(q, "Copied");
+  if ((await q.evaluate(() => window.copiedText)) !== code) throw new Error("another text was copied");
   await go(p, "Devices");
-  await press(p, "Type its code");
+  await press(p, "Enter its code");
   await field(p, "Code on the new device", "ZZZZZ ZZZZZ ZZZZZ ZZZZZ");
   await field(p, "Name for the device", "Second browser");
   await press(p, "Approve");
@@ -319,7 +327,7 @@ try {
   };
   const asked = drive("pair", "--service", url, "--token-file", join(work, "token"), "--passphrase-file", join(work, "pass"), "--label", "Home server", "--capabilities", "read,derive");
   await go(p, "Devices");
-  await press(p, "Type its code");
+  await press(p, "Enter its code");
   await field(p, "Code on the new device", asked.fingerprint);
   await field(p, "Name for the device", "Home server");
   await press(p, "Approve");
