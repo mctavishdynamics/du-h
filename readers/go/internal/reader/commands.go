@@ -44,12 +44,25 @@ func OpenSession(c Common, out io.Writer) (*Session, Outcome) {
 	}
 	a, err := Open(kit, c.Sources)
 	if err != nil {
+		kit.printLocations(out)
 		fmt.Fprintf(out, "error: %s\n", Shown(err.Error()))
 		return nil, OutcomeOf(err)
 	}
 	h := a.VerifyHistory(c.Branch)
 	a.CheckFreshness(h, c.Checkpoint)
 	return &Session{A: a, H: h, Out: out}, Complete
+}
+
+// printLocations lists where the kit says that the archive is.
+func (k *Kit) printLocations(out io.Writer) {
+	if len(k.LocationHints) == 0 {
+		fmt.Fprintln(out, "the kit names no location of the archive")
+		return
+	}
+	fmt.Fprintln(out, "locations of the archive at the time of the kit (they can be out of date):")
+	for _, l := range k.LocationHints {
+		fmt.Fprintf(out, "location in the kit: %s\n", Shown(l))
+	}
 }
 
 // Finish prints notes and every outcome, and returns the exit outcome.
@@ -96,6 +109,7 @@ func Inspect(c Common, out io.Writer) Outcome {
 	fmt.Fprintf(out, "bootstrap: verified by the trust anchor %s of the kit; archive format %d; name key version %s; created %s\n",
 		hex.EncodeToString(b.TrustAnchor[:]), b.FormatVersion, b.NameKey, unixText(b.CreatedAt))
 	fmt.Fprintf(out, "kit: recovery epoch %d\n", a.Kit.RecoveryEpoch)
+	a.Kit.printLocations(out)
 	fmt.Fprintf(out, "revisions: %d records, %d verified, highest verified %d\n", len(h.All), len(h.Verified), h.MaxNumber)
 	if h.Selected != nil {
 		au := h.Selected.Auth

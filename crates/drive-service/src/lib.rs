@@ -271,6 +271,7 @@ pub fn router(state: SharedState) -> Router {
     let v1 = Router::new()
         .merge(web::routes())
         .route("/protocol", get(protocol))
+        .route("/storage", get(catalog::get_storage))
         .route("/vaults", post(catalog::create_vault))
         .route("/vaults/{vault}/head", get(catalog::get_head))
         .route("/vaults/{vault}/revisions", get(catalog::get_revisions))

@@ -176,6 +176,10 @@ func Open(kit *Kit, sources []string) (*Archive, error) {
 	for i, p := range sources {
 		s := &Source{Index: i, Path: p, Revisions: map[wire.Digest]bool{}}
 		a.Sources = append(a.Sources, s)
+		if strings.HasPrefix(p, "s3://") {
+			a.Report.Add(InsufficientAccess, "this reader reads folders, not buckets: copy %s to a disk first, as RESTORE.md shows, or use drive-recover", p)
+			continue
+		}
 		st, err := os.Stat(p)
 		if err != nil || !st.IsDir() {
 			a.Report.Add(InsufficientAccess, "source %s cannot be listed: %v", p, errOrNotDir(err))

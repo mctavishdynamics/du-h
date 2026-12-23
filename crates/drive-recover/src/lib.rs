@@ -152,13 +152,39 @@ pub fn open_sources(
 /// Discovers and verifies the vault of the kit across the sources, and
 /// replays its catalog.
 pub fn open(opts: &CommonOptions) -> Result<Opened, Outcomes> {
-    let fail = |o: Outcome, m: String| {
-        let mut outs = Outcomes::default();
-        outs.add(o, m);
-        outs
-    };
     let kit =
         read_kit(&opts.key_file, opts.passphrase_file.as_deref()).map_err(|(o, m)| fail(o, m))?;
+    let hints = kit.location_hints.clone();
+    let opened = open_with(opts, kit);
+    // The next question is where the vault is, and the kit may know.
+    if opened
+        .as_ref()
+        .is_err_and(|o| o.exit_code() != Outcome::Usage.code())
+    {
+        print_locations(&hints);
+    }
+    opened
+}
+
+fn fail(o: Outcome, m: String) -> Outcomes {
+    let mut outs = Outcomes::default();
+    outs.add(o, m);
+    outs
+}
+
+/// The locations that the kit names.
+fn print_locations(hints: &[String]) {
+    if hints.is_empty() {
+        println!("the kit names no location of the archive");
+        return;
+    }
+    println!("where the archive was when the kit was made; it may have moved since");
+    for hint in hints {
+        println!("  location in the kit: {}", shown(hint));
+    }
+}
+
+fn open_with(opts: &CommonOptions, kit: Kit) -> Result<Opened, Outcomes> {
     let sources = open_sources(&opts.sources, &opts.s3).map_err(|(o, m)| fail(o, m))?;
     let checkpoint = match &opts.checkpoint {
         Some(path) => Some(std::fs::read(path).map_err(|e| {
@@ -273,6 +299,10 @@ pub fn inspect(o: &Opened) {
         for s in &o.snapshots {
             println!("  {} ({})", s.line(), s.digest.short());
         }
+    }
+    print_locations(&o.kit.location_hints);
+    for r in &o.catalog.storage_roots {
+        println!("  storage root of the catalog: {}", shown(&r.location_hint));
     }
     println!("roots");
     for r in &a.reports {

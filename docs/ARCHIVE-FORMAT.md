@@ -449,9 +449,19 @@ A checksum mismatch means a damaged or mistyped kit and must say so. Kit body:
 | 4 | recovery epoch that the kit opens | u64 |
 | 5 | recovery identity, text form | bytes |
 | 6 | archive format versions that the kit was made for, each 8 bytes big-endian | list |
-| 7 | location hints, never credentials | list of text |
+| 7 | location hints, never credentials (below) | list of text |
 | 8 | creation time, Unix seconds | u64 |
 | 9 | the complete bootstrap record of the vault, *optional*, without the critical flag | bytes |
+
+A location hint of an S3 bucket is `s3://<bucket>/<prefix> at <endpoint>, region
+<region>`; the part from ` at ` on may be absent. Every other hint is a folder. The
+readable header repeats the hints under `Where the files are`, also when a
+passphrase protects the key block. Control characters in a hint are escaped there,
+and a hint never writes a line that looks like the begin line. Kits from before
+2026-12-24 may name the address of the service instead. A reader lists the hints of
+the kit in `inspect`, and when no source gives the vault, on lines `location in the
+kit: <hint>`, and says that they can be out of date. `inspect` also lists the storage
+roots of the catalog (section 6.4).
 
 Field 9 came later. Older kits do not have it and stay valid, and older readers
 ignore it (section 4). A reader uses it when no source holds a bootstrap that

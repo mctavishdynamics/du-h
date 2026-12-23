@@ -98,6 +98,12 @@ pub trait Store: Send + Sync {
     fn kind(&self) -> &str;
     /// Where the storage root is, for the root hint and the kit.
     fn location(&self) -> String;
+    /// The kind and the location hint of each storage root, for the first
+    /// revision and the kit. A store behind a service asks it, because the
+    /// kit is for the day when the service is gone.
+    fn locations(&self) -> Result<Vec<(String, String)>> {
+        Ok(vec![(self.kind().into(), self.location())])
+    }
 }
 
 /// The upload of a version straight into a storage root.

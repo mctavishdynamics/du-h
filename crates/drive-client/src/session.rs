@@ -29,6 +29,8 @@ pub struct Created {
 /// the bootstrap and the first revision, and returns the kit. The kit is
 /// not yet exported; the caller writes it where the owner chooses.
 pub fn create_vault(store: &dyn Store, device_label: &str, clock: Clock) -> Result<Created> {
+    // First, so that a failure leaves nothing behind.
+    let locations = store.locations()?;
     let vault_id = Id::random();
     let owner = SigningKey::generate();
     let device = SigningKey::generate();
@@ -115,11 +117,14 @@ pub fn create_vault(store: &dyn Store, device_label: &str, clock: Clock) -> Resu
     system_op.flags = FLAG_SYSTEM;
     let body = RevisionBody {
         operations: vec![root_op, system_op],
-        storage_roots: vec![StorageRoot {
-            target_id: Id::random(),
-            kind: store.kind().into(),
-            location_hint: store.location(),
-        }],
+        storage_roots: locations
+            .iter()
+            .map(|(kind, hint)| StorageRoot {
+                target_id: Id::random(),
+                kind: kind.clone(),
+                location_hint: hint.clone(),
+            })
+            .collect(),
     };
     let revision = Revision {
         vault_id,
@@ -180,7 +185,7 @@ pub fn create_vault(store: &dyn Store, device_label: &str, clock: Clock) -> Resu
         recovery_epoch,
         recovery_identity: recovery,
         archive_formats: vec![FORMAT_VERSION as u64],
-        location_hints: vec![store.location()],
+        location_hints: locations.into_iter().map(|(_, hint)| hint).collect(),
         created_at,
         bootstrap: Some(bootstrap_bytes.clone()),
     };

@@ -16,7 +16,7 @@ use drive_archive::crypto::Identity;
 use drive_archive::kit::Kit;
 use drive_archive::model::{OpKind, Operation, SegmentRef, SegmentSecret};
 use drive_archive::{ArchiveError, ErrorKind, Id};
-use drive_client::{seal_segment, Session, SourceHasher, StagedVersion};
+use drive_client::{seal_segment, Session, SourceHasher, StagedVersion, Store};
 use drive_remote::http::Meter;
 use drive_remote::{Backoff, RemoteStore, VaultStore};
 use serde::{Deserialize, Serialize};
@@ -1009,8 +1009,8 @@ impl Daemon {
     ) -> Result<Value, String> {
         let (kit, protected) = read_kit(path, passphrase.clone())?;
         self.owner_session(|s, remote| {
-            let c = remote.coverage(s.state.vault()).map_err(|e| e.message)?;
-            let at: Vec<String> = c.targets.iter().map(|t| t.location.clone()).collect();
+            let found = remote.locations().map_err(|e| e.message)?;
+            let at: Vec<String> = found.into_iter().map(|(_, hint)| hint).collect();
             let kit = s.refresh_kit(kit, at.clone()).map_err(|e| e.message)?;
             write_kit(out, &kit, passphrase.filter(|_| protected))?;
             Ok(json!({ "kit": out.display().to_string(), "locations": at }))
