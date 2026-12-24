@@ -583,7 +583,7 @@ async function cleanDaily() {
   localStorage.setItem(at, String(Date.now()));
   try {
     const o = await core.call("cleanupOutlook", { daily: true });
-    if (o.expired || o.objects) await change("planCleanup", { daily: true });
+    if (o.expired || o.versions || o.objects) await change("planCleanup", { daily: true });
   } catch (e) {
     localStorage.removeItem(at);
     note(e);

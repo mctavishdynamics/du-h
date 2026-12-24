@@ -8,7 +8,7 @@ import { Dialog, evidence, Glyph, IconButton, Loaded, State, Strip } from "./par
 import { Picture } from "./Files";
 import { isPdf, isText, PdfView, TextView } from "./Read";
 import { attempt, change, checked, core, download, downloadItems, epoch, facts, fail, key, note, offline, say, setChecked, vault, wantFacts } from "./store";
-import { plain, size, when } from "./format";
+import { plain, size, when, written } from "./format";
 
 const PLAYS = /\.(mp4|m4v|mov|webm|mkv|mp3|m4a|flac|ogg|opus|wav)$/i;
 
@@ -207,6 +207,8 @@ interface Version {
   size: number | null;
   purged: boolean;
   current: boolean;
+  /** Its time and revision in the vault that it came from. */
+  imported?: { at: number; revision: number };
 }
 
 export function Versions(p: { entry: Entry; onClose: () => void }) {
@@ -238,7 +240,7 @@ export function Versions(p: { entry: Entry; onClose: () => void }) {
           }}>{busy() ? "Deleting…" : "Delete for good"}</button>
         </>
       }>
-        <p>This removes the version of {p.entry.name} from {when(purge()!.at * 1000)}{purge()!.size === null ? "" : `, ${size(purge()!.size!)}`}. The other versions stay. It cannot be undone.</p>
+        <p>This removes the version of {p.entry.name} from {written(purge()!).at}{purge()!.size === null ? "" : `, ${size(purge()!.size!)}`}. The other versions stay. It cannot be undone.</p>
         <p class="dim">The storage is freed later, by a cleanup and after a waiting period. Independent backups keep their copies until their own time ends, and copies that someone already downloaded stay.</p>
       </Dialog>
     }>
@@ -249,9 +251,9 @@ export function Versions(p: { entry: Entry; onClose: () => void }) {
             {(v) => (
               <li class="line">
                 <span class="grow">
-                  <span class="lead">{when(v.at * 1000)}</span>
+                  <span class="lead">{written(v).at}</span>
                   <br />
-                  <span class="small dim">Revision {v.revision} from {v.device}{v.purged ? ", deleted for good" : v.size === null ? ", unreadable" : `, ${size(v.size)}`}</span>
+                  <span class="small dim">{written(v).from}{v.purged ? ", deleted for good" : v.size === null ? ", unreadable" : `, ${size(v.size)}`}</span>
                 </span>
                 <Show when={v.current}><b>Current</b></Show>
                 <Show when={checked[`${p.entry.id}/${v.version}`]?.ok}><span class="small dim">verified</span></Show>

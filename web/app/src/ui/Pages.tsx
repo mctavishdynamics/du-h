@@ -13,6 +13,7 @@ import {
   keepDevice, kitKept, limit, limitUploads, loadAsks, loadCoverage, lockAfter, lockAfterMinutes, go, offline, openFolder, persistent, resumeSaved, say, setEpoch, setPhase, signOut, vault,
   type Ask, type Head, type Interrupted, type DatabaseBackup, type Target,
 } from "./store";
+import { LimitSetting, LimitWaits, type Limit } from "./Limit";
 import { left, plain, plural, size, when } from "./format";
 
 function Page(p: ParentProps<{ title: string; onMenu: () => void; actions?: any }>) {
@@ -510,20 +511,28 @@ function Space(p: { usage: Usage }) {
   );
 }
 
+/** What a cleanup would delete now. */
+interface Outlook { expired: number; versions: number; objects: number; bytes: number }
+
 export function Storage(p: { onMenu: () => void }) {
   const [plans, { refetch }] = createResource(epoch, () => core.call("plans"));
   const open = (): any[] => (plans.error ? [] : (plans.latest?.plans ?? []).filter((x: any) => ["pending", "executing", "stale"].includes(x.state)));
   const [outlook, { refetch: again }] = createResource(
     () => vault()?.owner && epoch() + 1,
-    () => core.call<{ expired: number; objects: number; bytes: number }>("cleanupOutlook"),
+    () => core.call<Outlook>("cleanupOutlook"),
   );
-  const due = () => !!outlook.latest && outlook.latest.expired + outlook.latest.objects > 0;
+  const due = () => !!outlook.latest && outlook.latest.expired + outlook.latest.versions + outlook.latest.objects > 0;
   /** What the question was asked about: the figures change while it runs. */
-  const [asking, setAsking] = createSignal<{ expired: number; objects: number; bytes: number } | null>(null);
+  const [asking, setAsking] = createSignal<Outlook | null>(null);
   const [busy, setBusy] = createSignal(false);
+  const [limit] = createResource(
+    () => vault()?.owner && epoch() + 1,
+    () => core.call<Limit>("versionLimit").catch(() => null),
+  );
   void loadCoverage();
   return (
     <Page title="Storage and copies" onMenu={p.onMenu}>
+      <Show when={limit.latest?.waits}><LimitWaits limit={limit.latest!} /></Show>
       <Show when={coverage()} fallback={
         <Show when={coverageError()} fallback={<Skeleton />}>
           <div class="section"><p class="error" role="alert">{coverageError()}</p><div><button class="btn" onClick={() => void loadCoverage()}>Try again</button></div></div>
@@ -567,6 +576,7 @@ export function Storage(p: { onMenu: () => void }) {
           </>
         )}
       </Show>
+      <Show when={vault()?.owner && limit.latest}>{(l) => <LimitSetting limit={l()} />}</Show>
       <Show when={vault()?.owner}>
         <section class="section">
           <h2>Cleanup</h2>
@@ -576,7 +586,7 @@ export function Storage(p: { onMenu: () => void }) {
                 <span class="lead">{due() ? `${size(outlook.latest!.bytes)} can be freed` : "Nothing to free"}</span><br />
                 <span class="small dim">
                   {due()
-                    ? `${plural(outlook.latest!.objects, "stored part")} of deleted files${outlook.latest!.expired ? `, with ${plural(outlook.latest!.expired, "item")} that ${outlook.latest!.expired === 1 ? "was" : "were"} in the trash for 30 days` : ""}, at every place.`
+                    ? `${plural(outlook.latest!.objects, "stored part")} of deleted files${outlook.latest!.expired ? `, with ${plural(outlook.latest!.expired, "item")} that ${outlook.latest!.expired === 1 ? "was" : "were"} in the trash for 30 days` : ""}${outlook.latest!.versions ? `, with ${plural(outlook.latest!.versions, "earlier version")} beyond the limit` : ""}, at every place.`
                     : "What you delete for good leaves the storage with a cleanup. This browser also looks once a day."}
                 </span>
               </span>
@@ -629,6 +639,7 @@ export function Storage(p: { onMenu: () => void }) {
           <p>
             The service deletes {plural(q().objects, "stored part")} that only deleted files use, at every place, after a waiting period.
             <Show when={q().expired}> {plural(q().expired, "item")} past 30 days in the trash {q().expired === 1 ? "goes" : "go"} for good now.</Show>
+            <Show when={q().versions}> {plural(q().versions, "earlier version")} beyond your limit {q().versions === 1 ? "goes" : "go"} for good now.</Show>
           </p>
           <p class="dim">Until the waiting period ends you can cancel the plan here. Files that you still have are not touched.</p>
         </Dialog>

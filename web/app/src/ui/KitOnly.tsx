@@ -84,6 +84,7 @@ export function KitOnly(p: { onBack: () => void }) {
               </li>
             </ol>
             <p class="dim">Afterwards you can create a new vault and upload the restored files.</p>
+            <p class="dim">The desktop app brings a command that does more: <span class="mono">drive restore-recovered</span> restores into a folder as well, and <span class="mono">drive import-recovered</span> brings the old vault into a new one with the earlier versions of its files.</p>
           </>
         )}
       </Show>

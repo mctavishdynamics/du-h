@@ -290,6 +290,11 @@ fn an_owner_goes_on_from_before_a_change_that_is_not_valid() {
     });
 }
 
+#[test]
+fn a_limit_for_earlier_versions_deletes_only_what_was_shown() {
+    run("limit.mjs", false);
+}
+
 /// Copies every file of `from` that `to` does not have.
 fn add_files(from: &Path, to: &Path) {
     std::fs::create_dir_all(to).unwrap();

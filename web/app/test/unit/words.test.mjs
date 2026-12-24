@@ -20,3 +20,13 @@ test("a refusal says what to do, whichever way it came, and none that needs a pe
   assert.equal(transient(new Refused(503, "transferBusy", "")), true);
   assert.equal(plain(new Error("the service refused: other: a new reason")), "A new reason");
 });
+
+test("a version from an old vault has its time there and says so", async () => {
+  const { written } = await import("../../src/ui/format.ts");
+  const own = written({ at: 1_700_000_000, revision: 7, device: "Desk" });
+  assert.match(own.at, /2023/);
+  assert.equal(own.from, "Revision 7 from Desk");
+  const old = written({ at: 1_700_000_000, revision: 7, device: "Desk", imported: { at: 1_500_000_000, revision: 3 } });
+  assert.match(old.at, /2017/);
+  assert.match(old.from, /^Imported by Desk .*2023.*, revision 3 of the old vault$/);
+});
