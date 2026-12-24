@@ -16,7 +16,7 @@ impl Drive {
     /// Asks for them while a folder is on screen.
     pub(super) fn load_uploading(&mut self, cx: &mut Context<Self>) {
         let id = self.list.folder.clone();
-        self.look(Reading::Uploading, json!({"op": "uploading", "id": id}), cx, move |this, r, _| {
+        self.look(Reading::Uploading, json!({"op": "uploading", "id": id}), cx, move |this, r, cx| {
             let mut list = r.ok().and_then(|v| v["uploading"].as_array().cloned()).unwrap_or_default();
             // The uploads of this computer have their own lines.
             list.retain(|u| u["here"] != true);
@@ -24,6 +24,11 @@ impl Drive {
             let changes = !same && !(list.is_empty() && this.uploading.1.is_empty());
             if same {
                 return false;
+            }
+            // One that ended may be saved: the history says so now.
+            let on = |u: &Upload| list.iter().any(|v| v["upload"] == u.said["upload"]);
+            if this.uploading.0 == id && !this.uploading.1.iter().all(on) {
+                this.look(Reading::Refresh, json!({"op": "refresh"}), cx, |_, _, _| false);
             }
             let shown = list.into_iter().map(|said| Upload { image: files::picture(said.clone()), said }).collect();
             this.uploading = (id, shown);

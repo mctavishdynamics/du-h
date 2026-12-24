@@ -4,7 +4,7 @@
 import { createEffect, createSignal, For, on, onCleanup, Show } from "solid-js";
 import type { Uploading } from "../core/types";
 import { size } from "./format";
-import { core, folder, folderId, offline } from "./store";
+import { core, folder, folderId, offline, refresh } from "./store";
 
 type Shown = Uploading & { url: string };
 
@@ -24,8 +24,15 @@ export function UploadingHere() {
   const look = async () => {
     if (document.hidden || offline() || !folder()) return;
     const mine = ++turn;
-    const next = await core.call("uploading", { folder: folderId() }).catch(() => ({ uploading: [] }));
-    if (mine === turn) show(next.uploading as Uploading[]);
+    const next = await core.call("uploading", { folder: folderId() }).catch(() => null);
+    // Without an answer nobody knows whether they go on.
+    if (mine !== turn) return;
+    if (!next) return show([]);
+    const now = next.uploading as Uploading[];
+    // One that ended may be saved: its file takes its place at once.
+    const ended = list().some((u) => !now.some((n) => n.upload === u.upload));
+    show(now);
+    if (ended) void refresh();
   };
   // A change of the folder may be the end of an upload.
   createEffect(on(folderId, () => (turn++, show([]))));
