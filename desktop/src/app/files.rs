@@ -594,7 +594,8 @@ impl Drive {
     pub(super) fn spoken(&self, e: &Value, flags: &[Flag]) -> String {
         let name = text(e, "name");
         if is_job(e) {
-            return format!("{name}, {}, not in the vault yet", coming_words(&e["job"]));
+            let not_yet = if text(&e["job"], "state") == "complete" { "" } else { ", not in the vault yet" };
+            return format!("{name}, {}{not_yet}", coming_words(&e["job"]));
         }
         if is_folder(e) {
             return format!("Folder {name}{}", if e["saving"] == true { ", saving" } else { "" });

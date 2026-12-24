@@ -365,6 +365,10 @@ fn the_window_unlocks_browses_and_changes_the_vault() {
     };
     assert_eq!(gone(), [false, false, false, true]);
     v.press("nav-settings");
+    // One owner device: the notice leads to the devices.
+    v.press("second-owner");
+    v.wait_for("Devices of this vault");
+    v.press("nav-settings");
     v.wait_for("Every version of every file stays.");
     v.press("version-limit");
     v.press("keep-last");
