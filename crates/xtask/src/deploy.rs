@@ -359,6 +359,7 @@ case "$*" in
   "compose ps"*) echo "duh-service of $v" ;;
   "compose logs"*backup) echo "backup lines" ;;
   "compose logs"*) echo "lines of $v" ;;
+  "compose exec"*healthz) echo '{"healthy":true,"commit":"'"$(cat "$STUB/says" 2>/dev/null || echo "$v")"'"}' ;;
   "compose exec"*healthy) [ ! -e "$STUB/no-backup" ] ;;
   run*) for i in "$@"; do case "$i" in drive-service:*) cat "$STUB/schema-${i#*:}" || exit 1 ;; esac; done ;;
   images*) printf 'latest\nbbbbbbb\naaaaaaa\n9999999\n' ;;
@@ -448,6 +449,7 @@ esac
         assert_eq!(s.state(), "bbbbbbb new new 640 ");
         assert!(text.contains("duh-service of bbbbbbb"), "{text}");
         assert!(!text.contains("WARNING"), "{text}");
+        assert!(text.contains("itself says that it is bbbbbbb"), "{text}");
         assert!(s.calls().contains("rmi drive-service:9999999"));
         assert!(!s.calls().contains("rmi drive-service:aaaaaaa"));
     }
@@ -530,6 +532,17 @@ esac
         let (code, text) = s.update(&["update", "way-back"]);
         assert_eq!(code, 0, "{text}");
         assert!(text.contains("HAS NO GOOD BACKUP"), "{text}");
+        assert!(!text.contains("THE SERVICE SAYS"), "{text}");
+
+        // What runs is not what was sent.
+        let s = Server::new("other");
+        s.write("stub/says", "aaaaaaa");
+        let (code, text) = s.update(&["update", "way-back"]);
+        assert_eq!(code, 0, "{text}");
+        assert!(
+            text.contains("SAYS THAT IT IS aaaaaaa, and not bbbbbbb"),
+            "{text}"
+        );
         assert!(text.contains("backup lines"), "{text}");
     }
 

@@ -55,7 +55,8 @@ cargo xtask deploy <server>:<folder>
 
 It builds the images from the commit, sends them, starts them and waits until they are
 healthy. If they do not become healthy, the server goes back to the version before, and the
-command says which one runs. One update runs at a time. When your connection ends, the update goes
+command says which one runs. At the end the service itself names the commit that it was built
+from. One update runs at a time. When your connection ends, the update goes
 on by itself, and `.update.log` in the folder of the server has its end. It also warns when the database has no good backup.
 
 An update that changes the database so that the version before cannot use it stops before it
@@ -152,7 +153,10 @@ database. That does not damage the copy, but it gives you nothing.
    ssh <server> <folder>/restore.sh - < drive-backup.key
    ```
 
-   It must say that the backup comes from `BACKUP_REMOTE`, with the date that you expect.
+   It must say that the backup comes from `BACKUP_REMOTE`, with the date that you expect. The
+   first start after a restore takes the copy as the main storage by itself. If you changed the
+   order of the targets only later, the service refuses to start and names `accept-new-primary`:
+   see [Changing the main storage](#changing-the-main-storage).
 7. Check what the new main storage holds. It must end with `0 lost`:
 
    ```sh

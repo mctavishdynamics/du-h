@@ -60,10 +60,21 @@ back() {
   down "neither $new nor $old became healthy"
 }
 
+# What runs, by its own word.
+who() {
+  docker compose exec -T duh-service curl -s http://127.0.0.1:8080/healthz 2>/dev/null | sed -n 's/.*"commit":"\([^"]*\)".*/\1/p'
+}
+confirm() {
+  says="$(who || true)"
+  if [ "$says" = "$new" ]; then echo "The service itself says that it is $new."
+  else echo "WARNING: THE SERVICE SAYS THAT IT IS ${says:-of no known version}, and not $new."; fi
+}
+
 # A server that never ran the drive has no version to go back to.
 first() {
   if start; then
     echo
+    confirm
     echo "The drive runs for the first time. deploy/setup.sh said what comes next; see also deploy/shared/README.md."
     docker compose ps --format 'table {{.Service}}\t{{.Status}}'
     return
@@ -132,6 +143,7 @@ main() {
     done
   done
   docker compose ps --format 'table {{.Service}}\t{{.Status}}'
+  confirm
   # A first round needs a moment. The update is good without it, the owner
   # is not.
   for i in 1 2 3 4 5 6; do
