@@ -23,7 +23,6 @@ Opened from the sidebar, or automatically as a compact tray when a transfer star
 ## Actions
 
 - The actions that the state of each [TransferJob](../transfer/TransferJob.md#transfer-job) allows, and change priority by keyboard or drag.
-- In a browser, hand off to the desktop.
 
 ## States
 

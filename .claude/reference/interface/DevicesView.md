@@ -2,7 +2,7 @@
 
 ## Description
 
-The enrolled devices and workers of a vault, with their grants and the means to pair, pause or remove them.
+The enrolled devices and workers of a vault, with their grants and the means to pair or remove them.
 
 ## Entry
 
@@ -14,12 +14,12 @@ Opened from the sidebar on an owner device; other devices see their own grant on
 
 ## Shows
 
-- Each device with its label, kind, last seen, scope, capabilities, unlock behaviour and cache size; workers also show what [HeadlessClient](../worker/HeadlessClient.md#headless-client) lists.
+- Each device with its label, kind, last seen, scope, capabilities, unlock behaviour and cache size. A [HeadlessClient](../worker/HeadlessClient.md#headless-client) is one of them and shows that it makes previews.
 - Pending pairing requests with their fingerprint.
 
 ## Actions
 
-- Approve or reject a pairing; lock this device, sign out, remove a device with the effects of [Revocation](../keys/Revocation.md#revocation) stated first; pause, drain or revoke a worker.
+- Approve or reject a pairing; lock this device, sign out, remove a device or worker with the effects of [Revocation](../keys/Revocation.md#revocation) stated first.
 
 ## States
 

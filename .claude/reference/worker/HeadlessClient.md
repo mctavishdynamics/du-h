@@ -6,21 +6,33 @@ An optional enrolled device that runs unattended on a machine the owner controls
 
 ## Installation
 
-- A native executable, and an optional container profile for self-hosting, kept apart from the service deployment and its secrets.
-- It runs under a dedicated operating-system account with its own protected state, an outbound connection to the service and a bounded encrypted scratch space.
+- The command-line client, whose daemon is started with the option to take jobs while it is idle. The guide has a service file for it.
+- It runs under an operating-system account of its own with its own protected state, and only makes outbound connections to the service.
 
 ## Enrolment
 
-- It generates its identity locally and shows a short-lived invitation; an owner device completes [DevicePairing](../keys/DevicePairing.md#device-pairing), names it and selects vaults or folders, job types, resource budgets and an availability schedule.
-- Its grant under [Grants](../keys/Grants.md#grants) holds read for its scope and derive or verify as chosen. It never holds contribute, manage, sharing, enrolment, the recovery identity or recovery export.
-- Before approval the owner device shows the scope it can read in full, and warns that a machine run by the hosted operator or another party changes the confidentiality guarantee.
+- It generates its identity locally and asks to be paired like every device; an owner device completes [DevicePairing](../keys/DevicePairing.md#device-pairing) and names it.
+- Its grant under [Grants](../keys/Grants.md#grants) holds read for the vault, and derive or verify. It never holds contribute, manage, sharing, enrolment, the recovery identity or recovery export.
+- Before approval the owner device shows that it can read the vault in full. The guide warns that a machine run by a hosted operator or another party changes the confidentiality guarantee.
 - A hosted operator cannot enrol a worker for itself.
 
 ## Operation
 
-- It works on [ProcessingJobs](../media/ProcessingJobs.md#processing-jobs) within its budgets and schedule.
-- The devices view shows its last-seen time, scope, completed and failed jobs, cache use and resource pressure, with pause, drain and revoke.
+- It works on [ProcessingJobs](../media/ProcessingJobs.md#processing-jobs) while it is idle and unlocked.
+- The devices view lists it like a device, with what it may do, such as making previews, and its last-seen time, and removes it in the same way.
 - Revocation follows [Revocation](../keys/Revocation.md#revocation); it also fences its stale results and asks it to clean its cache.
+
+## Later
+
+### Phase
+
+deferred
+
+### Rules
+
+- Invitations with folder scopes, job types, resource budgets and an availability schedule.
+- Completed and failed jobs, cache use and resource pressure in the devices view, with pause and drain.
+- A container profile, kept apart from the service deployment and its secrets.
 
 ## Rules
 

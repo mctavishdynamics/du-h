@@ -2,11 +2,11 @@
 
 ## Description
 
-The open question of the fastest route from Thailand, where the owner works, to storage in Europe, and how it is decided.
+The open question of the fastest route from Thailand, where the owner works, to storage in Europe, and how it would be decided. It is taken up when a measurement shows that the relay is the bottleneck.
 
-## Level
+## Phase
 
-open qualification
+deferred
 
 ## Candidates
 

@@ -98,6 +98,7 @@
     ".claude/reference/storage/RetentionDefaults.md",
     ".claude/reference/storage/StorageTargets.md",
     ".claude/reference/tests/ChallengeScenarios.md",
+    ".claude/reference/transfer/DirectTransfers.md",
     ".claude/reference/transfer/DownloadContract.md",
     ".claude/reference/transfer/SourceConsistency.md",
     ".claude/reference/transfer/TransferDefaults.md",

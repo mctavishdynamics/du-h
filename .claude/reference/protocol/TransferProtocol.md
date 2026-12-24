@@ -2,25 +2,19 @@
 
 ## Description
 
-The operations that move ciphertext between clients and storage, on the relay and direct routes of [TransferRoutes](../transfer/TransferRoutes.md#transfer-routes), under [ProtocolConventions](./ProtocolConventions.md#protocol-conventions).
+The operations that move ciphertext between clients and storage, on the relay of [TransferRoutes](../transfer/TransferRoutes.md#transfer-routes), under [ProtocolConventions](./ProtocolConventions.md#protocol-conventions).
 
 ## Operations
 
 ```
 startUpload:
-  needs: Operation identifier, vault, geometry with the largest ciphertext lengths, routing instruction.
+  needs: Operation identifier, vault, geometry with the largest ciphertext lengths, and the route, which is the relay.
   returns: The [UploadSession](../transfer/UploadSession.md#upload-session), new or existing.
   errors: quotaExceeded, targetUnavailable, grantDenied.
 putSegment:
   needs: Session, segment index, attempt and object identifiers, ciphertext length and digest, and the bytes on the relay.
   returns: The receipt after durable verification.
   errors: lengthMismatch, digestMismatch, conflictingBytes, sessionFenced.
-requestWriteGrant:
-  needs: Session, segment index, attempt and object identifiers, length and checksum.
-  returns: A grant for one staging key, with its expiry.
-confirmDirect:
-  needs: Session, segment index and attempt identifier.
-  returns: The receipt after the service verified and promoted the bytes.
 queryReceipts:
   needs: Session and cursor.
   returns: Confirmed segments and pages of missing ranges.

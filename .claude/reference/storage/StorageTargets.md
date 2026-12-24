@@ -20,7 +20,7 @@ capabilityReport: The result and date of the provider contract tests for this ta
 ## Capabilities
 
 - Streaming lengths, content checksums, ranges, pagination, read-after-write, visibility after a timeout, error mapping, version identifiers, conditional writes, CORS, retention and exact deletion. Each is a flag with the date it was tested.
-- A target without a needed capability uses the safe path: the relay instead of direct transfers, and verification by read back instead of provider checksums.
+- A target without a needed capability uses the safe path, such as verification by read back instead of provider checksums.
 
 ## Rules
 

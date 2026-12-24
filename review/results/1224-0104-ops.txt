@@ -1,0 +1,29 @@
+fixed F9-01 5a780f8 deploy/backup/test.sh: an empty new server leaves every file at the remote unchanged by digest, with and without a mark, and stays unhealthy; a lost database volume alone is safe too; existing backups without a mark are adopted (also seen in a real update from de5225e)
+fixed F9-02 5a780f8 deploy/backup/test.sh: volumes lost, everything started empty, deploy/restore.sh gives one,two,five; the backups of the empty database are kept in other-<time>
+fixed F9-03 ca4fe9f xtask test with a stub docker: --prepare replaces files and version and calls no "up"; the README section "The server is lost" is in 5a780f8 and uses restore.sh --id. The section was not walked on a real second server
+fixed F9-06 5a780f8 deploy/shared/test.sh with the real Pocket ID image: a changed user comes back from the remote alone after an empty Pocket ID ran first; a separate container id-backup does it, because only the user of Pocket ID can read all of its files
+fixed F9-07 5a780f8 deploy/backup/test.sh calls the outer restore.sh: a wrong key or time stops nothing; a damaged backup leaves the database running; a failure after the replacement says THE DRIVE IS DOWN and its printed way back works
+fixed F9-15 f54dddc alerts.rs: a day old vault without a backup row, and one with "off", are told, and nothing with database_backup = false; deploy/backup/test.sh: a wrong BACKUP_RECIPIENT writes "off"; xtask test: the deploy warns
+fixed F9-17 f54dddc relay.rs: runs on schema 998 with oldest 1, refuses 999 with oldest 999, takes over a database without the second number; xtask test: the update asks for --no-way-back before it stops anything
+fixed F9-18 ca4fe9f xtask tests run the real script with a stub docker: success, return and failed return, each with message, exit code and .env
+fixed F9-19 ca4fe9f xtask test: from a repository with changed, staged, untracked and ignored files only the committed content is exported
+fixed F9-21 ca4fe9f xtask test: every base image has a digest, and update-images rewrites digest and date only. No build argument is needed: the apt step stands on the FROM line, so a new digest renews it. update-images itself was not run against the registry
+fixed F9-24 5a780f8 xtask test reads docker compose config of all three setups: every service has max-size
+fixed F9-25 5a780f8 the files of deploy/try.sh ran healthy in an own project with the confined proxy and database; deploy/backup/test.sh passes with it
+fixed F9-26 5a780f8 xtask test reads the limits; 12 files of 300 MB uploaded with 4 parallel segments: 506 MB of own memory plus cache within the limit of 1536 MB, not ended for memory
+fixed F9-27 ca4fe9f a second image build after changes in the workspace compiled only drive-* crates
+fixed F9-28 ca4fe9f unit test of the choice of tags; in a real deploy with a recording docker, rmi was called for older versions and not for the two newest
+fixed F9-29 4c67578 without DRIVE_TEST_DATABASE_URL test-parallel.sh scheduling fails and names it; with DRIVE_TEST_ALLOW_SKIP=1 it lists what was left out
+fixed F9-31 4c67578 on a database server of its own: 0 databases after each of two runs of test-parallel.sh relay, and one of three days ago was dropped
+fixed F9-39 5a38099 npm audit reports 0 with parse5 8.1.1 by an override (audit fix would have downgraded the compiler); build and browser test pass
+fixed F9-40 ca4fe9f xtask test compares rust-toolchain.toml, Containerfile and rust-version of both workspaces; both compilers are 1.100.1
+fixed F9-43 5a38099 npm test in web/app runs the browser test, which passed. The unit tests for the upload queue that the duplicate F7-67 wants were not written; they need the web area
+fixed F9-44 5430c0a the files are gone; the browser and Go readers pass on the fixtures and the browser test of web/app passes. scripts/conformance.sh was not run as a whole: its Rust suite is the part left out
+fixed F9-45 ca4fe9f .containerignore is gone and the image builds
+fixed F9-47 ca4fe9f the licence files exist, and the built image holds THIRD-PARTY.txt with 580 KB of texts. The owner must confirm the terms before anything is published
+fixed F9-49 5a780f8 a real Caddy with each file: requests with code and state in address, referer, cookie and redirect left none of it in the log
+fixed F9-50 f54dddc config.rs test loads the one example with every setting switched on, compares the limits with their defaults and fails when a name is missing; cargo test -p drive-service --lib passed
+fixed F1-40 43f1ed4 see the last commit too: workspace builds, drive-writer tests pass, make-fixtures.sh gives the same cases (the manifest differs in one random identifier), no drive-local is left
+fixed F1-48 5430c0a piton check finds no problem; v1 names the relay alone, the rest is DirectTransfers and RouteEvaluation, both deferred
+fixed F1-49 43f1ed4 piton check; systemd-analyze verify passes for deploy/drive-worker.service; media.rs already pairs workers with read and derive that complete jobs, and was not run again
+fixed F7-68 5430c0a piton check; no hand-off is left in the specification

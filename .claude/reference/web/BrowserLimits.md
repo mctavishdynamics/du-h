@@ -2,7 +2,7 @@
 
 ## Description
 
-What a browser cannot promise, what the user sees when it fails, and how a transfer moves to the desktop.
+What a browser cannot promise, and what the user sees when it fails.
 
 ## Limits
 
@@ -16,6 +16,6 @@ What a browser cannot promise, what the user sees when it fails, and how a trans
 - Browser storage is never the only copy of a key by intent. The client asks the browser to keep its storage after setup and at each unlock. When the browser refuses, the settings say that it may delete its keys and lead to the devices.
 - A drop anywhere outside the file view is refused, so that the browser never leaves the vault for a dropped file.
 
-## Handoff
+## Large Transfers
 
-- The web client offers Continue on desktop for an upload or download. It passes an authorized transfer identifier through the service to the user's desktop daemon, which asks the user to confirm and to select the source, revalidates it, and continues with the same session and receipts.
+The web client recommends the desktop app for very large files, where a transfer survives a restart. A transfer that began in the browser stays there.

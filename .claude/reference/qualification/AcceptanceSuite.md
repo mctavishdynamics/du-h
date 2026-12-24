@@ -48,7 +48,7 @@ The acceptance tests R01 to R18 of the running product. They are qualification w
     - [Grants](../keys/Grants.md#grants)
 - description: One acceptance test of the running product, with the declarations it proves.
   exercise: Drop a successful upload response and kill both processes at random checkpoints.
-  requiredResult: Only missing work resumes, exactly one version is published, and confirmed ciphertext is reused even after a route change.
+  requiredResult: Only missing work resumes, exactly one version is published, and confirmed ciphertext is reused.
   status: not run
   owners:
     - [UploadContract](../transfer/UploadContract.md#upload-contract)
@@ -79,7 +79,7 @@ The acceptance tests R01 to R18 of the running product. They are qualification w
     - [DownloadContract](../transfer/DownloadContract.md#download-contract)
     - [RecoveryReader](../recovery/RecoveryReader.md#recovery-reader)
 - description: One acceptance test of the running product, with the declarations it proves.
-  exercise: Force direct and relay fallbacks, expired grants, stale writes and mismatched ciphertext lengths.
+  exercise: Force expired authority, stale writes and mismatched ciphertext lengths.
   requiredResult: No path sends plaintext to storage or overwrites a published object, and authority renews without losing the session.
   status: not run
   owners:

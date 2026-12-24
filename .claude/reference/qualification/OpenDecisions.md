@@ -10,8 +10,7 @@ The decisions that still need evidence or a choice of the owner, each with its o
 format: Container, signature encoding, browser parity and reader portability, owned by [FormatQualification](../archive/FormatQualification.md#format-qualification); resolved by its gates and a written decision.
 protocol: Publication, grant verification and snapshot pruning under crashes, replay and concurrent writers; resolved by external review and the [FaultMatrix](./FaultMatrix.md#fault-matrix).
 sizes: Segment and range sizes, parallelism, caching, owned by [TransferDefaults](../transfer/TransferDefaults.md#transfer-defaults) and [SparseReads](../archive/SparseReads.md#sparse-reads); resolved by the [BenchmarkProtocol](./BenchmarkProtocol.md#benchmark-protocol).
-directTransfers: Which targets qualify for direct transfers; resolved by [ProviderContractTests](./ProviderContractTests.md#provider-contract-tests).
-routes: The route from Thailand, owned by [RouteEvaluation](../operations/RouteEvaluation.md#route-evaluation).
+routes: Whether the relay is the bottleneck, and then the route from Thailand, owned by [RouteEvaluation](../operations/RouteEvaluation.md#route-evaluation), and [DirectTransfers](../transfer/DirectTransfers.md#direct-transfers). Both are deferred until a measurement shows it.
 names: The collision key and sibling rule of [NodeNames](../names/NodeNames.md#node-names); resolved by format review before fixtures freeze.
 browser: Memory ceilings, background limits and hardware encoder support; resolved by measured runs on the supported browsers.
 retention: Retained versions, backup retention and deletion grace of [RetentionDefaults](../storage/RetentionDefaults.md#retention-defaults); the owner decides.

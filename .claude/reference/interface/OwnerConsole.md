@@ -10,7 +10,6 @@ A signed-in account with the administrator role opens it in the web client.
 
 ## Rules
 
-- Capability warnings show before direct transfers are enabled.
 - The console never shows a name, path, preview or plaintext digest, because the service has none.
 
 ## Sections
