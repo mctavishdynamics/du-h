@@ -513,7 +513,7 @@ fn what_another_device_did_meanwhile_never_loses_a_file() {
     let state =
         call(json!({"op": "sealState", "passphrase": "unlock", "workFactor": 10}))["state"].clone();
     let other = Page::new();
-    other.call(connect);
+    other.call(connect.clone());
     other.call(json!({"op": "openVault", "state": state, "passphrase": "unlock"}));
 
     // A restores, and B still shows the old trash.
@@ -554,6 +554,40 @@ fn what_another_device_did_meanwhile_never_loses_a_file() {
         names(&call(json!({"op": "folder", "id": kept}))),
         ["late (2).txt", "late.txt"]
     );
+
+    // The manifests of a group are stored when a removal changes the keys.
+    let third = Page::new();
+    third.call(connect.clone());
+    let asked = third.call(json!({"op": "pair", "label": "three"}));
+    call(
+        json!({"op": "approvePairing", "request": asked["request"], "label": "three",
+                "code": asked["fingerprint"]}),
+    );
+    assert_eq!(third.call(json!({"op": "pairStatus"}))["state"], "paired");
+    let lost = third.call(json!({"op": "status"}))["deviceId"].clone();
+    third.close();
+    call(json!({"op": "refresh"}));
+    let kept = kept.as_str().unwrap();
+    let group: Vec<Value> = (0..3)
+        .map(|i| json!({"upload": sent(kept, &format!("g{i}"), format!("group {i}").as_bytes())}))
+        .collect();
+    for u in &group {
+        call(json!({"op": "uploadManifest", "upload": u["upload"]}));
+    }
+    other.call(json!({"op": "refresh"}));
+    other.call(json!({"op": "revokeDevice", "device": lost}));
+    let at = other.call(json!({"op": "vault"}))["head"].as_u64().unwrap();
+    let done = call(json!({"op": "uploadFinishMany", "uploads": group}))["uploads"].clone();
+    for (i, d) in done.as_array().unwrap().iter().enumerate() {
+        let id = d["ok"]["id"].as_str().unwrap_or_else(|| panic!("{d}"));
+        assert_eq!(read(id, None), format!("group {i}").as_bytes());
+    }
+    assert_eq!(head(), at + 1, "one revision for all of them");
+    let new = common::query(
+        &w,
+        "SELECT count(*) FROM manifests WHERE visible AND access_epoch = 2",
+    );
+    assert_eq!(new, "3", "all of them have the keys of today");
     other.close();
 }
 
@@ -697,7 +731,8 @@ fn many_changes_are_one_revision_and_a_cleanup_frees_the_storage() {
             "[[targets]]\nkind = \"server-local\"\nid = \"replica\"\nroot = \"{}\"\nreplica = true\n",
             second.path().display()
         ),
-        "deletion_grace_seconds = 2\n",
+        // The page of the last part has a clock that is a month ahead.
+        "deletion_grace_seconds = 2\nsignature_skew_seconds = 4000000\n",
     ) else {
         skip("DRIVE_TEST_DATABASE_URL is not set");
         return;
@@ -931,6 +966,10 @@ fn many_changes_are_one_revision_and_a_cleanup_frees_the_storage() {
     };
     let r = at(json!({"op": "openVault", "state": state, "passphrase": "unlock"}));
     assert!(r["error"].is_null(), "{r}");
+    // This page never saw it in the trash on an earlier day, so only the
+    // owner cleans it up now.
+    let r = at(json!({"op": "cleanupOutlook", "daily": true}));
+    assert_eq!(r["ok"]["expired"], 0, "{r}");
     let r = at(json!({"op": "cleanupOutlook"}));
     assert_eq!(
         (&r["ok"]["expired"], &r["ok"]["objects"]),
