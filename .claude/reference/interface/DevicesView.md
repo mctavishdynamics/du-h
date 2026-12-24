@@ -16,13 +16,13 @@ Opened from the sidebar on an owner device; other devices see their own grant on
 
 - Each device with its label, kind, last seen, scope, capabilities, unlock behaviour and cache size. A [HeadlessClient](../worker/HeadlessClient.md#headless-client) is one of them and shows that it makes previews.
 - Pending pairing requests. The fingerprint shows only on the device that asks, and is typed here.
-- While the vault has one owner device, that fact first, with the way to a second one, and stronger when the one is a browser.
+- While the vault has one owner device, that fact as the standing of the surface, with the way to a second one, and stronger when the one is a browser. The sidebar says it too.
 - On an owner device every surface says that a request waits, in the sidebar and in a banner that leads here.
 
 ## Actions
 
 - Approve or reject a pairing; lock this device, sign out, remove a device or worker with the effects of [Revocation](../keys/Revocation.md#revocation) stated first.
-- Make a device an owner: an own choice at the approval of a device that asked for it, with what an owner can do. A device that is enrolled already asks for it here.
+- Make a device an owner: an own choice at the approval of a device that asked for it, with what an owner can do. A device that is enrolled already asks for it here, shows its code and waits; the owner device names it by its label.
 
 ## States
 

@@ -1,0 +1,38 @@
+fixed F8-11 f77c368 desktop_setup: a read-only copy opens with the same content and is gone after the lock
+fixed F1-31 f77c368 desktop_app: an S3 path against s3s-fs shows Passed, and the secret is in no log file; key fields in the dialog
+fixed F8-33 f77c368 desktop unit test moving_takes_a_choice_and_a_button
+fixed F8-39 f77c368 desktop unit test ended_transfers_go_off_the_list
+fixed F8-42 f77c368 desktop_app and desktop_setup end rename, approval and bucket dialogs with Enter
+fixed F8-43 f1656c1 desktop unit test a_protected_kit_asks_for_its_passphrase, by the refusal code kitProtected
+fixed F8-46 f77c368 desktop unit test a_forgotten_passphrase_has_a_way_on
+fixed F8-51 f77c368 desktop unit test with a slow daemon: the path names the folder at once
+fixed F8-56 6b4b806 desktop_setup kills the process group of the window; drive status still answers
+fixed F8-60 f1656c1 desktop_setup: after Cancel the owner has no request, and joining again works; joining_outlives_the_network_and_ends_with_cancel
+fixed F8-63 f77c368 desktop unit test an_older_version_downloads
+fixed F8-64 639c9fc browser_core counts 1200 matches as total; desktop unit test the_newest_files_have_a_list_of_their_own reads "The first 2 of 1340 matches"
+fixed F8-12 f77c368 desktop_setup sees FileManager1.ShowItems with the right path
+fixed F8-15 f77c368 pictures at 560, 760, 900, 1180 and 1500 px, light and dark; desktop_setup works at 560x400
+fixed F8-19 f77c368 unit tests of input.rs: words, undo and redo, selection
+fixed F8-30 f77c368 desktop unit test a_file_is_dragged_onto_a_folder
+fixed F8-35 f77c368 desktop unit test with a slow check: another action, a folder and a new folder work meanwhile
+fixed F8-38 f77c368 desktop unit test many_transfers_build_only_the_rows_in_view; measured by hand with 5000 jobs: 14 MB more
+fixed F8-45 f77c368 desktop_setup changes the passphrase and unlocks with it
+fixed F8-62 f1656c1 desktop unit test fills the mark after Verify now and reads it from the entry in a new window; the daemon keeps it (7ca6278)
+fixed F9-32 f77c368 no test clicks at numbers; desktop_app and desktop_setup pass at 1280x800 and 1500x900
+fixed F7-61 f77c368 the window says "Delete for good"; seen in pictures of the trash, the dialogs and the versions
+fixed F8-21 f77c368 desktop_app pastes a selection with the middle button
+fixed F8-22 f77c368 desktop unit test every_key_of_the_list_works
+fixed F8-25 f77c368 desktop unit test the_grid_is_sorted_and_stays_so; picture
+fixed F8-28 f77c368 desktop unit test every_key_of_the_list_works
+fixed F8-40 f77c368 one dialog for the limits; pictures
+fixed F8-47 f77c368 pictures of the shown passphrase; unit test
+fixed F8-58 f77c368 desktop_setup names the new vault
+fixed F8-67 f77c368 desktop unit test an_idle_window_draws_nothing: no frame in 35 s of the clock of the window
+fixed F8-69 f77c368 desktop unit test a_folder_that_cannot_be_read_says_why_and_shows_later
+fixed F8-70 f77c368 desktop unit test what_is_uploaded_here_shows_in_the_folder
+fixed F8-71 f77c368 unit tests of saved.rs; desktop_setup starts the window twice
+fixed F8-72 f77c368 unit test: the list of keys is made from the bindings
+fixed F8-74 6b4b806 xtask what_is_installed_is_removed_and_the_state_stays with the real install step, and uninstall.rs with a fake systemctl
+fixed F1-10 639c9fc desktop half: desktop_app empties the trash of a real vault; unit tests on one request for all or for the ticked ones
+fixed F1-32 639c9fc desktop half: desktop_app deletes one of two versions; the current one has no such button
+fixed F1-36 f1656c1 desktop half: desktop_app opens Recent on a real vault; unit test on order and sorting of matches

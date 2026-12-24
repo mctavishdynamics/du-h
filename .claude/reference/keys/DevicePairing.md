@@ -31,6 +31,7 @@ fingerprintCharacters: 20
 - A new device that gives up withdraws its request and forgets its keys. A lost connection does not end the waiting before the request expires.
 - The owner device publishes no grant for a request that already ended. When the request ends after the grant was published and before the service took the approval, the owner device revokes the grant again and says that the request ended.
 - The owner device refuses a request whose keys do not produce the fingerprint that the owner confirmed, and shows a pairing failed message that says the codes did not match.
+- Giving up on the new device drops its keys, so that no later approval brings anything to it, and withdraws the request. A service that does not answer for a while does not end the waiting: the device asks again until the request expires, and says how long that is.
 - The new device refuses a grant whose device keys differ from its own, whose chain does not reach the trust anchor in its fingerprint, or for whose scope it does not have the keys of the current epoch, and shows that the pairing was not approved by an owner device.
 - Access approved only by the operator, an account role or a password reset is never accepted.
 - The new device trusts the vault trust anchor from the pairing on first contact. It says so, and it keeps that anchor pinned.
