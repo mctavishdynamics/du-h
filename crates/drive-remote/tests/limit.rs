@@ -10,7 +10,7 @@ use drive_archive::model::{caps, OpKind, Operation, FLAG_SYSTEM};
 use drive_archive::Id;
 use drive_client::pairing::PairingKeys;
 use drive_client::Session;
-use drive_remote::cleanup::Age;
+use drive_remote::cleanup::{Age, Trigger};
 use drive_remote::limit::{answer, beyond, limit, Keep, LIMIT_NAME};
 use serde_json::{json, Value};
 
@@ -189,24 +189,64 @@ fn a_device_that_only_contributes_sets_no_rule() {
     assert_eq!(limit(&s).unwrap().keep, Keep::All, "all are kept then");
 }
 
-/// The daily choice: a flood of new versions takes nothing on its day.
+/// A device that may only contribute writes as many versions as the vault
+/// keeps: the good one stays until the owner had the trash period to see it.
 #[test]
-fn a_daily_run_counts_only_what_it_saw_a_day_ago() {
-    let (_store, mut s, id) = with(3);
-    let old = s.head().0;
-    for i in 0..5 {
-        version(&mut s, id, &format!("flood {i}"));
+fn a_flood_of_versions_takes_nothing_for_the_trash_period() {
+    let (store, mut s, id) = with(1);
+    let keys = PairingKeys::generate();
+    let state = pair(&store, &mut s, &keys, caps::READ | caps::CONTRIBUTE);
+    let mut guest = open(&store, state);
+    // It also lies about the time.
+    guest.clock = long_ago;
+    let before = s.head().0;
+    let start = now();
+    for i in 0..3 {
+        version(&mut guest, id, &format!("flood {i}"));
     }
-    let at = now();
-    let age = |seen: &[(u64, u64)]| Age {
-        seen: Some(seen.to_vec()),
-        ..Age::default()
+    s.reload().unwrap();
+    let head = s.head().0;
+    let gone = |s: &Session, seen: &[(u64, u64)]| {
+        let age = Age {
+            seen: Some(seen.to_vec()),
+            ..Age::default()
+        };
+        beyond(s, Keep::Last(3), &age).len()
     };
-    let gone = |s: &Session, seen: &[(u64, u64)]| beyond(s, Keep::Last(3), &age(seen)).len();
-    assert_eq!(beyond(&s, Keep::Last(3), &Age::default()).len(), 5);
+    // The owner who looks at the list may take it at once.
+    assert_eq!(beyond(&s, Keep::Last(3), &Age::default()).len(), 1);
     assert_eq!(gone(&s, &[]), 0);
-    assert_eq!(gone(&s, &[(old, at - 2 * DAY), (s.head().0, at)]), 0);
-    assert_eq!(gone(&s, &[(s.head().0, at - DAY)]), 5);
+    let seen = [(before, start - 40 * DAY), (head, start)];
+    for days in [1, 29, 30] {
+        NOW.set(start + days * DAY);
+        // Also on a device that was off for long before the flood.
+        assert_eq!(gone(&s, &seen), 0, "after {days} days");
+    }
+    NOW.set(start + 31 * DAY);
+    assert_eq!(gone(&s, &seen), 1);
+    // One that came later counts from its own first look.
+    assert_eq!(gone(&s, &[(head, start + 5 * DAY)]), 0);
+}
+
+/// The same by what the state of a device remembers, as a browser runs it.
+#[test]
+fn a_browser_remembers_long_enough_to_apply_the_rule() {
+    let (_store, mut s, id) = with(1);
+    let start = now();
+    for i in 0..3 {
+        version(&mut s, id, &i.to_string());
+    }
+    let gone = |s: &Session| {
+        Trigger::Daily
+            .beyond(s, Keep::Last(3), &Age::default())
+            .len()
+    };
+    for day in 0..80 {
+        NOW.set(start + day * DAY + day);
+        s.reload().unwrap();
+        assert_eq!(gone(&s), usize::from(day > 30), "day {day}");
+        assert!(s.state.seen_heads.len() <= 33);
+    }
 }
 
 #[test]

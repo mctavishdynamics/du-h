@@ -57,7 +57,8 @@ fn objects_without(
 /// When an item of the trash is old enough to go.
 #[derive(Clone, Debug)]
 pub struct Age {
-    /// The trash period in seconds.
+    /// The trash period in seconds. A daily run also leaves a version that
+    /// was replaced for as long, when the rule is a number of versions.
     pub period: u64,
     /// Heads that this device saw at earlier runs, each with its own time
     /// then. With a list, also an empty one, an item goes only when one of
@@ -182,7 +183,7 @@ impl Trigger {
     }
 
     /// The versions that this cleanup purges by the rule of the vault.
-    fn beyond(self, s: &Session, keep: Keep, age: &Age) -> Vec<(Id, VersionEntry)> {
+    pub fn beyond(self, s: &Session, keep: Keep, age: &Age) -> Vec<(Id, VersionEntry)> {
         match self {
             Self::Owner {
                 expire_trash: false,

@@ -762,6 +762,8 @@ fn earlier_versions_go_by_the_rule_of_the_vault() {
     assert!(!confirm.wait().unwrap().success());
     w.sql("DROP TRIGGER slow ON revisions");
     let (bin, home) = (desk.d.bin.clone(), desk.d.home.clone());
+    // What was replaced goes by itself after four seconds from now on.
+    let envs = [("DRIVE_TEST_PERIODS", "4,1")];
     desk.d = DaemonProc::spawn_with(&bin, &home, "", &[], &envs);
     desk.unlock();
     let deadline = Instant::now() + Duration::from_secs(30);

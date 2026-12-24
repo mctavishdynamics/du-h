@@ -566,8 +566,14 @@ pub fn answer(op: &str, v: &Value) -> String {
                     "would be deleted for good.\nNothing goes before \
                          `drive version-limit confirm`.\n"
                 }
-                false => "will go with the next cleanup.\n",
+                false => "will go by itself.\n",
             };
+            if let Some(days) = v["staysDays"].as_u64() {
+                t += &format!(
+                    "Without a confirmation, each stays at least {} after it was replaced.\n",
+                    count(days, "day")
+                );
+            }
             t
         }
         "gc-list" => {

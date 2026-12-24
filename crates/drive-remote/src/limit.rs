@@ -2,12 +2,10 @@
 //! cleanup would take by it, and how the owner confirms it. The browser and
 //! the desktop daemon run the same code.
 
-use std::collections::HashMap;
-
 use drive_archive::catalog::{Node, NodeKind, VersionEntry};
 use drive_archive::model::{caps, OpKind, Operation, FLAG_SYSTEM};
 use drive_archive::{ArchiveError, ErrorKind, Id};
-use drive_client::view::{commit_all, has_caps, times, trash_times};
+use drive_client::view::{commit_all, has_caps, times, trash_times, TRASH_DAYS};
 use drive_client::{Result, Session, StagedVersion};
 use serde_json::{json, Value};
 
@@ -189,9 +187,21 @@ pub fn beyond(s: &Session, keep: Keep, age: &Age) -> Vec<(Id, VersionEntry)> {
             .filter(|x| now.saturating_sub(x.1) >= age.settled);
         old.map(|(head, _)| *head).max().unwrap_or(0)
     });
-    let times = match keep {
-        Keep::Days(_) => trash_times(s),
-        _ => HashMap::new(),
+    // The newest head that this device saw before the trash period began.
+    let long_known = age.seen.as_ref().map(|seen| {
+        let old = seen.iter().filter(|x| now.saturating_sub(x.1) > age.period);
+        old.map(|(head, _)| *head).max().unwrap_or(0)
+    });
+    let times = trash_times(s);
+    // A flood of new versions takes nothing before the owner had the trash
+    // period to see it. A person who confirms has the list before them.
+    let replaced_long_ago = |v: &VersionEntry| match (long_known, v.replaced) {
+        (None, _) => true,
+        (Some(known), Some(r)) => {
+            let signed = times.get(&r).copied();
+            r <= known && signed.is_some_and(|at| now.saturating_sub(at) > age.period)
+        }
+        (Some(_), None) => false,
     };
     let system = s.catalog.system_area();
     let mut out = Vec::new();
@@ -218,7 +228,7 @@ pub fn beyond(s: &Session, keep: Keep, age: &Age) -> Vec<(Id, VersionEntry)> {
                     room -= 1;
                     false
                 }
-                Keep::Last(_) => true,
+                Keep::Last(_) => replaced_long_ago(v),
                 Keep::Days(days) => v
                     .replaced
                     .and_then(|r| {
@@ -297,7 +307,15 @@ fn outlook(s: &Session, limit: &Limit) -> Value {
             f["versions"].as_array_mut().expect("a list").push(entry);
         }
     }
+    // How long each version stays at least after another one replaced it,
+    // when nobody confirms anything.
+    let stays = match limit.keep {
+        Keep::All => None,
+        Keep::Last(_) => Some(TRASH_DAYS),
+        Keep::Days(n) => Some(n),
+    };
     json!({ "rule": limit.json(), "waits": limit.waits(), "head": s.head().0,
+            "staysDays": stays,
             "versions": list.len(), "files": count, "bytes": bytes, "list": files })
 }
 
