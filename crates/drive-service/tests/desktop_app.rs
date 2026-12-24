@@ -370,6 +370,7 @@ fn the_window_unlocks_browses_and_changes_the_vault() {
     v.wait_for("Devices of this vault");
     v.press("nav-settings");
     v.wait_for("Every version of every file stays.");
+    v.reach("version-limit");
     v.press("version-limit");
     v.press("keep-last");
     v.write("2");
@@ -398,6 +399,7 @@ fn the_window_unlocks_browses_and_changes_the_vault() {
 
     // A cleanup says what it would do, or that there is nothing.
     v.press("nav-storage");
+    v.reach("plan");
     v.press("plan");
     v.wait_for("modal-ok");
     v.picture("08-cleanup");

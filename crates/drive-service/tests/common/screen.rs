@@ -23,6 +23,7 @@ pub struct Control {
     pub x: i32,
     pub y: i32,
     pub width: i32,
+    pub height: i32,
 }
 
 /// The size of the screen, and of the window that fills it: DESK_SIZE, as
@@ -39,6 +40,10 @@ fn screen_size() -> (u32, u32) {
 
 impl Drop for Screen {
     fn drop(&mut self) {
+        // What a test saw when it failed.
+        if std::thread::panicking() {
+            self.save(&format!("failed{}", self.display.replace(':', "-")));
+        }
         for c in self.more.iter_mut().chain([&mut self.window, &mut self.x]) {
             let _ = c.kill();
             let _ = c.wait();
@@ -179,6 +184,7 @@ impl Screen {
             x: (of("left") + n("x") + n("w") / 2.) as i32,
             y: (of("top") + n("y") + n("h") / 2.) as i32,
             width: n("w") as i32,
+            height: n("h") as i32,
         })
     }
 
@@ -195,6 +201,30 @@ impl Screen {
                 _ => Err(fs::read_to_string(&self.map).unwrap_or_default()),
             }
         })
+    }
+
+    /// Turns the wheel over the middle of the window until a control shows
+    /// that a small window has below its end.
+    #[allow(dead_code)]
+    #[track_caller]
+    pub fn reach(&self, name: &str) -> Control {
+        until_ok(&format!("the control {name:?} further down"), || {
+            let map = self.read_map().unwrap_or_default();
+            // One that is cut off at the end is not reached yet.
+            let end = map["top"].as_f64().unwrap_or(0.) + map["height"].as_f64().unwrap_or(0.);
+            if self
+                .find(name)
+                .is_some_and(|c| f64::from(c.y + c.height / 2) < end - 8.)
+            {
+                return Ok(());
+            }
+            let half = |at: &str, size: &str| {
+                (map[at].as_f64().unwrap_or(0.) + map[size].as_f64().unwrap_or(0.) / 2.) as i32
+            };
+            self.wheel(half("left", "width"), half("top", "height"), 2);
+            Err(map.to_string())
+        });
+        self.wait_for(name)
     }
 
     /// Waits until a control is gone.
@@ -293,6 +323,8 @@ impl Screen {
     #[allow(dead_code)]
     #[track_caller]
     pub fn resize(&self, w: u32, h: u32) {
+        // As a window manager does, never larger than the screen.
+        let (w, h) = (w.min(self.size.0), h.min(self.size.1));
         let (w, h) = (w.to_string(), h.to_string());
         // The keys follow the pointer, which stays inside.
         self.tool(&["mousemove", "200", "200"]);
@@ -322,10 +354,16 @@ impl Screen {
 
     #[track_caller]
     pub fn picture(&self, name: &str) {
+        if std::env::var("SHOTS").is_ok() {
+            self.settled();
+            self.save(name);
+        }
+    }
+
+    fn save(&self, name: &str) {
         let Ok(dir) = std::env::var("SHOTS") else {
             return;
         };
-        self.settled();
         let _ = Command::new("/usr/bin/ffmpeg")
             .args([
                 "-loglevel",

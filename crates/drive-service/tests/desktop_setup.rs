@@ -306,6 +306,7 @@ fn a_new_computer_sets_up_and_moves_files_through_the_window() {
 
     // A new passphrase: the old one opens nothing any more.
     a.v.press("nav-settings");
+    a.v.reach("passphrase");
     a.v.press("passphrase");
     for words in [
         "first passphrase",
@@ -532,8 +533,9 @@ fn a_kit_brings_everything_back_through_the_window() {
     v.press("old-new");
     v.wait_for("look");
     v.press("look");
+    v.reach("bring");
     v.press("bring");
-    v.wait_for("old-go");
+    v.reach("old-go");
     v.picture("45-import-look");
     v.press("old-go");
     v.press("old-create");
