@@ -20,7 +20,11 @@ const IMAGES: [(&str, &str, &str); 2] = [
 
 /// The files that the repository owns on the server. Its .env, service.toml,
 /// Caddyfile and secrets stay as they are.
-const FILES: [&str; 2] = ["deploy/shared/compose.yaml", "deploy/restore.sh"];
+const FILES: [&str; 3] = [
+    "deploy/shared/compose.yaml",
+    "deploy/restore.sh",
+    "deploy/upgrade-database.sh",
+];
 
 /// Runs on the server.
 const UPDATE: &str = include_str!("update.sh");
@@ -55,6 +59,8 @@ pub struct Options {
     pub prepare: bool,
     /// Update also when the old version cannot use the database afterwards.
     pub no_way_back: bool,
+    /// Let PostgreSQL take its next major version.
+    pub upgrade_database: bool,
     /// Send images that were not tried here first.
     pub skip_test: bool,
 }
@@ -140,9 +146,14 @@ pub fn deploy(root: &Path, to: &str, options: &Options) -> Result<(), String> {
     let mut update = ssh(
         server,
         &format!(
-            "sh -c {} sh {} {version} {mode} {way} {files}",
+            "sh -c {} sh {} {version} {mode} {way} {files} {}",
             quote(LAUNCH),
-            quote(folder)
+            quote(folder),
+            if options.upgrade_database {
+                "upgrade-database"
+            } else {
+                ""
+            }
         ),
     )
     .stdin(Stdio::piped())
@@ -264,7 +275,10 @@ fn try_out(root: &Path, source: &Source, version: &str) -> Result<(), String> {
     let old = match version_before(root, version) {
         Some(old) => {
             for file in FILES {
-                let text = output(git(root, &["show", &format!("{old}:{file}")]))?;
+                // The version before may have fewer files.
+                let Ok(text) = output(git(root, &["show", &format!("{old}:{file}")])) else {
+                    continue;
+                };
                 let to = before.join(Path::new(file).file_name().expect("a name"));
                 fs::write(&to, text + "\n").map_err(|e| format!("{}: {e}", to.display()))?;
                 if file.ends_with(".sh") {
@@ -524,6 +538,7 @@ case "$*" in
   "compose ps"*) echo "duh-service of $v" ;;
   "compose logs"*backup) echo "backup lines" ;;
   "compose logs"*) echo "lines of $v" ;;
+  "compose exec"*PG_VERSION) echo 17 ;;
   "compose exec"*healthz) echo '{"healthy":true,"commit":"'"$(cat "$STUB/says" 2>/dev/null || echo "$v")"'"}' ;;
   "compose exec"*healthy) [ ! -e "$STUB/no-backup" ] ;;
   run*) for i in "$@"; do case "$i" in drive-service:*) cat "$STUB/schema-${i#*:}" || exit 1 ;; esac; done ;;
@@ -560,6 +575,10 @@ esac
         }
 
         fn launch(&self, args: &[&str], files: &str) -> std::process::Child {
+            self.launch_with(args, files, &[])
+        }
+
+        fn launch_with(&self, args: &[&str], files: &str, more: &[&str]) -> std::process::Child {
             let stub = self.0.join("stub");
             let path = format!("{}:{}", stub.display(), std::env::var("PATH").unwrap());
             let mut child = Command::new("sh")
@@ -568,6 +587,7 @@ esac
                 .arg("bbbbbbb")
                 .args(args)
                 .arg(files)
+                .args(more)
                 .env("PATH", path)
                 .env("STUB", &stub)
                 .stdin(Stdio::piped())
@@ -769,6 +789,45 @@ esac
             s.write("stub/schema-bbbbbbb", new);
             let (code, text) = s.update(&["update", "way-back"]);
             assert_eq!(code == 0, open, "{new}: {text}");
+        }
+    }
+
+    /// A new major version of PostgreSQL needs a yes, and its way back too.
+    #[test]
+    fn a_new_postgresql_needs_a_yes() {
+        let with_18 = |name| {
+            let s = Server::new(name);
+            sh(
+                &s.0,
+                r#"cd drive/.new-t; echo "    image: x/postgres:18-y" >compose.yaml
+                 printf '#!/bin/sh\necho "upgrade $1" >>"$STUB/calls"\n[ ! -e "$STUB/no-upgrade" ] || [ -n "$1" ]\n' >upgrade-database.sh
+                 chmod +x upgrade-database.sh"#,
+            );
+            s
+        };
+        let s = with_18("postgres");
+        let (code, text) = s.update(&["update", "way-back"]);
+        assert_eq!(code, 1, "{text}");
+        assert!(text.contains("PostgreSQL 18"), "{text}");
+        assert_eq!(s.state(), "aaaaaaa old old 640 ");
+
+        let yes = |s: &Server| {
+            s.end_of(s.launch_with(&["update", "way-back"], ".new-t", &["upgrade-database"]))
+        };
+        let s = with_18("postgres-yes");
+        let (code, text) = yes(&s);
+        assert_eq!(code, 0, "{text}");
+        let calls = s.calls();
+        assert!(calls.find("upgrade \n").unwrap() < calls.find("up -d").unwrap());
+
+        // Neither a failed upgrade nor a sick version keeps the new one.
+        for (file, back) in [("no-upgrade", false), ("sick", true)] {
+            let s = with_18(file);
+            s.write(&format!("stub/{file}"), "bbbbbbb\n");
+            let (code, text) = yes(&s);
+            assert_eq!(code, 1, "{text}");
+            assert_eq!(s.calls().contains("upgrade back"), back, "{}", s.calls());
+            assert_eq!(s.state(), "aaaaaaa old old 640 ");
         }
     }
 

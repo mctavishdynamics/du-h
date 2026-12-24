@@ -55,6 +55,8 @@ services:
       POSTGRES_USER: drive
       POSTGRES_DB: drive
       POSTGRES_PASSWORD_FILE: /run/secrets/database-password
+      # Named here, since the images of version 18 and later have another one.
+      PGDATA: /var/lib/postgresql/data
     # Log that the backup has not fetched yet stays, up to this size.
     command: ["postgres", "-c", "max_slot_wal_keep_size=4GB", "-c", "wal_keep_size=256MB"]
     volumes:
@@ -178,7 +180,8 @@ networks:
 volumes:
   # Ciphertext only.
   objects:
-  database:
+  # upgrade-database.sh makes another one for each major version.
+  database: { name: "${DATABASE_VOLUME:-${COMPOSE_PROJECT_NAME}_database}" }
   id-data:
   database-socket:
   # The log as it arrives, and the encrypted backups.

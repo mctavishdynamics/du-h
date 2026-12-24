@@ -34,6 +34,9 @@ Usage: cargo xtask <task>
                     nothing, so that a lost database can be restored first.
       --no-way-back Update also when the version before cannot use the
                     database afterwards.
+      --upgrade-database
+                    Let the update bring a new major version of PostgreSQL.
+                    The old database is kept.
       --skip-test   Send the images without `test-deploy` first, in an
                     emergency.
 
@@ -110,6 +113,7 @@ fn deploy_options<'a>(args: &[&'a str]) -> Result<(&'a str, deploy::Options), St
         match *arg {
             "--prepare" => options.prepare = true,
             "--no-way-back" => options.no_way_back = true,
+            "--upgrade-database" => options.upgrade_database = true,
             "--skip-test" => options.skip_test = true,
             a if !a.starts_with('-') && to.is_none() => to = Some(a),
             _ => return Err(USAGE.into()),

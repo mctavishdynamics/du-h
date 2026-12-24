@@ -7,7 +7,11 @@
 #                             time, such as "2027-01-31 14:00:00+00"
 #   restore.sh check [time]   says what that would restore, and changes nothing
 #   restore.sh state          whether a restore stopped in the middle
-#   restore.sh back <name>    puts a database of /before-restore back
+#   restore.sh back <name>    puts a database of /before-restore back; "newest"
+#                             is the one that was replaced last
+#   restore.sh kept           lists them
+#   restore.sh forget         deletes them, and the backups that a restore set
+#                             aside
 #   restore.sh id [time]      writes the backup of Pocket ID as a tar archive
 #                             to standard output, for id.sh
 set -euo pipefail
@@ -36,6 +40,20 @@ stopped() {
   if pg_isready -q; then say "the database still runs; stop it first"; exit 2; fi
 }
 
+# There is room to keep the present database beside the restored one.
+room() {
+  local need free
+  [ -n "$(ls -A "$data")" ] && [ ! -e "$unfinished" ] || return 0
+  # Files of a running database come and go.
+  need="$(du -sk "$data" 2>/dev/null | cut -f1 || true)"
+  free="$(df -Pk /before-restore | awk 'NR == 2 { print $4 }')"
+  [ "$free" -gt $((need + need / 10 + 65536)) ] || {
+    say "the present database is kept, which needs $((need / 1024)) MB, and the disk has only $((free / 1024)) MB free."
+    say "Make room first; restore.sh --kept lists the databases of earlier restores, --forget deletes them."
+    exit 2
+  }
+}
+
 # Empties the database folder. What was in it is kept, except the rest of a
 # restore that did not finish.
 clear_data() {
@@ -43,6 +61,7 @@ clear_data() {
   if [ -e "$unfinished" ]; then
     kept="$(cat "$unfinished")"
   elif [ -n "$(ls -A "$data")" ]; then
+    room
     kept="$now"
     say "keeping the present database in the volume before-restore, $kept"
     rm -rf /before-restore/*.part
@@ -70,8 +89,30 @@ case "${1:-}" in
   state)
     if [ -e "$unfinished" ]; then echo "unfinished $(cat "$unfinished")"; else echo whole; fi
     exit ;;
+  kept)
+    cd /before-restore
+    for d in */; do
+      [ -f "$d/PG_VERSION" ] || continue
+      echo "${d%/}  $(du -sh "$d" | cut -f1)"
+    done
+    exit ;;
+  forget)
+    # A restore that did not finish still needs its copy.
+    [ ! -e "$unfinished" ] || { say "a restore stopped in the middle; finish it or go back first"; exit 2; }
+    found=
+    for d in /before-restore/* /backups/other-*; do
+      [ -e "$d" ] || continue
+      found=yes
+      echo "deleting $(basename "$d"), $(du -sh "$d" | cut -f1)"
+      rm -rf "$d"
+    done
+    [ -n "$found" ] || echo "nothing is kept"
+    exit ;;
   back)
     name="${2:-}"
+    if [ "$name" = newest ]; then
+      name="$(find /before-restore -mindepth 2 -maxdepth 2 -name PG_VERSION | cut -d/ -f3 | grep -xE '[0-9TZ]+' | sort | tail -1 || true)"
+    fi
     [[ "$name" =~ ^[0-9TZ]+$ && -f "/before-restore/$name/PG_VERSION" ]] || {
       say "no such database; there are: $(ls /before-restore | xargs)"
       exit 2
@@ -87,7 +128,9 @@ case "${1:-}" in
     rm -f /backups/last-base
     sync
     rm "$unfinished"
-    say "the database of $name is back"
+    # It runs now. What it replaced is kept in its place.
+    rm -rf "/before-restore/$name"
+    say "the database that was replaced at $name is back"
     exit ;;
 esac
 check= id=
@@ -172,7 +215,7 @@ if [ "$( (beginning | age -d -i /tmp/key 2>/dev/null || true) | wc -c)" = 0 ]; t
   say "the key does not open this backup"
   exit 2
 fi
-[ -z "$check" ] || exit 0
+[ -z "$check" ] || { room; exit 0; }
 
 # Until all of the backup is here and opens, nothing is touched.
 from=/backups

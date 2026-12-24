@@ -3,7 +3,11 @@
 # The present database is kept in the volume before-restore.
 #
 #   deploy/restore.sh drive-backup.key ["2027-01-31 14:00:00+00"]
-#   deploy/restore.sh back 20270131T140000Z    # to a database that it replaced
+#   deploy/restore.sh --undo                   # back to the database that the
+#                                              # last restore replaced
+#   deploy/restore.sh back 20270131T140000Z    # to an earlier one
+#   deploy/restore.sh --kept                   # lists them
+#   deploy/restore.sh --forget                 # deletes them for good
 #   deploy/restore.sh --id drive-backup.key ["2027-01-31 14:00:00+00"]
 #                                              # Pocket ID of deploy/shared
 #
@@ -15,13 +19,16 @@
 set -eu
 # A connection that ends does not stop a restore in the middle.
 trap '' HUP PIPE
-usage="usage: restore.sh [--id] <private key file | -> [time], or restore.sh back <name>"
+usage="usage: restore.sh [--id] <private key file | -> [time], or restore.sh --undo | back <name> | --kept | --forget"
 id=
 if [ "${1:-}" = --id ]; then id=yes; shift; fi
 key="${1:?$usage}"
 shift
 secret=
 case "$key" in
+  --undo) [ $# = 0 ] && [ -z "$id" ] || { echo "$usage" >&2; exit 2; }; key=back; set -- newest ;;
+  --kept | --forget) [ $# = 0 ] && [ -z "$id" ] || { echo "$usage" >&2; exit 2; } ;;
+  -?*) echo "$usage" >&2; exit 2 ;;
   back) [ $# = 1 ] && [ -z "$id" ] || { echo "$usage" >&2; exit 2; } ;;
   -) secret="$(cat)" ;;
   *) secret="$(cat "$key")" ;;
@@ -40,6 +47,7 @@ if [ -f secrets/database-password ]; then chmod 644 secrets/database-password; f
 # Built first, so that nothing stops for a build that fails. deploy/shared
 # brings its images along and builds nothing.
 if [ -d backup ]; then docker compose --profile restore build -q backup; fi
+case "$key" in --kept | --forget) restore "${key#--}" </dev/null; exit ;; esac
 if [ -n "$id" ]; then
   ran="$(docker compose ps --services --status running | grep -x duh-id || true)"
   # Nothing of the old data goes before the whole archive has arrived.

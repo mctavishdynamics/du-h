@@ -1,7 +1,8 @@
 # `cargo xtask deploy` runs this on the server in the folder of deploy/shared,
 # apart from the connection and with its output in .update.log: $1 the new
 # version, $2 "update" or "prepare", $3 "no-way-back" when a version is allowed
-# that the old one cannot follow, $4 the folder with the new files. Whoever
+# that the old one cannot follow, $4 the folder with the new files, $5
+# "upgrade-database" when PostgreSQL may take its next major version. Whoever
 # started it holds .update.lock for it.
 #
 # It ends with 0 when the new version runs, 1 when the version before runs
@@ -53,6 +54,7 @@ back() {
     down "$new did not become healthy, and $old cannot use the database any more" "$oneway"
   fi
   echo "going back to $old" >&2
+  [ -z "$upgraded" ] || ./upgrade-database.sh back || true
   if cp -p .old/* . && version "$old" && start; then
     echo "$old runs again; the update to $new was undone" >&2
     exit 1
@@ -94,7 +96,7 @@ first() {
 }
 
 main() {
-  new="$1" mode="$2" files="$4" oneway=
+  new="$1" mode="$2" files="$4" oneway= upgraded=
   # A lost connection leaves these.
   for f in .new-*; do [ "$f" = "$files" ] || rm -rf "$f"; done
   old="$(sed -n 's/^DRIVE_VERSION=//p' .env)"
@@ -130,10 +132,22 @@ main() {
   ./restore.sh - '$(date -u '+%F %T+00')'     # with the backup key on standard input"
     echo "$oneway"
   fi
+  want="$(sed -n 's/.*image: .*postgres:\([0-9]*\).*/\1/p' "$files/compose.yaml" | head -1)"
+  have="$(docker compose exec -T duh-database cat /var/lib/postgresql/data/PG_VERSION 2>/dev/null </dev/null || true)"
+  if [ -n "$have" ] && [ -n "$want" ] && [ "$have" != "$want" ]; then
+    if [ "${5:-}" != upgrade-database ]; then
+      rm -rf "$files"
+      echo "$new brings PostgreSQL $want, and the database here has version $have. Nothing was changed." >&2
+      echo "Add --upgrade-database to copy it into the new version. The drive is away meanwhile; the old one is kept." >&2
+      exit 1
+    fi
+    upgraded=yes
+  fi
   rm -rf .old && mkdir .old
-  for f in compose.yaml restore.sh; do if [ -e "$f" ]; then cp -p "$f" .old/; fi; done
+  for f in compose.yaml restore.sh upgrade-database.sh; do if [ -e "$f" ]; then cp -p "$f" .old/; fi; done
   mv "$files"/* . && rmdir "$files"
   version "$new"
+  if [ -n "$upgraded" ] && ! ./upgrade-database.sh; then upgraded=; back; fi
   start || back
   rm -rf .old
   # The version before stays for a return by hand; older ones go.

@@ -8,7 +8,7 @@
 #   DRIVE      the command `drive`
 #   LAUNCH     the script that starts an update on a server
 #   UPDATE     the update script
-#   BEFORE     a folder with compose.yaml and restore.sh of the version before
+#   BEFORE     a folder with the files that the version before has on a server
 #
 # It takes some minutes and touches only what is named drive-deploy-test.
 set -euo pipefail
@@ -54,13 +54,13 @@ ok() { echo "ok   $*"; }
 # update <version> <folder with its files>: as `cargo xtask deploy` does it.
 update() {
   mkdir "$server/.new-test"
-  cp "$2/compose.yaml" "$2/restore.sh" "$server/.new-test/"
+  cp -p "$2"/* "$server/.new-test/"
   here sh -c "$LAUNCH" sh "$server" "$1" update way-back .new-test <"$UPDATE" >"$log" 2>&1
 }
 says() { c exec -T duh-service curl -s http://127.0.0.1:8080/healthz | sed -n 's/.*"commit":"\([^"]*\)".*/\1/p'; }
 
 mkdir "$tmp/files-new"
-cp shared/compose.yaml restore.sh "$tmp/files-new/"
+cp -p shared/compose.yaml restore.sh upgrade-database.sh "$tmp/files-new/"
 
 # -- a first installation, of the version before
 cp setup.sh service.toml.example "$server/"
@@ -83,8 +83,6 @@ services:
     ports: ["127.0.0.1:$dex:$dex"]
     networks: { edge: { aliases: [dex.localhost] } }
   backup:
-    environment: { BACKUP_LOG_SECONDS: 5 }
-  id-backup:
     environment: { BACKUP_LOG_SECONDS: 5 }
 networks:
   edge: !override { external: true, name: $name-edge }
@@ -144,6 +142,8 @@ put "$tmp/files/before.txt"; back "$tmp/files/before.txt"
 ok "a vault and a file with $old"
 
 # -- the update
+if ! grep -q 'id-backup:' "$BEFORE/compose.yaml"; then ok "$old did not back up Pocket ID yet"; fi
+sed -i 's/^networks:$/  id-backup:\n    environment: { BACKUP_LOG_SECONDS: 5 }\nnetworks:/' "$server/test.yaml"
 update "$new" "$tmp/files-new" || fail "the update to $new: $(cat "$log")"
 if grep -E "WARNING|going back" "$log"; then fail "the update has something to complain about"; fi
 [ "$(says)" = "$new" ] || fail "the service says that it is $(says), not $new"

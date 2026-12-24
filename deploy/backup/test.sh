@@ -16,6 +16,12 @@ docker run --rm --entrypoint age-keygen $image >"$tmp/key" 2>/dev/null
 docker run --rm --entrypoint age-keygen $image >"$tmp/other" 2>/dev/null
 BACKUP_RECIPIENT="$(sed -n 's/^# public key: //p' "$tmp/key")"
 export BACKUP_RECIPIENT BACKUP_REMOTE=/remote BACKUP_KEEP=3
+# A disk that is full when the test says so.
+cat >"$tmp/df" <<'SH'
+#!/bin/sh
+if [ -e /backups/full ]; then printf 'x\nx 1 1 9 1%% /\n'; else exec /usr/bin/df "$@"; fi
+SH
+chmod 755 "$tmp/df"
 cat >"$tmp/test.yaml" <<YAML
 services:
   # Not part of this test, also when restore.sh starts everything.
@@ -28,7 +34,7 @@ services:
     volumes: ["remote:/remote"]
   restore:
     image: $image
-    volumes: ["remote:/remote"]
+    volumes: ["remote:/remote", "$tmp/df:/usr/local/bin/df:ro"]
 volumes:
   remote:
 secrets:
@@ -63,6 +69,7 @@ until_ok "health" 'c exec -T backup backup.sh healthy'
 state() { q "SELECT state FROM backup_state"; }
 until_ok "the state for the service" '[ "$(state 2>/dev/null)" = good ]'
 tested() { q "SELECT coalesce(problem, 'passed') FROM backup_tests WHERE finished_at IS NOT NULL ORDER BY started_at DESC LIMIT 1"; }
+is "the free space of its disk for the service" "$(q "SELECT total_bytes > free_bytes AND free_bytes > 0 FROM backup_state")" t
 is "the first backup was restored as a test" "$(tested)" passed
 is "nothing of the test is left" "$(c exec -T backup sh -c 'ls -A /dev/shm /var/tmp | grep -c restore-test' || true)" 0
 q "CREATE TABLE t (id serial, name text); INSERT INTO t (name) VALUES ('one'), ('two')"
@@ -120,19 +127,43 @@ is "the old database is kept" "$(inside 'ls /before-restore | wc -l')" 1
 or_say restore "$moment" <"$tmp/key" >/dev/null
 until_ok "the database" 'q "SELECT 1" >/dev/null 2>&1'
 is "a point in time" "$(rows)" one,two
+or_say ./restore.sh --undo >/dev/null 2>"$tmp/err"
+until_ok "the database" 'q "SELECT 1" >/dev/null 2>&1'
+is "the newer rows after an undo" "$(rows)" one,two,three,four
+is "a list of what is kept" "$(./restore.sh --kept 2>/dev/null | wc -l)" 2
+or_say ./restore.sh --undo >/dev/null 2>"$tmp/err"
+until_ok "the database" 'q "SELECT 1" >/dev/null 2>&1'
+is "an undo of the undo" "$(rows)" one,two
+c exec -T backup touch /backups/full
+before="$(started)"
+if restore <"$tmp/key" >/dev/null; then echo "FAIL a full disk was accepted"; exit 1; fi
+grep -q "needs .* MB, and the disk has only 0 MB" "$tmp/err" || { cat "$tmp/err"; exit 1; }
+is "a full disk stops nothing" "$(started) $(rows)" "$before one,two"
+c exec -T backup rm /backups/full
+./restore.sh --forget >/dev/null 2>&1
+is "forgotten databases are gone" "$(inside 'ls /before-restore | wc -l') $(./restore.sh --kept 2>/dev/null | wc -l) $(rows)" "0 0 one,two"
 until_ok "its base backup" 'c exec -T backup sh -c "ls /remote/base | grep -q _00000003"'
 # They go after the restore test of the newest.
 until_ok "the end of its restore test" '[ "$(c exec -T backup sh -c "ls /remote/base | wc -l")" -le 3 ]'
+# Its own timeline began at a lower position than the one before.
+is "the log of every kept backup stays" "$(c exec -T backup bash -c 'cd /backups; for b in $(ls base | head -n -1); do f="${b#*_}"; [ -e "wal/${f%%.*}.zst.age" ] || echo "$f"; done')" ""
 is "old base backups go, here and there" "$(c exec -T backup sh -c 'ls /backups/base | wc -l; ls /remote/base | wc -l' | xargs)" "3 3"
 # A second place that takes nothing: the test fails and says why.
 own() { docker run --rm -u 0 --entrypoint chown -v drive-backup-test_remote:/remote $image "$@"; }
 own root /remote /remote/base /remote/wal
 c exec -T backup rm /backups/last-base
 until_ok "a failed test" '[ "$(tested)" = "the backup cannot be copied to its second place" ]'
+# The old backup that went here in that round is still there.
+until_ok "a deletion that fails there" 'logs | grep -q "could not be deleted at the second place"'
+is "a leftover at the second place" "$(c exec -T backup sh -c 'ls /remote/base | grep -vxF "$(ls /backups/base)" | wc -l')" 1
 own -R postgres /remote
 c exec -T backup rm /backups/last-base
 until_ok "a test that passes again" '[ "$(tested)" = passed ]'
 echo "ok   a failed restore test is recorded, and so is the next good one"
+same() { c exec -T backup sh -c 'for d in base wal; do [ "$(ls /backups/$d)" = "$(ls /remote/$d)" ] || exit 1; done; ls /remote/base | wc -l'; }
+until_ok "the leftover goes" '[ "$(same)" = 3 ]' || {
+  c exec -T backup sh -c 'for d in base wal; do ls /backups/$d >/tmp/a; ls /remote/$d | diff /tmp/a -; done'; exit 1; }
+echo "ok   what could not be deleted there goes the next time"
 
 q "INSERT INTO t (name) VALUES ('five')"
 n="$(sealed)"; until_ok "the log" '[ "$(sealed)" -gt '"$((n + 1))"' ]'
