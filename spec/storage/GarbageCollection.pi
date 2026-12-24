@@ -56,7 +56,8 @@ export anchor GarbageCollection:
             marked stale. The last verified copy of a referenced object is never
             deleted.
         - A stale plan, an ambiguous reference or an unhealthy catalog halts all
-            deletion and shows the reason in the owner console.
+            deletion. The page Storage and copies shows an owner device the reason
+            and lets it cancel the plan.
         - A plan whose revision a target does not cover yet, or that waits for a
             revision still being published, waits; it is not stale.
         - Before the first deletion of a plan the service marks its objects. A

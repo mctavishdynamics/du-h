@@ -159,7 +159,7 @@ fn the_service_refuses_what_the_protocol_forbids() {
 
     // A commit repeats with its own bytes and conflicts with other bytes.
     // The held reservation expires first.
-    std::thread::sleep(Duration::from_secs(3));
+    w.sql("UPDATE reservations SET expires_at = now() - interval '1 second'");
     let reservation = dev.reserve(vault, number, digest, &[]).unwrap();
     let bytes = folder_revision(&session, &reservation, b"folder", vec![]);
     let sealed = bytes.seal(&session.keys.device);
@@ -286,20 +286,11 @@ fn publication_survives_a_crash_at_every_point() {
         w.service.restart("");
         // The accepted change converges to visible without a resend.
         let dev = device_store(&w, &session);
-        let deadline = Instant::now() + Duration::from_secs(20);
-        loop {
+        until(&format!("{point}: the revision is visible"), || {
             let head = dev.head(vault).unwrap();
-            if head.visible.as_ref().map(|h| h.number) == Some(before + 1)
-                && head.pending.is_empty()
-            {
-                break;
-            }
-            assert!(
-                Instant::now() < deadline,
-                "{point}: the revision did not become visible"
-            );
-            std::thread::sleep(Duration::from_millis(100));
-        }
+            let number = head.visible.as_ref().map(|h| h.number);
+            number == Some(before + 1) && head.pending.is_empty()
+        });
         session.reload().unwrap();
         assert_eq!(session.head().0, before + 1, "{point}");
         assert_eq!(restore_from_root(&w, &kit, &name), data, "{point}");
@@ -385,15 +376,14 @@ fn a_commit_whose_client_left_does_not_stall_the_vault() {
     // This one arrives while the database is still at work.
     let dev = device_store(&w, &session);
     dev.head(vault).unwrap();
-    let deadline = Instant::now() + Duration::from_secs(20);
-    let head = loop {
+    let head = until_ok("the commit is visible", || {
         let head = dev.head(vault).unwrap().visible.unwrap();
         if head.number == 2 {
-            break head;
+            Ok(head)
+        } else {
+            Err(head.number)
         }
-        assert!(Instant::now() < deadline, "the commit is lost");
-        std::thread::sleep(Duration::from_millis(200));
-    };
+    });
     dev.reserve(vault, 2, Digest::parse_hex(&head.digest).unwrap(), &[])
         .expect("a reservation on the visible head");
 }
@@ -476,11 +466,7 @@ fn old_nonces_go_without_a_scan() {
         );
     });
     w.service.restart("");
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while query(&w, old) != "0" {
-        assert!(Instant::now() < deadline, "the old nonce stays");
-        std::thread::sleep(Duration::from_millis(100));
-    }
+    until("the old nonce goes", || query(&w, old) == "0");
 }
 
 /// Thousands of files in one change cost a few queries, not one each.

@@ -20,7 +20,7 @@ drive-daemon = { path = "../crates/drive-daemon" }
 anyhow = "1"
 base64 = "0.22"
 futures-channel = "0.3"
-chrono = { version = "0.4", default-features = false, features = ["clock"] }
+jiff = { version = "0.2", default-features = false, features = ["std", "tz-system"] }
 gpui = { version = "0.3.0", default-features = false, features = ["font-kit", "x11", "wayland"] }
 gpui_platform = { version = "0.3.0", default-features = false, features = ["font-kit", "x11", "wayland"] }
 serde_json = "1"

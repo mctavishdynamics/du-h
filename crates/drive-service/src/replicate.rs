@@ -642,7 +642,7 @@ pub async fn worker(state: SharedState) {
         tracing::warn!("replication: {e}");
     }
     loop {
-        state.round("replicate");
+        state.begin_round("replicate");
         if let Err(e) = run_once(&state).await {
             tracing::debug!("replication: {e}");
         }

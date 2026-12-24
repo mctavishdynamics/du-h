@@ -5,7 +5,7 @@
 mod common;
 
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use common::*;
 use drive_client::store::is_pending;
@@ -28,14 +28,6 @@ fn start_exporter(w: &World) {
     w.sql("DROP TRIGGER hold_exports ON export_jobs");
     w.sql("DROP FUNCTION hold_exports");
     w.sql("UPDATE export_jobs SET lease_until = NULL");
-}
-
-fn until(what: &str, mut done: impl FnMut() -> bool) {
-    let end = Instant::now() + Duration::from_secs(40);
-    while !done() {
-        assert!(Instant::now() < end, "timed out: {what}");
-        std::thread::sleep(Duration::from_millis(100));
-    }
 }
 
 #[test]
@@ -114,7 +106,7 @@ fn an_upload_of_the_daemon_waits_until_it_is_saved() {
         .unwrap();
     until("the change arrives", || revisions() == had + 1);
     // Several attempts later it is still not called complete.
-    std::thread::sleep(Duration::from_secs(6));
+    desk.d.rounds("job", 2);
     // Between two attempts it says why. A busy computer may be inside one.
     until("it says what it waits for", || {
         let j = desk.job(job);

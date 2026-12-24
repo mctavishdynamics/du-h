@@ -175,6 +175,22 @@ impl AppState {
         rounds.insert(name, std::time::Instant::now());
     }
 
+    /// Notes that a background loop begins a round, so that the one before is
+    /// complete. In a debug build a test can count them in the file that
+    /// `DRIVE_TEST_ROUNDS` names, to know that the loop saw what it left alone.
+    pub fn begin_round(&self, name: &'static str) {
+        self.round(name);
+        #[cfg(debug_assertions)]
+        if let Some(file) = std::env::var_os("DRIVE_TEST_ROUNDS") {
+            use std::io::Write;
+            let file = std::fs::File::options()
+                .create(true)
+                .append(true)
+                .open(file);
+            let _ = file.and_then(|mut f| f.write_all(format!("{name}\n").as_bytes()));
+        }
+    }
+
     /// The background loops without a sign of life for more than an hour.
     pub fn stalled(&self) -> Vec<&'static str> {
         let limit = Duration::from_secs(3600 + self.limits.staging_cleanup_seconds);
@@ -735,7 +751,7 @@ async fn forget_ended(state: &AppState) -> Result<(), sqlx::Error> {
 async fn tidy(state: SharedState) {
     let mut minute = 0u64;
     loop {
-        state.round("tidy");
+        state.begin_round("tidy");
         state.vaults.forget_unknown();
         if let Err(e) = auth::forget_nonces(&state.db).await {
             tracing::warn!("old nonces: {e}");

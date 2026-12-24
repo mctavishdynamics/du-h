@@ -372,25 +372,21 @@ fn a_browser_uses_a_vault_behind_the_service() {
         json!({"op": "approvePairing", "request": request, "code": code, "label": "phone browser"}),
     );
     go.send(()).unwrap();
-    let devices = loop {
-        std::thread::sleep(std::time::Duration::from_millis(200));
+    let devices = until_ok("the phone was seen", || {
         let d = call(json!({"op": "devices"}));
-        if d["devices"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|x| !x["lastSeen"].is_null())
-        {
-            break d;
+        let list = d["devices"].as_array().unwrap();
+        if list.iter().all(|x| !x["lastSeen"].is_null()) {
+            Ok(d)
+        } else {
+            Err(d)
         }
-    };
+    });
     let phone = devices["devices"]
         .as_array()
         .unwrap()
         .iter()
         .find(|d| d["label"] == "phone browser")
         .unwrap();
-    std::thread::sleep(std::time::Duration::from_secs(1));
     call(json!({"op": "refresh"}));
     // A manifest that waits for an answer, and a note, are from before the
     // removal and its new keys.
@@ -939,15 +935,9 @@ fn many_changes_are_one_revision_and_a_cleanup_frees_the_storage() {
     assert_eq!(done["plans"].as_array().unwrap().len(), 1);
     let o = call(json!({"op": "cleanupOutlook"}));
     assert_eq!(o["objects"], 0, "a planned object is planned again");
-    let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
-    while call(json!({"op": "plans"}))["plans"][0]["state"] != "done" {
-        assert!(
-            std::time::Instant::now() < end,
-            "{}",
-            call(json!({"op": "plans"}))
-        );
-        std::thread::sleep(std::time::Duration::from_millis(200));
-    }
+    until("the plan is done", || {
+        call(json!({"op": "plans"}))["plans"][0]["state"] == "done"
+    });
     assert_eq!(
         (object_count(&w.target), object_count(second.path())),
         (1, 1)

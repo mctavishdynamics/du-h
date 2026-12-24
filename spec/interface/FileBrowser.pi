@@ -72,8 +72,7 @@ export anchor FileBrowser extends Surface:
             compared with its whole-file digest while the archive is sent, and
             one that differs breaks the download off.
         - Dragging items onto a folder moves them as @{CatalogMutation}
-            describes; a move to another scope or storage placement asks for
-            confirmation. A folder in the list, in the tree and in the path
+            describes; a move to another scope asks for confirmation. A folder in the list, in the tree and in the path
             takes them. Only a folder that can take them is marked, and a folded
             one in the tree unfolds when the pointer rests on it.
         - The tree is one stop of the keyboard: up and down move, right unfolds,

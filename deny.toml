@@ -1,7 +1,9 @@
-# Known problems of the libraries, checked with `cargo deny check advisories`
-# (https://embarkstudios.github.io/cargo-deny), and for the window with
-# `cargo deny --config deny.toml --manifest-path desktop/Cargo.toml check advisories`.
-# Each exception says why it does not touch the drive and when it goes.
+# What the libraries of both Rust workspaces may bring, for cargo-deny
+# (https://embarkstudios.github.io/cargo-deny). scripts/check-dependencies.sh
+# runs it; the workflow `dependencies` does so on each push and once a week.
+#
+# Known problems. Each exception says why it does not touch the drive and when
+# it goes.
 [advisories]
 ignore = [
     # The AVX-512 code of curve25519-dalek before 5.1 computes some points
@@ -12,3 +14,21 @@ ignore = [
     # x25519-dalek 3.
     { id = "RUSTSEC-2026-0620", reason = "signatures use the fixed 5.1; age uses only the unaffected X25519" },
 ]
+
+# Only what these licences allow is linked, which are those that
+# deploy/licenses/about.toml accepts for the image.
+[licenses]
+allow = [
+    "Apache-2.0", "Apache-2.0 WITH LLVM-exception", "MIT", "MIT-0", "BSD-1-Clause", "BSD-2-Clause", "BSD-3-Clause",
+    "ISC", "Zlib", "0BSD", "BSL-1.0", "CC0-1.0", "CDLA-Permissive-2.0", "Unicode-3.0", "Unlicense", "MPL-2.0", "OpenSSL",
+]
+unused-allowed-license = "allow"
+private = { ignore = true }
+
+# Libraries come from crates.io alone.
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+
+[bans]
+multiple-versions = "allow"
