@@ -53,7 +53,11 @@ export async function browser(name, prefs = {}) {
     },
   });
   const p = (await b.pages())[0] ?? (await b.newPage());
+  // A page that is left while a font still loads; the number is Firefox's
+  // code for a request that was stopped.
+  const left = /^downloadable font: download failed .* status=2152398850 /;
   p.on("console", (m) => {
+    if (left.test(m.text())) return;
     if (m.type() === "error" || /Content-Security-Policy/i.test(m.text())) problems.push(`${name}: ${m.text()}`);
   });
   // Firefox writes this when it gives up a video that it cannot decode,
