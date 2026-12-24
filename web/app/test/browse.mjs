@@ -84,6 +84,7 @@ await steps("browse", {}, async (p) => {
   await pick(p, "and ends with final 2.pdf", { count: 2 });
   await until("the first page", () => p.$('.sheet[aria-label="Page 1"] canvas'));
   if ((await p.$eval(".panel h3", (e) => e.textContent)) !== long) throw new Error("the panel does not hold the whole name");
+  await until("the sheets of all pages", async () => (await p.$$(".sheets .sheet")).length === 3);
   await p.$eval(".sheets", (e) => e.querySelectorAll(".sheet")[1].scrollIntoView());
   await until("the second page", () => p.$('.sheet[aria-label="Page 2"] canvas'));
   await see(p, "Page 2 of 3 pages");

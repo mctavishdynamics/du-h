@@ -110,6 +110,16 @@ finish() {
   if [ -f /run/secrets/database-password ]; then
     printf "ALTER USER drive PASSWORD '%s';" "$(cat /run/secrets/database-password)" | psql -h /tmp -U drive -d drive -Xq -v ON_ERROR_STOP=1
   fi
+  # The place in the log up to which the backups of this database had come lies
+  # before its new timeline. Its history may not lead there, and then nothing
+  # would arrive any more. That place also told whose the backups are where
+  # they have no mark, so they get the mark first.
+  if [ "$(psql -h /tmp -U drive -d drive -XAtqc "SELECT count(*) FROM pg_replication_slots WHERE slot_name = 'backup'")" = 1 ]; then
+    if [ -d /backups/base ] && [ ! -s /backups/cluster ]; then
+      psql -h /tmp -U drive -d drive -XAtqc "SELECT system_identifier FROM pg_control_system()" >/backups/cluster
+    fi
+    psql -h /tmp -U drive -d drive -XAtqc "SELECT pg_drop_replication_slot('backup')" >/dev/null
+  fi
   psql -h /tmp -U drive -d drive -XAtq -c CHECKPOINT
   kill -INT "$server"
   wait "$server" || true
