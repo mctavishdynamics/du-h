@@ -78,6 +78,7 @@ fn run_with(script: &str, relayed: bool, limits: &str, mut help: impl FnMut(&mut
         .arg(page.replace("{url}", &w.service.url))
         .arg(w.dir.path())
         .env("SERVICE", &w.service.url)
+        .env("PROVIDER", &w.idp.issuer)
         .env("TARGET", &w.target)
         .env("SERVICE_COMMIT", drive_service::COMMIT)
         .spawn()
@@ -149,6 +150,11 @@ fn a_folder_downloads_as_one_checked_archive() {
 #[test]
 fn an_open_vault_outlives_its_session_and_locks_when_left() {
     run("session.mjs", true);
+}
+
+#[test]
+fn two_people_share_a_folder_in_their_browsers() {
+    run("shared.mjs", false);
 }
 
 #[test]

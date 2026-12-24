@@ -11,6 +11,10 @@ import {
   refreshedAt, security, setFirstSight, signInAgain, slow, start, storing, temporary, title, unsay, vault, view, type Message, type View,
 } from "./store";
 import { plural, size, time } from "./format";
+import { SHARED } from "../core/place";
+import { Back, Frames, Moves, People, SharedList, Telling, Told } from "./Shares";
+import { shown } from "./shares";
+import { Page } from "./Pages";
 
 interface Dir {
   id: string;
@@ -85,17 +89,18 @@ function Sidebar(p: { open: boolean; onGo: () => void }) {
   );
   return (
     <nav class={`sidebar ${p.open ? "open" : ""}`} aria-label="Vault">
+      <Show when={SHARED}><Back /></Show>
       <button class="nav vault" aria-current={view() === "files" && folderId() === vault()!.root ? "page" : undefined} onClick={() => (void openFolder(vault()!.root), p.onGo())}>
         <Icon name="vault" />
         <span class="cut" title={title()}>{title()}</span>
       </button>
-      <Show when={vault()!.owner && vault()!.recovery !== "recovery-ready"}>
+      <Show when={!SHARED && vault()!.owner && vault()!.recovery !== "recovery-ready"}>
         <button class="nav stalled" onClick={() => to("settings")}>
           <Icon name="warn" />
           Recovery kit not tested
         </button>
       </Show>
-      <Show when={vault()!.ownerDevices === 1 && (!vault()!.owner || vault()!.recovery === "recovery-ready")}>
+      <Show when={!SHARED && vault()!.ownerDevices === 1 && (!vault()!.owner || vault()!.recovery === "recovery-ready")}>
         <button class="nav" classList={{ stalled: vault()!.owner }} onClick={() => to("devices")}>
           <Icon name="warn" />
           Only one owner device
@@ -112,6 +117,7 @@ function Sidebar(p: { open: boolean; onGo: () => void }) {
         count={stalled() ? `${stalled()} need you` : active().length ? `${active().length} active` : interrupted().length ? `${interrupted().length} to resume` : ""}
       />
       <Item view="trash" icon="trash" label="Trash" />
+      <SharedList onGo={p.onGo} />
       <div class="foot" />
       <Show when={(filled() ?? 0) >= 0.8}>
         <button class="nav stalled" onClick={() => to("storage")}>
@@ -122,6 +128,7 @@ function Sidebar(p: { open: boolean; onGo: () => void }) {
       <Show when={vault()!.owner}>
         <Item view="storage" icon="storage" label="Storage and copies" />
       </Show>
+      <Show when={SHARED}><Item view="people" icon="people" label="People" /></Show>
       <Item view="devices" icon="devices" label="Devices" count={asks().length ? `${asks().length} waiting` : ""} />
       <Item view="settings" icon="settings" label="Settings" />
       <a class="nav" href="/help.html" target="_blank" rel="noopener">
@@ -141,6 +148,7 @@ function Banners() {
   const failing = () => coverage()?.targets.find((t) => t.lastError && t.lag > 0);
   return (
     <>
+      <Moves />
       <Show when={security()}>
         <div class="banner security" role="alert">
           <Icon name="warn" />
@@ -225,7 +233,7 @@ function Lines() {
           </div>
         )}
       </Show>
-      <Show when={vault()!.owner && vault()!.ownerDevices === 1 && !away()}>
+      <Show when={!SHARED && vault()!.owner && vault()!.ownerDevices === 1 && !away()}>
         <div class="banner quiet">
           <Icon name="devices" />
           <span class="grow">Only this browser owns the vault, and a browser can lose its keys. <button class="name-link" onClick={() => go("devices")}>Add an owner device</button></span>
@@ -327,6 +335,9 @@ function Frame() {
           <Match when={view() === "devices"}>
             <Devices onMenu={() => setOpen((o) => !o)} />
           </Match>
+          <Match when={view() === "people"}>
+            <Page title="People" onMenu={() => setOpen((o) => !o)}><People /></Page>
+          </Match>
           <Match when={view() === "storage"}>
             <Storage onMenu={() => setOpen((o) => !o)} />
           </Match>
@@ -337,6 +348,8 @@ function Frame() {
       </main>
       <Tray />
       <Asks />
+      <Telling />
+      <Show when={SHARED}><Told /></Show>
     </div>
   );
 }
@@ -396,7 +409,7 @@ function Messages() {
 }
 
 const TITLES: Record<View, string> = {
-  files: "Files", recent: "Recent", transfers: "Transfers", trash: "Trash", devices: "Devices", storage: "Storage and copies", settings: "Settings",
+  files: "Files", recent: "Recent", transfers: "Transfers", trash: "Trash", devices: "Devices", people: "People", storage: "Storage and copies", settings: "Settings",
 };
 
 export function App() {
@@ -407,9 +420,13 @@ export function App() {
   return (
     <>
       <ErrorBoundary fallback={(e) => <Broken error={e} />}>
-        <Show when={phase() === "open" && vault()} fallback={<Launch />}>
-          <Frame />
-        </Show>
+        {/* Behind a shared folder the own files stay as they are. */}
+        <div class="as-is-page" inert={shown() !== null}>
+          <Show when={phase() === "open" && vault()} fallback={<Launch />}>
+            <Frame />
+          </Show>
+        </div>
+        <Show when={!SHARED}><Frames /></Show>
       </ErrorBoundary>
       <div class="sr" aria-live="polite">{announced()}</div>
       <Messages />

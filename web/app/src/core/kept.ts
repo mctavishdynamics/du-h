@@ -4,7 +4,10 @@
 // a database of their own, so that a page of an earlier version, which may
 // be open in another tab, still opens the one with the keys.
 
-const NAME = "drive-kept";
+import { named } from "./place";
+
+/** Apart for each shared folder. */
+const NAME = named("drive-kept");
 const STORE = "chunks";
 
 /** Which bytes are there. The chunks have the numbers from 0 on. */
@@ -66,6 +69,12 @@ export const write = (m: Meta, bytes: Uint8Array) =>
     s.put(bytes, m.chunks - 1);
     s.put(m, "meta");
   });
+
+/** Deletes what every vault of this browser kept, at the end of a session. */
+export async function clearAll() {
+  await clear();
+  for (const d of (await indexedDB.databases?.()) ?? []) if (d.name?.startsWith("drive-kept-")) indexedDB.deleteDatabase(d.name);
+}
 
 /** Deletes it all. A browser that never kept any gets no database. */
 export async function clear() {

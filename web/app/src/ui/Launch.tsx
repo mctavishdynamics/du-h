@@ -3,12 +3,15 @@
 
 import { createSignal, For, Match, onCleanup, onMount, Show, Switch, type JSX, type ParentProps } from "solid-js";
 import { device } from "../core/device";
-import { change, core, enter, enterForNow, forgetDevice, hold, holdHere, keepDevice, keepMark, made, parting, phase, problem, proceed, say, setFirstSight, signIn, start, storing, unlock, untilStored, vaults, config } from "./store";
+import { change, core, enter, enterForNow, forgetBrowser, hold, holdHere, keepDevice, keepMark, made, parting, phase, problem, proceed, setPhase, say, setFirstSight, signIn, start, storing, unlock, untilStored, vaults, config } from "./store";
 import { Decide } from "./Decide";
 import { KitFile } from "./Kit";
 import { KitOnly, ReaderOffer } from "./KitOnly";
 import { Icon, Secret } from "./parts";
 import { plain, save, when } from "./format";
+import { SHARED } from "../core/place";
+import { FirstJoin, SharesPage, Shut } from "./Shares";
+import { unlocked } from "./shares";
 
 /** The product and the server, on every page before the vault opens. */
 function Brand() {
@@ -23,7 +26,7 @@ function Brand() {
 }
 
 /** A name for this browser that its owner recognizes in a list. */
-function guess() {
+export function guess() {
   const ua = navigator.userAgent;
   const find = (list: [RegExp, string][]) => list.find(([r]) => r.test(ua))?.[1];
   const app = find([[/Edg/, "Edge"], [/Firefox|FxiOS/, "Firefox"], [/OPR/, "Opera"], [/Chrome|CriOS/, "Chrome"], [/Safari/, "Safari"]]) ?? "Browser";
@@ -113,7 +116,7 @@ const SEES = [
 
 /** The keys of an approved device are only in this page until its
  *  passphrase protects them. */
-function Holding() {
+export function Holding() {
   holdHere();
   return null;
 }
@@ -129,7 +132,7 @@ const HOWS: [How, string, string][] = [
   ["now", "Only until I close this tab", "For a computer that is not yours. This browser keeps nothing."],
 ];
 
-type Step = "choose" | "sees" | "pass" | "kit" | "test" | "how" | "join" | "joinpass" | "kitonly";
+type Step = "choose" | "sees" | "pass" | "kit" | "test" | "how" | "join" | "joinpass" | "kitonly" | "share";
 
 export function Setup(p: { at?: Step }) {
   const [step, setStep] = createSignal<Step>(p.at ?? "choose");
@@ -218,9 +221,16 @@ export function Setup(p: { at?: Step }) {
             <button class="btn" classList={{ primary: vaults() > 0 }} disabled={busy() || !label().trim()} onClick={() => setStep("how")}>
               Join an existing vault
             </button>
+            <Show when={unlocked()}><button class="btn" onClick={() => setPhase("shares")}>Back to the shared folders</button></Show>
           </div>
-          <div><button class="btn quiet low" onClick={() => setStep("kitonly")}>I have only my recovery kit</button></div>
+          <div class="actions">
+            <button class="btn quiet low" onClick={() => setStep("share")}>Somebody invited me to a shared folder</button>
+            <button class="btn quiet low" onClick={() => setStep("kitonly")}>I have only my recovery kit</button>
+          </div>
         </Card>
+      </Match>
+      <Match when={step() === "share"}>
+        <FirstJoin onBack={() => setStep("choose")} />
       </Match>
       <Match when={step() === "kitonly"}>
         <KitOnly onBack={() => setStep("choose")} />
@@ -464,13 +474,14 @@ export function Unlock() {
           recovery kit restores your files. Without both, keep this browser: the files are lost if you do not remember.
         </p>
         <div><button class="btn" onClick={() => setKitOnly(true)}>I have only my recovery kit</button></div>
+        <Show when={!label()}><p>This browser has only shared folders. Removing it deletes their keys here; you join them again from it afterwards.</p></Show>
         <label class="field">
-          <span>Type <b>{label()}</b> to remove it</span>
+          <span>Type <b>{label() || "remove"}</b> to remove it</span>
           <input class="input" autocomplete="off" spellcheck={false} value={typed()} onInput={(e) => setTyped(e.currentTarget.value)} />
         </label>
         <div class="actions">
           <button class="btn" onClick={() => setForget(false)}>Keep it</button>
-          <button class="btn danger" disabled={!label() || typed().trim() !== label().trim()} onClick={() => void forgetDevice()}>Remove this device from the browser</button>
+          <button class="btn danger" disabled={typed().trim() !== (label().trim() || "remove")} onClick={() => void forgetBrowser()}>Remove this device from the browser</button>
         </div>
       </Show>
     </Card>
@@ -498,6 +509,12 @@ export function Launch() {
           <p class="dim">This page is from an earlier version whose files are gone. Your files and the keys in this browser are not affected.</p>
           <div class="actions"><button class="btn primary" onClick={() => location.reload()}>Reload</button></div>
         </Card>
+      </Match>
+      <Match when={phase() === "shares"}>
+        <SharesPage />
+      </Match>
+      <Match when={phase() === "shut" || (SHARED && phase() === "signin")}>
+        <Shut why={problem() || "The account session ended. Sign in again in the page of your own files."} />
       </Match>
       <Match when={phase() === "signin"}>
         <Card title="Sign in">

@@ -274,7 +274,7 @@ export async function steps(name, prefs, run) {
     console.error(e.message);
     console.error(e.stack.split("\n").filter((l) => !/node_modules|chrome:/.test(l)).join("\n"));
     console.error(`console: ${[...new Set(problems)].join("\n")}`);
-    console.error(`-- page:\n${await one.p.evaluate(() => document.body.innerText.slice(0, 1500)).catch(() => "")}`);
+    for (const f of one.p.frames()) console.error(`-- page ${f.url()}:\n${await f.evaluate(() => document.body.innerText.slice(0, 1500)).catch(() => "")}`);
     await one.p.screenshot({ path: join(shots ?? work, `failed-${name}.png`) }).catch(() => {});
     process.exitCode = 1;
   } finally {

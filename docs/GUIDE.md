@@ -175,6 +175,12 @@ drive share people "Summer trip"
 drive share remove "Summer trip" Anna
 ```
 
+In a browser and in the desktop app the same steps are buttons. The shared folders stand in the
+sidebar under your own files: **New shared folder**, **Join a shared folder**, and in each folder
+the page **People**. To move files between your vault and a shared folder, choose **Move to another
+vault** in the menu of the files. It names who gains access before anything moves. A browser that
+keeps nothing opens no shared folders.
+
 What you should know:
 
 - **What somebody downloaded stays with them.** To remove a person ends their access to
@@ -188,8 +194,8 @@ What you should know:
 - A person who leaves with `drive share leave` still has keys to old files. The list of the people
   tells you to remove them, which ends that for everything new.
 
-**The recovery key** of each shared folder is a file in your own vault, in the folder *Recovery
-keys of shared folders*. So the one kit in your drawer still reaches everything: `docs/RESTORE.md`
+**The recovery key** of each shared folder is a file in your own vault, in the folder **Recovery
+keys of shared folders**. So the one kit in your drawer still reaches everything: `docs/RESTORE.md`
 says how. Do not delete that folder, and do not share it. If somebody saw such a file, make a new
 key with `drive share new-recovery-key "Summer trip"`.
 

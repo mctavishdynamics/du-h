@@ -304,7 +304,7 @@ async function readSegment(item: string, version: string, index: number, signal?
 
 /** The encrypted previews that this browser keeps, by version and role. The
  *  core verifies each one again when it opens it. */
-const SEALED = "sealed-previews";
+let SEALED = "sealed-previews";
 const SEALED_COUNT = 4000;
 let shelf: Promise<Cache | null> | undefined;
 /** False on a browser that keeps nothing after its tab closes. */
@@ -470,6 +470,9 @@ self.onmessage = async (event: MessageEvent<ToWorker>) => {
       return uploads.limitTo(m.bytesPerSecond);
     case "keepNothing":
       keeps = false;
+      return;
+    case "shelf":
+      SEALED = m.name;
       return;
     case "segment":
       return answer(m.id, async () => {

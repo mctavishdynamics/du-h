@@ -8,6 +8,7 @@ import { coarse, covering, evidence, Icon, IconButton, Menu, Name, State, roomy,
 import { Panel, Versions } from "./Panel";
 import { STATES } from "./Pages";
 import { Viewer } from "./Viewer";
+import { elsewhere, ToVault } from "./Shares";
 import {
   arriving, attempt, change, core, downloadItems, edit, edited, epoch, facts, folder, folderError, folderId, go, jobs, key, loadFolder,
   loadingFolder, offline, onLock, openFolder, places, remade, say, setPreviewed, setSought, sought, title, vault, visits, wantFacts,
@@ -181,6 +182,8 @@ export function Files(p: { onMenu: () => void; recent?: boolean }) {
   const [sort, setSort] = createSignal<Sort>(savedSort());
   const [naming, setNaming] = createSignal<"folder" | Entry | null>(null);
   const [moving, setMoving] = createSignal<string[] | null>(null);
+  /** What goes to another vault. */
+  const [leavingTo, setLeavingTo] = createSignal<string[] | null>(null);
   const [versions, setVersions] = createSignal<Entry | null>(null);
   const [context, setContext] = createSignal<{ x: number; y: number } | null>(null);
   /** The folder that a drag points at, by its id, or null without a drag. */
@@ -577,6 +580,7 @@ export function Files(p: { onMenu: () => void; recent?: boolean }) {
     else if (id === "pick") setPicking(true);
     else if (id === "rename") setNaming(e);
     else if (id === "move") setMoving(list.map((x) => x.id));
+    else if (id === "vault") setLeavingTo(list.map((x) => x.id));
     else if (id === "versions") setVersions(e);
     else if (id === "trash") trash(list);
     else if (id === "reveal") void openFolder(e.parent!, e.id);
@@ -591,7 +595,7 @@ export function Files(p: { onMenu: () => void; recent?: boolean }) {
     if (list.length === 1 && list[0].kind === "file") out.push({ id: "versions", label: "Version history" });
     if (writable()) {
       if (list.length === 1) out.push({ id: "rename", label: "Rename", rule: true });
-      out.push({ id: "move", label: "Move to a folder" }, { id: "trash", label: "Move to trash", icon: "trash", danger: true });
+      out.push({ id: "move", label: "Move to a folder" }, ...(elsewhere() ? [{ id: "vault", label: "Move to another vault" }] : []), { id: "trash", label: "Move to trash", icon: "trash", danger: true });
     }
     return out;
   };
@@ -995,6 +999,7 @@ export function Files(p: { onMenu: () => void; recent?: boolean }) {
         <FolderPicker title={`Move ${plural(moving()!.length, "item")}`} button="Move here" exclude={moving()!} onClose={() => setMoving(null)}
           onPick={(to) => { const ids = moving()!; setMoving(null); void move(ids, to); }} />
       </Show>
+      <Show when={leavingTo()} keyed>{(ids) => <ToVault ids={ids} onClose={() => (setLeavingTo(null), takeFocus())} />}</Show>
       <Show when={viewing()}>
         <Viewer list={pictures()} at={viewing()!} onGo={view} onClose={endView} />
       </Show>

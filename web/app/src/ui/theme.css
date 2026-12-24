@@ -124,6 +124,15 @@ svg.i { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor;
 .check { display: flex; gap: 8px; align-items: flex-start; }
 .check input { flex: none; margin: 2px 0 0; accent-color: var(--accent); }
 
+/* -- shared folders: each one is a page of its own over this one -- */
+.as-is-page { height: 100%; }
+iframe.folder { position: fixed; inset: 0; width: 100%; height: 100%; border: 0; z-index: 35; background: var(--background); }
+iframe.folder.away { visibility: hidden; }
+.shared { margin-top: 12px; }
+.shared h2 { margin: 0; padding: 4px 8px; font-weight: 600; }
+.shared p { margin: 0; padding: 4px 8px; }
+.invitation { overflow-wrap: anywhere; user-select: all; }
+
 /* -- the frame -- */
 .frame { display: grid; grid-template-columns: 18.46rem minmax(0, 1fr); height: 100%; }
 .sidebar {
@@ -385,7 +394,7 @@ a:not(.btn, .nav) { color: var(--accent); }
   .backdrop { opacity: 0; }
 }
 .dialog, .sidebar, .panel .scroll { overscroll-behavior: contain; }
-@media (min-width: 761px) { .frame ~ .toasts { left: calc(50% + 9.23rem); } }
+@media (min-width: 761px) { .as-is-page:has(.frame) ~ .toasts { left: calc(50% + 9.23rem); } }
 
 .menubtn, .shade { display: none; }
 @media (max-width: 1000px) {
