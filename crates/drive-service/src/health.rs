@@ -712,7 +712,7 @@ pub async fn worker(state: SharedState) {
     let mut database = Database::default();
     let mut beat = None;
     loop {
-        state.round("health");
+        state.begin_round("health");
         round(&state, &mut database).await;
         if let Err(x) = heartbeat(&state, &database, &mut beat).await {
             tracing::warn!("sign of life: {x}");

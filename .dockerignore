@@ -6,6 +6,7 @@
 !deploy/licenses
 !readers/go
 !docs/RESTORE.md
+!docs/GUIDE.md
 !docs/ARCHIVE-FORMAT.md
 !fixtures/archives/history
 !scripts/recovery-bundle.sh

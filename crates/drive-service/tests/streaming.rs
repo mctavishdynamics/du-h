@@ -65,17 +65,9 @@ fn probe(url: &str) -> Value {
 }
 
 fn until<T>(what: &str, seconds: u64, d: &DaemonProc, mut f: impl FnMut() -> Option<T>) -> T {
-    let deadline = Instant::now() + Duration::from_secs(seconds);
-    loop {
-        if let Some(t) = f() {
-            return t;
-        }
-        if Instant::now() > deadline {
-            let log = fs::read_to_string(d.home.join("daemon.log")).unwrap_or_default();
-            panic!("{what} never happened\n{log}");
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    until_within(Duration::from_secs(seconds), what, || {
+        f().ok_or_else(|| fs::read_to_string(d.home.join("daemon.log")).unwrap_or_default())
+    })
 }
 
 fn play(d: &DaemonProc, path: &str, more: &[&str]) -> Value {

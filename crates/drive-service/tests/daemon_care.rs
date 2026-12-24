@@ -27,14 +27,7 @@ macro_rules! world {
 fn hang(w: &mut World) -> TcpListener {
     w.service.stop();
     let at = w.service.url.trim_start_matches("http://").to_string();
-    let end = Instant::now() + Duration::from_secs(20);
-    loop {
-        match TcpListener::bind(&at) {
-            Ok(l) => return l,
-            Err(e) => assert!(Instant::now() < end, "{at}: {e}"),
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    until_ok(&at, || TcpListener::bind(&at))
 }
 
 fn within_a_second<T>(what: &str, f: impl FnOnce() -> T) -> T {
@@ -52,7 +45,8 @@ fn lock_and_status_answer_at_once_while_the_service_hangs() {
     let silent = hang(&mut w);
     std::thread::scope(|scope| {
         let ls = scope.spawn(|| desk.call(json!({"op": "ls", "path": "/"})));
-        std::thread::sleep(Duration::from_millis(500));
+        // The question is on its way to the service.
+        lasts(Duration::from_millis(500));
         within_a_second("status", || desk.call(json!({"op": "status"})).unwrap());
         // What was verified before is still shown.
         let vault = json!({"op": "view", "view": "vault", "params": {}});
@@ -64,11 +58,9 @@ fn lock_and_status_answer_at_once_while_the_service_hangs() {
         // An unlock whose answers come late does not undo a lock.
         let unlock =
             scope.spawn(|| desk.call(json!({"op": "unlock", "passphrase": "a passphrase"})));
-        let end = Instant::now() + Duration::from_secs(20);
-        while desk.call(json!({"op": "status"})).unwrap()["locked"] == true {
-            assert!(Instant::now() < end, "never unlocked");
-            std::thread::sleep(Duration::from_millis(20));
-        }
+        until("the unlock", || {
+            desk.call(json!({"op": "status"})).unwrap()["locked"] != true
+        });
         within_a_second("lock", || desk.call(json!({"op": "lock"})).unwrap());
         drop(silent);
         w.service.restart("");
@@ -102,18 +94,10 @@ fn downloads_can_be_canceled_and_leave_nothing() {
             .unwrap()
     };
     let some = |to: &str| {
-        let end = Instant::now() + Duration::from_secs(30);
-        while desk.entries(to).is_empty() {
-            assert!(Instant::now() < end, "no partial file");
-            std::thread::sleep(Duration::from_millis(20));
-        }
+        until("a partial file", || !desk.entries(to).is_empty());
     };
     let empty = |to: &str| {
-        let end = Instant::now() + Duration::from_secs(10);
-        while !desk.entries(to).is_empty() {
-            assert!(Instant::now() < end, "left: {:?}", desk.entries(to));
-            std::thread::sleep(Duration::from_millis(20));
-        }
+        until("nothing is left", || desk.entries(to).is_empty());
     };
     let cancel = |job: i64| desk.ok(&["cancel", &job.to_string()]);
 
@@ -434,11 +418,7 @@ fn a_cancel_without_the_service_reaches_it_later() {
                 .unwrap()
         })
     };
-    let end = Instant::now() + Duration::from_secs(30);
-    while open() > 0 {
-        assert!(Instant::now() < end, "the session is still open");
-        std::thread::sleep(Duration::from_millis(100));
-    }
+    until("the session is closed", || open() == 0);
 }
 
 #[test]
@@ -755,16 +735,11 @@ fn a_pairing_can_be_canceled_and_begun_again() {
     assert_ne!(first["fingerprint"], again["fingerprint"], "{again}");
     // The first request is withdrawn, so that nobody approves it.
     let open = |want: usize| {
-        let end = Instant::now() + Duration::from_secs(20);
-        loop {
+        until_ok("the open requests", || {
             let r = owner.ok(&["pairings"])["pairings"].take();
             let list = r.as_array().unwrap().clone();
-            if list.len() == want {
-                return list;
-            }
-            assert!(Instant::now() < end, "{list:?}");
-            std::thread::sleep(Duration::from_millis(50));
-        }
+            Some(list).filter(|l| l.len() == want).ok_or(r)
+        })
     };
     assert_eq!(open(1)[0]["request"], again["request"]);
     // Waiting goes on without the service.

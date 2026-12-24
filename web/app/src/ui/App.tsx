@@ -124,6 +124,10 @@ function Sidebar(p: { open: boolean; onGo: () => void }) {
       </Show>
       <Item view="devices" icon="devices" label="Devices" count={asks().length ? `${asks().length} waiting` : ""} />
       <Item view="settings" icon="settings" label="Settings" />
+      <a class="nav" href="/help.html" target="_blank" rel="noopener">
+        <Icon name="help" />
+        Help
+      </a>
       <button class="nav" onClick={() => (temporary() ? close() : leave(lock))}>
         <Icon name="lock" />
         {temporary() ? "Close the vault" : "Lock"}

@@ -1,5 +1,3 @@
-from ../storage/Placement import Placement
-
 export anchor Observability:
     description:
         What the service measures and logs, and what it never records, so an
@@ -18,8 +16,8 @@ export anchor Observability:
             test failed or is overdue. An operator who backs up the database in
             another way can switch the message about switched off backups off.
         - The owner also hears when a disk or a bucket with a known size is
-            nearly full, first at the percentage of @{Placement} and again at
-            95 percent, when objects are missing for the second copy, when
+            nearly full, first at 80 percent, unless the operator sets
+            another number, and again at 95 percent, when objects are missing for the second copy, when
             snapshots or previews cannot be copied, when a restored database
             leaves objects unexplained, and when a vault takes no change until
             its history is repaired.

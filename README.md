@@ -29,16 +29,26 @@ cd readers/go
 go run ./cmd/drive-recover-go restore --key-file ../../kit.txt --source /path/to/objects --output ../../restored
 ```
 
+The daemon does it too, without a vault or a service: `drive restore-recovered start --help`.
+
 If neither runs any more, [docs/ARCHIVE-FORMAT.md](docs/ARCHIVE-FORMAT.md) describes the
 stored bytes completely, with test cases in `fixtures/`.
 
 To bring the server back too, see [The server is lost](deploy/shared/README.md#the-server-is-lost).
+
+## Use it
+
+[docs/GUIDE.md](docs/GUIDE.md) is the guide for the owner: the first setup, a second device, moving
+files in, the yearly recovery drill, and what to do when a device, the kit or the server is lost. The
+web app shows it under Help.
 
 ## What is where
 
 | Folder | |
 | --- | --- |
 | `spec/` | The specification, in Piton, from `spec/Drive.pi`. The code follows it, never the reverse. |
+| `docs/GUIDE.md` | The guide for the owner |
+| `docs/RESTORE.md` | The guide that comes with the download of the recovery reader |
 | `docs/ARCHIVE-FORMAT.md` | The archive format, the contract of every writer and reader |
 | `crates/drive-archive` | The format: records, encryption and signatures |
 | `crates/drive-client`, `drive-remote` | The client core and its connection to the service |
@@ -72,6 +82,7 @@ cargo xtask test-setup                       # once: a test database and test pr
 . target/test-env.sh
 scripts/test-parallel.sh                     # all Rust tests, or those that you name
 scripts/conformance.sh                       # all of it in the three readers and Firefox
+scripts/check-dependencies.sh                # known problems of the libraries; needs cargo-deny
 deploy/backup/test.sh                        # backup and restore, with Docker
 deploy/backup/upgrade-test.sh                # the next major version of PostgreSQL, and back
 deploy/shared/test.sh                        # the backup of the sign-in beside other sites

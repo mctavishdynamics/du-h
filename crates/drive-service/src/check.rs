@@ -506,7 +506,7 @@ async fn check_if_due(state: &SharedState, at: usize) -> Res<()> {
 
 pub async fn worker(state: SharedState) {
     loop {
-        state.round("check");
+        state.begin_round("check");
         let _ = round(&state).await;
         tokio::time::sleep(Duration::from_secs(600)).await;
     }

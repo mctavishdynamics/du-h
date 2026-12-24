@@ -62,15 +62,9 @@ impl Bench {
     }
 
     fn until(&self, what: &str, id: i64, f: impl Fn(&Value) -> bool) -> Value {
-        let end = Instant::now() + Duration::from_secs(20);
-        loop {
-            let j = self.job(id);
-            if f(&j) {
-                return j;
-            }
-            assert!(Instant::now() < end, "timed out: {what}: {j}");
-            std::thread::sleep(Duration::from_millis(50));
-        }
+        until_ok(what, || {
+            Some(self.job(id)).filter(&f).ok_or_else(|| self.job(id))
+        })
     }
 }
 
@@ -91,7 +85,7 @@ fn a_limit_holds_and_a_slow_segment_outlives_its_signature_time() {
     let start = Instant::now();
     let file = b.file("slow.bin", MIB + MIB / 2);
     let job = b.ok(&["upload", &file, "/"])["job"].as_i64().unwrap();
-    std::thread::sleep(Duration::from_secs(2));
+    lasts(Duration::from_secs(2));
     let speed = b.job(job)["bytesPerSecond"].as_u64().unwrap();
     assert!((150_000..400_000).contains(&speed), "{speed} bytes/s");
     b.ok(&["wait", &job.to_string()]);
@@ -139,12 +133,12 @@ fn a_raised_job_goes_first_and_pausing_acts_at_once() {
     assert!(moving["confirmedBytes"].as_u64() >= Some(MIB as u64));
 
     // A pause ends the exchange in the middle of a segment.
-    std::thread::sleep(Duration::from_millis(500));
+    lasts(Duration::from_millis(500));
     b.ok(&["pause", &big.to_string()]);
     let end = Instant::now() + Duration::from_secs(1);
     while !b.job(big)["bytesPerSecond"].is_null() {
         assert!(Instant::now() < end, "bytes still move after the pause");
-        std::thread::sleep(Duration::from_millis(50));
+        lasts(Duration::from_millis(50));
     }
     assert_eq!(b.job(big)["state"], "paused");
 

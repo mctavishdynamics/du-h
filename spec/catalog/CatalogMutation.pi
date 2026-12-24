@@ -8,8 +8,7 @@ export anchor CatalogMutation:
         decrypted state, and a stale one is rebased or surfaces a conflict.
     operations:
         - Create a folder, add a file version, rename, move, move to trash,
-            restore from trash, restore a version, purge and change a folder's
-            placement policy.
+            restore from trash, restore a version and purge.
     rules:
         - A writer authenticates the latest head that it can see, applies the
             operation to decrypted state, checks the rules of @{NodeNames} and
@@ -33,9 +32,6 @@ export anchor CatalogMutation:
         - A move that would make a folder its own descendant is refused.
         - A move into another scope checks the capabilities of the writer in
             both scopes before the source is retired.
-        - A move into a folder with another storage placement changes the
-            catalog at once. Existing objects stay where they are until
-            placement moves them; new versions use the new placement.
         - Compatible operations of one writer can go into one revision.
         - Before it signs, a writer checks that its own grant holds the
             capability of every operation of the revision. The service cannot

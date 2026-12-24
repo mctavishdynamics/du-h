@@ -26,4 +26,4 @@ export anchor Installation:
             deletion identity is separate and used only by plan execution.
         - Database backup keys are kept apart from application secrets.
         - The service disables live writes and cleanup when required metadata is
-            inconsistent, and says why in the owner console.
+            inconsistent, and says why in its log and its health.

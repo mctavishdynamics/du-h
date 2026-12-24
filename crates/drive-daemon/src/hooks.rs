@@ -13,3 +13,17 @@ macro_rules! hook {
         value
     }};
 }
+
+/// Notes that some work in the background is done, in the file that
+/// `DRIVE_TEST_ROUNDS` names, so that a test can tell work that left
+/// something alone from work that never ran.
+pub fn done(what: &str) {
+    if let Some(file) = crate::hook!("DRIVE_TEST_ROUNDS") {
+        use std::io::Write;
+        let file = std::fs::File::options()
+            .create(true)
+            .append(true)
+            .open(file);
+        let _ = file.and_then(|mut f| f.write_all(format!("{what}\n").as_bytes()));
+    }
+}

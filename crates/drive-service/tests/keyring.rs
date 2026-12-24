@@ -7,7 +7,6 @@ mod common;
 
 use std::fs;
 use std::path::Path;
-use std::time::Duration;
 
 use common::desk::{Bus, Keyring};
 use common::screen::until;
@@ -50,8 +49,16 @@ fn the_keyring_unlocks_at_the_start_and_the_lock_command_wins() {
         let _ = d.child.kill();
         let _ = d.child.wait();
     };
-    // Longer than the daemon takes between two looks at the keyring.
-    let settle = || std::thread::sleep(Duration::from_secs(7));
+    // Starts it and waits until it looked at the keyring for the first time.
+    let looked = || {
+        let looks = || fs::read_to_string(home.join("rounds")).unwrap_or_default();
+        let before = looks().matches("keyring").count();
+        let d = start();
+        until("a look at the keyring", || {
+            looks().matches("keyring").count() > before
+        });
+        d
+    };
     let kept = home.join("state/keyring.json");
 
     // Without a keyring the vault is made all the same, and says so.
@@ -85,11 +92,10 @@ fn the_keyring_unlocks_at_the_start_and_the_lock_command_wins() {
 
     // The lock command holds, also for a daemon that starts again.
     assert_eq!(d.cli(&["lock"]).0, 0);
-    settle();
+    d.rounds("turn", 2);
     assert!(!unlocked(&d));
     end(d);
-    let d = start();
-    settle();
+    let d = looked();
     assert!(!unlocked(&d));
     // The person asks for it.
     let (code, r) = d.cli(&["unlock", "--keyring"]);
@@ -101,10 +107,11 @@ fn the_keyring_unlocks_at_the_start_and_the_lock_command_wins() {
     // prompt, and the passphrase works. Once it opens, the drive does.
     drop(ring);
     let ring = Keyring::start(&program, &bus, &user, false);
-    let d = start();
-    settle();
+    let d = looked();
     assert!(!unlocked(&d));
-    assert_eq!(status(&d)["keyring"]["state"], "locked");
+    until("the state of the keyring", || {
+        status(&d)["keyring"]["state"] == "locked"
+    });
     drop(ring);
     let _ring = Keyring::start(&program, &bus, &user, true);
     until("the unlock with the keyring", || unlocked(&d));
@@ -113,8 +120,7 @@ fn the_keyring_unlocks_at_the_start_and_the_lock_command_wins() {
     assert_eq!(d.cli(&["keyring", "off"]).0, 0);
     assert!(!kept.exists());
     end(d);
-    let d = start();
-    settle();
+    let d = looked();
     assert!(!unlocked(&d));
     assert_ne!(d.cli(&["unlock", "--keyring"]).0, 0);
     let (code, r) = d.cli(&["unlock", "--passphrase-file", &s(&at("pass"))]);

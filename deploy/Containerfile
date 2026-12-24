@@ -67,6 +67,7 @@ COPY web/app/package.json web/app/package-lock.json ./
 RUN npm ci --ignore-scripts --no-audit --no-fund
 COPY web/drive.mjs web/drive.d.mts /src/web/
 COPY web/app /src/web/app
+COPY docs/GUIDE.md /src/docs/
 COPY --from=build /out/drive_web.wasm /src/web/drive_web.wasm
 RUN npm run build
 COPY deploy/licenses/web.mjs /licenses/

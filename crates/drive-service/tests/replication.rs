@@ -9,7 +9,6 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::Command;
-use std::time::{Duration, Instant};
 
 use common::*;
 use drive_archive::Id;
@@ -27,19 +26,15 @@ fn target<'a>(c: &'a wire::Coverage, id: &str) -> &'a wire::TargetCoverage {
 
 /// Waits until the target covers the visible head.
 fn wait_covered(w: &World, session: &drive_client::Session, id: &str) -> wire::Coverage {
-    let deadline = Instant::now() + Duration::from_secs(60);
-    loop {
+    until_ok("the replica holds everything", || {
         let c = coverage(w, session);
         let t = target(&c, id);
         if t.covered == c.head && t.pending_objects == 0 {
-            return c;
+            Ok(c)
+        } else {
+            Err(format!("{t:?}"))
         }
-        assert!(
-            Instant::now() < deadline,
-            "the replica did not catch up: {t:?}"
-        );
-        std::thread::sleep(Duration::from_millis(100));
-    }
+    })
 }
 
 fn set_writable(dir: &Path, writable: bool) {
@@ -194,16 +189,14 @@ fn a_frozen_mirror_restores_only_covered_history_and_converges() {
     set_writable(&bucket, false);
     let later = sample(2 * 1024 * 1024 + 5, "later");
     add_file(&mut session, "later.bin", &later);
-    let deadline = Instant::now() + Duration::from_secs(30);
-    let lagging = loop {
-        let c = coverage(&w, &session);
-        let t = target(&c, "mirror").clone();
+    let lagging = until_ok("the replication says what is wrong", || {
+        let t = target(&coverage(&w, &session), "mirror").clone();
         if t.last_error.is_some() {
-            break t;
+            Ok(t)
+        } else {
+            Err(format!("{t:?}"))
         }
-        assert!(Instant::now() < deadline, "no replication error: {t:?}");
-        std::thread::sleep(Duration::from_millis(100));
-    };
+    });
     assert_eq!(lagging.covered, covered);
     assert!(lagging.lag >= 1);
     assert!(lagging.pending_objects >= 2);
@@ -302,14 +295,6 @@ fn plant_derivative(w: &World, vault: Id, version: Id, bytes: &[u8]) -> String {
     key
 }
 
-fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(30);
-    while !done() {
-        assert!(Instant::now() < deadline, "timed out: {what}");
-        std::thread::sleep(Duration::from_millis(100));
-    }
-}
-
 #[test]
 fn a_check_repairs_a_target_and_a_replica_becomes_the_primary() {
     let tmp = tempfile::tempdir().unwrap();
@@ -330,7 +315,7 @@ fn a_check_repairs_a_target_and_a_replica_becomes_the_primary() {
     let purged_key = plant_derivative(&w, vault, purged, b"a preview of a purged version");
     let bucket = s3.root.join("bucket");
     wait_covered(&w, &session, "bucket");
-    wait_for("derivatives reach the replica", || {
+    until("derivatives reach the replica", || {
         bucket.join(&kept_key).exists() && bucket.join(&purged_key).exists()
     });
     // A purge takes a derivative away from every target.
@@ -425,7 +410,7 @@ fn a_check_repairs_a_target_and_a_replica_becomes_the_primary() {
     assert_eq!(target(&c, "bucket").role, "primary");
     assert!(c.targets.iter().all(|t| t.target_id != "local-1"));
     let second = s3.root.join("second");
-    wait_for("the second bucket has everything", || {
+    until("the second bucket has everything", || {
         files_below(&second) == files_below(&bucket)
     });
 
@@ -478,7 +463,7 @@ fn an_emptied_target_is_not_filled_and_does_not_stop_the_other_checks() {
         );
         query(&w, &q) == "true"
     };
-    wait_for("the check of the second copy", || fresh("second"));
+    until("the check of the second copy", || fresh("second"));
     assert!(!fresh("first"));
     assert!(fs::read_to_string(&w.service.log)
         .unwrap()
@@ -561,7 +546,7 @@ fn the_service_starts_without_its_second_root() {
         "UPDATE export_jobs SET attempts = 2000, last_error = NULL, lease_until = NULL",
     );
     let pause = "SELECT last_error IS NOT NULL AND lease_until > now() + interval '250 seconds' FROM export_jobs";
-    wait_for("the next try", || query(&w, pause) == "true");
+    until("the next try", || query(&w, pause) == "true");
 
     w.service.stop();
     // The health of the deployment is bad, so only readiness tells.
@@ -571,7 +556,7 @@ fn the_service_starts_without_its_second_root() {
         .spawn()
         .unwrap();
     let url = w.service.url.clone();
-    wait_for("the service", || {
+    until("the service", || {
         ureq::get(&format!("{url}/readyz")).call().is_ok()
     });
     assert!(ureq::get(&format!("{url}/healthz")).call().is_err());
@@ -584,7 +569,7 @@ fn the_service_starts_without_its_second_root() {
     child.kill().unwrap();
     child.wait().unwrap();
     w.service.restart("");
-    wait_for("the change is visible", || {
+    until("the change is visible", || {
         dev.head(vault).unwrap().pending.is_empty()
     });
 }

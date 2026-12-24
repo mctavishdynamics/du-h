@@ -102,18 +102,14 @@ fn wait_state(
     plan: &str,
     want: &str,
 ) -> wire::PlanInfo {
-    let deadline = Instant::now() + Duration::from_secs(60);
-    loop {
+    until_ok(&format!("the plan is {want}"), || {
         let (info, _) = plan_state(dev, vault, plan);
         if info.state == want {
-            return info;
+            Ok(info)
+        } else {
+            Err(format!("{info:?}"))
         }
-        assert!(
-            Instant::now() < deadline,
-            "the plan never became {want}: {info:?}"
-        );
-        std::thread::sleep(Duration::from_millis(200));
-    }
+    })
 }
 
 fn purge_version(
@@ -130,19 +126,11 @@ fn purge_version(
 }
 
 fn wait_replica(dev: &drive_remote::RemoteStore, vault: Id) {
-    let deadline = Instant::now() + Duration::from_secs(60);
-    loop {
+    until("the replica holds everything", || {
         let c = dev.coverage(vault).unwrap();
         let t = c.targets.iter().find(|t| t.target_id == "replica").unwrap();
-        if t.covered == c.head {
-            return;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "the replica did not catch up: {t:?}"
-        );
-        std::thread::sleep(Duration::from_millis(100));
-    }
+        t.covered == c.head
+    });
 }
 
 #[test]
@@ -191,7 +179,8 @@ fn deletion_plans_run_dry_then_wait_then_delete() {
         4,
         "a dry run deletes nothing"
     );
-    std::thread::sleep(Duration::from_secs(5));
+    until("the end of the grace", || clock() > info.execute_after);
+    w.service.rounds("plans", 1);
     let (waiting, _) = plan_state(&dev, vault, &info.plan_id);
     assert_eq!(waiting.state, "pending", "{waiting:?}");
     assert!(
@@ -299,7 +288,8 @@ fn a_reference_after_the_plan_makes_it_stale_and_halts_deletion() {
     s.commit(vec![Operation::new(OpKind::Purge, b)], &[])
         .unwrap();
     let second = submit(&dev, &s, &["local-1", "replica"]);
-    std::thread::sleep(Duration::from_secs(5));
+    until("the end of the grace", || clock() > second.execute_after);
+    w.service.rounds("plans", 1);
     let (pending, halted) = plan_state(&dev, vault, &second.plan_id);
     assert_eq!(pending.state, "pending");
     assert!(halted.unwrap_or_default().contains("halts all deletion"));
@@ -341,14 +331,9 @@ fn staging_of_a_canceled_upload_is_removed() {
     .unwrap();
     assert_eq!(object_files(&w.target, vault).len(), 2);
     dev.cancel_upload(sid, operation).unwrap();
-    let deadline = Instant::now() + Duration::from_secs(30);
-    while object_files(&w.target, vault).len() != 1 {
-        assert!(
-            Instant::now() < deadline,
-            "the staging object was not removed"
-        );
-        std::thread::sleep(Duration::from_millis(200));
-    }
+    until("the staging object is removed", || {
+        object_files(&w.target, vault).len() == 1
+    });
     let kept = object_files(&w.target, vault);
     assert!(!kept[0].ends_with(sealed.reference.object_id.hex()));
 }
@@ -482,14 +467,9 @@ fn the_quota_counts_what_is_stored() {
 
     // The cleanup of the canceled upload makes room again.
     dev.cancel_upload(sid, operation).unwrap();
-    let deadline = Instant::now() + Duration::from_secs(30);
-    while used(&w, &dev, vault).used_bytes == full.used_bytes {
-        assert!(
-            Instant::now() < deadline,
-            "the canceled upload still counts"
-        );
-        std::thread::sleep(Duration::from_millis(200));
-    }
+    until("the canceled upload counts no more", || {
+        used(&w, &dev, vault).used_bytes != full.used_bytes
+    });
     add_file(&mut s, "third.bin", &sample(300_000, "4"));
 
     // So does a purge, once its plan ran.
@@ -517,11 +497,9 @@ fn a_commit_after_the_cleanup_of_its_upload_is_refused() {
     w.sql(
         "UPDATE upload_sessions SET state = 'expired', last_activity = now() - interval '31 days'",
     );
-    let deadline = Instant::now() + Duration::from_secs(30);
-    while !object_files(&w.target, vault).is_empty() {
-        assert!(Instant::now() < deadline, "the staged object stays");
-        std::thread::sleep(Duration::from_millis(100));
-    }
+    until("the staged object goes", || {
+        object_files(&w.target, vault).is_empty()
+    });
     let mut op = Operation::new(OpKind::CreateFile, Id::random());
     op.parent_id = Some(s.state.root());
     op.name = Some(b"late.bin".to_vec());
@@ -572,22 +550,21 @@ fn the_cleanup_passes_committed_uploads_by() {
     ));
     let folder = w.target.join(layout::OBJECTS_PREFIX).join(&v);
     fs::write(folder.join(lost.hex()), b"lost").unwrap();
-    let deadline = Instant::now() + Duration::from_secs(30);
-    while folder.join(lost.hex()).exists() {
-        assert!(Instant::now() < deadline, "the lost attempt stays");
-        std::thread::sleep(Duration::from_millis(100));
-    }
+    until("the lost attempt goes", || {
+        !folder.join(lost.hex()).exists()
+    });
     let ticks = || -> u64 {
         let stat = fs::read_to_string(format!("/proc/{}/stat", w.service.child.id())).unwrap();
         let f: Vec<&str> = stat.rsplit_once(") ").unwrap().1.split(' ').collect();
         f[11].parse::<u64>().unwrap() + f[12].parse::<u64>().unwrap()
     };
     let before = ticks();
-    std::thread::sleep(Duration::from_secs(5));
+    lasts(Duration::from_secs(5));
+    w.service.rounds("staging", 2);
     let spent = ticks() - before;
     assert!(
         spent < 50,
-        "{spent} hundredths of a second in five idle seconds"
+        "{spent} hundredths of a second in some idle seconds"
     );
     assert_eq!(query(&w, "SELECT count(*) FROM staging_removed"), "1");
     assert_eq!(object_files(&w.target, vault).len(), 1);
@@ -680,11 +657,9 @@ fn a_long_plan_lets_changes_through() {
     let plan = submit(&dev, &s, &["local-1"]);
     let all = object_files(&w.target, vault).len();
     assert!(all > 100, "{all} objects");
-    let deadline = Instant::now() + Duration::from_secs(40);
-    while object_files(&w.target, vault).len() == all {
-        assert!(Instant::now() < deadline, "the plan never began");
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    until("the plan begins", || {
+        object_files(&w.target, vault).len() != all
+    });
     add_file(&mut s, "between.txt", b"between");
     // What the plan has marked cannot come back.
     let (n, head) = s.head();
@@ -725,17 +700,15 @@ fn earlier_versions_go_by_the_rule_of_the_vault() {
     };
     (1..=5).for_each(|i| put(&desk, i));
     // The default takes nothing, however often the cleanup runs.
-    std::thread::sleep(Duration::from_secs(5));
+    desk.d.rounds("cleanup", 2);
     assert_eq!(kept(&desk), [1, 2, 3, 4, 5]);
 
     // Without a person it only waits, and the daily cleanup says so.
     let set = desk.ok(&["version-limit", "last", "3"]);
     assert_eq!((&set["waits"], &set["versions"]), (&json!(true), &json!(2)));
-    let deadline = Instant::now() + Duration::from_secs(30);
-    while desk.ok(&["gc", "list"])["automatic"]["limitWaits"] != true {
-        assert!(Instant::now() < deadline, "nothing says that a rule waits");
-        std::thread::sleep(Duration::from_millis(200));
-    }
+    until("the cleanup says that a rule waits", || {
+        desk.ok(&["gc", "list"])["automatic"]["limitWaits"] == true
+    });
     assert_eq!(kept(&desk), [1, 2, 3, 4, 5]);
 
     slow_commits(&w);
@@ -750,13 +723,9 @@ fn earlier_versions_go_by_the_rule_of_the_vault() {
         .env("DRIVE_HOME", &desk.d.home)
         .spawn()
         .unwrap();
-    let deadline = Instant::now() + Duration::from_secs(30);
     let sent = "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() \
                 AND wait_event = 'PgSleep'";
-    while query(&w, sent) == "0" {
-        assert!(Instant::now() < deadline, "the revision was never sent");
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    until("the revision is sent", || query(&w, sent) != "0");
     desk.d.child.kill().unwrap();
     desk.d.child.wait().unwrap();
     assert!(!confirm.wait().unwrap().success());
@@ -766,11 +735,7 @@ fn earlier_versions_go_by_the_rule_of_the_vault() {
     let envs = [("DRIVE_TEST_PERIODS", "4,1")];
     desk.d = DaemonProc::spawn_with(&bin, &home, "", &[], &envs);
     desk.unlock();
-    let deadline = Instant::now() + Duration::from_secs(30);
-    while head() == before {
-        assert!(Instant::now() < deadline, "the revision is lost");
-        std::thread::sleep(Duration::from_millis(100));
-    }
+    until("the revision is there", || head() != before);
     assert_eq!(
         head(),
         before + 1,
@@ -782,17 +747,15 @@ fn earlier_versions_go_by_the_rule_of_the_vault() {
 
     // From now on the daily run follows it.
     put(&desk, 6);
-    let deadline = Instant::now() + Duration::from_secs(30);
-    while kept(&desk) != [4, 5, 6] {
-        assert!(Instant::now() < deadline, "{:?}", kept(&desk));
+    until("only the last three are left", || {
         // It does nothing while a plan waits for its grace.
         for p in desk.ok(&["gc", "list"])["plans"].as_array().unwrap() {
             if p["state"] == "pending" {
                 desk.ok(&["gc", "cancel", p["planId"].as_str().unwrap()]);
             }
         }
-        std::thread::sleep(Duration::from_millis(200));
-    }
+        kept(&desk) == [4, 5, 6]
+    });
     let kit = PathBuf::from(desk.at("kit"));
     for out in [Some(restore_all(&w, &kit)), restore_all_with_go(&w, &kit)] {
         let Some(out) = out else { continue };

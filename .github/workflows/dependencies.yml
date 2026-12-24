@@ -1,0 +1,51 @@
+# Known problems in the libraries of all four parts, on each push and once a
+# week: a library can become unsafe while nobody changes anything here.
+name: dependencies
+
+on:
+  push:
+  pull_request:
+  schedule:
+    # Monday morning. GitHub writes to the owner when it fails.
+    - cron: "17 5 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dependencies-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # The service, the clients and the reader, and then the window. deny.toml
+  # says which problems do not touch the drive, and why.
+  rust:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - run: rustup toolchain install
+      - run: cargo install --locked cargo-deny@0.22.3
+      - run: scripts/check-dependencies.sh rust
+
+  web:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with: { node-version: 26 }
+      - run: scripts/check-dependencies.sh web
+
+  go:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with: { go-version-file: readers/go/go.mod, cache-dependency-path: readers/go/go.sum }
+      - run: scripts/check-dependencies.sh go

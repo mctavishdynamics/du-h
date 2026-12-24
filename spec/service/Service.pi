@@ -8,7 +8,6 @@ from ../protocol/StorageAdapter import StorageAdapter
 from ../protocol/TransferProtocol import TransferProtocol
 from ../publication/Publication import Publication
 from ../storage/GarbageCollection import GarbageCollection
-from ../storage/Placement import Placement
 from ../storage/Replication import Replication
 from ../trust/AccessControl import AccessControl
 
@@ -31,8 +30,7 @@ export anchor Service:
     responsibilities:
         - @{Publication} and its export jobs.
         - Relay of ciphertext and receipts through @{StorageAdapter}.
-        - @{Placement}, @{Replication} and execution of @{GarbageCollection}
-            plans.
+        - @{Replication} and execution of @{GarbageCollection} plans.
         - Background work in the same process at first.
     operations:
         - @{Installation}, @{Observability} and @{DatabaseOperations}.

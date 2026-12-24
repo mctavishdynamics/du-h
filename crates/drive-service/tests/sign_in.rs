@@ -7,7 +7,6 @@ mod common;
 
 use std::fs;
 use std::sync::atomic::Ordering;
-use std::time::{Duration, Instant};
 
 use common::*;
 use serde_json::Value;
@@ -139,7 +138,7 @@ fn a_web_session_is_a_strict_cookie_with_a_proof() {
     });
     assert_eq!(kept.len(), 1);
     assert!(!session.as_bytes().windows(32).any(|x| x == kept[0]));
-    std::thread::sleep(Duration::from_millis(3500));
+    w.sql("UPDATE web_sessions SET last_seen = last_seen - interval '1 hour'");
     assert_eq!(create(Some(&csrf)), 401, "an idle session ends");
 
     // Signing out ends a session at the service.
@@ -198,11 +197,7 @@ fn the_desktop_signs_in_through_the_browser_and_renews() {
     let (status, _, _, page) = get(&back, "", None);
     assert_eq!(status, 200);
     assert!(page.contains("You are signed in"));
-    let end = Instant::now() + Duration::from_secs(10);
-    while account()["signedIn"] != true {
-        assert!(Instant::now() < end, "{}", account());
-        std::thread::sleep(Duration::from_millis(100));
-    }
+    until("the sign-in", || account()["signedIn"] == true);
     assert!(account()["error"].is_null());
 
     // The session is private to the user, and works without a token file.
@@ -231,16 +226,11 @@ fn the_desktop_signs_in_through_the_browser_and_renews() {
             .unwrap()[k]
             .clone()
     };
-    let end = Instant::now() + Duration::from_secs(20);
-    while kept("expiresAt").as_u64().unwrap() < clock() + 600 {
-        assert!(Instant::now() < end, "the token was not renewed");
-        std::thread::sleep(Duration::from_millis(200));
-    }
-    let end = Instant::now() + Duration::from_secs(10);
-    while d.cli(&["mkdir", "/Two"]).0 != 0 {
-        assert!(Instant::now() < end, "the renewed session does not work");
-        std::thread::sleep(Duration::from_millis(300));
-    }
+    let renewed = || kept("expiresAt").as_u64().unwrap() >= clock() + 600;
+    until("the token is renewed", renewed);
+    until("the renewed session works", || {
+        d.cli(&["mkdir", "/Two"]).0 == 0
+    });
 
     // The session of another service never replaces the one of this vault.
     let sign_in = |service: &str| {
@@ -260,22 +250,14 @@ fn the_desktop_signs_in_through_the_browser_and_renews() {
     let second = sign_in(&w.service.url).unwrap();
     let (_, back, _, _) = get(second["url"].as_str().unwrap(), "", None);
     assert_eq!(get(&back, "", None).0, 200);
-    let end = Instant::now() + Duration::from_secs(10);
-    while account()["waiting"] == true {
-        assert!(Instant::now() < end, "{}", account());
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    until("the end of the sign-in", || account()["waiting"] != true);
     let (_, back, _, _) = get(first["url"].as_str().unwrap(), "", None);
     assert!(ureq::get(&back).call().is_err(), "the first still listens");
-    std::thread::sleep(Duration::from_millis(500));
+    d.rounds("turn", 1);
     assert!(account()["error"].is_null(), "{}", account());
 
     // A refused renewal ends the session once, and says what to do.
-    let end = Instant::now() + Duration::from_secs(20);
-    while kept("expiresAt").as_u64().unwrap() < clock() + 600 {
-        assert!(Instant::now() < end, "the token was not renewed");
-        std::thread::sleep(Duration::from_millis(100));
-    }
+    until("the token is renewed again", renewed);
     let json = home.join("state/account.json");
     let good = fs::read(&json).unwrap();
     let token = fs::read(&file).unwrap();
@@ -283,11 +265,7 @@ fn the_desktop_signs_in_through_the_browser_and_renews() {
     spent["refreshToken"] = "spent".into();
     spent["expiresAt"] = 0.into();
     fs::write(&json, spent.to_string()).unwrap();
-    let end = Instant::now() + Duration::from_secs(10);
-    while account()["signedIn"] == true {
-        assert!(Instant::now() < end, "{}", account());
-        std::thread::sleep(Duration::from_millis(100));
-    }
+    until("the session ends", || account()["signedIn"] != true);
     assert!(
         account()["error"]
             .as_str()
@@ -355,11 +333,18 @@ fn the_keys_of_the_provider_are_asked_for_again() {
     };
     let (session, _kit, vault) = new_vault(&w);
     let dev = device_store(&w, &session);
-    w.idp.keys.store(2, Ordering::SeqCst);
-    std::thread::sleep(Duration::from_millis(1500));
+    // Each request may ask the provider again, once a second.
+    let asks = |answer: usize| {
+        w.idp.keys.store(answer, Ordering::SeqCst);
+        let before = w.idp.asked[0].load(Ordering::SeqCst);
+        until("the provider is asked", || {
+            let _ = dev.head(vault);
+            w.idp.asked[0].load(Ordering::SeqCst) > before
+        });
+    };
+    asks(2);
     dev.head(vault).expect("an outage signs nobody out");
-    w.idp.keys.store(1, Ordering::SeqCst);
-    std::thread::sleep(Duration::from_millis(1500));
+    asks(1);
     let path = format!("/v1/vaults/{vault}/head");
     assert_eq!(
         problem_code(dev.send::<Value>("GET", &path, &[])),

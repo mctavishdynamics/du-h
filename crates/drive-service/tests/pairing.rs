@@ -302,7 +302,7 @@ fn forged_substituted_and_stale_pairings_are_refused() {
         .contains("not approved by an owner device"));
 
     // A request expires after its lifetime.
-    std::thread::sleep(std::time::Duration::from_secs(5));
+    w.sql("UPDATE pairings SET expires_at = now() - interval '1 second' WHERE state = 'pending'");
     let expired = decide(&owner_remote, &real_req.request_id, &approval).unwrap_err();
     assert!(expired.message.contains("expired"), "{}", expired.message);
 
@@ -325,7 +325,7 @@ fn forged_substituted_and_stale_pairings_are_refused() {
         .approve_pairing(&asked, &late_code, "late", caps::READ)
         .unwrap();
     assert_eq!(live(&owner), before + 1);
-    std::thread::sleep(std::time::Duration::from_secs(5));
+    w.sql("UPDATE pairings SET expires_at = now() - interval '1 second' WHERE state = 'pending'");
     let e = drive_remote::deliver_approval(&mut owner, &owner_remote, &asked, &approval);
     assert!(e.unwrap_err().message.contains("expired"));
     assert_eq!(live(&owner), before);
@@ -680,7 +680,6 @@ fn only_an_owner_device_starts_an_epoch_or_goes_on_from_an_earlier_revision() {
         let e = commit_raw(&b, vec![], |r| change(r, long)).unwrap_err();
         assert!(e.message.contains("check the clock"), "{e}");
     }
-    std::thread::sleep(std::time::Duration::from_secs(1));
     let before = b.head();
     w.sql("UPDATE reservations SET state = 'released'");
     add_file(&mut b, "a.txt", b"a");
@@ -793,11 +792,7 @@ fn an_upload_of_the_daemon_is_wrapped_again_after_a_removal() {
     let (gone, removed) = join(&w, &mut s, vault, given, None);
 
     let job = desk.ok(&["upload", &desk.file("a.txt", b"secret"), "/"])["job"].clone();
-    let end = std::time::Instant::now() + std::time::Duration::from_secs(30);
-    while !hold.exists() {
-        assert!(std::time::Instant::now() < end, "no manifest was sent");
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    }
+    until("the manifest is sent", || hold.exists());
     s.reload().unwrap();
     s.revoke_device(gone.device_id).unwrap();
     std::fs::remove_file(&hold).unwrap();
@@ -860,7 +855,7 @@ fn an_expired_owner_request_leaves_the_device_enrolled() {
     let approval = owner
         .approve_pairing(&asked, &code, "laptop", caps::ALL)
         .unwrap();
-    std::thread::sleep(std::time::Duration::from_secs(5));
+    w.sql("UPDATE pairings SET expires_at = now() - interval '1 second' WHERE state = 'pending'");
     let e = drive_remote::deliver_approval(&mut owner, &owner_remote, &asked, &approval);
     assert!(e.unwrap_err().message.contains("expired"));
     assert_eq!(held(&owner), [given]);
@@ -914,11 +909,9 @@ fn an_owner_device_sends_lost_keys_again() {
         } else {
             desk.ok(&["lock"]);
             desk.unlock();
-            let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
-            while query(&w, "SELECT count(*) FROM device_envelopes") == "0" {
-                assert!(std::time::Instant::now() < end, "nothing was sent");
-                std::thread::sleep(std::time::Duration::from_millis(100));
-            }
+            until("the keys are sent", || {
+                query(&w, "SELECT count(*) FROM device_envelopes") != "0"
+            });
         }
         let again = owner_again(&w, &waits);
         assert!(again.catalog.lookup("/after").is_some());

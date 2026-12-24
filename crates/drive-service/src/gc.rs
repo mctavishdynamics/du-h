@@ -912,7 +912,7 @@ async fn delete_given_up(state: &AppState) -> Res<usize> {
 /// Runs the deletion plans whose grace is over.
 pub async fn worker(state: SharedState) {
     loop {
-        state.round("plans");
+        state.begin_round("plans");
         if let Err(x) = run_plans(&state).await {
             tracing::warn!("deletion plans: {x}");
         }
@@ -924,7 +924,7 @@ pub async fn worker(state: SharedState) {
 pub async fn staging_worker(state: SharedState) {
     let every = Duration::from_secs(state.limits.staging_cleanup_seconds.max(1));
     loop {
-        state.round("staging");
+        state.begin_round("staging");
         if let Err(x) = clean_staging(&state).await {
             tracing::warn!("staging cleanup: {x}");
         }
