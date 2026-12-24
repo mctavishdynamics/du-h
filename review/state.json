@@ -2192,5 +2192,9 @@
  "F10-13": {
   "is": "open",
   "area": "keys"
+ },
+ "F11-01": {
+  "is": "open",
+  "area": "keys"
  }
 }
