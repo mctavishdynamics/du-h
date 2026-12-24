@@ -71,6 +71,12 @@ root = "/var/lib/drive/objects"
 # database_backup = true
 
 # These are the values without this table; change what you need.
+# Numbers for a monitoring such as Prometheus, at /metrics on an address of
+# their own. Off without this table. They name targets and counts, never a
+# vault, an account or a file. Whoever reaches the address can read them.
+# [metrics]
+# listen = "127.0.0.1:9464"
+
 # [limits]
 # What one vault may store: 1 TiB.
 # quota_bytes = 1099511627776

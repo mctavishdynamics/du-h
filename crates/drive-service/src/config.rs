@@ -27,6 +27,23 @@ pub struct Config {
     /// Where the service tells the owner that something needs attention.
     #[serde(default)]
     pub alerts: Option<Alerts>,
+    /// Numbers for a monitoring of the operator. Off without this table.
+    #[serde(default)]
+    pub metrics: Option<Metrics>,
+}
+
+/// Where the numbers in the format of Prometheus are.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Metrics {
+    /// An address of its own, never the one of the service. Nobody who
+    /// reaches it is asked who they are.
+    #[serde(default = "default_metrics")]
+    pub listen: String,
+}
+
+fn default_metrics() -> String {
+    "127.0.0.1:9464".into()
 }
 
 /// Where the objects of a version go. Signed records go to every target.
@@ -339,6 +356,11 @@ impl Config {
             toml::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
         if config.targets.is_empty() {
             return Err("the configuration names no storage target".into());
+        }
+        let port = |a: &str| a.rsplit(':').next().map(str::to_string);
+        let metrics = config.metrics.as_ref().map(|m| port(&m.listen));
+        if metrics.is_some_and(|p| p == port(&config.listen)) {
+            return Err("[metrics] listen needs a port of its own".into());
         }
         if config.targets[0].replica() {
             return Err("the first storage target is the primary and cannot be a replica".into());

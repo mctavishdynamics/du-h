@@ -107,6 +107,14 @@ then shows the result with its date. Run it before you take a new provider into 
 a year. If it says `no` to conditional writes, leave `conditional_writes` at `false`. A run
 that was cut short leaves that folder, which you may delete.
 
+The table `[metrics]` switches on numbers for a monitoring such as Prometheus: what each
+target holds, how far it is behind, its free space and last check, waiting jobs, the time to
+a preview and the restore tests. They are at `http://127.0.0.1:9464/metrics` by default. In a
+container that address is only inside it: set `listen = "0.0.0.0:9464"` there and publish the
+port in `compose.yaml` as `127.0.0.1:9464:9464`, never on a public address, since nobody who
+reaches it is asked who they are. The numbers name targets, and never a vault, an account or
+a file. Those with `_total` start at zero with each start of the service.
+
 To replace a target, add the new one, wait until the page **Storage and copies** shows no
 lag, and drain the old one with `state = "draining"` in its table, then restart. The service makes
 the copies that are missing elsewhere, reads every target that stays in whole, and then says

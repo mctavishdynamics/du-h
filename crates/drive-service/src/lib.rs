@@ -17,6 +17,7 @@ pub mod fault;
 pub mod gc;
 pub mod health;
 pub mod jobs;
+pub mod metrics;
 pub mod placement;
 pub mod problem;
 pub mod qualify;
@@ -150,6 +151,8 @@ pub struct AppState {
     rounds: Mutex<HashMap<&'static str, std::time::Instant>>,
     /// For each target, how much it may hold, where the operator said so.
     pub capacity: Vec<Option<u64>>,
+    /// Answers since the start, for the metrics.
+    pub requests: metrics::Requests,
     /// The rooms for files, unfinished uploads and previews at each target.
     pub quotas: Vec<config::Quotas>,
     /// Held while an upload gets its place, so that two that start at once
@@ -319,6 +322,7 @@ async fn open(config: &Config) -> Result<SharedState, String> {
         remembered: states.len().into(),
         quotas: used.iter().map(|t| t.quotas()).collect(),
         landing: Default::default(),
+        requests: Default::default(),
         states,
         placement: config.placement.clone(),
         mixed: false.into(),
@@ -855,6 +859,10 @@ pub fn router(state: SharedState) -> Router {
         .route("/readyz", get(ready))
         .merge(web::sign_in_routes())
         .layer(middleware::from_fn(arrival))
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            metrics::count,
+        ))
         .with_state(state)
 }
 
@@ -956,6 +964,9 @@ pub async fn serve(config: Config) -> Result<(), String> {
     keep_running(&state, "check", check::worker);
     keep_running(&state, "health", health::worker);
     keep_running(&state, "tidy", tidy);
+    if let Some(m) = &config.metrics {
+        tokio::spawn(metrics::serve(state.clone(), m.listen.clone()));
+    }
     let listener = tokio::net::TcpListener::bind(&config.listen)
         .await
         .map_err(|e| format!("cannot listen on {}: {e}", config.listen))?;
