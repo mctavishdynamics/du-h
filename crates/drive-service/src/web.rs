@@ -36,6 +36,9 @@ pub fn with_client(router: Router, config: &Config) -> std::result::Result<Route
     }
     let policy = HeaderValue::from_static(POLICY);
     // The build writes a compressed copy beside each file that gains by it.
+    // A download that this server lacks is an error, never the page: a person
+    // would keep the page under the name of the recovery reader.
+    let downloads = ServeDir::new(root.join("download"));
     let files = ServeDir::new(root)
         .precompressed_br()
         .precompressed_gzip()
@@ -43,6 +46,7 @@ pub fn with_client(router: Router, config: &Config) -> std::result::Result<Route
     let set =
         |name: HeaderName, value: HeaderValue| SetResponseHeaderLayer::overriding(name, value);
     let pages = Router::new()
+        .nest_service("/download", downloads)
         .fallback_service(files)
         .layer(set(header::CONTENT_SECURITY_POLICY, policy))
         .layer(set(

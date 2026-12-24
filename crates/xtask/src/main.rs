@@ -14,8 +14,12 @@ Usage: cargo xtask <task>
 
   install-desktop   Build the drive for this computer and install it for the
                     current user: the command `drive`, its daemon as a systemd
-                    user service, and the window `drive-desktop`. Run it again
-                    to update.
+                    user service, the window `drive-desktop` and the recovery
+                    readers. Run it again to update.
+
+  install-reader    Install only the recovery readers: `drive-recover`, and
+                    `drive-recover-go` when Go is here. docs/RESTORE.md is the
+                    guide for them.
 
   deploy <server>:<folder>
                     Build the committed version of the service and update a
@@ -38,6 +42,10 @@ fn main() -> ExitCode {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let result = match args[..] {
         ["install-desktop"] => install_desktop(),
+        ["install-reader"] => home().and_then(|home| {
+            let programs = build_readers(root())?;
+            install_readers(&programs, &home.join(".local/bin"))
+        }),
         ["deploy", to] => deploy::deploy(root(), to),
         [] | ["help" | "--help" | "-h"] | ["install-desktop", "--help" | "-h"] => {
             println!("{USAGE}");
@@ -61,12 +69,49 @@ fn root() -> &'static Path {
         .expect("this crate is two folders below the root")
 }
 
-fn install_desktop() -> Result<(), String> {
-    let root = root();
-    let home = env::var_os("HOME")
+fn home() -> Result<PathBuf, String> {
+    env::var_os("HOME")
         .map(PathBuf::from)
         .filter(|h| h.is_absolute())
-        .ok_or("HOME is not set")?;
+        .ok_or_else(|| "HOME is not set".into())
+}
+
+/// Builds the recovery readers and returns their programs. The Go reader is
+/// the second opinion, so a computer without Go goes without it.
+fn build_readers(root: &Path) -> Result<Vec<PathBuf>, String> {
+    let mut programs = vec![build(root, &["-p", "drive-recover"])?.join("drive-recover")];
+    let go = Command::new("go")
+        .arg("version")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    if go.is_ok_and(|s| s.success()) {
+        let program = root.join("target/release/drive-recover-go");
+        run(Command::new("go")
+            .current_dir(root.join("readers/go"))
+            .env("CGO_ENABLED", "0")
+            .args(["build", "-trimpath", "-o"])
+            .arg(&program)
+            .arg("./cmd/drive-recover-go"))?;
+        programs.push(program);
+    } else {
+        println!("Note: Go is not here, so drive-recover-go is not installed.");
+    }
+    Ok(programs)
+}
+
+fn install_readers(programs: &[PathBuf], bin: &Path) -> Result<(), String> {
+    for program in programs {
+        let name = program.file_name().expect("a program has a name");
+        install(program, &bin.join(name), 0o755)?;
+        println!("Installed {}", bin.join(name).display());
+    }
+    Ok(())
+}
+
+fn install_desktop() -> Result<(), String> {
+    let root = root();
+    let home = home()?;
     let xdg = |name: &str, default: &str| {
         env::var_os(name)
             .map(PathBuf::from)
@@ -83,10 +128,12 @@ fn install_desktop() -> Result<(), String> {
     let desktop = root.join("desktop");
     let drive = build(root, &["-p", "drive-daemon"])?.join("drive");
     let window = build(&desktop, &[])?.join("drive-desktop");
+    let readers = build_readers(root)?;
 
     println!("Installing");
     install(&drive, &bin.join("drive"), 0o755)?;
     install(&window, &bin.join("drive-desktop"), 0o755)?;
+    install_readers(&readers, &bin)?;
     install(
         &root.join("deploy").join(SERVICE),
         &units.join(SERVICE),

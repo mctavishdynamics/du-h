@@ -11,6 +11,23 @@ COPY crates crates
 RUN cargo build --release --locked -p drive-service -p drive-recover \
  && cargo build --release --locked -p drive-web --target wasm32-unknown-unknown
 
+# The download of the recovery readers, for the day when no service is left.
+FROM docker.io/library/golang:1.27-bookworm AS go
+FROM docker.io/library/rust:1.100-bookworm AS recovery
+RUN apt-get update && apt-get install -y --no-install-recommends musl-tools python3 \
+ && rm -rf /var/lib/apt/lists/* \
+ && rustup target add x86_64-unknown-linux-musl
+COPY --from=go /usr/local/go /usr/local/go
+ENV PATH=/usr/local/go/bin:/usr/local/cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+WORKDIR /src
+COPY Cargo.toml Cargo.lock ./
+COPY crates crates
+COPY readers/go readers/go
+COPY docs docs
+COPY fixtures fixtures
+COPY scripts/recovery-bundle.sh scripts/
+RUN scripts/recovery-bundle.sh /recovery
+
 FROM docker.io/library/node:26-bookworm-slim AS web
 WORKDIR /src/web/app
 COPY web/app/package.json web/app/package-lock.json ./
@@ -28,6 +45,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
  && install -d -o drive -g drive /var/lib/drive/objects
 COPY --from=build /src/target/release/drive-service /src/target/release/drive-recover /usr/local/bin/
 COPY --from=web /src/web/app/dist /usr/share/drive/web
+COPY --from=recovery /recovery /usr/share/drive/web/download
+COPY docs/RESTORE.md /usr/share/drive/RESTORE.md
 USER drive
 EXPOSE 8080
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s CMD curl -fsS http://127.0.0.1:8080/healthz

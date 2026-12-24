@@ -69,6 +69,11 @@ One disk is one copy. Add an S3 target with `replica = true` in `service.toml`, 
 give the desktop a read path of its own (`drive access add`). Only the desktop's own
 check makes a file count as independently recoverable.
 
+The web page offers the recovery readers at `/download/recovery-reader.zip`, with the
+checksum at `/download/recovery-reader.zip.sha256`. Keep that file with your recovery
+kit: this server may be gone when you need it. [RESTORE.md](../docs/RESTORE.md) is the
+guide for that day; the download holds it too.
+
 PostgreSQL is an index. Losing it never loses content: with the recovery kit and the
 objects, `drive-recover` restores every version. The image holds the reader too:
 
