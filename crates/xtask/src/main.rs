@@ -114,15 +114,19 @@ impl Places {
             .map(PathBuf::from)
             .filter(|h| h.is_absolute())
             .ok_or("HOME is not set")?;
+        Ok(Self::below(&home, |name| env::var_os(name)))
+    }
+
+    fn below(home: &Path, var: impl Fn(&str) -> Option<std::ffi::OsString>) -> Self {
         let xdg = |name: &str, default: &str| {
-            env::var_os(name)
+            var(name)
                 .map(PathBuf::from)
                 .filter(|p| p.is_absolute())
                 .unwrap_or_else(|| home.join(default))
         };
         let bin = home.join(".local/bin");
         let data = xdg("XDG_DATA_HOME", ".local/share");
-        Ok(Self {
+        Self {
             drive: bin.join("drive"),
             window: bin.join("drive-desktop"),
             unit: xdg("XDG_CONFIG_HOME", ".config")
@@ -132,7 +136,7 @@ impl Places {
             icon: data.join("icons/hicolor/scalable/apps/drive.svg"),
             state: xdg("XDG_STATE_HOME", ".local/state").join("drive"),
             bin,
-        })
+        }
     }
 
     fn files(&self) -> [&Path; 5] {
@@ -154,13 +158,7 @@ fn uninstall_desktop() -> Result<(), String> {
         systemctl(&["disable", "--now", "--quiet", SERVICE])?;
         println!("  daemon stopped");
     }
-    for file in at.files() {
-        match fs::remove_file(file) {
-            Ok(()) => println!("  removed {}", file.display()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(format!("{}: {e}", file.display())),
-        }
-    }
+    remove(&at)?;
     if quiet(&["show-environment"]) {
         systemctl(&["daemon-reload"])?;
     }
@@ -171,6 +169,26 @@ fn uninstall_desktop() -> Result<(), String> {
             at.state.display()
         );
     }
+    Ok(())
+}
+
+fn remove(at: &Places) -> Result<(), String> {
+    for file in at.files() {
+        match fs::remove_file(file) {
+            Ok(()) => println!("  removed {}", file.display()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("{}: {e}", file.display())),
+        }
+    }
+    Ok(())
+}
+
+fn place(root: &Path, at: &Places, drive: &Path, window: &Path) -> Result<(), String> {
+    install(drive, &at.drive, 0o755)?;
+    install(window, &at.window, 0o755)?;
+    install(&root.join("deploy").join(SERVICE), &at.unit, 0o644)?;
+    install_menu_entry(&root.join("deploy/drive.desktop"), &at.entry, &at.window)?;
+    install(&root.join("web/app/public/icon.svg"), &at.icon, 0o644)?;
     Ok(())
 }
 
@@ -186,11 +204,7 @@ fn install_desktop() -> Result<(), String> {
     let window = build(&desktop, &[])?.join("drive-desktop");
 
     println!("Installing");
-    install(&drive, &at.drive, 0o755)?;
-    install(&window, &at.window, 0o755)?;
-    install(&root.join("deploy").join(SERVICE), &at.unit, 0o644)?;
-    install_menu_entry(&root.join("deploy/drive.desktop"), &at.entry, &at.window)?;
-    install(&root.join("web/app/public/icon.svg"), &at.icon, 0o644)?;
+    place(root, &at, &drive, &window)?;
 
     start_daemon()?;
 
@@ -345,5 +359,42 @@ fn run(command: &mut Command) -> Result<(), String> {
         Ok(s) if s.success() => Ok(()),
         Ok(s) => Err(format!("{name} failed ({s})")),
         Err(e) => Err(format!("{name}: {e}")),
+    }
+}
+
+#[cfg(test)]
+mod desktop_tests {
+    use super::*;
+
+    #[test]
+    fn what_is_installed_is_removed_and_the_state_stays() {
+        let top = env::temp_dir().join(format!("drive-install-{}", std::process::id()));
+        let home = top.join("home");
+        let at = Places::below(&home, |_| None);
+        fs::create_dir_all(&at.state).unwrap();
+        fs::write(at.state.join("keystore"), "x").unwrap();
+        let program = top.join("program");
+        fs::write(&program, "x").unwrap();
+        place(root(), &at, &program, &program).unwrap();
+        assert!(at.files().iter().all(|f| f.is_file()));
+        let files = || {
+            let mut todo = vec![home.clone()];
+            let mut found = Vec::new();
+            while let Some(d) = todo.pop() {
+                for e in fs::read_dir(d).unwrap() {
+                    let p = e.unwrap().path();
+                    if p.is_dir() {
+                        todo.push(p);
+                    } else {
+                        found.push(p);
+                    }
+                }
+            }
+            found
+        };
+        assert_eq!(files().len(), 6);
+        remove(&at).unwrap();
+        assert_eq!(files(), [at.state.join("keystore")]);
+        fs::remove_dir_all(top).unwrap();
     }
 }

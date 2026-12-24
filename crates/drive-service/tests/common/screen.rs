@@ -71,7 +71,7 @@ impl Screen {
             .unwrap();
         std::thread::sleep(Duration::from_secs(1));
         let log = fs::File::create(home.join("window.log")).unwrap();
-        let window = Command::new(bin)
+        let window = std::os::unix::process::CommandExt::process_group(&mut Command::new(bin), 0)
             .env("DISPLAY", &display)
             .env_remove("WAYLAND_DISPLAY")
             .env("VK_ICD_FILENAMES", "/usr/share/vulkan/icd.d/lvp_icd.json")
@@ -115,6 +115,16 @@ impl Screen {
                 .unwrap(),
         );
         self.until_drawn();
+    }
+
+    /// Ends the window with everything in its process group, as a terminal
+    /// or a session that closes does.
+    #[allow(dead_code)]
+    pub fn end_group(&self) {
+        let group = format!("-{}", self.window.id());
+        let st = Command::new("kill").args(["-KILL", "--", &group]).status();
+        assert!(st.unwrap().success());
+        std::thread::sleep(Duration::from_secs(1));
     }
 
     fn until_drawn(&self) {

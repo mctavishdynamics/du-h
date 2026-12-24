@@ -337,4 +337,8 @@ fn a_new_computer_sets_up_and_moves_files_through_the_window() {
     until("its files", || b.names("/Trip/Day 1") == ["plan.txt"]);
     std::thread::sleep(Duration::from_secs(2));
     b.v.picture("30-joined");
+
+    // The daemon that the button started outlives the group of the window.
+    a.v.end_group();
+    assert!(a.cli(&["status"])["head"].is_number());
 }

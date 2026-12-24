@@ -396,8 +396,7 @@ fn the_window_unlocks_browses_and_changes_the_vault() {
     v.keys(&["Tab"]);
     v.write("other computer");
     v.keys(&["Return"]);
-    until("the pairing", || {
-        e.cli(&["pair-wait", "--timeout", "2"]).0 == 0
-    });
+    // The window of the other computer ends the joining by itself.
+    until("the pairing", || e.cli(&["status"]).1["head"].is_number());
     v.picture("14-approved");
 }
