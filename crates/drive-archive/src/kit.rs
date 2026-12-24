@@ -39,6 +39,87 @@ pub enum KitFile {
     Protected(Vec<u8>),
 }
 
+/// Where a hint says that the archive is.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Location {
+    /// `s3://bucket/prefix`, or a folder.
+    pub source: String,
+    pub endpoint: Option<String>,
+    pub region: Option<String>,
+}
+
+impl Location {
+    /// The hint of an S3 bucket.
+    pub fn s3(bucket: &str, prefix: &str, endpoint: &str, region: &str) -> String {
+        let root = format!("s3://{bucket}/{}", prefix.trim_matches('/'));
+        format!(
+            "{} at {}, region {region}",
+            root.trim_end_matches('/'),
+            endpoint.trim_end_matches('/')
+        )
+    }
+
+    pub fn parse(hint: &str) -> Self {
+        let mut out = Self {
+            source: hint.to_string(),
+            ..Self::default()
+        };
+        if !hint.starts_with("s3://") {
+            return out;
+        }
+        if let Some((source, rest)) = hint.rsplit_once(" at ") {
+            out.source = source.to_string();
+            match rest.rsplit_once(", region ") {
+                Some((e, r)) => {
+                    out.endpoint = Some(e.to_string());
+                    out.region = Some(r.to_string());
+                }
+                None => out.endpoint = Some(rest.to_string()),
+            }
+        }
+        out
+    }
+
+    /// The options that read this location, or `None` when they are not
+    /// plain words for a shell.
+    fn options(&self) -> Option<String> {
+        let word = |s: &String| {
+            s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b":/._-".contains(&b))
+        };
+        let words = [
+            Some(&self.source),
+            self.endpoint.as_ref(),
+            self.region.as_ref(),
+        ];
+        if !self.source.starts_with("s3://") || !words.into_iter().flatten().all(word) {
+            return None;
+        }
+        let mut out = format!("--source {}", self.source);
+        if let Some(e) = &self.endpoint {
+            out.push_str(&format!(" --endpoint {e}"));
+        }
+        if let Some(r) = &self.region {
+            out.push_str(&format!(" --region {r}"));
+        }
+        Some(out)
+    }
+}
+
+/// A hint as one line of the readable header. The hints come from a
+/// service, and must not end the header or look like the key block.
+fn header_line(hint: &str) -> String {
+    let mut out = String::new();
+    for c in hint.chars().take(500) {
+        if c.is_control() || matches!(c, '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}') {
+            out.push_str(&format!("\\u{{{:x}}}", c as u32));
+        } else {
+            out.push(c);
+        }
+    }
+    out.replace("-----", "- - -")
+}
+
 impl Kit {
     fn encode(&self) -> Zeroizing<Vec<u8>> {
         let mut e = Encoder::new();
@@ -142,10 +223,32 @@ impl Kit {
                 .join(", ")
         ));
         out.push_str(&format!("Protection:   {protection}\n\n"));
+        out.push_str("Where the files are, as of the date above. They can move later.\n");
+        for hint in &self.location_hints {
+            out.push_str(&format!("  {}\n", header_line(hint)));
+        }
+        if self.location_hints.is_empty() {
+            out.push_str("  not known\n");
+        }
+        out.push('\n');
         out.push_str("Whoever holds this file and read access to the archive can read every\n");
         out.push_str("file of this vault. Without this file and without an enrolled device, the\n");
         out.push_str("files cannot be recovered by anyone, operator and support included.\n\n");
-        out.push_str("To restore, run the open-source reader, for example:\n");
+        out.push_str(
+            "To restore, run the open-source recovery reader drive-recover. Its download\n",
+        );
+        out.push_str("holds the guide RESTORE.md, which explains each step.\n");
+        let bucket = self
+            .location_hints
+            .iter()
+            .find_map(|h| Location::parse(h).options());
+        if let Some(from) = bucket {
+            out.push_str("From the bucket, with read-only keys of it:\n");
+            out.push_str(&format!(
+                "  drive-recover restore {from} --key-file <this file> --output <folder>\n"
+            ));
+        }
+        out.push_str("From a copy of the archive on a disk:\n");
         out.push_str("  drive-recover restore --source <archive copy> --key-file <this file> --output <folder>\n\n");
         out.push_str(BEGIN);
         out.push('\n');
@@ -273,6 +376,44 @@ mod tests {
             .err()
             .unwrap();
         assert!(err.message.contains("damaged or mistyped"));
+    }
+
+    #[test]
+    fn the_header_says_where_the_files_are() {
+        let mut k = kit();
+        let hint = Location::s3("photos", "vault/", "https://s3.example.com/", "eu-1");
+        assert_eq!(
+            hint,
+            "s3://photos/vault at https://s3.example.com, region eu-1"
+        );
+        let hostile = format!("/x\n{BEGIN}\nAAAA");
+        k.location_hints = vec!["/srv/archive".into(), hint.clone(), hostile.clone()];
+        for pass in [None, Some(SecretString::from("p".to_string()))] {
+            let protected = pass.is_some();
+            let text = k.render(pass, Some(2));
+            let header = &text[..text.find(BEGIN).unwrap()];
+            assert!(header.contains("Where the files are"));
+            assert!(header.contains("  /srv/archive\n"));
+            assert!(header.contains(&hint));
+            assert!(header.contains(
+                "--source s3://photos/vault --endpoint https://s3.example.com --region eu-1 "
+            ));
+            match Kit::parse(&text).unwrap() {
+                KitFile::Open(o) => assert_eq!(o.location_hints[2], hostile),
+                KitFile::Protected(_) => assert!(protected),
+            }
+        }
+        // No hint puts words of its own into the command.
+        for hint in [
+            "s3://b/p; rm -rf ~ at https://e, region r",
+            "s3://b/p --endpoint http://other at https://e, region r",
+            "s3://b/p at https://e, region r --output /",
+        ] {
+            k.location_hints = vec![hint.into()];
+            assert!(!k.render(None, None).contains("restore --source s3://"));
+        }
+        assert_eq!(Location::parse("s3://b/p").source, "s3://b/p");
+        assert_eq!(Location::parse("/a at b").source, "/a at b");
     }
 
     #[test]

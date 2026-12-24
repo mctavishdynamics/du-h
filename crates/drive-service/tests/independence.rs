@@ -49,6 +49,42 @@ fn the_daemon_checks_an_independent_read_path() {
     ]);
     assert_eq!(code, 0, "{created}");
 
+    // The first kit and the first revision name the storage, not the
+    // service, which is gone on the day that the kit is for.
+    let hints = [
+        w.target.display().to_string(),
+        format!("s3://mirror/root at {}, region us-east-1", s3.endpoint),
+    ];
+    let text = fs::read_to_string(&kit).unwrap();
+    assert!(!text.contains(&w.service.url), "{text}");
+    let Ok(drive_archive::kit::KitFile::Open(first)) = drive_archive::kit::Kit::parse(&text) else {
+        panic!("the kit does not open");
+    };
+    assert_eq!(first.location_hints, hints);
+    let reader = workspace_bin("drive-recover", "drive-recover");
+    let inspect = |source: &str| {
+        let out = std::process::Command::new(&reader)
+            .args(["inspect", "--key-file", &s(&kit), "--source", source])
+            .output()
+            .unwrap();
+        (
+            out.status.code(),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+        )
+    };
+    let (code, shown) = inspect(&hints[0]);
+    assert_eq!(code, Some(0), "{shown}");
+    let elsewhere = w.dir.path().join("elsewhere");
+    fs::create_dir(&elsewhere).unwrap();
+    let (code, wrong) = inspect(&s(&elsewhere));
+    assert_eq!(code, Some(20), "{wrong}");
+    for hint in &hints {
+        assert!(text.contains(hint), "{text}");
+        assert!(shown.contains(&format!("location in the kit: {hint}")));
+        assert!(shown.contains(&format!("storage root of the catalog: {hint}")));
+        assert!(wrong.contains(&format!("location in the kit: {hint}")));
+    }
+
     // Without a read path, recovery depends on the service.
     let (_, status) = d.cli(&["status"]);
     assert!(status["independent"]["covered"].is_null(), "{status}");

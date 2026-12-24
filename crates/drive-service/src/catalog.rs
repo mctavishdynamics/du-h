@@ -17,6 +17,7 @@ use serde::Deserialize;
 use serde_json::json;
 use sqlx::Row;
 
+use crate::auth::Account;
 use crate::problem::{Problem, Result};
 use crate::vaults::{authorize, index_of, VaultIndex};
 use crate::{fault, parse_id, path_and_query, AppState, SharedState};
@@ -43,6 +44,40 @@ fn binding_mismatch(message: impl Into<String>) -> Problem {
 
 // -- createVault ----------------------------------------------------------------
 
+/// The account of a request, when it may create vaults here.
+async fn creator(state: &AppState, headers: &HeaderMap) -> Result<Account> {
+    let account = state.oidc.account(headers).await?;
+    if state
+        .oidc
+        .owner_subject()
+        .is_some_and(|owner| owner != account.subject)
+    {
+        return Err(Problem::new(
+            StatusCode::FORBIDDEN,
+            "accountDenied",
+            "only the owner account of this deployment creates vaults",
+        ));
+    }
+    Ok(account)
+}
+
+/// Where the storage targets are, for the kit and the first revision.
+pub async fn get_storage(
+    State(state): State<SharedState>,
+    headers: HeaderMap,
+) -> Result<Json<wire::Storage>> {
+    creator(&state, &headers).await?;
+    let targets = state
+        .targets
+        .iter()
+        .map(|t| wire::StorageLocation {
+            kind: if t.kind() == "s3" { "s3" } else { "local" }.into(),
+            location: t.hint(),
+        })
+        .collect();
+    Ok(Json(wire::Storage { targets }))
+}
+
 pub async fn create_vault(
     State(state): State<SharedState>,
     method: Method,
@@ -50,16 +85,7 @@ pub async fn create_vault(
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<impl IntoResponse> {
-    let account = state.oidc.account(&headers).await?;
-    if let Some(owner) = state.oidc.owner_subject() {
-        if owner != account.subject {
-            return Err(Problem::new(
-                StatusCode::FORBIDDEN,
-                "accountDenied",
-                "only the owner account of this deployment creates vaults",
-            ));
-        }
-    }
+    let account = creator(&state, &headers).await?;
     let req: wire::CreateVault = parse_json(&body)?;
     let operation = parse_id(&req.operation_id)?;
     let (bootstrap, bootstrap_digest) = Bootstrap::open(&req.bootstrap)

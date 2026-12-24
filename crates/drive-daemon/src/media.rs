@@ -697,7 +697,7 @@ impl Daemon {
                     };
                     let m = s
                         .archive
-                        .manifest(&v.manifest_digest, &s.history, v.revision)
+                        .version_manifest(&v, &s.history)
                         .map_err(|e| e.message)?;
                     let version_key = s
                         .archive

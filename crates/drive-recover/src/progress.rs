@@ -108,6 +108,10 @@ impl Source for Counted {
         Ok(keys)
     }
 
+    fn parallel(&self) -> usize {
+        self.source.parallel()
+    }
+
     fn get(&self, key: &str, limit: usize) -> Result<Option<Vec<u8>>> {
         let bytes = self.source.get(key, limit)?;
         if key.starts_with(RECORDS_PREFIX) {

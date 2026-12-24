@@ -32,6 +32,7 @@ common options:
   --source <dir>             a storage root; repeatable
   --branch <hex>             8 or more digits of the digest of one head of a fork
   --revision <n>             list, verify or restore the catalog at revision n
+  --from-snapshot <n>        start at the snapshot of revision n when an earlier one is lost
   --checkpoint <path>        a saved head checkpoint
   --include-system           include the reserved system area
 restore options:
@@ -59,12 +60,13 @@ func run(args []string, stdout, stderr io.Writer) int {
 	fs.Usage = func() { fmt.Fprint(stderr, usage) }
 	var c reader.Common
 	var sources multi
-	var revision string
+	var revision, fromSnapshot string
 	fs.StringVar(&c.KeyFile, "key-file", "", "")
 	fs.StringVar(&c.PassphraseFile, "passphrase-file", "", "")
 	fs.Var(&sources, "source", "")
 	fs.StringVar(&c.Branch, "branch", "", "")
 	fs.StringVar(&revision, "revision", "", "")
+	fs.StringVar(&fromSnapshot, "from-snapshot", "", "")
 	fs.StringVar(&c.Checkpoint, "checkpoint", "", "")
 	fs.BoolVar(&c.IncludeSystem, "include-system", false, "")
 	var opt reader.RestoreOptions
@@ -114,6 +116,13 @@ func run(args []string, stdout, stderr io.Writer) int {
 			return bad("--revision needs a revision number of 1 or more")
 		}
 		c.Revision = n
+	}
+	if fromSnapshot != "" {
+		n, err := strconv.ParseUint(fromSnapshot, 10, 64)
+		if err != nil || n == 0 {
+			return bad("--from-snapshot needs a revision number of 1 or more")
+		}
+		c.FromSnapshot = n
 	}
 	switch cmd {
 	case "inspect":

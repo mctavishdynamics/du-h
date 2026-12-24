@@ -29,6 +29,9 @@ export anchor RecoveryReader:
             holds a good copy. This includes the bootstrap object.
         - When no source holds a good bootstrap object, the copy in the kit
             stands in for it, and the loss is reported.
+        - Records are read from S3 with several requests at a time, and the
+            segments of a file a few ahead. The findings and their order stay
+            those of one read after another.
         - Reads from S3 are tried again through outages, cut downloads and
             overload, with growing waits up to one minute, for ten minutes in
             total unless the owner chose another time. Each wait is shown. A
@@ -41,7 +44,11 @@ export anchor RecoveryReader:
         language: Rust
         distribution:
             A standalone binary per platform, with documented source, checksums
-            and build instructions, also offered as an offline bundle.
+            and build instructions, also offered as an offline bundle. The
+            bundle holds both readers, their source, the format document, a
+            guide for a person without other knowledge of the drive, and a
+            sample vault. The service offers it at a fixed address, and the
+            installation of the desktop installs the readers.
     rules:
         - It never writes to the archive.
         - Key material is never accepted as command-line text or an environment

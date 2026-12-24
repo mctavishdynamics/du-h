@@ -57,9 +57,7 @@ impl Views {
     /// after the first use.
     pub fn secret(&mut self, s: &Session, v: &VersionEntry) -> Result<&(ManifestSecret, Identity)> {
         if let Entry::Vacant(slot) = self.secrets.entry(v.manifest_digest) {
-            let m = s
-                .archive
-                .manifest(&v.manifest_digest, &s.history, v.revision)?;
+            let m = s.archive.version_manifest(v, &s.history)?;
             let key = s.archive.version_key(m, &s.device_keyring())?;
             let secret = m.manifest.open_secret(&key)?;
             slot.insert((secret, key));

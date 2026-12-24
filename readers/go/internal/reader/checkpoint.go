@@ -87,7 +87,7 @@ func (a *Archive) CheckFreshness(h *History, savedPath string) {
 		cp, err := parseCheckpoint(c.rec)
 		if err != nil {
 			var u *wire.UnsupportedError
-			if errors.As(err, &u) {
+			if errors.As(err, &u) && signed(c.rec) {
 				a.Report.Add(Unsupported, "%s: %v", c.where, err)
 			} else {
 				refuse(c, DamagedCiphertext, "is invalid (%v)", err)
@@ -109,7 +109,18 @@ func (a *Archive) CheckFreshness(h *History, savedPath string) {
 			continue
 		}
 		au := head.Auth
-		if len(c.rec.Sigs) == 0 || au.SignerCaps(cp.Device, c.rec.Sigs[0].Key, head.Number, cp.Time)&CapManage == 0 || !c.rec.VerifySig(0) {
+		// The signer counts by its rights at the revision that the checkpoint
+		// names; a later revocation takes nothing from an honest statement.
+		then := au
+		for _, r := range h.Chain {
+			if r.Number <= cp.Number {
+				then = r.Auth
+			}
+		}
+		if h.Start != nil && cp.Number <= h.Start.Number {
+			then = h.Start.Auth
+		}
+		if len(c.rec.Sigs) == 0 || then.SignerCaps(cp.Device, c.rec.Sigs[0].Key, cp.Number, cp.Time)&CapManage == 0 || !c.rec.VerifySig(0) {
 			refuse(c, DamagedCiphertext, "is not signed by an owner device of this history")
 			continue
 		}
@@ -125,6 +136,9 @@ func (a *Archive) CheckFreshness(h *History, savedPath string) {
 			h.MaxNamed = max(h.MaxNamed, cp.Number)
 			a.Report.Add(MissingRevision, "%s names revision %d (time %s) above the verified head %d: the sources lag or replay an old head", c.where, cp.Number, unixText(cp.Time), head.Number)
 			continue
+		}
+		if h.Start != nil && cp.Number < h.Start.Number {
+			continue // before the snapshot, nothing is there to compare
 		}
 		var at *Revision
 		for _, r := range h.Chain {
