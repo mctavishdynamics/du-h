@@ -4,10 +4,10 @@
 // looks at something else.
 
 import { createSignal, For, Show } from "solid-js";
-import type { Collision, Facts } from "../core/types";
+import type { Collision, Entry, Facts } from "../core/types";
 import { Dialog } from "./parts";
 import {
-  attempt, changed, core, enqueue, leaving, onLock, say, setGathering, setLeaving, type Gathering, type Incoming,
+  attempt, changed, core, enqueue, leaving, onLock, say, setGathering, setLeaving, vault, fail, type Gathering, type Incoming,
 } from "./store";
 import { plain, plural, size, time } from "./format";
 
@@ -26,8 +26,11 @@ interface Clash {
   name: string;
   state: "identical" | "similar";
   existing: { id: string; name: string; kind: string };
-  incoming: File;
+  /** The file that comes in, or what is known of the item that moves. */
+  incoming: { size?: number; lastModified?: number };
   known?: Facts;
+  /** An item of the vault that moves: it cannot become a version. */
+  moves?: boolean;
 }
 
 interface Refusal {
@@ -67,6 +70,44 @@ function ask(clash: Clash, left: number): Promise<{ c: Answer; all: boolean }> {
   );
   asking = mine;
   return mine;
+}
+
+/** Asks about each moved item whose name is taken in the new folder. The
+ *  answer is what moves, and which of it keeps both; null after a lock. */
+export async function settleMove(list: Entry[], to: string): Promise<{ ids: string[]; keepBoth: string[] } | null> {
+  const mine = era;
+  const ids: string[] = [];
+  const keepBoth: string[] = [];
+  const { names } = await core.call("preflight", { id: to, names: list.map((e) => e.name) });
+  const taken = list.map((e, i) => ({ e, n: names[i] })).filter(({ n, e }) => n.state === "duplicate" || (n.existing && n.existing.id !== e.id));
+  const files = [...taken.flatMap(({ n, e }) => [n.existing, e])].filter((x) => x?.kind === "file").map((x) => x.id);
+  const facts: Record<string, Facts> = files.length ? await core.call("facts", { ids: files }).catch(() => ({})) : {};
+  let always: Answer | null = null;
+  let asked = 0;
+  for (const [i, e] of list.entries()) {
+    const n = names[i];
+    if (!taken.some((t) => t.e === e)) {
+      ids.push(e.id);
+      continue;
+    }
+    asked++;
+    let c: Answer | null = always;
+    if (!c) {
+      const existing = n.existing ?? { id: "", name: list.find((x) => x !== e && x.name.toLowerCase() === e.name.toLowerCase())?.name ?? e.name, kind: "file" };
+      const own = facts[e.id];
+      const a = await ask({
+        name: e.name, state: n.state === "similar" ? "similar" : "identical", existing, known: facts[existing.id], moves: true,
+        incoming: { size: own?.size, lastModified: own?.mtimeMs },
+      }, taken.length - asked);
+      if (mine !== era) return null;
+      c = a.c;
+      if (a.all) always = c;
+    }
+    if (c === "skip") continue;
+    ids.push(e.id);
+    keepBoth.push(e.id);
+  }
+  return { ids, keepBoth };
 }
 
 async function readEntry(e: FileSystemEntry, path: string[], to: Chosen, go: () => void) {
@@ -141,6 +182,8 @@ async function gather(into: string, read: (go: () => void) => Promise<Chosen>) {
   const skipped: string[] = [];
   let folders = false;
   show({});
+  // The tray shows before the core has work.
+  await new Promise((r) => setTimeout(r));
   try {
     const { files, dirs, bad } = await read(go);
     go();
@@ -152,26 +195,19 @@ async function gather(into: string, read: (go: () => void) => Promise<Chosen>) {
     for (const d of [...dirs, ...files.map((f) => f.path)])
       for (let i = 1; i <= d.length; i++) all.set(d.slice(0, i).join("/"), d.slice(0, i));
     show({ files: files.length, folders: all.size });
-    for (const d of [...all.values()].sort((a, b) => a.length - b.length)) {
-      const parent = made.get(d.slice(0, -1).join("/"));
-      const path = d.join("/");
-      if (!parent) {
-        made.set(path, null);
-        continue;
-      }
-      const name = d.at(-1)!;
-      const n = (await core.call("preflight", { id: parent, names: [name] })).names[0];
+    const paths = [...all.values()];
+    if (paths.length) {
+      const before = vault()?.head;
+      const r = await core.call<{ folders: { id?: string; reason?: string }[]; revision: number }>("newFolders", { id: into, paths });
+      folders = r.revision !== before;
       go();
-      if (n.state === "ok") {
-        folders = true;
-        made.set(path, (await core.call("newFolder", { id: parent, name })).id);
-        go();
-      } else if (n.state === "identical" && n.existing.kind === "folder") made.set(path, n.existing.id);
-      else {
-        refused.invalid.push({ name: path, reason: n.state === "invalid" ? n.reason : `${n.existing.name} is in the way` });
-        made.set(path, null);
-      }
-      show({ made: shown.made + 1 });
+      r.folders.forEach((f, i) => {
+        const path = paths[i].join("/");
+        made.set(path, f.id ?? null);
+        // What is below a folder that cannot be made is not named again.
+        if (f.reason && made.get(paths[i].slice(0, -1).join("/")) !== null) refused.invalid.push({ name: path, reason: f.reason });
+      });
+      show({ made: paths.length });
     }
     const groups = new Map<string, Incoming[]>();
     for (const f of files) {
@@ -232,7 +268,7 @@ async function gather(into: string, read: (go: () => void) => Promise<Chosen>) {
     }
   } catch (e) {
     if (mine !== era) return;
-    if (!(e instanceof Over)) say(plain(e));
+    if (!(e instanceof Over)) fail(plain(e));
     else say(queued ? `Stopped. ${plural(queued, "file")} already in the queue ${queued === 1 ? "goes" : "go"} on.` : "Stopped. No file was uploaded.");
   } finally {
     setGathering((l) => l.filter((g) => g !== shown));
@@ -271,9 +307,9 @@ function CollisionDialog(p: { clash: Clash; left: number; onChoice: (c: Answer, 
           </Show>
           <Show when={folderThere()}><span class="dim">, a folder</span></Show>
         </dd>
-        <dt>Incoming</dt>
+        <dt>{p.clash.moves ? "Moving here" : "Incoming"}</dt>
         <dd>
-          {p.clash.name}<span class="dim">, {size(p.clash.incoming.size)}, {time(p.clash.incoming.lastModified)}</span>
+          {p.clash.name}<Show when={p.clash.incoming.size !== undefined}><span class="dim">, {size(p.clash.incoming.size)}, {time(p.clash.incoming.lastModified)}</span></Show>
         </dd>
       </dl>
       <Show when={p.clash.state !== "identical"}>
@@ -288,7 +324,7 @@ function CollisionDialog(p: { clash: Clash; left: number; onChoice: (c: Answer, 
       <footer>
         <button class="btn" onClick={() => p.onChoice("skip", all())}>Skip</button>
         <button class="btn" onClick={() => p.onChoice("keepBoth", all())}>Keep both</button>
-        <Show when={!folderThere()}>
+        <Show when={!folderThere() && !p.clash.moves}>
           <button class="btn" onClick={() => p.onChoice("newVersion", all())}>Add as new version</button>
         </Show>
       </footer>

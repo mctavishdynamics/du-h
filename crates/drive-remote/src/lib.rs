@@ -23,6 +23,7 @@ use drive_protocol::{self as wire, headers};
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 
+pub mod cleanup;
 pub mod http;
 use http::Http;
 

@@ -41,7 +41,8 @@ async function serve(request, token) {
   const { p, plan } = o;
   let start = 0;
   let end = plan.size;
-  const range = /^bytes=(\d*)-(\d*)$/.exec(request.headers.get("range") ?? "");
+  // An archive is made while it is sent: it has no middle to begin at.
+  const range = !plan.whole && /^bytes=(\d*)-(\d*)$/.exec(request.headers.get("range") ?? "");
   if (range && (range[1] || range[2])) {
     if (range[1]) {
       start = Number(range[1]);
@@ -53,7 +54,7 @@ async function serve(request, token) {
   const headers = {
     "content-type": plan.contentType || "application/octet-stream",
     "content-length": String(end - start),
-    "accept-ranges": "bytes",
+    "accept-ranges": plan.whole ? "none" : "bytes",
     "cache-control": "no-store",
     "x-content-type-options": "nosniff",
     "cross-origin-resource-policy": "same-origin",

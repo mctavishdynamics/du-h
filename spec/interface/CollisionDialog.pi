@@ -35,6 +35,8 @@ export anchor CollisionDialog extends Surface:
         - An incoming file with the name, size and modified time of the file in
             the vault counts as the same: it is left out without a question, and
             the count of such files is said.
+        - A move asks before anything moves, offers skip and keep both, and is
+            one signed revision for all items together.
         - For downloads and restores, the destination collision policy plays
             this role and never overwrites without an explicit choice.
     states:

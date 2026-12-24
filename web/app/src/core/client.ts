@@ -98,8 +98,14 @@ export class Core {
     return this.ask((id) => ({ t: "call", id, req: { op, ...params }, input }));
   }
 
-  segment(item: string, version: string, index: number, copy = false, signal?: AbortSignal) {
-    return this.ask((id) => ({ t: "segment", id, item, version, index, copy }), signal).then((r) => r.data!);
+  /** One verified part. With `verify` it also counts for the digest and the
+   *  checksum of the whole file, so parts then come in order. */
+  segment(item: string, version: string, index: number, copy = false, signal?: AbortSignal, verify?: number) {
+    return this.ask((id) => ({ t: "segment", id, item, version, index, copy, verify }), signal).then((r) => r.data!);
+  }
+
+  checked(item: string, version: string, verify: number): Promise<{ matches: boolean; crc: number }> {
+    return this.ask((id) => ({ t: "checked", id, item, version, verify })).then((r) => r.ok);
   }
 
   copyPlan(item: string, version: string): Promise<any> {

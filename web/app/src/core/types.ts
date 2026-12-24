@@ -47,6 +47,10 @@ export interface Entry {
   media: string | null;
   path?: string;
   parent?: string;
+  /** Of a recent file: when its version was committed, in seconds, and by
+   *  which device. */
+  at?: number;
+  device?: string | null;
   /** Shown before its change is saved. */
   saving?: boolean;
 }
@@ -90,7 +94,11 @@ export type ToWorker =
   | { t: "limit"; bytesPerSecond: number }
   /** The service answers again: what waits for it tries at once. */
   | { t: "nudge" }
-  | { t: "segment"; id: number; item: string; version: string; index: number; copy?: boolean }
+  | { t: "segment"; id: number; item: string; version: string; index: number; copy?: boolean; verify?: number }
+  /** Reads a part soon, which the page will ask for next. */
+  | { t: "ahead"; item: string; version: string; index: number }
+  /** Whether what was read with this number is the whole file, and its CRC-32. */
+  | { t: "checked"; id: number; item: string; version: string; verify: number }
   | { t: "copyPlan"; id: number; item: string; version: string }
   | { t: "sidecar"; id: number; item: string; version: string; role: string }
   | { t: "abort"; id: number }
