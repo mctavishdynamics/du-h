@@ -1,0 +1,41 @@
+DRIVE RECOVERY KIT
+==================
+
+This file is the recovery key of one vault of the drive, an end-to-end
+encrypted drive. Keep it offline and keep two copies in separate places.
+
+Vault:        ff366ac5cdfed2d297fe079c30c1ab7c
+Created:      2026-12-24
+Kit format:   1
+Recovery epoch: 1
+Archive formats: 1
+Protection:   none
+
+Where the files are, as of the date above. They can move later.
+  fixtures/archives/snapshot-of-earlier-epoch/store
+
+Whoever holds this file and read access to the archive can read every
+file of this vault. Without this file and without an enrolled device, the
+files cannot be recovered by anyone, operator and support included.
+
+To restore, run the open-source recovery reader drive-recover. Its download
+holds the guide RESTORE.md, which explains each step.
+From a copy of the archive on a disk:
+  drive-recover restore --source <archive copy> --key-file <this file> --output <folder>
+
+-----BEGIN DRIVE RECOVERY KEY-----
+AIABAAAACAAAAAAAAAABgAIAAAAQ/zZqxc3+0tKX/gecMMGrfIADAAAAIMFAGmvf
+KQhiw6p2mlTYnmjl7bimV2815pFzoTMCh9+EgAQAAAAIAAAAAAAAAAGABQAAAEpB
+R0UtU0VDUkVULUtFWS0xNUhFN1ZEOVI2UTNTTlQ4QVVINTdIQ0EwWVlaRTdUUTJS
+MlNINE04NTM1UFEwS1VXMEZBUVFUS1BHVIAGAAAAEAAAAAEAAAAIAAAAAAAAAAGA
+BwAAADkAAAABAAAAMWZpeHR1cmVzL2FyY2hpdmVzL3NuYXBzaG90LW9mLWVhcmxp
+ZXItZXBvY2gvc3RvcmWACAAAAAgAAAAAayxxpAAJAAABXURSVlJFQw0KAAEBAAAA
+AOyAAQAAABD/NmrFzf7S0pf+B5wwwat8gAIAAAAgwUAaa98pCGLDqnaaVNieaOXt
+uKZXbzXmkXOhMwKH34SAAwAAAD5hZ2UxajJ3ODR4eWtqeWZ2a2YweHg4cDk5YThr
+Y2w2ajJzODZteXBoa3lnNWs1ZXBrdnFkcWdlcXV1N3I4NIAEAAAACAAAAAAAAAAB
+gAUAAAAIAAAAAAAAAAGABgAAABDyxMHaVQm1lYS3XqfcZdjmgAcAAAAmbmZjLXNp
+bXBsZS1mb2xkL2ljdTR4LTIvdW5pY29kZS0xNi4wLjCACAAAAAgAAAAAayxxpAHB
+QBpr3ykIYsOqdppU2J5o5e24pldvNeaRc6EzAoffhIrnyf+FtPcLiTIPMV2k2QEF
+PdOjH1u9frytQjqEUAa7TuKTCInwuh5JM17kjUYFEI5UbCye4mhI49KnUh9fcgwI
+Aqr+4THisfwnpd54QMx9
+-----END DRIVE RECOVERY KEY-----

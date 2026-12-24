@@ -17,10 +17,10 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use drive_archive::crypto::SigningKey;
+use drive_archive::crypto::{Identity, Recipient, SigningKey};
 use drive_archive::model::{
-    caps, AuthorityChange, Bootstrap, Continuation, Grant, OpKind, Operation, Revision,
-    SignedAuthority,
+    caps, AuthorityChange, Bootstrap, CatalogKeyEnvelope, Continuation, Envelope, Grant,
+    KeyEnvelopeRecord, OpKind, Operation, RecipientKind, Revision, SignedAuthority,
 };
 use drive_archive::record::{self, RecordType};
 use drive_archive::{encoding, layout, Digest, Id};
@@ -1561,6 +1561,318 @@ fn later_cases(out: &Path, cases: &mut Vec<Value>) -> Result<()> {
     name_cases(&mut l)?;
     snapshot_start_cases(&mut l)?;
     same_outcome_cases(&mut l)?;
+    authority_cases(&mut l)?;
+    body_cases(&mut l)?;
+    honest_cases(&mut l)?;
+    epoch_snapshot_cases(&mut l)?;
+    Ok(())
+}
+
+/// A device whose keys the fixtures hold, with a grant.
+struct Peer {
+    id: Id,
+    key: SigningKey,
+}
+
+/// A revision number and digest.
+type At = (u64, Digest);
+
+fn head_of(s: &Session) -> At {
+    s.head()
+}
+
+fn granted(s: &Session, peer: &Peer, capabilities: u64) -> SignedAuthority {
+    let grant = Grant {
+        vault_id: s.state.vault(),
+        grant_id: Id::random(),
+        device_id: peer.id,
+        device_signing_key: peer.key.public(),
+        device_unwrap_recipient: Identity::generate().recipient().text(),
+        scope_id: s.state.scope(),
+        capabilities,
+        access_epoch: s.state.access_epoch,
+        expiry_revision: 0,
+        expiry_time: 0,
+        label: Vec::new(),
+    };
+    let owner = s.keys.owner.as_ref().expect("an owner device");
+    SignedAuthority::sign(AuthorityChange::Grant(grant), owner)
+}
+
+/// Adds a device on the head.
+fn enroll(s: &mut Session, capabilities: u64) -> Result<Peer> {
+    let peer = Peer {
+        id: Id::random(),
+        key: SigningKey::generate(),
+    };
+    let change = granted(s, &peer, capabilities).change;
+    s.commit_authority(vec![change])?;
+    Ok(peer)
+}
+
+/// Puts a revision of any signer on `on`, changed by `edit` before it is
+/// signed, as a hostile device could.
+fn forge(s: &Session, on: At, by: &Peer, edit: impl FnOnce(&mut Revision)) -> Result<At> {
+    let bytes = s.sign_revision(on.0, on.1, vec![], &[], None, &by.key, by.id);
+    let mut revision = Revision::decode(record::parse(&bytes)?.body)?;
+    edit(&mut revision);
+    let bytes = revision.seal(&by.key);
+    s.store
+        .put(&layout::new_record_key(&s.state.vault()), &bytes)?;
+    Ok((on.0 + 1, Digest::of(&bytes)))
+}
+
+fn abandon(end: At) -> Option<Continuation> {
+    Some(Continuation {
+        abandoned_number: end.0,
+        abandoned_digest: end.1,
+    })
+}
+
+fn add_file(s: &mut Session, name: &str) -> Result<()> {
+    let root = s.state.root();
+    create_file(s, root, name.as_bytes(), name.as_bytes(), 1_700_000_000)?;
+    Ok(())
+}
+
+/// Who may give up a branch, start an access epoch or write catalog keys.
+fn authority_cases(l: &mut Later) -> Result<()> {
+    let restore = |l: &mut Later, name: &str, exit: i32, files: &[&str], text: &str| {
+        let (kit, store) = (format!("{name}/vault.kit"), format!("{name}/store"));
+        let c = l.push(name, "restore", &kit, &[&store], &[], exit, text);
+        let files: Vec<(&str, &[u8])> = files.iter().map(|f| (*f, f.as_bytes())).collect();
+        if exit != 23 {
+            expect_files(c, &files);
+        }
+    };
+    for (name, helper) in [
+        ("continuation-by-removed-owner", false),
+        ("continuation-by-device-of-removed-owner", true),
+    ] {
+        if !l.lacks(name) {
+            continue;
+        }
+        let (_, mut s) = l.vault(name)?;
+        add_file(&mut s, "before.txt")?;
+        let thief = enroll(&mut s, caps::ALL)?;
+        let mut on = head_of(&s);
+        let added = Peer {
+            id: Id::random(),
+            key: SigningKey::generate(),
+        };
+        let grant = granted(&s, &added, caps::ALL);
+        s.revoke_device(thief.id)?;
+        add_file(&mut s, "after.txt")?;
+        let end = head_of(&s);
+        // The keys of the time before the removal.
+        let old = &s.state.earlier_epochs[0];
+        let catalog = Identity::parse(&old.catalog_key)?;
+        let past = |r: &mut Revision| {
+            r.access_epoch = 1;
+            let body = drive_archive::model::RevisionBody::default().encode();
+            r.body = drive_archive::crypto::seal(&body, &[&catalog.recipient()]);
+        };
+        if helper {
+            on = forge(&s, on, &thief, |r| {
+                past(r);
+                r.authority = vec![grant];
+            })?;
+        }
+        forge(&s, on, if helper { &added } else { &thief }, |r| {
+            past(r);
+            r.continuation = abandon(end);
+        })?;
+        restore(
+            l,
+            name,
+            23,
+            &[],
+            if helper {
+                "A removed owner device adds another one on the revision before its removal, and that one abandons the removal: it counts no more than the removed device."
+            } else {
+                "A removed owner device signs a continuation on the revision before its removal that abandons it. It abandons nothing, and the fork stays."
+            },
+        );
+    }
+    let name = "continuation-by-new-owner";
+    if l.lacks(name) {
+        let (_, mut s) = l.vault(name)?;
+        add_file(&mut s, "kept.txt")?;
+        let on = head_of(&s);
+        let own = Peer {
+            id: s.state.device(),
+            key: SigningKey::from_seed(&s.keys.device.seed()),
+        };
+        let fork = forge(&s, on, &own, |_| {})?;
+        // The owner writes on without having seen the fork.
+        let peer = Peer {
+            id: Id::random(),
+            key: SigningKey::generate(),
+        };
+        let grant = granted(&s, &peer, caps::ALL);
+        let at = forge(&s, on, &own, |r| r.authority = vec![grant])?;
+        forge(&s, at, &peer, |r| r.continuation = abandon(fork))?;
+        restore(l, name, 0, &["kept.txt"], "An owner device that joined after the fork, through one that both branches accept, abandons the other branch.");
+    }
+    type Edit = fn(&mut Revision, &Session) -> Result<()>;
+    let hostile: [(&str, u64, Edit, &str); 3] = [
+        (
+            "epoch-by-contributor",
+            caps::READ | caps::CONTRIBUTE,
+            |r, _| {
+                r.access_epoch += 1;
+                Ok(())
+            },
+            "A device without manage starts an access epoch whose keys nobody has: the revision does not verify.",
+        ),
+        (
+            "epoch-skipped",
+            caps::ALL,
+            |r, _| {
+                r.access_epoch += 2;
+                Ok(())
+            },
+            "An access epoch that is not the next one: the revision does not verify, also of an owner device.",
+        ),
+        (
+            "catalog-key-by-contributor",
+            caps::READ | caps::CONTRIBUTE,
+            |r, s| {
+                let to = Recipient::parse(&s.state.recovery_recipient)?;
+                r.catalog_keys = vec![CatalogKeyEnvelope {
+                    scope_id: r.scope_id,
+                    access_epoch: r.access_epoch,
+                    envelope: Envelope::wrap(&Identity::generate(), RecipientKind::Recovery, r.recovery_epoch, &to),
+                }];
+                Ok(())
+            },
+            "A device without manage writes a false catalog key for the recovery recipient: the revision does not verify.",
+        ),
+    ];
+    for (name, held, edit, text) in hostile {
+        if l.lacks(name) {
+            let (_, mut s) = l.vault(name)?;
+            add_file(&mut s, "good.txt")?;
+            let peer = enroll(&mut s, held)?;
+            let mut done = Ok(());
+            forge(&s, head_of(&s), &peer, |r| done = edit(r, &s))?;
+            done?;
+            restore(l, name, 21, &["good.txt"], text);
+        }
+    }
+    Ok(())
+}
+
+/// Revisions whose header verifies and whose body no reader can apply, and
+/// recovery envelopes that hold a wrong key.
+fn body_cases(l: &mut Later) -> Result<()> {
+    for (name, repaired) in [
+        ("body-forbidden-operation", false),
+        ("body-forbidden-operation-repaired", true),
+        ("body-does-not-open", false),
+        ("body-does-not-open-repaired", true),
+    ] {
+        if !l.lacks(name) {
+            continue;
+        }
+        let (dir, mut s) = l.vault(name)?;
+        add_file(&mut s, "good.txt")?;
+        let peer = enroll(&mut s, caps::READ | caps::CONTRIBUTE)?;
+        let state = s.state.clone();
+        let on = head_of(&s);
+        let file = s.catalog.lookup("/good.txt").ok_or("file")?;
+        let key = if name.starts_with("body-does-not-open") {
+            Identity::generate().recipient()
+        } else {
+            s.keys.catalog.recipient()
+        };
+        let mut end = forge(&s, on, &peer, |r| {
+            let body = drive_archive::model::RevisionBody {
+                operations: vec![op(OpKind::Purge, file, None)],
+                storage_roots: Vec::new(),
+            };
+            r.body = drive_archive::crypto::seal(&body.encode(), &[&key]);
+        })?;
+        let mut files = vec!["good.txt"];
+        if repaired {
+            // The same device went on behind it.
+            for _ in 0..3 {
+                end = forge(&s, end, &peer, |_| {})?;
+            }
+            let own = Peer {
+                id: s.state.device(),
+                key: SigningKey::from_seed(&s.keys.device.seed()),
+            };
+            forge(&s, on, &own, |r| r.continuation = abandon(end))?;
+            let mut s = session(&dir.join("store"), state)?;
+            s.revoke_device(peer.id)?;
+            add_file(&mut s, "after.txt")?;
+            files.push("after.txt");
+        }
+        let files: Vec<(&str, &[u8])> = files.iter().map(|f| (*f, f.as_bytes())).collect();
+        let (kit, store) = (format!("{name}/vault.kit"), format!("{name}/store"));
+        let (exit, text) = if repaired {
+            (0, "An owner device abandoned the revision whose body no reader can apply, with everything after it, and removed the device that signed it.")
+        } else {
+            (21, "The header of the newest revision verifies and its body is invalid: the history ends before it.")
+        };
+        let c = l.push(name, "restore", &kit, &[&store], &[], exit, text);
+        expect_files(c, &files);
+        if repaired {
+            let name = format!("{name}-inspect");
+            let c = l.push(
+                &name,
+                "inspect",
+                &kit,
+                &[&store],
+                &[],
+                0,
+                "The abandoned branch is listed.",
+            );
+            c["expect"]["stdoutContains"] = json!("abandoned by a continuation");
+        }
+    }
+    let name = "keys-false-envelopes";
+    if l.lacks(name) {
+        let (dir, mut s) = l.vault(name)?;
+        add_file(&mut s, "a.txt")?;
+        let kit = s.begin_recovery_change(Vec::new())?;
+        fs::write(dir.join("new.kit"), kit.render(None, None))?;
+        s.test_recovery_kit(&kit)?;
+        while s.continue_recovery_change(100)?.outstanding > 0 {}
+        // Before and after the good ones, in the order of the record keys.
+        let owners = s.archive.manifests.keys().chain(s.archive.revisions.keys());
+        let to = kit.recovery_identity.recipient();
+        for owner in owners {
+            for at in [0u8, 255] {
+                let record = KeyEnvelopeRecord {
+                    vault_id: s.state.vault(),
+                    owner_digest: *owner,
+                    envelope: Envelope::wrap(
+                        &Identity::generate(),
+                        RecipientKind::Recovery,
+                        kit.recovery_epoch,
+                        &to,
+                    ),
+                    signer_device: s.state.device(),
+                };
+                let mut id = Id::random();
+                id.0[0] = at;
+                let key = format!("{}{}", layout::records_prefix(&s.state.vault()), id.hex());
+                s.store.put(&key, &record.seal(&SigningKey::generate()))?;
+            }
+        }
+        let c = l.push(
+            name,
+            "restore",
+            "keys-false-envelopes/new.kit",
+            &["keys-false-envelopes/store"],
+            &[],
+            0,
+            "Recovery envelopes that hold a wrong key stand beside the good ones: a reader passes over them.",
+        );
+        expect_files(c, &[("a.txt", b"a.txt")]);
+    }
     Ok(())
 }
 
@@ -2446,6 +2758,97 @@ fn same_outcome_cases(l: &mut Later) -> Result<()> {
             22,
             "One byte of the trust anchor in the bootstrap is damaged. The kit is right, so this is not a wrong key.",
         );
+    }
+    Ok(())
+}
+
+/// Decisions that nobody forged, which the rules against false ones leave as
+/// they are.
+fn honest_cases(l: &mut Later) -> Result<()> {
+    let own = |s: &Session| Peer {
+        id: s.state.device(),
+        key: SigningKey::from_seed(&s.keys.device.seed()),
+    };
+    let name = "continuation-before-own-removal";
+    if l.lacks(name) {
+        let (dir, mut s) = l.vault(name)?;
+        add_file(&mut s, "before.txt")?;
+        let peer = enroll(&mut s, caps::ALL)?;
+        let (on, state) = (head_of(&s), s.state.clone());
+        let lost = forge(&s, on, &own(&s), |_| {})?;
+        forge(&s, on, &peer, |r| r.continuation = abandon(lost))?;
+        let mut s = session(&dir.join("store"), state)?;
+        s.revoke_device(peer.id)?;
+        add_file(&mut s, "after.txt")?;
+        let (kit, store) = (format!("{name}/vault.kit"), format!("{name}/store"));
+        let c = l.push(name, "restore", &kit, &[&store], &[], 0, "An owner device resolved a fork and was removed later. What it decided before its removal still counts.");
+        expect_files(
+            c,
+            &[("before.txt", b"before.txt"), ("after.txt", b"after.txt")],
+        );
+    }
+    let name = "continuation-over-a-removal";
+    if l.lacks(name) {
+        let (_, mut s) = l.vault(name)?;
+        add_file(&mut s, "kept.txt")?;
+        let peer = enroll(&mut s, caps::ALL)?;
+        let on = head_of(&s);
+        s.revoke_device(peer.id)?;
+        add_file(&mut s, "given-up.txt")?;
+        let end = head_of(&s);
+        let old = Identity::parse(&s.state.earlier_epochs[0].catalog_key)?;
+        forge(&s, on, &own(&s), |r| {
+            r.access_epoch = 1;
+            let body = drive_archive::model::RevisionBody::default().encode();
+            r.body = drive_archive::crypto::seal(&body, &[&old.recipient()]);
+            r.continuation = abandon(end);
+        })?;
+        let (kit, store) = (format!("{name}/vault.kit"), format!("{name}/store"));
+        let c = l.push(name, "restore", &kit, &[&store], &[], 0, "An owner device that no branch removed gives up a branch that removed another device. The removal goes with that branch.");
+        expect_files(c, &[("kept.txt", b"kept.txt")]);
+    }
+    Ok(())
+}
+
+/// Access epochs around a snapshot that a history starts from.
+fn epoch_snapshot_cases(l: &mut Later) -> Result<()> {
+    let lose_first = |dir: &Path, s: &Session| -> Result<()> {
+        for path in &revision_files(&dir.join("store"), &s.state.vault())?[&1] {
+            fs::remove_file(path)?;
+        }
+        Ok(())
+    };
+    let put = |s: &Session, bytes: &[u8]| {
+        s.store
+            .put(&layout::new_record_key(&s.state.vault()), bytes)
+    };
+    let name = "snapshot-start-false-epoch";
+    if l.lacks(name) {
+        let (dir, mut s) = l.vault(name)?;
+        add_file(&mut s, "good.txt")?;
+        let peer = enroll(&mut s, caps::READ | caps::CONTRIBUTE)?;
+        put(&s, &s.snapshot()?)?;
+        forge(&s, head_of(&s), &peer, |r| r.access_epoch += 1)?;
+        lose_first(&dir, &s)?;
+        let from = head_of(&s).0.to_string();
+        let (kit, store) = (format!("{name}/vault.kit"), format!("{name}/store"));
+        let c = l.push(name, "restore", &kit, &[&store], &["--from-snapshot", &from], 21, "After the snapshot that the history starts from, a device without manage starts an access epoch: that revision does not verify.");
+        expect_files(c, &[("good.txt", b"good.txt")]);
+    }
+    let name = "snapshot-of-earlier-epoch";
+    if l.lacks(name) {
+        let (dir, mut s) = l.vault(name)?;
+        add_file(&mut s, "a.txt")?;
+        let peer = enroll(&mut s, caps::ALL)?;
+        let (number, catalog) = (head_of(&s).0, s.catalog.clone());
+        s.revoke_device(peer.id)?;
+        put(&s, &s.snapshot_of(number, &catalog)?)?;
+        add_file(&mut s, "after.txt")?;
+        lose_first(&dir, &s)?;
+        let from = number.to_string();
+        let (kit, store) = (format!("{name}/vault.kit"), format!("{name}/store"));
+        let c = l.push(name, "restore", &kit, &[&store], &["--from-snapshot", &from], 21, "The snapshot is of the access epoch before a removal, and was written after it. Its envelope holds the key of its own image, and the next epoch follows from it.");
+        expect_files(c, &[("a.txt", b"a.txt"), ("after.txt", b"after.txt")]);
     }
     Ok(())
 }

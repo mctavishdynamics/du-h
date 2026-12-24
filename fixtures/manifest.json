@@ -1652,6 +1652,323 @@
         "exit": 12
       },
       "name": "kit-passphrase-work"
+    },
+    {
+      "args": [
+        "--key-file",
+        "archives/continuation-by-removed-owner/vault.kit",
+        "--source",
+        "archives/continuation-by-removed-owner/store",
+        "--output",
+        "{output}"
+      ],
+      "command": "restore",
+      "description": "A removed owner device signs a continuation on the revision before its removal that abandons it. It abandons nothing, and the fork stays.",
+      "expect": {
+        "exit": 23
+      },
+      "name": "continuation-by-removed-owner"
+    },
+    {
+      "args": [
+        "--key-file",
+        "archives/continuation-by-device-of-removed-owner/vault.kit",
+        "--source",
+        "archives/continuation-by-device-of-removed-owner/store",
+        "--output",
+        "{output}"
+      ],
+      "command": "restore",
+      "description": "A removed owner device adds another one on the revision before its removal, and that one abandons the removal: it counts no more than the removed device.",
+      "expect": {
+        "exit": 23
+      },
+      "name": "continuation-by-device-of-removed-owner"
+    },
+    {
+      "args": [
+        "--key-file",
+        "archives/continuation-by-new-owner/vault.kit",
+        "--source",
+        "archives/continuation-by-new-owner/store",
+        "--output",
+        "{output}"
+      ],
+      "command": "restore",
+      "description": "An owner device that joined after the fork, through one that both branches accept, abandons the other branch.",
+      "expect": {
+        "exit": 0,
+        "files": {
+          "kept.txt": "c3a8ff1c3abfe3707b6a35faa07cb2c786829075a02022363330ed52d3105c81"
+        }
+      },
+      "name": "continuation-by-new-owner"
+    },
+    {
+      "args": [
+        "--key-file",
+        "archives/epoch-by-contributor/vault.kit",
+        "--source",
+        "archives/epoch-by-contributor/store",
+        "--output",
+        "{output}"
+      ],
+      "command": "restore",
+      "description": "A device without manage starts an access epoch whose keys nobody has: the revision does not verify.",
+      "expect": {
+        "exit": 21,
+        "files": {
+          "good.txt": "0a262a248df96324358c3277625ade9342c714f48ca41f6610356e08c9c87b51"
+        }
+      },
+      "name": "epoch-by-contributor"
+    },
+    {
+      "args": [
+        "--key-file",
+        "archives/epoch-skipped/vault.kit",
+        "--source",
+        "archives/epoch-skipped/store",
+        "--output",
+        "{output}"
+      ],
+      "command": "restore",
+      "description": "An access epoch that is not the next one: the revision does not verify, also of an owner device.",
+      "expect": {
+        "exit": 21,
+        "files": {
+          "good.txt": "0a262a248df96324358c3277625ade9342c714f48ca41f6610356e08c9c87b51"
+        }
+      },
+      "name": "epoch-skipped"
+    },
+    {
+      "args": [
+        "--key-file",
+        "archives/catalog-key-by-contributor/vault.kit",
+        "--source",
+        "archives/catalog-key-by-contributor/store",
+        "--output",
+        "{output}"
+      ],
+      "command": "restore",
+      "description": "A device without manage writes a false catalog key for the recovery recipient: the revision does not verify.",
+      "expect": {
+        "exit": 21,
+        "files": {
+          "good.txt": "0a262a248df96324358c3277625ade9342c714f48ca41f6610356e08c9c87b51"
+        }
+      },
+      "name": "catalog-key-by-contributor"
+    },
+    {
+      "args": [
+        "--key-file",
+        "archives/body-forbidden-operation/vault.kit",
+        "--source",
+        "archives/body-forbidden-operation/store",
+        "--output",
+        "{output}"
+      ],
+      "command": "restore",
+      "description": "The header of the newest revision verifies and its body is invalid: the history ends before it.",
+      "expect": {
+        "exit": 21,
+        "files": {
+          "good.txt": "0a262a248df96324358c3277625ade9342c714f48ca41f6610356e08c9c87b51"
+        }
+      },
+      "name": "body-forbidden-operation"
+    },
+    {
+      "args": [
+        "--key-file",
+        "archives/body-forbidden-operation-repaired/vault.kit",
+        "--source",
+        "archives/body-forbidden-operation-repaired/store",
+        "--output",
+        "{output}"
+      ],
+      "command": "restore",
+      "description": "An owner device abandoned the revision whose body no reader can apply, with everything after it, and removed the device that signed it.",
+      "expect": {
+        "exit": 0,
+        "files": {
+          "after.txt": "787bab772892c2abb337b38780bae3d5f1609cabe330b180ca9cb72160cdcd37",
+          "good.txt": "0a262a248df96324358c3277625ade9342c714f48ca41f6610356e08c9c87b51"
+        }
+      },
+      "name": "body-forbidden-operation-repaired"
+    },
+    {
+      "args": [
+        "--key-file",
+        "archives/body-forbidden-operation-repaired/vault.kit",
+        "--source",
+        "archives/body-forbidden-operation-repaired/store"
+      ],
+      "command": "inspect",
+      "description": "The abandoned branch is listed.",
+      "expect": {
+        "exit": 0,
+        "stdoutContains": "abandoned by a continuation"
+      },
+      "name": "body-forbidden-operation-repaired-inspect"
+    },
+    {
+      "args": [
+        "--key-file",
+        "archives/body-does-not-open/vault.kit",
+        "--source",
+        "archives/body-does-not-open/store",
+        "--output",
+        "{output}"
+      ],
+      "command": "restore",
+      "description": "The header of the newest revision verifies and its body is invalid: the history ends before it.",
+      "expect": {
+        "exit": 21,
+        "files": {
+          "good.txt": "0a262a248df96324358c3277625ade9342c714f48ca41f6610356e08c9c87b51"
+        }
+      },
+      "name": "body-does-not-open"
+    },
+    {
+      "args": [
+        "--key-file",
+        "archives/body-does-not-open-repaired/vault.kit",
+        "--source",
+        "archives/body-does-not-open-repaired/store",
+        "--output",
+        "{output}"
+      ],
+      "command": "restore",
+      "description": "An owner device abandoned the revision whose body no reader can apply, with everything after it, and removed the device that signed it.",
+      "expect": {
+        "exit": 0,
+        "files": {
+          "after.txt": "787bab772892c2abb337b38780bae3d5f1609cabe330b180ca9cb72160cdcd37",
+          "good.txt": "0a262a248df96324358c3277625ade9342c714f48ca41f6610356e08c9c87b51"
+        }
+      },
+      "name": "body-does-not-open-repaired"
+    },
+    {
+      "args": [
+        "--key-file",
+        "archives/body-does-not-open-repaired/vault.kit",
+        "--source",
+        "archives/body-does-not-open-repaired/store"
+      ],
+      "command": "inspect",
+      "description": "The abandoned branch is listed.",
+      "expect": {
+        "exit": 0,
+        "stdoutContains": "abandoned by a continuation"
+      },
+      "name": "body-does-not-open-repaired-inspect"
+    },
+    {
+      "args": [
+        "--key-file",
+        "archives/keys-false-envelopes/new.kit",
+        "--source",
+        "archives/keys-false-envelopes/store",
+        "--output",
+        "{output}"
+      ],
+      "command": "restore",
+      "description": "Recovery envelopes that hold a wrong key stand beside the good ones: a reader passes over them.",
+      "expect": {
+        "exit": 0,
+        "files": {
+          "a.txt": "0c1b1bc9896253c19131abb26e3b1342f8ea0fb3148a5dcbe06ebe141831a5d5"
+        }
+      },
+      "name": "keys-false-envelopes"
+    },
+    {
+      "args": [
+        "--key-file",
+        "archives/continuation-before-own-removal/vault.kit",
+        "--source",
+        "archives/continuation-before-own-removal/store",
+        "--output",
+        "{output}"
+      ],
+      "command": "restore",
+      "description": "An owner device resolved a fork and was removed later. What it decided before its removal still counts.",
+      "expect": {
+        "exit": 0,
+        "files": {
+          "after.txt": "787bab772892c2abb337b38780bae3d5f1609cabe330b180ca9cb72160cdcd37",
+          "before.txt": "a6a8890a2b5fb22344f7e3473196d4cebd18f54fb64d6843a4a77ef8802abed1"
+        }
+      },
+      "name": "continuation-before-own-removal"
+    },
+    {
+      "args": [
+        "--key-file",
+        "archives/continuation-over-a-removal/vault.kit",
+        "--source",
+        "archives/continuation-over-a-removal/store",
+        "--output",
+        "{output}"
+      ],
+      "command": "restore",
+      "description": "An owner device that no branch removed gives up a branch that removed another device. The removal goes with that branch.",
+      "expect": {
+        "exit": 0,
+        "files": {
+          "kept.txt": "c3a8ff1c3abfe3707b6a35faa07cb2c786829075a02022363330ed52d3105c81"
+        }
+      },
+      "name": "continuation-over-a-removal"
+    },
+    {
+      "args": [
+        "--key-file",
+        "archives/snapshot-start-false-epoch/vault.kit",
+        "--source",
+        "archives/snapshot-start-false-epoch/store",
+        "--output",
+        "{output}",
+        "--from-snapshot",
+        "3"
+      ],
+      "command": "restore",
+      "description": "After the snapshot that the history starts from, a device without manage starts an access epoch: that revision does not verify.",
+      "expect": {
+        "exit": 21,
+        "files": {
+          "good.txt": "0a262a248df96324358c3277625ade9342c714f48ca41f6610356e08c9c87b51"
+        }
+      },
+      "name": "snapshot-start-false-epoch"
+    },
+    {
+      "args": [
+        "--key-file",
+        "archives/snapshot-of-earlier-epoch/vault.kit",
+        "--source",
+        "archives/snapshot-of-earlier-epoch/store",
+        "--output",
+        "{output}",
+        "--from-snapshot",
+        "3"
+      ],
+      "command": "restore",
+      "description": "The snapshot is of the access epoch before a removal, and was written after it. Its envelope holds the key of its own image, and the next epoch follows from it.",
+      "expect": {
+        "exit": 21,
+        "files": {
+          "a.txt": "0c1b1bc9896253c19131abb26e3b1342f8ea0fb3148a5dcbe06ebe141831a5d5",
+          "after.txt": "787bab772892c2abb337b38780bae3d5f1609cabe330b180ca9cb72160cdcd37"
+        }
+      },
+      "name": "snapshot-of-earlier-epoch"
     }
   ],
   "format": "drive-reader-fixtures/1",

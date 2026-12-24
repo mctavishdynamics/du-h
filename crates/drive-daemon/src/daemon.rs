@@ -55,6 +55,9 @@ pub(crate) enum Stop {
     Interrupted,
 }
 
+/// The service has the change, and it is not in the recovery storage yet.
+const SAVING: &str = "Saving recovery record";
+
 impl From<ArchiveError> for Stop {
     fn from(e: ArchiveError) -> Self {
         match e.kind {
@@ -71,11 +74,16 @@ impl From<ArchiveError> for Stop {
 
 /// Test fault points of the daemon, in `DRIVE_DAEMON_FAULT`: `after-receipts=N`
 /// exits after N receipts that this process recorded; `before-commit` and
-/// `after-commit` exit around the commit of a version.
+/// `after-commit` exit around the commit of a version. `hold-after-manifest=P`
+/// writes the file P there and goes on when it is gone. `patience=S` waits S
+/// seconds for a change to become visible.
 struct Faults {
     after_receipts: Option<u64>,
     points: Vec<String>,
     receipts: AtomicU64,
+    patience: Option<Duration>,
+    /// The hold is over: it happens once.
+    held: AtomicBool,
 }
 
 impl Faults {
@@ -85,8 +93,14 @@ impl Faults {
             after_receipts: None,
             points: Vec::new(),
             receipts: AtomicU64::new(0),
+            held: AtomicBool::new(false),
+            patience: None,
         };
         for p in text.split(',').filter(|p| !p.is_empty()) {
+            if let Some(s) = p.strip_prefix("patience=") {
+                f.patience = s.parse().ok().map(Duration::from_secs);
+                continue;
+            }
             match p.strip_prefix("after-receipts=") {
                 Some(n) => f.after_receipts = n.parse().ok(),
                 None => f.points.push(p.to_string()),
@@ -102,6 +116,19 @@ impl Faults {
             .any(|p| p.strip_prefix("panic-") == Some(name))
         {
             panic!("daemon fault point {name}");
+        }
+        let hold = |p: &String| Some(p.strip_prefix("hold-")?.split_once('=')?.1.to_string());
+        let mut held = self
+            .points
+            .iter()
+            .filter(|p| p.starts_with(&format!("hold-{name}=")));
+        if let Some(path) = held.find_map(hold) {
+            if !self.held.swap(true, Ordering::SeqCst) {
+                let _ = fs::write(&path, name);
+                while Path::new(&path).exists() {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+            }
         }
         if self.points.iter().any(|p| p == name) {
             eprintln!("daemon fault point {name}: exiting");
@@ -125,7 +152,7 @@ pub struct Daemon {
     /// Failed attempts to cancel sessions at the service, and the next one.
     fence_at: Mutex<(u32, Instant)>,
     journal: Mutex<Journal>,
-    pub(crate) keys: Mutex<Option<Unlocked>>,
+    pub(crate) keys: Arc<Mutex<Option<Unlocked>>>,
     /// See `held` for how these change.
     pub(crate) session: Mutex<Option<Arc<Session>>>,
     pub(crate) era: Mutex<Era>,
@@ -257,7 +284,7 @@ impl Daemon {
             sign_in: Mutex::default(),
             paths,
             journal: Mutex::new(journal),
-            keys: Mutex::new(None),
+            keys: Arc::default(),
             session: Mutex::new(None),
             wake: (Mutex::new(false), Condvar::new()),
             segment_bytes,
@@ -421,6 +448,9 @@ impl Daemon {
             .share_token(self.token.clone())
             .with_device(device, &seed);
         r.backoff = Self::backoff();
+        if let Some(p) = self.faults.patience {
+            r.patience = p;
+        }
         Ok(r)
     }
 
@@ -453,6 +483,7 @@ impl Daemon {
         let created = drive_client::create_vault(&remote, label, drive_client::system_clock)
             .map_err(|e| e.message)?;
         kit.write(&created.kit, kit_passphrase)?;
+        let pending = created.pending;
         let vault = created.state.vault_id.clone();
         let unlocked = Unlocked::create(&self.paths.keystore(), created.state, passphrase)?;
         write_private(
@@ -469,7 +500,12 @@ impl Daemon {
         self.fresh().map_err(|e| e.message)?;
         Ok(
             json!({ "vault": vault, "kit": kit_out.display().to_string(), "keyringProblem": keyring.flatten(),
-                   "recovery": "created: export done; reopen the kit and verify it before you rely on it" }),
+                   "pending": pending,
+                   "recovery": if pending {
+                       "Saving recovery record: the service has the vault and stores it as soon as it can; reopen the kit and verify it after that"
+                   } else {
+                       "created: export done; reopen the kit and verify it before you rely on it"
+                   } }),
         )
     }
 
@@ -1362,7 +1398,8 @@ impl Daemon {
     /// What the owner has to decide on a history that forks or lost its end.
     pub fn history(&self) -> Result<Value, String> {
         let (store, state) = self.unread()?;
-        drive_client::resolve::overview(&store, &state).map_err(|e| e.message)
+        drive_client::resolve::overview(&store, &state, drive_client::system_clock)
+            .map_err(|e| e.message)
     }
 
     /// Signs the decision of the owner, with the words that confirm it.
@@ -1372,7 +1409,10 @@ impl Daemon {
         let lost = Head::of(lost).map_err(|e| e.message)?;
         let clock = drive_client::system_clock;
         let s = self
-            .settled(|store, state| resolve_history(store, state, clock, keep, lost, typed))
+            .settled(|store, state| {
+                let save = Some(self.save_state());
+                resolve_history(store, state, clock, keep, lost, typed, save)
+            })
             .map_err(|e| e.message)?;
         Ok(json!({ "head": s.head().0 }))
     }
@@ -1564,6 +1604,14 @@ impl Daemon {
         self.owner_session(|s, _| {
             let n = s.revoke_device(device).map_err(|e| e.message)?;
             Ok(json!({ "revoked": n }))
+        })
+    }
+
+    /// Sends the keys of the vault to every current device again.
+    pub fn send_keys(&self) -> Result<Value, String> {
+        self.owner_session(|s, _| {
+            let n = s.send_keys().map_err(|e| e.message)?;
+            Ok(json!({ "sent": n }))
         })
     }
 
@@ -2444,6 +2492,14 @@ impl Daemon {
         // taken; the job can still be canceled then.
         let s = self.fresh()?;
         if let Some(rev) = job.manifest_digest.and_then(|d| committed_at(&s, &d)) {
+            // It counts as saved when it is in the recovery storage.
+            if !self
+                .device_remote()
+                .map_err(Stop::Network)?
+                .is_saved(s.state.vault(), rev)?
+            {
+                return Err(Stop::Network(SAVING.into()));
+            }
             return self.finish_upload(job, rev, meta, &job.manifest_digest.expect("checked"));
         }
         destination(&s, meta)?;
@@ -2498,7 +2554,7 @@ impl Daemon {
             true => Stop::Interrupted,
             false => e.into(),
         })?;
-        let (bytes, digest) = s
+        let (mut bytes, mut digest) = s
             .build_manifest(
                 &key,
                 version,
@@ -2509,19 +2565,35 @@ impl Daemon {
                 &meta.name,
             )
             .map_err(|e| Stop::Failed(e.message))?;
-        // The digest of the manifest shows later whether it was committed.
-        self.journal
-            .lock()
-            .expect("journal")
-            .set_manifest(job.id, &digest)
-            .map_err(Stop::Failed)?;
-        remote.put_manifest(session_id, &bytes)?;
-        let staged = StagedVersion {
-            version_id: version,
-            manifest_digest: digest,
-        };
-        let revision = self.changing(|s| self.commit_version(s, job, meta, &staged))?;
-        self.finish_upload(job, revision, meta, &digest)
+        let mut keys = s.key_mark();
+        drop(s);
+        let mut attempt = 0;
+        loop {
+            // The digest of the manifest shows later whether it was committed.
+            self.journal
+                .lock()
+                .expect("journal")
+                .set_manifest(job.id, &digest)
+                .map_err(Stop::Failed)?;
+            remote.put_manifest(session_id, &bytes)?;
+            self.faults.point("after-manifest");
+            let staged = StagedVersion {
+                version_id: version,
+                manifest_digest: digest,
+                keys,
+            };
+            match self.changing(|s| self.commit_version(s, job, meta, &staged)) {
+                // The keys changed after the manifest was made. The segments
+                // are stored; only the manifest is made again.
+                Err(Stop::Failed(m)) if m.contains("staleKeys") && attempt < 3 => {
+                    attempt += 1;
+                    let s = self.fresh()?;
+                    (bytes, digest) = s.rewrap(&bytes, &key)?;
+                    keys = s.key_mark();
+                }
+                done => return self.finish_upload(job, done?, meta, &digest),
+            }
+        }
     }
 
     fn commit_version(
@@ -2561,6 +2633,9 @@ impl Daemon {
                 Err(e) if e.message.contains("staleHead") && attempt < 3 => {
                     attempt += 1;
                     s.reload()?;
+                }
+                Err(e) if drive_client::store::is_pending(&e) => {
+                    return Err(Stop::Network(SAVING.into()))
                 }
                 Err(e) => {
                     // The outcome may be unknown: the manifest decides.

@@ -19,7 +19,7 @@ use sqlx::Row;
 
 use crate::auth::Account;
 use crate::problem::{Problem, Result};
-use crate::vaults::{authorize, index_of, VaultIndex};
+use crate::vaults::{authorize, give_up, index_of, VaultIndex};
 use crate::{fault, parse_id, path_and_query, AppState, SharedState};
 
 fn parse_json<T: serde::de::DeserializeOwned>(body: &[u8]) -> Result<T> {
@@ -382,7 +382,30 @@ pub async fn get_revisions(
     } else {
         None
     };
-    Ok(Json(wire::RevisionsPage { revisions, next }))
+    let last = revisions.last().map_or(0, |r| r.number);
+    let abandoned = sqlx::query(
+        "SELECT number, digest, record_key, bytes FROM abandoned_revisions \
+         WHERE vault_id = $1 AND by_number BETWEEN $2 AND $3 ORDER BY number",
+    )
+    .bind(vault.0.as_slice())
+    .bind(from as i64)
+    .bind(last as i64)
+    .fetch_all(&state.db)
+    .await?
+    .iter()
+    .map(|row| wire::RevisionEntry {
+        number: row.get::<i64, _>(0) as u64,
+        digest: hex::encode(row.get::<Vec<u8>, _>(1)),
+        key: row.get(2),
+        state: "abandoned".into(),
+        bytes: row.get(3),
+    })
+    .collect();
+    Ok(Json(wire::RevisionsPage {
+        revisions,
+        abandoned,
+        next,
+    }))
 }
 
 pub async fn get_records(
@@ -577,8 +600,35 @@ pub async fn reserve(
             return Err(problem);
         }
     }
-    if !chosen && req.predecessor_number != index.accepted_number
-        || !chosen && predecessor != index.accepted_digest
+    // An owner device goes on from an earlier revision when it gives up the
+    // present head.
+    let instead = match &req.abandoned {
+        Some(a) if req.predecessor_number < index.accepted_number => {
+            let held = index.device_keys(who.device, caps::MANAGE, crate::now());
+            if held.is_empty() {
+                return Err(Problem::new(
+                    StatusCode::FORBIDDEN,
+                    "grantDenied",
+                    "only an owner device gives up a part of the history",
+                ));
+            }
+            let known: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM revisions WHERE vault_id = $1 AND number = $2 AND digest = $3",
+            )
+            .bind(vault.0.as_slice())
+            .bind(req.predecessor_number as i64)
+            .bind(predecessor.0.as_slice())
+            .fetch_one(&state.db)
+            .await?;
+            known == 1
+                && a.number == index.accepted_number
+                && digest_hex(&a.digest)? == index.accepted_digest
+        }
+        _ => false,
+    };
+    if !chosen
+        && !instead
+        && (req.predecessor_number != index.accepted_number || predecessor != index.accepted_digest)
     {
         return Err(Problem::conflict(
             "staleHead",
@@ -687,6 +737,8 @@ struct Choice {
     path: Vec<Forked>,
     /// What waits for no other choice: that path and the abandoned branch.
     settled: Vec<Digest>,
+    /// The revisions that nothing needs any more after the choice.
+    given_up: Vec<Forked>,
 }
 
 impl Branches {
@@ -760,11 +812,19 @@ impl Branches {
             }
             settled.push(d);
         }
-        self.0.retain(|r| kept.contains(&r.opened.digest));
+        let (mut path, mut given_up) = (Vec::new(), Vec::new());
         self.0.sort_by_key(|r| r.opened.revision.number);
+        for r in self.0 {
+            if kept.contains(&r.opened.digest) {
+                path.push(r);
+            } else if settled.contains(&r.opened.digest) {
+                given_up.push(r);
+            }
+        }
         Some(Choice {
-            path: self.0,
+            path,
             settled,
+            given_up,
         })
     }
 }
@@ -865,6 +925,13 @@ pub async fn commit(
             "the revision does not bind this vault, reservation, operation, device and predecessor",
         ));
     }
+    // Other rules count from this time, such as the days in the trash.
+    let skew = state.limits.signature_skew_seconds;
+    if crate::now().abs_diff(rev.created_at) > skew {
+        return Err(binding_mismatch(
+            "the time of the revision is not the present one; check the clock of this device",
+        ));
+    }
     if rev.manifest_digests.len() > MAX_LISTED {
         return Err(Problem::bad_request("too many manifests in one revision"));
     }
@@ -897,17 +964,50 @@ pub async fn commit(
         )
         .with(json!({ "manifests": missing })));
     }
-    let mut before = index;
-    for r in choice.iter().flat_map(|c| &c.path) {
-        before = before.after(&r.opened).map_err(Problem::internal)?.0;
+    // A new version belongs to the keys of its revision. The client makes
+    // the manifest again when a removal came in between.
+    let stale: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM manifests WHERE vault_id = $1 AND digest = ANY($2) \
+         AND NOT visible AND access_epoch <> $3",
+    )
+    .bind(vault.0.as_slice())
+    .bind(crate::export::digest_list(&rev.manifest_digests))
+    .bind(rev.access_epoch as i64)
+    .fetch_one(&state.db)
+    .await?;
+    if stale > 0 {
+        return Err(Problem::conflict(
+            "staleKeys",
+            "a file of this change is wrapped for earlier keys of the vault",
+        ));
     }
-    let (next, signer_caps) = before.after(&opened).map_err(|e| {
+    let denied = |e: String| {
         Problem::new(
             StatusCode::FORBIDDEN,
             "grantDenied",
             format!("the revision: {e}"),
         )
-    })?;
+    };
+    if choice.is_some()
+        && !crate::restored::counts(&state, vault, &opened)
+            .await
+            .map_err(Problem::internal)?
+    {
+        return Err(denied(
+            "its signer is no owner device on the branch that it gives up".into(),
+        ));
+    }
+    let instead = choice.is_none() && rev.number <= index.accepted_number;
+    let mut before = index;
+    for r in choice.iter().flat_map(|c| &c.path) {
+        before = before.after(&r.opened).map_err(Problem::internal)?.0;
+    }
+    let (next, signer_caps) = if instead {
+        let next = before.instead(&state.db, &opened).await?;
+        (next.map_err(denied)?, caps::ALL)
+    } else {
+        before.after(&opened).map_err(denied)?
+    };
     if signer_caps & caps::CONTRIBUTE == 0 {
         return Err(Problem::new(
             StatusCode::FORBIDDEN,
@@ -938,6 +1038,13 @@ pub async fn commit(
                 .await
                 .map_err(Problem::internal)?;
         }
+        for r in &c.given_up {
+            crate::restored::keep_abandoned(
+                &mut tx, vault, rev.number, &r.opened, &r.bytes, &r.key,
+            )
+            .await
+            .map_err(Problem::internal)?;
+        }
         sqlx::query("DELETE FROM fork_revisions WHERE vault_id = $1 AND digest = ANY($2)")
             .bind(vault.0.as_slice())
             .bind(crate::export::digest_list(&c.settled))
@@ -950,6 +1057,9 @@ pub async fn commit(
         .bind(vault.0.as_slice())
         .execute(&mut *tx)
         .await?;
+    }
+    if instead {
+        give_up(&mut tx, vault, rev.number).await?;
     }
     insert_accepted(
         &mut tx,

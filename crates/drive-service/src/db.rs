@@ -503,6 +503,24 @@ END $$;
 CREATE TRIGGER count_sidecars AFTER INSERT OR UPDATE OR DELETE ON sidecars
     FOR EACH ROW EXECUTE FUNCTION count_sidecars();
 "#,
+    // 9: revisions that an owner gave up with a continuation. Their records
+    // stay in storage, and devices still get them. `by_number` is the number
+    // of the continuation. Manifests say for which access epoch they are; an
+    // older one has none.
+    r#"
+CREATE TABLE abandoned_revisions (
+    vault_id BYTEA NOT NULL REFERENCES vaults(vault_id),
+    digest BYTEA NOT NULL,
+    number BIGINT NOT NULL,
+    by_number BIGINT NOT NULL,
+    bytes BYTEA NOT NULL,
+    record_key TEXT NOT NULL,
+    signer_device BYTEA NOT NULL,
+    abandoned_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (vault_id, digest)
+);
+ALTER TABLE manifests ADD COLUMN access_epoch BIGINT;
+"#,
 ];
 
 /// Runs at every start: marks what a service without step 2 left unmarked,

@@ -14,10 +14,10 @@ use drive_archive::model::{
     Operation, RecipientKind, Revision, RevisionBody, SignedAuthority, StorageRoot, FLAG_SYSTEM,
 };
 use drive_archive::source::Source;
-use drive_archive::{crypto, names, ArchiveError, Digest, Id, FORMAT_VERSION};
+use drive_archive::{crypto, names, ArchiveError, Digest, ErrorKind, Id, FORMAT_VERSION};
 
 use crate::epochs::{self, DeviceKeys, GrantEnvelope};
-use crate::state::{DeviceState, EpochKeys, Keys, RecoveryStatus};
+use crate::state::{DeviceState, EpochKeys, Keys, RecoveryStatus, SeenHead};
 use crate::store::{Reservation, Store};
 use crate::{resolve, Clock, Result, PROBE_NAME, SYSTEM_FOLDER_NAME};
 
@@ -25,6 +25,10 @@ use crate::{resolve, Clock, Result, PROBE_NAME, SYSTEM_FOLDER_NAME};
 pub struct Created {
     pub state: DeviceState,
     pub kit: Kit,
+    /// The service has the vault, and its first records are not in the
+    /// recovery storage yet. The caller keeps the state and the kit, and
+    /// says that the vault is still being saved.
+    pub pending: bool,
 }
 
 /// Creates a vault in a store: generates every key on this client, signs
@@ -176,8 +180,13 @@ pub fn create_vault(store: &dyn Store, device_label: &str, clock: Clock) -> Resu
         scope_access: age::secrecy::ExposeSecret::expose_secret(&scope_access.secret()).to_string(),
         catalog_key: age::secrecy::ExposeSecret::expose_secret(&catalog.secret()).to_string(),
         earlier_epochs: Vec::new(),
+        set_aside: Vec::new(),
+        other_owner_seeds: Vec::new(),
+        next_keys: None,
+        grants: None,
         recovery_change: None,
         continuations: Vec::new(),
+        seen_heads: Vec::new(),
         last_head_number: 1,
         last_head_digest: revision_digest.hex(),
         last_verified_at: created_at,
@@ -194,7 +203,11 @@ pub fn create_vault(store: &dyn Store, device_label: &str, clock: Clock) -> Resu
         created_at,
         bootstrap: Some(bootstrap_bytes.clone()),
     };
-    Ok(Created { state, kit })
+    Ok(Created {
+        state,
+        kit,
+        pending: store.unsettled(),
+    })
 }
 
 /// A staged version: its manifest is in the store, and a revision that
@@ -203,7 +216,12 @@ pub fn create_vault(store: &dyn Store, device_label: &str, clock: Clock) -> Resu
 pub struct StagedVersion {
     pub version_id: Id,
     pub manifest_digest: Digest,
+    /// The keys that the manifest is wrapped for, of [`Session::key_mark`].
+    pub keys: Digest,
 }
+
+/// Saves a device state for good, or says why it could not.
+pub type SaveState = Arc<dyn Fn(&DeviceState) -> Result<()> + Send + Sync>;
 
 /// An open vault: the verified history and catalog that this device sees.
 pub struct Session {
@@ -218,6 +236,8 @@ pub struct Session {
     pub recovery: Vec<(u64, String)>,
     /// Why this session shows an older revision and takes no change.
     pub stopped: Option<Stopped>,
+    /// Saves the device state before a revision whose keys it alone holds.
+    pub save: Option<SaveState>,
     /// Upload parameters. Production uses the format defaults.
     pub segment_bytes: usize,
     pub window_bytes: u64,
@@ -241,6 +261,9 @@ pub(crate) struct Mode {
     pub at: Option<Digest>,
     /// Show the catalog before a revision that cannot be applied.
     pub read_only: bool,
+    /// Do that only when nobody can apply the revision, not when this
+    /// device lacks the keys.
+    pub only_invalid: bool,
 }
 
 /// What one revision carries.
@@ -293,7 +316,8 @@ impl Session {
     /// Opens as [`Session::open`] does, on records that were read from the
     /// store before, so that nothing decrypted waits for a network. What the
     /// session `before` verified and replayed is not done again; every rule
-    /// is still checked.
+    /// is still checked. A revision that nobody can apply stops it as in
+    /// [`Session::open_read_only`]; [`Session::warning`] says so.
     pub fn open_on(
         store: Arc<dyn Store>,
         source: Box<dyn Source>,
@@ -301,7 +325,12 @@ impl Session {
         clock: Clock,
         before: Option<&Session>,
     ) -> Result<Self> {
-        Self::open_in(store, source, state, clock, before, &Mode::default())
+        let mode = Mode {
+            read_only: true,
+            only_invalid: true,
+            ..Default::default()
+        };
+        Self::open_in(store, source, state, clock, before, &mode)
     }
 
     pub(crate) fn open_after(
@@ -336,17 +365,17 @@ impl Session {
         .map_err(|f| f.error)?;
         let mut history = match &mode.at {
             None => archive.history(&BranchSelector::None),
-            Some(d) => {
-                let mut h = archive.history(&BranchSelector::Digest(d.hex()));
-                let end = h.chain.iter().position(|&i| h.nodes[i].digest == *d);
-                h.chain.truncate(end.map_or(0, |e| e + 1));
-                h
-            }
+            Some(d) => archive.history(&BranchSelector::None).ending_at(d),
         };
         if history.unresolved_fork {
-            return Err(ArchiveError::invalid(
-                "the history of this vault forks; writing stops until an owner resolves the fork with a continuation",
-            ));
+            let removed = if history.uncounted.is_empty() {
+                ""
+            } else {
+                "security warning: a removed owner device tried to undo its removal; "
+            };
+            return Err(ArchiveError::invalid(format!(
+                "{removed}the history of this vault forks; writing stops until an owner resolves the fork with a continuation"
+            )));
         }
         if mode.at.is_none() {
             resolve::check_end(&archive, &history)?;
@@ -358,12 +387,21 @@ impl Session {
         // head, is an error and never a state to fall back to, unless the
         // owner declared the lost part abandoned.
         if mode.at.is_none() && !follows(&state, &archive, &history) {
+            if resolve::refuses_continuation(&state, &archive, &history) {
+                return Err(ArchiveError::invalid(format!(
+                    "security warning: a device that was removed, or that this device does not know, declared revision {} of this vault as given up; writing stops",
+                    state.last_head_number
+                )));
+            }
             return Err(ArchiveError::invalid(format!(
                 "security warning: the store shows revision {} but this device verified revision {} at {}; the history was rolled back or replaced, and writing stops",
                 head.number,
                 state.last_head_number,
                 drive_archive::kit::format_time(state.last_verified_at)
             )));
+        }
+        if before.is_none() {
+            state.retire_next_keys();
         }
         epochs::catch_up(store.as_ref(), &mut state, &archive, &history)?;
         let mut keys = state.keys()?;
@@ -377,6 +415,10 @@ impl Session {
         };
         let mut stopped = None;
         if let Some(stop) = stop {
+            let me = (state.device(), keys.device.public());
+            let owner_device = history.head().is_some_and(|h| {
+                h.state.capabilities(me.0, &me.1, h.number, clock()) & caps::MANAGE != 0
+            });
             let at = history
                 .chain
                 .iter()
@@ -384,16 +426,16 @@ impl Session {
                 .unwrap_or(0);
             let digest = history.nodes[history.chain[at]].digest;
             let rev = &archive.revisions[&digest].revision;
-            let known = state
-                .epochs()
-                .iter()
-                .any(|e| e.access_epoch == rev.access_epoch);
+            let known = epochs::held(&state, &archive, &history).contains(&rev.access_epoch);
             let reason = if known {
                 stop.error.message.clone()
+            } else if owner_device {
+                "this owner device does not have the keys of the vault that are valid since then; another owner device can send them".into()
             } else {
-                "this device did not receive the keys of the vault that are valid since then; an owner device can send them again".into()
+                "this device did not receive the keys of the vault that are valid since then; an owner device sends them again under Devices".into()
             };
-            if !mode.read_only || at == 0 {
+            let shown = stop.error.kind == ErrorKind::Invalid || !mode.only_invalid;
+            if !mode.read_only || !shown || at == 0 {
                 return Err(ArchiveError::new(stop.error.kind, reason).context(format!(
                     "revision {} of device {} cannot be applied",
                     stop.revision, rev.signer_device
@@ -423,11 +465,13 @@ impl Session {
             catalog,
             recovery,
             stopped,
+            save: None,
             segment_bytes: crypto::MAX_SEGMENT_PLAINTEXT,
             window_bytes: 1024 * 1024,
         };
         if let Some(b) = before {
             (session.segment_bytes, session.window_bytes) = (b.segment_bytes, b.window_bytes);
+            session.save = b.save.clone();
         }
         // Neither a chosen branch nor a history that stops is a head that
         // this device verified as the present one.
@@ -445,6 +489,13 @@ impl Session {
             }
         }
         if let Some(head) = self.history.head() {
+            self.state.grants = Some(resolve::known_grants(&head.state));
+            let mark = SeenHead {
+                number: head.number,
+                digest: head.digest.hex(),
+                at: (self.clock)(),
+            };
+            self.state.see(mark);
             self.state.last_head_number = head.number;
             self.state.last_head_digest = head.digest.hex();
             self.state.last_verified_at = (self.clock)();
@@ -580,18 +631,39 @@ impl Session {
     /// Commits authority changes and starts a new access epoch in the same
     /// revision. Its keys go to every device that holds a grant after the
     /// changes, and its catalog key to the recovery recipients `recovery`.
-    /// `successor` replaces the owner signing key.
-    ///
-    /// The envelopes of the devices are stored before the revision, so that
-    /// no device, this one included, is left without the keys when the
-    /// answer to the commit is lost.
+    /// `renew_owner` replaces the owner signing key.
     pub(crate) fn start_epoch(
+        &mut self,
+        changes: Vec<AuthorityChange>,
+        recovery: &[(u64, String)],
+        renew_owner: bool,
+    ) -> Result<u64> {
+        let number = self.head().0 + 1;
+        self.write_epoch(changes, recovery, renew_owner, None)?;
+        self.reload()?;
+        Ok(number)
+    }
+
+    /// Makes the keys that the next access epoch will use. A caller without
+    /// [`Session::save`] saves the state after this and before the change, so
+    /// that the only copy of new keys is never in memory alone.
+    pub fn prepare_keys(&mut self) -> Result<()> {
+        self.state.retire_next_keys();
+        self.state.next_keys = Some(epochs::new_keys(&self.archive, &self.history)?);
+        Ok(())
+    }
+
+    /// The new keys are in the saved device state, and the envelopes of the
+    /// devices at the store, before the revision: when the answer to the
+    /// commit is lost, no device is left without the keys, this one
+    /// included.
+    fn write_epoch(
         &mut self,
         mut changes: Vec<AuthorityChange>,
         recovery: &[(u64, String)],
-        successor: Option<SigningKey>,
+        renew_owner: bool,
         continuation: Option<Continuation>,
-    ) -> Result<u64> {
+    ) -> Result<Vec<u8>> {
         let vault = self.state.vault();
         let revoked: Vec<Id> = changes
             .iter()
@@ -600,6 +672,25 @@ impl Session {
                 _ => None,
             })
             .collect();
+        // Every attempt has keys of its own: a device that got those of an
+        // earlier one may be removed since.
+        let number = epochs::next_epoch(&self.archive, &self.history)?;
+        match &self.state.next_keys {
+            Some(k) if k.access_epoch == number => {}
+            Some(_) if self.save.is_none() => {
+                return Err(ArchiveError::invalid(
+                    "another device changed the keys of the vault meanwhile; nothing was changed, try again",
+                ))
+            }
+            _ => self.prepare_keys()?,
+        }
+        let next = self.state.next_keys.take().expect("prepared");
+        let successor = match renew_owner {
+            true => Some(SigningKey::from_seed(&crate::state::seed(
+                &next.owner_seed,
+            )?)),
+            false => None,
+        };
         if let Some(key) = &successor {
             changes.push(AuthorityChange::SuccessorOwnerKey {
                 vault_id: vault,
@@ -608,15 +699,24 @@ impl Session {
         }
         let authority = self.sign_authority(changes)?;
         let epoch = NewEpoch {
-            number: epochs::next_epoch(&self.archive, &self.history)?,
-            scope_access: Identity::generate(),
-            catalog: Identity::generate(),
+            number,
+            scope_access: Identity::parse(&next.scope_access)?,
+            catalog: Identity::parse(&next.catalog_key)?,
         };
+        self.state.set_aside(epoch.keys());
+        if renew_owner {
+            self.state.keep_owner_seed(next.owner_seed);
+        }
+        if let Some(save) = &self.save {
+            save(&self.state).map_err(|e| {
+                e.context("the new keys could not be saved on this device, and nothing was changed")
+            })?;
+        }
         let owner = successor.as_ref().or(self.keys.owner.as_ref());
         let envelopes = self.device_envelopes(Some(&epoch), owner, &revoked)?;
         self.store.put_envelopes(vault, &envelopes)?;
         let (number, digest) = self.head();
-        let done = self.commit_full(
+        self.write_revision(
             number,
             digest,
             Change {
@@ -625,8 +725,7 @@ impl Session {
                 epoch: Some((&epoch, recovery)),
                 ..Default::default()
             },
-        )?;
-        Ok(done)
+        )
     }
 
     /// An envelope for each current grant except `without`: the scope access
@@ -688,11 +787,7 @@ impl Session {
         predecessor: Digest,
         change: Change,
     ) -> Result<u64> {
-        let epoch = change.epoch.map(|(e, _)| e.keys());
         self.write_revision(predecessor_number, predecessor, change)?;
-        if let Some(keys) = epoch {
-            self.state.add_epoch(keys);
-        }
         self.reload()?;
         Ok(predecessor_number + 1)
     }
@@ -709,6 +804,12 @@ impl Session {
                 "security warning: revision {} cannot be applied, so this vault takes no change until an owner repairs it",
                 s.revision
             )));
+        }
+        let mark = self.key_mark();
+        if change.staged.iter().any(|v| v.keys != mark) {
+            return Err(ArchiveError::invalid(
+                "staleKeys: the keys of the vault changed after this file was made ready; nothing was changed, try again",
+            ));
         }
         // The service cannot see operations, and every reader refuses a
         // revision whose signer lacks a capability for one of them. Such a
@@ -750,9 +851,16 @@ impl Session {
             .filter_map(|o| o.version_id)
             .chain(change.staged.iter().map(|s| s.version_id))
             .collect();
-        let reservation = self
-            .store
-            .reserve(vault, predecessor_number, predecessor, &versions)?;
+        let reservation = match &change.continuation {
+            Some(c) => self.store.reserve_instead(
+                vault,
+                (predecessor_number, predecessor),
+                (c.abandoned_number, c.abandoned_digest),
+            )?,
+            None => self
+                .store
+                .reserve(vault, predecessor_number, predecessor, &versions)?,
+        };
         let bytes = self.build_revision(
             predecessor_number,
             predecessor,
@@ -766,10 +874,22 @@ impl Session {
     }
 
     /// Signs and writes a continuation on the head of this session, and
-    /// returns the digest of its revision. The session may show a chosen
-    /// branch, so it is not read again here.
-    pub(crate) fn publish_continuation(&mut self, continuation: Continuation) -> Result<Digest> {
+    /// returns the digest of its revision. Devices that `removals` revoke
+    /// lose their access in the same revision, and `renew_owner` replaces the
+    /// owner key. The session may show a chosen branch, so it is not read
+    /// again here.
+    pub(crate) fn publish_continuation(
+        &mut self,
+        continuation: Continuation,
+        removals: Vec<AuthorityChange>,
+        renew_owner: bool,
+    ) -> Result<Digest> {
         let (number, digest) = self.head();
+        if !removals.is_empty() || renew_owner {
+            let recovery = self.recovery.clone();
+            let bytes = self.write_epoch(removals, &recovery, renew_owner, Some(continuation))?;
+            return Ok(Digest::of(&bytes));
+        }
         let change = Change {
             continuation: Some(continuation),
             ..Default::default()
@@ -914,6 +1034,24 @@ impl Session {
         crypto::open(sealed, &keys, limit)
     }
 
+    /// What the apps show while the history stops before its end.
+    pub fn warning(&self) -> Option<String> {
+        self.stopped.as_ref().map(|s| {
+            format!(
+                "security warning: revision {} of device {} cannot be applied ({}); you see the vault as it was before, and nothing can be changed until an owner device repairs the history",
+                s.revision, s.device, s.reason
+            )
+        })
+    }
+
+    /// Reads the store again, as [`Session::open_on`] does.
+    pub fn refresh(&mut self) -> Result<()> {
+        let source = self.store.source()?;
+        let (store, state) = (self.store.clone(), self.state.clone());
+        *self = Session::open_on(store, source, state, self.clock, Some(self))?;
+        Ok(())
+    }
+
     /// Reads the store again and verifies the new head.
     pub fn reload(&mut self) -> Result<()> {
         // On failure the session keeps the state it had, so that a caller
@@ -926,6 +1064,7 @@ impl Session {
             &Mode {
                 at: None,
                 read_only: self.stopped.is_some(),
+                only_invalid: false,
             },
         )?;
         Ok(())
@@ -1086,8 +1225,9 @@ impl Session {
             authority,
             manifest_digests,
             image,
+            // The key of the image, which can be older than the present one.
             key_envelope: Some(Envelope::wrap(
-                &self.keys.catalog,
+                key,
                 RecipientKind::Recovery,
                 self.state.recovery_epoch,
                 &crypto::Recipient::parse(&self.state.recovery_recipient)?,
@@ -1215,7 +1355,8 @@ pub(crate) fn continuations<'a>(
 /// head is part of it, or an owner declared the end that this device saw as
 /// abandoned, in a revision that this device sees for the first time. A
 /// continuation that it knew before excuses nothing: a later rollback would
-/// show the same one.
+/// show the same one. Nor does one of a device that was removed, also when
+/// the store hides the removal.
 pub(crate) fn follows(state: &DeviceState, archive: &Archive, history: &History) -> bool {
     let last = (state.last_head_number, state.head_digest());
     let on_chain = history
@@ -1223,10 +1364,14 @@ pub(crate) fn follows(state: &DeviceState, archive: &Archive, history: &History)
         .iter()
         .map(|&i| &history.nodes[i])
         .any(|n| (n.number, n.digest) == last);
-    on_chain
-        || continuations(archive, history).any(|(digest, c)| {
-            c.abandoned_number >= last.0 && !state.continuations.contains(&digest.hex())
+    on_chain || {
+        let trusted = resolve::Trust::of(state, archive, history);
+        continuations(archive, history).any(|(digest, c)| {
+            c.abandoned_number >= last.0
+                && !state.continuations.contains(&digest.hex())
+                && trusted.signers.contains(&digest)
         })
+    }
 }
 
 /// Splits a vault path into its parent path and its last name.

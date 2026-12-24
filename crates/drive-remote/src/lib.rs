@@ -17,6 +17,7 @@ use drive_archive::model::{caps, Manifest, Revision};
 use drive_archive::source::Source;
 use drive_archive::{layout, ArchiveError, Digest, Id};
 use drive_client::media::Recipe;
+use drive_client::store::pending;
 use drive_client::{GrantEnvelope, Reservation, Session, Store, VersionUpload};
 use drive_protocol::job::{JobDetails, JobSpec};
 use drive_protocol::{self as wire, headers};
@@ -55,10 +56,10 @@ impl Failure {
     fn into_error(self) -> ArchiveError {
         match self {
             Failure::Problem(p) => match p.code.as_str() {
-                "staleHead" | "operationConflict" | "conflictingBytes" | "bindingMismatch"
-                | "signatureInvalid" | "reservationExpired" | "missingReceipts" | "vaultExists"
-                | "sessionFenced" | "attemptRetired" | "lengthMismatch" | "digestMismatch"
-                | "notCiphertext" | "quotaExceeded" => {
+                "staleHead" | "staleKeys" | "operationConflict" | "conflictingBytes"
+                | "bindingMismatch" | "signatureInvalid" | "reservationExpired"
+                | "missingReceipts" | "vaultExists" | "sessionFenced" | "attemptRetired"
+                | "lengthMismatch" | "digestMismatch" | "notCiphertext" | "quotaExceeded" => {
                     ArchiveError::invalid(format!("the service refused: {}: {}", p.code, p.title))
                 }
                 "grantDenied" | "unauthorized" | "accountDenied" => {
@@ -147,7 +148,13 @@ pub struct RemoteStore {
     seen: Mutex<Option<Seen>>,
     /// The supplementary recovery key envelopes, once they were read.
     extra: Mutex<Option<BTreeMap<String, Arc<Vec<u8>>>>>,
+    /// The operation of a change that was not visible in time.
+    unsettled: Mutex<Option<(Id, Id)>>,
+    /// How long a change waits to become visible.
+    pub patience: Duration,
 }
+
+const PATIENCE: Duration = Duration::from_secs(60);
 
 impl RemoteStore {
     /// A store at `base` (such as `https://drive.example`), with the
@@ -174,6 +181,8 @@ impl RemoteStore {
             backoff: Backoff::default(),
             seen: Mutex::new(None),
             extra: Mutex::new(None),
+            unsettled: Mutex::new(None),
+            patience: PATIENCE,
         }
     }
 
@@ -397,6 +406,9 @@ impl RemoteStore {
                     _ => return Ok(None),
                 }
             }
+            for r in page.abandoned {
+                seen.objects.insert(r.key, Arc::new(r.bytes));
+            }
             for r in page.revisions {
                 if let Ok(rev) = Revision::open(&r.bytes) {
                     for d in rev.revision.manifest_digests {
@@ -462,6 +474,40 @@ impl RemoteStore {
         }
     }
 
+    /// Waits for a change, or keeps it in mind and says that it is pending.
+    fn settle(&self, vault: Id, operation: Id) -> Result<()> {
+        *self.unsettled.lock().expect("unsettled") = Some((vault, operation));
+        if self.wait_visible(vault, operation, self.patience)? != "visible" {
+            return Err(pending(operation));
+        }
+        *self.unsettled.lock().expect("unsettled") = None;
+        Ok(())
+    }
+
+    /// Asks again for a change that was not visible in time. An error says
+    /// that it still is not.
+    pub fn settled(&self) -> Result<()> {
+        let left = *self.unsettled.lock().expect("unsettled");
+        let Some((vault, operation)) = left else {
+            return Ok(());
+        };
+        match self.commit_status(vault, operation)?.state.as_str() {
+            // Unknown: the service lost it with an older database.
+            "visible" | "unknown" => {
+                *self.unsettled.lock().expect("unsettled") = None;
+                Ok(())
+            }
+            _ => Err(pending(operation)),
+        }
+    }
+
+    /// Whether a revision is in the recovery storage, for a change whose
+    /// operation nobody remembers.
+    pub fn is_saved(&self, vault: Id, revision: u64) -> Result<bool> {
+        let head = self.head(vault)?;
+        Ok(head.visible.is_some_and(|v| v.number >= revision))
+    }
+
     /// Every revision record and the bootstrap and manifests they need.
     /// What this store read before is not asked for again: records never
     /// change, and the last revision comes with every answer. When the
@@ -499,7 +545,46 @@ impl RemoteStore {
                 backoff: self.backoff,
                 seen: Mutex::new(None),
                 extra: Mutex::new(None),
+                unsettled: Mutex::new(None),
+                patience: self.patience,
             },
+        })
+    }
+}
+
+/// Reservations, also those that give up a part of the history.
+impl RemoteStore {
+    fn reserve_for(
+        &self,
+        vault: Id,
+        predecessor: (u64, Digest),
+        versions: &[Id],
+        abandoned: Option<(u64, Digest)>,
+    ) -> Result<Reservation> {
+        self.settled()?;
+        let operation = Id::random();
+        let req = wire::Reserve {
+            operation_id: operation.hex(),
+            predecessor_number: predecessor.0,
+            predecessor_digest: predecessor.1.hex(),
+            versions: versions.iter().map(Id::hex).collect(),
+            abandoned: abandoned.map(|(number, digest)| wire::AbandonedHead {
+                number,
+                digest: digest.hex(),
+            }),
+        };
+        let reserved: wire::Reserved = self
+            .retrying(|| {
+                self.json(
+                    "POST",
+                    &Self::path(&format!("/vaults/{vault}/reservations")),
+                    &req,
+                )
+            })
+            .map_err(Failure::into_error)?;
+        Ok(Reservation {
+            reservation_id: Id::parse_hex(&reserved.reservation_id)?,
+            operation_id: operation,
         })
     }
 }
@@ -537,7 +622,9 @@ impl Store for RemoteStore {
         }
         // Vault creation reports created only when revision 1 and the
         // bootstrap are in the recovery roots.
-        self.wait_visible(vault, operation_id, Duration::from_secs(60))?;
+        // The caller must not lose the only keys of a vault that is there, so
+        // `unsettled` says what is left and this is no error.
+        let _ = self.settle(vault, operation_id);
         Ok(())
     }
 
@@ -575,26 +662,16 @@ impl Store for RemoteStore {
         predecessor: Digest,
         versions: &[Id],
     ) -> Result<Reservation> {
-        let operation = Id::random();
-        let req = wire::Reserve {
-            operation_id: operation.hex(),
-            predecessor_number,
-            predecessor_digest: predecessor.hex(),
-            versions: versions.iter().map(Id::hex).collect(),
-        };
-        let reserved: wire::Reserved = self
-            .retrying(|| {
-                self.json(
-                    "POST",
-                    &Self::path(&format!("/vaults/{vault}/reservations")),
-                    &req,
-                )
-            })
-            .map_err(Failure::into_error)?;
-        Ok(Reservation {
-            reservation_id: Id::parse_hex(&reserved.reservation_id)?,
-            operation_id: operation,
-        })
+        self.reserve_for(vault, (predecessor_number, predecessor), versions, None)
+    }
+
+    fn reserve_instead(
+        &self,
+        vault: Id,
+        predecessor: (u64, Digest),
+        abandoned: (u64, Digest),
+    ) -> Result<Reservation> {
+        self.reserve_for(vault, predecessor, &[], Some(abandoned))
     }
 
     fn publish(&self, vault: Id, reservation: &Reservation, revision: &[u8]) -> Result<()> {
@@ -634,8 +711,7 @@ impl Store for RemoteStore {
             }
         }
         // The next change waits until this one is in the recovery roots.
-        self.wait_visible(vault, reservation.operation_id, Duration::from_secs(60))?;
-        Ok(())
+        self.settle(vault, reservation.operation_id)
     }
 
     fn put_envelopes(&self, vault: Id, envelopes: &[GrantEnvelope]) -> Result<()> {
@@ -675,6 +751,10 @@ impl Store for RemoteStore {
 
     fn location(&self) -> String {
         self.base.clone()
+    }
+
+    fn unsettled(&self) -> bool {
+        self.unsettled.lock().expect("unsettled").is_some()
     }
 
     fn locations(&self) -> Result<Vec<(String, String)>> {
@@ -1101,7 +1181,7 @@ pub fn owner_status(s: &mut Session, remote: &RemoteStore, request: Id) -> Resul
 }
 
 /// Hands an approval to the service. When the request ended before it
-/// arrived, the new device can never join with the grant, so the grant is
+/// arrived, the new device can never join with the grant, so that grant is
 /// revoked again.
 pub fn deliver_approval(
     s: &mut Session,
@@ -1127,15 +1207,40 @@ pub fn deliver_approval(
             return Ok(())
         }
         Ok(i) if i.state != "pending" => closed(&i.state),
-        _ => refused,
+        Ok(_) => refused,
+        // The device may have joined, so its access stays until this is known.
+        Err(e) => {
+            return Err(ArchiveError::access(format!(
+                "the service did not say whether it took the approval ({}); if the new device does not join, remove it under Devices and start again",
+                e.message
+            )))
+        }
     };
-    s.revoke_device(asked.device_id).map_err(|e| {
+    // Only what this approval gave: the device can hold access from before.
+    s.revoke_grant(approval.grant_id).map_err(|e| {
         ArchiveError::invalid(format!(
             "{}; the device also could not be removed again ({}), remove it under Devices",
             error.message, e.message
         ))
     })?;
     Err(error)
+}
+
+/// Sends the keys of the vault again when the service lacks those of a
+/// device, as after a restore of an older database. Only an owner device
+/// does it; the result is whether there was a need.
+pub fn send_missing_keys(s: &Session, remote: &RemoteStore) -> Result<bool> {
+    // The first epoch has no keys beside those of the approvals.
+    if s.keys.owner.is_none() || s.state.access_epoch <= 1 || s.stopped.is_some() {
+        return Ok(false);
+    }
+    let own = s.state.device_id.clone();
+    let devices = remote.devices(s.state.vault())?;
+    if !devices.iter().any(|d| d.lacks_keys && d.device_id != own) {
+        return Ok(false);
+    }
+    s.send_keys()?;
+    Ok(true)
 }
 
 fn closed(state: &str) -> ArchiveError {
@@ -1198,6 +1303,14 @@ impl Store for VaultStore {
     fn reserve(&self, vault: Id, n: u64, d: Digest, v: &[Id]) -> Result<Reservation> {
         self.remote.reserve(vault, n, d, v)
     }
+    fn reserve_instead(
+        &self,
+        vault: Id,
+        predecessor: (u64, Digest),
+        abandoned: (u64, Digest),
+    ) -> Result<Reservation> {
+        self.remote.reserve_instead(vault, predecessor, abandoned)
+    }
     fn publish(&self, vault: Id, r: &Reservation, bytes: &[u8]) -> Result<()> {
         self.remote.publish(vault, r, bytes)
     }
@@ -1230,6 +1343,10 @@ impl Store for VaultStore {
     fn location(&self) -> String {
         self.remote.location()
     }
+    fn unsettled(&self) -> bool {
+        self.remote.unsettled()
+    }
+
     fn locations(&self) -> Result<Vec<(String, String)>> {
         self.remote.locations()
     }

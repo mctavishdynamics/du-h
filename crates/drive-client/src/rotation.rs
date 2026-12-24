@@ -11,6 +11,7 @@ use std::collections::HashSet;
 
 use drive_archive::archive::Archive;
 use drive_archive::crypto::{self, Identity, Recipient};
+use drive_archive::encoding::MAX_RECORD_BYTES;
 use drive_archive::kit::Kit;
 use drive_archive::model::{AuthorityChange, Envelope, KeyEnvelopeRecord, RecipientKind};
 use drive_archive::{ArchiveError, Digest, FORMAT_VERSION};
@@ -44,6 +45,7 @@ impl Session {
         let used: Vec<u64> = self.recovery.iter().map(|r| r.0).collect();
         let pins = self.history.head().map(|h| &h.state.recovery_pins);
         let step = match &self.state.recovery_change {
+            Some(p) if self.overtaken(p) => "replaced",
             Some(p) if self.pin_of(p.epoch).is_some() => "cover",
             Some(p) if p.tested => "cover",
             Some(_) => "test",
@@ -78,6 +80,20 @@ impl Session {
             .and_then(|h| h.state.recovery_pins.get(&epoch))
     }
 
+    /// Whether another recovery key took the place of the one of this change:
+    /// its number went to another key, or a later one was pinned.
+    fn overtaken(&self, change: &RecoveryChange) -> bool {
+        let own = Identity::parse(&change.identity).map(|i| i.recipient().text());
+        let last = self
+            .history
+            .head()
+            .and_then(|h| h.state.recovery_pins.last_key_value());
+        last.is_some_and(|(n, _)| *n > change.epoch)
+            || self
+                .pin_of(change.epoch)
+                .is_some_and(|p| Some(p) != own.as_ref().ok())
+    }
+
     fn change_kit(&self, change: &RecoveryChange, locations: Vec<String>) -> Result<Kit> {
         Ok(Kit {
             vault_id: self.state.vault(),
@@ -96,6 +112,9 @@ impl Session {
     /// caller saves the device state, which holds the key until the end.
     pub fn begin_recovery_change(&mut self, locations: Vec<String>) -> Result<Kit> {
         self.owner_only()?;
+        if (self.state.recovery_change.as_ref()).is_some_and(|c| self.overtaken(c)) {
+            self.state.recovery_change = None;
+        }
         if self.state.recovery_change.is_none() {
             let last = self
                 .history
@@ -143,7 +162,7 @@ impl Session {
     /// Gives up a change that did not reach the vault yet.
     pub fn cancel_recovery_change(&mut self) -> Result<()> {
         if let Some(c) = &self.state.recovery_change {
-            if self.pin_of(c.epoch).is_some() {
+            if self.pin_of(c.epoch).is_some() && !self.overtaken(c) {
                 return Err(ArchiveError::invalid(
                     "the new recovery key is in use already; finish the change, or replace the key again",
                 ));
@@ -163,8 +182,20 @@ impl Session {
         .map_err(|f| f.error)
     }
 
-    /// What the newest recovery key does not open, and the count.
-    fn owed(&self, fresh: bool) -> Result<(Coverage, Vec<Owed>)> {
+    /// Whether an owner device signed a key envelope. What any other device
+    /// put there covers nothing.
+    fn by_owner(&self, e: &KeyEnvelopeRecord, key: &[u8; 32]) -> bool {
+        self.history
+            .head()
+            .into_iter()
+            .flat_map(|h| h.state.grants.values())
+            .any(|g| g.owns(e.signer_device, key))
+    }
+
+    /// What the newest recovery key does not open, and the count. An envelope
+    /// counts when an owner device made it, or with the kit at hand when it
+    /// holds the right key.
+    fn owed(&self, fresh: bool, kit: Option<&Kit>) -> Result<(Coverage, Vec<Owed>)> {
         let (target, _) = self
             .recovery
             .last()
@@ -173,11 +204,30 @@ impl Session {
         let to = |e: &Envelope| {
             e.recipient_kind == RecipientKind::Recovery && e.recipient_epoch == *target
         };
+        let catalogs = self.catalog_identities();
+        let right = |owner: &Digest, e: &Envelope| {
+            let Some(kit) = kit else { return true };
+            let Ok(key) = e.unwrap(&kit.recovery_identity) else {
+                return false;
+            };
+            if let Some(m) = archive.manifests.get(owner) {
+                return crypto::open(&m.manifest.secret, &[&key], MAX_RECORD_BYTES).is_ok();
+            }
+            let epoch = archive
+                .revisions
+                .get(owner)
+                .map(|r| r.revision.access_epoch);
+            catalogs
+                .iter()
+                .any(|(n, k)| Some(*n) == epoch && k.recipient().text() == key.recipient().text())
+        };
         let extra: HashSet<Digest> = archive
             .envelopes
             .iter()
-            .filter(|e| to(&e.envelope))
-            .map(|e| e.owner_digest)
+            .zip(&archive.envelope_signers)
+            .filter(|(e, key)| to(&e.envelope) && self.by_owner(e, key))
+            .filter(|(e, _)| right(&e.owner_digest, &e.envelope))
+            .map(|(e, _)| e.owner_digest)
             .collect();
         let mut total = 0;
         let mut owed = Vec::new();
@@ -192,7 +242,8 @@ impl Session {
             let inside = r
                 .catalog_keys
                 .iter()
-                .any(|k| k.access_epoch == r.access_epoch && to(&k.envelope));
+                .filter(|k| k.access_epoch == r.access_epoch && to(&k.envelope))
+                .any(|k| right(&digest, &k.envelope));
             if !inside && !extra.contains(&digest) {
                 owed.push(Owed {
                     owner: digest,
@@ -210,7 +261,10 @@ impl Session {
                 .archive
                 .manifests
                 .get(&v.manifest_digest)
-                .is_some_and(|m| m.manifest.key_envelopes.iter().any(to));
+                .is_some_and(|m| {
+                    let mut all = m.manifest.key_envelopes.iter().filter(|e| to(e));
+                    all.any(|e| right(&v.manifest_digest, e))
+                });
             if !inside && !extra.contains(&v.manifest_digest) {
                 owed.push(Owed {
                     owner: v.manifest_digest,
@@ -228,7 +282,7 @@ impl Session {
     }
 
     pub fn recovery_coverage(&self) -> Result<Coverage> {
-        Ok(self.owed(false)?.0)
+        Ok(self.owed(false, None)?.0)
     }
 
     /// Goes on with a change: pins the tested new key if that is not done,
@@ -238,13 +292,11 @@ impl Session {
         self.owner_only()?;
         if let Some(c) = self.state.recovery_change.clone() {
             let recipient = Identity::parse(&c.identity)?.recipient().text();
+            if self.overtaken(&c) {
+                return Err(replaced());
+            }
             match self.pin_of(c.epoch) {
-                Some(p) if *p == recipient => {}
-                Some(_) => {
-                    return Err(ArchiveError::invalid(
-                        "another owner device replaced the recovery key meanwhile; its new kit counts, and the one made here does not",
-                    ))
-                }
+                Some(_) => {}
                 None if !c.tested => {
                     return Err(ArchiveError::invalid(
                         "save the new kit and open the saved file first",
@@ -259,10 +311,19 @@ impl Session {
                 }
             }
         }
-        let (mut coverage, owed) = self.owed(false)?;
+        let (coverage, owed) = self.owed(false, None)?;
+        self.cover(coverage, owed.iter().take(limit))
+    }
+
+    /// Wraps keys for the newest recovery key.
+    fn cover<'a>(
+        &self,
+        mut coverage: Coverage,
+        owed: impl Iterator<Item = &'a Owed>,
+    ) -> Result<Coverage> {
         let recipient = Recipient::parse(&self.recovery.last().expect("counted").1)?;
         let keyring = self.device_keyring();
-        for o in owed.iter().take(limit) {
+        for o in owed {
             let key = match o.epoch {
                 Some(n) => self
                     .catalog_identities()
@@ -296,6 +357,9 @@ impl Session {
     /// `kit` is needed only on a device that did not begin the change.
     pub fn finish_recovery_change(&mut self, kit: Option<Kit>) -> Result<()> {
         self.owner_only()?;
+        if (self.state.recovery_change.as_ref()).is_some_and(|c| self.overtaken(c)) {
+            return Err(replaced());
+        }
         let kit = match (&self.state.recovery_change, kit) {
             (Some(c), _) => self.change_kit(c, Vec::new())?,
             (None, Some(k)) => k,
@@ -315,20 +379,23 @@ impl Session {
             if self.recovery.len() == 1 {
                 break;
             }
-            let coverage = self.owed(true)?.0;
+            let coverage = self.owed(true, None)?.0;
             if coverage.outstanding > 0 {
                 return Err(ArchiveError::invalid(format!(
                     "{} keys are not covered by the new recovery key yet",
                     coverage.outstanding
                 )));
             }
+            // An envelope can hold a wrong key. Those are made again.
+            let (coverage, wrong) = self.owed(true, Some(&kit))?;
+            self.cover(coverage, wrong.iter())?;
             self.prove_kit(&kit)?;
             let only = [(kit.recovery_epoch, recipient.clone())];
-            match self.start_epoch(Vec::new(), &only, None, None) {
+            match self.start_epoch(Vec::new(), &only, false) {
                 Ok(_) => break,
                 Err(e) => {
                     attempt += 1;
-                    if attempt > 3 || self.reload().is_err() {
+                    if attempt > 3 || crate::store::is_pending(&e) || self.reload().is_err() {
                         return Err(e);
                     }
                     if self.recovery.len() > 1 && !e.message.contains("staleHead") {
@@ -372,6 +439,12 @@ impl Session {
         }
         Ok(())
     }
+}
+
+fn replaced() -> ArchiveError {
+    ArchiveError::invalid(
+        "another owner device replaced the recovery key meanwhile; its new kit counts, and the one made here opens nothing, so destroy it",
+    )
 }
 
 fn copy(kit: &Kit) -> Kit {

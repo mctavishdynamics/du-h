@@ -229,6 +229,9 @@ enum Command {
     Reject { request: String },
     /// List the devices of the vault.
     Devices,
+    /// On an owner device: send the keys of the vault to every device again,
+    /// for one that says that it did not receive them.
+    SendKeys,
     /// On an owner device: revoke a device. It loses its access at once.
     Revoke {
         /// Its name, its identifier, or the beginning of that.
@@ -1171,6 +1174,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
         }
         Command::Trash { path } => tell(json!({"op": "tree", "change": "trash", "path": path})),
         Command::Untrash { path } => tell(json!({"op": "tree", "change": "untrash", "path": path})),
+        Command::SendKeys => tell(json!({"op": "send-keys"})),
         Command::Revoke { device, yes } => out(revoke(&paths, &device, yes)?),
         Command::TrashList => {
             let r = ipc::call(

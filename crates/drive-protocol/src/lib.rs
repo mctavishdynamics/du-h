@@ -131,6 +131,9 @@ pub struct RevisionEntry {
 #[serde(rename_all = "camelCase")]
 pub struct RevisionsPage {
     pub revisions: Vec<RevisionEntry>,
+    /// Revisions that an owner gave up in a continuation of this page.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub abandoned: Vec<RevisionEntry>,
     /// The starting number of the next page.
     pub next: Option<u64>,
 }
@@ -170,6 +173,17 @@ pub struct Reserve {
     /// The version identifiers that the change references.
     #[serde(default)]
     pub versions: Vec<String>,
+    /// The present head, when the change is a continuation that gives up
+    /// everything after its predecessor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub abandoned: Option<AbandonedHead>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AbandonedHead {
+    pub number: u64,
+    pub digest: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -393,6 +407,10 @@ pub struct DeviceInfo {
     #[serde(with = "b64")]
     pub label: Vec<u8>,
     pub last_seen: Option<u64>,
+    /// The service has no keys of the present access epoch for this device.
+    /// An owner device sends them again.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub lacks_keys: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

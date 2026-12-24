@@ -10,18 +10,18 @@
 //! is. A device uses such a key only when it opens the catalog key of the
 //! signed revision, so an envelope that somebody else made is of no use.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use age::secrecy::ExposeSecret;
 use drive_archive::archive::Archive;
 use drive_archive::crypto::{self, Identity, Recipient, SigningKey};
 use drive_archive::history::{AuthorityState, History};
-use drive_archive::model::{caps, CatalogKeyEnvelope, RecipientKind, Revision};
+use drive_archive::model::{caps, RecipientKind, Revision};
 use drive_archive::{ArchiveError, Id};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
-use crate::state::{DeviceState, EpochKeys};
+use crate::state::{DeviceState, EpochKeys, NextKeys};
 use crate::store::Store;
 use crate::Result;
 
@@ -161,26 +161,71 @@ pub(crate) fn needed(archive: &Archive, history: &History) -> BTreeSet<u64> {
     chain(archive, history).map(|r| r.access_epoch).collect()
 }
 
-/// The first epoch number that no revision of the chain uses or names.
+/// The number of the epoch that follows the one of the head.
 pub(crate) fn next_epoch(archive: &Archive, history: &History) -> Result<u64> {
     chain(archive, history)
-        .flat_map(|r| {
-            r.catalog_keys
-                .iter()
-                .map(|k: &CatalogKeyEnvelope| k.access_epoch)
-                .chain([r.access_epoch])
-        })
-        .max()
-        .unwrap_or(0)
+        .last()
+        .map_or(0, |r| r.access_epoch)
         .checked_add(1)
         .ok_or_else(|| ArchiveError::invalid("the vault has no further access epoch"))
+}
+
+/// Keys for the epoch that follows the one of the head.
+pub(crate) fn new_keys(archive: &Archive, history: &History) -> Result<NextKeys> {
+    Ok(NextKeys {
+        access_epoch: next_epoch(archive, history)?,
+        scope_access: secret_text(&Identity::generate()),
+        catalog_key: secret_text(&Identity::generate()),
+        owner_seed: hex::encode(*SigningKey::generate().seed()),
+    })
+}
+
+/// Chooses the keys of this device for a history: those that its signed
+/// revisions prove, with the epoch of its head as the present one, and the
+/// owner key that it names. Two histories can use one epoch number for
+/// different keys. Without the keys of the head nothing changes.
+pub(crate) fn settle(state: &mut DeviceState, archive: &Archive, history: &History) {
+    let Some(head) = chain(archive, history).last().map(|r| r.access_epoch) else {
+        return;
+    };
+    let mut found: BTreeMap<u64, EpochKeys> = BTreeMap::new();
+    let mut candidates = state.epochs();
+    candidates.extend(state.set_aside.iter().cloned());
+    for k in candidates {
+        if found.contains_key(&k.access_epoch) {
+            continue;
+        }
+        let Ok(scope) = Identity::parse(&k.scope_access) else {
+            continue;
+        };
+        if let Some(catalog) = catalog_key(archive, history, k.access_epoch, &scope) {
+            let catalog_key = secret_text(&catalog);
+            found.insert(k.access_epoch, EpochKeys { catalog_key, ..k });
+        }
+    }
+    if let Some(present) = found.remove(&head) {
+        state.settle_epochs(present, found.into_values().collect());
+    }
+    if let Some(h) = history.head() {
+        state.settle_owner(h.state.owner_key);
+    }
+}
+
+/// The epochs whose keys the state holds. A key counts only when the history
+/// proves it: another branch may have used the number.
+pub(crate) fn held(state: &DeviceState, archive: &Archive, history: &History) -> BTreeSet<u64> {
+    let proves = |e: &EpochKeys| {
+        Identity::parse(&e.scope_access)
+            .is_ok_and(|k| catalog_key(archive, history, e.access_epoch, &k).is_some())
+    };
+    let all = state.epochs().into_iter().filter(proves);
+    all.map(|e| e.access_epoch).collect()
 }
 
 /// Whether the state lacks something that the history says this device has:
 /// the keys of an epoch, or the owner key of an owner device.
 fn lacks(state: &DeviceState, archive: &Archive, history: &History) -> Result<(bool, bool)> {
-    let have: BTreeSet<u64> = state.epochs().iter().map(|e| e.access_epoch).collect();
-    let epochs = !needed(archive, history).is_subset(&have);
+    let epochs = !needed(archive, history).is_subset(&held(state, archive, history));
     let keys = state.keys()?;
     let owner = history.head().is_some_and(|h| {
         let held = h
@@ -200,6 +245,7 @@ pub(crate) fn catch_up(
     archive: &Archive,
     history: &History,
 ) -> Result<()> {
+    settle(state, archive, history);
     let (epochs, owner) = lacks(state, archive, history)?;
     if !epochs && !owner {
         return Ok(());
@@ -210,14 +256,15 @@ pub(crate) fn catch_up(
             continue;
         };
         for found in proven(archive, history, &keys) {
-            state.add_epoch(found);
+            state.set_aside(found);
         }
         if let (true, Some(key), Some(h)) = (owner, &keys.owner, history.head()) {
             if key.public() == h.state.owner_key {
-                state.owner_seed = hex::encode(*key.seed());
+                state.keep_owner_seed(hex::encode(*key.seed()));
             }
         }
     }
+    settle(state, archive, history);
     Ok(())
 }
 

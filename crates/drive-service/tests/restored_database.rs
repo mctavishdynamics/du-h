@@ -215,7 +215,7 @@ fn a_fork_in_storage_stops_only_its_vault_until_the_owner_chose() {
     w.service.restart("");
     add_file(&mut other, "fine.txt", b"fine");
     let store = std::sync::Arc::new(vault_store(&w, &start, "owner"));
-    let seen = overview(store.as_ref(), &start).unwrap();
+    let seen = overview(store.as_ref(), &start, clock).unwrap();
     assert_eq!(seen["kind"], "fork", "{seen}");
     let refused = reopen(&w, &start, "owner")
         .err()
@@ -253,11 +253,14 @@ fn a_fork_in_storage_stops_only_its_vault_until_the_owner_chose() {
         b.1,
         None,
         &confirmation(&[lost]),
+        None,
     )
     .unwrap();
     assert_eq!(names(&kept), ["b1.txt", "b2.txt", "base.txt"]);
     assert_eq!(query(&w, "SELECT count(*) FROM vault_holds"), "0");
     assert_eq!(query(&w, "SELECT count(*) FROM fork_revisions"), "0");
+    let given_up = "SELECT count(*) FROM abandoned_revisions";
+    assert_eq!(query(&w, given_up), "1", "devices can still see it");
     let mut kept = reopen(&w, &kept.state, "owner").unwrap();
     add_file(&mut kept, "c.txt", b"c");
 
@@ -269,6 +272,7 @@ fn a_fork_in_storage_stops_only_its_vault_until_the_owner_chose() {
     assert_eq!(after.head(), kept.head());
     assert_eq!(names(&after), ["b1.txt", "b2.txt", "base.txt", "c.txt"]);
     assert_eq!(query(&w, "SELECT count(*) FROM vault_holds"), "0");
+    assert_eq!(query(&w, given_up), "1");
     add_file(&mut after, "a.txt", b"a again");
 }
 

@@ -344,7 +344,62 @@ impl Session {
         Ok(StagedVersion {
             version_id,
             manifest_digest: digest,
+            keys: self.key_mark(),
         })
+    }
+
+    /// Stands for the recipients of the keys of a new version: the present
+    /// access epoch and every recovery key in use. A manifest that was made
+    /// for others is never committed, because a removed device or a retired
+    /// kit would open it, or a new kit would not.
+    pub fn key_mark(&self) -> Digest {
+        let mut text = format!(
+            "{} {}",
+            self.state.access_epoch,
+            self.keys.scope_access.recipient().text()
+        );
+        for (epoch, recipient) in &self.recovery {
+            text += &format!("\n{epoch} {recipient}");
+        }
+        Digest::of(text.as_bytes())
+    }
+
+    /// The key of a version for the present recipients. While a recovery key
+    /// is being replaced, both kits open what is new.
+    fn key_envelopes(&self, version_key: &Identity) -> Result<Vec<Envelope>> {
+        let mut all = vec![Envelope::wrap(
+            version_key,
+            RecipientKind::ScopeAccess,
+            self.state.access_epoch,
+            &self.keys.scope_access.recipient(),
+        )];
+        for (epoch, recipient) in &self.recovery {
+            all.push(Envelope::wrap(
+                version_key,
+                RecipientKind::Recovery,
+                *epoch,
+                &crypto::Recipient::parse(recipient)?,
+            ));
+        }
+        Ok(all)
+    }
+
+    fn newest_recovery(&self) -> u64 {
+        let last = self.recovery.last();
+        last.map_or(self.state.recovery_epoch, |r| r.0)
+    }
+
+    /// Makes the manifest of a version again for the present keys, after a
+    /// commit was refused with `staleKeys`. The segments stay as they are.
+    pub fn rewrap(&self, manifest: &[u8], version_key: &Identity) -> Result<(Vec<u8>, Digest)> {
+        let mut m = Manifest::open(manifest)?.manifest;
+        m.signer_device = self.state.device();
+        m.access_epoch = self.state.access_epoch;
+        m.recovery_epoch = self.newest_recovery();
+        m.key_envelopes = self.key_envelopes(version_key)?;
+        let bytes = m.seal(&self.keys.device);
+        let digest = Digest::of(&bytes);
+        Ok((bytes, digest))
     }
 
     /// Builds and signs the manifest of a version from its segments and
@@ -374,34 +429,15 @@ impl Session {
             mtime_ns,
             content_type: content_type(name_hint).to_string(),
         };
-        let mut key_envelopes = vec![Envelope::wrap(
-            version_key,
-            RecipientKind::ScopeAccess,
-            self.state.access_epoch,
-            &self.keys.scope_access.recipient(),
-        )];
-        // While a recovery key is being replaced, both kits open what is new.
-        for (epoch, recipient) in &self.recovery {
-            key_envelopes.push(Envelope::wrap(
-                version_key,
-                RecipientKind::Recovery,
-                *epoch,
-                &crypto::Recipient::parse(recipient)?,
-            ));
-        }
-        let recovery_epoch = self
-            .recovery
-            .last()
-            .map_or(self.state.recovery_epoch, |r| r.0);
         let manifest = Manifest {
             vault_id: self.state.vault(),
             version_id,
             signer_device: self.state.device(),
             scope_id: self.state.scope(),
             access_epoch: self.state.access_epoch,
-            recovery_epoch,
+            recovery_epoch: self.newest_recovery(),
             segments,
-            key_envelopes,
+            key_envelopes: self.key_envelopes(version_key)?,
             algorithms: crypto::ALGORITHMS.into(),
             secret: crypto::seal(&secret.encode(), &[&version_key.recipient()]),
         };

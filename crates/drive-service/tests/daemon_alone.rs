@@ -117,17 +117,13 @@ fn a_false_date_does_not_empty_the_trash_early() {
     until("a first look", || {
         desk.ok(&["gc", "list"])["automatic"]["at"].is_u64()
     });
-    // A device whose clock is three years behind.
+    // A device whose clock is three years behind. The service refuses it, so
+    // that no signed date can shorten the days in the trash.
     let mut s = desk.session(&w);
     s.clock = || clock() - 3 * 365 * 86400;
-    s.trash("/a.bin").unwrap();
-    let start = Instant::now();
-    until("the item shows", || trash(&desk).len() == 1);
-    while start.elapsed() < Duration::from_secs(8) {
-        assert_eq!(trash(&desk).len(), 1, "after {:?}", start.elapsed());
-        std::thread::sleep(Duration::from_millis(500));
-    }
-    until("the trash is empty", || trash(&desk).is_empty());
+    let why = s.trash("/a.bin").unwrap_err();
+    assert!(why.message.contains("check the clock"), "{why}");
+    assert_eq!(trash(&desk).len(), 0);
 }
 
 #[test]

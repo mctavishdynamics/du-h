@@ -131,10 +131,11 @@ fn route(
                     opt_text(req, "label").unwrap_or("browser"),
                     clock,
                 )?;
+                let pending = created.pending;
                 let web = attach(created.state, Some(created.kit), c)?;
                 let vault = web.session.as_ref().map(|s| s.state.vault_id.clone());
                 m.web = Some(web);
-                return Ok(json!({ "vaultId": vault }));
+                return Ok(json!({ "vaultId": vault, "pending": pending }));
             }
             // A device of this browser, from its sealed state. The
             // attachment is the last head that it verified.
@@ -152,13 +153,18 @@ fn route(
                     web.kit = kept_kit(s, &bytes(req, "kit")?).ok();
                 }
                 let vault = web.session.as_ref().map(|s| s.state.vault_id.clone());
+                let warning = web.session.as_ref().and_then(|s| s.warning());
                 m.web = Some(web);
-                return Ok(json!({ "vaultId": vault }));
+                return Ok(json!({ "vaultId": vault, "warning": warning }));
             }
             // What the owner has to decide on a history that forks or lost
             // its end, and the decision. The device is the open one, or the
             // one of the sealed state and head mark, as for openVault.
-            "history" | "resolveHistory" => {
+            //
+            // "prepareDecision" makes the new keys that a decision may need.
+            // Its attachment is a head mark, which the page keeps and gives
+            // to resolveHistory with the sealed state.
+            "history" | "prepareDecision" | "resolveHistory" => {
                 let open = m.web.as_ref().and_then(|w| w.session.as_ref());
                 let state = match (opt_text(req, "state"), open) {
                     (Some(_), _) => {
@@ -181,15 +187,22 @@ fn route(
                     vault: state.vault(),
                 };
                 if op == "history" {
-                    return drive_client::resolve::overview(&store, &state);
+                    return drive_client::resolve::overview(&store, &state, clock);
+                }
+                let keep = drive_archive::Digest::parse_hex(text(req, "keep")?)?;
+                if op == "prepareDecision" {
+                    let state = drive_client::resolve::prepare(&store, &state, keep)?;
+                    *output = connected::head_mark(&state)?;
+                    return Ok(json!({ "prepared": true }));
                 }
                 let s = drive_client::resolve::resolve_history(
                     Arc::new(store),
                     state,
                     clock,
-                    drive_archive::Digest::parse_hex(text(req, "keep")?)?,
+                    keep,
                     drive_client::resolve::Head::of(&req["lost"])?,
                     text(req, "confirm")?,
+                    None,
                 )?;
                 let web = attach(s.state.clone(), None, c)?;
                 let vault = web.session.as_ref().map(|s| s.state.vault_id.clone());

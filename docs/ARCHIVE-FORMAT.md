@@ -247,7 +247,9 @@ identity.
 The revision that introduces a catalog key carries its envelope for the recovery
 recipient. A reader learns each catalog key from the first revision in the chain
 whose envelope its keys open, or from a key envelope record (type 7) whose owner
-digest is that revision.
+digest is that revision and whose key opens the encrypted body of that revision.
+Only an owner device writes these envelopes, and only for the scope and the access
+epoch of the revision that carries them (section 7, rule 3).
 
 ### 6.3 Continuation
 
@@ -295,8 +297,9 @@ Purging the current version leaves the file without a current version. A purged
 node is gone: no later operation may name it, and it never restores.
 
 Every manifest digest in an operation must be in header field 11. A revision that
-breaks this, or whose signer lacks the capability for one of its operations, is
-invalid as a whole. An operation that breaks a tree rule (unknown node, a cycle, a
+breaks this, whose signer lacks the capability for one of its operations, or whose
+body does not open with the catalog key of its epoch or does not decode, has an
+**invalid body** (section 7, rule 8). An operation that breaks a tree rule (unknown node, a cycle, a
 reused identifier, an operation on the root) is skipped and reported as an anomaly;
 the rest of the revision applies. In detail:
 
@@ -331,12 +334,42 @@ breaks a rule and was skipped`). They do not change the exit code.
      grant for the vault scope whose device id and signing key equal the signer,
      recorded at or before n+1, not revoked before n+1 (a revocation recorded in
      revision r invalidates records after r), and not expired;
-   - hold the manage capability if it has authority entries or a continuation.
+   - have the access epoch of revision n, or that epoch plus one (revision 1 has any
+     epoch); each catalog key envelope that it carries names its own scope and access
+     epoch;
+   - hold the manage capability if it has authority entries, a continuation, catalog
+     key envelopes, or another access epoch than revision n.
 4. The verified revisions form a tree below the bootstrap. Each leaf is a branch head.
    A head is **abandoned** when a revision on any branch carries a continuation that
-   names its number and digest. One remaining head is the history. Several remaining heads are a
-   **fork**: a reader stops and reports every branch, unless the owner names one.
-   A reader never picks a branch by length or object time.
+   names its number and digest and that **counts** against it. A removed owner device
+   can still sign on the revisions from before its removal, so a continuation counts
+   only when its signer is also an owner device for the branch that it gives up:
+   - F is the last revision that both branches share, and H is the abandoned head. A
+     grant of the state after F **stands** when a revision number H+1 on H, created at
+     the time of H, could still use it: H's branch did not revoke it.
+   - Take the revisions after F on the branch of the continuation in order. When the
+     signer of one holds manage there through a grant that stands, every grant that
+     this revision records stands too. No other grant does.
+   - The continuation counts when its signer holds manage through a grant that stood
+     before the revision that carries it.
+
+   A continuation that does not count abandons nothing, and its revision stays valid.
+   When two owner devices removed each other, neither can give up the other branch: a
+   third owner device can, or the owner names a branch.
+   When no source holds the abandoned branch, no reader can tell what it said; a client
+   compares the continuation with the removals that it verified before. One remaining
+   head is the history. Several remaining heads are a **fork**: a reader stops and
+   reports every branch, unless the owner names one. A reader never picks a branch by
+   length or object time.
+
+   Three of these rules are stricter since 2026-12-24: which continuation counts, that
+   an access epoch goes up by one at most, and that only an owner device starts one or
+   writes catalog key envelopes. They change what a reader makes of forged histories
+   only. No writer before that date published a continuation, a second access epoch or
+   a catalog key envelope after revision 1, so every archive from before reads as it
+   did. A writer since then follows the rules, and what an owner device decided before
+   it was removed itself still counts. The fixtures `continuation-*`, `epoch-*`,
+   `catalog-key-by-contributor` and `snapshot-start-false-epoch` hold both sides.
 5. A record that names a revision number above the highest verified branch head is a
    **gap**: missing revision. This holds for every revision record of the vault whose
    fields decode, also when its signature does not verify.
@@ -348,6 +381,12 @@ breaks a rule and was skipped`). They do not change the exit code.
    the same key. Snapshots, inventories, sidecars and checkpoints are left out,
    because they change no restore: a reader only mentions them. The kind counts only
    when the magic of the frame is intact.
+8. The tree and the choice of the history depend on the headers alone, never on what a
+   key opens. When the selected history holds a revision with an invalid body (section
+   6.4), it ends before that revision for the catalog, and the outcome includes a
+   missing revision (21); a critical field or an operation kind that the reader does not
+   know is an unsupported format instead. An owner device repairs this with a
+   continuation on the revision before, which abandons the branch with the invalid body.
 
 ## 8. Version manifest (type 3)
 
@@ -368,7 +407,7 @@ Public part:
 
 The **version key** is a fresh age X25519 identity per version. A reader opens it
 with an envelope that its keys open, or with a key envelope record (type 7) whose
-owner digest is the manifest digest.
+owner digest is the manifest digest and whose key opens the secret part.
 
 Secret part:
 
@@ -424,7 +463,10 @@ returns any byte of it.
 
 1 vault id (id), 2 owner digest: the manifest or revision that owns the key (digest),
 3 envelope (body, section 6.2), 4 signer device (id). One signature by an owner
-device. Recovery key rotation writes them. A wrong envelope can only fail to decrypt.
+device. Recovery key rotation writes them. Several can name one owner digest and one
+recipient, and one of them can hold a wrong key: whoever can write to a source can put
+it there. A reader tries each of them, in any order, until a key opens what the owner
+digest names, and passes over the others.
 
 ## 11. Head checkpoint (type 9)
 
@@ -725,8 +767,8 @@ words `--from-snapshot N`. A snapshot is usable when all of this holds:
    the same bytes, and its manifest digests equal field 9. The original parent of a
    node in trash may be absent from the image.
 
-The history then starts with revision N as the snapshot describes it, and revisions
-after N continue from it under section 7. A manifest that a version of the image names
+The history then starts with revision N as the snapshot describes it, in the access
+epoch of field 7, and revisions after N continue from it under section 7. A manifest that a version of the image names
 is checked as always, with the authority at the revision that committed it; the expiry
 time of a grant is left out, because the time of that revision may be lost. The outcome
 always includes a missing revision (21) with the words `restored from the snapshot of

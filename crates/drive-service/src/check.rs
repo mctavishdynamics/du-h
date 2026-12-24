@@ -103,6 +103,7 @@ async fn items(state: &AppState, target: &str, primary: bool) -> Res<Vec<(Id, Ki
          UNION ALL SELECT vault_id, record_key, digest, true FROM sidecars \
          UNION ALL SELECT r.vault_id, r.record_key, r.digest, false FROM revisions r \
            JOIN upto u ON u.vault_id = r.vault_id WHERE r.state = 'visible' AND r.number <= u.n \
+         UNION ALL SELECT vault_id, record_key, digest, false FROM abandoned_revisions WHERE $2 \
          UNION ALL SELECT x.vault_id, x.record_key, x.digest, false FROM extra_records x \
            JOIN upto u ON u.vault_id = x.vault_id WHERE x.number <= u.n \
            AND x.stored_at < now() - interval '10 minutes'",
