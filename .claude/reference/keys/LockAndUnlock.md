@@ -22,6 +22,8 @@ How a device keeps its private keys protected, unlocks them, and what a lock rem
 
 - A browser device keeps its private keys only wrapped by a key derived from a local unlock passphrase, in browser storage. Unlocking gives them only to the dedicated worker that runs the client core; the page never receives them. Locking ends that worker, and its memory with it.
 - Beside the sealed state, the browser keeps the last verified head, encrypted for the device, so that a service that shows an older history after a reload is a rollback. The same record holds the keys that the device received since the state was sealed.
+- A page says that a change is saved, or an upload complete, only after the browser kept the head that holds it. Of two tabs, the one with the older head never replaces the later one. When the browser cannot keep it, the page says so.
+- While a page holds the only copy of keys, such as those of a vault that is being made or of a device that was approved a moment ago, closing its tab asks first.
 - The unlock passphrase never leaves the browser and is not the account password. A forgotten unlock passphrase means pairing that browser again.
 - On a shared computer the owner can choose a session device, which keeps nothing after the tab closes and pairs again next time. It has no passphrase and writes neither keys, notes of uploads nor previews to browser storage. Its name says that it is temporary, it never becomes an owner device, and closing the vault also signs out.
 - Changing the unlock passphrase asks for the present one first.

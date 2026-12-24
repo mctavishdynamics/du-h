@@ -61,5 +61,5 @@ confirmCoverage:
 
 - Duplicate, late and reordered commits resolve by operation and reservation identifiers: one is accepted, the others return that result or a conflict.
 - The service accepts a first revision only when it verifies against the bootstrap that travels with it, and the signed-in account that created the vault owns it.
-- A revision the service cannot export within a minute keeps the accepted state, and the client shows Saving recovery record.
+- A revision the service cannot export within a minute keeps the accepted state, and the client shows Saving recovery record. It makes no second change until then and never repeats the first one; a change that had to wait is made afterwards.
 - Coverage that only the service recorded is provisional. A client shows a replica as an independent copy only after its own check of that root.

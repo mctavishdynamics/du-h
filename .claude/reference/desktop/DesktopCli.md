@@ -16,6 +16,7 @@ The command-line client of the desktop daemon, which exposes the same operations
 - It starts and controls a [RecoveredRestore](../recovery/RecoveredRestore.md#recovered-restore). A wait ends with the exit code of the reader.
 - It lists the versions of a file and the trash, and makes an earlier version the current one again.
 - It empties the trash in one revision, after it said how many items and how much space that is and the person confirmed.
+- It shows the used and free space, whether every storage has the newest revision, and the state of the database backup.
 - It shows and sets the [VersionLimit](../storage/VersionLimit.md#version-limit): it lists what would go and asks, and a script confirms with an option.
 - It sets the limits for sending and receiving and the priority of a job.
 - It downloads a file or a folder with all that it holds.
