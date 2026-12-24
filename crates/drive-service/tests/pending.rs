@@ -114,9 +114,12 @@ fn an_upload_of_the_daemon_waits_until_it_is_saved() {
     until("the change arrives", || revisions() == had + 1);
     // Several attempts later it is still not called complete.
     std::thread::sleep(Duration::from_secs(6));
-    let j = desk.job(job);
-    assert_ne!(j["state"], "complete", "{j}");
-    assert!(j.to_string().contains("Saving recovery record"), "{j}");
+    // Between two attempts it says why. A busy computer may be inside one.
+    until("it says what it waits for", || {
+        let j = desk.job(job);
+        assert_ne!(j["state"], "complete", "{j}");
+        j.to_string().contains("Saving recovery record")
+    });
     start_exporter(&w);
     desk.wait(job, "complete");
     assert_eq!(revisions(), had + 1, "one revision");

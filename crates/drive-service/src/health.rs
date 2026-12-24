@@ -596,7 +596,16 @@ pub async fn test(alerts: Option<&Alerts>) -> Res<()> {
         "Alerts of the drive arrive here.",
         false,
     )
-    .await
+    .await?;
+    // A wrong address shows here, not at the first silence.
+    if let Some(url) = alerts.and_then(|a| a.heartbeat.as_ref().map(|u| (a, u))) {
+        let r = url.0.http.get(url.1).send().await;
+        let r = r.map_err(|x| format!("the heartbeat: {}", x.without_url()))?;
+        if !r.status().is_success() {
+            return Err(format!("the heartbeat address answered {}", r.status()));
+        }
+    }
+    Ok(())
 }
 
 const DATABASE: &str =
@@ -644,6 +653,42 @@ impl Database {
     }
 }
 
+/// The time between two signs of life. It is shorter than the time that a
+/// target may be away before a message.
+fn heartbeat_every(a: &Alerts) -> Duration {
+    Duration::from_secs_f64((a.after / 2.0).clamp(1.0, 300.0))
+}
+
+/// Gives a sign of life when one is due and the database and the main
+/// storage work. Without them there is silence, which the watcher outside
+/// turns into a message.
+async fn heartbeat(state: &AppState, database: &Database, last: &mut Option<Instant>) -> Res<()> {
+    let Some(a) = &state.alerts else {
+        return Ok(());
+    };
+    let Some(url) = &a.heartbeat else {
+        return Ok(());
+    };
+    let main = state.primary().target_id();
+    let answers = state.answers.lock().expect("answers").get(main).cloned();
+    let works =
+        database.failing_since.is_none() && answers.is_some_and(|(_, error)| error.is_none());
+    if !works || last.is_some_and(|t| t.elapsed() < heartbeat_every(a)) {
+        return Ok(());
+    }
+    let r = a
+        .http
+        .get(url)
+        .send()
+        .await
+        .map_err(|x| x.without_url().to_string())?;
+    if !r.status().is_success() {
+        return Err(format!("the address answered {}", r.status()));
+    }
+    *last = Some(Instant::now());
+    Ok(())
+}
+
 /// Looks at everything once and tells what is due.
 pub async fn round(state: &AppState, database: &mut Database) {
     if let Err(x) = database.round(state).await {
@@ -665,9 +710,13 @@ pub async fn worker(state: SharedState) {
         .as_ref()
         .map_or(60.0, |a| (a.after / 10.0).clamp(1.0, 60.0));
     let mut database = Database::default();
+    let mut beat = None;
     loop {
         state.round("health");
         round(&state, &mut database).await;
+        if let Err(x) = heartbeat(&state, &database, &mut beat).await {
+            tracing::warn!("sign of life: {x}");
+        }
         tokio::time::sleep(Duration::from_secs_f64(every)).await;
     }
 }

@@ -2221,11 +2221,15 @@
   "area": "ops"
  },
  "F9-08": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "deploy/backup/test.sh (whole run passed): a point in time, --undo finds the newer rows, --kept, an undo of the undo, --forget, and a restore onto a full disk stops nothing; the backup after an undo restores",
+  "commit": "22607b6",
   "area": "ops"
  },
  "F9-09": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "deploy/backup/test.sh: a second place that takes nothing keeps the old backup, and the next good round deletes it there; the log of every kept backup stays",
+  "commit": "22607b6",
   "area": "ops"
  },
  "F9-10": {
@@ -2247,11 +2251,15 @@
   "area": "service"
  },
  "F9-13": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "deploy/backup/test.sh reads total_bytes and free_bytes of /backups from backup_state; the alerts for it are in the service and its own tests",
+  "commit": "22607b6",
   "area": "ops"
  },
  "F9-14": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "test the_silence_of_the_server_is_a_message in drive-service/tests/alerts.rs: signs arrive (also after a refused one), stop with a read-only database and with the main storage away, and come again; all 6 alert tests pass",
+  "commit": "3237593",
   "area": "ops"
  },
  "F9-15": {
@@ -2285,7 +2293,9 @@
   "area": "ops"
  },
  "F9-20": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "xtask tests two_updates_at_once_are_one and an_update_goes_on_without_its_connection run the real launcher and script with a stubbed docker; the second start ends with 'another update is running', and a killed connection still ends in the way back",
+  "commit": "f3afdc0",
   "area": "ops"
  },
  "F9-21": {
@@ -2295,11 +2305,15 @@
   "area": "ops"
  },
  "F9-22": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "xtask tests every_base_image_is_named_by_its_content (all Compose files too) and every_postgresql_is_the_same; update-images ran with a stubbed registry through all five files (8 questions), and against the real ones until Docker Hub's limit for this address (5 of 8 names answered as before)",
+  "commit": "937d517",
   "area": "ops"
  },
  "F9-23": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "deploy/backup/upgrade-test.sh from 17 to 18: rows of all tables compared, a failed try leaves all as it was, backups go to a place of their own, and the way back works; xtask test a_new_postgresql_needs_a_yes for the update script",
+  "commit": "22607b6",
   "area": "ops"
  },
  "F9-24": {
@@ -2339,7 +2353,9 @@
   "area": "ops"
  },
  "F9-30": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "in a fresh clone with a home of its own: cargo xtask test-setup (without the window library it stops and names the pacman package), then scripts/conformance.sh: Rust, browser and Go readers, the window and 500 damaged archives pass, nothing skipped",
+  "commit": "8e71de9",
   "area": "ops"
  },
  "F9-31": {
@@ -2379,7 +2395,9 @@
   "area": "daemon"
  },
  "F9-38": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "signatures use ed25519-dalek 3 with the corrected library, so a nightly build is safe too (drive-archive tests passed on nightly); deny.toml holds the reason for the older one, which only age uses for X25519; cargo-deny finds no advisory in the main workspace",
+  "commit": "eac319b",
   "area": "ops"
  },
  "F9-39": {
@@ -2395,7 +2413,9 @@
   "area": "ops"
  },
  "F9-41": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "xtask deploy ran test-deploy before a stubbed send, and it passed: a vault and files through the real Caddyfile, the update, 70 MB, the web page, recovery-reader.zip with its checksum, and the way back from an image that is never healthy; an image without the web folder made deploy/shared/test-deploy.sh fail",
+  "commit": "9c36a92",
   "area": "ops"
  },
  "F9-42": {
@@ -2421,7 +2441,9 @@
   "area": "ops"
  },
  "F9-46": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "run from fresh clones: both recovery readers on a fixture, build, test-setup, conformance.sh, deploy/shared/test.sh, install-desktop (throwaway home, systemctl stubbed), try.sh (other name and ports). From the working copy: the backup and upgrade tests, test-deploy, deploy (ssh stubbed). update-images: real registries until Docker Hub's limit, the rest stubbed",
+  "commit": "8e71de9",
   "area": "ops"
  },
  "F9-47": {
@@ -2431,7 +2453,9 @@
   "area": "ops"
  },
  "F9-48": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "xtask tests the_shared_setup_changes_nothing_the_second_time and the first-installation test for DRIVE_VERSION=none; deploy/shared/test-deploy.sh installs with setup.sh --shared and --sign-in against a real Pocket ID, twice",
+  "commit": "22607b6",
   "area": "ops"
  },
  "F9-49": {
@@ -2447,7 +2471,9 @@
   "area": "ops"
  },
  "F9-51": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "xtask deploy with a stubbed ssh ended with \"The service itself says that it is 9c36a9236a08\", the commit that it sent; both settings pages show the versions (work of web and desktop, merged)",
+  "commit": "22607b6",
   "area": "ops"
  },
  "F9-52": {

@@ -58,7 +58,8 @@ To bring the server back too, see [The server is lost](deploy/shared/README.md#t
 - Host it: [deploy/README.md](deploy/README.md), or [deploy/shared/README.md](deploy/shared/README.md)
   beside other sites
 - Install the client on a Linux computer: `cargo xtask install-desktop`
-- Update a server: `cargo xtask deploy <server>:<folder>`
+- Update a server: `cargo xtask deploy <server>:<folder>`. It tries the images on this
+  computer first.
 
 ## Build and test
 
@@ -72,6 +73,9 @@ cargo xtask test-setup                       # once: a test database and test pr
 scripts/test-parallel.sh                     # all Rust tests, or those that you name
 scripts/conformance.sh                       # all of it in the three readers and Firefox
 deploy/backup/test.sh                        # backup and restore, with Docker
+deploy/backup/upgrade-test.sh                # the next major version of PostgreSQL, and back
+deploy/shared/test.sh                        # the backup of the sign-in beside other sites
+cargo xtask test-deploy                      # both images, as they go to a server
 ```
 
 A test whose needs are missing fails and says what it needs. With `DRIVE_TEST_ALLOW_SKIP=1`

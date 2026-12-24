@@ -35,7 +35,7 @@ How a device keeps its private keys protected, unlocks them, and what a lock rem
 - Lock and status answer at once, also while the service is away or slow. A request that runs at that moment ends, and what it still brings is dropped.
 - Lock evicts decrypted keys, decoded previews, decrypted catalog pages and search indexes from memory, and deletes decrypted temporary files that the client created.
 - Work that needs plaintext or keys pauses in the locked transfer state and resumes after unlock. Ciphertext-only work, such as receipt queries, continues.
-- No key stays behind for a transfer. The question before a lock names the transfers that will wait.
+- No key stays behind for a transfer: a locked device moves no content. The question before a lock names the transfers that will wait.
 
 ## Distinctions
 

@@ -38,12 +38,22 @@ tries="${BACKUP_TEST_TRIES:-3}" pause_between="${BACKUP_TEST_PAUSE:-60}"
 say() { echo "$(date -u +%FT%TZ) $*"; }
 sql() { psql -XAtq -v ON_ERROR_STOP=1 -c "$1"; }
 
-# The service reads this and tells the owner. A good round is written once an
-# hour, so that an idle database does not fill its log with it.
+# The service reads this and tells the owner, also when the disk of the
+# backups fills. A good round is written once an hour, or when the free space
+# changed by a hundredth of the disk, so that an idle database does not fill
+# its log with it.
 state() { # good | off
-  sql "SET client_min_messages = warning; CREATE TABLE IF NOT EXISTS backup_state (one BOOLEAN PRIMARY KEY DEFAULT true CHECK (one), state TEXT NOT NULL, at TIMESTAMPTZ NOT NULL DEFAULT now())"
-  sql "INSERT INTO backup_state (state) VALUES ('$1') ON CONFLICT (one) DO UPDATE SET state = excluded.state, at = now()
-       WHERE backup_state.state <> excluded.state OR backup_state.at < now() - interval '1 hour'"
+  local total free
+  read -r total free < <(df -Pk /backups | awk 'NR == 2 { printf "%d %d\n", $2 * 1024, $4 * 1024 }')
+  sql "SET client_min_messages = warning;
+       CREATE TABLE IF NOT EXISTS backup_state (one BOOLEAN PRIMARY KEY DEFAULT true CHECK (one), state TEXT NOT NULL, at TIMESTAMPTZ NOT NULL DEFAULT now());
+       ALTER TABLE backup_state ADD COLUMN IF NOT EXISTS total_bytes BIGINT;
+       ALTER TABLE backup_state ADD COLUMN IF NOT EXISTS free_bytes BIGINT"
+  sql "INSERT INTO backup_state (state, total_bytes, free_bytes) VALUES ('$1', $total, $free)
+       ON CONFLICT (one) DO UPDATE SET state = excluded.state, at = now(), total_bytes = excluded.total_bytes, free_bytes = excluded.free_bytes
+       WHERE backup_state.state <> excluded.state OR backup_state.at < now() - interval '1 hour'
+         OR backup_state.total_bytes IS DISTINCT FROM excluded.total_bytes
+         OR abs(backup_state.free_bytes - excluded.free_bytes) > excluded.total_bytes / 100"
 }
 
 # finish <file>: the file is there under its name only when it is whole.
@@ -178,24 +188,45 @@ due() {
   [ $(($(date +%s) - $(stat -c %Y /backups/last-base))) -ge "$every" ]
 }
 
-drop() {
-  rm "$1"
-  [ -z "$ours" ] || rclone deletefile --quiet "$remote/${1#/backups/}" || true
+# unneeded <first log file of a kept base backup>...: of the names of log
+# files that come in, those that no kept base backup needs. One needs what is
+# on its own timeline or a later one, from its position on. The position alone
+# does not tell: a database restored to a time goes on at a lower one.
+unneeded() {
+  local f n first
+  while read -r f; do
+    n="${f%.zst.age}"
+    [[ "$n" =~ ^[0-9A-F]{24}$ ]] || continue # histories stay
+    for first in "$@"; do
+      if [[ ! "${n:0:8}" < "${first:0:8}" && ! "${n:8}" < "${first:8}" ]]; then continue 2; fi
+    done
+    echo "$f"
+  done
 }
 
 # Old base backups go, and the log that only they needed.
 prune() {
-  local old oldest f n
-  mapfile -t old < <(find "$base" -name '*.age' | sort -r | tail -n +$((keep + 1)))
-  [ ${#old[@]} -gt 0 ] || return 0
-  for f in "${old[@]}"; do drop "$f"; done
-  oldest="$(find "$base" -name '*.age' | sort | head -1)"
-  oldest="${oldest##*_}" oldest="${oldest%%.*}"
-  for f in "$wal"/*.age; do
-    n="$(basename "$f" .zst.age)"
-    # The position in the log, without the timeline; histories stay.
-    if [[ "$n" =~ ^[0-9A-F]{24}$ && "${n:8}" < "${oldest:8}" ]]; then drop "$f"; fi
-  done
+  local kept oldest first list f
+  mapfile -t kept < <(find "$base" -name '*.age' -printf '%f\n' | sort -r)
+  [ ${#kept[@]} -ge "$keep" ] || return 0
+  printf '%s\n' "${kept[@]:keep}" | sed '/^$/d' | (cd "$base" && xargs -r rm)
+  kept=("${kept[@]:0:keep}")
+  oldest="${kept[keep - 1]}"
+  first=("${kept[@]##*_}") first=("${first[@]%%.*}")
+  find "$wal" -name '*.age' -printf '%f\n' | unneeded "${first[@]}" | (cd "$wal" && xargs -r rm)
+  # The second place by its own list, so that what could not be deleted there
+  # goes the next time. Only while its backups are those of this database.
+  [ -n "$ours" ] || return 0
+  list="$(
+    listing base | grep '\.tar\.zst\.age$' | while read -r f; do
+      if [[ "$f" < "$oldest" ]]; then echo "base/$f"; fi
+    done
+    listing wal | unneeded "${first[@]}" | sed 's|^|wal/|'
+  )" || true
+  [ -n "$list" ] || return 0
+  # One line of the many that it says.
+  rclone delete --quiet --files-from <(echo "$list") "$remote" 2>&1 | tail -1 ||
+    say "old backups could not be deleted at the second place; the next daily backup tries again"
 }
 
 # -- the restore test -----------------------------------------------------------

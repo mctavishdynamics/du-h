@@ -18,7 +18,7 @@ What the service measures and logs, and what it never records, so an administrat
 - Work in the background that breaks is logged and starts again. When it shows no sign of life for an hour, the health of the deployment fails and the owner is told.
 - The public health route answers from what the service noted before and asks no storage. It tells a stranger only whether the database, the main storage and the copies are well. Names of targets are for the operator on the server itself.
 - The operator can send a test message. It needs neither the database nor a storage.
-- The backups, the containers and the server itself are watched from outside the service. The silence of the server is a message too.
+- The backups, the containers and the server itself are watched from outside the service. The silence of the server is a message too: at a second address that the operator sets, the service gives a sign of life every five minutes while the database takes changes and the main storage answers. Who watches that address tells the owner when the signs stop. This address is a secret like the first one.
 
 ## Redaction
 

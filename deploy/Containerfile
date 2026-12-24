@@ -5,7 +5,7 @@
 #
 # The base images are named by their content, so a build gives the same
 # system each time. A new one renews every step below it, also the packages.
-# Images as of 2026-12-23; `cargo xtask update-images` looks for newer ones.
+# Images as of 2026-12-24; `cargo xtask update-images` looks for newer ones.
 
 FROM docker.io/library/rust:1.100.1-bookworm@sha256:ee8a3230f0354f37138a93947f3e75893448215e160623e125340aa2da114b1d AS rust
 # The toolchain of this image, whatever rust-toolchain.toml would fetch.
@@ -27,12 +27,15 @@ COPY --from=about /about/bin/cargo-about /usr/local/bin/
 #
 # Libraries stay compiled between builds. The own crates are always compiled
 # again: Cargo compares times, and the files of an older commit look old.
+#
+# The commit of these files, which the service names when it is asked.
+ARG DRIVE_COMMIT=
 RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,target=/src/target,sharing=locked \
     mkdir -p crates/drive-daemon/src/bin crates/xtask/src /out \
  && echo 'fn main() {}' | tee crates/drive-daemon/src/bin/drive.rs >crates/xtask/src/main.rs \
  && find crates -type f -exec touch {} + \
- && cargo build --release --locked -p drive-service -p drive-recover \
+ && DRIVE_COMMIT="$DRIVE_COMMIT" cargo build --release --locked -p drive-service -p drive-recover \
  && cargo build --release --locked -p drive-web --target wasm32-unknown-unknown \
  && cp target/release/drive-service target/release/drive-recover target/wasm32-unknown-unknown/release/drive_web.wasm /out/ \
  && cargo fetch --locked \

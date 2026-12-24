@@ -1,13 +1,22 @@
-//! The base images of the containers. Each Containerfile names them by their
-//! content, so that a build is repeatable and an update is a commit.
+//! The images of others, which the drive's own start from or run beside. Each
+//! file names them by their content, so that a build is repeatable, every
+//! server runs the same, and an update is a commit.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
 use std::process::Command;
 
 use crate::deploy::output;
 
-pub const FILES: [&str; 2] = ["deploy/Containerfile", "deploy/backup/Containerfile"];
+pub const FILES: [&str; 5] = [
+    "deploy/Containerfile",
+    "deploy/backup/Containerfile",
+    "deploy/compose.yaml",
+    "deploy/shared/compose.yaml",
+    "deploy/try/compose.yaml",
+];
 
 /// The words before the date in each file.
 const DATE: &str = "# Images as of ";
@@ -15,29 +24,47 @@ const DATE: &str = "# Images as of ";
 /// After this many days without an update, a deploy says so.
 const OLD_DAYS: u64 = 30;
 
-/// Looks up what each name means today and writes it into the files.
+/// Looks up what each name means today and writes it into the files. Each
+/// name is asked for once, since registries count questions, and no file
+/// changes before all are answered.
 pub fn update(root: &Path) -> Result<(), String> {
     let today = output(Command::new("date").args(["-u", "+%F"]))?;
+    let known = RefCell::new(HashMap::<String, String>::new());
+    let look_up = |name: &str| {
+        if let Some(digest) = known.borrow().get(name) {
+            return Ok(digest.clone());
+        }
+        let digest = output(Command::new("docker").args([
+            "buildx",
+            "imagetools",
+            "inspect",
+            "--format",
+            "{{.Manifest.Digest}}",
+            name,
+        ]))?;
+        known.borrow_mut().insert(name.into(), digest.clone());
+        Ok(digest)
+    };
+    let mut files = Vec::new();
     for file in FILES {
         let path = root.join(file);
         let text = fs::read_to_string(&path).map_err(|e| format!("{file}: {e}"))?;
-        let new = rewrite(&text, &today, |name| {
-            output(Command::new("docker").args([
-                "buildx",
-                "imagetools",
-                "inspect",
-                "--format",
-                "{{.Manifest.Digest}}",
-                name,
-            ]))
-        })?;
+        let new = rewrite(&text, &today, look_up)?;
+        files.push((file, path, text, new));
+    }
+    for (file, path, text, new) in files {
         fs::write(&path, &new).map_err(|e| format!("{file}: {e}"))?;
         for (old, new) in bases(&text).zip(bases(&new)) {
             let state = if old == new { "as before" } else { "NEW" };
             println!("{state:9}  {file}: {new}");
         }
     }
-    println!("\nTry the images, such as with deploy/try.sh and deploy/backup/test.sh, and commit.");
+    println!(
+        "\nTry the images with `cargo xtask test-deploy`, deploy/backup/test.sh and\n\
+         deploy/shared/test.sh, and commit. The next deploy brings them to the server.\n\
+         A new major version has a name of its own: Pocket ID, Dex and Caddy are changed by\n\
+         hand in the files, PostgreSQL as deploy/README.md says."
+    );
     Ok(())
 }
 
@@ -59,16 +86,21 @@ pub fn age_note(root: &Path) -> Option<String> {
         .max()?;
     (days > OLD_DAYS).then(|| {
         format!(
-            "Note: the base images are {days} days old and miss security updates since then.\n\
+            "Note: the images of the containers are {days} days old and miss security updates since then.\n\
              Run `cargo xtask update-images`, commit, and deploy again."
         )
     })
 }
 
-/// The base images that are not another stage of the same file.
-fn bases(text: &str) -> impl Iterator<Item = &str> {
+/// The images of others that a Containerfile starts from or a Compose file
+/// runs. Those of the drive itself and stages of the same file have no
+/// registry in their name.
+pub fn bases(text: &str) -> impl Iterator<Item = &str> {
     text.lines()
-        .filter_map(|l| l.strip_prefix("FROM "))
+        .filter_map(|l| {
+            l.strip_prefix("FROM ")
+                .or_else(|| l.trim_start().strip_prefix("image: "))
+        })
         .filter_map(|l| l.split(' ').next())
         .filter(|image| image.contains('/'))
 }
@@ -108,9 +140,9 @@ mod tests {
 
     #[test]
     fn an_update_changes_the_digests_and_the_date_only() {
-        let text = "# Images as of 2026-01-02; more\nFROM docker.io/library/a:1 AS a\nRUN x\nFROM a AS b\nFROM ghcr.io/c:2@sha256:00\n";
+        let text = "# Images as of 2026-01-02; more\nFROM docker.io/library/a:1 AS a\nRUN x\nFROM a AS b\nFROM ghcr.io/c:2@sha256:00\n    image: x.io/d:3\n    image: own:${V}\n";
         let new = rewrite(text, "2027-03-04", |n| Ok(format!("sha256:{}", n.len()))).unwrap();
-        assert_eq!(new, "# Images as of 2027-03-04; more\nFROM docker.io/library/a:1@sha256:21 AS a\nRUN x\nFROM a AS b\nFROM ghcr.io/c:2@sha256:11\n");
+        assert_eq!(new, "# Images as of 2027-03-04; more\nFROM docker.io/library/a:1@sha256:21 AS a\nRUN x\nFROM a AS b\nFROM ghcr.io/c:2@sha256:11\n    image: x.io/d:3@sha256:8\n    image: own:${V}\n");
         assert!(rewrite(text, "2027-03-04", |_| Ok(String::new())).is_err());
     }
 
@@ -124,7 +156,34 @@ mod tests {
                 let (_, digest) = image.split_once("@sha256:").expect(image);
                 assert_eq!(digest.len(), 64, "{file}: {image}");
             }
+            // An image without a registry in its name is one of the drive.
+            for l in text.lines() {
+                if let Some(image) = l.trim_start().strip_prefix("image: ") {
+                    assert!(
+                        image.contains("@sha256:") || image.starts_with("drive-"),
+                        "{file}: {image}"
+                    );
+                }
+            }
         }
+    }
+
+    /// The physical backups and the database belong to one version, with one
+    /// C library.
+    #[test]
+    fn every_postgresql_is_the_same() {
+        let mut all = Vec::new();
+        for file in FILES {
+            let text = fs::read_to_string(root().join(file)).unwrap();
+            all.extend(
+                bases(&text)
+                    .filter(|i| i.contains("/postgres:"))
+                    .map(String::from),
+            );
+        }
+        assert_eq!(all.len(), 3, "{all:?}");
+        assert!(all.iter().all(|i| *i == all[0]), "{all:?}");
+        assert!(all[0].contains("-trixie@"), "{all:?}");
     }
 
     #[test]

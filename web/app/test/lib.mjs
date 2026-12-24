@@ -192,7 +192,8 @@ export async function unlock(p, pass = PASS) {
   await field(p, "Unlock passphrase", pass);
   await press(p, "Unlock");
   // A kit that was never saved is offered once more.
-  await p.waitForFunction(() => document.querySelector(".frame") || document.body.innerText.includes("Later"));
+  // Making the key from the passphrase is slow by design, more so on a busy computer.
+  await p.waitForFunction(() => document.querySelector(".frame") || document.body.innerText.includes("Later"), { timeout: 60000 });
   if (!(await p.$(".frame"))) await press(p, "Later");
   await p.waitForSelector(".frame");
 }
