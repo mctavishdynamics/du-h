@@ -5,11 +5,13 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"strings"
 
 	"filippo.io/age"
+	"golang.org/x/term"
 	"lukechampine.com/blake3"
 
 	"du-h/readers/go/internal/wire"
@@ -64,19 +66,19 @@ func LoadKit(path, passphrasePath string) (*Kit, error) {
 	switch protection {
 	case 0:
 	case 1:
-		if passphrasePath == "" {
-			return nil, Fail(Usage, "the kit is protected by a passphrase; give --passphrase-file")
-		}
-		pp, err := os.ReadFile(passphrasePath)
+		pass, err := readPassphrase(passphrasePath)
 		if err != nil {
-			return nil, Fail(Usage, "cannot read the passphrase file: %v", err)
+			return nil, err
 		}
-		pass := strings.TrimSuffix(strings.TrimSuffix(string(pp), "\n"), "\r")
 		id, err := age.NewScryptIdentity(pass)
 		if err != nil {
 			return nil, Fail(WrongKey, "the passphrase cannot be used: %v", err)
 		}
 		r, err := age.Decrypt(bytes.NewReader(body), id)
+		var no *age.NoIdentityMatchError
+		if err != nil && !errors.As(err, &no) {
+			return nil, Fail(Unsupported, "the passphrase was not tried: %v", err)
+		}
 		if err != nil {
 			return nil, Fail(WrongKey, "the passphrase does not open the kit")
 		}
@@ -88,6 +90,29 @@ func LoadKit(path, passphrasePath string) (*Kit, error) {
 		return nil, Fail(Unsupported, "the kit uses protection %d, which this reader does not know", protection)
 	}
 	return parseKitBody(body)
+}
+
+// readPassphrase takes the first line of the file, or asks on the terminal.
+func readPassphrase(path string) (string, error) {
+	if path == "" {
+		in := int(os.Stdin.Fd())
+		if !term.IsTerminal(in) {
+			return "", Fail(Usage, "the kit is protected by a passphrase; give --passphrase-file")
+		}
+		fmt.Fprint(os.Stderr, "Passphrase of the recovery kit: ")
+		line, err := term.ReadPassword(in)
+		fmt.Fprintln(os.Stderr)
+		if err != nil {
+			return "", Fail(Usage, "cannot read the passphrase: %v", err)
+		}
+		return string(line), nil
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return "", Fail(Usage, "cannot read the passphrase file: %v", err)
+	}
+	line, _, _ := strings.Cut(string(raw), "\n")
+	return strings.TrimSuffix(line, "\r"), nil
 }
 
 func parseKitBody(b []byte) (*Kit, error) {

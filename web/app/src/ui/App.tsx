@@ -5,10 +5,10 @@ import { Files } from "./Files";
 import { Launch } from "./Launch";
 import { Devices, Settings, Storage, Transfers, Trash } from "./Pages";
 import { Asks } from "./intake";
-import { Icon } from "./parts";
+import { Icon, IconButton } from "./parts";
 import {
-  active, announced, core, coverage, epoch, expired, folderId, gathering, go, interrupted, jobs, leave, limit, lock, offline, openFolder, phase, refresh,
-  refreshedAt, security, signIn, slow, start, title, toast, setToast, vault, view, type View,
+  active, announced, asks, core, coverage, epoch, expired, folderId, gathering, go, interrupted, jobs, leave, limit, lock, offline, openFolder, messages, phase, refresh,
+  refreshedAt, security, signInAgain, slow, start, title, unsay, vault, view, type Message, type View,
 } from "./store";
 import { plural, size, time } from "./format";
 
@@ -38,14 +38,14 @@ function Tree(p: { onGo: () => void }) {
   const Branch = (b: { parent: string; depth: number }) => (
     <For each={kids().get(b.parent)}>
       {(d) => (
-        <li role="none">
+        <li>
           <div class="nav" style={{ "--depth": String(b.depth) }} aria-current={view() === "files" && folderId() === d.id ? "page" : undefined}>
             <Show when={kids().has(d.id)} fallback={<span class="twist" />}>
               <button class="twist" aria-expanded={open().has(d.id)} aria-label={`Folders in ${d.name}`} onClick={() => flip(d.id)}>
                 <Icon name="right" />
               </button>
             </Show>
-            <button class="nav grow cut" onClick={() => (void openFolder(d.id), p.onGo())}>
+            <button class="nav grow cut" title={d.name} onClick={() => (void openFolder(d.id), p.onGo())}>
               <Icon name="folder" />
               <span class="cut">{d.name}</span>
             </button>
@@ -82,7 +82,7 @@ function Sidebar(p: { open: boolean; onGo: () => void }) {
     <nav class={`sidebar ${p.open ? "open" : ""}`} aria-label="Vault">
       <button class="nav vault" aria-current={view() === "files" && folderId() === vault()!.root ? "page" : undefined} onClick={() => (void openFolder(vault()!.root), p.onGo())}>
         <Icon name="vault" />
-        <span class="cut">{title()}</span>
+        <span class="cut" title={title()}>{title()}</span>
       </button>
       <Show when={vault()!.owner && vault()!.recovery !== "recovery-ready"}>
         <button class="nav stalled" onClick={() => to("settings")}>
@@ -93,6 +93,7 @@ function Sidebar(p: { open: boolean; onGo: () => void }) {
       <div class="tree">
         <Tree onGo={p.onGo} />
       </div>
+      <Item view="recent" icon="recent" label="Recent" />
       <Item
         view="transfers"
         icon="transfers"
@@ -104,7 +105,7 @@ function Sidebar(p: { open: boolean; onGo: () => void }) {
       <Show when={vault()!.owner}>
         <Item view="storage" icon="storage" label="Storage and copies" />
       </Show>
-      <Item view="devices" icon="devices" label="Devices" />
+      <Item view="devices" icon="devices" label="Devices" count={asks().length ? `${asks().length} waiting` : ""} />
       <Item view="settings" icon="settings" label="Settings" />
       <button class="nav" onClick={() => leave(lock)}>
         <Icon name="lock" />
@@ -131,10 +132,17 @@ function Banners() {
       <Show when={expired()}>
         <div class="banner">
           <Icon name="warn" />
-          <span class="grow">The account session ended. The vault stays unlocked until you leave this page.</span>
-          <button class="btn" onClick={() => void signIn()}>
+          <span class="grow">The account session ended. Sign in again in a new tab; the vault stays open here, and uploads go on after it.</span>
+          <button class="btn" onClick={signInAgain}>
             Sign in again
           </button>
+        </div>
+      </Show>
+      <Show when={asks().length && view() !== "devices"}>
+        <div class="banner" role="status">
+          <Icon name="devices" />
+          <span class="grow">{asks().length === 1 ? "A new device asks" : `${asks().length} new devices ask`} to open this vault. If you did not start this, reject it.</span>
+          <button class="btn" onClick={() => go("devices")}>Show the request</button>
         </div>
       </Show>
       <Show when={offline() && !expired()}>
@@ -240,6 +248,9 @@ function Frame() {
           <Match when={view() === "files"}>
             <Files onMenu={() => setOpen((o) => !o)} />
           </Match>
+          <Match when={view() === "recent"}>
+            <Files recent onMenu={() => setOpen((o) => !o)} />
+          </Match>
           <Match when={view() === "transfers"}>
             <Transfers onMenu={() => setOpen((o) => !o)} />
           </Match>
@@ -277,8 +288,48 @@ function Broken(p: { error: unknown }) {
   );
 }
 
+/** One message. Its time stops while the pointer or the focus is on it. */
+function Note(p: { m: Message }) {
+  let left = p.m.error ? Infinity : p.m.undo ? 8000 : 5000;
+  let from = 0;
+  let timer = 0;
+  const run = () => {
+    from = performance.now();
+    if (left < Infinity) timer = window.setTimeout(() => unsay(p.m.id), left);
+  };
+  const hold = () => {
+    clearTimeout(timer);
+    left = Math.max(1500, left - (performance.now() - from));
+  };
+  onMount(run);
+  onCleanup(() => clearTimeout(timer));
+  return (
+    <div class="toast" classList={{ bad: p.m.error }} onPointerEnter={hold} onPointerLeave={run} onFocusIn={hold} onFocusOut={run}>
+      <span class="grow">{p.m.text}</span>
+      <Show when={p.m.undo}>
+        <button class="btn" onClick={() => (unsay(p.m.id), p.m.undo!())}>Undo</button>
+      </Show>
+      <Show when={p.m.error}>
+        <IconButton icon="close" label="Close the message" onClick={() => unsay(p.m.id)} />
+      </Show>
+    </div>
+  );
+}
+
+/** Screen readers hear a change of a region that was there before. */
+function Messages() {
+  const last = (error: boolean) => messages().filter((m) => !!m.error === error).at(-1)?.text ?? "";
+  return (
+    <>
+      <div class="sr" role="status">{last(false)}</div>
+      <div class="sr" role="alert">{last(true)}</div>
+      <div class="toasts"><For each={messages()}>{(m) => <Note m={m} />}</For></div>
+    </>
+  );
+}
+
 const TITLES: Record<View, string> = {
-  files: "Files", transfers: "Transfers", trash: "Trash", devices: "Devices", storage: "Storage and copies", settings: "Settings",
+  files: "Files", recent: "Recent", transfers: "Transfers", trash: "Trash", devices: "Devices", storage: "Storage and copies", settings: "Settings",
 };
 
 export function App() {
@@ -294,25 +345,7 @@ export function App() {
         </Show>
       </ErrorBoundary>
       <div class="sr" aria-live="polite">{announced()}</div>
-      <Show when={toast()}>
-        {(t) => (
-          <div class="toast" role="status">
-            <span class="grow">{t().text}</span>
-            <Show when={t().undo}>
-              <button
-                class="btn"
-                onClick={() => {
-                  const undo = t().undo!;
-                  setToast(null);
-                  undo();
-                }}
-              >
-                Undo
-              </button>
-            </Show>
-          </div>
-        )}
-      </Show>
+      <Messages />
     </>
   );
 }

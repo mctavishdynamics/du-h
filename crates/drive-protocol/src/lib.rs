@@ -74,6 +74,22 @@ pub struct CreateVault {
     pub first_revision: Vec<u8>,
 }
 
+/// Where one storage target is. It never holds a credential.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StorageLocation {
+    /// `local` or `s3`, as the storage roots of a revision name it.
+    pub kind: String,
+    /// The location hint of the archive format, section 12.
+    pub location: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Storage {
+    pub targets: Vec<StorageLocation>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CreatedVault {

@@ -1,0 +1,32 @@
+fixed F1-09 bd20710 browser_core: purge, planCleanup, clock past the grace, objects gone from both targets; web_flows change.mjs: Clean up with confirmation, plan shows, Cancel
+fixed F7-05 bd20710 web_flows transfers.mjs: all interrupted uploads (5 or more) resumed with one choice of files
+fixed F7-15 bd20710 web_flows take.mjs: reload(true) leaves the page without a controller (checked), big.bin then goes through /_stream/
+fixed F7-19 bd20710 already fixed; proof added: web_flows browse.mjs, hint and class target in a list of 200 scrolled to the middle
+fixed F7-20 bd20710 browser_core newFolders is one revision; browse.mjs: 111 folders of a drop add one revision, tray after about 10 ms
+fixed F7-23 bd20710 browse.mjs: Show in folder selects the item
+fixed F7-24 bd20710 browser_core: 1200 matches counted, 1000 returned; browse.mjs: the sentence with 1005 matches
+fixed F7-25 bd20710 browse.mjs: results sorted by size, both ways
+fixed F7-26 bd20710 browse.mjs: a query typed letter by letter has sizes for every result; facts are stored by the version that the core returns
+fixed F7-29 bd20710 browser_core moveItem keepBoth; change.mjs: two files, one name taken, Keep both, one revision
+fixed F7-30 bd20710 browser_core untrashItem keepBoth; change.mjs: restore asks, Keep both gives again (2).txt
+fixed F7-31 bd20710 browse.mjs: corner pixel of a transparent PNG is white; drive-writer previews: a version 1 picture shows, is marked to be made again, version 2 wins (the remake in the browser itself has no test)
+fixed F7-33 bd20710 browse.mjs: viewer opens by click and Space, arrows, Escape and Back
+fixed F7-34 bd20710 browse.mjs: .md with a script tag as text, binary .txt refused, first MiB of a large file
+fixed F7-35 bd20710 take.mjs: nested and empty folder plus a file in one ZIP, read by Python zipfile (every checksum) and by bsdtar when installed, bytes equal; a damaged object fails visibly (unzip is not installed)
+fixed F7-36 bd20710 web_flows touch.mjs: two files selected with taps and trashed; Back ends the selection
+fixed F7-37 bd20710 change.mjs: slow.bin in its folder with a percentage under a speed limit
+fixed F7-39 bd20710 change.mjs: 100 small files are 6 or 7 revisions
+fixed F7-43 bd20710 web_flows session.mjs with a moved clock: no lock during an upload, lock after it, Never does not lock
+fixed F7-47 bd20710 session.mjs: session ended during an upload, sign-in in a new tab, upload complete without unlocking
+fixed F7-51 bd20710 browse.mjs: panel heading has the whole name, the row ends in its last letters and .pdf
+fixed F7-52 bd20710 browse.mjs: marks lie below the name; looked at in a picture
+fixed F7-53 bd20710 browse.mjs: eight levels deep the open folder is whole at 1280 and 390 px
+fixed F7-54 bd20710 browse.mjs at 162.5 %: no cell but names is cut, no tool lies outside the window
+fixed F7-55 bd20710 browse.mjs: axe-core finds nothing in an empty folder, the list and the grid (label-content-name-mismatch is off: the spec starts a row name with its worst mark)
+fixed F7-56 bd20710 change.mjs: two deletes both undone; session.mjs: an error is there after 10 s, in role=alert
+fixed F7-57 bd20710 session.mjs: the first of two files fails last and is announced
+fixed F7-58 bd20710 session.mjs: count and banner within 35 s while Files shows
+fixed F7-62 bd20710 change.mjs: the section shows with a pending plan and is gone after Cancel
+fixed F7-64 bd20710 browse.mjs: check box limits matches to the folder; browser_core search under a folder
+fixed F7-66 bd20710 browse.mjs: 200 rows, scrolled, Transfers and Back, same place; sort order in localStorage without a test
+fixed F7-40 bd20710 change.mjs: 3000 transfers open with 2880 elements in 132 ms (301 and 381 ms in two earlier runs at a machine load near 19; the test allows 1000 ms)

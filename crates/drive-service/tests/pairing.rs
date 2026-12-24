@@ -587,7 +587,8 @@ fn a_new_recovery_key_replaces_a_lost_kit_through_the_service() {
 }
 
 /// The answer to a revocation gets lost while the database stores it. The
-/// device is refused all the same.
+/// device is refused all the same, and the owner device finds out by itself
+/// that the revocation arrived.
 #[test]
 fn a_revocation_whose_client_left_still_counts() {
     let Some(w) = World::new() else {
@@ -607,7 +608,7 @@ fn a_revocation_whose_client_left_still_counts() {
 
     slow_commits(&w);
     let mut leaving = session_at(&w, &owner, &leaving_client(&w, "/commits "));
-    leaving.revoke_device(keys.device_id).unwrap_err();
+    assert_eq!(leaving.revoke_device(keys.device_id).unwrap(), 1);
     // The database is still at work; this request waits for it.
     for _ in 0..2 {
         let refused = as_device(&w, &keys).send::<wire::Head>(

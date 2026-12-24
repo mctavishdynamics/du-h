@@ -6,6 +6,9 @@ export anchor ImagePreviews:
         The encrypted placeholders, thumbnails and large previews that make
         folders of images fast without reading originals.
     rules:
+        - Transparent parts of an image are white in its previews. The first
+            version of the recipe made them black; such a preview still shows,
+            and a client that may derive makes it again when it is looked at.
         - Each image gets a compact placeholder, a grid thumbnail and a large
             preview at the sizes of @{MediaDefaults}, as @{MediaSidecar}
             records.

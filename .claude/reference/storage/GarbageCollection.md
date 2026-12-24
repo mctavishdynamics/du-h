@@ -13,6 +13,7 @@ current head, executed by a restricted identity after a grace period, and stoppe
 ## Plan
 
 - An owner device with manage, as [Grants](../keys/Grants.md#grants) defines, computes the objects that no retained revision, snapshot, pin or share needs at a committed revision, and signs a deletion plan that names that revision and each exact replica locator.
+- An owner device plans a cleanup when the owner asks for it, after it showed how much that would free, and by itself at most once a day while it is open. The browser and the desktop use the same plan. Objects that a waiting or finished plan names are not planned again.
 - A worker with only derive or verify can never sign a plan.
 - Every plan runs first as a dry run that reports what it would delete.
 - In v1 a plan names the objects that only purged versions use. Trash expiry first purges what has been in trash longer than the trash days, in a signed revision, so that a plan never names an object of a node that can still be restored.

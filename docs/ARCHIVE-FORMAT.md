@@ -1,14 +1,20 @@
-# Archive format, version 1 (candidate)
+# Archive format, version 1
 
 This document is the published form of the archive format. It is the contract between
 every writer and every reader. An independent reader must be implementable from this
 document and the fixtures in `fixtures/` alone, without the Rust code.
 
-**Status: open qualification.** The container, the signature encoding and the field
-encoding below are the candidates of `FormatQualification`. They freeze only after
-its gates pass and a written decision names the evidence. Until then, no data that
-people cannot replace may depend on them. The protocol has not had its external
-review.
+**Status: version 1 is frozen for reading since 2026-12-24.** Real archives depend on
+it. Everything written so far is version 1. Every later reader reads it, whatever it
+was written by. Version 1 grows only by optional fields without the critical flag,
+which older readers ignore; any other change is version 2, beside version 1. The files
+in `fixtures/` that `fixtures/frozen.txt` lists never change, and every reader must
+read them with the same outcome.
+
+**The external review of the protocol has not been done.** It is an open gate, as is
+the written assessment of the libraries. Keep a second copy, made without this
+software, of files that you cannot replace. `FormatQualification` holds the evidence
+of each gate.
 
 ## 1. Primitives
 
@@ -120,7 +126,7 @@ value   length bytes
 - Tag numbers strictly ascend. A repeated or descending tag number is malformed.
   So each body has exactly one encoding.
 - A field with the critical flag whose tag number the reader does not know makes
-  the record *unsupported*. An unknown field without the flag is ignored; it stays in
+  the record *unsupported*, when its first signature verifies; else it is damaged. An unknown field without the flag is ignored; it stays in
   the signed bytes.
 - Version 1 writers set the critical flag on every field that they write.
 - A field that this document marks *optional* may be absent.
@@ -351,9 +357,19 @@ breaks a rule and was skipped`). They do not change the exit code.
    When two owner devices removed each other, neither can give up the other branch: a
    third owner device can, or the owner names a branch.
    When no source holds the abandoned branch, no reader can tell what it said; a client
-   compares the continuation with the removals that it verified before. One remaining head is the history. Several remaining heads are a
-   **fork**: a reader stops and reports every branch, unless the owner names one.
-   A reader never picks a branch by length or object time.
+   compares the continuation with the removals that it verified before. One remaining
+   head is the history. Several remaining heads are a **fork**: a reader stops and
+   reports every branch, unless the owner names one. A reader never picks a branch by
+   length or object time.
+
+   Three of these rules are stricter since 2026-12-24: which continuation counts, that
+   an access epoch goes up by one at most, and that only an owner device starts one or
+   writes catalog key envelopes. They change what a reader makes of forged histories
+   only. No writer before that date published a continuation, a second access epoch or
+   a catalog key envelope after revision 1, so every archive from before reads as it
+   did. A writer since then follows the rules, and what an owner device decided before
+   it was removed itself still counts. The fixtures `continuation-*`, `epoch-*`,
+   `catalog-key-by-contributor` and `snapshot-start-false-epoch` hold both sides.
 5. A record that names a revision number above the highest verified branch head is a
    **gap**: missing revision. This holds for every revision record of the vault whose
    fields decode, also when its signature does not verify.
@@ -415,8 +431,12 @@ A reader rejects a manifest when:
 - the window index length is not 32 × ceil(size / window size).
 
 A manifest is valid only when its signer held a contribute grant at the revision that
-committed it (the revision whose operation created the version). The manifest becomes
-part of history only through a revision that binds its digest.
+committed it (the revision whose operation created the version), when it names the
+version id of that operation, and when its scope is the vault scope. A manifest that
+breaks one of these rules is damaged. The manifest becomes part of history only
+through a revision that binds its digest. When no record has that digest but another
+manifest record that can be decoded names the version, the manifest is damaged; else it
+is a missing object.
 
 ## 9. Data segment (type 2)
 
@@ -452,7 +472,9 @@ digest names, and passes over the others.
 
 1 vault id (id), 2 revision number (u64), 3 revision digest (digest), 4 time, Unix
 seconds (u64), 5 signer device (id). The first signature is by an owner device: a
-device whose grant holds manage. Each further signature is a cosignature over the
+device whose grant held manage at the revision that the checkpoint names and at its
+time. For a number above the verified head, the grants at the head decide, with that
+number: a grant revoked at or before the head no longer counts. Each further signature is a cosignature over the
 same message by a witness key that a signed revision pinned. A checkpoint with at
 least t valid cosignatures supports the claim *verified current as of revision R,
 cosigned by k of n at time T*. Fewer show freshness as unverified. A checkpoint
@@ -471,6 +493,9 @@ payload     plain: the kit body; passphrase: age scrypt ciphertext of the kit bo
 checksum    the first 16 bytes of BLAKE3(protection || payload)
 ```
 
+A writer uses at most 2^22 as the scrypt work. A reader does that much on every
+computer, and calls more an unsupported format, never a wrong passphrase.
+
 A checksum mismatch means a damaged or mistyped kit and must say so. Kit body:
 
 | Tag | Field | Form |
@@ -481,9 +506,19 @@ A checksum mismatch means a damaged or mistyped kit and must say so. Kit body:
 | 4 | recovery epoch that the kit opens | u64 |
 | 5 | recovery identity, text form | bytes |
 | 6 | archive format versions that the kit was made for, each 8 bytes big-endian | list |
-| 7 | location hints, never credentials | list of text |
+| 7 | location hints, never credentials (below) | list of text |
 | 8 | creation time, Unix seconds | u64 |
 | 9 | the complete bootstrap record of the vault, *optional*, without the critical flag | bytes |
+
+A location hint of an S3 bucket is `s3://<bucket>/<prefix> at <endpoint>, region
+<region>`; the part from ` at ` on may be absent. Every other hint is a folder. The
+readable header repeats the hints under `Where the files are`, also when a
+passphrase protects the key block. Control characters in a hint are escaped there,
+and a hint never writes a line that looks like the begin line. Kits from before
+2026-12-24 may name the address of the service instead. A reader lists the hints of
+the kit in `inspect`, and when no source gives the vault, on lines `location in the
+kit: <hint>`, and says that they can be out of date. `inspect` also lists the storage
+roots of the catalog (section 6.4).
 
 Field 9 came later. Older kits do not have it and stay valid, and older readers
 ignore it (section 4). A reader uses it when no source holds a bootstrap that
@@ -618,6 +653,7 @@ conventions are part of conformance.
   nothing is read or written: the outcome is a missing revision (21) when a record or
   the given checkpoint names a number of n or more, else usage (2). The message names
   the highest available revision.
+- `--from-snapshot <n>` starts at a snapshot (section 17.1).
 - A selection that names nothing (`--path`, `--version`) is usage (2) and creates
   nothing in the output.
 - A restore without the trash says how many items it left there. The exit code stays.
@@ -628,8 +664,9 @@ conventions are part of conformance.
 - `--checkpoint <file>` names a saved head checkpoint (section 11). The owner asked
   for this check, so its failure is an outcome: damaged ciphertext when the
   checkpoint does not verify or is not by an owner device, conflicting histories when
-  it names another vault. Checkpoints that a reader finds in the archive are only
-  mentioned.
+  it names another vault. A reader checks the checkpoints in the archive the same
+  way, but ignores those that do not verify, are not by an owner device or name
+  another vault. The others count: one above the head is a missing revision.
 - The name key version names Unicode 16.0.0. NFC is stable, so the NFC tables of a
   later Unicode version give the same result for every character assigned in 16.0.0.
   Case folding uses the simple (C and S) mappings of CaseFolding.txt of 16.0.0
@@ -642,8 +679,9 @@ A snapshot is an encrypted image of the whole namespace at one revision of the
 history, signed by an owner device, so that a later reader could start from it
 instead of replaying every revision. Version 1 prunes no history, so a reader
 always has the revisions that a snapshot reproduces: it verifies the snapshot
-against its own replay and reports the result. A snapshot never changes what a
-reader restores, and a snapshot that fails verification changes no exit code.
+against its own replay and reports the result. A snapshot changes what a reader
+restores only when the owner asks for it (section 17.1), and one that fails
+verification changes no exit code.
 
 Public part:
 
@@ -659,8 +697,10 @@ Public part:
 | 8 | authority: every authority entry of revisions 1 to N, in history order; each a body of 1 revision number (u64) and 2 the authority entry (body, section 6.1) | list of body |
 | 9 | manifest digests of every version in the image, in ascending byte order, without repeats | list of digest |
 | 10 | encrypted image: age ciphertext of the image body for the catalog key of (scope, access epoch) | bytes |
+| 11 | envelope of that catalog key for the recovery recipient (envelope body, section 6.2), *optional*, without the critical flag | body |
 
-The one signature is by the signer device. The image body:
+Field 11 came later; older snapshots do not have it. The one signature is by the
+signer device. The image body:
 
 | Tag | Field | Form |
 | --- | --- | --- |
@@ -699,6 +739,46 @@ A reader verifies a snapshot in this order and reports the first failure:
 
 A snapshot that passes is reported as matching the replay. One that fails is
 reported with its step and ignored.
+
+### 17.1 Restore from a snapshot
+
+One lost revision makes every later one unreachable. `--from-snapshot <N>` then
+starts the history at the snapshot of revision N. A reader never does this by itself.
+When the history has no unresolved fork, it checks every snapshot whose revision is
+above the verified head, and names each usable one as a missing revision, with the
+words `--from-snapshot N`. A snapshot is usable when all of this holds:
+
+1. Field 1 is the vault and N is above the verified head. When the sources hold
+   revision records of the vault with number N whose signature verifies, one of them
+   has the digest of field 3.
+2. The entries of field 8 have ascending revision numbers from 1 to N (equal numbers
+   may follow each other). The first is a grant of revision 1, and its scope is the
+   vault scope and equals field 6. Starting from the initial authority of section 7,
+   which the kit authenticates, every entry applies under rule 3 of section 7. The
+   entries up to the verified head equal those of the verified history.
+3. The signature verifies, and the signer holds manage after these entries at
+   revision N and the time of field 5.
+4. A key opens field 10: the one in field 11, or one of (field 6, field 7) in a
+   catalog key envelope of any revision record or in a key envelope record. A wrong
+   key can only fail to decrypt.
+5. The image is well formed: exactly one root; every other node names a folder of the
+   image as its parent, without a cycle; node and version ids are unique; the current
+   version is one of the versions; revision numbers are 1 to N. Encoded again, it gives
+   the same bytes, and its manifest digests equal field 9. The original parent of a
+   node in trash may be absent from the image.
+
+The history then starts with revision N as the snapshot describes it, in the access
+epoch of field 7, and revisions after N continue from it under section 7. A manifest that a version of the image names
+is checked as always, with the authority at the revision that committed it; the expiry
+time of a grant is left out, because the time of that revision may be lost. The outcome
+always includes a missing revision (21) with the words `restored from the snapshot of
+revision N; history incomplete`. N at or below the verified head, N without any
+snapshot, and a history with an unresolved fork are usage (2). When no snapshot of revision N is usable, the outcome is
+damaged ciphertext (22), and usable ones with different images are conflicting
+histories (23); nothing is written then. `--revision` below N is usage (2).
+
+A snapshot proves what an owner device signed. When that device was removed after
+revision N, and the revision that says so is lost, no reader can tell.
 
 ## 18. Media sidecar (type 8)
 

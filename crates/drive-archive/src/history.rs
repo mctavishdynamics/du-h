@@ -8,7 +8,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::error::{ArchiveError, ErrorKind};
-use crate::model::{caps, AuthorityChange, Bootstrap, Grant, OpenedRevision};
+use crate::model::{caps, AuthorityChange, Bootstrap, Grant, OpenedRevision, SignedAuthority};
 use crate::{Digest, Id};
 
 /// A grant as the history recorded it.
@@ -104,8 +104,18 @@ impl AuthorityState {
     /// Applies the authority entries of one revision.
     pub fn apply(&mut self, revision: &OpenedRevision) -> Result<(), String> {
         let rev = &revision.revision;
-        for entry in &rev.authority {
-            if entry.change.vault_id() != rev.vault_id {
+        self.apply_entries(rev.vault_id, rev.number, &rev.authority)
+    }
+
+    /// Applies authority entries that revision `number` recorded.
+    pub fn apply_entries(
+        &mut self,
+        vault_id: Id,
+        number: u64,
+        entries: &[SignedAuthority],
+    ) -> Result<(), String> {
+        for entry in entries {
+            if entry.change.vault_id() != vault_id {
                 return Err("an authority entry names another vault".into());
             }
             entry.verify().map_err(|e| e.message)?;
@@ -113,7 +123,7 @@ impl AuthorityState {
                 return Err(format!(
                     "a {} entry is not signed by the owner key valid at revision {}",
                     AuthorityChange::kind_name(entry.change.kind()),
-                    rev.number
+                    number
                 ));
             }
             match &entry.change {
@@ -128,7 +138,7 @@ impl AuthorityState {
                         grant.grant_id,
                         GrantState {
                             grant: grant.clone(),
-                            from_revision: rev.number,
+                            from_revision: number,
                             revoked_at: None,
                         },
                     );
@@ -139,7 +149,7 @@ impl AuthorityState {
                         .get_mut(grant_id)
                         .ok_or("a revocation names an unknown grant")?;
                     if g.revoked_at.is_none() {
-                        g.revoked_at = Some(rev.number);
+                        g.revoked_at = Some(number);
                     }
                 }
                 AuthorityChange::RecoveryPin {
@@ -246,6 +256,9 @@ pub struct History {
     /// Revisions whose continuation abandons nothing, because the branch
     /// that it names removed the signer.
     pub uncounted: Vec<Digest>,
+    /// The revision of the snapshot that the history starts from, or 0. The
+    /// chain then begins with that revision.
+    pub base: u64,
 }
 
 /// The fewest hex digits that name a branch.
@@ -289,7 +302,7 @@ impl History {
     /// The verified revision with this number on the selected chain, which
     /// starts at revision 1.
     pub fn at(&self, number: u64) -> Option<&TreeNode> {
-        let index = usize::try_from(number.checked_sub(1)?).ok()?;
+        let index = usize::try_from(number.checked_sub(self.base.max(1))?).ok()?;
         let node = &self.nodes[*self.chain.get(index)?];
         (node.number == number).then_some(node)
     }
@@ -318,7 +331,7 @@ impl History {
             .iter()
             .map(|b| b.head_number)
             .max()
-            .unwrap_or(0);
+            .unwrap_or(self.base);
         self.highest_found > top
     }
 }
@@ -331,6 +344,26 @@ pub fn verify(
     revisions: &HashMap<Digest, OpenedRevision>,
     selector: &BranchSelector,
 ) -> History {
+    let root = TreeNode {
+        digest: bootstrap_digest,
+        number: 0,
+        parent: None,
+        children: Vec::new(),
+        state: AuthorityState::initial(bootstrap),
+        signer_caps: 0,
+    };
+    verify_from(bootstrap, root, revisions, selector)
+}
+
+/// Verifies the history after `root`: the bootstrap, or the revision that a
+/// snapshot describes.
+pub fn verify_from(
+    bootstrap: &Bootstrap,
+    root: TreeNode,
+    revisions: &HashMap<Digest, OpenedRevision>,
+    selector: &BranchSelector,
+) -> History {
+    let base = root.number;
     let mut by_predecessor: HashMap<Digest, Vec<&OpenedRevision>> = HashMap::new();
     let mut highest_found = 0;
     for rev in revisions.values() {
@@ -347,14 +380,7 @@ pub fn verify(
         list.sort_by_key(|r| r.digest);
     }
 
-    let mut nodes = vec![TreeNode {
-        digest: bootstrap_digest,
-        number: 0,
-        parent: None,
-        children: Vec::new(),
-        state: AuthorityState::initial(bootstrap),
-        signer_caps: 0,
-    }];
+    let mut nodes = vec![root];
     let mut rejected = Vec::new();
     let mut queue = vec![0usize];
     while let Some(index) = queue.pop() {
@@ -470,7 +496,10 @@ pub fn verify(
             None
         }
     };
-    let chain = selected.map(|leaf| path(&nodes, leaf)).unwrap_or_default();
+    let mut chain = selected.map(|leaf| path(&nodes, leaf)).unwrap_or_default();
+    if base > 0 && (selected.is_some() || leaves.is_empty()) {
+        chain.insert(0, 0);
+    }
     History {
         nodes,
         chain,
@@ -480,6 +509,7 @@ pub fn verify(
         highest_found,
         branch_unknown,
         uncounted,
+        base,
     }
 }
 

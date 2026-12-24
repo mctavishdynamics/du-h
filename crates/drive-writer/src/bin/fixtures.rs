@@ -104,6 +104,42 @@ fn add(out: &Path) -> Result<()> {
     println!("added {} cases to {}", cases.len() - before, out.display());
     manifest["cases"] = json!(cases);
     fs::write(&path, serde_json::to_vec_pretty(&manifest)?)?;
+    freeze(out, &cases)
+}
+
+/// Adds the new files and cases to the list of those that never change. What
+/// is listed already stays as it is.
+fn freeze(out: &Path, cases: &[Value]) -> Result<()> {
+    fn walk(root: &Path, dir: &Path, lines: &mut Vec<(String, String)>) -> Result<()> {
+        for e in fs::read_dir(dir)? {
+            let path = e?.path();
+            if path.is_dir() {
+                walk(root, &path, lines)?;
+            } else {
+                let rel = path.strip_prefix(root)?.to_str().ok_or("name")?;
+                lines.push((format!("file {rel}"), b3(&fs::read(&path)?)));
+            }
+        }
+        Ok(())
+    }
+    let mut lines = Vec::new();
+    walk(out, &out.join("archives"), &mut lines)?;
+    walk(out, &out.join("kat"), &mut lines)?;
+    for c in cases {
+        let name = c["name"].as_str().ok_or("name")?;
+        let key = format!("case {name}");
+        lines.push((key, format!("exit {}", c["expect"]["exit"])));
+    }
+    lines.sort();
+    let path = out.join("frozen.txt");
+    let known = fs::read_to_string(&path).unwrap_or_default();
+    let mut all: BTreeMap<String, String> = lines.into_iter().collect();
+    for line in known.lines() {
+        let (key, value) = line.split_once(" = ").ok_or("frozen.txt")?;
+        all.insert(key.into(), value.into());
+    }
+    let text: String = all.iter().map(|(k, v)| format!("{k} = {v}\n")).collect();
+    fs::write(&path, text)?;
     Ok(())
 }
 
@@ -1523,8 +1559,12 @@ fn later_cases(out: &Path, cases: &mut Vec<Value>) -> Result<()> {
     tree_cases(&mut l)?;
     selection_cases(&mut l)?;
     name_cases(&mut l)?;
+    snapshot_start_cases(&mut l)?;
+    same_outcome_cases(&mut l)?;
     authority_cases(&mut l)?;
     body_cases(&mut l)?;
+    honest_cases(&mut l)?;
+    epoch_snapshot_cases(&mut l)?;
     Ok(())
 }
 
@@ -2328,6 +2368,487 @@ fn name_cases(l: &mut Later) -> Result<()> {
             "The same name is restored exactly.",
         );
         expect_files(c, &[(name, b"control\n")]);
+    }
+    Ok(())
+}
+
+/// A history with a lost revision that starts from a snapshot (format
+/// section 17.1).
+fn snapshot_start_cases(l: &mut Later) -> Result<()> {
+    if !l.lacks("snapshot-bridges-gap") {
+        return Ok(());
+    }
+    // Each archive lacks one revision and holds the snapshot that `change`
+    // makes of the genuine one.
+    type Change = fn(&mut drive_archive::model::Snapshot);
+    let make = |l: &Later, name: &str, lost: u64, forger: bool, change: Change| -> Result<u64> {
+        let (dir, mut s) = l.vault(name)?;
+        let root = s.state.root();
+        let docs = folder(&mut s, root, b"Documents")?;
+        let a = create_file(&mut s, docs, b"a.txt", b"a 1\n", 1_700_000_100)?;
+        add_version(&mut s, a, b"a 2\n", 1_700_000_200)?;
+        create_file(&mut s, docs, b"old.txt", b"old\n", 1_700_000_300)?;
+        s.trash("/Documents/old.txt")?;
+        let number = s.head().0;
+        let mut snapshot = drive_archive::model::Snapshot::open(&s.snapshot()?)?.snapshot;
+        change(&mut snapshot);
+        let vault = s.state.vault();
+        let bytes = if forger {
+            snapshot.seal(&SigningKey::generate())
+        } else {
+            snapshot.seal(&s.keys.device)
+        };
+        s.store.put(&layout::new_record_key(&vault), &bytes)?;
+        create_file(&mut s, docs, b"later.txt", b"later\n", 1_700_000_400)?;
+        for path in &revision_files(&dir.join("store"), &vault)?[&lost] {
+            fs::remove_file(path)?;
+        }
+        Ok(number)
+    };
+    let files: [(&str, &[u8]); 4] = [
+        ("Documents/a (rev 3).txt", b"a 1\n"),
+        ("Documents/a.txt", b"a 2\n"),
+        ("Documents/later.txt", b"later\n"),
+        ("Restored trash/old.txt", b"old\n"),
+    ];
+    let restored = |c: &mut Value, n: u64| {
+        expect_files(c, &files);
+        c["expect"]["files"]["restore-name-map.json"] = Value::Null;
+        c["expect"]["stdoutContains"] = json!(format!(
+            "restored from the snapshot of revision {n}; history incomplete"
+        ));
+    };
+
+    let n = make(l, "snapshot-bridges-gap", 1, false, |_| {})?;
+    let from = n.to_string();
+    let start = ["--include-trash", "--from-snapshot", &from];
+    let (kit, store) = (
+        "snapshot-bridges-gap/vault.kit",
+        "snapshot-bridges-gap/store",
+    );
+    let c = l.push(
+        "snapshot-bridges-gap",
+        "restore",
+        kit,
+        &[store],
+        &start,
+        21,
+        "Revision 1 is lost. The restore starts at the snapshot that the owner names, follows the revision after it, and still says that the history is incomplete.",
+    );
+    restored(c, n);
+    let c = l.push(
+        "snapshot-offered-for-a-gap",
+        "restore",
+        kit,
+        &[store],
+        &[],
+        21,
+        "Revision 1 is lost. Without the option nothing is restored, and the message names the snapshot that can be used.",
+    );
+    c["expect"]["files"] = json!({});
+    c["expect"]["stdoutContains"] = json!(format!("--from-snapshot {n}"));
+    let c = l.push(
+        "snapshot-start-absent",
+        "restore",
+        kit,
+        &[store],
+        &["--from-snapshot", "3"],
+        2,
+        "No source holds a snapshot of the named revision.",
+    );
+    c["expect"]["files"] = json!({});
+
+    let n = make(l, "snapshot-without-key", 3, false, |s| {
+        s.key_envelope = None
+    })?;
+    let c = l.push(
+        "snapshot-without-key",
+        "restore",
+        "snapshot-without-key/vault.kit",
+        &["snapshot-without-key/store"],
+        &start,
+        21,
+        "A snapshot of an older writer has no envelope of its key. The key of revision 1 opens it, and revision 3 is lost.",
+    );
+    restored(c, n);
+
+    let refused: [(&str, bool, Change, &str); 4] = [
+        (
+            "snapshot-start-forged",
+            true,
+            |s| s.signer_device = Id::random(),
+            "The snapshot is signed by a device without a grant.",
+        ),
+        (
+            "snapshot-start-other-signer",
+            true,
+            |_| {},
+            "The snapshot names the owner device, and another key signed it.",
+        ),
+        (
+            "snapshot-start-less-authority",
+            false,
+            |s| {
+                s.authority.pop();
+                s.authority.insert(0, s.authority[0].clone());
+            },
+            "The authority entries of the snapshot do not follow from the trust anchor.",
+        ),
+        (
+            "snapshot-start-other-manifests",
+            false,
+            |s| {
+                s.manifest_digests.pop();
+            },
+            "The manifest list of the snapshot is not that of its image.",
+        ),
+    ];
+    for (name, forger, change, why) in refused {
+        make(l, name, 1, forger, change)?;
+        let c = l.push(
+            name,
+            "restore",
+            &format!("{name}/vault.kit"),
+            &[&format!("{name}/store")],
+            &start,
+            22,
+            &format!("{why} It is refused, and nothing is restored."),
+        );
+        c["expect"]["files"] = json!({});
+    }
+    let c = l.push(
+        "snapshot-start-not-needed",
+        "restore",
+        "snapshot/vault.kit",
+        &["snapshot/store"],
+        &["--from-snapshot", "23"],
+        2,
+        "The history is whole, so the option is refused.",
+    );
+    c["expect"]["files"] = json!({});
+    Ok(())
+}
+
+/// Damage and faulty writers that the readers once judged differently.
+fn same_outcome_cases(l: &mut Later) -> Result<()> {
+    if l.lacks("checkpoint-in-archive") {
+        let (dir, vault) = l.history_records("checkpoint-in-archive")?;
+        let store = dir.join("store");
+        let head = fs::read(l.out.join("archives/history/head.checkpoint"))?;
+        fs::write(store.join(layout::new_record_key(&vault)), &head)?;
+        let files = revision_files(&store, &vault)?;
+        let last = files.values().next_back().ok_or("no revisions")?;
+        for path in last {
+            fs::remove_file(path)?;
+        }
+        l.push(
+            "checkpoint-in-archive",
+            "inspect",
+            "history/vault.kit",
+            &["checkpoint-in-archive/store"],
+            &[],
+            21,
+            "The newest revision is lost, and a checkpoint among the records names it.",
+        )["expect"]["stdoutContains"] = json!("lag or replay an old head");
+    }
+    if l.lacks("checkpoint-before-revocation") {
+        let (dir, mut s) = l.vault("checkpoint-before-revocation")?;
+        // A second owner device that is removed later.
+        let second = SigningKey::generate();
+        let own = s.history.head().ok_or("head")?.state.grants.values().next();
+        let mut grant = own.ok_or("grant")?.grant.clone();
+        grant.grant_id = Id::random();
+        grant.device_id = Id::random();
+        grant.device_signing_key = second.public();
+        let (vault, id, device) = (grant.vault_id, grant.grant_id, grant.device_id);
+        s.commit_authority(vec![AuthorityChange::Grant(grant)])?;
+        let checkpoint = |number: u64, digest| {
+            drive_archive::model::Checkpoint {
+                vault_id: vault,
+                number,
+                digest,
+                time: 1_800_000_000,
+                signer_device: device,
+            }
+            .seal(&second)
+        };
+        let (number, digest) = s.head();
+        fs::write(dir.join("before.checkpoint"), checkpoint(number, digest))?;
+        s.commit_authority(vec![AuthorityChange::Revocation {
+            vault_id: vault,
+            grant_id: id,
+        }])?;
+        let (number, digest) = s.head();
+        fs::write(dir.join("above.checkpoint"), checkpoint(number + 1, digest))?;
+        let root = s.state.root();
+        folder(&mut s, root, b"After")?;
+        let (number, digest) = s.head();
+        fs::write(dir.join("after.checkpoint"), checkpoint(number, digest))?;
+        // Without the last revision, `above` names one above the head.
+        let short = dir.join("short");
+        copy_dir(&dir.join("store"), &short)?;
+        for path in &revision_files(&short, &vault)?[&number] {
+            fs::remove_file(path)?;
+        }
+        for (name, file, store, exit, why) in [
+            ("checkpoint-before-revocation", "before", "store", 0,
+             "An owner device signed the checkpoint and was removed after the revision that it names. The checkpoint counts."),
+            ("checkpoint-after-revocation", "after", "store", 22,
+             "The checkpoint names a revision after the removal of the device that signed it."),
+            ("checkpoint-above-revocation", "above", "short", 22,
+             "A removed device signed a checkpoint for a revision above the head."),
+        ] {
+            l.push(
+                name,
+                "inspect",
+                "checkpoint-before-revocation/vault.kit",
+                &[&format!("checkpoint-before-revocation/{store}")],
+                &["--checkpoint", &format!("archives/checkpoint-before-revocation/{file}.checkpoint")],
+                exit,
+                why,
+            );
+        }
+    }
+    // One damaged byte in the only manifest of a version.
+    for (name, exit, why) in [
+        ("damage-manifest-signature", 22,
+         "The signature of a manifest is damaged. The record is there, so the version is damaged and not missing."),
+        ("damage-manifest-frame", 20,
+         "The body of a manifest cannot be decoded. The damaged record is reported, and the manifest is missing."),
+    ] {
+        if !l.lacks(name) {
+            continue;
+        }
+        let (dir, mut s) = l.vault(name)?;
+        let root = s.state.root();
+        create_file(&mut s, root, b"good.txt", b"good\n", 1_700_000_000)?;
+        create_file(&mut s, root, b"lost.txt", b"lost\n", 1_700_000_000)?;
+        let node = s.catalog.nodes.values().find(|n| n.name == b"lost.txt");
+        let digest = node.ok_or("node")?.versions[0].manifest_digest;
+        let records = dir.join("store").join(layout::records_prefix(&s.state.vault()));
+        for entry in fs::read_dir(records)? {
+            let path = entry?.path();
+            let mut b = fs::read(&path)?;
+            if Digest::of(&b) == digest {
+                // The last byte belongs to the signature; the first tag of
+                // the body follows the header.
+                let body = drive_archive::record::parse(&b)?.body.to_vec();
+                let start = b.windows(body.len()).position(|w| w == body).ok_or("body")?;
+                let at = if name.ends_with("frame") { start } else { b.len() - 1 };
+                b[at] ^= 0x40;
+                fs::write(&path, &b)?;
+            }
+        }
+        let c = l.push(
+            name, "restore", &format!("{name}/vault.kit"), &[&format!("{name}/store")], &[], exit, why,
+        );
+        expect_files(c, &[("good.txt", b"good\n")]);
+    }
+    for (name, why) in [
+        (
+            "manifest-other-version",
+            "A faulty writer bound a manifest that names another version.",
+        ),
+        (
+            "manifest-other-scope",
+            "A faulty writer bound a manifest of another scope.",
+        ),
+    ] {
+        if !l.lacks(name) {
+            continue;
+        }
+        let (dir, mut s) = l.vault(name)?;
+        let root = s.state.root();
+        create_file(&mut s, root, b"good.txt", b"good\n", 1_700_000_000)?;
+        let mut staged = s.stage_bytes(b"odd\n", 1_700_000_000 * 1_000_000_000, "")?;
+        if name == "manifest-other-version" {
+            staged.version_id = Id::random();
+        } else {
+            let vault = s.state.vault();
+            let mut found = None;
+            for entry in fs::read_dir(dir.join("store").join(layout::records_prefix(&vault)))? {
+                let b = fs::read(entry?.path())?;
+                if Digest::of(&b) == staged.manifest_digest {
+                    found = Some(b);
+                }
+            }
+            let mut m = drive_archive::model::Manifest::open(&found.ok_or("manifest")?)?.manifest;
+            m.scope_id = Id::random();
+            let b = m.seal(&s.keys.device);
+            staged.manifest_digest = Digest::of(&b);
+            s.store.put(&layout::new_record_key(&vault), &b)?;
+        }
+        let mut o = op(OpKind::CreateFile, Id::random(), Some(root));
+        o.name = Some(b"odd.txt".to_vec());
+        o.version_id = Some(staged.version_id);
+        o.manifest_digest = Some(staged.manifest_digest);
+        commit_unchecked(&s, vec![o], std::slice::from_ref(&staged))?;
+        let c = l.push(
+            name,
+            "restore",
+            &format!("{name}/vault.kit"),
+            &[&format!("{name}/store")],
+            &[],
+            22,
+            &format!("{why} The file is damaged, and everything else restores."),
+        );
+        expect_files(c, &[("good.txt", b"good\n")]);
+    }
+    if l.lacks("kit-passphrase-lines") {
+        let file = "archives/kit-passphrase/passphrase-lines.txt";
+        fs::write(l.out.join(file), "correct horse battery\r\na note\n")?;
+        l.push(
+            "kit-passphrase-lines",
+            "inspect",
+            "kit-passphrase/vault.kit",
+            &["history/store"],
+            &["--passphrase-file", file],
+            0,
+            "The passphrase is the first line of its file, without its line ending.",
+        );
+    }
+    if l.lacks("kit-passphrase-work") {
+        let dir = l.out.join("archives/kit-passphrase-work");
+        fs::create_dir_all(&dir)?;
+        let pass = age::secrecy::SecretString::from("correct horse battery".to_string());
+        let mut body = vec![1u8];
+        body.extend(drive_archive::crypto::seal_passphrase(
+            b"kit",
+            pass,
+            Some(10),
+        ));
+        let at = body.windows(4).position(|w| w == b" 10\n").ok_or("work")?;
+        body[at + 1..at + 3].copy_from_slice(b"23");
+        let sum = blake3::hash(&body);
+        body.extend(&sum.as_bytes()[..16]);
+        let block = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &body);
+        fs::write(
+            dir.join("vault.kit"),
+            format!(
+                "-----BEGIN DRIVE RECOVERY KEY-----\n{block}\n-----END DRIVE RECOVERY KEY-----\n"
+            ),
+        )?;
+        l.push(
+            "kit-passphrase-work",
+            "inspect",
+            "kit-passphrase-work/vault.kit",
+            &["history/store"],
+            &[
+                "--passphrase-file",
+                "archives/kit-passphrase/passphrase.txt",
+            ],
+            12,
+            "The kit asks for more work than any reader does. The passphrase is not called wrong.",
+        );
+    }
+    if l.lacks("damage-bootstrap-anchor") {
+        let (dir, vault) = l.history_records("damage-bootstrap-anchor")?;
+        let path = dir.join("store/archive/bootstrap").join(vault.hex());
+        let mut b = fs::read(&path)?;
+        let anchor = drive_archive::model::Bootstrap::open(&b)?.0.trust_anchor;
+        let at = b.windows(32).position(|w| w == anchor).ok_or("anchor")?;
+        b[at] ^= 1;
+        fs::write(&path, &b)?;
+        l.push(
+            "damage-bootstrap-anchor",
+            "inspect",
+            "history/vault.kit",
+            &["damage-bootstrap-anchor/store"],
+            &[],
+            22,
+            "One byte of the trust anchor in the bootstrap is damaged. The kit is right, so this is not a wrong key.",
+        );
+    }
+    Ok(())
+}
+
+/// Decisions that nobody forged, which the rules against false ones leave as
+/// they are.
+fn honest_cases(l: &mut Later) -> Result<()> {
+    let own = |s: &Session| Peer {
+        id: s.state.device(),
+        key: SigningKey::from_seed(&s.keys.device.seed()),
+    };
+    let name = "continuation-before-own-removal";
+    if l.lacks(name) {
+        let (dir, mut s) = l.vault(name)?;
+        add_file(&mut s, "before.txt")?;
+        let peer = enroll(&mut s, caps::ALL)?;
+        let (on, state) = (head_of(&s), s.state.clone());
+        let lost = forge(&s, on, &own(&s), |_| {})?;
+        forge(&s, on, &peer, |r| r.continuation = abandon(lost))?;
+        let mut s = session(&dir.join("store"), state)?;
+        s.revoke_device(peer.id)?;
+        add_file(&mut s, "after.txt")?;
+        let (kit, store) = (format!("{name}/vault.kit"), format!("{name}/store"));
+        let c = l.push(name, "restore", &kit, &[&store], &[], 0, "An owner device resolved a fork and was removed later. What it decided before its removal still counts.");
+        expect_files(
+            c,
+            &[("before.txt", b"before.txt"), ("after.txt", b"after.txt")],
+        );
+    }
+    let name = "continuation-over-a-removal";
+    if l.lacks(name) {
+        let (_, mut s) = l.vault(name)?;
+        add_file(&mut s, "kept.txt")?;
+        let peer = enroll(&mut s, caps::ALL)?;
+        let on = head_of(&s);
+        s.revoke_device(peer.id)?;
+        add_file(&mut s, "given-up.txt")?;
+        let end = head_of(&s);
+        let old = Identity::parse(&s.state.earlier_epochs[0].catalog_key)?;
+        forge(&s, on, &own(&s), |r| {
+            r.access_epoch = 1;
+            let body = drive_archive::model::RevisionBody::default().encode();
+            r.body = drive_archive::crypto::seal(&body, &[&old.recipient()]);
+            r.continuation = abandon(end);
+        })?;
+        let (kit, store) = (format!("{name}/vault.kit"), format!("{name}/store"));
+        let c = l.push(name, "restore", &kit, &[&store], &[], 0, "An owner device that no branch removed gives up a branch that removed another device. The removal goes with that branch.");
+        expect_files(c, &[("kept.txt", b"kept.txt")]);
+    }
+    Ok(())
+}
+
+/// Access epochs around a snapshot that a history starts from.
+fn epoch_snapshot_cases(l: &mut Later) -> Result<()> {
+    let lose_first = |dir: &Path, s: &Session| -> Result<()> {
+        for path in &revision_files(&dir.join("store"), &s.state.vault())?[&1] {
+            fs::remove_file(path)?;
+        }
+        Ok(())
+    };
+    let put = |s: &Session, bytes: &[u8]| {
+        s.store
+            .put(&layout::new_record_key(&s.state.vault()), bytes)
+    };
+    let name = "snapshot-start-false-epoch";
+    if l.lacks(name) {
+        let (dir, mut s) = l.vault(name)?;
+        add_file(&mut s, "good.txt")?;
+        let peer = enroll(&mut s, caps::READ | caps::CONTRIBUTE)?;
+        put(&s, &s.snapshot()?)?;
+        forge(&s, head_of(&s), &peer, |r| r.access_epoch += 1)?;
+        lose_first(&dir, &s)?;
+        let from = head_of(&s).0.to_string();
+        let (kit, store) = (format!("{name}/vault.kit"), format!("{name}/store"));
+        let c = l.push(name, "restore", &kit, &[&store], &["--from-snapshot", &from], 21, "After the snapshot that the history starts from, a device without manage starts an access epoch: that revision does not verify.");
+        expect_files(c, &[("good.txt", b"good.txt")]);
+    }
+    let name = "snapshot-of-earlier-epoch";
+    if l.lacks(name) {
+        let (dir, mut s) = l.vault(name)?;
+        add_file(&mut s, "a.txt")?;
+        let peer = enroll(&mut s, caps::ALL)?;
+        let (number, catalog) = (head_of(&s).0, s.catalog.clone());
+        s.revoke_device(peer.id)?;
+        put(&s, &s.snapshot_of(number, &catalog)?)?;
+        add_file(&mut s, "after.txt")?;
+        lose_first(&dir, &s)?;
+        let from = number.to_string();
+        let (kit, store) = (format!("{name}/vault.kit"), format!("{name}/store"));
+        let c = l.push(name, "restore", &kit, &[&store], &["--from-snapshot", &from], 21, "The snapshot is of the access epoch before a removal, and was written after it. Its envelope holds the key of its own image, and the next epoch follows from it.");
+        expect_files(c, &[("a.txt", b"a.txt"), ("after.txt", b"after.txt")]);
     }
     Ok(())
 }

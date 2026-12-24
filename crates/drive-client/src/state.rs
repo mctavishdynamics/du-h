@@ -254,7 +254,10 @@ impl DeviceState {
 
     /// Opens a sealed state.
     pub fn unseal(sealed: &[u8], passphrase: SecretString) -> Result<Self, ArchiveError> {
-        let json = crypto::open_passphrase(sealed, passphrase, 1 << 20).map_err(|_| {
+        let json = crypto::open_passphrase(sealed, passphrase, 1 << 20).map_err(|e| {
+            if e.kind == drive_archive::error::ErrorKind::Unsupported {
+                return e;
+            }
             ArchiveError::wrong_key("the unlock passphrase does not open the device state")
         })?;
         serde_json::from_slice(&json)

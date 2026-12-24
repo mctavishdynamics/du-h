@@ -70,6 +70,9 @@ pub trait StorageAdapter: Send + Sync {
     fn kind(&self) -> &str;
     /// Where the recovery root is, for the root hint and the kit.
     fn location(&self) -> String;
+    /// The hint for a kit and a storage root of the catalog: everything that
+    /// a reader without the service needs, except credentials.
+    fn hint(&self) -> String;
     /// Writes an object under a new key. The same bytes at the key are a
     /// success; other bytes are a conflict.
     async fn write_new(&self, key: &str, bytes: Bytes) -> StorageResult<Written>;
@@ -149,6 +152,7 @@ pub fn open(target: &Target) -> Result<Marked, String> {
             let target = S3Target {
                 id: id.clone(),
                 location: format!("s3://{bucket}/{prefix}"),
+                hint: drive_archive::kit::Location::s3(bucket, prefix, endpoint, region),
                 prefix: prefix.trim_matches('/').to_string(),
                 store: Arc::new(store),
                 conditional_writes: *conditional_writes,
@@ -243,6 +247,10 @@ impl StorageAdapter for Marked {
 
     fn location(&self) -> String {
         self.inner.location()
+    }
+
+    fn hint(&self) -> String {
+        self.inner.hint()
     }
 
     async fn write_new(&self, key: &str, bytes: Bytes) -> StorageResult<Written> {
@@ -475,6 +483,10 @@ impl StorageAdapter for LocalDisk {
         self.root.display().to_string()
     }
 
+    fn hint(&self) -> String {
+        self.location()
+    }
+
     async fn write_new(&self, key: &str, bytes: Bytes) -> StorageResult<Written> {
         let path = self.path(key)?;
         blocking(move || write_new_file(&path, &bytes)).await
@@ -581,6 +593,7 @@ impl StorageAdapter for LocalDisk {
 pub struct S3Target {
     id: String,
     location: String,
+    hint: String,
     prefix: String,
     store: Arc<dyn ObjectStore>,
     conditional_writes: bool,
@@ -624,6 +637,10 @@ impl StorageAdapter for S3Target {
 
     fn location(&self) -> String {
         self.location.clone()
+    }
+
+    fn hint(&self) -> String {
+        self.hint.clone()
     }
 
     async fn write_new(&self, key: &str, bytes: Bytes) -> StorageResult<Written> {

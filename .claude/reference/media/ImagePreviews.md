@@ -6,6 +6,7 @@ The encrypted placeholders, thumbnails and large previews that make folders of i
 
 ## Rules
 
+- Transparent parts of an image are white in its previews. The first version of the recipe made them black; such a preview still shows, and a client that may derive makes it again when it is looked at.
 - Each image gets a compact placeholder, a grid thumbnail and a large preview at the sizes of [MediaDefaults](./MediaDefaults.md#media-defaults), as [MediaSidecar](../archive/MediaSidecar.md#media-sidecar) records.
 - The uploading client makes them when it can. Native clients use libvips, applying orientation and colour handling, and prefer an embedded RAW preview where appropriate. Browsers use their image decoders where supported.
 - Derivatives drop EXIF and GPS fields that they do not need. The original is never changed.

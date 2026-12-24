@@ -56,6 +56,8 @@ root = "/var/lib/drive/objects"
 # deletion_grace_seconds = 604800
 # What a broken upload left is removed after this time: 30 days.
 # abandoned_staging_seconds = 2592000
+# The time between two looks for such leftovers.
+# staging_cleanup_seconds = 600
 # A browser is signed out after this time without use, and at the latest.
 # web_idle_seconds = 28800
 # web_absolute_seconds = 2592000
@@ -64,6 +66,8 @@ root = "/var/lib/drive/objects"
 # pending_pairings = 8
 # How far the clock of a device may be off.
 # signature_skew_seconds = 300
+# The signing keys of the identity provider are asked for again after this.
+# identity_keys_seconds = 600
 # Internal times of publishing and of jobs.
 # reservation_seconds = 30
 # job_lease_seconds = 60

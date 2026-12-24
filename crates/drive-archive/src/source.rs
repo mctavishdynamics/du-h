@@ -3,6 +3,8 @@
 use std::fs;
 use std::io::{ErrorKind as IoKind, Read};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::OnceLock;
 
 use crate::error::{ArchiveError, Result};
 
@@ -15,6 +17,37 @@ pub trait Source: Send + Sync {
     /// The object at `key`, or `None` when it does not exist. Objects larger
     /// than `limit` bytes are refused before they are read.
     fn get(&self, key: &str, limit: usize) -> Result<Option<Vec<u8>>>;
+    /// How many reads gain by running at the same time. A source with a wait
+    /// for each request says more than one.
+    fn parallel(&self) -> usize {
+        1
+    }
+}
+
+/// Gets `keys` with as many requests at a time as the source gains by. The
+/// answers are in the order of the keys.
+pub(crate) fn get_all(
+    source: &dyn Source,
+    keys: &[String],
+    limit: usize,
+) -> Vec<Result<Option<Vec<u8>>>> {
+    let workers = source.parallel().min(keys.len());
+    if workers <= 1 {
+        return keys.iter().map(|k| source.get(k, limit)).collect();
+    }
+    let slots: Vec<OnceLock<_>> = keys.iter().map(|_| OnceLock::new()).collect();
+    let next = AtomicUsize::new(0);
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| loop {
+                let i = next.fetch_add(1, Ordering::Relaxed);
+                let Some(key) = keys.get(i) else { break };
+                let _ = slots[i].set(source.get(key, limit));
+            });
+        }
+    });
+    let filled = slots.into_iter().map(OnceLock::into_inner);
+    filled.map(|r| r.expect("every key was taken")).collect()
 }
 
 /// A directory that holds a copy of a storage root, or a server-local

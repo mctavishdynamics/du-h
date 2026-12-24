@@ -68,6 +68,9 @@ func (a *Archive) LoadManifest(v *Version) (*Manifest, error) {
 	if err != nil {
 		return nil, bad("%v", err)
 	}
+	if !signed(rec) {
+		return nil, bad("its signature does not verify")
+	}
 	if err := body.CheckKnown("version manifest", 1, 2, 3, 4, 5, 6, 7, 8, 9, 10); err != nil {
 		return nil, Fail(Unsupported, "%v", err)
 	}

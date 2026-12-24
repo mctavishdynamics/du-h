@@ -178,14 +178,17 @@ fn profile_settings(profile: &str) -> Result<(Credentials, BTreeMap<String, Stri
         )
     })?;
     let get = |k: &str| section.get(k).filter(|v| !v.is_empty()).cloned();
+    let need = |k: &str| {
+        get(k).ok_or_else(|| {
+            no_profile(
+                format!("the profile {profile:?} in {} has no {k}", path.display()),
+                profile,
+            )
+        })
+    };
     let creds = Credentials {
-        access_key: get("aws_access_key_id")
-            .ok_or_else(|| access(format!("the profile {profile:?} has no aws_access_key_id")))?,
-        secret_key: get("aws_secret_access_key").ok_or_else(|| {
-            access(format!(
-                "the profile {profile:?} has no aws_secret_access_key"
-            ))
-        })?,
+        access_key: need("aws_access_key_id")?,
+        secret_key: need("aws_secret_access_key")?,
         session_token: get("aws_session_token"),
     };
     // Region and endpoint may also be in the config file, under
@@ -278,6 +281,7 @@ impl S3Source {
             .timeout_connect(Duration::from_secs(20))
             .timeout_read(Duration::from_secs(120))
             .redirects(0)
+            .max_idle_connections_per_host(PARALLEL)
             .build();
         let source = Self {
             name: spec.to_string(),
@@ -600,7 +604,14 @@ impl Source for S3Source {
             &format!("object {key}"),
         )
     }
+
+    fn parallel(&self) -> usize {
+        PARALLEL
+    }
 }
+
+/// Requests at the same time: each one waits for the network, not for work.
+const PARALLEL: usize = 16;
 
 /// The most time between two tries.
 const MAX_PAUSE: Duration = Duration::from_secs(60);

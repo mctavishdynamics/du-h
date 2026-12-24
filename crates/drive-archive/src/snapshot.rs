@@ -1,13 +1,13 @@
 //! Verification of snapshots against the replay of history (format section
-//! 17). Version 1 keeps the whole history, so a snapshot is never the basis
-//! of a restore: a reader reports whether each one matches its replay.
+//! 17): a reader reports whether each one matches. A history with a lost
+//! revision can start from a snapshot that the owner names (section 17.1).
 
 use crate::archive::Archive;
 use crate::catalog::{Catalog, CatalogKeys, KeyRing};
-use crate::crypto;
-use crate::history::History;
-use crate::model::{caps, OpenedSnapshot, Snapshot};
-use crate::Digest;
+use crate::crypto::{self, Identity};
+use crate::history::{AuthorityState, History, TreeNode};
+use crate::model::{caps, AuthorityChange, OpenedSnapshot, Snapshot};
+use crate::{Digest, Id};
 
 /// What the verification of one snapshot found.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -72,6 +72,9 @@ fn verify(
     opened: &OpenedSnapshot,
 ) -> SnapshotResult {
     let s = &opened.snapshot;
+    if history.base > 0 {
+        return SnapshotResult::NotApplicable("the history itself starts at a snapshot".into());
+    }
     // 1. The revision is on the selected history.
     if s.vault_id != archive.bootstrap.vault_id {
         return SnapshotResult::NotApplicable("it names another vault".into());
@@ -146,4 +149,137 @@ fn verify(
         return SnapshotResult::Differs("the manifest list differs".into());
     }
     SnapshotResult::Matches
+}
+
+/// A verified snapshot as the start of a history.
+pub struct Start {
+    /// The revision that the snapshot describes.
+    pub node: TreeNode,
+    pub catalog: Catalog,
+    pub scope: Id,
+    pub epoch: u64,
+    pub key: Identity,
+}
+
+/// The numbers of the snapshots above the verified head, without repeats.
+pub fn above_head(archive: &Archive, history: &History) -> Vec<u64> {
+    let mut out: Vec<u64> = archive
+        .snapshots
+        .iter()
+        .map(|s| s.snapshot.number)
+        .filter(|n| *n > history.head_number())
+        .collect();
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
+/// Checks a snapshot above the verified head as the start of a history
+/// (format section 17.1). The error says why it cannot be one.
+pub fn start(
+    archive: &Archive,
+    history: &History,
+    keyring: &KeyRing,
+    opened: &OpenedSnapshot,
+) -> Result<Start, String> {
+    let s = &opened.snapshot;
+    let vault = archive.bootstrap.vault_id;
+    let head = history.head_number();
+    // 1. Its revision.
+    if s.vault_id != vault || s.number <= head {
+        return Err("it is not of a revision after the verified history".into());
+    }
+    let mut known = archive
+        .revisions
+        .values()
+        .filter(|r| r.revision.number == s.number && r.revision.vault_id == vault)
+        .peekable();
+    if known.peek().is_some() && !known.any(|r| r.digest == s.revision_digest) {
+        return Err(format!("revision {} has another digest", s.number));
+    }
+    // 2. The authority from the trust anchor on.
+    let mut state = AuthorityState::initial(&archive.bootstrap);
+    match s.authority.first() {
+        Some((1, first)) => match &first.change {
+            AuthorityChange::Grant(g) if g.scope_id == s.scope_id => {
+                state.vault_scope = Some(g.scope_id)
+            }
+            _ => return Err("its first authority entry is no grant for its scope".into()),
+        },
+        _ => return Err("it has no authority entry of revision 1".into()),
+    }
+    let mut last = 1;
+    for (number, entry) in &s.authority {
+        if *number < last || *number > s.number {
+            return Err("its authority entries are out of order".into());
+        }
+        last = *number;
+        state
+            .apply_entries(vault, *number, std::slice::from_ref(entry))
+            .map_err(|e| format!("its authority entries do not verify: {e}"))?;
+    }
+    let verified: Vec<Vec<u8>> = history
+        .chain
+        .iter()
+        .map(|&i| &history.nodes[i])
+        .flat_map(|n| {
+            let entries = &archive.revisions[&n.digest].revision.authority;
+            entries
+                .iter()
+                .map(|a| Snapshot::authority_entry(n.number, a))
+        })
+        .collect();
+    let same: Vec<Vec<u8>> = s
+        .authority
+        .iter()
+        .filter(|(n, _)| *n <= head)
+        .map(|(n, a)| Snapshot::authority_entry(*n, a))
+        .collect();
+    if verified != same {
+        return Err("its authority entries are not those of the verified history".into());
+    }
+    // The next revision keeps this epoch or starts the one after it.
+    state.access_epoch = Some(s.access_epoch);
+    // 3. The signer.
+    let bits = state.capabilities(s.signer_device, &opened.signer_key, s.number, s.created_at);
+    if bits & caps::MANAGE == 0 {
+        return Err("it is not signed by an owner device".into());
+    }
+    // 4. The key.
+    let of_revisions = archive.revisions.values().flat_map(|r| {
+        let keys = r.revision.catalog_keys.iter();
+        keys.filter(|k| k.scope_id == s.scope_id && k.access_epoch == s.access_epoch)
+            .map(|k| &k.envelope)
+    });
+    let of_records = archive.envelopes.iter().map(|e| &e.envelope);
+    let (key, image) = s
+        .key_envelope
+        .iter()
+        .chain(of_revisions)
+        .chain(of_records)
+        .filter_map(|env| keyring.open(env, s.scope_id))
+        .find_map(|key| {
+            let image = crypto::open(&s.image, &[&key], crate::encoding::MAX_RECORD_BYTES);
+            image.ok().map(|image| (key, image))
+        })
+        .ok_or("no key of the kit opens its image")?;
+    // 5. The image.
+    let catalog = Catalog::from_image(&image, s.number).map_err(|e| e.message)?;
+    if catalog.image().1 != s.manifest_digests {
+        return Err("its manifest list is not that of its image".into());
+    }
+    Ok(Start {
+        node: TreeNode {
+            digest: s.revision_digest,
+            number: s.number,
+            parent: None,
+            children: Vec::new(),
+            state,
+            signer_caps: 0,
+        },
+        catalog,
+        scope: s.scope_id,
+        epoch: s.access_epoch,
+        key,
+    })
 }

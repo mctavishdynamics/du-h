@@ -7,6 +7,7 @@ How the first client creates a vault locally and proves that it can be recovered
 ## Steps
 
 - The owner signs in, chooses the deployment and the storage targets that hold recovery roots, and names the first device.
+- The client asks the service where its storage targets are. When the service does not say, creation stops with an error and nothing is made, because a kit without locations helps least when it is needed.
 - The client generates the vault identifier and the keys of [KeyRoles](./KeyRoles.md#key-roles): the owner signing key, its own device identity, the recovery recipient, the first scope access key and catalog key.
 - It signs the first catalog revision, which records the trust anchor, the recovery recipient, the first owner device grant and the storage roots, and writes the [BootstrapRecord](../archive/BootstrapRecord.md#bootstrap-record) to every recovery root through the service.
 - It produces the [RecoveryKit](./RecoveryKit.md#recovery-kit) and asks the owner to export it.

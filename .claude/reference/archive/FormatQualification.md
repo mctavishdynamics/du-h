@@ -29,7 +29,19 @@ windowBytes: 1048576
 
 ## Decision
 
-- One production writer is selected before any migration of real data, in a written decision that names the evidence of each gate.
+```
+date: 2026-12-24
+frozen: Version 1 is frozen for reading, because real archives depend on it. Everything written before this date is version 1. Every later reader reads it. It grows only by optional fields that older readers ignore; any other change is version 2.
+writer: The one production writer is the Rust client core, natively and as WebAssembly in the browser, with binary age v1, detached Ed25519 signatures, BLAKE3 and the canonical encoding of the format document.
+identicalFixtures: Met. The native, browser and Go readers run every case of fixtures/manifest.json, and scripts/reader-differential.py compares the native and the Go reader on archives with random damage.
+failSafely: Met. The damage, history, hostile and names fixtures cover truncation, substitution, reordering and seeking with equal outcomes in every reader.
+assessment: Open. Range access, memory bounds and failure behaviour have tests; the written assessment of randomness, key handling and the maintenance of the libraries is missing.
+externalReview: Open. Nobody outside has reviewed the protocol. A finding that needs another format leads to version 2 and never to a changed version 1.
+```
+
+## Decision Rules
+
+- The fixtures of this date stay unchanged, and a test compares them with their recorded digests and outcomes.
 - Readers for every shipped version stay in every reader release.
 - Until the external review is finished, setup and the about view say that the protocol has not been reviewed and that irreplaceable files need another copy.
 

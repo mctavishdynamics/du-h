@@ -38,6 +38,25 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
  && cargo fetch --locked \
  && cargo about -L error generate --offline --workspace -c /licenses/about.toml -o /out/rust.txt /licenses/about.hbs
 
+# The download of the recovery readers, for the day when no service is left.
+FROM docker.io/library/golang:1.27-bookworm@sha256:d545147393d9f53226bb60624f0f53a6173493c9d3eb456ec800e15b9152036e AS go
+FROM rust AS recovery
+RUN apt-get update && apt-get install -y --no-install-recommends musl-tools python3 \
+ && rm -rf /var/lib/apt/lists/* \
+ && rustup target add x86_64-unknown-linux-musl
+COPY --from=go /usr/local/go /usr/local/go
+ENV PATH=/usr/local/go/bin:/usr/local/cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+WORKDIR /src
+COPY Cargo.toml Cargo.lock ./
+COPY crates crates
+COPY readers/go readers/go
+COPY docs docs
+COPY fixtures fixtures
+COPY scripts/recovery-bundle.sh scripts/
+RUN mkdir -p crates/drive-daemon/src/bin crates/xtask/src \
+ && echo 'fn main() {}' | tee crates/drive-daemon/src/bin/drive.rs >crates/xtask/src/main.rs \
+ && scripts/recovery-bundle.sh /recovery
+
 FROM docker.io/library/node:26-bookworm-slim@sha256:91800df00693b328158b9ed5ed77eb28d63afdba500fed37789eed57dc17e214 AS web
 WORKDIR /src/web/app
 COPY web/app/package.json web/app/package-lock.json ./
@@ -61,6 +80,8 @@ COPY LICENSE /usr/share/doc/drive/LICENSE
 COPY --from=build /out/rust.txt /tmp/rust.txt
 COPY --from=web /licenses/web.txt /tmp/web.txt
 RUN cat /tmp/rust.txt /tmp/web.txt >/usr/share/doc/drive/THIRD-PARTY.txt && rm /tmp/rust.txt /tmp/web.txt
+COPY --from=recovery /recovery /usr/share/drive/web/download
+COPY docs/RESTORE.md /usr/share/drive/RESTORE.md
 USER drive
 EXPOSE 8080
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s CMD curl -fsS http://127.0.0.1:8080/readyz

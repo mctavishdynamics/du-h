@@ -15,9 +15,16 @@ The search field has a query.
 ## Shows
 
 - Matches with their folder path, and the index coverage of the scope.
+- How many names match when not all of them show.
+
+## Recent
+
+A view of its own lists the files whose current version is the newest, from any device, with folder, time and device.
 
 ## Behaviour
 
+- The column headers sort the matches, too.
+- Inside a folder, a check box limits the matches to that folder and what lies below it.
 - Results update as the user types, and older results stay visible, dimmed, until newer ones arrive.
 
 ## States

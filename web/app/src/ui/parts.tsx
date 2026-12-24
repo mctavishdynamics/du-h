@@ -20,6 +20,8 @@ function media(query: string) {
 export const coarse = media("(pointer: coarse)");
 /** Where the theme makes every control 44 px high; the same query. */
 export const roomy = media("(max-width: 760px), (pointer: coarse)");
+/** Where the theme has one column. */
+export const narrow = media("(max-width: 760px)");
 /** Where the preview covers the list; the same query as in the theme. */
 export const covering = media("(max-width: 1000px)");
 
@@ -40,6 +42,9 @@ const PATHS: Record<string, string> = {
   storage: "M2.500 4c0-1 2.500-1.800 5.500-1.800s5.500.8 5.500 1.800-2.500 1.800-5.500 1.800S2.500 5 2.500 4M2.500 4v8c0 1 2.500 1.800 5.500 1.800s5.500-.8 5.500-1.800V4M2.500 8c0 1 2.500 1.800 5.500 1.800s5.500-.8 5.500-1.800",
   vault: "M2.500 2.500h11v10h-11zM4.500 12.500V14M11.500 12.500V14M8 5a2.500 2.500 0 1 0 0 5 2.500 2.500 0 0 0 0-5M8 7.500h.01",
   lock: "M3.500 7h9v6.500h-9zM5.500 7V5a2.500 2.500 0 0 1 5 0v2",
+  check: "M3 8.500 6.500 12 13 4.500",
+  recent: "M8 14.200A6.200 6.200 0 1 0 8 1.800a6.200 6.200 0 0 0 0 12.400M8 4.500V8l2.500 1.500",
+  left: "M10 3.500 5.500 8 10 12.500",
   close: "M3.500 3.500l9 9M12.500 3.500l-9 9",
   right: "M6 3.500 10.500 8 6 12.500",
   more: "M3.500 8h.01M8 8h.01M12.500 8h.01",
@@ -48,6 +53,19 @@ const PATHS: Record<string, string> = {
   warn: "M8 2 14.500 13.500h-13zM8 6.500v3.500M8 11.900v.1",
   menu: "M2.500 4h11M2.500 8h11M2.500 12h11",
 };
+
+/** A name on one line. A long one is cut in its middle, so that its end and
+ *  its extension show. */
+export function Name(p: { text: string }) {
+  const chars = createMemo(() => [...p.text]);
+  const long = () => chars().length > 20;
+  return (
+    <span class="cut-name" title={p.text}>
+      <span class="cut">{long() ? chars().slice(0, -9).join("") : p.text}</span>
+      <Show when={long()}><span class="tail">{chars().slice(-9).join("")}</span></Show>
+    </span>
+  );
+}
 
 export function Icon(p: { name: string; class?: string }) {
   return (

@@ -499,6 +499,9 @@ pub fn router(state: SharedState) -> Router {
     let v1 = Router::new()
         .merge(web::routes())
         .route("/protocol", get(protocol))
+        // Asked before the vault and its first device exist. It checks the
+        // account itself, and it has no body.
+        .route("/storage", get(catalog::get_storage))
         .merge(signed)
         .fallback(unknown)
         .layer(middleware::from_fn(versions));

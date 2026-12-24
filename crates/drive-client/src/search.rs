@@ -92,13 +92,18 @@ impl SearchIndex {
     /// name come before matches only in a folder path; trash comes last
     /// unless asked for.
     pub fn query(&self, query: &str, include_trash: bool, limit: usize) -> Vec<Hit> {
+        self.find(query, include_trash, limit).0
+    }
+
+    /// The first `limit` matches in that order, and how many there are.
+    pub fn find(&self, query: &str, include_trash: bool, limit: usize) -> (Vec<Hit>, usize) {
         let terms: Vec<String> = query
             .split_whitespace()
             .map(collision_key)
             .filter(|t| !t.is_empty())
             .collect();
         if terms.is_empty() {
-            return Vec::new();
+            return (Vec::new(), 0);
         }
         let mut scored: Vec<(u8, &Entry)> = self
             .entries
@@ -119,7 +124,8 @@ impl SearchIndex {
             })
             .collect();
         scored.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.path.cmp(&b.1.path)));
-        scored
+        let total = scored.len();
+        let hits = scored
             .into_iter()
             .take(limit)
             .map(|(_, e)| Hit {
@@ -128,6 +134,7 @@ impl SearchIndex {
                 folder: e.folder,
                 trashed: e.trashed,
             })
-            .collect()
+            .collect();
+        (hits, total)
     }
 }

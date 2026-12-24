@@ -1281,6 +1281,381 @@
     {
       "args": [
         "--key-file",
+        "archives/snapshot-bridges-gap/vault.kit",
+        "--source",
+        "archives/snapshot-bridges-gap/store",
+        "--output",
+        "{output}",
+        "--include-trash",
+        "--from-snapshot",
+        "6"
+      ],
+      "command": "restore",
+      "description": "Revision 1 is lost. The restore starts at the snapshot that the owner names, follows the revision after it, and still says that the history is incomplete.",
+      "expect": {
+        "exit": 21,
+        "files": {
+          "Documents/a (rev 3).txt": "cd4ad7dacf9bc500e3ddc67d42520b03dcf8562d23b6df9eeff8a4c6fc76aee7",
+          "Documents/a.txt": "8e5b92eb7279aebf02c222c988c94cc1578e43ddd234229dc24dab0680b3611c",
+          "Documents/later.txt": "88170249a5e6bfd068e8a9e0bc6ad69b27d2e884bfd837bf95306843b5e0b1ce",
+          "Restored trash/old.txt": "87b86a9f9e06007dc88bef0b92d8f046e2795cbdb25c211a4f2326570e2b820c",
+          "restore-name-map.json": null
+        },
+        "stdoutContains": "restored from the snapshot of revision 6; history incomplete"
+      },
+      "name": "snapshot-bridges-gap"
+    },
+    {
+      "args": [
+        "--key-file",
+        "archives/snapshot-bridges-gap/vault.kit",
+        "--source",
+        "archives/snapshot-bridges-gap/store",
+        "--output",
+        "{output}"
+      ],
+      "command": "restore",
+      "description": "Revision 1 is lost. Without the option nothing is restored, and the message names the snapshot that can be used.",
+      "expect": {
+        "exit": 21,
+        "files": {},
+        "stdoutContains": "--from-snapshot 6"
+      },
+      "name": "snapshot-offered-for-a-gap"
+    },
+    {
+      "args": [
+        "--key-file",
+        "archives/snapshot-bridges-gap/vault.kit",
+        "--source",
+        "archives/snapshot-bridges-gap/store",
+        "--output",
+        "{output}",
+        "--from-snapshot",
+        "3"
+      ],
+      "command": "restore",
+      "description": "No source holds a snapshot of the named revision.",
+      "expect": {
+        "exit": 2,
+        "files": {}
+      },
+      "name": "snapshot-start-absent"
+    },
+    {
+      "args": [
+        "--key-file",
+        "archives/snapshot-without-key/vault.kit",
+        "--source",
+        "archives/snapshot-without-key/store",
+        "--output",
+        "{output}",
+        "--include-trash",
+        "--from-snapshot",
+        "6"
+      ],
+      "command": "restore",
+      "description": "A snapshot of an older writer has no envelope of its key. The key of revision 1 opens it, and revision 3 is lost.",
+      "expect": {
+        "exit": 21,
+        "files": {
+          "Documents/a (rev 3).txt": "cd4ad7dacf9bc500e3ddc67d42520b03dcf8562d23b6df9eeff8a4c6fc76aee7",
+          "Documents/a.txt": "8e5b92eb7279aebf02c222c988c94cc1578e43ddd234229dc24dab0680b3611c",
+          "Documents/later.txt": "88170249a5e6bfd068e8a9e0bc6ad69b27d2e884bfd837bf95306843b5e0b1ce",
+          "Restored trash/old.txt": "87b86a9f9e06007dc88bef0b92d8f046e2795cbdb25c211a4f2326570e2b820c",
+          "restore-name-map.json": null
+        },
+        "stdoutContains": "restored from the snapshot of revision 6; history incomplete"
+      },
+      "name": "snapshot-without-key"
+    },
+    {
+      "args": [
+        "--key-file",
+        "archives/snapshot-start-forged/vault.kit",
+        "--source",
+        "archives/snapshot-start-forged/store",
+        "--output",
+        "{output}",
+        "--include-trash",
+        "--from-snapshot",
+        "6"
+      ],
+      "command": "restore",
+      "description": "The snapshot is signed by a device without a grant. It is refused, and nothing is restored.",
+      "expect": {
+        "exit": 22,
+        "files": {}
+      },
+      "name": "snapshot-start-forged"
+    },
+    {
+      "args": [
+        "--key-file",
+        "archives/snapshot-start-other-signer/vault.kit",
+        "--source",
+        "archives/snapshot-start-other-signer/store",
+        "--output",
+        "{output}",
+        "--include-trash",
+        "--from-snapshot",
+        "6"
+      ],
+      "command": "restore",
+      "description": "The snapshot names the owner device, and another key signed it. It is refused, and nothing is restored.",
+      "expect": {
+        "exit": 22,
+        "files": {}
+      },
+      "name": "snapshot-start-other-signer"
+    },
+    {
+      "args": [
+        "--key-file",
+        "archives/snapshot-start-less-authority/vault.kit",
+        "--source",
+        "archives/snapshot-start-less-authority/store",
+        "--output",
+        "{output}",
+        "--include-trash",
+        "--from-snapshot",
+        "6"
+      ],
+      "command": "restore",
+      "description": "The authority entries of the snapshot do not follow from the trust anchor. It is refused, and nothing is restored.",
+      "expect": {
+        "exit": 22,
+        "files": {}
+      },
+      "name": "snapshot-start-less-authority"
+    },
+    {
+      "args": [
+        "--key-file",
+        "archives/snapshot-start-other-manifests/vault.kit",
+        "--source",
+        "archives/snapshot-start-other-manifests/store",
+        "--output",
+        "{output}",
+        "--include-trash",
+        "--from-snapshot",
+        "6"
+      ],
+      "command": "restore",
+      "description": "The manifest list of the snapshot is not that of its image. It is refused, and nothing is restored.",
+      "expect": {
+        "exit": 22,
+        "files": {}
+      },
+      "name": "snapshot-start-other-manifests"
+    },
+    {
+      "args": [
+        "--key-file",
+        "archives/snapshot/vault.kit",
+        "--source",
+        "archives/snapshot/store",
+        "--output",
+        "{output}",
+        "--from-snapshot",
+        "23"
+      ],
+      "command": "restore",
+      "description": "The history is whole, so the option is refused.",
+      "expect": {
+        "exit": 2,
+        "files": {}
+      },
+      "name": "snapshot-start-not-needed"
+    },
+    {
+      "args": [
+        "--key-file",
+        "archives/history/vault.kit",
+        "--source",
+        "archives/checkpoint-in-archive/store"
+      ],
+      "command": "inspect",
+      "description": "The newest revision is lost, and a checkpoint among the records names it.",
+      "expect": {
+        "exit": 21,
+        "stdoutContains": "lag or replay an old head"
+      },
+      "name": "checkpoint-in-archive"
+    },
+    {
+      "args": [
+        "--key-file",
+        "archives/checkpoint-before-revocation/vault.kit",
+        "--source",
+        "archives/checkpoint-before-revocation/store",
+        "--checkpoint",
+        "archives/checkpoint-before-revocation/before.checkpoint"
+      ],
+      "command": "inspect",
+      "description": "An owner device signed the checkpoint and was removed after the revision that it names. The checkpoint counts.",
+      "expect": {
+        "exit": 0
+      },
+      "name": "checkpoint-before-revocation"
+    },
+    {
+      "args": [
+        "--key-file",
+        "archives/checkpoint-before-revocation/vault.kit",
+        "--source",
+        "archives/checkpoint-before-revocation/store",
+        "--checkpoint",
+        "archives/checkpoint-before-revocation/after.checkpoint"
+      ],
+      "command": "inspect",
+      "description": "The checkpoint names a revision after the removal of the device that signed it.",
+      "expect": {
+        "exit": 22
+      },
+      "name": "checkpoint-after-revocation"
+    },
+    {
+      "args": [
+        "--key-file",
+        "archives/checkpoint-before-revocation/vault.kit",
+        "--source",
+        "archives/checkpoint-before-revocation/short",
+        "--checkpoint",
+        "archives/checkpoint-before-revocation/above.checkpoint"
+      ],
+      "command": "inspect",
+      "description": "A removed device signed a checkpoint for a revision above the head.",
+      "expect": {
+        "exit": 22
+      },
+      "name": "checkpoint-above-revocation"
+    },
+    {
+      "args": [
+        "--key-file",
+        "archives/damage-manifest-signature/vault.kit",
+        "--source",
+        "archives/damage-manifest-signature/store",
+        "--output",
+        "{output}"
+      ],
+      "command": "restore",
+      "description": "The signature of a manifest is damaged. The record is there, so the version is damaged and not missing.",
+      "expect": {
+        "exit": 22,
+        "files": {
+          "good.txt": "9f8f7ea9be3367359543c8214a18f9228ad60cb860b90cb5d0873a22788d6fae"
+        }
+      },
+      "name": "damage-manifest-signature"
+    },
+    {
+      "args": [
+        "--key-file",
+        "archives/damage-manifest-frame/vault.kit",
+        "--source",
+        "archives/damage-manifest-frame/store",
+        "--output",
+        "{output}"
+      ],
+      "command": "restore",
+      "description": "The body of a manifest cannot be decoded. The damaged record is reported, and the manifest is missing.",
+      "expect": {
+        "exit": 20,
+        "files": {
+          "good.txt": "9f8f7ea9be3367359543c8214a18f9228ad60cb860b90cb5d0873a22788d6fae"
+        }
+      },
+      "name": "damage-manifest-frame"
+    },
+    {
+      "args": [
+        "--key-file",
+        "archives/manifest-other-version/vault.kit",
+        "--source",
+        "archives/manifest-other-version/store",
+        "--output",
+        "{output}"
+      ],
+      "command": "restore",
+      "description": "A faulty writer bound a manifest that names another version. The file is damaged, and everything else restores.",
+      "expect": {
+        "exit": 22,
+        "files": {
+          "good.txt": "9f8f7ea9be3367359543c8214a18f9228ad60cb860b90cb5d0873a22788d6fae"
+        }
+      },
+      "name": "manifest-other-version"
+    },
+    {
+      "args": [
+        "--key-file",
+        "archives/manifest-other-scope/vault.kit",
+        "--source",
+        "archives/manifest-other-scope/store",
+        "--output",
+        "{output}"
+      ],
+      "command": "restore",
+      "description": "A faulty writer bound a manifest of another scope. The file is damaged, and everything else restores.",
+      "expect": {
+        "exit": 22,
+        "files": {
+          "good.txt": "9f8f7ea9be3367359543c8214a18f9228ad60cb860b90cb5d0873a22788d6fae"
+        }
+      },
+      "name": "manifest-other-scope"
+    },
+    {
+      "args": [
+        "--key-file",
+        "archives/history/vault.kit",
+        "--source",
+        "archives/damage-bootstrap-anchor/store"
+      ],
+      "command": "inspect",
+      "description": "One byte of the trust anchor in the bootstrap is damaged. The kit is right, so this is not a wrong key.",
+      "expect": {
+        "exit": 22
+      },
+      "name": "damage-bootstrap-anchor"
+    },
+    {
+      "args": [
+        "--key-file",
+        "archives/kit-passphrase/vault.kit",
+        "--source",
+        "archives/history/store",
+        "--passphrase-file",
+        "archives/kit-passphrase/passphrase-lines.txt"
+      ],
+      "command": "inspect",
+      "description": "The passphrase is the first line of its file, without its line ending.",
+      "expect": {
+        "exit": 0
+      },
+      "name": "kit-passphrase-lines"
+    },
+    {
+      "args": [
+        "--key-file",
+        "archives/kit-passphrase-work/vault.kit",
+        "--source",
+        "archives/history/store",
+        "--passphrase-file",
+        "archives/kit-passphrase/passphrase.txt"
+      ],
+      "command": "inspect",
+      "description": "The kit asks for more work than any reader does. The passphrase is not called wrong.",
+      "expect": {
+        "exit": 12
+      },
+      "name": "kit-passphrase-work"
+    },
+    {
+      "args": [
+        "--key-file",
         "archives/continuation-by-removed-owner/vault.kit",
         "--source",
         "archives/continuation-by-removed-owner/store",
@@ -1512,6 +1887,88 @@
         }
       },
       "name": "keys-false-envelopes"
+    },
+    {
+      "args": [
+        "--key-file",
+        "archives/continuation-before-own-removal/vault.kit",
+        "--source",
+        "archives/continuation-before-own-removal/store",
+        "--output",
+        "{output}"
+      ],
+      "command": "restore",
+      "description": "An owner device resolved a fork and was removed later. What it decided before its removal still counts.",
+      "expect": {
+        "exit": 0,
+        "files": {
+          "after.txt": "787bab772892c2abb337b38780bae3d5f1609cabe330b180ca9cb72160cdcd37",
+          "before.txt": "a6a8890a2b5fb22344f7e3473196d4cebd18f54fb64d6843a4a77ef8802abed1"
+        }
+      },
+      "name": "continuation-before-own-removal"
+    },
+    {
+      "args": [
+        "--key-file",
+        "archives/continuation-over-a-removal/vault.kit",
+        "--source",
+        "archives/continuation-over-a-removal/store",
+        "--output",
+        "{output}"
+      ],
+      "command": "restore",
+      "description": "An owner device that no branch removed gives up a branch that removed another device. The removal goes with that branch.",
+      "expect": {
+        "exit": 0,
+        "files": {
+          "kept.txt": "c3a8ff1c3abfe3707b6a35faa07cb2c786829075a02022363330ed52d3105c81"
+        }
+      },
+      "name": "continuation-over-a-removal"
+    },
+    {
+      "args": [
+        "--key-file",
+        "archives/snapshot-start-false-epoch/vault.kit",
+        "--source",
+        "archives/snapshot-start-false-epoch/store",
+        "--output",
+        "{output}",
+        "--from-snapshot",
+        "3"
+      ],
+      "command": "restore",
+      "description": "After the snapshot that the history starts from, a device without manage starts an access epoch: that revision does not verify.",
+      "expect": {
+        "exit": 21,
+        "files": {
+          "good.txt": "0a262a248df96324358c3277625ade9342c714f48ca41f6610356e08c9c87b51"
+        }
+      },
+      "name": "snapshot-start-false-epoch"
+    },
+    {
+      "args": [
+        "--key-file",
+        "archives/snapshot-of-earlier-epoch/vault.kit",
+        "--source",
+        "archives/snapshot-of-earlier-epoch/store",
+        "--output",
+        "{output}",
+        "--from-snapshot",
+        "3"
+      ],
+      "command": "restore",
+      "description": "The snapshot is of the access epoch before a removal, and was written after it. Its envelope holds the key of its own image, and the next epoch follows from it.",
+      "expect": {
+        "exit": 21,
+        "files": {
+          "a.txt": "0c1b1bc9896253c19131abb26e3b1342f8ea0fb3148a5dcbe06ebe141831a5d5",
+          "after.txt": "787bab772892c2abb337b38780bae3d5f1609cabe330b180ca9cb72160cdcd37"
+        }
+      },
+      "name": "snapshot-of-earlier-epoch"
     }
   ],
   "format": "drive-reader-fixtures/1",

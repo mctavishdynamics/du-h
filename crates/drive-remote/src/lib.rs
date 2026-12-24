@@ -24,6 +24,7 @@ use drive_protocol::{self as wire, headers};
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 
+pub mod cleanup;
 pub mod http;
 use http::Http;
 
@@ -756,6 +757,24 @@ impl Store for RemoteStore {
     fn unsettled(&self) -> bool {
         self.unsettled.lock().expect("unsettled").is_some()
     }
+
+    fn locations(&self) -> Result<Vec<(String, String)>> {
+        let s: wire::Storage = self
+            .retrying(|| self.send("GET", &Self::path("/storage"), &[]))
+            .map_err(|e| {
+                e.into_error()
+                    .context("the service did not say where its storage is; try again")
+            })?;
+        if s.targets.is_empty() {
+            return Err(ArchiveError::invalid(
+                "the service names no storage; try again",
+            ));
+        }
+        Ok(s.targets
+            .into_iter()
+            .map(|t| (t.kind, t.location))
+            .collect())
+    }
 }
 
 /// The device protocol.
@@ -1327,6 +1346,10 @@ impl Store for VaultStore {
     }
     fn unsettled(&self) -> bool {
         self.remote.unsettled()
+    }
+
+    fn locations(&self) -> Result<Vec<(String, String)>> {
+        self.remote.locations()
     }
 }
 

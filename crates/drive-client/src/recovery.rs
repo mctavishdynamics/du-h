@@ -48,9 +48,7 @@ pub fn open_clean(kit: Kit, sources: Vec<Box<dyn Source>>) -> Result<Opened> {
 /// Reads every byte of a version and checks every segment and the
 /// whole-file digest.
 pub fn read_version(r: &Opened, version: &VersionEntry) -> Result<Vec<u8>> {
-    let m = r
-        .archive
-        .manifest(&version.manifest_digest, &r.history, version.revision)?;
+    let m = r.archive.version_manifest(version, &r.history)?;
     let key = r.archive.version_key(m, &r.keyring)?;
     let secret = m.manifest.open_secret(&key)?;
     let mut out = Vec::with_capacity(secret.size as usize);

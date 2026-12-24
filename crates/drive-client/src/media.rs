@@ -22,18 +22,23 @@ pub const PREVIEW_PIXELS: u32 = 1600;
 pub struct Recipe {
     pub id: &'static str,
     pub version: u64,
+    /// The oldest version whose results still show until newer ones exist.
+    pub shown_from: u64,
     pub roles: &'static [&'static str],
 }
 
 pub const IMAGE_PREVIEWS: Recipe = Recipe {
     id: "image-previews",
-    version: 1,
+    // 2: transparent parts are white. Version 1 made them black.
+    version: 2,
+    shown_from: 1,
     roles: &["placeholder", "thumbnail", "preview"],
 };
 
 pub const VIDEO_POSTER: Recipe = Recipe {
     id: "video-poster",
     version: 1,
+    shown_from: 1,
     roles: &["placeholder", "thumbnail", "poster"],
 };
 
@@ -42,6 +47,7 @@ pub const VIDEO_POSTER: Recipe = Recipe {
 pub const VIDEO_PROXY: Recipe = Recipe {
     id: "video-proxy",
     version: 1,
+    shown_from: 1,
     roles: &[PROXY],
 };
 
@@ -141,6 +147,16 @@ pub fn recipe_for(name: &[u8], content_type: &str) -> Option<Recipe> {
     }
 }
 
+/// Whether a shown derivative of a file should be made again: an older
+/// recipe made it, and got files of this kind wrong.
+pub fn outdated(name: &[u8], made: &Sidecar) -> bool {
+    let name = String::from_utf8_lossy(name).to_ascii_lowercase();
+    let ext = name.rsplit_once('.').map(|(_, e)| e).unwrap_or("");
+    made.recipe == IMAGE_PREVIEWS.id
+        && made.recipe_version < 2
+        && matches!(ext, "png" | "webp" | "gif" | "tif" | "tiff")
+}
+
 /// The proxy recipe of a file that is a video.
 pub fn proxy_for(name: &[u8], content_type: &str) -> Option<Recipe> {
     (recipe_for(name, content_type) == Some(VIDEO_POSTER)).then_some(VIDEO_PROXY)
@@ -167,9 +183,7 @@ impl Session {
     /// Reads every byte of a version, checking every segment and the
     /// whole-file digest.
     pub fn read_version(&self, version: &VersionEntry) -> Result<Vec<u8>> {
-        let m = self
-            .archive
-            .manifest(&version.manifest_digest, &self.history, version.revision)?;
+        let m = self.archive.version_manifest(version, &self.history)?;
         let keyring = self.device_keyring();
         let key = self.archive.version_key(m, &keyring)?;
         let secret = m.manifest.open_secret(&key)?;
@@ -197,9 +211,7 @@ impl Session {
 
     /// The whole-file digest and content type hint of a version.
     pub fn version_facts(&self, version: &VersionEntry) -> Result<(Digest, String, u64)> {
-        let m = self
-            .archive
-            .manifest(&version.manifest_digest, &self.history, version.revision)?;
+        let m = self.archive.version_manifest(version, &self.history)?;
         let key = self.archive.version_key(m, &self.device_keyring())?;
         let secret = m.manifest.open_secret(&key)?;
         Ok((secret.file_digest, secret.content_type, secret.size))
@@ -271,7 +283,7 @@ impl Session {
             ));
         }
         match recipe(&s.recipe) {
-            Some(r) if s.recipe_version >= r.version => {}
+            Some(r) if s.recipe_version >= r.shown_from => {}
             Some(_) => return Err(ArchiveError::invalid("the derivative's recipe is outdated")),
             None => return Err(ArchiveError::invalid("the derivative's recipe is unknown")),
         }

@@ -138,7 +138,8 @@ type Revision struct {
 	Auth     *Authority // authority after this revision
 	Ops      []*Op
 	Roots    []StorageRoot
-	BodyErr  error // the body could not be decrypted
+	BodyErr  error  // the body could not be decrypted
+	image    []byte // of a snapshot that stands for this revision
 }
 
 // StorageRoot is a storage root entry of the revision body.
@@ -263,18 +264,20 @@ type History struct {
 	Gaps       []string
 	Checkpoint []string
 	Fresh      bool
+	Start      *Revision // the snapshot that the history starts from, or nil
 }
 
 // VerifyHistory builds and verifies the revision tree (section 7).
-func (a *Archive) VerifyHistory(branch string) *History {
-	h := &History{Abandoned: map[wire.Digest]*Revision{}}
+// With start, the tree grows from the revision that a snapshot describes.
+func (a *Archive) VerifyHistory(branch string, start *Revision) *History {
+	h := &History{Abandoned: map[wire.Digest]*Revision{}, Start: start}
 	byPred := map[wire.Digest][]*Revision{}
 	for _, st := range a.RecordsOfType(wire.TypeRevision) {
 		r := parseRevision(st)
 		h.All = append(h.All, r)
 		if r.ParseErr != nil {
 			var u *wire.UnsupportedError
-			if errors.As(r.ParseErr, &u) {
+			if errors.As(r.ParseErr, &u) && signed(st.Rec) {
 				a.Report.Add(Unsupported, "revision record %s: %v", r.short(), r.ParseErr)
 			} else {
 				a.Notes = append(a.Notes, fmt.Sprintf("revision record %s is malformed: %v", r.short(), r.ParseErr))
@@ -296,6 +299,10 @@ func (a *Archive) VerifyHistory(branch string) *History {
 		parent *Revision
 	}
 	queue := []item{{bootDigest, 0, initial, nil}}
+	if start != nil {
+		queue = []item{{start.Digest, start.Number, start.Auth, start}}
+		h.Verified = append(h.Verified, start)
+	}
 	for len(queue) > 0 {
 		it := queue[0]
 		queue = queue[1:]
@@ -350,14 +357,14 @@ func (a *Archive) VerifyHistory(branch string) *History {
 		}
 	}
 	for _, r := range h.All {
-		if r.ParseErr == nil && r.Number > h.MaxNamed {
+		if r.ParseErr == nil && r.VaultID == a.Boot.VaultID && r.Number > h.MaxNamed {
 			h.MaxNamed = r.Number
 		}
 	}
 	// Gaps: any record that names a revision number above the highest
 	// verified branch head.
 	for _, r := range h.All {
-		if r.ParseErr == nil && !r.Verified && r.Number > h.MaxNumber {
+		if r.ParseErr == nil && r.VaultID == a.Boot.VaultID && !r.Verified && r.Number > h.MaxNumber {
 			why := r.Invalid
 			if why == "" {
 				why = "its predecessor is not a verified revision"
