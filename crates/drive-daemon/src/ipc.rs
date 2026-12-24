@@ -291,7 +291,11 @@ fn handle(daemon: &Arc<Daemon>, req: &Value, token: &str) -> Value {
             "ls" => daemon.ls(text(req, "path")?),
             "view" => daemon.view(text(req, "view")?, &req["params"]),
             "refresh" => daemon.refresh(),
-            "play" => daemon.play(text(req, "path")?, req["original"] == true),
+            "play" => daemon.play(
+                text(req, "path")?,
+                req["original"] == true,
+                req["low"] == true,
+            ),
             // The former name; an older window or script uses it.
             "make-previews" | "streaming-copies" => daemon.make_previews(text(req, "path")?),
             "redirect" => daemon.redirect(

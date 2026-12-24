@@ -16,6 +16,10 @@ export anchor MediaDefaults:
     proxyBitrateMbit: 2
     directPlayMaxMbit: 4
     proxyAudioKbit: 128
+    lowProxyHeightCeiling: 360
+    lowProxyBitrateMbit: 0.5
+    lowProxyAudioKbit: 64
+    lowDirectPlayMaxMbit: 1
     browserPreviewCacheEntries: 4000
     desktopDerivativeCacheMiB: 2048
     browserDerivativeCacheMiB: 256

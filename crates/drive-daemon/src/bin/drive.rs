@@ -320,6 +320,9 @@ enum Command {
         /// Play the original also when a streaming copy exists.
         #[arg(long)]
         original: bool,
+        /// Play the copy for a slow connection, where there is one.
+        #[arg(long, conflicts_with = "original")]
+        low: bool,
         #[arg(long)]
         stop: bool,
     },
@@ -1366,13 +1369,14 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
         Command::Play {
             path,
             original,
+            low,
             stop,
         } => {
             if stop {
                 tell(json!({"op": "stop-playing"}))
             } else {
                 let path = path.ok_or("give the file to play, or --stop")?;
-                tell(json!({"op": "play", "path": path, "original": original}))
+                tell(json!({"op": "play", "path": path, "original": original, "low": low}))
             }
         }
         Command::Search { terms, trash } => {

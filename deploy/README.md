@@ -249,4 +249,8 @@ After a restart of the computer it waits until you unlock it:
 worker unlock --passphrase-file /var/lib/drive-worker/passphrase
 ```
 
+The service file gives the worker no graphics chip (`PrivateDevices=yes`). To let it encode videos on one, set
+`PrivateDevices=no` and add its user to the group that owns `/dev/dri` or `/dev/nvidia*`; the worker tests the
+chip before it uses it.
+
 To stop using it, remove it in the devices view like any device.

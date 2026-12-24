@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 
 use drive_archive::catalog::VersionEntry;
 use drive_archive::{ArchiveError, Id};
-use drive_client::media::{ProxyIndex, PIECE_BYTES};
+use drive_client::media::{ProxyIndex, PIECE_BYTES, PROXY, PROXY_LOW};
 use serde_json::{json, Value};
 
 use crate::daemon::Daemon;
@@ -154,8 +154,10 @@ fn parse_range(v: &str, size: u64) -> Option<(u64, u64)> {
 impl Daemon {
     /// Serves the current version of a file to local players, until the
     /// device locks or `stop_playing` is called: its streaming copy when
-    /// there is one, unless the caller wants the original.
-    pub fn play(self: &Arc<Self>, path: &str, original: bool) -> Result<Value, String> {
+    /// there is one, unless the caller wants the original. With `low`, the
+    /// copy for a slow connection comes first; where there is none yet, the
+    /// other one plays.
+    pub fn play(self: &Arc<Self>, path: &str, original: bool, low: bool) -> Result<Value, String> {
         let (vault, version, name, size, hint) = self.reading(|s, _| {
             let id = s.resolve(path).map_err(|e| e.message)?;
             let n = &s.catalog.nodes[&id];
@@ -167,11 +169,20 @@ impl Daemon {
             Ok((s.state.vault(), v, n.name_text(), size, hint))
         })?;
         // Without an answer about the copy the original plays.
-        let records = self
-            .device_remote()?
-            .sidecars(vault, version.version_id, Some(drive_client::media::PROXY))
-            .unwrap_or_default();
-        let copy = self.last()?.proxy(&records, &version);
+        let copy_of = |role: &str| {
+            let records = self
+                .device_remote()?
+                .sidecars(vault, version.version_id, Some(role))
+                .unwrap_or_default();
+            Ok::<_, String>(self.last()?.proxy(&records, &version, role))
+        };
+        let small = if low { copy_of(PROXY_LOW)? } else { None };
+        let is_low = small.is_some();
+        let copy = match small {
+            // The original is small enough for a slow connection.
+            Some(c) => Some(c),
+            None => copy_of(PROXY)?,
+        };
         let state = match &copy {
             Some((i, _)) if !i.pieces.is_empty() => "ready",
             Some(_) => "not-needed",
@@ -181,6 +192,7 @@ impl Daemon {
         let (media, size, ctype) = match copy {
             Some((index, c)) if !index.pieces.is_empty() && !original => {
                 facts["playing"] = json!("copy");
+                facts["low"] = json!(is_low);
                 facts["width"] = json!(c.width);
                 facts["height"] = json!(c.height);
                 facts["originalSize"] = json!(size);

@@ -22,6 +22,10 @@ export anchor DerivativeRecipes:
         identifier: `video-proxy`
         version: 1
         roles: [`proxy`, `proxy-piece`]
+    videoProxyLow:
+        identifier: `video-proxy-low`
+        version: 1
+        roles: [`proxy-low`, `proxy-low-piece`]
     videoScrub:
         identifier: `video-scrub`
         version: 1
@@ -40,7 +44,7 @@ export anchor DerivativeRecipes:
             of a phone or the RAW file of a camera, gets the image previews
             recipe, a PDF gets the PDF previews recipe, and a video gets the
             video poster recipe, the video scrub recipe for a scrub sheet, and the
-            video proxy recipe for a proxy. Any
+            video proxy and video proxy low recipes for its copies. Any
             other file gets no derivative, and its original stays downloadable.
         - A derivative of the first version of the image previews recipe still
             shows until a newer one exists. A result of any other older version

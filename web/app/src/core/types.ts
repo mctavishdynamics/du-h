@@ -15,6 +15,9 @@ export type JobState =
 
 export type Collision = "ask" | "newVersion" | "keepBoth";
 
+/** A streaming copy of a video: the usual one, or the one for a slow connection. */
+export type Copy = "proxy" | "proxy-low";
+
 export interface Job {
   id: string;
   batch: string;
@@ -124,12 +127,12 @@ export type ToWorker =
   | { t: "limit"; bytesPerSecond: number }
   /** The service answers again: what waits for it tries at once. */
   | { t: "nudge" }
-  | { t: "segment"; id: number; item: string; version: string; index: number; copy?: boolean; verify?: number }
+  | { t: "segment"; id: number; item: string; version: string; index: number; copy?: Copy; verify?: number }
   /** Reads a part soon, which the page will ask for next. */
   | { t: "ahead"; item: string; version: string; index: number }
   /** Whether what was read with this number is the whole file, and its CRC-32. */
   | { t: "checked"; id: number; item: string; version: string; verify: number }
-  | { t: "copyPlan"; id: number; item: string; version: string }
+  | { t: "copyPlan"; id: number; item: string; version: string; copy: Copy }
   | { t: "sidecar"; id: number; item: string; version: string; role: string }
   | { t: "abort"; id: number }
   | { t: "verify"; id: number; item: string; version: string };

@@ -21,7 +21,9 @@ use drive_archive::model::{
 use drive_archive::{names, ArchiveError, Digest, Id};
 use drive_client::cache::{Cache, Write};
 use drive_client::conflict::is_conflict;
-use drive_client::media::{beside_previews, outdated, recipe, recipe_for, ProxyIndex};
+use drive_client::media::{
+    beside_previews, outdated, recipe, recipe_for, ProxyIndex, PROXY, PROXY_LOW,
+};
 use drive_client::pairing::{complete_pairing, fingerprint, PairingKeys, CODE_VERSION, PAIRABLE};
 use drive_client::state::{DeviceState, RecoveryStatus};
 use drive_client::view::{
@@ -272,7 +274,8 @@ pub struct Service {
     /// Whole files that the page reads back, by a number.
     verifies: HashMap<u64, blake3::Hasher>,
     /// The checked indexes of the streaming copies that the page plays.
-    proxies: HashMap<Id, ProxyIndex>,
+    /// The opened indexes of streaming copies, by version and role.
+    proxies: HashMap<(Id, String), ProxyIndex>,
     counter: u64,
 }
 
@@ -414,9 +417,18 @@ pub enum PairingAnswer {
     Paired(Box<DeviceState>),
 }
 
-fn piece(svc: &Service, v: &VersionEntry, at: u64) -> Result<(Digest, u64)> {
+/// Which streaming copy a request is about: the one for a slow connection
+/// when it says so.
+fn copy_role(req: &Value) -> &'static str {
+    match opt_text(req, "copy") {
+        Some(PROXY_LOW) => PROXY_LOW,
+        _ => PROXY,
+    }
+}
+
+fn piece(svc: &Service, copy: &(Id, String), at: u64) -> Result<(Digest, u64)> {
     svc.proxies
-        .get(&v.version_id)
+        .get(copy)
         .and_then(|i| i.pieces.get(at as usize))
         .copied()
         .ok_or_else(|| ArchiveError::invalid("the streaming copy has no such piece"))
@@ -787,7 +799,7 @@ pub fn dispatch(
             let list: wire::Sidecars = serde_json::from_slice(input)
                 .map_err(|_| ArchiveError::malformed("the derivatives do not parse"))?;
             let records: Vec<Vec<u8>> = list.sidecars.into_iter().map(|x| x.record).collect();
-            match s.proxy(&records, &v) {
+            match s.proxy(&records, &v, copy_role(req)) {
                 Some((index, c)) if !index.pieces.is_empty() => {
                     let plan = json!({
                         "state": "ready", "name": n.name_text(), "size": index.size(),
@@ -795,7 +807,8 @@ pub fn dispatch(
                         "width": c.width, "height": c.height,
                         "segments": index.pieces.iter().map(|p| p.1).collect::<Vec<_>>(),
                     });
-                    svc.proxies.insert(v.version_id, index);
+                    svc.proxies
+                        .insert((v.version_id, copy_role(req).into()), index);
                     plan
                 }
                 Some(_) => json!({ "state": "original" }),
@@ -822,7 +835,8 @@ pub fn dispatch(
         }
         "pieceRequest" => {
             let (_, v) = version(s, req)?;
-            let (digest, _) = piece(svc, &v, number(req, "index")?)?;
+            let copy = (v.version_id, copy_role(req).to_string());
+            let (digest, _) = piece(svc, &copy, number(req, "index")?)?;
             svc.signed(
                 "GET",
                 &RemoteStore::sidecar_path(vault, &digest),
@@ -832,8 +846,9 @@ pub fn dispatch(
         "pieceOpen" => {
             let (_, v) = version(s, req)?;
             let at = number(req, "index")?;
-            piece(svc, &v, at)?;
-            *output = s.open_piece(input, &v, &svc.proxies[&v.version_id], at as usize)?;
+            let copy = (v.version_id, copy_role(req).to_string());
+            piece(svc, &copy, at)?;
+            *output = s.open_piece(input, &v, &svc.proxies[&copy], at as usize)?;
             json!({})
         }
         // Previews that the page made, as one attachment of the payloads.
@@ -876,7 +891,7 @@ pub fn dispatch(
             if let Some(r) = recipe_for(&n.name, "") {
                 svc.remote.request_derivatives(s, &v, r)?;
             }
-            // No browser makes the scrub sheet or the streaming copy of a video.
+            // No browser makes the scrub sheet or the streaming copies of a video.
             for r in beside_previews(&n.name, "") {
                 svc.remote.request_derivatives(s, &v, *r)?;
             }

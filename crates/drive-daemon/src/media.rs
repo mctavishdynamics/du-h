@@ -12,7 +12,7 @@ use std::fs;
 use std::io::{Read, Write};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -24,8 +24,8 @@ use drive_archive::model::{caps, Manifest, ManifestSecret, SidecarContent};
 use drive_archive::{Digest, Id};
 use drive_client::media::{
     beside_previews, outdated as badly_made, recipe, recipe_for, role_pixels, ProxyIndex, Recipe,
-    ScrubSheet, IMAGE_PREVIEWS, PDF_PREVIEWS, PIECE_BYTES, PROXY, PROXY_PIECE, SCRUB, VIDEO_POSTER,
-    VIDEO_PROXY, VIDEO_SCRUB,
+    ScrubSheet, IMAGE_PREVIEWS, PDF_PREVIEWS, PIECE_BYTES, PROXY, PROXY_LOW, PROXY_LOW_PIECE,
+    PROXY_PIECE, SCRUB, VIDEO_POSTER, VIDEO_PROXY, VIDEO_PROXY_LOW, VIDEO_SCRUB,
 };
 use drive_client::{Session, SourceHasher};
 use drive_protocol::job::JobDetails;
@@ -35,7 +35,7 @@ use serde_json::{json, Value};
 use crate::daemon::{free_bytes, Daemon};
 use crate::journal::{Journal, Meta};
 use crate::schedule::JobMeter;
-use crate::{pdf, proxy, raw, scrub};
+use crate::{hardware, pdf, proxy, raw, scrub};
 
 const BWRAP: &str = "/usr/bin/bwrap";
 const FFMPEG: &str = "/usr/bin/ffmpeg";
@@ -95,7 +95,7 @@ pub fn clean_scratch(state: &Path) {
 }
 
 /// Runs a decoder inside the sandbox with `work` as its only writable
-/// folder, mounted at /work.
+/// folder, mounted at /work, and gives what it wrote to its output.
 pub(crate) fn sandboxed(
     work: &Path,
     program: &str,
@@ -103,6 +103,23 @@ pub(crate) fn sandboxed(
     limits: Limits,
     stop: &dyn Fn() -> bool,
 ) -> Result<Vec<u8>, String> {
+    finish(
+        start(work, program, args, limits, None, Stdio::null())?,
+        limits,
+        stop,
+    )
+}
+
+/// Starts a program inside the sandbox. One that gets the devices of a
+/// graphics chip reads no file of a person.
+pub(crate) fn start(
+    work: &Path,
+    program: &str,
+    args: &[String],
+    limits: Limits,
+    chip: Option<&[&str]>,
+    input: Stdio,
+) -> Result<Child, String> {
     let mut cmd = Command::new(BWRAP);
     cmd.args([
         "--unshare-all",
@@ -127,15 +144,29 @@ pub(crate) fn sandboxed(
         "/dev",
         "--tmpfs",
         "/tmp",
-        "--bind",
-    ])
-    .arg(work)
-    .args(["/work", "--chdir", "/work", program])
-    .args(args)
-    .env_clear()
-    .stdin(Stdio::null())
-    .stdout(Stdio::piped())
-    .stderr(Stdio::null());
+    ]);
+    for d in chip.into_iter().flatten() {
+        cmd.args(["--dev-bind", d, d]);
+    }
+    if chip.is_some_and(|c| !c.is_empty()) {
+        // The driver looks up its chip there.
+        cmd.args(["--ro-bind", "/sys", "/sys"]);
+    }
+    cmd.arg("--bind")
+        .arg(work)
+        .args(["/work", "--chdir", "/work", program])
+        .args(args)
+        .env_clear()
+        .stdin(input)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    // A driver reserves far more addresses than memory, so there the memory
+    // that can be written counts.
+    let memory = if chip.is_some() {
+        libc::RLIMIT_DATA
+    } else {
+        libc::RLIMIT_AS
+    };
     // SAFETY: setrlimit and setpriority are plain system calls; the closure
     // allocates nothing.
     unsafe {
@@ -147,7 +178,7 @@ pub(crate) fn sandboxed(
                 };
                 libc::setrlimit(res, &r);
             };
-            lim(libc::RLIMIT_AS, limits.memory);
+            lim(memory, limits.memory);
             lim(libc::RLIMIT_CPU, limits.cpu);
             lim(libc::RLIMIT_FSIZE, limits.file);
             lim(libc::RLIMIT_NOFILE, 256);
@@ -157,22 +188,31 @@ pub(crate) fn sandboxed(
             Ok(())
         });
     }
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| format!("cannot start the decoder: {e}"))?;
+    cmd.spawn()
+        .map_err(|e| format!("cannot start the decoder: {e}"))
+}
+
+/// The most that a decoder may write to its output.
+const MAX_OUTPUT: u64 = 16 << 20;
+
+/// Waits for a decoder within its time, and gives its output.
+pub(crate) fn finish(
+    mut child: Child,
+    limits: Limits,
+    stop: &dyn Fn() -> bool,
+) -> Result<Vec<u8>, String> {
+    // Read beside it: a full pipe would hold it up for ever.
+    let out = child.stdout.take().map(|so| {
+        std::thread::spawn(move || {
+            let mut out = Vec::new();
+            let _ = so.take(MAX_OUTPUT + 1).read_to_end(&mut out);
+            out
+        })
+    });
     let deadline = Instant::now() + Duration::from_secs(limits.seconds);
-    loop {
+    let status = loop {
         match child.try_wait().map_err(|e| e.to_string())? {
-            Some(status) => {
-                let mut out = Vec::new();
-                if let Some(mut so) = child.stdout.take() {
-                    let _ = so.read_to_end(&mut out);
-                }
-                if !status.success() {
-                    return Err(format!("the decoder failed ({status})"));
-                }
-                return Ok(out);
-            }
+            Some(status) => break status,
             None if Instant::now() > deadline || stop() => {
                 let _ = child.kill();
                 let _ = child.wait();
@@ -184,7 +224,15 @@ pub(crate) fn sandboxed(
             }
             None => std::thread::sleep(Duration::from_millis(20)),
         }
+    };
+    if !status.success() {
+        return Err(format!("the decoder failed ({status})"));
     }
+    let out = out.and_then(|t| t.join().ok()).unwrap_or_default();
+    if out.len() as u64 > MAX_OUTPUT {
+        return Err("the decoder wrote more than it may".into());
+    }
+    Ok(out)
 }
 
 /// What a decoder left at `path`. The decoder read hostile bytes, so this is
@@ -405,10 +453,10 @@ fn stills(
 }
 
 /// A folder for one run, removed with the plaintext in it at the end.
-pub(crate) struct Work(PathBuf);
+pub(crate) struct Work(pub(crate) PathBuf);
 
 impl Work {
-    fn new(scratch: &Path) -> Result<Self, String> {
+    pub(crate) fn new(scratch: &Path) -> Result<Self, String> {
         let dir = scratch.join(Id::random().hex());
         fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
         Ok(Self(dir))
@@ -572,7 +620,7 @@ impl Daemon {
     /// After an upload: the uploading client makes the stills when it can,
     /// from the local source checked against the version's digest;
     /// otherwise it creates a job so that the work survives it closing. The
-    /// scrub sheet and the streaming copy of a video always are jobs, because
+    /// scrub sheet and the streaming copies of a video always are jobs, because
     /// they can take long.
     pub(crate) fn derivatives_after_upload(
         &self,
@@ -663,7 +711,7 @@ impl Daemon {
     }
 
     /// Asks for the previews of every picture and video below a folder, and
-    /// for the scrub sheet and the streaming copy of every video, and makes the missing ones on
+    /// for the scrub sheet and the streaming copies of every video, and makes the missing ones on
     /// this device, together with all other derivatives that wait for a
     /// device, such as those that a browser asked for. Asking again for what
     /// exists changes nothing.
@@ -1011,7 +1059,11 @@ impl Daemon {
         let work = Work::new(&self.scratch())?;
         self.room_for(t.recipe, t.secret.size, 0)?;
         self.source_of(t, remote, &work.0.join("in"), &stop)?;
-        if t.recipe != VIDEO_PROXY {
+        let (quality, role, piece) = match t.recipe {
+            VIDEO_PROXY => (proxy::STANDARD, PROXY, PROXY_PIECE),
+            _ => (proxy::LOW, PROXY_LOW, PROXY_LOW_PIECE),
+        };
+        if ![VIDEO_PROXY, VIDEO_PROXY_LOW].contains(&t.recipe) {
             let made = if t.recipe == VIDEO_SCRUB {
                 vec![(SCRUB.to_string(), scrub::sheet(&work.0, &stop)?)]
             } else {
@@ -1028,14 +1080,18 @@ impl Daemon {
         let input = work.0.join("in");
         let described = inspect(&work.0, "in", &stop)?;
         let (mut width, mut height) = dimensions(&described)?;
-        let plan = proxy::plan(&described, &t.name, t.secret.size);
+        let plan = proxy::plan(&described, &t.name, t.secret.size, quality);
         let mut index = ProxyIndex {
             duration_ms: plan.duration_ms,
             pieces: Vec::new(),
         };
         if plan.how != proxy::How::Original {
             self.room_for(t.recipe, 0, plan.most_bytes(t.secret.size))?;
-            proxy::run(&work.0, &plan, t.secret.size, &stop)?;
+            let chip = match plan.how {
+                proxy::How::Transcode => hardware::encoder(&self.scratch(), &stop),
+                _ => None,
+            };
+            proxy::run(&work.0, &plan, t.secret.size, chip, &stop)?;
             // The source is not needed any more.
             let _ = fs::remove_file(&input);
             (width, height) = dimensions(&inspect(&work.0, proxy::OUT, &stop)?)?;
@@ -1060,7 +1116,7 @@ impl Daemon {
                     payload,
                 };
                 let record = self.with_session(|s| {
-                    Ok(s.seal_sidecar(&t.version, t.recipe, PROXY_PIECE, t.key, &content))
+                    Ok(s.seal_sidecar(&t.version, t.recipe, piece, t.key, &content))
                 })?;
                 index.pieces.push((Digest::of(&record), length));
                 remote
@@ -1074,8 +1130,8 @@ impl Daemon {
             height,
             payload: index.encode(),
         };
-        let record = self
-            .with_session(|s| Ok(s.seal_sidecar(&t.version, t.recipe, PROXY, t.key, &content)))?;
+        let record =
+            self.with_session(|s| Ok(s.seal_sidecar(&t.version, t.recipe, role, t.key, &content)))?;
         Ok((vec![record], index.pieces.iter().map(|p| p.0).collect()))
     }
 
@@ -1104,8 +1160,8 @@ impl Daemon {
         let source = {
             let mut sources = self.sources.lock().expect("sources");
             sources.get(&version).cloned().inspect(|_| {
-                // The streaming copy is the last job of a video.
-                if t.recipe == VIDEO_PROXY {
+                // The low copy is the last job of a video.
+                if t.recipe == VIDEO_PROXY_LOW {
                     sources.remove(&version);
                 }
             })

@@ -1793,6 +1793,8 @@ fn a_place_in_a_video_shows_and_plays_from_there(cx: &mut TestAppContext) {
     until("the player", &drive, cx, |_| !asks(&fake, "play").is_empty());
     until("the address", &drive, cx, |d| says(d, "Playing the streaming copy, 1 by 1, 1 B."));
     assert_eq!(cx.opened_url().as_deref(), Some("http://127.0.0.1:1/t#t=60"));
+    press("play-low", cx);
+    until("the low copy", &drive, cx, |_| asks(&fake, "play").iter().any(|r| r["low"] == true));
     // A video without a sheet has no track.
     press("row-1", cx);
     until("the other video", &drive, cx, |d| d.list.picked().iter().any(|e| e["id"] == "w.mp4"));

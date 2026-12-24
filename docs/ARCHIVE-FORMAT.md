@@ -823,7 +823,7 @@ Public part:
 | 4 | manifest digest of the source version | digest |
 | 5 | recipe identifier, such as `image-thumbnail` | text |
 | 6 | recipe version | u64 |
-| 7 | output role: `placeholder`, `thumbnail`, `preview`, `poster`, `proxy`, `proxy-piece`, `scrub` or `index` | text |
+| 7 | output role: `placeholder`, `thumbnail`, `preview`, `poster`, `proxy`, `proxy-piece`, `proxy-low`, `proxy-low-piece`, `scrub` or `index` | text |
 | 8 | provisional: 1 when bound to a pending upload, else 0 | u64 |
 | 9 | signer device id | id |
 | 10 | creation time, Unix seconds | u64 |
@@ -866,6 +866,10 @@ the `proxy` sidecar as above. It then checks each piece before it uses a byte of
 it: the digest of the record equals the one in the list, the record passes the same
 check as every sidecar, its role is `proxy-piece`, and its payload has the length
 in the list. A piece that no shown `proxy` sidecar names is never used.
+
+The copy for a slow connection (recipe `video-proxy-low`) has the same form, with the
+role `proxy-low` in the place of `proxy` and `proxy-low-piece` in that of
+`proxy-piece`.
 
 ### 18.2 Scrub sheet
 

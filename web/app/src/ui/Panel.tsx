@@ -88,17 +88,24 @@ function Scrub(p: { entry: Entry; onSeek: (seconds: number) => void }) {
   );
 }
 
+const FORMS: Record<streams.Wanted, string> = { copy: "streaming copy", low: "copy for a slow connection", original: "original" };
+/** The browser says that the person saves data, or that the line is slow. */
+const slow = () => {
+  const c = (navigator as { connection?: { saveData?: boolean; effectiveType?: string } }).connection;
+  return !!c?.saveData || /2g/.test(c?.effectiveType ?? "");
+};
+
 function Player(p: { entry: Entry }) {
   let video: HTMLVideoElement | undefined;
   const [src, setSrc] = createSignal("");
   const [error, setError] = createSignal("");
-  const [original, setOriginal] = createSignal(false);
-  const [playing, setPlaying] = createSignal<{ copy: boolean; has: boolean; plan: streams.Plan }>();
+  const [wanted, setWanted] = createSignal<streams.Wanted>(slow() ? "low" : "copy");
+  const [playing, setPlaying] = createSignal<{ playing: streams.Wanted; has: Record<streams.Wanted, boolean>; plan: streams.Plan }>();
   let release = () => {};
   const version = createMemo(() => p.entry.version);
   createEffect(
     on(
-      [version, original],
+      [version, wanted],
       async ([version, whole]) => {
         setSrc("");
         release();
@@ -134,14 +141,16 @@ function Player(p: { entry: Entry }) {
       {(s) => (
         <p class="small dim">
           <Show when={!error()}>
-            {s().copy
-              ? `Playing the streaming copy, ${s().plan.width} by ${s().plan.height}, ${size(s().plan.size)}. `
-              : `Playing the original, ${size(s().plan.size)}. `}
+            {s().playing === "original"
+              ? `Playing the original, ${size(s().plan.size)}. `
+              : `Playing the ${FORMS[s().playing]}, ${s().plan.width} by ${s().plan.height}, ${size(s().plan.size)}. `}
             Every part is verified before the player gets it.{" "}
           </Show>
-          <Show when={error() && !s().has}>If a computer of this vault makes a streaming copy, it plays here.</Show>
-          <Show when={s().has}>
-            <button class="btn" onClick={() => setOriginal(!original())}>{s().copy ? "Play the original" : "Play the streaming copy"}</button>
+          <Show when={error() && !s().has.copy && !s().has.low}>If a computer of this vault makes a streaming copy, it plays here.</Show>
+          <Show when={s().has.copy || s().has.low}>
+            <For each={(["copy", "low", "original"] as const).filter((w) => w !== s().playing && s().has[w])}>
+              {(w) => <button class="btn" onClick={() => (setPlaying(), setWanted(w))}>Play the {FORMS[w]}</button>}
+            </For>
           </Show>
         </p>
       )}

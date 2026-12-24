@@ -706,23 +706,29 @@ impl Drive {
     /// Opens the player of this computer on the verified video and says
     /// which form of it plays.
     pub(super) fn play(&mut self, path: &str, original: bool, cx: &mut Context<Self>) {
-        self.play_from(path, original, 0, cx);
+        self.play_from(path, original, false, 0, cx);
     }
 
     /// Plays from a place in the video, where the player knows the place in
     /// an address.
     pub(super) fn play_at(&mut self, path: &str, seconds: u64, cx: &mut Context<Self>) {
-        self.play_from(path, false, seconds, cx);
+        self.play_from(path, false, false, seconds, cx);
     }
 
-    fn play_from(&mut self, path: &str, original: bool, seconds: u64, cx: &mut Context<Self>) {
-        let request = json!({"op": "play", "path": path, "original": original});
+    /// Plays the copy for a slow connection.
+    fn play_low(&mut self, path: &str, cx: &mut Context<Self>) {
+        self.play_from(path, false, true, 0, cx);
+    }
+
+    fn play_from(&mut self, path: &str, original: bool, low: bool, seconds: u64, cx: &mut Context<Self>) {
+        let request = json!({"op": "play", "path": path, "original": original, "low": low});
         self.ask(request, cx, move |this, r, cx| match r {
             Ok(v) => {
                 let bytes = ui::size(v["size"].as_u64().unwrap_or(0));
                 this.say(
                     if v["playing"] == "copy" {
-                        format!("Playing the streaming copy, {} by {}, {bytes}.", v["width"], v["height"])
+                        let form = if v["low"] == true { "copy for a slow connection" } else { "streaming copy" };
+                        format!("Playing the {form}, {} by {}, {bytes}.", v["width"], v["height"])
                     } else {
                         format!("Playing the original, {bytes}.")
                     },
@@ -755,7 +761,7 @@ impl Drive {
                 let flags = self.evidence(&e);
                 let f = self.list.facts.get(&key(&e)).cloned().unwrap_or(Value::Null);
                 let path = self.list.path_of(&e);
-                let (whole, of) = (path.clone(), path.clone());
+                let (whole, of, small) = (path.clone(), path.clone(), path.clone());
                 let makes = !e["media"].is_null() && !self.unpictured.contains_key(&pictures::name(&key(&e), role)) && self.can_write();
                 let (entry, opened, read) = (e.clone(), e.clone(), e.clone());
                 let reading = self.runs(&format!("verify-{}", text(&e, "id")));
@@ -778,6 +784,9 @@ impl Drive {
                         .child(ui::unless(button(t, "side-open", "Open a read-only copy", if video { Kind::Plain } else { Kind::Primary }, self.online, cx.listener(move |this, _, _, cx| this.open_copy(&opened, cx))), self.online, AWAY))
                         .when(video, |d| d.child(ui::unless(button(t, "play", "Play", Kind::Plain, self.online, cx.listener(move |this, _, _, cx| {
                             this.play(&path, false, cx);
+                        })), self.online, AWAY)))
+                        .when(video, |d| d.child(ui::unless(button(t, "play-low", "Play for a slow connection", Kind::Plain, self.online, cx.listener(move |this, _, _, cx| {
+                            this.play_low(&small, cx);
                         })), self.online, AWAY)))
                         .when(video, |d| d.child(ui::unless(button(t, "play-original", "Play original", Kind::Plain, self.online, cx.listener(move |this, _, _, cx| {
                             this.play(&whole, true, cx);

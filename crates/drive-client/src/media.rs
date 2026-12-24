@@ -64,6 +64,19 @@ pub const VIDEO_PROXY: Recipe = Recipe {
 pub const PROXY: &str = "proxy";
 pub const PROXY_PIECE: &str = "proxy-piece";
 
+/// A copy for a slow connection, in the same form. It is a recipe and has
+/// roles of its own, so that a client that knows only the other copy never
+/// takes one for the other.
+pub const VIDEO_PROXY_LOW: Recipe = Recipe {
+    id: "video-proxy-low",
+    version: 1,
+    shown_from: 1,
+    roles: &[PROXY_LOW],
+};
+
+pub const PROXY_LOW: &str = "proxy-low";
+pub const PROXY_LOW_PIECE: &str = "proxy-low-piece";
+
 /// Small pictures of a video at even steps, in one sheet: what a person sees
 /// when they look for a place in it. A client that knows nothing of it, and
 /// every reader, leaves it alone.
@@ -92,6 +105,7 @@ pub const RECIPES: &[Recipe] = &[
     PDF_PREVIEWS,
     VIDEO_PROXY,
     VIDEO_SCRUB,
+    VIDEO_PROXY_LOW,
 ];
 
 /// The payload of a `proxy` sidecar: the pieces of the stream in order. No
@@ -252,7 +266,7 @@ pub fn beside_previews(name: &[u8], content_type: &str) -> &'static [Recipe] {
     }
 }
 
-const VIDEO_WORK: &[Recipe] = &[VIDEO_SCRUB, VIDEO_PROXY];
+const VIDEO_WORK: &[Recipe] = &[VIDEO_SCRUB, VIDEO_PROXY, VIDEO_PROXY_LOW];
 
 impl Session {
     /// The key ring of this device: its scope access keys.
@@ -400,14 +414,15 @@ impl Session {
             })
     }
 
-    /// The checked index of the proxy of a version, with its content type,
-    /// width and height.
+    /// The checked index of the proxy of a version, or of its low one, with
+    /// its content type, width and height.
     pub fn proxy(
         &self,
         records: &[Vec<u8>],
         version: &VersionEntry,
+        role: &str,
     ) -> Option<(ProxyIndex, SidecarContent)> {
-        let (_, mut c) = self.best_sidecar(records, version, PROXY)?;
+        let (_, mut c) = self.best_sidecar(records, version, role)?;
         let index = ProxyIndex::decode(&std::mem::take(&mut c.payload)).ok()?;
         Some((index, c))
     }
@@ -442,7 +457,7 @@ impl Session {
             ));
         }
         let o = self.check_sidecar(record, version)?;
-        if o.sidecar.role != PROXY_PIECE {
+        if ![PROXY_PIECE, PROXY_LOW_PIECE].contains(&o.sidecar.role.as_str()) {
             return Err(ArchiveError::invalid("the record is no proxy piece"));
         }
         let c = self.sidecar_content(&o.sidecar)?;

@@ -530,16 +530,18 @@ async fn sweep_pieces(state: &AppState, vault: Id, req: &wire::SubmitResult) -> 
         let Ok(o) = Sidecar::open(&s.record) else {
             continue;
         };
-        if o.sidecar.role != "proxy" {
+        // Each copy of a video has pieces of its own.
+        if !["proxy", "proxy-low"].contains(&o.sidecar.role.as_str()) {
             continue;
         }
+        let piece = format!("{}-piece", o.sidecar.role);
         let rows = sqlx::query(
             "SELECT digest, record_key FROM sidecars WHERE vault_id = $1 \
              AND source_version = $2 AND role = $3 AND digest <> ALL($4)",
         )
         .bind(vault.0.as_slice())
         .bind(o.sidecar.source_version.0.as_slice())
-        .bind(PIECE)
+        .bind(piece)
         .bind(&keep)
         .fetch_all(&state.db)
         .await?;
@@ -615,8 +617,8 @@ pub struct SidecarQuery {
     role: Option<String>,
 }
 
-/// The role of the pieces of a proxy, which are many and large.
-const PIECE: &str = "proxy-piece";
+/// The roles of the pieces of the copies of a video, which are many and large.
+const PIECES: &[&str] = &["proxy-piece", "proxy-low-piece"];
 
 /// One sidecar by its digest, as the stored bytes.
 pub async fn get_sidecar(
@@ -761,12 +763,12 @@ pub async fn get_sidecars(
     let version = parse_id(&q.version)?;
     let rows = sqlx::query(
         "SELECT record_key, signer_device, signer_key, digest, role, length FROM sidecars \
-         WHERE vault_id = $1 AND source_version = $2 AND role <> $3 \
+         WHERE vault_id = $1 AND source_version = $2 AND role <> ALL($3) \
          AND ($4::text IS NULL OR role IN ($4, '')) ORDER BY published_at DESC, digest",
     )
     .bind(vault.0.as_slice())
     .bind(version.0.as_slice())
-    .bind(PIECE)
+    .bind(PIECES)
     .bind(&q.role)
     .fetch_all(&state.db)
     .await?;

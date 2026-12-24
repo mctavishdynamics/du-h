@@ -6,16 +6,44 @@ use std::path::Path;
 
 use serde_json::Value;
 
+use crate::hardware::{self, Encoder};
 use crate::media::{ffmpeg, Limits};
 
-/// The sizes of MediaDefaults.
-const EDGE: u64 = 720;
+/// The measures of a copy, from MediaDefaults.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Quality {
+    /// The shorter edge has at most this many pixels.
+    pub edge: u64,
+    pub bitrate: u64,
+    pub audio: u64,
+}
+
+pub const STANDARD: Quality = Quality {
+    edge: 720,
+    bitrate: 2_000_000,
+    audio: 128_000,
+};
+
+/// For a slow connection.
+pub const LOW: Quality = Quality {
+    edge: 360,
+    bitrate: 500_000,
+    audio: 64_000,
+};
+
 const KEYFRAME_SECONDS: u64 = 2;
-const BITRATE: u64 = 2_000_000;
-const AUDIO_BITRATE: u64 = 128_000;
-/// A source that needs more than this gets a copy even when every client
-/// can decode it.
-const HIGH_BITRATE: u64 = 2 * BITRATE;
+
+impl Quality {
+    /// A source that needs more than this gets a copy even when every client
+    /// can decode it.
+    fn high(self) -> u64 {
+        2 * self.bitrate
+    }
+}
+
+pub fn key_frames() -> String {
+    format!("expr:gte(t,n_forced*{KEYFRAME_SECONDS})")
+}
 
 pub const OUT: &str = "proxy.mp4";
 
@@ -33,6 +61,9 @@ pub struct Plan {
     pub how: How,
     /// Zero when the file does not tell.
     pub duration_ms: u64,
+    pub quality: Quality,
+    /// The size of the source, as it is shown.
+    size: (u64, u64),
     copy_audio: bool,
     /// The picture has a high dynamic range, which 8 bits cannot hold.
     hdr: bool,
@@ -59,7 +90,7 @@ pub fn duration_ms(described: &Value) -> u64 {
     (seconds(described) * 1000.) as u64
 }
 
-pub fn plan(described: &Value, name: &str, size: u64) -> Plan {
+pub fn plan(described: &Value, name: &str, size: u64, quality: Quality) -> Plan {
     let seconds = seconds(described);
     let v = video(described).unwrap_or(&Value::Null);
     let codec = v["codec_name"].as_str().unwrap_or("");
@@ -71,7 +102,7 @@ pub fn plan(described: &Value, name: &str, size: u64) -> Plan {
         .find(|s| s["codec_type"] == "audio")
         .map(|s| s["codec_name"].as_str().unwrap_or(""));
     let copy_audio = matches!(audio, None | Some("aac" | "mp3"));
-    let low = seconds > 0. && size as f64 * 8. / seconds <= HIGH_BITRATE as f64;
+    let low = seconds > 0. && size as f64 * 8. / seconds <= quality.high() as f64;
     let ext = name
         .rsplit_once('.')
         .map(|(_, e)| e.to_ascii_lowercase())
@@ -91,6 +122,11 @@ pub fn plan(described: &Value, name: &str, size: u64) -> Plan {
     Plan {
         how,
         duration_ms: (seconds * 1000.) as u64,
+        quality,
+        size: (
+            v["width"].as_u64().unwrap_or(0),
+            v["height"].as_u64().unwrap_or(0),
+        ),
         copy_audio,
         hdr: matches!(
             v["color_transfer"].as_str(),
@@ -114,12 +150,17 @@ impl Plan {
         match self.how {
             How::Original => 0,
             How::Remux => source + source / 4 + SLACK,
-            How::Transcode => self.seconds() * (BITRATE + AUDIO_BITRATE) / 8 * 3 / 2 + SLACK,
+            How::Transcode => {
+                self.seconds() * (self.quality.bitrate + self.quality.audio) / 8 * 3 / 2 + SLACK
+            }
         }
     }
 }
 
-fn args(plan: &Plan, threads: u64, tone: bool) -> Vec<String> {
+/// With `raw`, the pictures go to the standard output for an encoder that
+/// runs beside; the sound is made here in both cases.
+fn args(plan: &Plan, threads: u64, tone: bool, raw: bool) -> Vec<String> {
+    let q = plan.quality;
     let threads = threads.to_string();
     let mut a: Vec<String> = [
         "-loglevel",
@@ -149,56 +190,49 @@ fn args(plan: &Plan, threads: u64, tone: bool) -> Vec<String> {
         // The shorter edge has the ceiling, so a tall video keeps its
         // sharpness; nothing is enlarged and every edge is even.
         let mut filter = format!(
-            "scale='if(gte(iw,ih),-2,trunc(min(iw,{EDGE})/2)*2)':\
-             'if(gte(iw,ih),trunc(min(ih,{EDGE})/2)*2,-2)'"
+            "scale='if(gte(iw,ih),-2,trunc(min(iw,{})/2)*2)':\
+             'if(gte(iw,ih),trunc(min(ih,{})/2)*2,-2)'",
+            q.edge, q.edge
         );
         if tone {
             filter += ",zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,\
                        tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv";
         }
         filter += ",format=yuv420p";
-        let (rate, buffer) = (BITRATE.to_string(), (2 * BITRATE).to_string());
-        let keys = format!("expr:gte(t,n_forced*{KEYFRAME_SECONDS})");
-        a.extend(
-            [
-                "-vf",
-                &filter,
-                "-fpsmax",
-                "60",
-                "-c:v",
-                "libx264",
-                "-preset",
-                "veryfast",
-                "-profile:v",
-                "high",
-                "-crf",
-                "23",
-                "-maxrate",
-                &rate,
-                "-bufsize",
-                &buffer,
-                "-force_key_frames",
-                &keys,
-                "-threads",
-                &threads,
-            ]
-            .map(String::from),
-        );
+        let (rate, buffer) = (q.bitrate.to_string(), (2 * q.bitrate).to_string());
+        a.extend(["-vf", &filter, "-fpsmax", "60"].map(String::from));
+        let encode = [
+            "-c:v",
+            "libx264",
+            "-preset",
+            "veryfast",
+            "-profile:v",
+            "high",
+            "-crf",
+            "23",
+            "-maxrate",
+            &rate,
+            "-bufsize",
+            &buffer,
+            "-force_key_frames",
+            &key_frames(),
+            "-threads",
+            &threads,
+        ];
+        if raw {
+            a.extend(["-c:v", "rawvideo"].map(String::from));
+        } else {
+            a.extend(encode.map(String::from));
+        }
     }
     if plan.how == How::Remux && plan.copy_audio {
         a.extend(["-c:a", "copy"].map(String::from));
     } else {
-        a.extend(
-            [
-                "-c:a",
-                "aac",
-                "-b:a",
-                &AUDIO_BITRATE.to_string(),
-                "-ac",
-                "2",
-            ]
-            .map(String::from),
-        );
+        a.extend(["-c:a", "aac", "-b:a", &q.audio.to_string(), "-ac", "2"].map(String::from));
+    }
+    if raw {
+        a.extend(["-f", "matroska", "pipe:1"].map(String::from));
+        return a;
     }
     a.extend(
         [
@@ -213,8 +247,31 @@ fn args(plan: &Plan, threads: u64, tone: bool) -> Vec<String> {
     a
 }
 
-/// Writes the copy of `work/in` to `work/proxy.mp4`.
-pub fn run(work: &Path, plan: &Plan, source: u64, stop: &dyn Fn() -> bool) -> Result<(), String> {
+/// The size that a copy has: that of the source, down to the ceiling, with
+/// even edges.
+fn target(plan: &Plan) -> Option<(u64, u64)> {
+    let (w, h) = plan.size;
+    let short = w.min(h).min(plan.quality.edge) / 2 * 2;
+    // FFmpeg rounds the long edge to the nearest even number.
+    let long =
+        |long: u64, whole: u64| (long as f64 * short as f64 / whole as f64 / 2.).round() as u64 * 2;
+    match (w, h) {
+        (0, _) | (_, 0) => None,
+        _ if w >= h => Some((long(w, h), short)),
+        _ => Some((short, long(h, w))),
+    }
+}
+
+/// Writes the copy of `work/in` to `work/proxy.mp4`, on the graphics chip
+/// when `chip` names one that works, and else in software. Both follow the
+/// same plan.
+pub fn run(
+    work: &Path,
+    plan: &Plan,
+    source: u64,
+    chip: Option<Encoder>,
+    stop: &dyn Fn() -> bool,
+) -> Result<(), String> {
     // Half of the processors, so that the computer stays usable.
     let threads = std::thread::available_parallelism()
         .map_or(1, |n| n.get() as u64 / 2)
@@ -227,10 +284,22 @@ pub fn run(work: &Path, plan: &Plan, source: u64, stop: &dyn Fn() -> bool) -> Re
         file: plan.most_bytes(source),
         background: true,
     };
-    let made = ffmpeg(work, &args(plan, threads, plan.hdr), limits, stop);
+    if let (Some(chip), How::Transcode, Some(size)) = (chip, plan.how, target(plan)) {
+        let decode = args(plan, threads, plan.hdr, true);
+        let q = plan.quality;
+        match hardware::run(work, chip, decode, q, size, plan.duration_ms, limits, stop) {
+            Ok(()) => {
+                crate::hooks::done("chip");
+                return Ok(());
+            }
+            Err(_) if stop() => return Err("the work was stopped".into()),
+            Err(e) => eprintln!("{} made no copy, the software does it: {e}", chip.name()),
+        }
+    }
+    let made = ffmpeg(work, &args(plan, threads, plan.hdr, false), limits, stop);
     if made.is_err() && plan.hdr && !stop() {
         // Flat colours are better than no copy.
-        return ffmpeg(work, &args(plan, threads, false), limits, stop);
+        return ffmpeg(work, &args(plan, threads, false, false), limits, stop);
     }
     made
 }
@@ -247,7 +316,7 @@ mod tests {
         ];
         streams.extend(audio.map(|a| json!({"codec_type": "audio", "codec_name": a})));
         let d = json!({"streams": streams, "format": {"duration": "80.0"}});
-        plan(&d, name, mbit * 10_000_000).how
+        plan(&d, name, mbit * 10_000_000, STANDARD).how
     }
 
     #[test]
@@ -265,6 +334,6 @@ mod tests {
     #[test]
     fn a_file_without_a_length_is_made_again() {
         let d = json!({"streams": [{"codec_type": "video", "codec_name": "h264", "pix_fmt": "yuv420p"}], "format": {}});
-        assert_eq!(plan(&d, "a.mp4", 1000).how, How::Transcode);
+        assert_eq!(plan(&d, "a.mp4", 1000, STANDARD).how, How::Transcode);
     }
 }

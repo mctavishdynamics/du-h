@@ -7,7 +7,7 @@ import wasmUrl from "../../../drive_web.wasm?url";
 import { DriveError, load, type Module } from "../../../drive.mjs";
 import { away, pause, Refused, Silent, transient, type Signed } from "./fault.ts";
 import * as uploads from "./queue.ts";
-import type { FromWorker, ToWorker } from "./types";
+import type { FromWorker, ToWorker, Copy } from "./types";
 
 declare const self: DedicatedWorkerGlobalScope;
 
@@ -279,8 +279,8 @@ function crc32(before: number, b: Uint8Array) {
 }
 const sums = new Map<number, number>();
 
-async function readSegment(item: string, version: string, index: number, signal?: AbortSignal, copy = false, fresh = false) {
-  const key = `${copy ? "copy/" : ""}${version}/${index}`;
+async function readSegment(item: string, version: string, index: number, signal?: AbortSignal, copy?: Copy, fresh = false) {
+  const key = `${copy ? `${copy}/` : ""}${version}/${index}`;
   const hit = !fresh && cache.get(key);
   if (hit) {
     remember(key, hit);
@@ -288,9 +288,9 @@ async function readSegment(item: string, version: string, index: number, signal?
   }
   for (let attempt = 0; ; attempt++) {
     try {
-      const s = core.call({ op: copy ? "pieceRequest" : "segmentRequest", id: item, version, index });
+      const s = core.call({ op: copy ? "pieceRequest" : "segmentRequest", id: item, version, index, copy });
       const object = await exchange(s, null, signal);
-      const data = opened({ op: copy ? "pieceOpen" : "segmentOpen", id: item, version, index }, object);
+      const data = opened({ op: copy ? "pieceOpen" : "segmentOpen", id: item, version, index, copy }, object);
       if (!fresh) remember(key, data);
       return data;
     } catch (e) {
@@ -398,10 +398,10 @@ async function coverage() {
   return JSON.parse(new TextDecoder().decode(answer));
 }
 
-/** The plan of the streaming copy of a video, when there is one. */
-async function copyPlan(item: string, version: string, signal: AbortSignal) {
-  const list = await exchange(core.call({ op: "sidecarsRequest", id: item, version, role: "proxy" }), null, signal);
-  return { ok: core.callWith({ op: "proxyPlan", id: item, version }, list).ok };
+/** The plan of a streaming copy of a video, when there is one. */
+async function copyPlan(item: string, version: string, copy: Copy, signal: AbortSignal) {
+  const list = await exchange(core.call({ op: "sidecarsRequest", id: item, version, role: copy }), null, signal);
+  return { ok: core.callWith({ op: "proxyPlan", id: item, version, copy }, list).ok };
 }
 
 /** Reads the whole version back from the storage and compares its whole-file digest. */
@@ -409,7 +409,7 @@ async function verify(item: string, version: string) {
   const plan = core.call({ op: "readPlan", id: item, version });
   const digest = core.call({ op: "verifyStart" }).verify;
   for (let i = 0; i < plan.segments.length; i++) {
-    const bytes = await readSegment(item, version, i, undefined, false, true);
+    const bytes = await readSegment(item, version, i, undefined, undefined, true);
     core.callWith({ op: "verifyUpdate", verify: digest }, bytes);
   }
   const end = core.call({ op: "verifyFinish", verify: digest, id: item, version });
@@ -493,7 +493,7 @@ self.onmessage = async (event: MessageEvent<ToWorker>) => {
         return { ok: { matches, crc } };
       });
     case "copyPlan":
-      return answer(m.id, () => copyPlan(m.item, m.version, abortable(m.id)));
+      return answer(m.id, () => copyPlan(m.item, m.version, m.copy, abortable(m.id)));
     case "sidecar":
       return answer(m.id, () => sidecar(m.item, m.version, m.role, abortable(m.id)));
     case "verify":
