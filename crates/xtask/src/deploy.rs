@@ -65,6 +65,26 @@ pub struct Options {
     pub skip_test: bool,
 }
 
+impl Options {
+    /// What the update script takes: "no-way-back" or "way-back", and then
+    /// "upgrade-database" or nothing.
+    fn words(&self) -> String {
+        format!(
+            "{} {}",
+            if self.no_way_back {
+                "no-way-back"
+            } else {
+                "way-back"
+            },
+            if self.upgrade_database {
+                "upgrade-database"
+            } else {
+                ""
+            }
+        )
+    }
+}
+
 pub fn deploy(root: &Path, to: &str, options: &Options) -> Result<(), String> {
     let (server, folder) = to
         .split_once(':')
@@ -98,7 +118,7 @@ pub fn deploy(root: &Path, to: &str, options: &Options) -> Result<(), String> {
     if options.skip_test {
         println!("Note: {version} was not tried on this computer first.");
     } else {
-        try_out(root, &source, &version)?;
+        try_out(root, &source, &version, options)?;
     }
     for (image, _, _) in IMAGES {
         let tag = format!("{image}:{version}");
@@ -138,22 +158,14 @@ pub fn deploy(root: &Path, to: &str, options: &Options) -> Result<(), String> {
         .args(FILES)
         .arg(format!("{server}:{new}/")))?;
     let mode = if options.prepare { "prepare" } else { "update" };
-    let way = if options.no_way_back {
-        "no-way-back"
-    } else {
-        "way-back"
-    };
+    let words = options.words();
+    let (way, more) = words.split_once(' ').expect("two words");
     let mut update = ssh(
         server,
         &format!(
-            "sh -c {} sh {} {version} {mode} {way} {files} {}",
+            "sh -c {} sh {} {version} {mode} {way} {files} {more}",
             quote(LAUNCH),
-            quote(folder),
-            if options.upgrade_database {
-                "upgrade-database"
-            } else {
-                ""
-            }
+            quote(folder)
         ),
     )
     .stdin(Stdio::piped())
@@ -257,12 +269,12 @@ pub fn test(root: &Path) -> Result<(), String> {
     let version = output(git(root, &["rev-parse", "--short=12", "HEAD"]))?;
     let source = Source::of_commit(root, &version)?;
     build(&source, &version)?;
-    try_out(root, &source, &version)
+    try_out(root, &source, &version, &Options::default())
 }
 
 /// Installs the version before, updates it to this one, and lets another
 /// update fail: deploy/shared/test-deploy.sh.
-fn try_out(root: &Path, source: &Source, version: &str) -> Result<(), String> {
+fn try_out(root: &Path, source: &Source, version: &str, options: &Options) -> Result<(), String> {
     let target = root.join("target/deploy-test");
     println!("Building the command line for the test");
     run(Command::new("cargo")
@@ -313,7 +325,8 @@ fn try_out(root: &Path, source: &Source, version: &str) -> Result<(), String> {
             .env("DRIVE", target.join("debug/drive"))
             .env("LAUNCH", LAUNCH)
             .env("UPDATE", update)
-            .env("BEFORE", &before),
+            .env("BEFORE", &before)
+            .env("ALLOW", options.words()),
     )
     .map_err(|e| format!("the version does not work here, so it goes nowhere: {e}"))
 }

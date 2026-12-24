@@ -8,11 +8,13 @@
 #   DRIVE      the command `drive`
 #   LAUNCH     the script that starts an update on a server
 #   UPDATE     the update script
+#   ALLOW      what the update may do, as the update script takes it
 #   BEFORE     a folder with the files that the version before has on a server
 #
 # It takes some minutes and touches only what is named drive-deploy-test.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+read -r way more <<<"${ALLOW:-way-back}"
 new="$1" old="$2" name=drive-deploy-test
 tmp="$(mktemp -d)" server="$tmp/server" log="$tmp/log"
 mkdir -p "$server" "$tmp/bin" "$tmp/home" "$tmp/run" "$tmp/files"
@@ -56,7 +58,7 @@ ok() { echo "ok   $*"; }
 update() {
   mkdir "$server/.new-test"
   cp -p "$2"/* "$server/.new-test/"
-  here sh -c "$LAUNCH" sh "$server" "$1" update way-back .new-test <"$UPDATE" >"$log" 2>&1
+  here sh -c "$LAUNCH" sh "$server" "$1" update "$way" .new-test "$more" <"$UPDATE" >"$log" 2>&1
 }
 says() { c exec -T duh-service curl -s http://127.0.0.1:8080/healthz | sed -n 's/.*"commit":"\([^"]*\)".*/\1/p'; }
 
