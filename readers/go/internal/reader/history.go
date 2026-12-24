@@ -278,7 +278,7 @@ func (a *Archive) VerifyHistory(branch string, start *Revision) *History {
 		h.All = append(h.All, r)
 		if r.ParseErr != nil {
 			var u *wire.UnsupportedError
-			if errors.As(r.ParseErr, &u) {
+			if errors.As(r.ParseErr, &u) && signed(st.Rec) {
 				a.Report.Add(Unsupported, "revision record %s: %v", r.short(), r.ParseErr)
 			} else {
 				a.Notes = append(a.Notes, fmt.Sprintf("revision record %s is malformed: %v", r.short(), r.ParseErr))
@@ -358,14 +358,14 @@ func (a *Archive) VerifyHistory(branch string, start *Revision) *History {
 		}
 	}
 	for _, r := range h.All {
-		if r.ParseErr == nil && r.Number > h.MaxNamed {
+		if r.ParseErr == nil && r.VaultID == a.Boot.VaultID && r.Number > h.MaxNamed {
 			h.MaxNamed = r.Number
 		}
 	}
 	// Gaps: any record that names a revision number above the highest
 	// verified branch head.
 	for _, r := range h.All {
-		if r.ParseErr == nil && !r.Verified && r.Number > h.MaxNumber {
+		if r.ParseErr == nil && r.VaultID == a.Boot.VaultID && !r.Verified && r.Number > h.MaxNumber {
 			why := r.Invalid
 			if why == "" {
 				why = "its predecessor is not a verified revision"

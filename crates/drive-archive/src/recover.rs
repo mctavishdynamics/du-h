@@ -103,7 +103,10 @@ fn snapshot_start(
         );
     }
     let mut found: Option<crate::snapshot::Start> = None;
-    let mut refused = None;
+    let mut refused = archive
+        .damaged_snapshots
+        .contains(&number)
+        .then(|| "the record is damaged".to_string());
     let mut snapshots: Vec<_> = archive.snapshots.iter().collect();
     snapshots.sort_by_key(|s| s.digest);
     for s in snapshots

@@ -60,6 +60,8 @@ pub struct Archive {
     pub envelopes: Vec<KeyEnvelopeRecord>,
     pub checkpoints: Vec<OpenedCheckpoint>,
     pub snapshots: Vec<model::OpenedSnapshot>,
+    /// The revisions of the snapshot records that are there but damaged.
+    pub damaged_snapshots: Vec<u64>,
     /// Records of kinds that recovery does not need: snapshots, inventories
     /// and sidecars.
     pub ignored: BTreeMap<&'static str, usize>,
@@ -77,7 +79,7 @@ fn open_bootstrap(
     vault_id: Id,
     trust_anchor: &[u8; 32],
 ) -> Result<(Bootstrap, Digest)> {
-    let (boot, digest) = Bootstrap::open(bytes)?;
+    let (boot, digest) = Bootstrap::open(bytes).map_err(|e| record::refusal(bytes, e))?;
     if &boot.trust_anchor != trust_anchor {
         return Err(ArchiveError::wrong_key(
             "the trust anchor of the bootstrap is not the trust anchor of the kit",
@@ -276,6 +278,7 @@ impl Archive {
             envelopes: Vec::new(),
             checkpoints: Vec::new(),
             snapshots: Vec::new(),
+            damaged_snapshots: Vec::new(),
             ignored: BTreeMap::new(),
             problems,
             reports,
@@ -364,6 +367,7 @@ impl Archive {
                         let ok = match self.classify(&bytes) {
                             Ok(()) => true,
                             Err(e) => {
+                                let e = record::refusal(&bytes, e);
                                 // A snapshot, inventory, sidecar or
                                 // checkpoint changes no restore.
                                 let optional = record::peek(&bytes).is_ok_and(|(_, t)| {
@@ -456,7 +460,12 @@ impl Archive {
                 ))
             }
             RecordType::Snapshot => {
-                let snap = model::Snapshot::open(bytes)?;
+                let snap = model::Snapshot::open(bytes).inspect_err(|_| {
+                    let body = crate::encoding::decode(frame.body, "snapshot").ok();
+                    let of = body.filter(|b| b.id(1).is_ok_and(|id| id == vault));
+                    self.damaged_snapshots
+                        .extend(of.and_then(|b| b.u64(2).ok()));
+                })?;
                 if snap.snapshot.vault_id == vault
                     && !self.snapshots.iter().any(|x| x.digest == snap.digest)
                 {

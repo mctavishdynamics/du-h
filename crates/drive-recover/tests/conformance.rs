@@ -306,3 +306,33 @@ fn reader_conformance_over_s3() {
     let server = S3Server::start(&bin);
     run_all(Some(&server));
 }
+
+/// Version 1 is frozen for reading: the files of every fixture and the
+/// outcome of every case stay as `frozen.txt` records them. A new case is
+/// added with `drive-fixtures --add fixtures`, which records it.
+#[test]
+fn the_frozen_fixtures_are_unchanged() {
+    let root = fixtures();
+    let text = fs::read_to_string(root.join("frozen.txt")).unwrap();
+    let manifest: Value =
+        serde_json::from_slice(&fs::read(root.join("manifest.json")).unwrap()).unwrap();
+    let mut now = BTreeMap::new();
+    for dir in ["archives", "kat"] {
+        for (rel, bytes) in files(&root.join(dir)) {
+            let digest = blake3::hash(&bytes).to_hex().to_string();
+            now.insert(format!("file {dir}/{rel}"), digest);
+        }
+    }
+    for c in manifest["cases"].as_array().unwrap() {
+        let key = format!("case {}", c["name"].as_str().unwrap());
+        now.insert(key, format!("exit {}", c["expect"]["exit"]));
+    }
+    let mut frozen = 0;
+    for line in text.lines() {
+        let (key, value) = line.split_once(" = ").unwrap();
+        assert_eq!(now.remove(key).as_deref(), Some(value), "{key} changed");
+        frozen += 1;
+    }
+    assert!(frozen > 1000, "only {frozen} entries are frozen");
+    assert!(now.is_empty(), "not recorded: {now:?}");
+}

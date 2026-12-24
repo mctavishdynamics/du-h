@@ -1,7 +1,8 @@
 #!/bin/sh
 # The proof of a format, writer or reader change: every fixture case in the
 # Rust reader, the browser reader and the Go reader. The three do not
-# depend on each other and run at the same time.
+# depend on each other and run at the same time. Then the Rust and the Go
+# reader are compared on 500 archives with random damage.
 cd "$(dirname "$0")/.." || exit 1
 # The browser client is part of the Rust suite's end-to-end test.
 if [ -d web/app/node_modules ]; then
@@ -28,4 +29,10 @@ show() {
 show "Rust: unit, round-trip and reader conformance" $rust rust
 show "Browser: the WebAssembly build of the client core" $browser browser
 show "Go: the independent second reader" $go go
+if scripts/reader-differential.py --runs 500; then
+  echo "== Rust and Go on random damage: pass"
+else
+  echo "== Rust and Go on random damage: FAIL"
+  failed=1
+fi
 exit $failed

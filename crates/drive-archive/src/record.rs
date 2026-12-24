@@ -246,6 +246,16 @@ pub fn unsigned(record_type: RecordType, body: &[u8]) -> Vec<u8> {
     out
 }
 
+/// The reason why a record was refused. Damage can look like a field or an
+/// algorithm of a newer writer, so only a record whose signature verifies is
+/// called unsupported.
+pub fn refusal(bytes: &[u8], e: ArchiveError) -> ArchiveError {
+    match (e.kind, parse(bytes)) {
+        (crate::error::ErrorKind::Unsupported, Ok(frame)) => frame.verify(0).err().unwrap_or(e),
+        _ => e,
+    }
+}
+
 /// Appends a cosignature to a complete record.
 pub fn cosign(record: &[u8], signer: &crypto::SigningKey) -> Result<Vec<u8>> {
     let frame = parse(record)?;

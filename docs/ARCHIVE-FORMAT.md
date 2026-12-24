@@ -1,14 +1,20 @@
-# Archive format, version 1 (candidate)
+# Archive format, version 1
 
 This document is the published form of the archive format. It is the contract between
 every writer and every reader. An independent reader must be implementable from this
 document and the fixtures in `fixtures/` alone, without the Rust code.
 
-**Status: open qualification.** The container, the signature encoding and the field
-encoding below are the candidates of `FormatQualification`. They freeze only after
-its gates pass and a written decision names the evidence. Until then, no data that
-people cannot replace may depend on them. The protocol has not had its external
-review.
+**Status: version 1 is frozen for reading since 2026-12-24.** Real archives depend on
+it. Everything written so far is version 1. Every later reader reads it, whatever it
+was written by. Version 1 grows only by optional fields without the critical flag,
+which older readers ignore; any other change is version 2, beside version 1. The files
+in `fixtures/` that `fixtures/frozen.txt` lists never change, and every reader must
+read them with the same outcome.
+
+**The external review of the protocol has not been done.** It is an open gate, as is
+the written assessment of the libraries. Keep a second copy, made without this
+software, of files that you cannot replace. `FormatQualification` holds the evidence
+of each gate.
 
 ## 1. Primitives
 
@@ -120,7 +126,7 @@ value   length bytes
 - Tag numbers strictly ascend. A repeated or descending tag number is malformed.
   So each body has exactly one encoding.
 - A field with the critical flag whose tag number the reader does not know makes
-  the record *unsupported*. An unknown field without the flag is ignored; it stays in
+  the record *unsupported*, when its first signature verifies; else it is damaged. An unknown field without the flag is ignored; it stays in
   the signed bytes.
 - Version 1 writers set the critical flag on every field that they write.
 - A field that this document marks *optional* may be absent.

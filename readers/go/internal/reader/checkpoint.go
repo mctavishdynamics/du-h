@@ -87,7 +87,7 @@ func (a *Archive) CheckFreshness(h *History, savedPath string) {
 		cp, err := parseCheckpoint(c.rec)
 		if err != nil {
 			var u *wire.UnsupportedError
-			if errors.As(err, &u) {
+			if errors.As(err, &u) && signed(c.rec) {
 				a.Report.Add(Unsupported, "%s: %v", c.where, err)
 			} else {
 				refuse(c, DamagedCiphertext, "is invalid (%v)", err)

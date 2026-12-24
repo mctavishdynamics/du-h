@@ -99,6 +99,42 @@ fn add(out: &Path) -> Result<()> {
     println!("added {} cases to {}", cases.len() - before, out.display());
     manifest["cases"] = json!(cases);
     fs::write(&path, serde_json::to_vec_pretty(&manifest)?)?;
+    freeze(out, &cases)
+}
+
+/// Adds the new files and cases to the list of those that never change. What
+/// is listed already stays as it is.
+fn freeze(out: &Path, cases: &[Value]) -> Result<()> {
+    fn walk(root: &Path, dir: &Path, lines: &mut Vec<(String, String)>) -> Result<()> {
+        for e in fs::read_dir(dir)? {
+            let path = e?.path();
+            if path.is_dir() {
+                walk(root, &path, lines)?;
+            } else {
+                let rel = path.strip_prefix(root)?.to_str().ok_or("name")?;
+                lines.push((format!("file {rel}"), b3(&fs::read(&path)?)));
+            }
+        }
+        Ok(())
+    }
+    let mut lines = Vec::new();
+    walk(out, &out.join("archives"), &mut lines)?;
+    walk(out, &out.join("kat"), &mut lines)?;
+    for c in cases {
+        let name = c["name"].as_str().ok_or("name")?;
+        let key = format!("case {name}");
+        lines.push((key, format!("exit {}", c["expect"]["exit"])));
+    }
+    lines.sort();
+    let path = out.join("frozen.txt");
+    let known = fs::read_to_string(&path).unwrap_or_default();
+    let mut all: BTreeMap<String, String> = lines.into_iter().collect();
+    for line in known.lines() {
+        let (key, value) = line.split_once(" = ").ok_or("frozen.txt")?;
+        all.insert(key.into(), value.into());
+    }
+    let text: String = all.iter().map(|(k, v)| format!("{k} = {v}\n")).collect();
+    fs::write(&path, text)?;
     Ok(())
 }
 

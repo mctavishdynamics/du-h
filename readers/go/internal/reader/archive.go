@@ -99,13 +99,18 @@ func checkRecord(rec *wire.Record) error {
 	if err != nil {
 		return err
 	}
-	if err := body.CheckKnown(wire.TypeName(rec.Type), known...); err != nil {
-		return nil // reported as unsupported where it is used
-	}
-	if len(rec.Sigs) != 1 || !rec.VerifySig(0) {
+	// The signature comes before the fields: damage can look like a field of
+	// a newer writer. One that is truly unknown is reported where it is used.
+	if !signed(rec) || len(rec.Sigs) != 1 && body.CheckKnown(wire.TypeName(rec.Type), known...) == nil {
 		return errors.New("its signature does not verify")
 	}
 	return nil
+}
+
+// signed says whether the first signature verifies. A record without one is
+// damaged and never merely unsupported.
+func signed(rec *wire.Record) bool {
+	return len(rec.Sigs) > 0 && rec.VerifySig(0)
 }
 
 // reportDamaged reports each damaged record, unless another source holds a
@@ -300,6 +305,11 @@ func (a *Archive) openBootstrap(raw []byte, b *Bootstrap) (*wire.Record, error) 
 	if err != nil {
 		return nil, Fail(DamagedCiphertext, "the bootstrap is damaged: %v", err)
 	}
+	// The record vouches for itself first: a damaged one says nothing about
+	// the kit or the format.
+	if !signed(rec) {
+		return nil, Fail(DamagedCiphertext, "the bootstrap is damaged: its own signature does not verify")
+	}
 	if err := body.CheckKnown("the bootstrap", 1, 2, 3, 4, 5, 6, 7, 8); err != nil {
 		return nil, Fail(Unsupported, "%v", err)
 	}
@@ -324,10 +334,8 @@ func (a *Archive) openBootstrap(raw []byte, b *Bootstrap) (*wire.Record, error) 
 	if err := errors.Join(errs...); err != nil {
 		return nil, Fail(DamagedCiphertext, "the bootstrap is damaged: %v", err)
 	}
-	// The record vouches for itself first: a damaged one says nothing about
-	// the kit.
-	if len(rec.Sigs) != 1 || !rec.VerifySig(0) {
-		return nil, Fail(DamagedCiphertext, "the bootstrap is damaged: its own signature does not verify")
+	if len(rec.Sigs) != 1 {
+		return nil, Fail(DamagedCiphertext, "the bootstrap is damaged: it has %d signatures", len(rec.Sigs))
 	}
 	if b.VaultID != a.Kit.VaultID {
 		return nil, Fail(WrongKey, "the kit does not open this vault: the bootstrap names vault %x", b.VaultID)
@@ -432,7 +440,9 @@ func (a *Archive) indexEnvelopes() {
 			continue
 		}
 		if err := body.CheckKnown("key envelope record", 1, 2, 3, 4); err != nil {
-			a.Report.Add(Unsupported, "%v", err)
+			if signed(st.Rec) {
+				a.Report.Add(Unsupported, "%v", err)
+			}
 			continue
 		}
 		vid, err1 := body.ID(1)
