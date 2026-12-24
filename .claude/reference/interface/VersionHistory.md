@@ -20,6 +20,7 @@ Opened from a file's preview panel or context menu.
 
 - Restore makes the version current through a new revision; the text says that history is kept.
 - Download a version to a chosen destination.
+- Delete one old version for good, on an owner device, with the size that it frees and the words of a purge. The current version cannot go.
 
 ## States
 

@@ -16,6 +16,7 @@ Opened from the sidebar on an owner device; other devices see their own grant on
 
 - Each device with its label, kind, last seen, scope, capabilities, unlock behaviour and cache size. A [HeadlessClient](../worker/HeadlessClient.md#headless-client) is one of them and shows that it makes previews.
 - Pending pairing requests with their fingerprint.
+- On an owner device every surface says that a request waits, in the sidebar and in a banner that leads here.
 
 ## Actions
 

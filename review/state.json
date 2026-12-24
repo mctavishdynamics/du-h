@@ -38,7 +38,9 @@
   "area": "daemon"
  },
  "F1-09": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "browser_core: purge, planCleanup, clock past the grace, objects gone from both targets; web_flows change.mjs: Clean up with confirmation, plan shows, Cancel",
+  "commit": "bd20710",
   "area": "web"
  },
  "F1-10": {
@@ -1187,7 +1189,9 @@
   "area": "web"
  },
  "F7-05": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "web_flows transfers.mjs: all interrupted uploads (5 or more) resumed with one choice of files",
+  "commit": "bd20710",
   "area": "web"
  },
  "F7-06": {
@@ -1245,7 +1249,9 @@
   "area": "web"
  },
  "F7-15": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "web_flows take.mjs: reload(true) leaves the page without a controller (checked), big.bin then goes through /_stream/",
+  "commit": "bd20710",
   "area": "web"
  },
  "F7-16": {
@@ -1268,12 +1274,14 @@
  },
  "F7-19": {
   "is": "fixed",
-  "proof": "web_flows transfers.mjs: hint names the folder, row has class target; the hint lies outside the scrolling element (looked at in a picture, not in a list of 200)",
-  "commit": "e9eae8f",
+  "proof": "already fixed; proof added: web_flows browse.mjs, hint and class target in a list of 200 scrolled to the middle",
+  "commit": "bd20710",
   "area": "web"
  },
  "F7-20": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "browser_core newFolders is one revision; browse.mjs: 111 folders of a drop add one revision, tray after about 10 ms",
+  "commit": "bd20710",
   "area": "web"
  },
  "F7-21": {
@@ -1289,19 +1297,27 @@
   "area": "web"
  },
  "F7-23": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "browse.mjs: Show in folder selects the item",
+  "commit": "bd20710",
   "area": "web"
  },
  "F7-24": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "browser_core: 1200 matches counted, 1000 returned; browse.mjs: the sentence with 1005 matches",
+  "commit": "bd20710",
   "area": "web"
  },
  "F7-25": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "browse.mjs: results sorted by size, both ways",
+  "commit": "bd20710",
   "area": "web"
  },
  "F7-26": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "browse.mjs: a query typed letter by letter has sizes for every result; facts are stored by the version that the core returns",
+  "commit": "bd20710",
   "area": "web"
  },
  "F7-27": {
@@ -1317,15 +1333,21 @@
   "area": "web"
  },
  "F7-29": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "browser_core moveItem keepBoth; change.mjs: two files, one name taken, Keep both, one revision",
+  "commit": "bd20710",
   "area": "web"
  },
  "F7-30": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "browser_core untrashItem keepBoth; change.mjs: restore asks, Keep both gives again (2).txt",
+  "commit": "bd20710",
   "area": "web"
  },
  "F7-31": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "browse.mjs: corner pixel of a transparent PNG is white; drive-writer previews: a version 1 picture shows, is marked to be made again, version 2 wins (the remake in the browser itself has no test)",
+  "commit": "bd20710",
   "area": "web"
  },
  "F7-32": {
@@ -1335,23 +1357,33 @@
   "area": "web"
  },
  "F7-33": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "browse.mjs: viewer opens by click and Space, arrows, Escape and Back",
+  "commit": "bd20710",
   "area": "web"
  },
  "F7-34": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "browse.mjs: .md with a script tag as text, binary .txt refused, first MiB of a large file",
+  "commit": "bd20710",
   "area": "web"
  },
  "F7-35": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "take.mjs: nested and empty folder plus a file in one ZIP, read by Python zipfile (every checksum) and by bsdtar when installed, bytes equal; a damaged object fails visibly (unzip is not installed)",
+  "commit": "bd20710",
   "area": "web"
  },
  "F7-36": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "web_flows touch.mjs: two files selected with taps and trashed; Back ends the selection",
+  "commit": "bd20710",
   "area": "web"
  },
  "F7-37": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "change.mjs: slow.bin in its folder with a percentage under a speed limit",
+  "commit": "bd20710",
   "area": "web"
  },
  "F7-38": {
@@ -1361,11 +1393,15 @@
   "area": "web"
  },
  "F7-39": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "change.mjs: 100 small files are 6 or 7 revisions",
+  "commit": "bd20710",
   "area": "web"
  },
  "F7-40": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "change.mjs: 3000 transfers open with 2880 elements in 132 ms (301 and 381 ms in two earlier runs at a machine load near 19; the test allows 1000 ms)",
+  "commit": "bd20710",
   "area": "web"
  },
  "F7-41": {
@@ -1380,7 +1416,9 @@
   "area": "keys"
  },
  "F7-43": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "web_flows session.mjs with a moved clock: no lock during an upload, lock after it, Never does not lock",
+  "commit": "bd20710",
   "area": "web"
  },
  "F7-44": {
@@ -1398,7 +1436,9 @@
   "area": "web"
  },
  "F7-47": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "session.mjs: session ended during an upload, sign-in in a new tab, upload complete without unlocking",
+  "commit": "bd20710",
   "area": "web"
  },
  "F7-48": {
@@ -1420,35 +1460,51 @@
   "area": "web"
  },
  "F7-51": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "browse.mjs: panel heading has the whole name, the row ends in its last letters and .pdf",
+  "commit": "bd20710",
   "area": "web"
  },
  "F7-52": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "browse.mjs: marks lie below the name; looked at in a picture",
+  "commit": "bd20710",
   "area": "web"
  },
  "F7-53": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "browse.mjs: eight levels deep the open folder is whole at 1280 and 390 px",
+  "commit": "bd20710",
   "area": "web"
  },
  "F7-54": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "browse.mjs at 162.5 %: no cell but names is cut, no tool lies outside the window",
+  "commit": "bd20710",
   "area": "web"
  },
  "F7-55": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "browse.mjs: axe-core finds nothing in an empty folder, the list and the grid (label-content-name-mismatch is off: the spec starts a row name with its worst mark)",
+  "commit": "bd20710",
   "area": "web"
  },
  "F7-56": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "change.mjs: two deletes both undone; session.mjs: an error is there after 10 s, in role=alert",
+  "commit": "bd20710",
   "area": "web"
  },
  "F7-57": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "session.mjs: the first of two files fails last and is announced",
+  "commit": "bd20710",
   "area": "web"
  },
  "F7-58": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "session.mjs: count and banner within 35 s while Files shows",
+  "commit": "bd20710",
   "area": "web"
  },
  "F7-59": {
@@ -1465,7 +1521,9 @@
   "area": "desktop"
  },
  "F7-62": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "change.mjs: the section shows with a pending plan and is gone after Cancel",
+  "commit": "bd20710",
   "area": "web"
  },
  "F7-63": {
@@ -1475,7 +1533,9 @@
   "area": "web"
  },
  "F7-64": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "browse.mjs: check box limits matches to the folder; browser_core search under a folder",
+  "commit": "bd20710",
   "area": "web"
  },
  "F7-65": {
@@ -1485,7 +1545,9 @@
   "area": "web"
  },
  "F7-66": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "browse.mjs: 200 rows, scrolled, Transfers and Back, same place; sort order in localStorage without a test",
+  "commit": "bd20710",
   "area": "web"
  },
  "F7-67": {

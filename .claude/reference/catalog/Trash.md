@@ -7,7 +7,7 @@ Deletion moves nodes to trash first. Trash keeps the node, its versions and its 
 ## Rules
 
 - Moving to trash is a catalog revision; it removes the node from the live tree on every device at their next refresh.
-- Restoring from trash returns the node to its original parent. When that parent is gone or a sibling now has a colliding name, the collision dialog decides, with the same choices as an upload.
+- Restoring from trash returns the node to its original parent. When that parent is gone or a sibling now has a colliding name, the collision dialog decides: leave the item in the trash, or keep both, where the returning item gets a number in its name. Versions are not merged. The undo of a deletion keeps both without a question.
 - Trash expires after the trash days of [RetentionDefaults](../storage/RetentionDefaults.md#retention-defaults). Expiry and purge both go through a signed deletion plan.
 - A purge needs explicit confirmation that says it removes the version history, that independent backups keep their copies until their own retention ends, and that copies already held by others cannot be erased.
 - The trash view distinguishes removed from the live tree, expired from managed history and retained on an independent backup.

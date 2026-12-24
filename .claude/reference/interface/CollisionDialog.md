@@ -15,6 +15,7 @@ An operation produced a name whose collision key under [NodeNames](../names/Node
 - Files of the batch whose names are free do not wait for an answer. The dialog shows over whatever surface the owner looks at.
 - Closing the dialog, as with Escape, skips the file it asks about and no other. What was skipped is said at the end.
 - An incoming file with the name, size and modified time of the file in the vault counts as the same: it is left out without a question, and the count of such files is said.
+- A move asks before anything moves, offers skip and keep both, and is one signed revision for all items together.
 - For downloads and restores, the destination collision policy plays this role and never overwrites without an explicit choice.
 
 ## Shows
