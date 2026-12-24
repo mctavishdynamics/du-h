@@ -217,6 +217,21 @@ impl Drive {
         Box::new(cx.listener(move |this, _, _, cx| this.on_job(what, Some(id), cx)))
     }
 
+    /// Gives a waiting upload another place or rule; it goes on with the
+    /// parts that are there already.
+    fn redirect(id: i64, how: Value, cx: &mut Context<Self>) -> Handler {
+        Box::new(cx.listener(move |this, _, _, cx| {
+            let mut request = how.clone();
+            request["op"] = json!("redirect");
+            request["job"] = json!(id);
+            this.ask(request, cx, |this, r, cx| {
+                if let Err(e) = r {
+                    this.fail(&e, cx)
+                }
+            })
+        }))
+    }
+
     fn prioritize(id: i64, to: i64, cx: &mut Context<Self>) -> Handler {
         Box::new(cx.listener(move |this, _, _, cx| {
             this.ask(json!({"op": "priority", "job": id, "priority": to}), cx, |this, r, cx| {
@@ -274,17 +289,17 @@ impl Drive {
             let row = rows.get(i).copied();
             this.update(cx, |this, cx| {
                 let inner = match row {
-                    Some(Err(g)) => div().when(i > 0, |d| d.pt(px(18.))).pb(px(6.)).child(heading(["Needs you", "In progress", "Finished"][g], 13.)).into_any_element(),
+                    Some(Err(g)) => div().when(i > 0, |d| d.pt(em(18.))).pb(em(6.)).child(heading(["Needs you", "In progress", "Finished"][g], 13.)).into_any_element(),
                     Some(Ok(n)) if n < this.jobs.len() => this.job_row(t, n, cx),
                     _ => div().into_any_element(),
                 };
-                div().px(px(16.)).child(div().max_w(px(860.)).child(inner)).into_any_element()
+                div().px(em(16.)).child(div().max_w(em(860.)).child(inner)).into_any_element()
             })
         });
-        div().flex_1().min_w(px(0.)).h_full().flex().flex_col()
+        div().flex_1().min_w(em(0.)).h_full().flex().flex_col()
             .child(self.page_bar(t, "Transfers", actions, cx))
-            .child(div().flex_1().min_h(px(0.)).pt(px(20.)).child(list.size_full()))
-            .when(live, |d| d.child(div().flex_none().px(px(16.)).py(px(8.)).text_color(t.text_2).text_size(px(12.)).child("Transfers go on when you close this window.")))
+            .child(div().flex_1().min_h(em(0.)).pt(em(20.)).child(list.size_full()))
+            .when(live, |d| d.child(div().flex_none().px(em(16.)).py(em(8.)).text_color(t.text_2).text_size(em(12.)).child("Transfers go on when you close this window.")))
             .into_any_element()
     }
 
@@ -315,30 +330,36 @@ impl Drive {
             note = format!("In {}", folder.display());
         }
         let name = j["name"].as_str().unwrap_or("Locked transfer").to_string();
+        let wanted = name.clone();
+        let (clash, homeless) = (upload && s == "blocked" && reason.starts_with("name collision"), upload && s == "blocked" && is_homeless(reason));
         let op = |what: &'static str, cx: &mut Context<Self>| Self::job_op(what, id, cx);
         let n = id as usize;
         let open = !is_ended(j) && s != "publishing";
         line(t)
-            .when(g == 2, |d| d.min_h(px(36.)).py(px(3.)))
+            .when(g == 2, |d| d.min_h(em(36.)).py(em(3.)))
             .child(icon(if upload { "upload" } else { "download" }, if g == 2 { t.text_2 } else { t.text }))
             .child(if g == 2 {
-                div().flex_1().min_w(px(0.)).flex().items_center().gap(px(10.))
-                    .child(div().min_w(px(60.)).flex_shrink(1.).truncate().child(name.clone()))
-                    .child(div().min_w(px(0.)).flex_shrink(4.).truncate().text_size(px(12.)).text_color(color).child(note))
+                div().flex_1().min_w(em(0.)).flex().items_center().gap(em(10.))
+                    .child(div().min_w(em(60.)).flex_shrink(1.).truncate().child(name.clone()))
+                    .child(div().min_w(em(0.)).flex_shrink(4.).truncate().text_size(em(12.)).text_color(color).child(note))
             } else {
-                div().flex_1().min_w(px(0.)).flex().flex_col().child(div().truncate().font_weight(FontWeight::SEMIBOLD).child(name.clone())).child(div().text_size(px(12.)).text_color(color).child(note))
+                div().flex_1().min_w(em(0.)).flex().flex_col().child(div().truncate().font_weight(FontWeight::SEMIBOLD).child(name.clone())).child(div().text_size(em(12.)).text_color(color).child(note))
             })
-            .when(g == 1 && !slim, |d| d.child(div().w(px(150.)).h(px(4.)).rounded(px(2.)).bg(t.press()).child(div().h_full().rounded(px(2.)).bg(t.accent).w(gpui::relative(part)))))
-            .when(!slim || g == 1, |d| d.child(div().flex_none().when(!slim, |d| d.w(px(130.))).flex().justify_end().text_color(t.text_2).child(if part > 0. && part < 1. { format!("{} of {}", ui::size(done), ui::size(size)) } else { ui::size(size) })))
-            .child(div().flex_none().when(!slim, |d| d.w(px(150.))).flex().items_center().justify_end().gap(px(4.))
-                .when(open && self.jobs.len() > 1, |d| {
+            .when(g == 1 && !slim, |d| d.child(div().w(em(150.)).h(em(4.)).rounded(em(2.)).bg(t.press()).child(div().h_full().rounded(em(2.)).bg(t.accent).w(gpui::relative(part)))))
+            .when(!slim || g == 1, |d| d.child(div().flex_none().when(!slim, |d| d.w(em(130.))).flex().justify_end().text_color(t.text_2).child(if part > 0. && part < 1. { format!("{} of {}", ui::size(done), ui::size(size)) } else { ui::size(size) })))
+            .child(div().flex_none().when(!slim, |d| d.min_w(em(150.))).flex().items_center().justify_end().gap(em(4.))
+                .when(open && s != "blocked" && self.jobs.len() > 1, |d| {
                     let set = |to: i64, cx: &mut Context<Self>| Self::prioritize(id, to, cx);
-                    d.when(first < 1, |d| d.child(button(t, ("first", n), "↑", Kind::Quiet, true, set(first + 1, cx)).aria_label(format!("{name} goes earlier")).px(px(6.))))
-                        .when(first > -1, |d| d.child(button(t, ("later", n), "↓", Kind::Quiet, true, set(first - 1, cx)).aria_label(format!("{name} goes later")).px(px(6.))))
+                    d.when(first < 1, |d| d.child(button(t, ("first", n), "↑", Kind::Quiet, true, set(first + 1, cx)).aria_label(format!("{name} goes earlier")).px(em(6.))))
+                        .when(first > -1, |d| d.child(button(t, ("later", n), "↓", Kind::Quiet, true, set(first - 1, cx)).aria_label(format!("{name} goes later")).px(em(6.))))
                 })
                 .when(open && moves(j), |d| d.child(icon_button(t, ("pause", n), "pause", format!("Pause {name}"), op("pause", cx))))
                 .when(s == "paused", |d| d.child(icon_button(t, ("resume", n), "play", format!("Resume {name}"), op("resume", cx))))
-                .when(s == "blocked", |d| d.child(button(t, ("retry", n), "Try again", Kind::Plain, true, op("resume", cx))))
+                .when(clash, |d| d
+                    .child(button(t, ("job-version", n), "New version", Kind::Plain, true, Self::redirect(id, json!({"newVersion": true}), cx)))
+                    .child(button(t, ("job-both", n), "Keep both", Kind::Plain, true, Self::redirect(id, json!({"keepBoth": true}), cx))))
+                .when(homeless, |d| d.child(button(t, ("job-place", n), "Choose a folder", Kind::Plain, self.can_write(), cx.listener(move |this, _, _, cx| this.show_place(id, wanted.clone(), cx)))))
+                .when(s == "blocked" && !clash && !homeless, |d| d.child(button(t, ("retry", n), "Try again", Kind::Plain, true, op("resume", cx))))
                 .when(s == "failed", |d| d.child(button(t, ("restart", n), "Try again", Kind::Plain, true, op("restart", cx))))
                 .when_some(arrived, |d, at| d.child(icon_button(t, ("show", n), "folder", format!("Show {name} in its folder"), cx.listener(move |this, _, _, cx| this.show_in_folder(at.clone(), cx)))))
                 .when(open, |d| d.child(icon_button(t, ("cancel", n), "close", format!("Cancel {name}"), op("cancel", cx))))
@@ -351,6 +372,11 @@ impl Drive {
 pub(super) fn megabytes(n: u64) -> String {
     let t = format!("{:.3}", n as f64 / 1e6);
     t.trim_end_matches('0').trim_end_matches('.').to_string()
+}
+
+/// The folder of an upload is gone.
+fn is_homeless(reason: &str) -> bool {
+    reason.starts_with("missing destination") || reason.contains("no longer in the vault")
 }
 
 #[cfg(test)]

@@ -21,6 +21,12 @@ export anchor DesktopCli:
             second file or none only by the choice of the person. A script
             without a choice gets an error and nothing is queued. A name that
             comes into the folder later blocks the job.
+        - On request it uploads only what is new or changed, which brings a
+            folder in the vault up to date. A file with the size and modified
+            time of the file in the vault is the same; when only the time
+            differs, the content decides, which is compared here and not sent.
+            What is on its way already is not queued again. It says how many
+            files were left out, and it deletes nothing in the vault.
         - It lists the versions of a file and the trash, and makes an earlier
             version the current one again.
         - It empties the trash in one revision, after it said how many items and
@@ -33,6 +39,19 @@ export anchor DesktopCli:
         - Output can be human-readable or JSON lines. For people, lists are
             tables with sizes and times, and no name can move the cursor or turn
             text around: such characters are shown as their codes.
+        - For people, every other answer is a sentence that says what was done
+            and, where something is left to do, the command for it. An error has
+            no codes and no addresses of the service. The JSON form keeps them.
+        - A path that this device does not know is looked up at the service
+            before it is refused, because another device may have made it. An
+            upload to a folder that is not in the vault is refused before
+            anything is queued.
+        - Without the service it lists a folder as this device saw it last, and
+            says so.
+        - The status says when the service refuses the device, when a job waits
+            for the person, and on an owner device when the recovery kit was
+            never tested.
+        - A new request to join a vault withdraws the one before it.
         - A passphrase is typed without an echo, a new one twice, or comes from
             a file or from standard input. It is never an argument.
         - Before it revokes a device it shows its name, rights and last use, and

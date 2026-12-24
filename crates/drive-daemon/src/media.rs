@@ -33,8 +33,8 @@ use serde_json::{json, Value};
 
 use crate::daemon::{free_bytes, Daemon};
 use crate::journal::{Journal, Meta};
-use crate::proxy;
 use crate::schedule::JobMeter;
+use crate::{proxy, raw};
 
 const BWRAP: &str = "/usr/bin/bwrap";
 const FFMPEG: &str = "/usr/bin/ffmpeg";
@@ -274,9 +274,15 @@ pub fn dimensions(described: &Value) -> Result<(u64, u64), String> {
 /// `work/in`.
 fn stills(
     work: &Path,
+    name: &str,
     r: Recipe,
     stop: &dyn Fn() -> bool,
 ) -> Result<Vec<(String, SidecarContent)>, String> {
+    if r == IMAGE_PREVIEWS && raw::is_raw(name) {
+        let (from, to) = (work.join("in"), work.join("picture"));
+        raw::picture(&from, &to, MAX_PIXELS, stop)?;
+        fs::rename(&to, &from).map_err(|e| e.to_string())?;
+    }
     let described = inspect(work, "in", stop)?;
     if r == IMAGE_PREVIEWS
         && described.get("stream_groups").is_none()
@@ -373,7 +379,7 @@ impl Drop for Work {
     }
 }
 
-fn private_file(path: &Path) -> Result<fs::File, String> {
+pub(crate) fn private_file(path: &Path) -> Result<fs::File, String> {
     use std::os::unix::fs::OpenOptionsExt;
     fs::OpenOptions::new()
         .write(true)
@@ -444,6 +450,11 @@ struct Taken {
 }
 
 impl Daemon {
+    /// The note that a version has no picture for a preview.
+    fn without_picture(v: &VersionEntry) -> String {
+        format!("no picture {}", v.version_id.hex())
+    }
+
     fn scratch(&self) -> PathBuf {
         scratch_root(&self.paths.state)
     }
@@ -545,7 +556,7 @@ impl Daemon {
         };
         let able = media_enabled() && derive;
         let stop = || self.is_locked();
-        let mut made = None;
+        let (mut made, mut none) = (None, false);
         if able {
             let source = Path::new(&meta.source);
             made = (|| {
@@ -554,10 +565,17 @@ impl Daemon {
                 if !copy_source(source, &digest, &work.0.join("in"), &stop)? {
                     return Err("the source changed".into());
                 }
-                stills(&work.0, r, &stop)
+                stills(&work.0, &meta.name, r, &stop)
             })()
-            .map_err(|e: String| eprintln!("previews of an upload: {e}"))
+            .map_err(|e: String| {
+                eprintln!("previews of an upload: {e}");
+                none = e == raw::NO_PICTURE;
+            })
             .ok();
+            if none {
+                // No other device finds one either.
+                return self.set_note(&Self::without_picture(&v), &json!(raw::NO_PICTURE));
+            }
             if made.is_none() && stop() {
                 return Err(crate::held::LOCKED.into());
             }
@@ -784,6 +802,9 @@ impl Daemon {
             }
             Err(e) => {
                 eprintln!("worker: job {} failed: {e}", t.job);
+                if e == raw::NO_PICTURE {
+                    self.set_note(&Self::without_picture(&t.version), &json!(e))?;
+                }
                 if !drive_remote::http::Meter::stopped(&*meter) {
                     let reason = self.with_session(|s| {
                         Ok(drive_archive::crypto::seal(
@@ -940,7 +961,7 @@ impl Daemon {
             self.fetch_source(t, remote, &input, &stop)?;
         }
         if t.recipe != VIDEO_PROXY {
-            let made = stills(&work.0, t.recipe, &stop)?;
+            let made = stills(&work.0, &t.name, t.recipe, &stop)?;
             let records = self.with_session(|s| {
                 Ok(made
                     .iter()
@@ -1069,8 +1090,16 @@ impl Daemon {
                 "signer": o.sidecar.signer_device.hex(),
                 "data": drive_protocol::b64::encode(&c.payload),
             }),
-            None => json!({ "state": "pending", "id": id.hex(), "role": role,
-                            "offered": records.len() }),
+            None => {
+                let name = s.catalog.nodes.get(&id).map(|n| n.name.as_slice());
+                let why = match recipe_for(name.unwrap_or_default(), "") {
+                    None => json!("this kind of file has no preview"),
+                    Some(_) => self.note(&Self::without_picture(&v)),
+                };
+                let state = if why.is_null() { "pending" } else { "none" };
+                json!({ "state": state, "reason": why, "id": id.hex(), "role": role,
+                        "offered": records.len() })
+            }
         })
     }
 

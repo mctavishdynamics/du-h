@@ -40,7 +40,9 @@ fn main() {
         // The window that runs already comes to the front.
         return;
     };
-    let kept = app::read(&paths.state);
+    let first = app::read(&paths.state);
+    let kept = &first.shape;
+    let (at, maximized) = (kept.bounds, kept.maximized);
     gpui_platform::application()
         .with_assets(Icons)
         .run(move |cx: &mut App| {
@@ -54,11 +56,11 @@ fn main() {
             input::bind(cx);
             keys::bind(cx);
             // Where it was, while a screen still shows that place.
-            let bounds = kept.bounds.map(|[x, y, w, h]| Bounds::new(point(px(x), px(y)), size(px(w), px(h))))
+            let bounds = at.map(|[x, y, w, h]| Bounds::new(point(px(x), px(y)), size(px(w), px(h))))
                 .filter(|b| cx.displays().iter().any(|d| d.bounds().contains(&b.center())))
                 .unwrap_or_else(|| Bounds::centered(None, size(px(1180.), px(760.)), cx));
             let options = WindowOptions {
-                window_bounds: Some(if kept.maximized { WindowBounds::Maximized(bounds) } else { WindowBounds::Windowed(bounds) }),
+                window_bounds: Some(if maximized { WindowBounds::Maximized(bounds) } else { WindowBounds::Windowed(bounds) }),
                 window_min_size: Some(size(px(560.), px(400.))),
                 titlebar: Some(gpui::TitlebarOptions {
                     title: Some("Drive".into()),
@@ -68,7 +70,7 @@ fn main() {
                 ..Default::default()
             };
             let opening =
-                cx.open_window(options, |window, cx| cx.new(|cx| app::Drive::new(window, cx)));
+                cx.open_window(options, |window, cx| cx.new(|cx| app::Drive::new(first, window, cx)));
             cx.spawn(async move |cx| {
                 let window = match opening.await {
                     Ok(w) => w,

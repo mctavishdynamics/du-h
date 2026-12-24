@@ -2,25 +2,29 @@
 //! so that a closed window or terminal leaves nothing half done: the request
 //! is in the journal until its jobs are, and goes on after a restart.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 
 use drive_archive::catalog::NodeKind;
 use drive_archive::model::{OpKind, Operation};
 use drive_archive::{names, Id};
 use drive_client::view::{numbered, siblings};
-use drive_client::Session;
+use drive_client::{Session, SourceHasher};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::daemon::Daemon;
+use crate::daemon::{version_secret, Daemon};
 use crate::held::LOCKED;
-use crate::journal::{Fingerprint, Journal, Meta};
+use crate::journal::{Fingerprint, Journal, Meta, RESUMABLE};
 
 /// The start of the refusal that a client answers with a choice.
 pub(crate) const COLLISION: &str = "name collision: ";
+/// What the request says that the person stopped.
+pub(crate) const STOPPED: &str = "the upload was stopped";
 /// The new folders of one signed revision.
 const FOLDERS: usize = 500;
 
@@ -36,6 +40,8 @@ pub enum Collision {
     Version,
     KeepBoth,
     Skip,
+    /// A new version, but only of a file that differs from the vault's.
+    Changed,
 }
 
 impl Collision {
@@ -43,7 +49,7 @@ impl Collision {
         match v.as_str() {
             None => Ok(Self::Version),
             Some(_) => serde_json::from_value(v.clone())
-                .map_err(|_| "a collision is ask, version, keepBoth or skip".into()),
+                .map_err(|_| "a collision is ask, version, keepBoth, skip or changed".into()),
         }
     }
 
@@ -66,6 +72,24 @@ struct Batch {
     collision: Collision,
 }
 
+/// How far the reading of the sources is, for the window that asked. It
+/// can stop it until the files are in the queue.
+#[derive(Default)]
+pub(crate) struct Gather {
+    files: AtomicU64,
+    folders: AtomicU64,
+    stopped: AtomicBool,
+}
+
+impl Gather {
+    fn go_on(&self) -> Result<(), String> {
+        match self.stopped.load(Ordering::SeqCst) {
+            true => Err(STOPPED.into()),
+            false => Ok(()),
+        }
+    }
+}
+
 /// A local tree: each folder and file names its parent among the folders.
 #[derive(Default)]
 struct Walk {
@@ -77,13 +101,22 @@ struct Walk {
 impl Walk {
     /// Adds a source and all below it. Links are not followed: they could
     /// lead out of the folder, or around in it.
-    fn add(&mut self, source: &Path) {
+    fn add(&mut self, source: &Path, gather: &Gather) -> Result<(), String> {
         let mut open = vec![(source.to_path_buf(), None)];
         while let Some((path, parent)) = open.pop() {
+            gather.go_on()?;
             if let Err(why) = self.one(&path, parent, &mut open) {
                 self.skipped.push((path, why));
             }
+            let count = |n: usize| n as u64;
+            gather
+                .files
+                .store(count(self.files.len()), Ordering::SeqCst);
+            gather
+                .folders
+                .store(count(self.folders.len()), Ordering::SeqCst);
         }
+        Ok(())
     }
 
     fn one(
@@ -125,18 +158,42 @@ impl Walk {
     }
 }
 
+/// A file whose name is taken, for the person to decide about.
+struct Open {
+    path: PathBuf,
+    folder: Id,
+    /// What is there, by its name and kind.
+    there: (Id, Vec<u8>, NodeKind),
+    /// The names are equal, and not only alike.
+    same: bool,
+    print: Fingerprint,
+}
+
+/// A file to upload.
+struct Upload {
+    source: PathBuf,
+    /// Its folder in the vault, and its name there.
+    folder: Id,
+    name: String,
+    print: Fingerprint,
+    rule: Collision,
+    /// The file that it may be the same as.
+    was: Option<Id>,
+}
+
 /// What an upload does to the vault, decided on one state of it.
 #[derive(Default)]
 struct Plan {
     create: Vec<Operation>,
-    /// The source, its folder in the vault, its name there and its rule.
-    files: Vec<(PathBuf, Id, String, Fingerprint, Collision)>,
+    files: Vec<Upload>,
     skipped: Vec<(PathBuf, String)>,
     /// Files with a name that is taken, when the person is to decide.
     asked: Vec<String>,
+    /// The same files, for a window that asks about each.
+    open: Vec<Open>,
 }
 
-fn plan(s: &Session, walk: &Walk, top: Id, rule: Collision) -> Plan {
+fn plan(s: &Session, walk: &Walk, top: Id, rule: Collision, each: bool) -> Plan {
     type Names = HashMap<String, (Vec<u8>, Option<Id>, NodeKind)>;
     let mut known: HashMap<Id, Names> = HashMap::new();
     let there = |folder: Id| -> Names {
@@ -198,10 +255,32 @@ fn plan(s: &Session, walk: &Walk, top: Id, rule: Collision) -> Plan {
         let key = names::collision_key(name);
         let mut name = name.clone();
         let mut later = rule.queued();
+        if let (true, Collision::Ask, Some((n, Some(id), kind))) = (each, rule, names.get(&key)) {
+            p.open.push(Open {
+                path: path.clone(),
+                folder: parent,
+                there: (*id, n.clone(), *kind),
+                same: n == name.as_bytes(),
+                print: *print,
+            });
+            continue;
+        }
+        let mut was = None;
         match names.get(&key) {
             None => {}
-            Some((n, _, NodeKind::File)) if n == name.as_bytes() => match rule {
+            // Names that differ stay as they are.
+            Some((n, Some(_), _)) if rule == Collision::KeepBoth && n != name.as_bytes() => {}
+            Some((n, Some(_), NodeKind::Folder))
+                if rule == Collision::KeepBoth && n == name.as_bytes() =>
+            {
+                name = numbered(&name, &names.keys().cloned().collect());
+            }
+            Some((n, id, NodeKind::File)) if n == name.as_bytes() => match rule {
                 Collision::Version => {}
+                Collision::Changed => {
+                    was = *id;
+                    later = Collision::Version;
+                }
                 Collision::Skip => {
                     p.skipped
                         .push((path.clone(), "the folder has this name already".into()));
@@ -230,20 +309,99 @@ fn plan(s: &Session, walk: &Walk, top: Id, rule: Collision) -> Plan {
             names::collision_key(&name),
             (name.clone().into(), None, NodeKind::File),
         );
-        p.files.push((path.clone(), parent, name, *print, later));
+        p.files.push(Upload {
+            source: path.clone(),
+            folder: parent,
+            name,
+            print: *print,
+            rule: later,
+            was,
+        });
     }
     p
+}
+
+/// Whether the vault holds this file as it is now. The same size and time
+/// are enough, as for every copy program; after another time the content
+/// decides, which is read here and not sent.
+fn same(s: &Session, id: Id, source: &Path, print: &Fingerprint) -> bool {
+    let Some(v) = s.catalog.nodes.get(&id).and_then(|n| n.current_version()) else {
+        return false;
+    };
+    let Ok((secret, _)) = version_secret(s, &v.manifest_digest, v.revision) else {
+        return false;
+    };
+    if secret.size != print.size {
+        return false;
+    }
+    let (had, has) = (secret.mtime_ns, print.mtime_ns);
+    // A browser knows only the milliseconds.
+    if had == has || (had % 1_000_000 == 0 && had == has - has.rem_euclid(1_000_000)) {
+        return true;
+    }
+    let digest = fs::File::open(source).and_then(|mut file| {
+        let mut hasher = SourceHasher::new(u64::MAX);
+        let mut part = vec![0; 1 << 20];
+        loop {
+            match file.read(&mut part)? {
+                0 => return Ok(hasher.finish().file_digest),
+                n => hasher.update(&part[..n]),
+            }
+        }
+    });
+    digest.is_ok_and(|d| d == secret.file_digest)
+        && Fingerprint::of(source).is_ok_and(|now| now == *print)
 }
 
 impl Daemon {
     /// Queues files and folders with all that they hold into a vault folder.
     /// Missing folders are made and empty ones kept. The answer names the
     /// jobs, and what was left out and why.
+    ///
+    /// With `each` a taken name holds up only its own file: the answer names
+    /// those under `asked`, and counts the ones that the vault has as they
+    /// are. `watch` is a name of the caller for [`Self::upload_progress`].
     pub fn upload_all(
         &self,
         sources: &[PathBuf],
         dest: &str,
         collision: Collision,
+        each: bool,
+        watch: Option<&str>,
+    ) -> Result<Value, String> {
+        let gather = Arc::new(Gather::default());
+        let Some(name) = watch else {
+            return self.take_all(sources, dest, collision, each, &gather);
+        };
+        let all = || self.gathering.lock().expect("gathering");
+        all().insert(name.into(), gather.clone());
+        let done = self.take_all(sources, dest, collision, each, &gather);
+        all().remove(name);
+        done
+    }
+
+    /// How many files and folders the request `watch` found so far. With
+    /// `stop` it ends, unless its files are in the queue already.
+    pub fn upload_progress(&self, watch: &str, stop: bool) -> Result<Value, String> {
+        let all = self.gathering.lock().expect("gathering");
+        let Some(g) = all.get(watch) else {
+            return Ok(json!({ "over": true }));
+        };
+        if stop {
+            g.stopped.store(true, Ordering::SeqCst);
+        }
+        Ok(
+            json!({ "files": g.files.load(Ordering::SeqCst), "folders": g.folders.load(Ordering::SeqCst) }),
+        )
+    }
+
+    fn take_all(
+        &self,
+        sources: &[PathBuf],
+        dest: &str,
+        collision: Collision,
+        each: bool,
+        gather: &Gather,
     ) -> Result<Value, String> {
         if sources.is_empty() {
             return Err("name the files and folders to upload".into());
@@ -262,7 +420,7 @@ impl Daemon {
         };
         let key = self.read_keys(|k| k.journal_key())?;
         let id = self.journal().add_batch(&Journal::seal(&key, &batch))?;
-        let done = self.run_batch(id, &batch, false);
+        let done = self.run_batch(id, &batch, false, each, gather);
         if done.is_err() {
             self.journal().end_batch(id)?;
         }
@@ -281,7 +439,7 @@ impl Daemon {
                 let done = me
                     .read_keys(|k| k.journal_key())
                     .and_then(|key| Journal::unseal::<Batch>(&key, &sealed))
-                    .and_then(|b| me.run_batch(id, &b, true));
+                    .and_then(|b| me.run_batch(id, &b, true, false, &Gather::default()));
                 if let Err(e) = done {
                     eprintln!("an upload that was cut short does not go on: {e}");
                     if me.last().is_err() || e == crate::held::AWAY {
@@ -296,10 +454,21 @@ impl Daemon {
 
     /// `again` after a restart: nobody is there to choose, so that a taken
     /// name becomes a job that waits.
-    fn run_batch(&self, id: i64, batch: &Batch, again: bool) -> Result<Value, String> {
+    fn run_batch(
+        &self,
+        id: i64,
+        batch: &Batch,
+        again: bool,
+        each: bool,
+        gather: &Gather,
+    ) -> Result<Value, String> {
         let mut walk = Walk::default();
         for source in &batch.sources {
-            walk.add(source);
+            walk.add(source, gather)?;
+        }
+        if walk.files.len() >= 1000 {
+            self.fault("after-walk");
+            gather.go_on()?;
         }
         let top = Id::parse_hex(&batch.folder).map_err(|e| e.message)?;
         let live = |s: &Session| {
@@ -314,7 +483,7 @@ impl Daemon {
         };
         let decide = |s: &Session| {
             live(s)?;
-            let p = plan(s, &walk, top, batch.collision);
+            let p = plan(s, &walk, top, batch.collision, each);
             if p.asked.is_empty() || again {
                 return Ok(p);
             }
@@ -323,53 +492,195 @@ impl Daemon {
                 n => format!(" and {n} more"),
             };
             Err(format!(
-                "{COLLISION}{}{more} in {} already; choose a new version, to keep both, or to skip",
+                "{COLLISION}{}{more} {} in the vault already",
                 p.asked[0],
-                s.catalog.display_path(top)
+                if p.asked.len() > 1 { "are" } else { "is" }
             ))
         };
         let mut p = decide(&*self.last()?)?;
+        if !again {
+            self.has_room(&p)?;
+        }
         let folders = p.create.len();
         if folders > 0 {
             p = self.owner_session(|s, _| {
                 let mut p = decide(s)?;
                 let ops = std::mem::take(&mut p.create);
                 for part in ops.chunks(FOLDERS) {
+                    gather.go_on()?;
                     s.commit(part.to_vec(), &[]).map_err(|e| e.message)?;
                 }
                 Ok(p)
             })?;
         }
         self.fault("after-folders");
+        let mut unchanged = 0;
+        if batch.collision == Collision::Changed {
+            let s = self.last()?;
+            let coming = self.coming();
+            let all = p.files.len();
+            for f in std::mem::take(&mut p.files) {
+                if self.is_locked() {
+                    return Err(LOCKED.into());
+                }
+                let queued =
+                    coming.contains(&(f.source.display().to_string(), f.folder.hex(), f.print));
+                if !queued && !f.was.is_some_and(|id| same(&s, id, &f.source, &f.print)) {
+                    p.files.push(f);
+                }
+            }
+            unchanged = all - p.files.len();
+        }
         let key = self.read_keys(|k| k.journal_key())?;
-        let bytes: u64 = p.files.iter().map(|f| f.3.size).sum();
+        let bytes: u64 = p.files.iter().map(|f| f.print.size).sum();
         let list: Vec<(Vec<u8>, u64)> = {
             let s = self.last()?;
             p.files
                 .into_iter()
-                .map(|(source, folder, name, fingerprint, collision)| {
+                .map(|f| {
                     let meta = Meta {
-                        source: source.display().to_string(),
-                        dest: s.catalog.display_path(folder),
-                        name,
-                        fingerprint,
+                        source: f.source.display().to_string(),
+                        dest: s.catalog.display_path(f.folder),
+                        name: f.name,
+                        fingerprint: f.print,
                         revision: 0,
-                        folder: Some(folder.hex()),
-                        collision,
+                        folder: Some(f.folder.hex()),
+                        collision: f.rule,
                     };
-                    (Journal::seal(&key, &meta), fingerprint.size)
+                    (Journal::seal(&key, &meta), f.print.size)
                 })
                 .collect()
         };
         if self.is_locked() {
             return Err(LOCKED.into());
         }
+        let (asked, alike) = self.open_ones(&p.open, gather)?;
+        unchanged += alike;
+        gather.go_on()?;
         let jobs = self.journal().add_uploads(&list, Some(id))?;
         self.wake();
         walk.skipped.append(&mut p.skipped);
         Ok(json!({ "jobs": jobs, "folders": folders, "bytes": bytes,
+                   "asked": asked, "unchanged": unchanged,
                    "skipped": walk.skipped.iter().map(|(path, why)| {
                        json!({ "path": path.display().to_string(), "reason": why })
                    }).collect::<Vec<_>>() }))
+    }
+
+    /// The uploads that are on their way: source, folder and state of the
+    /// file. The same request again does not queue them twice.
+    fn coming(&self) -> HashSet<(String, String, Fingerprint)> {
+        let mut going = RESUMABLE.to_vec();
+        going.extend(["queued", "paused"]);
+        let list = {
+            let j = self.journal();
+            let ids = j.in_states(&going).unwrap_or_default();
+            ids.into_iter()
+                .filter_map(|id| j.job(id).ok().flatten())
+                .filter(|j| j.direction == "upload")
+                .collect::<Vec<_>>()
+        };
+        list.iter()
+            .filter_map(|j| self.meta(j).ok())
+            .filter_map(|m| Some((m.source.clone(), m.folder.clone()?, m.fingerprint)))
+            .collect()
+    }
+
+    /// Refuses files that need more than the vault has free, before
+    /// anything is sent. The service counts what is stored and reserved; an
+    /// upload reserves its room only when it starts.
+    fn has_room(&self, p: &Plan) -> Result<(), String> {
+        // What may be the same as in the vault may need nothing.
+        let new: Vec<&Upload> = p.files.iter().filter(|f| f.was.is_none()).collect();
+        let bytes: u64 = new.iter().map(|f| f.print.size).sum();
+        if bytes == 0 || self.away.load(Ordering::SeqCst) {
+            return Ok(());
+        }
+        let usage = (self.last()).and_then(|s| Ok((self.device_remote()?, s.state.vault())));
+        let Some(usage) = usage.ok().and_then(|(r, v)| r.usage(v).ok()) else {
+            // The service says it again when an upload starts.
+            return Ok(());
+        };
+        let queued: u64 = {
+            let j = self.journal();
+            j.in_states(&["queued"])?
+                .into_iter()
+                .filter_map(|id| j.job(id).ok().flatten())
+                .filter(|j| j.direction == "upload")
+                .map(|j| j.size)
+                .sum()
+        };
+        let taken = usage.used_bytes + usage.reserved_bytes + queued;
+        let free = usage.quota_bytes.saturating_sub(taken);
+        if bytes <= free {
+            return Ok(());
+        }
+        let what = match &new[..] {
+            [one] => format!("{} needs", one.name),
+            all => format!("{} files need", all.len()),
+        };
+        Err(format!(
+            "nothing was uploaded: {what} {}, and the vault has {} free",
+            crate::text::size(bytes),
+            crate::text::size(free)
+        ))
+    }
+
+    /// The files with a taken name, each with what is there. One that the
+    /// vault holds as it is now is only counted.
+    fn open_ones(&self, open: &[Open], gather: &Gather) -> Result<(Vec<Value>, usize), String> {
+        if open.is_empty() {
+            return Ok((Vec::new(), 0));
+        }
+        let ids: Vec<String> = open.iter().map(|o| o.there.0.hex()).collect();
+        let facts = self.view("facts", &json!({ "ids": ids }))?;
+        let mut asked = Vec::new();
+        let mut unchanged = 0;
+        let s = self.last()?;
+        for (o, id) in open.iter().zip(ids) {
+            let (size, time) = (&facts[&id]["size"], &facts[&id]["mtimeMs"]);
+            let ms = o.print.mtime_ns / 1_000_000;
+            gather.go_on()?;
+            if o.same && same(&s, o.there.0, &o.path, &o.print) {
+                unchanged += 1;
+                continue;
+            }
+            asked.push(json!({
+                "path": o.path.display().to_string(), "folder": o.folder.hex(), "same": o.same,
+                "size": o.print.size, "mtimeMs": ms,
+                "existing": {
+                    "name": String::from_utf8_lossy(&o.there.1),
+                    "folder": o.there.2 == NodeKind::Folder,
+                    "size": size, "mtimeMs": time,
+                },
+            }));
+        }
+        Ok((asked, unchanged))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_walk_counts_what_it_finds_and_ends_when_it_is_stopped() {
+        let dir = std::env::temp_dir().join(format!("drive-walk-{}", std::process::id()));
+        let inner = dir.join("photos/one");
+        fs::create_dir_all(&inner).unwrap();
+        for n in 0..20 {
+            fs::write(inner.join(format!("{n}.jpg")), b"x").unwrap();
+        }
+        let gather = Gather::default();
+        let mut walk = Walk::default();
+        walk.add(&dir.join("photos"), &gather).unwrap();
+        assert_eq!(gather.files.load(Ordering::SeqCst), 20);
+        assert_eq!(gather.folders.load(Ordering::SeqCst), 2);
+        gather.stopped.store(true, Ordering::SeqCst);
+        let mut walk = Walk::default();
+        let stopped = walk.add(&dir.join("photos"), &gather);
+        assert_eq!(stopped.unwrap_err(), STOPPED);
+        assert!(walk.files.is_empty());
+        fs::remove_dir_all(dir).unwrap();
     }
 }

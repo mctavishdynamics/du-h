@@ -22,5 +22,6 @@ pub mod paths;
 pub mod place;
 pub mod player;
 pub mod proxy;
+pub mod raw;
 pub mod schedule;
 pub mod text;

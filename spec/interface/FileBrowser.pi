@@ -71,6 +71,8 @@ export anchor FileBrowser extends Surface:
             confirmation. A folder in the list, in the tree and in the path
             takes them. Only a folder that can take them is marked, and a folded
             one in the tree unfolds when the pointer rests on it.
+        - The tree is one stop of the keyboard: up and down move, right unfolds,
+            left folds or goes to the folder above, and Enter opens.
         - A move through the dialog names its folder first: a click or an arrow
             key chooses, and one button that names the folder moves. The folder
             that already holds the items cannot be chosen for them.

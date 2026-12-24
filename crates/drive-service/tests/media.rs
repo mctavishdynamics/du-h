@@ -335,3 +335,61 @@ fn the_uploading_client_makes_its_own_previews() {
     let stored = every_stored_byte(&w.target);
     assert!(!contains(&stored, &fs::read(&preview).unwrap()[..64]));
 }
+
+/// The outer form of a TIFF: its header and one directory with the tag of
+/// the orientation.
+fn tiff(orientation: u8) -> Vec<u8> {
+    let mut t = b"II\x2a\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0".to_vec();
+    t.extend([orientation, 0, 0, 0, 0, 0, 0, 0]);
+    t
+}
+
+#[test]
+fn a_raw_file_shows_the_picture_that_the_camera_put_inside() {
+    if !Path::new("/usr/bin/bwrap").exists() || !Path::new("/usr/bin/ffmpeg").exists() {
+        skip("bubblewrap or FFmpeg is missing");
+        return;
+    }
+    let Some(w) = World::new() else {
+        skip("DRIVE_TEST_DATABASE_URL is not set");
+        return;
+    };
+    let desk = Desk::new(&w);
+    let jpeg = |size: &str| {
+        let f = w.dir.path().join("frame.jpg");
+        let source = format!("testsrc=size={size}:rate=1");
+        ffmpeg(&["-f", "lavfi", "-i", &source, "-frames:v", "1", &s(&f)]);
+        fs::read(f).unwrap()
+    };
+    let (small, large) = (jpeg("160x120"), jpeg("1200x800"));
+    // Noise as from a sensor, with bytes that look like the start of a JPEG.
+    let sensor = [
+        sample(200_000, "sensor"),
+        vec![0xff, 0xd8, 0xff, 0xc3, 0, 9],
+    ]
+    .concat();
+    let boxes = b"\0\0\0\x18ftypcrx \0\0\0\x01crx isom\0\0\0\x2aCMT1";
+    let files = [
+        (
+            "turned.DNG",
+            [&tiff(6)[..], &small, &large, &sensor].concat(),
+        ),
+        (
+            "photo.cr3",
+            [&boxes[..], &tiff(1), &small, &sensor, &large].concat(),
+        ),
+        ("empty.nef", [&tiff(1)[..], &sensor].concat()),
+    ];
+    for (name, bytes) in &files {
+        desk.ok(&["upload", &desk.file(name, bytes), "/", "--wait"]);
+    }
+    let out = w.dir.path().join("preview.jpg");
+    let size = |r: &serde_json::Value| (r["width"].as_u64(), r["height"].as_u64());
+    let r = wait_preview(&desk.d, "/turned.DNG", "preview", &out, "ready");
+    assert_eq!(size(&r), (Some(800), Some(1200)), "{r}");
+    let r = wait_preview(&desk.d, "/photo.cr3", "thumbnail", &out, "ready");
+    assert_eq!(size(&r), (Some(320), Some(213)), "{r}");
+    let r = wait_preview(&desk.d, "/empty.nef", "thumbnail", &out, "none");
+    assert!(r["reason"].as_str().unwrap().contains("no picture"), "{r}");
+    assert_eq!(query(&w, "SELECT count(*) FROM jobs"), "0");
+}

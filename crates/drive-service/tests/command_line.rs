@@ -125,6 +125,65 @@ fn a_nested_folder_comes_back_the_same() {
     assert_eq!(jobs(&desk), before);
 }
 
+/// What the window does: the free names go at once, and the taken ones come
+/// back with both sides, each for itself.
+#[test]
+fn a_taken_name_holds_up_only_its_own_file() {
+    let Some(w) = World::configured("", "quota_bytes = 8000000\n") else {
+        skip("DRIVE_TEST_DATABASE_URL is not set");
+        return;
+    };
+    let desk = Desk::new(&w);
+    let top = album(&desk);
+    let done = |r: &Value| {
+        for j in r["jobs"].as_array().unwrap() {
+            desk.wait(j.as_i64().unwrap(), "complete");
+        }
+    };
+    done(&desk.ok(&["upload", &top, "/"]));
+    fs::write(Path::new(&top).join("a.bin"), b"changed since").unwrap();
+    fs::write(Path::new(&top).join("2024/may/new.bin"), b"new").unwrap();
+    let ask = |sources: &[&str], collision: &str, folder: Option<&Value>| {
+        let mut r =
+            json!({"op": "upload-tree", "sources": sources, "collision": collision, "each": true});
+        match folder {
+            Some(id) => r["destId"] = id.clone(),
+            None => r["dest"] = "/".into(),
+        }
+        desk.call(r)
+    };
+    let r = ask(&[&top], "ask", None).unwrap();
+    assert_eq!(r["jobs"].as_array().unwrap().len(), 1, "{r}");
+    assert_eq!(r["unchanged"], 2, "{r}");
+    let asked = r["asked"].as_array().unwrap();
+    assert_eq!(asked.len(), 1, "{r}");
+    let (one, there) = (&asked[0], &asked[0]["existing"]);
+    assert_eq!((&one["same"], &one["size"]), (&json!(true), &json!(13)));
+    assert_eq!(
+        (&there["name"], &there["size"]),
+        (&json!("a.bin"), &json!(10))
+    );
+    assert!(
+        there["mtimeMs"].is_i64() || there["mtimeMs"].is_u64(),
+        "{r}"
+    );
+    done(&r);
+    assert_eq!(names(&desk, "/album/2024/may"), ["c.bin", "new.bin"]);
+
+    // The answer to the question, in the folder that it named.
+    let path = one["path"].as_str().unwrap();
+    done(&ask(&[path], "keepBoth", Some(&one["folder"])).unwrap());
+    assert_eq!(names(&desk, "/album").len(), 3);
+
+    // What cannot fit is refused before anything is sent.
+    let large = desk.file("large.bin", &sample(9_000_000, "large"));
+    let before = jobs(&desk);
+    let why = ask(&[&large], "ask", None).unwrap_err();
+    assert!(why.contains("nothing was uploaded"), "{why}");
+    assert!(why.contains("large.bin") && why.contains("free"), "{why}");
+    assert_eq!(jobs(&desk), before);
+}
+
 #[test]
 fn a_folder_goes_on_after_a_stop_in_the_middle() {
     let Some(w) = world() else { return };
@@ -152,6 +211,56 @@ fn a_folder_goes_on_after_a_stop_in_the_middle() {
     desk.unlock();
     std::thread::sleep(Duration::from_secs(3));
     assert_eq!(jobs(&desk), 3);
+}
+
+#[test]
+fn a_folder_that_is_uploaded_again_sends_only_what_changed() {
+    let Some(w) = world() else { return };
+    let desk = Desk::new(&w);
+    let top = desk.folder("work");
+    let at = |n: usize| Path::new(&top).join(format!("{n:02}.bin"));
+    for n in 0..20 {
+        fs::write(at(n), sample(1_500_000, &n.to_string())).unwrap();
+    }
+    let done = |r: &Value| {
+        for j in r["jobs"].as_array().unwrap() {
+            desk.wait(j.as_i64().unwrap(), "complete");
+        }
+        (r["jobs"].as_array().unwrap().len(), r["unchanged"].clone())
+    };
+    let sent = || -> usize { query(&w, "SELECT count(*) FROM receipts").parse().unwrap() };
+    // Twice in a row: what is on its way is not queued again.
+    desk.ok(&["pause"]);
+    desk.ok(&["limit", "--upload", "1M"]);
+    let first = desk.ok(&["upload", &top, "--changed"]);
+    let r = desk.ok(&["upload", &top, "--changed"]);
+    assert_eq!(done(&r), (0, json!(20)), "{r}");
+    desk.ok(&["limit", "--upload", "none"]);
+    desk.ok(&["resume"]);
+    assert_eq!(done(&first), (20, json!(0)), "{first}");
+    let before = sent();
+
+    // One changed, one only touched, one of the same size with another
+    // content, and one new.
+    fs::write(at(3), sample(1_600_000, "other")).unwrap();
+    fs::write(at(4), fs::read(at(4)).unwrap()).unwrap();
+    let r = desk.ok(&["upload", &top, "--changed"]);
+    assert_eq!(done(&r), (1, json!(19)), "{r}");
+    assert_eq!(sent() - before, 2);
+    let count = |n: usize| {
+        let r = desk.ok(&["versions", &format!("/work/{n:02}.bin")]);
+        r["versions"].as_array().unwrap().len()
+    };
+    assert_eq!((count(3), count(4), count(5)), (2, 1, 1));
+    fs::write(at(5), sample(1_500_000, "same size")).unwrap();
+    fs::write(at(20), b"new").unwrap();
+    let r = desk.ok(&["upload", &top, "--on-collision", "changed"]);
+    assert_eq!(done(&r), (2, json!(19)), "{r}");
+    assert_eq!((count(5), count(20)), (2, 1));
+    // A single file follows the same rule.
+    let one = at(5).display().to_string();
+    let r = desk.ok(&["upload", &one, "/work", "--changed"]);
+    assert_eq!(done(&r), (0, json!(1)), "{r}");
 }
 
 #[test]
@@ -361,8 +470,24 @@ fn passphrases_are_typed_and_never_shown() {
         "{shown}"
     );
     assert!(d.cli(&["status"]).1["vault"].is_null());
-    let (code, shown) = typed(&home, &bin, &create, &["open sesame", "open sesame"]);
+    // It asks for a passphrase of the kit too, and says what the kit opens.
+    let secrets = ["open sesame", "open sesame", "kit words", "kit words"];
+    let (code, shown) = typed(&home, &bin, &create, &secrets);
     assert_eq!(code, 0, "{shown}");
+    assert!(
+        shown.contains("can read every file") && shown.contains(&format!("drive test-kit {kit}")),
+        "{shown}"
+    );
+    assert!(!shown.contains("kit words"), "{shown}");
+    let (code, r) = d.cli(&["test-kit", &kit]);
+    assert!(
+        code != 0 && r["error"].as_str().unwrap().contains("passphrase"),
+        "{r}"
+    );
+    let words = w.dir.path().join("words").display().to_string();
+    fs::write(&words, "kit words\n").unwrap();
+    let (code, r) = d.cli(&["test-kit", &kit, "--kit-passphrase-file", &words]);
+    assert_eq!(code, 0, "{r}");
     d.restart("");
     assert_eq!(d.cli(&["status"]).1["locked"], true);
     let (code, shown) = typed(&home, &bin, &["unlock"], &["open sesame"]);
@@ -538,4 +663,107 @@ fn the_window_gets_every_view_that_the_browser_has() {
     );
     view("trashItem", json!({"ids": [folder(0)]}));
     assert!(view("trashList", json!({}))["items"][0]["size"].as_u64() > Some(10));
+}
+
+/// What a second device and an absent service change for the first one.
+#[test]
+fn the_commands_know_what_another_device_did() {
+    let Some(mut w) = world() else { return };
+    let desk = Desk::new(&w);
+    let laptop = DaemonProc::spawn(&desk.d.bin, &w.dir.path().join("laptop"), "");
+    for args in [&["ls"][..], &["upload", &desk.at("pass")]] {
+        let why = laptop.cli(args).1["error"].to_string();
+        assert!(why.contains("no vault on this computer"), "{why}");
+    }
+    let (url, token, pass) = (w.service.url.clone(), desk.at("token"), desk.at("pass"));
+    let pair = [
+        "pair",
+        "--service",
+        &url,
+        "--token-file",
+        &token,
+        "--passphrase-file",
+        &pass,
+    ];
+    let pairings = || {
+        desk.ok(&["pairings"])["pairings"]
+            .as_array()
+            .unwrap()
+            .clone()
+    };
+    let gone = |n: usize| {
+        let end = Instant::now() + Duration::from_secs(20);
+        while pairings().len() != n {
+            assert!(Instant::now() < end, "{:?}", pairings());
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
+    // A second request takes the place of the first one.
+    assert_eq!(laptop.cli(&pair).0, 0);
+    assert_eq!(laptop.cli(&pair).0, 0);
+    gone(1);
+    let request = pairings()[0]["request"].as_str().unwrap().to_string();
+    desk.ok(&["reject", &request[..6]]);
+    let (_, asked) = laptop.cli(&pair);
+    desk.ok(&[
+        "approve",
+        asked["request"].as_str().unwrap(),
+        "--label",
+        "laptop",
+        "--code",
+        asked["fingerprint"].as_str().unwrap(),
+    ]);
+    assert_eq!(laptop.cli(&["pair-wait", "--timeout", "30"]).0, 0);
+    assert!(desk.refused(&["become-owner"]).contains("already"));
+
+    // The other device adds a file; this one finds it without a look first.
+    let f = desk.file("note.txt", b"one");
+    assert_eq!(laptop.cli(&["mkdir", "/Trip"]).0, 0);
+    assert_eq!(laptop.cli(&["upload", &f, "/Trip", "--wait"]).0, 0);
+    let at = "/Trip/note.txt";
+    let list = desk.ok(&["versions", at])["versions"].clone();
+    let first = list[0]["revision"].as_u64().unwrap();
+    assert_eq!(names(&desk, at), ["note.txt"]);
+    assert!(desk.refused(&["versions", "/Trip"]).contains("a folder"));
+    assert!(desk.refused(&["upload", &f, "/Nowhere"]).contains("not in"));
+    assert_eq!(jobs(&desk), 0);
+
+    // The current version is not deleted from under the file.
+    fs::write(&f, b"two").unwrap();
+    let up = ["upload", &f, "/Trip", "--on-collision", "version", "--wait"];
+    desk.ok(&up);
+    let list = desk.ok(&["versions", at])["versions"].clone();
+    let current = list[0]["revision"].as_u64().unwrap();
+    assert_ne!(current, first);
+    let purge = |r: u64| {
+        [
+            "purge".into(),
+            at.into(),
+            "--version".into(),
+            r.to_string(),
+            "--yes".into(),
+        ]
+    };
+    let (now, before): ([String; 5], [String; 5]) = (purge(current), purge(first));
+    let why = desk.refused(&now.each_ref().map(|s| s.as_str()));
+    assert!(why.contains("is the current version"), "{why}");
+    desk.ok(&["restore-version", at, &first.to_string()]);
+    let why = desk.refused(&before.each_ref().map(|s| s.as_str()));
+    assert!(why.contains("is the current version"), "{why}");
+    desk.ok(&now.each_ref().map(|s| s.as_str()));
+
+    // A removed device says so.
+    desk.ok(&["revoke", "laptop", "--yes"]);
+    assert_ne!(laptop.cli(&["ls"]).0, 0);
+    assert_eq!(laptop.cli(&["status"]).1["denied"], true);
+    assert_eq!(desk.ok(&["status"])["denied"], false);
+
+    // Without the service the list is the last one, and says that it is.
+    assert_eq!(desk.ok(&["ls", "/"])["away"], false);
+    w.service.stop();
+    let r = desk.ok(&["ls", "/"]);
+    assert_eq!(
+        (&r["away"], &r["entries"][0]["name"]),
+        (&json!(true), &json!("Trip"))
+    );
 }

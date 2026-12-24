@@ -15,6 +15,8 @@ pub struct Clash {
     pub existing: String,
     pub same: bool,
     pub folder: bool,
+    /// Size and time of what is there and of what comes in.
+    pub facts: [String; 2],
 }
 
 #[derive(Debug, PartialEq)]
@@ -23,7 +25,9 @@ pub enum Modal {
     Rename { id: String, name: String },
     /// `from` is the folder that holds all of them, if one does; `shown`
     /// are the folders that the filter leaves.
-    Move { ids: Vec<String>, from: Option<String>, folders: Vec<Value>, shown: Vec<usize> },
+    /// With `job` it is an upload that needs another folder: its number and
+    /// its name.
+    Move { ids: Vec<String>, from: Option<String>, folders: Vec<Value>, shown: Vec<usize>, job: Option<(i64, String)> },
     Versions { id: String, name: String, list: Vec<Value> },
     /// `problems` are the items of the same upload that cannot be sent.
     Clashes { list: Vec<Clash>, all: bool, problems: Vec<String> },
@@ -54,7 +58,7 @@ pub enum Modal {
     AskOwner { request: String, code: String, expires: i64 },
     /// The words that confirm a decision about the history. `lost` is an
     /// end that only another device saw.
-    Decide { keep: Value, lost: Value, confirm: String },
+    Decide { keep: Value, lost: Value, confirm: String, gone: String },
     /// Another device warns about the history: its end, as it shows it.
     LostEnd,
     /// Another server, or a vault that was set aside.
@@ -230,7 +234,7 @@ mod tests {
     use super::*;
 
     fn clash(name: &str) -> Clash {
-        Clash { path: name.into(), dest: "f".into(), existing: name.into(), same: true, folder: false }
+        Clash { path: name.into(), dest: "f".into(), existing: name.into(), same: true, folder: false, facts: Default::default() }
     }
 
     fn clashes(names: &[&str], problems: &[&str]) -> Modal {
