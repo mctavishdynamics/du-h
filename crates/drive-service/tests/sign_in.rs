@@ -103,10 +103,13 @@ fn a_web_session_is_a_strict_cookie_with_a_proof() {
     assert_eq!(create(Some(&csrf)), 400, "signed in; the body is empty");
     let _ = head;
     // What does not exist is never the page of the client.
-    for path in ["/v1/nothing", "/auth/nothing"] {
+    for (path, code) in [
+        ("/v1/nothing", "unknownOperation"),
+        ("/auth/nothing", "notFound"),
+    ] {
         let (status, _, _, body) = get(&format!("{u}{path}"), "", None);
         assert_eq!(status, 404, "{path}");
-        assert!(body.contains("notFound"), "{path}: {body}");
+        assert!(body.contains(code), "{path}: {body}");
     }
     assert_eq!(get(&format!("{u}/some/page"), "", None).0, 200);
 

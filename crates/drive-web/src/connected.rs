@@ -988,7 +988,7 @@ pub fn dispatch(
                 .filter_map(|v| Id::parse_hex(v.as_str()?).ok())
                 .collect();
             if !gone.is_empty() {
-                let _ = svc.remote.drop_derivatives(vault, &gone);
+                let _ = svc.remote.drop_purged_now(s, &gone);
             }
             return Ok(answer);
         }

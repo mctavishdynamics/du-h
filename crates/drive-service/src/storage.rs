@@ -19,7 +19,7 @@ use object_store::{
     GetOptions, GetRange, ObjectStore, ObjectStoreExt, PutMode, PutOptions, PutPayload, RetryError,
 };
 
-use crate::config::Target;
+use crate::config::{Secret, Target};
 
 /// What a storage operation failed with.
 #[derive(Debug)]
@@ -155,25 +155,43 @@ pub fn open(target: &Target) -> Result<Marked, String> {
             prefix,
             access_key,
             secret_key,
+            delete_access_key,
+            delete_secret_key,
             conditional_writes,
             ..
         } => {
-            let store = AmazonS3Builder::new()
-                .with_endpoint(endpoint)
-                .with_region(region)
-                .with_bucket_name(bucket)
-                .with_access_key_id(access_key.value()?)
-                .with_secret_access_key(secret_key.value()?)
-                .with_allow_http(endpoint.starts_with("http://"))
-                .with_virtual_hosted_style_request(false)
-                .build()
-                .map_err(|e| format!("target {id}: {e}"))?;
+            let client =
+                |access: &Secret, secret: &Secret| -> Result<Arc<dyn ObjectStore>, String> {
+                    let store = AmazonS3Builder::new()
+                        .with_endpoint(endpoint)
+                        .with_region(region)
+                        .with_bucket_name(bucket)
+                        .with_access_key_id(access.value()?)
+                        .with_secret_access_key(secret.value()?)
+                        .with_allow_http(endpoint.starts_with("http://"))
+                        .with_virtual_hosted_style_request(false)
+                        .build()
+                        .map_err(|e| format!("target {id}: {e}"))?;
+                    Ok(Arc::new(store))
+                };
+            let store = client(access_key, secret_key)?;
+            let deleter = match (delete_access_key, delete_secret_key) {
+                (Some(access), Some(secret)) => client(access, secret)?,
+                _ => {
+                    tracing::info!(
+                        "target {id} has no credentials of its own for deletions; \
+                         the ordinary ones delete too"
+                    );
+                    store.clone()
+                }
+            };
             let target = S3Target {
                 id: id.clone(),
                 location: format!("s3://{bucket}/{prefix}"),
                 hint: drive_archive::kit::Location::s3(bucket, prefix, endpoint, region),
                 prefix: prefix.trim_matches('/').to_string(),
-                store: Arc::new(store),
+                store,
+                deleter,
                 conditional_writes: *conditional_writes,
             };
             Ok(Marked::new(Arc::new(target), Duration::from_secs(300)))
@@ -705,6 +723,8 @@ pub struct S3Target {
     hint: String,
     prefix: String,
     store: Arc<dyn ObjectStore>,
+    /// The client that deletes, with its own identity where one is set.
+    deleter: Arc<dyn ObjectStore>,
     conditional_writes: bool,
 }
 
@@ -899,7 +919,7 @@ impl StorageAdapter for S3Target {
     }
 
     async fn delete_exact_replica(&self, key: &str, _version: Option<&str>) -> StorageResult<()> {
-        self.store
+        self.deleter
             .delete(&self.path(key)?)
             .await
             .map_err(Self::failed)
@@ -1009,25 +1029,28 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        let store = AmazonS3Builder::new()
-            .with_endpoint(format!("http://{addr}"))
-            .with_region("test")
-            .with_bucket_name("b")
-            .with_access_key_id("a")
-            .with_secret_access_key("s")
-            .with_allow_http(true)
-            .with_retry(object_store::RetryConfig {
-                max_retries: 0,
-                ..Default::default()
-            })
-            .build()
-            .unwrap();
+        let store: Arc<dyn ObjectStore> = Arc::new(
+            AmazonS3Builder::new()
+                .with_endpoint(format!("http://{addr}"))
+                .with_region("test")
+                .with_bucket_name("b")
+                .with_access_key_id("a")
+                .with_secret_access_key("s")
+                .with_allow_http(true)
+                .with_retry(object_store::RetryConfig {
+                    max_retries: 0,
+                    ..Default::default()
+                })
+                .build()
+                .unwrap(),
+        );
         let target = S3Target {
             id: "t".into(),
             location: String::new(),
             hint: String::new(),
             prefix: "p".into(),
-            store: Arc::new(store),
+            store: store.clone(),
+            deleter: store,
             conditional_writes: true,
         };
         (target, asked)

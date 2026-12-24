@@ -37,6 +37,15 @@ export anchor HistoryContinuation:
             below. Without one the service does not choose: it serves both
             branches and takes no change of this vault except the continuation
             of an owner device. Every other vault works as usual.
+        - A second valid revision at or below the head of the database is a fork
+            too, also when it does not follow that head. The state of the vault
+            says after which revision the history forks and names the last
+            revision of each branch. Copies of a revision, revisions of an
+            unknown signer or without a predecessor, and branches that a
+            continuation gave up are no fork.
+        - The owner device can keep either branch. When it keeps one that leaves
+            the history before the head, the service takes the head back, and
+            the signer must be an owner device at that head too.
         - When a part of the stored history is missing or damaged, only this
             vault takes no change until it is repaired.
         - A vault that only storage knows has no account in the database. The

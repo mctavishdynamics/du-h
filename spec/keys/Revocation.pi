@@ -55,6 +55,10 @@ export anchor Revocation:
         - Stronger exclusion from history needs re-encryption of the affected
             versions under new keys and replacement of their replicas, which the
             owner can start as a separate maintenance action.
+        - The signed history up to its own removal, which the service still
+            gives it, and nothing else. A device takes its removal as proven
+            only by the verified history that holds the signed revocation, never
+            by the word of the service.
     rules:
         - The device that starts an epoch saves the new keys in its own sealed
             state before it publishes the revision. When it cannot save them,

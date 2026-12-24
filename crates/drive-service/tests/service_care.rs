@@ -223,6 +223,45 @@ fn a_cancel_waits_for_the_write_and_nothing_is_left_of_it() {
     assert!(late.unwrap_err().message.contains("sessionFenced"));
 }
 
+/// A job that still waits goes with the previews of its purged version.
+#[test]
+fn the_waiting_jobs_of_a_purged_version_go_with_its_previews() {
+    use drive_archive::model::{OpKind, Operation};
+
+    let Some(w) = World::new() else {
+        skip("DRIVE_TEST_DATABASE_URL is not set");
+        return;
+    };
+    let (mut s, _kit, _vault) = new_vault(&w);
+    let dev = device_store(&w, &s);
+    for name in ["gone.jpg", "kept.jpg"] {
+        add_file(&mut s, name, name.as_bytes());
+        let v = version_of(&s, &format!("/{name}"));
+        dev.request_derivatives(&s, &v, IMAGE_PREVIEWS).unwrap();
+    }
+    let kept = media_job(&version_of(&s, "/kept.jpg"), IMAGE_PREVIEWS).key();
+    let gone = s.resolve("/gone.jpg").unwrap();
+    s.commit(vec![Operation::new(OpKind::Purge, gone)], &[])
+        .unwrap();
+    // The purge of a client names what it took. A version that is not purged
+    // keeps its job, also when it is named.
+    let named: Vec<_> = s
+        .catalog
+        .nodes
+        .values()
+        .flat_map(|n| &n.versions)
+        .map(|v| v.version_id)
+        .collect();
+    dev.drop_purged_now(&s, &named).unwrap();
+    let left = query(
+        &w,
+        "SELECT string_agg(encode(job_key, 'hex'), ',') FROM jobs",
+    );
+    assert_eq!(left, kept.hex());
+    // The cleanup finds nothing more to take.
+    dev.drop_purged(&s).unwrap();
+}
+
 /// Several uploads that start at once never pass the quota together.
 #[test]
 fn uploads_that_start_at_once_share_the_quota() {

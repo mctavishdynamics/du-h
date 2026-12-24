@@ -79,7 +79,9 @@ impl Drive {
     pub(super) fn move_to(&mut self, ids: Vec<String>, from: Option<String>, to: String, cx: &mut Context<Self>) {
         let named: Vec<(String, String)> = self.list.rows.iter().filter(|e| ids.iter().any(|i| i == text(e, "id"))).map(|e| (text(e, "id").into(), text(e, "name").into())).collect();
         let names: Vec<&String> = named.iter().map(|x| &x.1).collect();
-        self.ask(Self::view_change("preflight", json!({"id": to, "names": names})), cx, move |this, r, cx| {
+        // A move takes no two names that look alike, so each stands for itself.
+        let each: Vec<&String> = named.iter().map(|x| &x.0).collect();
+        self.ask(Self::view_change("preflight", json!({"id": to, "names": names, "sources": each})), cx, move |this, r, cx| {
             let states = r.ok().and_then(|v| v["names"].as_array().cloned()).unwrap_or_default();
             let taken: Vec<(String, String)> = named.into_iter().zip(states).filter(|(_, s)| matches!(text(s, "state"), "identical" | "similar" | "duplicate")).map(|x| x.0).collect();
             if taken.is_empty() {

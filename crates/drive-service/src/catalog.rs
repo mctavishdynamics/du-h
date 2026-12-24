@@ -19,7 +19,7 @@ use sqlx::Row;
 
 use crate::auth::Account;
 use crate::problem::{Problem, Result};
-use crate::vaults::{authorize, authorize_history, give_up, index_of, VaultIndex};
+use crate::vaults::{authorize, authorize_history, give_up, index_of, no_grant, VaultIndex};
 use crate::{fault, parse_id, path_and_query, AppState, SharedState};
 
 fn parse_json<T: serde::de::DeserializeOwned>(body: &[u8]) -> Result<T> {
@@ -301,8 +301,8 @@ pub(crate) async fn reader(
     Ok(index)
 }
 
-/// Authorizes a read of the signed history, which a removed device may
-/// read up to its own revocation. It returns the number of that revision.
+/// Authorizes a read of the signed history, which a removed device may read
+/// up to its own removal. It returns the number of that revision.
 async fn history_reader(
     state: &AppState,
     vault: Id,
@@ -372,18 +372,19 @@ pub async fn get_revisions(
 ) -> Result<Json<wire::RevisionsPage>> {
     let vault = parse_id(&vault)?;
     let revoked_at = history_reader(&state, vault, &method, &uri, &headers, &[]).await?;
+    let until = revoked_at.map_or(i64::MAX, |n| n as i64);
     let from = q.from.unwrap_or(1).max(1);
     let limit = q.limit.unwrap_or(100).clamp(1, 500);
     let rows = sqlx::query(
         "SELECT number, digest, record_key, state, bytes FROM revisions \
-           WHERE vault_id = $1 AND number >= $2 AND number <= $4 \
+           WHERE vault_id = $1 AND number BETWEEN $2 AND $4 \
          UNION ALL SELECT number, digest, record_key, 'forked', bytes FROM fork_revisions \
-           WHERE vault_id = $1 AND number >= $2 AND number <= $4 ORDER BY 1, 4, 2 LIMIT $3",
+           WHERE vault_id = $1 AND number BETWEEN $2 AND $4 ORDER BY 1, 4, 2 LIMIT $3",
     )
     .bind(vault.0.as_slice())
-    .bind(from as i64)
+    .bind(i64::try_from(from).unwrap_or(i64::MAX))
     .bind(limit as i64 + 1)
-    .bind(revoked_at.map_or(i64::MAX, |n| n as i64))
+    .bind(until)
     .fetch_all(&state.db)
     .await?;
     let mut revisions: Vec<wire::RevisionEntry> = rows
@@ -404,11 +405,12 @@ pub async fn get_revisions(
     let last = revisions.last().map_or(0, |r| r.number);
     let abandoned = sqlx::query(
         "SELECT number, digest, record_key, bytes FROM abandoned_revisions \
-         WHERE vault_id = $1 AND by_number BETWEEN $2 AND $3 ORDER BY number",
+         WHERE vault_id = $1 AND by_number BETWEEN $2 AND $3 AND number <= $4 ORDER BY number",
     )
     .bind(vault.0.as_slice())
-    .bind(from as i64)
+    .bind(i64::try_from(from).unwrap_or(i64::MAX))
     .bind(last as i64)
+    .bind(until)
     .fetch_all(&state.db)
     .await?
     .iter()
@@ -441,11 +443,7 @@ pub async fn get_records(
     let req: wire::RecordsRequest = parse_json(&body)?;
     // A removed device verifies the revisions with the bootstrap alone.
     if revoked_at.is_some() && !req.manifests.is_empty() {
-        return Err(Problem::new(
-            StatusCode::FORBIDDEN,
-            "grantDenied",
-            "this device holds no current grant for the operation",
-        ));
+        return Err(no_grant());
     }
     if req.manifests.len() > 1000 {
         return Err(Problem::bad_request("at most 1000 records in one request"));
@@ -767,6 +765,11 @@ struct Choice {
     settled: Vec<Digest>,
     /// The revisions that nothing needs any more after the choice.
     given_up: Vec<Forked>,
+    /// When the branch leaves the accepted history before its head: the
+    /// number from which its revisions take the place of the accepted ones.
+    instead: Option<u64>,
+    /// Whether the choice gives up the head of the database.
+    gives_up_head: bool,
 }
 
 impl Branches {
@@ -812,8 +815,8 @@ impl Branches {
         (out, at)
     }
 
-    /// The choice that `new` makes: it goes on from the end of a branch that
-    /// follows the head, or from the head itself, and abandons another end.
+    /// The choice that `new` makes: it goes on from the end of a branch, or
+    /// from the head itself, and abandons another end.
     fn choose(
         mut self,
         index: &VaultIndex,
@@ -821,11 +824,23 @@ impl Branches {
     ) -> Option<Choice> {
         let from = new.revision.predecessor;
         let end = new.revision.continuation.as_ref()?.abandoned_digest;
-        if from != index.accepted_digest && !self.ends(&from) || !self.ends(&end) || from == end {
+        let gives_up_head = end == index.accepted_digest;
+        if from != index.accepted_digest && !self.ends(&from)
+            || !gives_up_head && !self.ends(&end)
+            || from == end
+        {
             return None;
         }
         let (kept, start) = self.path(from);
-        if start != index.accepted_digest {
+        let instead = (start != index.accepted_digest).then(|| {
+            let first = self
+                .0
+                .iter()
+                .find(|r| kept.first() == Some(&r.opened.digest));
+            first.map_or(new.revision.number, |r| r.opened.revision.number)
+        });
+        // What goes on from the head has nothing to abandon there.
+        if instead.is_none() && gives_up_head {
             return None;
         }
         // The abandoned branch, up to where another one leaves it.
@@ -853,6 +868,8 @@ impl Branches {
             path,
             settled,
             given_up,
+            instead,
+            gives_up_head,
         })
     }
 }
@@ -1027,6 +1044,19 @@ pub async fn commit(
     }
     let instead = choice.is_none() && rev.number <= index.accepted_number;
     let mut before = index;
+    if let Some(from) = choice.as_ref().and_then(|c| c.instead) {
+        // A removed device cannot undo its removal: its signer is also an
+        // owner device at the head that the vault leaves.
+        let owners = before.device_keys(rev.signer_device, caps::MANAGE, rev.created_at);
+        if !owners.contains(&opened.signer_key) {
+            return Err(denied(
+                "the signer is no owner device at the present head".into(),
+            ));
+        }
+        before = VaultIndex::load_until(&state.db, vault, from - 1)
+            .await?
+            .ok_or_else(Problem::not_found)?;
+    }
     for r in choice.iter().flat_map(|c| &c.path) {
         before = before.after(&r.opened).map_err(Problem::internal)?.0;
     }
@@ -1061,6 +1091,33 @@ pub async fn commit(
         ));
     }
     if let Some(c) = &choice {
+        if let Some(from) = c.instead {
+            let taken: Vec<Vec<u8>> = sqlx::query_scalar(
+                "SELECT digest FROM revisions WHERE vault_id = $1 AND number >= $2",
+            )
+            .bind(vault.0.as_slice())
+            .bind(from as i64)
+            .fetch_all(&mut *tx)
+            .await?;
+            give_up(&mut tx, vault, from).await?;
+            // The former head is a branch like the others until a choice
+            // gives it up.
+            if !c.gives_up_head {
+                for d in &taken {
+                    let d = Digest::from_slice(d).map_err(|e| Problem::internal(e.message))?;
+                    crate::restored::again_forked(&mut tx, vault, &d)
+                        .await
+                        .map_err(Problem::internal)?;
+                }
+                sqlx::query(
+                    "DELETE FROM abandoned_revisions WHERE vault_id = $1 AND digest = ANY($2)",
+                )
+                .bind(vault.0.as_slice())
+                .bind(&taken)
+                .execute(&mut *tx)
+                .await?;
+            }
+        }
         for r in &c.path {
             crate::restored::accept(&mut tx, vault, &r.opened, &r.bytes, &r.key)
                 .await
@@ -1099,6 +1156,7 @@ pub async fn commit(
         &key,
     )
     .await?;
+    next.fence_removed(&mut tx).await?;
     accept(&state, slot, tx, next).await?;
     Ok(Json(wire::CommitStatus {
         state: settled(&state, vault, rev.number).await?,

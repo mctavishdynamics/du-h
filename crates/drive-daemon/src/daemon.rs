@@ -3683,6 +3683,7 @@ fn map_name(meta: &Meta, original: &str, reason: &str) -> std::io::Result<()> {
             reason: reason.into(),
             original_location: None,
         }],
+        &[meta.name.clone()].into(),
     )
 }
 

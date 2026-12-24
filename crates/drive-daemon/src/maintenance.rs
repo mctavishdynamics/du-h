@@ -66,7 +66,7 @@ pub(crate) fn drop_previews(s: &Session, remote: &RemoteStore, before: &HashSet<
     if gone.is_empty() {
         return true;
     }
-    let dropped = remote.drop_derivatives(s.state.vault(), &gone);
+    let dropped = remote.drop_purged_now(s, &gone);
     if let Err(e) = &dropped {
         eprintln!("the previews of what was purged go with the next cleanup: {e}");
     }

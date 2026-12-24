@@ -34,7 +34,7 @@ services:
     volumes:
       - ./service.toml:/etc/drive/service.toml:ro
       - objects:/var/lib/drive/objects
-    secrets: [database-url, oidc-client-secret, s3-access-key, s3-secret-key, alerts-url, heartbeat-url]
+    secrets: [database-url, oidc-client-secret, s3-access-key, s3-secret-key, s3-delete-access-key, s3-delete-secret-key, alerts-url, heartbeat-url]
     networks: [edge, internal]
     # Sign-in is on this server: straight to its Caddy, whatever the DNS says.
     extra_hosts: ["${ID_HOST}:host-gateway"]
@@ -202,6 +202,8 @@ secrets:
   # Only for S3 targets in service.toml; .env names the files.
   s3-access-key: { file: "${S3_ACCESS_KEY_FILE:-/dev/null}" }
   s3-secret-key: { file: "${S3_SECRET_KEY_FILE:-/dev/null}" }
+  s3-delete-access-key: { file: "${S3_DELETE_ACCESS_KEY_FILE:-/dev/null}" }
+  s3-delete-secret-key: { file: "${S3_DELETE_SECRET_KEY_FILE:-/dev/null}" }
   # The ntfy topic of the alerts, when service.toml has them.
   alerts-url: { file: "${ALERTS_URL_FILE:-/dev/null}" }
   # The address of its sign of life, when it has one.

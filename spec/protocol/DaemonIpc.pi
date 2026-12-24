@@ -1,5 +1,5 @@
-from ../recovery/RecoveredRestore import RecoveredRestore
 from ../recovery/RecoveredImport import RecoveredImport
+from ../recovery/RecoveredRestore import RecoveredRestore
 
 export anchor DaemonIpc:
     description:
@@ -21,24 +21,26 @@ export anchor DaemonIpc:
             that are taken. A window can have only the taken names back, each
             with the size and time of both sides, while the others go; it can
             ask how much is found so far, and stop before anything is queued.
-        - Downloads, pause, resume, cancel, set priority and
-            bandwidth limits, pause all, and take ended jobs off the list.
+        - Downloads, pause, resume, cancel, set priority and bandwidth limits,
+            pause all, and take ended jobs off the list.
         - Start an upload again whose source changed, as a new job.
-        - Give a job that waits for the person another folder or name. It goes on
-            with the parts that are transferred already. For a taken name the
+        - Give a job that waits for the person another folder or name. It goes
+            on with the parts that are transferred already. For a taken name the
             client may ask for a new version, or to keep both, and the daemon
             then finds the free name.
         - Download one version, open a private copy of a file with its program,
             and check every byte of a file without keeping it. The outcome of
             the last check of each version is kept with its time.
-        - An upload from a window names its folder by identifier, so that it goes
-            to the folder that was on screen, wherever the person is by then. The
-            command line names a path.
-        - Start, check, pause, resume and cancel a @{RecoveredImport}, also while
-            this computer has no vault, and its state.
-        - Look, start, pause, resume and cancel a @{RecoveredRestore}, also while
-            this computer has no vault or is locked, and its state.
-        - Subscribe to job and state events.
+        - An upload from a window names its folder by identifier, so that it
+            goes to the folder that was on screen, wherever the person is by
+            then. The command line names a path.
+        - Start, check, pause, resume and cancel a @{RecoveredImport}, also
+            while this computer has no vault, and its state.
+        - Look, start, pause, resume and cancel a @{RecoveredRestore}, also
+            while this computer has no vault or is locked, and its state.
+        - Read the state of the jobs and of the vault. A window asks for it at
+            short intervals. A subscription to job and state events is
+            specified and not built.
         - Device, recovery and settings actions that an owner device performs.
     rules:
         - An upload that needs more than the vault has free is refused as a
@@ -54,8 +56,8 @@ export anchor DaemonIpc:
             touches anything.
         - A client waits ten seconds for the state and a minute for a reading.
             What changes something or reads whole files has no limit. A daemon
-            that does not answer in time is said to hang. A client can end it and
-            start another, which goes on from the journal.
+            that does not answer in time is said to hang. A client can end it
+            and start another, which goes on from the journal.
         - A daemon with a broken state ends itself, so that the next one goes on
             from the journal. It never stays without answers.
         - The private copies of opened files are readable by the user only. They

@@ -15,7 +15,7 @@ use drive_archive::model::{
 };
 use drive_archive::{Digest, Id};
 use drive_client::pairing::{complete_pairing, fingerprint, PairingKeys, CODE_VERSION, PAIRABLE};
-use drive_client::Session;
+use drive_client::{Session, Store};
 use drive_protocol as wire;
 use drive_remote::{pairing_request, Failure, RemoteStore, VaultStore};
 
@@ -502,7 +502,7 @@ fn a_second_owner_device_replaces_a_lost_first_one() {
 
 #[test]
 fn a_new_recovery_key_replaces_a_lost_kit_through_the_service() {
-    let Some(w) = World::new() else {
+    let Some(mut w) = World::new() else {
         skip("DRIVE_TEST_DATABASE_URL is not set");
         return;
     };
@@ -601,6 +601,18 @@ fn a_new_recovery_key_replaces_a_lost_kit_through_the_service() {
         let e = put(s, &record(s, owner, epoch)).unwrap_err();
         assert!(e.message.contains(why), "{e}");
     }
+
+    // A database that is older than storage takes them in again, also after
+    // the owner device that signed them was replaced.
+    let (_, mut second) = join(&w, &mut a, vault, caps::ALL, Some(caps::ALL));
+    second.revoke_device(a.state.device()).unwrap();
+    let kept = "SELECT count(*) FROM extra_records WHERE kind = 'envelope'";
+    let before = query(&w, kept);
+    assert_ne!(before, "0");
+    w.service.stop();
+    w.sql("DELETE FROM extra_records");
+    w.service.restart("");
+    assert_eq!(query(&w, kept), before);
 }
 
 /// The answer to a revocation gets lost while the database stores it. The
@@ -918,4 +930,142 @@ fn an_owner_device_sends_lost_keys_again() {
         let left = device_store(&w, &s).devices(vault).unwrap();
         assert!(left.iter().all(|d| !d.lacks_keys));
     }
+}
+
+/// The history that a removed device still reads proves its removal by its
+/// signatures (Revocation). It gets nothing else.
+#[test]
+fn a_removed_device_reads_the_history_up_to_its_removal_and_nothing_else() {
+    use drive_archive::history::{verify, BranchSelector};
+    use drive_archive::layout;
+    use drive_archive::model::Revision;
+
+    let Some(w) = World::new() else {
+        skip("DRIVE_TEST_DATABASE_URL is not set");
+        return;
+    };
+    let (mut owner, _kit, vault) = new_vault(&w);
+    add_file(&mut owner, "a.txt", b"before");
+    let all = caps::READ | caps::CONTRIBUTE;
+    let (keys, _) = join(&w, &mut owner, vault, all, None);
+    let member = as_device(&w, &keys);
+    let node = owner.resolve("/a.txt").unwrap();
+    let v = owner.catalog.nodes[&node].versions[0].clone();
+    assert!(member.source_of(vault).is_ok());
+
+    owner.revoke_device(keys.device_id).unwrap();
+    let at = owner.head().0;
+    add_file(&mut owner, "after.txt", b"after");
+
+    let source = member.history_of(vault).unwrap();
+    let bootstrap = source
+        .get(&layout::bootstrap_key(&vault), 1 << 20)
+        .unwrap()
+        .unwrap();
+    let (bootstrap, digest) = Bootstrap::open(&bootstrap).unwrap();
+    let mut revisions = drive_archive::history::Revisions::new();
+    for key in source.list(&layout::records_prefix(&vault)).unwrap() {
+        let r = Revision::open(&source.get(&key, 1 << 24).unwrap().unwrap()).unwrap();
+        revisions.insert(r.digest, r.into());
+    }
+    assert_eq!(revisions.len() as u64, at);
+    let h = verify(&bootstrap, digest, &revisions, &BranchSelector::None);
+    assert_eq!(h.head_number(), at);
+    let mut grants = h.head().unwrap().state.grants.values();
+    let mine = grants.find(|g| g.grant.device_id == keys.device_id);
+    assert_eq!(mine.unwrap().revoked_at, Some(at));
+
+    let path = |rest: &str| RemoteStore::path(&format!("/vaults/{vault}{rest}"));
+    let page: wire::RevisionsPage = member
+        .send("GET", &path(&format!("/revisions?from={at}&limit=1")), &[])
+        .unwrap();
+    assert_eq!((page.revisions.len(), page.next), (1, None));
+    assert_eq!(page.revoked_at, Some(at));
+    let page: wire::RevisionsPage = member
+        .send("GET", &path(&format!("/revisions?from={}", at + 1)), &[])
+        .unwrap();
+    assert!(page.revisions.is_empty() && page.next.is_none());
+
+    // Nothing else.
+    let denied = |method: &str, path: &str, body: &[u8]| {
+        let r = member.send::<serde_json::Value>(method, path, body);
+        assert_eq!(problem_code(r), "grantDenied", "{path}");
+    };
+    let records = wire::RecordsRequest {
+        bootstrap: true,
+        manifests: vec![v.manifest_digest.hex()],
+    };
+    let records = serde_json::to_vec(&records).unwrap();
+    denied("POST", &path("/records"), &records);
+    for rest in ["/head", "/coverage", "/key-envelopes", "/usage"] {
+        denied("GET", &path(rest), &[]);
+    }
+    let object = RemoteStore::object_path(vault, v.version_id, Id::random());
+    denied("GET", &object, &[]);
+    let head = owner.head();
+    let e = member.reserve(vault, head.0, head.1, &[]).err().unwrap();
+    assert!(e.message.contains("grantDenied"), "{e}");
+    // A whole read says that it is refused, instead of an old vault.
+    let e = member.source_of(vault).err().unwrap();
+    assert!(e.message.contains("grantDenied"), "{e}");
+
+    // Another key for the same device and another account learn nothing.
+    let revisions = path("/revisions");
+    let read = |s: &RemoteStore| {
+        let r = s.send::<wire::RevisionsPage>("GET", &revisions, &[]);
+        problem_code(r)
+    };
+    let forged = w.store("owner").with_device(keys.device_id, &[7; 32]);
+    assert_ne!(read(&forged), "notFound");
+    let stranger = w
+        .store("intruder")
+        .with_device(keys.device_id, &keys.signing.seed());
+    assert_eq!(read(&stranger), "notFound");
+}
+
+/// A removal fences the uploads of the device in its own transaction. What a
+/// write under way takes stays counted until that write ended.
+#[test]
+fn a_removal_fences_uploads_and_frees_their_capacity_once_they_settled() {
+    use drive_archive::model::segment_object_bound;
+
+    let Some(mut w) = World::configured("", "quota_bytes = 1000000\n") else {
+        skip("DRIVE_TEST_DATABASE_URL is not set");
+        return;
+    };
+    let (mut owner, _kit, vault) = new_vault(&w);
+    let all = caps::READ | caps::CONTRIBUTE;
+    let (keys, _) = join(&w, &mut owner, vault, all, None);
+    w.service.restart("before-object-write");
+    let (dev, member) = (device_store(&w, &owner), as_device(&w, &keys));
+    let plain = sample(300_000, "in flight");
+    let bound = segment_object_bound(plain.len() as u64);
+    let open = member
+        .start_upload(vault, Id::random(), &[bound, bound])
+        .unwrap();
+    let sid = Id::parse_hex(&open.session_id).unwrap();
+    let sealed = drive_client::seal_segment(&Identity::generate(), &plain);
+    let room = || dev.start_upload(vault, Id::random(), &[500_000]);
+    assert!(room().unwrap_err().message.contains("quotaExceeded"));
+    std::thread::scope(|t| {
+        let write = t.spawn(|| {
+            let object = sealed.reference.object_id;
+            member.put_segment(sid, 0, Id::random(), object, &sealed.object)
+        });
+        until("the attempt", || {
+            query(&w, "SELECT count(*) FROM segment_attempts") == "1"
+        });
+        owner.revoke_device(keys.device_id).unwrap();
+        let state = "SELECT state FROM upload_sessions ORDER BY last_activity LIMIT 1";
+        assert_eq!(query(&w, state), "fenced");
+        if !write.is_finished() {
+            let full = room();
+            assert!(write.is_finished() || full.is_err(), "counted too early");
+        }
+        let refused = write.join().unwrap().unwrap_err();
+        assert!(refused.message.contains("sessionFenced"), "{refused}");
+    });
+    until("the capacity is free again", || room().is_ok());
+    let late = member.start_upload(vault, Id::random(), &[10]);
+    assert!(late.unwrap_err().message.contains("grantDenied"));
 }

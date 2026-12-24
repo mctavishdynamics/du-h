@@ -707,6 +707,22 @@ pub async fn drop_derivatives(
         .iter()
         .map(|v| Ok(parse_id(v)?.0.to_vec()))
         .collect::<Result<Vec<_>>>()?;
+    let keys = req
+        .jobs
+        .iter()
+        .map(|k| {
+            Digest::parse_hex(k)
+                .map(|d| d.0.to_vec())
+                .map_err(|_| Problem::bad_request(format!("not a job key: {k}")))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    // The jobs without a result first: a worker that still holds one gives
+    // its result to nobody.
+    sqlx::query("DELETE FROM jobs WHERE vault_id = $1 AND job_key = ANY($2) AND state <> 'done'")
+        .bind(vault.0.as_slice())
+        .bind(&keys)
+        .execute(&state.db)
+        .await?;
     let rows = sqlx::query(
         "SELECT digest, record_key, job_id FROM sidecars \
          WHERE vault_id = $1 AND source_version = ANY($2)",
@@ -718,9 +734,10 @@ pub async fn drop_derivatives(
     delete_sidecars(&state, vault, &rows).await?;
     // Without its results a finished job would be offered again.
     let jobs: Vec<Vec<u8>> = rows.iter().filter_map(|r| r.get(2)).collect();
-    sqlx::query("DELETE FROM jobs WHERE vault_id = $1 AND job_id = ANY($2)")
+    sqlx::query("DELETE FROM jobs WHERE vault_id = $1 AND (job_id = ANY($2) OR job_key = ANY($3))")
         .bind(vault.0.as_slice())
         .bind(&jobs)
+        .bind(&keys)
         .execute(&state.db)
         .await?;
     Ok(Json(wire::DerivativesDropped {
