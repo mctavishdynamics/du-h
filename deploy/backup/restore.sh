@@ -5,8 +5,10 @@
 # "2027-01-31 14:00:00+00"; without it, everything that was backed up.
 set -euo pipefail
 if [ "${1:-}" = log ]; then # log <name> <path>: the restore_command
-  sealed="/backups/wal/$2.zst.age"
-  if [ -f "$sealed" ]; then age -d -i /tmp/key "$sealed" | zstd -dq >"$3"
+  # The restore test names its own key and folder, and takes only what left.
+  sealed="${RESTORE_FROM:-/backups}/wal/$2.zst.age"
+  if [ -f "$sealed" ]; then age -d -i "${RESTORE_KEY:-/tmp/key}" "$sealed" | zstd -dq >"$3"
+  elif [ -n "${RESTORE_FROM:-}" ]; then exit 1
   # What arrived last on this server and was not encrypted yet.
   elif [ -f "/wal/$2" ]; then cp "/wal/$2" "$3"
   elif [ -f "/wal/$2.partial" ]; then cp "/wal/$2.partial" "$3"

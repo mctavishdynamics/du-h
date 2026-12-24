@@ -11,6 +11,8 @@ export interface Device {
   /** Base64 of the state sealed with the passphrase. */
   state: string;
   mark?: Uint8Array;
+  /** The recovery kit until it is tested, sealed with the device keys. */
+  kit?: string;
 }
 
 export interface SavedUpload {

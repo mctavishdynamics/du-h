@@ -15,6 +15,9 @@ use std::time::Duration;
 use common::screen::{until, Screen};
 use common::*;
 
+/// The button in the message about a change.
+const UNDO: (i32, i32) = (840, 745);
+
 #[test]
 fn the_window_unlocks_browses_and_changes_the_vault() {
     let (Ok(bin), Ok(tool)) = (
@@ -129,6 +132,26 @@ fn the_window_unlocks_browses_and_changes_the_vault() {
         !names("/").contains(&"diary.txt".to_string())
     });
 
+    // Undo brings it back; then the menu of the right button trashes it.
+    v.picture("05-undo");
+    v.click(UNDO.0, UNDO.1);
+    until("the undo", || names("/").contains(&"diary.txt".to_string()));
+    std::thread::sleep(Duration::from_secs(1));
+    v.right_click(400, 140);
+    v.picture("05-menu");
+    v.keys(&["End", "Return"]);
+    until("the trash again", || {
+        !names("/").contains(&"diary.txt".to_string())
+    });
+    // By size downwards, and as a grid, where the arrows go sideways.
+    v.click(1045, 78);
+    v.picture("05-sorted");
+    v.click(1206, 42);
+    v.keys(&["Home", "Right"]);
+    std::thread::sleep(Duration::from_millis(500));
+    v.picture("05-grid");
+    v.click(1206, 42);
+
     // Search in another case, and back.
     v.keys(&["ctrl+f"]);
     v.write("PHOTO");
@@ -139,25 +162,62 @@ fn the_window_unlocks_browses_and_changes_the_vault() {
     // Into the folder and a new folder there, with the mouse.
     v.keys(&["Home", "Return"]);
     std::thread::sleep(Duration::from_secs(1));
-    v.click(1005, 42);
+    v.click(938, 42);
     v.write("Beach");
     v.picture("07-new-folder");
     v.keys(&["Return"]);
     until("the new folder", || names("/Holiday") == ["Beach"]);
 
+    // The tree of the sidebar unfolds and folds again; what is below it
+    // moves, so the clicks that follow prove both.
+    std::thread::sleep(Duration::from_secs(1));
+    v.click(75, 71);
+    v.click(100, 142);
+    std::thread::sleep(Duration::from_millis(500));
+    v.picture("07-tree");
+    v.click(75, 71);
+    let head = d.cli(&["status"]).1["head"].as_u64();
     for (y, name) in [
-        (0, "transfers"),
-        (1, "trash"),
-        (2, "storage"),
-        (3, "devices"),
-        (4, "settings"),
+        (113, "transfers"),
+        (142, "trash"),
+        (670, "storage"),
+        (699, "devices"),
+        (728, "settings"),
     ] {
-        v.click(100, 612 + y * 29);
+        v.click(100, y);
         std::thread::sleep(Duration::from_millis(800));
         v.picture(&format!("08-{name}"));
     }
+    // The name of the vault, in its field at the top of the settings.
+    v.click(465, 347);
+    v.write("Family files");
+    v.keys(&["Return"]);
+    until("the name", || d.cli(&["status"]).1["head"].as_u64() > head);
+
+    // Another server: the vault is set aside, and comes back locked.
+    v.picture("08-named");
+    v.click(472, 639);
+    v.picture("08-leave");
+    v.keys(&["Tab", "Tab", "Return"]);
+    until("the way out", || {
+        let (code, s) = d.cli(&["status"]);
+        code == 0 && s["vault"].is_null()
+    });
+    std::thread::sleep(Duration::from_secs(2));
+    v.picture("08-aside");
+    v.keys(&["Tab", "Tab", "Tab", "Return"]);
+    until("the way back", || {
+        let (code, s) = d.cli(&["status"]);
+        code == 0 && s["vault"].is_string()
+    });
+    std::thread::sleep(Duration::from_secs(2));
+    v.write("window passphrase");
+    v.keys(&["Return"]);
+    until("the unlock after the way back", || !locked());
+    std::thread::sleep(Duration::from_secs(2));
+
     // Lock from the sidebar: the daemon is locked and stays up.
-    v.click(100, 612 + 5 * 29);
+    v.click(100, 757);
     until("the lock", locked);
     v.picture("09-locked-again");
 
@@ -184,7 +244,7 @@ fn the_window_unlocks_browses_and_changes_the_vault() {
     v.keys(&["Tab", "Return"]);
     v.picture("11-copied");
     v.above(&bin, &home);
-    v.click(100, 612 + 3 * 29);
+    v.click(100, 699);
     std::thread::sleep(Duration::from_secs(5));
     v.picture("12-asks");
     v.click(1038, 138);

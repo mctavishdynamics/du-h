@@ -154,6 +154,17 @@ fn the_owner_hears_of_an_absent_target_once_and_of_its_return() {
     assert_eq!(count("1 damaged objects"), 1);
     assert_eq!(copy_of(&dev).check.unwrap().repaired, 1);
 
+    // The restore test of the database backup, as the backup container
+    // writes it: a failure is told, and so is the next good one.
+    w.sql("INSERT INTO backup_tests (mark, finished_at, problem) VALUES ('a', now(), 'the log is gone')");
+    wait_for("the failed restore test", || count("the log is gone") == 1);
+    w.sql("INSERT INTO backup_tests (mark, finished_at) VALUES ('b', now() + interval '1 second')");
+    wait_for("a good restore test", || count("the log is gone") == 2);
+    w.sql("UPDATE backup_tests SET started_at = now() - interval '3 days', finished_at = now() - interval '3 days', problem = NULL");
+    wait_for("no restore test for days", || {
+        count("has passed for two days") == 1
+    });
+
     for (_, text) in got.lock().unwrap().iter() {
         assert!(
             !text.contains(&vault.hex()) && !text.contains("private name"),

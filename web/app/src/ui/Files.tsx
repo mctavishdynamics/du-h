@@ -3,11 +3,11 @@
 
 import { createEffect, createMemo, createSignal, For, on, onCleanup, onMount, Show } from "solid-js";
 import type { Collision, Entry } from "../core/types";
-import { evidence, Icon, IconButton, Menu, State, Strip, worst, Dialog, type Choice } from "./parts";
+import { coarse, covering, evidence, Icon, IconButton, Menu, State, roomy, Strip, worst, Dialog, type Choice } from "./parts";
 import { Panel, Versions } from "./Panel";
 import {
-  attempt, change, core, download, enqueue, facts, folder, folderError, folderId, jobs, key, loadFolder, loadingFolder,
-  offline, onLock, openFolder, say, setPreviewed, vault, wantFacts, type Incoming,
+  attempt, change, core, download, edit, edited, enqueue, epoch, facts, folder, folderError, folderId, jobs, key, loadFolder,
+  loadingFolder, offline, onLock, openFolder, say, setPreviewed, title, vault, wantFacts, type Incoming,
 } from "./store";
 import { plain, plural, size, time } from "./format";
 
@@ -21,10 +21,11 @@ onLock(() => {
 
 /** A preview picture, asked for while its item is in view only. */
 export function Picture(p: { entry: Entry; role: string; class?: string; onState?: (s: string) => void }) {
-  const id = () => `${p.entry.version}/${p.role}`;
+  const id = createMemo(() => `${p.entry.version}/${p.role}`);
   const [url, setUrl] = createSignal(pictures.get(id()) ?? "");
   createEffect(
-    on(id, (k) => {
+    // A preview may be made after its file shows: a change asks again.
+    on([id, epoch], ([k]) => {
       const have = pictures.get(k);
       setUrl(have ?? "");
       if (have) return p.onState?.("ready");
@@ -114,7 +115,7 @@ export function FolderPicker(p: { title: string; button: string; exclude: string
     const add = (parent: string | null, depth: number) => {
       for (const f of folders.filter((x: any) => x.parent === parent)) {
         if (p.exclude.includes(f.id)) continue;
-        out.push({ ...f, name: f.parent ? f.name : "Vault", depth });
+        out.push({ ...f, name: f.parent ? f.name : title(), depth });
         add(f.id, depth + 1);
       }
     };
@@ -179,11 +180,9 @@ function CollisionDialog(p: { clash: Clash; left: number; onChoice: (c: "skip" |
           </Show>
         </dd>
       </dl>
-      <p class="dim">
-        {p.clash.state === "identical"
-          ? "The names are the same."
-          : "The names differ only in case or in how accents are written. Some systems cannot keep both in one folder."}
-      </p>
+      <Show when={p.clash.state !== "identical"}>
+        <p class="dim">The names differ only in case or in how accents are written. Some systems cannot keep both in one folder.</p>
+      </Show>
       <Show when={p.left > 0}>
         <label class="check">
           <input type="checkbox" checked={all()} onChange={(e) => setAll(e.currentTarget.checked)} />
@@ -257,7 +256,8 @@ export function Files(p: { onMenu: () => void }) {
 
   const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
   const entries = createMemo(() => {
-    const base = found()?.entries ?? folder()?.entries ?? [];
+    const hits = found()?.entries;
+    const base = hits ? edited(hits) : (folder()?.entries ?? []);
     const f = filter().trim().toLocaleLowerCase();
     const list = base.filter((e) => !f || e.name.toLocaleLowerCase().includes(f));
     if (found()) return list;
@@ -269,6 +269,8 @@ export function Files(p: { onMenu: () => void }) {
       return down ? -o : o;
     });
   });
+  /** An empty folder has its own upload button, the only primary one. */
+  const bare = () => writable() && !!folder() && !entries().length && !found() && !filter();
   const picked = () => entries().filter((e) => selected().has(e.id));
   const one = () => (picked().length === 1 ? picked()[0] : null);
 
@@ -303,7 +305,7 @@ export function Files(p: { onMenu: () => void }) {
   }));
 
   // -- the window of rows ------------------------------------------------------
-  const rowPx = () => parseFloat(getComputedStyle(document.documentElement).fontSize) * 2 * (32 / 26);
+  const rowPx = () => (roomy() ? 44 : 0) || parseFloat(getComputedStyle(document.documentElement).fontSize) * 2 * (32 / 26);
   const [row, setRow] = createSignal(32);
   const TILE = { w: 176, h: 184 };
   const across = () => (grid() ? Math.max(1, Math.floor((box().w - 16) / TILE.w)) : 1);
@@ -315,6 +317,21 @@ export function Files(p: { onMenu: () => void }) {
     return entries().slice(first, first + count).map((entry, i) => ({ entry, index: first + i }));
   });
   createEffect(() => wantFacts(shown().map((s) => s.entry)));
+  // A row belongs to its item for as long as it shows: a new reading of the
+  // folder changes what it says and never replaces it under the pointer.
+  const live = createMemo(() => new Map(shown().map((s) => [s.entry.id, s])));
+  const ids = createMemo(() => shown().map((s) => s.entry.id));
+  const rowOf = (id: string) => {
+    const now = createMemo((last: { entry: Entry; index: number }) => live().get(id) ?? last, live().get(id)!);
+    return {
+      get entry() {
+        return now().entry;
+      },
+      get index() {
+        return now().index;
+      },
+    };
+  };
   onMount(() => {
     setRow(Math.round(rowPx()));
     const o = new ResizeObserver(() => {
@@ -342,6 +359,14 @@ export function Files(p: { onMenu: () => void }) {
 
   // -- actions ---------------------------------------------------------------------
   const writable = () => !!vault()?.contribute && !offline();
+  // Over the list, the preview is a place of its own: Back closes it.
+  createEffect(on(panel, (open) => {
+    if (open && covering()) history.pushState({ ...history.state, panel: true }, "");
+    else if (!open && history.state?.panel) history.back();
+  }, { defer: true }));
+  const back = () => panel() && !history.state?.panel && setPanel(false);
+  addEventListener("popstate", back);
+  onCleanup(() => removeEventListener("popstate", back));
   const open = (e: Entry) => {
     if (e.kind === "folder") void openFolder(e.id);
     else {
@@ -349,25 +374,49 @@ export function Files(p: { onMenu: () => void }) {
       setPanel(true);
     }
   };
-  const trash = (list: Entry[]) =>
-    attempt(async () => {
-      for (const e of list) await core.call("trashItem", { id: e.id });
-      await change("refresh", {});
-      setSelected(new Set<string>());
-      say(list.length === 1 ? `${list[0].name} is in the trash.` : `${list.length} items are in the trash.`, () =>
-        void attempt(async () => {
-          for (const e of list) await core.call("untrashItem", { id: e.id });
-          await change("refresh", {});
-        }),
-      );
-    });
-  const move = (ids: string[], to: string) =>
-    attempt(async () => {
-      for (const id of ids) await core.call("moveItem", { id, folder: to });
-      await change("refresh", {});
-      setSelected(new Set<string>());
-      say(`Moved ${plural(ids.length, "item")}.`);
-    });
+  /** What the device knows about a name before it is saved. */
+  const free = async (parent: string, name: string, self?: string) => {
+    const n = (await core.call("preflight", { id: parent, names: [name] })).names[0];
+    if (n.state === "invalid") throw new Error(n.reason);
+    if (n.existing && n.existing.id !== self) throw new Error(`${n.existing.name} is in this folder already. Choose another name.`);
+  };
+  const newFolder = async (name: string) => {
+    const parent = folderId();
+    await free(parent, name);
+    // With its own identifier from the start, it can be opened at once: the
+    // core answers in order.
+    const newId = crypto.randomUUID().replaceAll("-", "");
+    const row: Entry = {
+      id: newId, name, kind: "folder", version: null, revision: 0, versions: 0, similar: false, media: null, saving: true,
+    };
+    void edit(
+      (rows, at) => (at !== parent || rows.some((r) => r.name === name) ? rows : [...rows, row]),
+      () => core.call("newFolder", { id: parent, name, newId }),
+    );
+  };
+  const rename = async (e: Entry, name: string) => {
+    if (name === e.name) return;
+    await free(e.parent ?? folderId(), name, e.id);
+    void edit(
+      (rows) => rows.map((r) => (r.id === e.id ? { ...r, name, saving: true } : r)),
+      () => core.call("renameItem", { id: e.id, name }),
+    );
+  };
+  const without = (ids: string[], to?: string) => (rows: Entry[], at?: string) =>
+    to && (!at || at === to) ? rows : rows.filter((r) => !ids.includes(r.id));
+  const trash = (list: Entry[]) => {
+    const ids = list.map((e) => e.id);
+    const saved = edit(without(ids), () => core.call("trashItem", { ids }));
+    setSelected(new Set<string>());
+    say(list.length === 1 ? `${list[0].name} is in the trash.` : `${list.length} items are in the trash.`, () =>
+      void saved.then((ok) => ok && attempt(() => change("untrashItem", { ids }))),
+    );
+  };
+  const move = (ids: string[], to: string) => {
+    if (to === folderId() && !found()) return;
+    setSelected(new Set<string>());
+    void edit(without(ids, to), () => core.call("moveItem", { ids, folder: to })).then((ok) => ok && say(`Moved ${plural(ids.length, "item")}.`));
+  };
 
   async function upload(files: Incoming[], dirs: string[][], bad: string[], into = folderId()) {
     // Folders first, so that empty ones are kept and names are checked
@@ -499,7 +548,7 @@ export function Files(p: { onMenu: () => void }) {
       setSelected(new Set([at.id]));
       setPanel((x) => !x);
     } else if (e.key === "F2" && list.length === 1 && writable()) setNaming(list[0]);
-    else if (e.key === "Delete" && list.length && writable()) void trash(list);
+    else if (e.key === "Delete" && list.length && writable()) trash(list);
     else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "a") setSelected(new Set(entries().map((x) => x.id)));
     else if (e.key === "Escape") {
       if (panel()) setPanel(false);
@@ -521,7 +570,7 @@ export function Files(p: { onMenu: () => void }) {
     else if (id === "rename") setNaming(e);
     else if (id === "move") setMoving(list.map((x) => x.id));
     else if (id === "versions") setVersions(e);
-    else if (id === "trash") void trash(list);
+    else if (id === "trash") trash(list);
     else if (id === "reveal") void openFolder(e.parent!);
   };
   const choices = (): Choice[] => {
@@ -544,7 +593,7 @@ export function Files(p: { onMenu: () => void }) {
     setDropping(false);
     const inner = e.dataTransfer?.getData("application/x-drive-items");
     if (inner) {
-      if (into) void move(JSON.parse(inner), into);
+      if (into) move(JSON.parse(inner), into);
       return;
     }
     if (!writable()) return void say(offline() ? "The service is unreachable." : "This device may not add files.");
@@ -559,7 +608,7 @@ export function Files(p: { onMenu: () => void }) {
 
   const label = (e: Entry) => {
     const f = facts[key(e)];
-    if (e.kind === "folder") return `Folder ${e.name}`;
+    if (e.kind === "folder") return `Folder ${e.name}${e.saving ? ", saving" : ""}`;
     return `${worst(evidence(e))}. ${e.name}, ${size(f?.size)}, ${time(f?.mtimeMs)}${e.similar ? ", similar names in this folder" : ""}`;
   };
   const moved = (e: Entry) => Object.values(jobs).find((j) => j.item === e.id && !["complete", "canceled"].includes(j.state));
@@ -571,7 +620,10 @@ export function Files(p: { onMenu: () => void }) {
     "aria-posinset": i + 1,
     "aria-setsize": entries().length,
     draggable: writable(),
-    onClick: (x: MouseEvent) => click(x, i),
+    onClick: (x: MouseEvent) => {
+      click(x, i);
+      if (coarse()) open(e);
+    },
     onDblClick: () => open(e),
     onContextMenu: (x: MouseEvent) => {
       x.preventDefault();
@@ -599,6 +651,24 @@ export function Files(p: { onMenu: () => void }) {
     },
   });
 
+  /** The actions of one row for a finger, which has no second button. */
+  const More = (m: { entry: Entry; index: number }) => (
+    <Show when={coarse()}>
+      <button class="btn quiet icon more" tabindex="-1" aria-label={`Actions for ${m.entry.name}`} onDblClick={(x) => x.stopPropagation()}
+        onClick={(x) => {
+          x.stopPropagation();
+          setSelected(new Set([m.entry.id]));
+          setAnchor(m.index);
+          setFocus(m.index);
+          setContext(null);
+          // After this tap has ended, or it would count as one outside.
+          setTimeout(() => setContext({ x: x.clientX, y: x.clientY }));
+        }}>
+        <Icon name="more" />
+      </button>
+    </Show>
+  );
+
   const Header = (h: { by: "name" | "size" | "time"; label: string; class?: string }) => (
     <button
       class={h.class}
@@ -612,10 +682,11 @@ export function Files(p: { onMenu: () => void }) {
 
   return (
     <>
-      <div class="bar">
+      <h1 class="sr">{folder()?.path.at(-1)?.name ?? title()}</h1>
+      <div class="bar tools">
         <IconButton class="menubtn" icon="menu" label="Vault menu" onClick={p.onMenu} />
         <nav class="crumbs" aria-label="Folder path">
-          <button class="cut" aria-current={!folder()?.path.length ? "page" : undefined} onClick={() => void openFolder(vault()!.root)}>Vault</button>
+          <button class="cut" aria-current={!folder()?.path.length ? "page" : undefined} onClick={() => void openFolder(vault()!.root)}>{title()}</button>
           <For each={folder()?.path}>
             {(c, i) => (
               <>
@@ -635,13 +706,13 @@ export function Files(p: { onMenu: () => void }) {
           items={[{ id: "files", label: "Files", icon: "file" }, { id: "folder", label: "A folder", icon: "folder" }]}
           onSelect={(id) => (id === "files" ? pick : pickFolder).click()}
           trigger={(t) => (
-            <button {...t} class="btn primary" disabled={!writable()} title={writable() ? undefined : offline() ? "The service is unreachable" : "This device may not add files"}>
+            <button {...t} class="btn" classList={{ primary: !bare() }} aria-label="Upload" disabled={!writable()} title={writable() ? undefined : offline() ? "The service is unreachable" : "This device may not add files"}>
               <Icon name="upload" />
               <span class="label-wide">Upload</span>
             </button>
           )}
         />
-        <button class="btn" disabled={!writable()} onClick={() => setNaming("folder")}>
+        <button class="btn" aria-label="New folder" disabled={!writable()} onClick={() => setNaming("folder")}>
           <Icon name="plus" />
           <span class="label-wide">New folder</span>
         </button>
@@ -700,13 +771,14 @@ export function Files(p: { onMenu: () => void }) {
             </State>
           }>
             <Show when={folder()} fallback={
-              <For each={Array.from({ length: 8 })}>{() => <div class="line cols"><div class="skeleton" /><div /><div /><div /></div>}</For>
+              <For each={Array.from({ length: 8 })}>{() => <div class="cols waiting"><div class="skeleton" /><div /><div /><div /></div>}</For>
             }>
               <Show when={entries().length} fallback={
                 <State>
                   <Show when={found() || filter()} fallback={
                     <>
-                      <p>This folder is empty. Drop files here, or:</p>
+                      <h2>This folder is empty</h2>
+                      <p>{!writable() ? "Files that are added to it show here." : coarse() ? "Files are encrypted on this device before they are sent." : "Drop files anywhere here. They are encrypted on this device before they are sent."}</p>
                       <Show when={writable()}>
                         <div class="actions">
                           <button class="btn primary" onClick={() => pick.click()}>Upload files</button>
@@ -715,23 +787,29 @@ export function Files(p: { onMenu: () => void }) {
                       </Show>
                     </>
                   }>
-                    <p>No name matches.</p>
+                    <h2>No name matches</h2>
+                    <p>{found() ? "The search looks at names in the whole vault, not inside files." : "The filter looks at names in this folder."}</p>
+                    <button class="btn" onClick={() => (setQuery(""), setFilter(""))}>{found() ? "Clear the search" : "Clear the filter"}</button>
                   </Show>
                 </State>
               }>
                 <Show when={!grid()} fallback={
                   <div class="rows" style={{ height: `${Math.ceil(entries().length / across()) * TILE.h + 16}px` }}>
-                    <For each={shown()}>
-                      {(s) => (
-                        <div {...common(s.entry, s.index)} class="tile" classList={{ focus: focus() === s.index }}
+                    <For each={ids()}>
+                      {(id) => {
+                        const s = rowOf(id);
+                        return (
+                        <div {...common(s.entry, s.index)} class="tile" classList={{ focus: focus() === s.index, saving: s.entry.saving }}
                           style={{ transform: `translate(${8 + (s.index % across()) * TILE.w}px, ${8 + Math.floor(s.index / across()) * TILE.h}px)` }}>
                           <div class="pic"><Picture entry={s.entry} role="thumbnail" /></div>
                           <div class="name">
                             <span class="cut grow">{s.entry.name}</span>
                             <Show when={s.entry.kind === "file"}><Strip flags={evidence(s.entry)} /></Show>
+                            <More entry={s.entry} index={s.index} />
                           </div>
                         </div>
-                      )}
+                        );
+                      }}
                     </For>
                   </div>
                 }>
@@ -740,13 +818,15 @@ export function Files(p: { onMenu: () => void }) {
                     <span>Evidence</span>
                     <Header by="size" label="Size" class="right" />
                     <Header by="time" label="Modified" class="right when" />
+                    <Show when={coarse()}><span /></Show>
                   </div>
                   <div class="rows" style={{ height: `${entries().length * row()}px`, opacity: searching() ? 0.6 : 1 }}>
-                    <For each={shown()}>
-                      {(s) => {
+                    <For each={ids()}>
+                      {(id) => {
+                        const s = rowOf(id);
                         const f = () => facts[key(s.entry)];
                         return (
-                          <div {...common(s.entry, s.index)} class="item cols" classList={{ focus: focus() === s.index }}
+                          <div {...common(s.entry, s.index)} class="item cols" classList={{ focus: focus() === s.index, saving: s.entry.saving }}
                             style={{ transform: `translateY(${s.index * row()}px)`, height: `${row()}px` }}>
                             <div class="name">
                               <Show when={s.entry.media} fallback={<Icon name={s.entry.kind} />}>
@@ -755,11 +835,13 @@ export function Files(p: { onMenu: () => void }) {
                               <span class="cut">{s.entry.name}</span>
                               <Show when={found()}><span class="cut dim small">{s.entry.path!.slice(0, -s.entry.name.length)}</span></Show>
                               <Show when={s.entry.similar}><span class="mark similar" title="Another name here differs only in case or accents">similar names</span></Show>
+                              <Show when={s.entry.saving}><span class="small dim">Saving</span></Show>
                               <Show when={moved(s.entry)}>{(j) => <span class="small stalled cut">{j().reason || j().state}</span>}</Show>
                             </div>
                             <span><Show when={s.entry.kind === "file"}><Strip flags={evidence(s.entry)} /></Show></span>
                             <span class="right dim">{s.entry.kind === "file" ? (f()?.error ? "unreadable" : size(f()?.size)) : ""}</span>
                             <span class="right dim when cut">{time(f()?.mtimeMs)}</span>
+                            <More entry={s.entry} index={s.index} />
                           </div>
                         );
                       }}
@@ -772,7 +854,7 @@ export function Files(p: { onMenu: () => void }) {
         </div>
         <Show when={panel()}>
           <Panel entry={one()} count={picked().length} onClose={() => (setPanel(false), content.focus())} onVersions={() => setVersions(one())}
-            onRename={() => setNaming(one())} onMove={() => setMoving([one()!.id])} onTrash={() => void trash([one()!])} writable={writable()} />
+            onRename={() => setNaming(one())} onMove={() => setMoving([one()!.id])} onTrash={() => trash([one()!])} writable={writable()} />
         </Show>
       </div>
       <Show when={context()} keyed>
@@ -781,15 +863,15 @@ export function Files(p: { onMenu: () => void }) {
       <Show when={naming()} keyed>
         {(n) =>
           n === "folder" ? (
-            <NameDialog title="New folder" value="" button="Create" onClose={() => (setNaming(null), content.focus())} onSave={(name) => change("newFolder", { id: folderId(), name })} />
+            <NameDialog title="New folder" value="" button="Create" onClose={() => (setNaming(null), content.focus())} onSave={newFolder} />
           ) : (
-            <NameDialog title="Rename" value={n.name} button="Rename" onClose={() => (setNaming(null), content.focus())} onSave={(name) => change("renameItem", { id: n.id, name })} />
+            <NameDialog title="Rename" value={n.name} button="Rename" onClose={() => (setNaming(null), content.focus())} onSave={(name) => rename(n, name)} />
           )
         }
       </Show>
       <Show when={moving()}>
         <FolderPicker title={`Move ${plural(moving()!.length, "item")}`} button="Move here" exclude={moving()!} onClose={() => setMoving(null)}
-          onPick={(to) => { const ids = moving()!; setMoving(null); void move(ids, to); }} />
+          onPick={(to) => { const ids = moving()!; setMoving(null); move(ids, to); }} />
       </Show>
       <Show when={versions()} keyed>{(e) => <Versions entry={e} onClose={() => setVersions(null)} />}</Show>
       <Show when={clash()} keyed>

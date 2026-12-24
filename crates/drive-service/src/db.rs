@@ -183,6 +183,15 @@ CREATE TABLE IF NOT EXISTS target_checks (
 
 ALTER TABLE target_checks ADD COLUMN IF NOT EXISTS told_at TIMESTAMPTZ;
 
+-- The restore tests of the database backup. The backup container writes
+-- them, and makes the table itself where it is older than this service.
+CREATE TABLE IF NOT EXISTS backup_tests (
+    mark TEXT PRIMARY KEY,
+    started_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    finished_at TIMESTAMPTZ,
+    problem TEXT
+);
+
 -- Whether each target answers, as the service last saw it.
 CREATE TABLE IF NOT EXISTS target_health (
     target_id TEXT PRIMARY KEY,

@@ -2,11 +2,14 @@
 //! owns the device keys, the transfer journal and every job; the CLI and
 //! the GUI are its clients over the local socket.
 
+pub use drive_archive::Id;
+
 pub mod access;
 pub mod account;
 pub mod daemon;
 pub mod ipc;
 pub mod journal;
+pub mod kept;
 pub mod keyring;
 pub mod keystore;
 pub mod maintenance;

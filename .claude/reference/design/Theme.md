@@ -36,7 +36,7 @@ evidence:
   backedUp: #4E6E2E
   preview: #7C6BB0
 problem:
-  failure: #C62828
+  failure: #B71C1C
   securityWarning: #8E24AA
 ```
 
@@ -89,4 +89,4 @@ reducedMotion: All transitions become instant when the system asks for reduced m
 
 ## Contrast
 
-Text and evidence marks meet WCAG 2.2 AA contrast on their surfaces in both colour schemes. Evidence is never shown by colour alone.
+Text and evidence marks meet WCAG 2.2 AA contrast on their surfaces in both colour schemes, also on a selected row. Clients darken or lift the evidence and problem values where a surface needs it. Evidence is never shown by colour alone.

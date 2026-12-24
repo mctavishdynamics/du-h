@@ -15,6 +15,7 @@ One item is selected and the panel is open.
 ## Shows
 
 - The large preview, or the player of [VideoPlayback](../media/VideoPlayback.md#video-playback) with quality and source or proxy shown.
+- The full evidence strip in its header, beside the name.
 - Each evidence flag with its time, replica and covered revision.
 - Size, modified time, current version and number of retained versions, and any transfer in progress with its reason.
 

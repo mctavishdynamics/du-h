@@ -14,12 +14,17 @@ pub fn icon_path(name: &str) -> Option<&'static str> {
         "file" => "M4 1.8h5l3.4 3.4v8c0 .6-.4 1-1 1H4.6c-.6 0-1-.4-1-1V2.8zM9 1.8v3.4h3.4",
         "upload" => "M8 10.5V2.5M4.8 5.5 8 2.3l3.2 3.2M2.5 10.5v2c0 .6.4 1 1 1h9c.6 0 1-.4 1-1v-2",
         "download" => "M8 2.5v8M4.8 7.5 8 10.7l3.2-3.2M2.5 10.5v2c0 .6.4 1 1 1h9c.6 0 1-.4 1-1v-2",
+        "list" => "M2.5 4h11M2.5 8h11M2.5 12h11",
+        "grid" => "M2.5 2.5h4.5V7H2.5zM9 2.5h4.5V7H9zM2.5 9h4.5v4.5H2.5zM9 9h4.5v4.5H9z",
         "plus" => "M8 3v10M3 8h10",
         "trash" => "M2.5 4h11M6 4V2.5h4V4M4 4l.7 9.5h6.6L12 4M6.5 6.5V11M9.5 6.5V11",
         "transfers" => "M5 13V3M2.5 5.5 5 3l2.5 2.5M11 3v10M8.5 10.5 11 13l2.5-2.5",
         "devices" => "M2 3h9v7H2zM4 12.5h4M12 6h2.5v7.5H11V11",
         "settings" => "M8 10.2A2.2 2.2 0 1 0 8 5.8a2.200 2.200 0 0 0 0 4.4M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2M3.4 3.4l1.400 1.400M11.200 11.200l1.400 1.400M12.600 3.400l-1.400 1.400M4.800 11.200l-1.400 1.400",
         "storage" => "M2.500 4c0-1 2.500-1.800 5.500-1.800s5.500.8 5.500 1.800-2.500 1.800-5.500 1.800S2.500 5 2.500 4M2.500 4v8c0 1 2.500 1.800 5.500 1.800s5.500-.8 5.500-1.800V4M2.500 8c0 1 2.500 1.800 5.500 1.800s5.500-.8 5.500-1.800",
+        "vault" => "M2.500 2.500h11v10h-11zM4.500 12.500V14M11.500 12.500V14M8 5a2.500 2.500 0 1 0 0 5 2.500 2.500 0 0 0 0-5M8 7.500h.01",
+        "right" => "M6 3.500 10.500 8 6 12.500",
+        "down" => "M3.500 6 8 10.500 12.500 6",
         "lock" => "M3.500 7h9v6.500h-9zM5.500 7V5a2.500 2.500 0 0 1 5 0v2",
         "check" => "M3 8.500l3.200 3.200L13 4.800",
         "close" => "M3.500 3.500l9 9M12.500 3.500l-9 9",
@@ -291,6 +296,11 @@ pub fn text<'a>(v: &'a Value, key: &str) -> &'a str {
 /// The first letter in upper case, as a sentence.
 pub fn sentence(s: &str) -> String {
     let s = s.strip_prefix("the service refused: ").unwrap_or(s);
+    // "the service: badRequest: why" is for programs up to the reason.
+    let s = s.strip_prefix("the service: ").map_or(s, |r| match r.split_once(": ") {
+        Some((code, why)) if code.chars().all(char::is_alphanumeric) => why,
+        _ => r,
+    });
     let mut c = s.chars();
     c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
 }

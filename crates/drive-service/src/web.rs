@@ -293,13 +293,19 @@ async fn exchange(
     Ok(account)
 }
 
-/// Whether the browser is signed in, and the CSRF proof of its session.
+/// Whether the browser is signed in, the CSRF proof of its session, and how
+/// many vaults the account has, so that the first launch suggests the
+/// choice that can work.
 async fn session(State(state): State<SharedState>, headers: HeaderMap) -> Result<Response> {
     let Some(s) = cookie(&headers, SESSION_COOKIE) else {
         return Err(Problem::unauthorized("not signed in"));
     };
-    state.oidc.web_session(s).await?;
-    let mut r = Json(json!({ "csrf": csrf_of(s) })).into_response();
+    let account = state.oidc.web_session(s).await?;
+    let vaults: i64 = sqlx::query_scalar("SELECT count(*) FROM vaults WHERE account = $1")
+        .bind(&account.key)
+        .fetch_one(&state.db)
+        .await?;
+    let mut r = Json(json!({ "csrf": csrf_of(s), "vaults": vaults })).into_response();
     r.headers_mut()
         .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     Ok(r)

@@ -13,12 +13,13 @@ export async function clientConfig(): Promise<ClientConfig> {
   return r.json();
 }
 
-/** The proof of the current session, or null when nobody is signed in. */
-export async function session(): Promise<string | null> {
+/** The proof of the current session and the number of vaults of the
+ *  account, or null when nobody is signed in. */
+export async function session(): Promise<{ csrf: string; vaults: number } | null> {
   const r = await fetch("/auth/session", { cache: "no-store" });
   if (r.status === 401) return null;
   if (!r.ok) throw new Error(`the service answered ${r.status}`);
-  return (await r.json()).csrf;
+  return r.json();
 }
 
 /** Leaves for the identity provider; the way back ends on this page. */

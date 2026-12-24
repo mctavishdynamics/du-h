@@ -43,7 +43,7 @@ export const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n ==
 /** The message of the core without its technical lead. */
 export function plain(e: unknown): string {
   const m = (e as Error)?.message ?? String(e);
-  return m.replace(/^the service refused: \w+: /, "").replace(/^\w/, (c) => c.toUpperCase());
+  return m.replace(/^the service(?: refused)?: (?:\w+: )?/, "").replace(/^\w/, (c) => c.toUpperCase());
 }
 
 /** Gives a text to the browser as a download. */

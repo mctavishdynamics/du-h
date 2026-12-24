@@ -13,6 +13,7 @@ The command-line client of the desktop daemon, which exposes the same operations
 - Output can be human-readable or JSON lines.
 - It signs in to the account of a service through the system browser and signs out; scripts can name a file with an account session instead.
 - It tests a saved recovery kit, which must restore the probe from storage by itself before recovery counts as ready.
+- It lists the vaults set aside on this computer, sets the present one aside and goes back to another.
 - It lists folders and creates, renames, moves, trashes and restores entries, each as one signed revision; on an owner device it writes a snapshot and a head checkpoint.
 - It plays a file through the trusted playback layer: a loopback address with a random token that serves verified plaintext with seeking to a local player, and stops when the device locks.
 - It searches names and paths on the device, and writes the previews of a file after checking who made them.

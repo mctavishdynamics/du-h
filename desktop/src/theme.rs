@@ -64,8 +64,8 @@ impl Theme {
                 verified: c(0x2e7d32),
                 backed_up: c(0x4e6e2e),
                 preview: c(0x7c6bb0),
-                pending: c(0x9a6414),
-                failure: c(0xc62828),
+                pending: c(0x80510e),
+                failure: c(0xb71c1c),
                 warning: c(0x8e24aa),
             },
         }

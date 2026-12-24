@@ -47,6 +47,10 @@ volumes to copy to another place are `duh_backups` and
 ssh <server> <folder>/restore.sh - < drive-backup.key
 ```
 
+The container restores each daily backup into a throwaway database and reads all of it; an
+alert tells you when that fails or did not pass for two days. It cannot show that you still
+have your key: `age-keygen -y drive-backup.key` must print the `BACKUP_RECIPIENT` of `.env`.
+
 A login link when no passkey works, valid once for an hour:
 
 ```sh

@@ -1,13 +1,13 @@
 // The frame: sidebar, banners, the surfaces and the shared dialogs.
 
-import { createMemo, createResource, createSignal, For, Match, onMount, Show, Switch } from "solid-js";
+import { createEffect, createMemo, createResource, createSignal, For, Match, onCleanup, onMount, Show, Switch } from "solid-js";
 import { Files } from "./Files";
 import { Launch } from "./Launch";
 import { Devices, Settings, Storage, Transfers, Trash } from "./Pages";
 import { Icon } from "./parts";
 import {
-  active, core, coverage, epoch, expired, folderId, interrupted, jobs, lock, offline, openFolder, phase, refresh,
-  refreshedAt, security, setView, signIn, start, toast, setToast, vault, view, type View,
+  active, core, coverage, epoch, expired, folderId, go, interrupted, jobs, lock, offline, openFolder, phase, refresh,
+  refreshedAt, security, signIn, start, title, toast, setToast, vault, view, type View,
 } from "./store";
 import { plural, size, time } from "./format";
 
@@ -45,6 +45,7 @@ function Tree(p: { onGo: () => void }) {
               </button>
             </Show>
             <button class="nav grow cut" onClick={() => (void openFolder(d.id), p.onGo())}>
+              <Icon name="folder" />
               <span class="cut">{d.name}</span>
             </button>
           </div>
@@ -65,10 +66,10 @@ function Tree(p: { onGo: () => void }) {
 }
 
 function Sidebar(p: { open: boolean; onGo: () => void }) {
-  const go = (v: View) => (setView(v), p.onGo());
+  const to = (v: View) => (go(v), p.onGo());
   const stalled = () => Object.values(jobs).filter((j) => ["blocked", "failed"].includes(j.state)).length;
   const Item = (i: { view: View; icon: string; label: string; count?: string }) => (
-    <button class="nav" aria-label={i.count ? `${i.label}, ${i.count}` : i.label} aria-current={view() === i.view ? "page" : undefined} onClick={() => go(i.view)}>
+    <button class="nav" aria-label={i.count ? `${i.label}, ${i.count}` : i.label} aria-current={view() === i.view ? "page" : undefined} onClick={() => to(i.view)}>
       <Icon name={i.icon} />
       {i.label}
       <Show when={i.count}>
@@ -79,11 +80,11 @@ function Sidebar(p: { open: boolean; onGo: () => void }) {
   return (
     <nav class={`sidebar ${p.open ? "open" : ""}`} aria-label="Vault">
       <button class="nav vault" aria-current={view() === "files" && folderId() === vault()!.root ? "page" : undefined} onClick={() => (void openFolder(vault()!.root), p.onGo())}>
-        <Icon name="storage" />
-        <span class="cut">Vault {vault()!.vaultId.slice(0, 8)}</span>
+        <Icon name="vault" />
+        <span class="cut">{title()}</span>
       </button>
       <Show when={vault()!.owner && vault()!.recovery !== "recovery-ready"}>
-        <button class="nav stalled" onClick={() => go("settings")}>
+        <button class="nav stalled" onClick={() => to("settings")}>
           <Icon name="warn" />
           Recovery kit not tested
         </button>
@@ -98,6 +99,7 @@ function Sidebar(p: { open: boolean; onGo: () => void }) {
         count={stalled() ? `${stalled()} need you` : active().length ? `${active().length} active` : interrupted().length ? `${interrupted().length} to resume` : ""}
       />
       <Item view="trash" icon="trash" label="Trash" />
+      <div class="foot" />
       <Show when={vault()!.owner}>
         <Item view="storage" icon="storage" label="Storage and copies" />
       </Show>
@@ -137,7 +139,7 @@ function Banners() {
       <Show when={offline() && !expired()}>
         <div class="banner" role="status">
           <Icon name="warn" />
-          <span class="grow">The service is unreachable. This list is from {time(refreshedAt())}; changes wait until it answers.</span>
+          <span class="grow">The service is unreachable. This list is from {time(refreshedAt())}; you can change files again when it answers.</span>
           <button class="btn" onClick={() => void refresh()}>
             Try now
           </button>
@@ -151,7 +153,7 @@ function Banners() {
               Copying to {t().targetId} fails: {t().lastError}. New files there are {plural(t().lag, "revision")} behind.
             </span>
             <Show when={vault()?.owner}>
-              <button class="btn" onClick={() => setView("storage")}>
+              <button class="btn" onClick={() => go("storage")}>
                 Show copies
               </button>
             </Show>
@@ -172,7 +174,7 @@ function Tray() {
       <section class="tray" aria-label="Transfers">
         <div class="line">
           <span class="grow cut">{list().length === 1 ? list()[0].name : plural(list().length, "transfer")}</span>
-          <button class="btn quiet" onClick={() => setView("transfers")}>
+          <button class="btn quiet" onClick={() => go("transfers")}>
             Show
           </button>
         </div>
@@ -189,10 +191,16 @@ function Tray() {
 
 function Frame() {
   const [open, setOpen] = createSignal(false);
+  const key = (e: KeyboardEvent) => e.key === "Escape" && setOpen(false);
+  addEventListener("keydown", key);
+  onCleanup(() => removeEventListener("keydown", key));
   return (
     <div class="frame">
+      <Show when={open()}>
+        <div class="shade" onClick={() => setOpen(false)} />
+      </Show>
       <Sidebar open={open()} onGo={() => setOpen(false)} />
-      <div class="main">
+      <main class="main">
         <Banners />
         <Switch>
           <Match when={view() === "files"}>
@@ -214,7 +222,7 @@ function Frame() {
             <Settings onMenu={() => setOpen((o) => !o)} />
           </Match>
         </Switch>
-      </div>
+      </main>
       <Tray />
     </div>
   );
@@ -233,8 +241,15 @@ function Announcer() {
   );
 }
 
+const TITLES: Record<View, string> = {
+  files: "Files", transfers: "Transfers", trash: "Trash", devices: "Devices", storage: "Storage and copies", settings: "Settings",
+};
+
 export function App() {
   onMount(() => void start());
+  // The browser keeps titles in its history, so no name of the vault or of
+  // a file is in them.
+  createEffect(() => (document.title = phase() === "open" ? `${TITLES[view()]} - Drive` : "Drive"));
   return (
     <>
       <Show when={phase() === "open" && vault()} fallback={<Launch />}>

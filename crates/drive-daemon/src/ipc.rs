@@ -96,7 +96,11 @@ fn connection(daemon: Arc<Daemon>, stream: UnixStream, token: &str) {
             Ok(req) => handle(&daemon, &req, token),
             Err(e) => json!({"ok": false, "error": format!("the request does not parse: {e}")}),
         };
-        if writeln!(writer, "{reply}").is_err() {
+        let sent = writeln!(writer, "{reply}");
+        if reply["switching"] == true {
+            crate::kept::start_again();
+        }
+        if sent.is_err() {
             return;
         }
     }
@@ -131,6 +135,9 @@ fn handle(daemon: &Arc<Daemon>, req: &Value, token: &str) -> Value {
     {
         return json!({"ok": false, "error": "the token does not match"});
     }
+    if daemon.is_leaving() {
+        return json!({"ok": false, "error": "the daemon is starting again"});
+    }
     let result = (|| -> Result<Value, String> {
         let op = text(req, "op")?;
         match op {
@@ -153,6 +160,8 @@ fn handle(daemon: &Arc<Daemon>, req: &Value, token: &str) -> Value {
             "coverage" => daemon.coverage(),
             "sign-in" => daemon.sign_in(text(req, "service")?),
             "sign-out" => daemon.sign_out(),
+            "vaults" => Ok(json!({ "vaults": crate::kept::list(&daemon.paths) })),
+            "switch-vault" => daemon.switch(req["to"].as_str()),
             "refresh-kit" => daemon.refresh_kit(
                 Path::new(text(req, "path")?),
                 Path::new(text(req, "out")?),

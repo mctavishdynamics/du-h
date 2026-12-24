@@ -1,6 +1,6 @@
 // The state that surfaces share, and the actions on it.
 
-import { batch, createSignal } from "solid-js";
+import { batch, createMemo, createRoot, createSignal } from "solid-js";
 import { createStore, produce, reconcile } from "solid-js/store";
 import * as auth from "../core/auth";
 import { Core, CoreError } from "../core/client";
@@ -9,7 +9,7 @@ import * as streams from "../core/streams";
 import type { Collision, Entry, Facts, Folder, Job, Vault } from "../core/types";
 import { plain } from "./format";
 
-export type Phase = "loading" | "unreachable" | "signin" | "setup" | "unlock" | "open";
+export type Phase = "loading" | "unreachable" | "signin" | "setup" | "unlock" | "kit" | "open";
 export type View = "files" | "transfers" | "trash" | "devices" | "storage" | "settings";
 
 export interface Target {
@@ -33,7 +33,7 @@ export const [problem, setProblem] = createSignal("");
 export const [view, setView] = createSignal<View>("files");
 export const [vault, setVault] = createSignal<Vault | null>(null);
 export const [folderId, setFolderId] = createSignal("");
-export const [folder, setFolder] = createSignal<Folder | null>(null);
+const [read, setRead] = createSignal<Folder | null>(null);
 export const [folderError, setFolderError] = createSignal("");
 export const [loadingFolder, setLoadingFolder] = createSignal(false);
 export const [facts, setFacts] = createStore<Record<string, Facts>>({});
@@ -51,8 +51,31 @@ export const [previewed, setPreviewed] = createStore<Record<string, boolean>>({}
 export const [toast, setToast] = createSignal<{ text: string; undo?: () => void } | null>(null);
 /** Bytes per second that uploads may use; 0 is no limit. */
 export const [limit, setLimit] = createSignal(0);
+/** How many vaults the account had when this page connected. */
+export const [vaults, setVaults] = createSignal(0);
+/** Whether this browser still holds the kit, because it is not tested. */
+export const [kitKept, setKitKept] = createSignal(false);
+/** Why the state of the copies could not be read. */
+export const [coverageError, setCoverageError] = createSignal("");
 /** Counts changes of the vault, for surfaces that load by themselves. */
 export const [epoch, setEpoch] = createSignal(0);
+
+/** A change that shows before it is saved: it edits the rows of a list. The
+ *  list is that of the folder `at`, or of search results without one. */
+interface Edit {
+  map: (rows: Entry[], at?: string) => Entry[];
+}
+const [edits, setEdits] = createSignal<Edit[]>([]);
+export const edited = (rows: Entry[], at?: string) => edits().reduce((r, e) => e.map(r, at), rows);
+/** The open folder with the changes that are still being saved. */
+export const folder = createRoot(() =>
+  createMemo(() => {
+    const f = read();
+    return f && edits().length ? { ...f, entries: edited(f.entries, f.id) } : f;
+  }),
+);
+/** What the owner calls the vault. */
+export const title = () => vault()?.name ?? `Vault ${vault()?.vaultId.slice(0, 8) ?? ""}`;
 
 export let core = new Core();
 export let config: auth.ClientConfig | null = null;
@@ -88,7 +111,8 @@ let csrf = "";
 async function connect(): Promise<boolean> {
   const proof = await auth.session();
   if (!proof) return false;
-  csrf = proof;
+  csrf = proof.csrf;
+  setVaults(proof.vaults);
   await core.call("connect", { base: location.origin, csrf });
   setExpired(false);
   return true;
@@ -124,12 +148,19 @@ export async function signOut() {
 
 // -- the device ----------------------------------------------------------------------
 
+/** The kit goes with the device until its test, and is gone after it. */
+async function untested() {
+  const { kit } = (await core.call("sealKit")) as { kit: string | null };
+  setKitKept(!!kit);
+  return { kit: kit ?? undefined };
+}
+
 /** Keeps the device in this browser, sealed with the passphrase. */
 export async function keepDevice(passphrase: string) {
   const v = (await core.call("vault")) as Vault;
   const { state } = await core.call("sealState", { passphrase });
   const mark = (await core.callWith("sealHead")).data;
-  await device.put({ vaultId: v.vaultId, label: v.label, state, mark });
+  await device.put({ vaultId: v.vaultId, label: v.label, state, mark, ...(await untested()) });
 }
 
 /** Moves the rollback mark forward with the verified head, and keeps the
@@ -138,13 +169,16 @@ export async function keepMark() {
   const d = await device.get();
   if (!d) return;
   const mark = (await core.callWith("sealHead")).data;
-  await device.put({ ...d, mark });
+  await device.put({ ...d, mark, ...(await untested()) });
 }
 
 export async function unlock(passphrase: string) {
   const d = (await device.get()) as Device;
-  await core.callWith("openVault", { state: d.state, passphrase }, d.mark);
-  await enter();
+  await core.callWith("openVault", { state: d.state, passphrase, ...(d.kit ? { kit: d.kit } : {}) }, d.mark);
+  const { recovery } = (await core.call("vault")) as Vault;
+  // Setup ended before a kit was saved: it goes on there, once.
+  if (d.kit && recovery === "created") setPhase("kit");
+  else await enter();
 }
 
 export async function enter() {
@@ -155,6 +189,7 @@ export async function enter() {
     setView("files");
     setPhase("open");
   });
+  history.replaceState(here(), "");
   setInterrupted((await savedUploads.list()).filter((u) => u.vaultId === v.vaultId));
   await Promise.all([loadFolder(), loadCoverage()]);
   await keepMark().catch(() => {});
@@ -165,9 +200,11 @@ export async function lock() {
   core.end();
   wire(new Core());
   core.post({ t: "limit", bytesPerSecond: limit() });
+  seen.clear();
   batch(() => {
     setVault(null);
-    setFolder(null);
+    setRead(null);
+    setEdits([]);
     setFacts(reconcile({}));
     setJobs(reconcile({}));
     setChecked(reconcile({}));
@@ -200,15 +237,27 @@ export async function forgetDevice() {
 
 // -- reading ----------------------------------------------------------------------------
 
+/** Folders as last read, shown at once while they are read again. */
+const seen = new Map<string, Folder>();
 let loadCount = 0;
-export async function loadFolder(id = folderId()) {
+let lastLoad: Promise<void> = Promise.resolve();
+export function loadFolder(id = folderId()) {
+  return (lastLoad = readFolder(id));
+}
+/** Until no reading of the folder is under way. */
+async function settled() {
+  for (let at; at !== lastLoad; ) await (at = lastLoad);
+}
+
+async function readFolder(id: string) {
   const mine = ++loadCount;
   setLoadingFolder(true);
   try {
     const f = (await core.call("folder", { id })) as Folder;
-    if (mine !== loadCount) return;
+    if (mine !== loadCount || !vault()) return;
+    seen.set(id, f);
     batch(() => {
-      setFolder(f);
+      setRead(f);
       setFolderError("");
       setRefreshedAt(Date.now());
     });
@@ -221,12 +270,45 @@ export async function loadFolder(id = folderId()) {
   }
 }
 
+// -- Back and Forward: the history of the browser holds the surface and the
+// random identifier of a folder, and no name.
+
+interface Place {
+  view: View;
+  folder: string;
+}
+const here = (): Place => ({ view: view(), folder: folderId() });
+const same = (s: Place | null) => s?.view === view() && s.folder === folderId();
+function went() {
+  if (!same(history.state)) history.pushState(here(), "");
+}
+addEventListener("popstate", (e: PopStateEvent) => {
+  const to = e.state as Place | null;
+  if (phase() !== "open" || !to?.view || same(to)) return;
+  if (to.folder !== folderId()) void showFolder(to.folder);
+  setView(to.view);
+});
+
+export function go(to: View) {
+  setView(to);
+  went();
+}
+
 export function openFolder(id: string) {
+  const done = showFolder(id);
+  went();
+  return done;
+}
+
+function showFolder(id: string) {
   batch(() => {
     setView("files");
     setFolderId(id);
-    if (folder()?.id !== id) setFolder(null);
+    const known = seen.get(id);
+    if (known) setRead(known);
   });
+  // The rows of the other folder stay for a moment rather than flicker.
+  setTimeout(() => folderId() === id && read() && read()!.id !== id && setRead(null), 150);
   return loadFolder(id);
 }
 
@@ -263,8 +345,10 @@ export const key = (e: { id: string; version: string | null }) => `${e.id}/${e.v
 export async function loadCoverage() {
   try {
     setCoverage(await core.call("coverage"));
+    setCoverageError("");
   } catch (e) {
     note(e);
+    setCoverageError(plain(e));
   }
 }
 
@@ -303,6 +387,28 @@ export async function change(op: string, params: Record<string, unknown>) {
   const r = await core.call(op, params);
   await changed();
   return r;
+}
+
+/** Shows a change at once and saves it behind the list. When it fails, the
+ *  list shows the vault as it is, and the reason is said. */
+export async function edit(map: Edit["map"], work: () => Promise<unknown>): Promise<boolean> {
+  const mine: Edit = { map };
+  setEdits((l) => [...l, mine]);
+  let ok = true;
+  try {
+    await work();
+  } catch (e) {
+    ok = false;
+    note(e);
+    say(plain(e));
+  }
+  if (vault()) {
+    void loadFolder();
+    await settled();
+  }
+  setEdits((l) => l.filter((x) => x !== mine));
+  if (ok && vault()) void changed().catch(note);
+  return ok;
 }
 
 // -- transfers --------------------------------------------------------------------------
@@ -440,5 +546,5 @@ document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "visible") void refresh();
 });
 addEventListener("beforeunload", (e) => {
-  if (active().some((j) => j.direction === "upload")) e.preventDefault();
+  if (edits().length || active().some((j) => j.direction === "upload")) e.preventDefault();
 });

@@ -5,6 +5,7 @@ from ../transfer/DownloadContract import DownloadContract
 from ../transfer/TransferJournal import TransferJournal
 from ../transfer/TransferScheduling import TransferScheduling
 from ../transfer/UploadContract import UploadContract
+from ./KeptVaults import KeptVaults
 
 export anchor TransferDaemon:
     description:
@@ -16,6 +17,7 @@ export anchor TransferDaemon:
         - The device keys under @{LockAndUnlock}.
         - The independent access checks of @{DeploymentProfiles}.
         - Local derivative work and the search index.
+        - The vaults set aside by @{KeptVaults}.
     interface: @{DaemonIpc}
     rules:
         - It starts with the user session through the user service manager and

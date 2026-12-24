@@ -28,8 +28,9 @@ Off by default. The owner can protect the key block with a passphrase through th
 ## Rules
 
 - The kit is generated on the client, exported by a deliberate action of the owner and never sent to the service, synchronised, logged or placed in a transfer journal.
+- The device that created the vault keeps the kit only until it is tested, sealed with the keys of the device. The successful test deletes it.
 - A kit made at vault creation keeps working after device enrolment, renames, uploads, moves, new storage targets, scope key rotation and successor signing keys. Only a recovery key rotation makes a new kit necessary, and only for history written after it.
-- When the storage moved, the owner can make a new file from a saved kit: the same key with the present locations. Devices do not keep the key, so it needs the saved kit. The old file keeps working, a protected kit stays protected, and nothing overwrites a file.
+- When the storage moved, the owner can make a new file from a saved kit: the same key with the present locations. Devices do not keep the key after the test, so it needs the saved kit. The old file keeps working, a protected kit stays protected, and nothing overwrites a file.
 - The kit alone is sufficient besides archive access. No database dump, verification file, password, token or copy of a device is needed.
 - Setup recommends two copies in separate places, such as an offline medium and a password manager, and warns when the chosen location is on the same file system as the client's own data.
 - The kit can be tested entirely offline with the reader at any time.
@@ -44,4 +45,6 @@ Off by default. The owner can protect the key block with a passphrase through th
 ## Wording
 
 - Setup states plainly that no operator or support person can restore data without the kit or an enrolled device.
+- A device without a kept kit whose recovery is not ready says so, and never offers a step that cannot work.
+- No text says that a forgotten unlock passphrase is harmless while the vault may have no other device.
 - No text suggests that the owner will never need the kit.

@@ -16,8 +16,9 @@ export anchor Observability:
             target.
         - The service tells the owner, at an address that the operator sets,
             when a target does not answer, a copy stays behind, the check of a
-            target does not finish, damage was repaired, or an object has no
-            good copy left.
+            target does not finish, damage was repaired, an object has no good
+            copy left, or the restore test of the database backup failed or is
+            overdue.
         - A copy stays behind when a copy to a target other than the primary
             last failed. The check of a target does not finish when the last
             complete check of that target is more than two days older than the

@@ -10,6 +10,7 @@ The per-user Rust background process that owns keys, transfers, the journal and 
 - The device keys under [LockAndUnlock](../keys/LockAndUnlock.md#lock-and-unlock).
 - The independent access checks of [DeploymentProfiles](../deployment/DeploymentProfiles.md#deployment-profiles).
 - Local derivative work and the search index.
+- The vaults set aside by [KeptVaults](./KeptVaults.md#kept-vaults).
 
 ## Interface
 
