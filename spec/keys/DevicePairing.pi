@@ -113,7 +113,8 @@ export anchor DevicePairing:
         - Access approved only by the operator, an account role or a password
             reset is never accepted.
         - The new device trusts the vault trust anchor from the pairing on first
-            contact. It says so, and it keeps that anchor pinned.
+            contact. It says so, and it keeps that anchor pinned. When the
+            answer that says it is lost, the next question gets it again.
     level:
         The fingerprint length and the request lifetime are author defaults that
         the protocol review confirms.

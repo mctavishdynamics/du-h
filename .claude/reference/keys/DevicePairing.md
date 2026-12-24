@@ -48,7 +48,7 @@ fingerprintVersion: 2
 - Giving up on the new device drops its keys, so that no later approval brings anything to it, and withdraws the request. A service that does not answer for a while does not end the waiting: the device asks again until the request expires, and says how long that is.
 - The new device refuses a grant whose device keys differ from its own, whose chain does not reach the trust anchor in its fingerprint, or for whose scope it does not have the keys of the current epoch, or which the verified head does not hold as current, and shows that the pairing was not approved by an owner device.
 - Access approved only by the operator, an account role or a password reset is never accepted.
-- The new device trusts the vault trust anchor from the pairing on first contact. It says so, and it keeps that anchor pinned.
+- The new device trusts the vault trust anchor from the pairing on first contact. It says so, and it keeps that anchor pinned. When the answer that says it is lost, the next question gets it again.
 
 ## Level
 

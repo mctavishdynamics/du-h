@@ -206,6 +206,9 @@ pub struct Daemon {
     faults: Faults,
     /// The pairing that this new device asked for, until it ends.
     pairing: Mutex<Option<PendingPairing>>,
+    /// The vault that this device joined last, and what the keyring said
+    /// against it: the answer for whoever did not get it the first time.
+    joined: Mutex<Option<(Id, Option<String>)>>,
     /// Takes processing jobs when idle: the headless client.
     pub worker: std::sync::atomic::AtomicBool,
     /// Its order and its counts.
@@ -368,6 +371,7 @@ impl Daemon {
             token: Arc::default(),
             faults: Faults::from_env(),
             pairing: Mutex::new(None),
+            joined: Mutex::default(),
             use_keyring: AtomicBool::new(false),
             keyring: Mutex::default(),
             files: Default::default(),
@@ -1392,6 +1396,7 @@ impl Daemon {
         // One that was asked for before helps nobody any more, and would
         // stand beside this one on the owner device.
         self.pair_cancel()?;
+        *self.joined.lock().expect("joined") = None;
         let settings = Settings {
             service: service.into(),
             token_file: token_file.into(),
@@ -1448,9 +1453,10 @@ impl Daemon {
     /// the grant against the pinned trust anchor and keeps the keys.
     pub fn pair_status(&self) -> Result<Value, String> {
         let mut pending = self.pairing.lock().expect("pairing");
-        let p = pending
-            .as_ref()
-            .ok_or("no pairing is in progress; start one with pair")?;
+        let Some(p) = pending.as_ref() else {
+            drop(pending);
+            return self.joined();
+        };
         let remote = Self::remote(
             &p.settings,
             Some((p.keys.device_id, *p.keys.signing.seed())),
@@ -1509,19 +1515,37 @@ impl Daemon {
             })
             .expect("settings"),
         )?;
+        // From here on the device has joined, whatever the rest says.
+        *self.joined.lock().expect("joined") = Some((p.vault, None));
         *pending = None;
         drop(pending);
         let _ = fs::remove_file(self.paths.held());
         self.admit(&self.era(), unlocked)?;
+        self.faults.point("joined");
         self.open_ring(typed);
-        let problem = self
-            .use_keyring
-            .swap(false, Ordering::Relaxed)
-            .then(|| self.set_keyring(true).err());
-        let head = self.fresh().map_err(|e| e.message)?.head().0;
+        if self.use_keyring.swap(false, Ordering::Relaxed) {
+            if let Err(e) = self.set_keyring(true) {
+                if let Some(j) = self.joined.lock().expect("joined").as_mut() {
+                    j.1 = Some(e);
+                }
+            }
+        }
+        let answer = self.joined();
         self.wake();
+        answer
+    }
+
+    /// What this device says after it joined. It says it again to a client
+    /// that asks again, because an answer can be lost and these words must not.
+    fn joined(&self) -> Result<Value, String> {
+        let joined = self.joined.lock().expect("joined").clone();
+        let mine = self.read_keys(|k| Ok(k.contents.device.vault()));
+        let Some((_, problem)) = joined.filter(|j| mine.as_ref() == Ok(&j.0)) else {
+            return Err("no pairing is in progress; start one with pair".into());
+        };
+        let head = self.fresh().map_err(|e| e.message)?.head().0;
         Ok(
-            json!({ "state": "paired", "keyringProblem": problem.flatten(), "head": head,
+            json!({ "state": "paired", "keyringProblem": problem, "head": head,
                    "firstSight": drive_client::pairing::FIRST_SIGHT }),
         )
     }

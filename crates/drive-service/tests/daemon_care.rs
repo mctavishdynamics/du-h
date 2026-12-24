@@ -727,6 +727,58 @@ fn a_lost_kit_file_can_be_saved_again_until_one_is_tested() {
     assert!(!fs::exists(desk.at("late.kit")).unwrap());
 }
 
+/// The answer to the one who waited can be lost, as with a slow keyring. The
+/// next one still hears that this device could compare the vault with nothing.
+#[test]
+fn what_joining_had_to_say_is_not_lost_with_an_answer() {
+    let w = world!();
+    let owner = Desk::new(&w);
+    let bin = workspace_bin("drive-daemon", "drive");
+    let hold = w.dir.path().join("hold");
+    let fault = format!("hold-joined={}", hold.display());
+    let d = DaemonProc::spawn(&bin, &w.dir.path().join("second"), &fault);
+    let token = w.dir.path().join("token2").display().to_string();
+    fs::write(&token, w.idp.token("owner")).unwrap();
+    let paths = drive_daemon::paths::Paths {
+        state: d.home.join("state"),
+        runtime: d.home.join("run"),
+    };
+    let ask = json!({"op": "pair-status"});
+    let asked = drive_daemon::ipc::call(
+        &paths,
+        json!({
+            "op": "pair", "service": w.service.url, "tokenFile": token,
+            "label": "second", "passphrase": "a passphrase",
+        }),
+    )
+    .unwrap();
+    let (request, code) = (&asked["request"], &asked["fingerprint"]);
+    owner.ok(&[
+        "approve",
+        request.as_str().unwrap(),
+        "--code",
+        code.as_str().unwrap(),
+        "--label",
+        "second",
+    ]);
+    let first = {
+        let (paths, ask) = (paths.clone(), ask.clone());
+        std::thread::spawn(move || drive_daemon::ipc::call(&paths, ask))
+    };
+    until_ok("the open vault", || {
+        hold.exists().then_some(()).ok_or("not yet")
+    });
+    let r = drive_daemon::ipc::call(&paths, ask.clone());
+    fs::remove_file(&hold).unwrap();
+    let r = r.unwrap();
+    assert_eq!(r["state"], "paired", "{r}");
+    assert_eq!(r["firstSight"], drive_client::pairing::FIRST_SIGHT);
+    assert!(r["head"].as_u64().unwrap() > 0, "{r}");
+    assert_eq!(first.join().unwrap().unwrap()["state"], "paired");
+    // Nobody who never asked to join hears it.
+    assert!(owner.refused(&["pair-wait"]).contains("no pairing"));
+}
+
 #[test]
 fn a_pairing_can_be_canceled_and_begun_again() {
     let mut w = world!();
