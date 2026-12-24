@@ -219,6 +219,8 @@ pub struct Daemon {
     pub(crate) remake_at: Mutex<Instant>,
     /// Requests to upload that a stop cut in two; see `batch`.
     pub(crate) batches: Mutex<Vec<(i64, Vec<u8>)>>,
+    /// The requests to upload that are being read, by the name of the caller.
+    pub(crate) gathering: Mutex<HashMap<String, Arc<crate::batch::Gather>>>,
     /// Failed renewals of the account session, and the time of the next try.
     pub(crate) renew_at: Mutex<(u32, Instant)>,
     /// When the next automatic cleanup is due, in Unix seconds.
@@ -307,6 +309,7 @@ impl Daemon {
             leaving: AtomicBool::new(false),
             beside: Mutex::default(),
             batches: Mutex::new(batches),
+            gathering: Mutex::default(),
             previews_at: Mutex::new(Instant::now()),
             remake_at: Mutex::new(Instant::now()),
             renew_at: Mutex::new((0, Instant::now())),
@@ -684,7 +687,7 @@ impl Daemon {
         rule: Collision,
     ) -> Result<Value, String> {
         if rule == Collision::Changed {
-            return self.upload_all(&[source.into()], dest, rule);
+            return self.upload_all(&[source.into()], dest, rule, false, None);
         }
         let journal_key = { self.read_keys(|k| k.journal_key())? };
         let source = fs::canonicalize(source).map_err(|e| format!("{}: {e}", source.display()))?;
@@ -881,6 +884,7 @@ impl Daemon {
         to: Option<&str>,
         name: Option<&str>,
         new_version: bool,
+        keep_both: bool,
     ) -> Result<Value, String> {
         let job = self.find_job(id)?;
         if job.state != "blocked" {
@@ -889,7 +893,7 @@ impl Daemon {
                 job.state
             ));
         }
-        if to.is_none() && name.is_none() && !new_version {
+        if to.is_none() && name.is_none() && !new_version && !keep_both {
             return Err("name another folder or name, or make it a new version".into());
         }
         let old = self.meta(&job).map_err(|_| crate::held::LOCKED)?;
@@ -908,6 +912,19 @@ impl Daemon {
             if let Some(to) = to {
                 meta.folder = Some(s.resolve(to).map_err(|e| e.message)?.hex());
                 meta.dest = to.into();
+            }
+            if keep_both {
+                let folder = match &meta.folder {
+                    Some(id) => Id::parse_hex(id).map_err(|e| e.message)?,
+                    None => s.resolve(&meta.dest).map_err(|e| e.message)?,
+                };
+                let taken: HashSet<String> = drive_client::view::siblings(&s, folder)
+                    .into_iter()
+                    .map(|x| x.0)
+                    .collect();
+                if taken.contains(&drive_archive::names::collision_key(&meta.name)) {
+                    meta.name = drive_client::view::numbered(&meta.name, &taken);
+                }
             }
             destination(&s, &meta).map_err(|e| match e {
                 Stop::Blocked(why) | Stop::Failed(why) | Stop::Network(why) => why,
@@ -1336,18 +1353,6 @@ impl Daemon {
     /// shows it. A read answers from the verified catalog at once; a change
     /// reads the head first and saves the device state after.
     pub fn view(&self, op: &str, req: &Value) -> Result<Value, String> {
-        const READS: &[&str] = &[
-            "vault",
-            "folder",
-            "facts",
-            "folders",
-            "versions",
-            "trashList",
-            "search",
-            "recent",
-            "treePlan",
-            "preflight",
-        ];
         const CHANGES: &[&str] = &[
             "newFolder",
             "newFolders",
@@ -1369,7 +1374,7 @@ impl Daemon {
                 known(drive_client::view::Views::default().answer(s, op, req))
             });
         }
-        if !READS.contains(&op) {
+        if !VIEW_READS.contains(&op) {
             return Err(format!("unknown view {op}"));
         }
         // In this order a lock that comes now still drops what this keeps.
@@ -3395,6 +3400,20 @@ fn plain_lengths(size: u64, segment: u64) -> Vec<u64> {
         .map(|i| (size - i * segment).min(segment))
         .collect()
 }
+
+/// The shared views that only read.
+pub(crate) const VIEW_READS: &[&str] = &[
+    "vault",
+    "folder",
+    "facts",
+    "folders",
+    "versions",
+    "trashList",
+    "search",
+    "recent",
+    "treePlan",
+    "preflight",
+];
 
 /// The refusal of a protected kit without a passphrase; its code on the
 /// local interface is `kitProtected`.

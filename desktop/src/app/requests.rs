@@ -25,6 +25,7 @@ pub enum Reading {
     Recovery,
     History,
     Refresh,
+    Service,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -73,15 +74,28 @@ impl Requests {
 #[derive(Default)]
 pub struct Link {
     since: Option<Instant>,
+    /// It runs and does not answer in time, which no waiting repairs.
+    hangs: bool,
 }
 
 impl Link {
     pub fn answered(&mut self) {
-        self.since = None;
+        *self = Self::default();
+    }
+
+    /// Notes a call that ran out of time. A new start after it has the
+    /// whole patience again.
+    pub fn hung(&mut self, now: Instant) {
+        *self = Self { since: Some(now), hangs: true };
+    }
+
+    pub fn hangs(&self) -> bool {
+        self.hangs
     }
 
     /// Notes a failed call; true once the silence is too long.
     pub fn failed(&mut self, now: Instant) -> bool {
+        self.hangs = false;
         now.duration_since(*self.since.get_or_insert(now)) >= PATIENCE
     }
 

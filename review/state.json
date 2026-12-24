@@ -1804,7 +1804,9 @@
   "area": "desktop"
  },
  "F8-16": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "pictures of the window against a made-up daemon at factor 2 (files, grid, panel, recent, search, transfers, trash, storage, devices, settings, history, versions, dialogs, first launch): no control is cut; unit test of the zoom keys, and window.json keeps the factor",
+  "commit": "f21890a",
   "area": "desktop"
  },
  "F8-17": {
@@ -1848,7 +1850,9 @@
   "area": "desktop"
  },
  "F8-24": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "unit test the_keyboard_sorts_and_goes_down_the_tree: Tab and Enter sort by size, then the arrows open a folder two levels down",
+  "commit": "890cbba",
   "area": "desktop"
  },
  "F8-25": {
@@ -1888,7 +1892,9 @@
   "area": "desktop"
  },
  "F8-31": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "desktop unit test files_dropped_on_a_folder_go_into_it: a drop on the row and on the tree entry of a folder uploads into that folder, a drop on a file or the root into the one on screen",
+  "commit": "d769240",
   "area": "desktop"
  },
  "F8-32": {
@@ -1916,7 +1922,9 @@
   "area": "desktop"
  },
  "F8-36": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "desktop_app.rs drops 3000 files, sees \"Preparing 3000 files in 1 folder\", presses Stop and finds no folder and no job; unit test a_long_reading_shows_how_far_it_is_and_stops; command_line.rs a_taken_name_holds_up_only_its_own_file",
+  "commit": "d769240",
   "area": "desktop"
  },
  "F8-37": {
@@ -1961,7 +1969,9 @@
   "area": "desktop"
  },
  "F8-44": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "desktop_setup.rs makes a vault with a protected kit in the window; the kit opens only with its passphrase; unit test a_new_kit_may_have_a_passphrase_and_waits_for_the_storage",
+  "commit": "d769240",
   "area": "desktop"
  },
  "F8-45": {
@@ -2013,7 +2023,9 @@
   "area": "desktop"
  },
  "F8-53": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "desktop_setup.rs stops the daemon with SIGSTOP, sees the banner, SIGCONT takes it away, and Restart replaces a hanging one; unit test a_daemon_that_hangs_keeps_the_page_and_offers_a_restart",
+  "commit": "d769240",
   "area": "desktop"
  },
  "F8-54": {
@@ -2035,7 +2047,9 @@
   "area": "desktop"
  },
  "F8-57": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "desktop_setup.rs: the second computer signs in and reaches the join form with Enter; unit test the_sign_in_comes_first_and_enter_takes_what_fits",
+  "commit": "d769240",
   "area": "desktop"
  },
  "F8-58": {
@@ -2141,7 +2155,9 @@
   "area": "desktop"
  },
  "F8-75": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "window.json, the host name and the unit are read once before the window opens, and window.json is written in the background through a part file; grep finds no std::fs in impl Drive outside setup's background tasks; unit tests of saved.rs",
+  "commit": "d769240",
   "area": "desktop"
  },
  "F8-76": {

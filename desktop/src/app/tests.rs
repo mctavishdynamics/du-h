@@ -62,7 +62,10 @@ impl Fake {
             keys::bind(cx);
         });
         let paths = Paths { state: self.paths.state.clone(), runtime: self.paths.runtime.clone() };
-        cx.add_window_view(move |window, cx| Drive::at(paths, window, cx))
+        cx.add_window_view(move |window, cx| {
+            let first = read(&paths.state);
+            Drive::at(paths, first, window, cx)
+        })
     }
 }
 
@@ -231,10 +234,10 @@ fn files_go_to_the_folder_on_screen(cx: &mut TestAppContext) {
         d.dropped(vec![source.clone()], cx);
         d.open_folder("top", window, cx);
     });
-    until("the upload", &drive, cx, |_| fake.count(|r| text(r, "op") == "upload") == 1);
+    until("the upload", &drive, cx, |_| fake.count(|r| text(r, "op") == "upload-tree") == 1);
     let asked = fake.asked.lock().unwrap();
-    let r = asked.iter().find(|r| text(r, "op") == "upload").unwrap();
-    assert_eq!((&r["destId"], &r["dest"]), (&json!("dir"), &Value::Null));
+    let r = asked.iter().find(|r| text(r, "op") == "upload-tree").unwrap();
+    assert_eq!((&r["destId"], &r["collision"], &r["sources"]), (&json!("dir"), &json!("ask"), &json!([source])));
 }
 
 #[gpui::test]
@@ -255,7 +258,7 @@ fn nothing_is_added_to_search_results(cx: &mut TestAppContext) {
         assert_eq!(d.toast, "Clear the search to add files.");
     });
     pause(cx, 50);
-    assert_eq!(fake.count(|r| matches!(text(r, "view"), "preflight") || text(r, "op") == "upload"), 0);
+    assert_eq!(fake.count(|r| text(r, "op") == "upload-tree"), 0);
 }
 
 #[gpui::test]
@@ -483,6 +486,31 @@ fn back_returns_to_the_row_that_was_left(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_daemon_that_hangs_keeps_the_page_and_offers_a_restart(cx: &mut TestAppContext) {
+    let hangs = Arc::new(AtomicU32::new(0));
+    let now = hangs.clone();
+    let fake = Fake::start(move |r| {
+        if now.load(Ordering::SeqCst) == 1 && text(r, "op") == "status" {
+            std::thread::sleep(Duration::from_secs(12));
+        }
+        vault(r)
+    });
+    let (drive, cx) = fake.open(cx);
+    opened(&drive, cx);
+    hangs.store(1, Ordering::SeqCst);
+    let start = Instant::now();
+    while !drive.read_with(cx, |d, _| d.link.hangs()) {
+        assert!(start.elapsed() < Duration::from_secs(12), "nothing says that it hangs");
+        pause(cx, 100);
+    }
+    assert!(spot("restart-daemon", cx).label == "Restart");
+    drive.read_with(cx, |d, _| assert_eq!((d.phase.clone(), rows(d).len()), (Phase::Open, 3)));
+    hangs.store(0, Ordering::SeqCst);
+    until("the answer", &drive, cx, |d| !d.link.is_silent());
+    assert!(spots("restart-daemon", cx).is_empty());
+}
+
+#[gpui::test]
 fn a_daemon_that_does_not_start_says_why(cx: &mut TestAppContext) {
     use std::os::unix::fs::PermissionsExt;
     let fake = Fake::start(vault);
@@ -529,6 +557,76 @@ fn a_wrong_entry_is_said_at_its_field(cx: &mut TestAppContext) {
         d.leave_setup(cx);
         assert!(d.fields.pass.read(cx).text().is_empty() && d.fields.again.read(cx).text().is_empty());
     });
+}
+
+/// The state of a computer without a vault, whose account has `vaults`.
+fn fresh(vaults: u64, signed: Arc<AtomicU32>) -> impl Fn(&Value) -> Reply + Send + Sync {
+    move |r| Ok(match text(r, "op") {
+        "status" if signed.load(Ordering::SeqCst) == 0 => json!({"vault": null, "account": {"signedIn": false}}),
+        "status" if signed.load(Ordering::SeqCst) == 2 => return vault(r),
+        "status" => json!({"vault": null, "account": {"signedIn": true, "service": "https://drive.example"}}),
+        "service-info" => json!({"vaults": vaults, "build": "abc"}),
+        "sign-in" => {
+            signed.store(1, Ordering::SeqCst);
+            json!({"url": "https://id.example"})
+        }
+        "create-vault" => {
+            signed.store(2, Ordering::SeqCst);
+            json!({"vault": "v", "pending": true})
+        }
+        _ => return vault(r),
+    })
+}
+
+#[gpui::test]
+fn the_sign_in_comes_first_and_enter_takes_what_fits(cx: &mut TestAppContext) {
+    for (vaults, step) in [(0, Setup::Create), (1, Setup::Join)] {
+        let fake = Fake::start(fresh(vaults, Arc::default()));
+        let (drive, cx) = fake.open(cx);
+        until("the setup", &drive, cx, |d| d.phase == Phase::NoVault);
+        assert!(spots("create", cx).is_empty() && spots("join", cx).is_empty());
+        // The address has the keyboard, and Enter signs in.
+        cx.simulate_input("https://drive.example");
+        cx.simulate_keystrokes("enter");
+        until("the choice", &drive, cx, |d| d.suggested().is_some());
+        assert!(spots("sign-in", cx).is_empty() && !spots("create", cx).is_empty());
+        cx.simulate_keystrokes("enter");
+        until("the form", &drive, cx, |d| d.setup == step);
+    }
+}
+
+#[gpui::test]
+fn a_new_kit_may_have_a_passphrase_and_waits_for_the_storage(cx: &mut TestAppContext) {
+    let ready = Arc::new(AtomicU32::new(0));
+    let now = ready.clone();
+    let answer = fresh(0, Arc::new(AtomicU32::new(1)));
+    let fake = Fake::start(move |r| match text(r, "op") {
+        "test-kit" if now.load(Ordering::SeqCst) == 0 => Err("not stored yet".into()),
+        _ => answer(r),
+    });
+    let (drive, cx) = fake.open(cx);
+    until("the choice", &drive, cx, |d| d.suggested() == Some(Setup::Create));
+    cx.simulate_keystrokes("enter");
+    press("protect", cx);
+    let kit = fake.paths.state.join("kit.txt");
+    drive.update_in(cx, |d, window, cx| {
+        for (f, words) in [(&d.fields.device, "desk"), (&d.fields.pass, "a long passphrase"), (&d.fields.again, "a long passphrase"), (&d.fields.kit_pass, "kit words"), (&d.fields.kit_again, "kit wordz")] {
+            f.update(cx, |f, cx| f.set(words, None, cx));
+        }
+        d.enroll(true, window, cx);
+        assert_eq!(d.fields.kit_again.read(cx).refused(), "The two passphrases differ.");
+        d.fields.kit_again.update(cx, |f, cx| f.set("kit words", None, cx));
+        d.enroll(true, window, cx);
+    });
+    let to = kit.clone();
+    cx.simulate_new_path_selection(move |_| Some(to));
+    until("the vault", &drive, cx, |d| d.runs(setup::FIRST) && d.phase == Phase::Open);
+    assert!(fake.count(|r| text(r, "op") == "create-vault" && r["kitPassphrase"] == "kit words" && r["kitOut"] == json!(kit)) == 1);
+    drive.read_with(cx, |d, cx| assert!(d.fields.kit_pass.read(cx).text().is_empty() && !d.dialogs.is_open()));
+    ready.store(1, Ordering::SeqCst);
+    pause(cx, 5500);
+    until("the proof", &drive, cx, |d| matches!(d.dialogs.open().map(|o| &o.modal), Some(Modal::Note { title, .. }) if title == "The vault is ready"));
+    assert!(fake.count(|r| text(r, "op") == "test-kit" && r["passphrase"] == "kit words") >= 1);
 }
 
 #[gpui::test]

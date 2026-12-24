@@ -1,13 +1,22 @@
 //! Small shared parts: icons, buttons, the evidence strip and wording.
 
 use gpui::{
-    App, ClickEvent, ElementId, FontWeight, Hsla, PathBuilder, Role, SharedString, Stateful,
+    App, ClickEvent, ElementId, FontWeight, Hsla, PathBuilder, Rems, Role, SharedString, Stateful,
     Window, canvas, div, point, prelude::*, px, svg,
 };
 use serde_json::Value;
 
 use crate::map;
 use crate::theme::Theme;
+
+/// The text of a window at its first size, in pixels. The root of every
+/// length: one step of [`em`].
+pub const BASE: f32 = 13.;
+
+/// A length that grows with the text: `n` pixels at the first size.
+pub fn em(n: f32) -> Rems {
+    gpui::rems(n / BASE)
+}
 
 pub fn icon_path(name: &str) -> Option<&'static str> {
     Some(match name {
@@ -45,7 +54,7 @@ pub fn icon_path(name: &str) -> Option<&'static str> {
 }
 
 pub fn icon(name: &'static str, color: Hsla) -> impl IntoElement {
-    svg().path(name).size(px(16.)).flex_none().text_color(color)
+    svg().path(name).size(em(16.)).flex_none().text_color(color)
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -80,7 +89,7 @@ pub fn icon_button(
     let label: SharedString = label.into();
     frame(t, id, label.clone(), Kind::Quiet, true, on_click)
         .tooltip(tip(label))
-        .px(px(6.))
+        .px(em(6.))
         .child(icon(name, t.text))
 }
 
@@ -107,10 +116,10 @@ pub fn frame(
         .flex_none()
         .items_center()
         .justify_center()
-        .gap(px(6.))
-        .h(px(28.))
-        .px(px(12.))
-        .rounded(px(6.))
+        .gap(em(6.))
+        .h(em(28.))
+        .px(em(12.))
+        .rounded(em(6.))
         .border_1()
         .border_color(border)
         .bg(bg)
@@ -135,9 +144,9 @@ struct Tip(SharedString);
 impl gpui::Render for Tip {
     fn render(&mut self, window: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
         let t = Theme::of(window.appearance());
-        div().pt(px(6.)).pl(px(8.)).child(
-            div().max_w(px(320.)).px(px(8.)).py(px(5.)).rounded(px(6.)).border_1().border_color(t.border).bg(t.surface).shadow_md()
-                .font_family("Inter").text_size(px(12.)).line_height(px(17.)).text_color(t.text).child(self.0.clone()),
+        div().pt(em(6.)).pl(em(8.)).child(
+            div().max_w(em(320.)).px(em(8.)).py(em(5.)).rounded(em(6.)).border_1().border_color(t.border).bg(t.surface).shadow_md()
+                .font_family("Inter").text_size(em(12.)).line_height(em(17.)).text_color(t.text).child(self.0.clone()),
         )
     }
 }
@@ -152,16 +161,16 @@ pub fn unless(d: Stateful<gpui::Div>, enabled: bool, why: &'static str) -> State
     d.when(!enabled, |d| d.aria_description(why).tooltip(tip(why)))
 }
 
-/// A choice that is on or off.
 /// A box to tick with its words beside it.
 pub fn check(
     t: Theme,
     id: &'static str,
-    label: &'static str,
+    label: impl Into<SharedString>,
     on: bool,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<gpui::Div> {
-    tick(t, id, label, on, on_click).child(label)
+    let label = label.into();
+    tick(t, id, label.clone(), on, on_click).child(div().flex_1().min_w(em(0.)).child(label))
 }
 
 /// The box alone; only assistive technology reads the label.
@@ -179,9 +188,9 @@ pub fn tick(
         .aria_toggled(if on { gpui::accesskit::Toggled::True } else { gpui::accesskit::Toggled::False })
         .flex()
         .items_center()
-        .gap(px(8.))
-        .py(px(3.))
-        .rounded(px(6.))
+        .gap(em(8.))
+        .py(em(3.))
+        .rounded(em(6.))
         .border_1()
         .border_color(gpui::transparent_black())
         .tab_index(0)
@@ -194,8 +203,8 @@ pub fn tick(
                 .flex_none()
                 .items_center()
                 .justify_center()
-                .size(px(16.))
-                .rounded(px(4.))
+                .size(em(16.))
+                .rounded(em(4.))
                 .border_1()
                 .border_color(if on { t.accent } else { t.text_2 })
                 .when(on, |d| d.bg(t.accent).child(icon("check", t.on_accent))),
@@ -254,9 +263,9 @@ pub fn glyph(t: Theme, index: usize, mark: Mark, full: bool, side: f32) -> impl 
     canvas(
         |_, _, _| (),
         move |bounds, _, window, _| {
-            let k = side / 12.;
+            let k = f32::from(bounds.size.width) / 12.;
             let at = |x: f32, y: f32| bounds.origin + point(px(x * k), px(y * k));
-            let mut path = if solid { PathBuilder::fill() } else { PathBuilder::stroke(px(1.2)) };
+            let mut path = if solid { PathBuilder::fill() } else { PathBuilder::stroke(px(k.max(1.) * 1.2)) };
             if index == 1 {
                 let r = point(px(5. * k), px(5. * k));
                 path.move_to(at(1., 6.));
@@ -273,12 +282,12 @@ pub fn glyph(t: Theme, index: usize, mark: Mark, full: bool, side: f32) -> impl 
             }
         },
     )
-    .size(px(side))
+    .size(em(side))
     .flex_none()
 }
 
 pub fn strip(t: Theme, flags: &[Flag], full: bool) -> impl IntoElement {
-    div().flex().items_center().gap(px(3.)).children(
+    div().flex().items_center().gap(em(3.)).children(
         flags
             .iter()
             .enumerate()
@@ -326,7 +335,9 @@ pub fn time(seconds: i64) -> String {
 pub fn ago(seconds: i64) -> String {
     let d = chrono::Local::now().timestamp() - seconds;
     match d {
-        i64::MIN..=-60 => format!("in {} min", -d / 60),
+        i64::MIN..=-86400 => format!("in {}", plural((-d / 86400) as usize, "day")),
+        -86399..=-3600 => format!("in {} h", -d / 3600),
+        -3599..=-60 => format!("in {} min", -d / 60),
         -59..60 => "just now".into(),
         60..3600 => format!("{} min ago", d / 60),
         3600..86400 => format!("{} h ago", d / 3600),
@@ -340,6 +351,11 @@ pub fn when(seconds: i64) -> String {
 
 pub fn plural(n: usize, one: &str) -> String {
     if n == 1 { format!("1 {one}") } else { format!("{n} {one}s") }
+}
+
+/// "1 file is" or "3 files are".
+pub fn are(n: usize, one: &str) -> String {
+    format!("{} {}", plural(n, one), if n == 1 { "is" } else { "are" })
 }
 
 pub fn text<'a>(v: &'a Value, key: &str) -> &'a str {
@@ -356,4 +372,17 @@ pub fn sentence(s: &str) -> String {
     });
     let mut c = s.chars();
     c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_time_to_come_is_told_in_its_own_unit() {
+        let now = chrono::Local::now().timestamp() + 30;
+        assert_eq!(ago(now + 5 * 60), "in 5 min");
+        assert_eq!(ago(now + 7 * 3600), "in 7 h");
+        assert_eq!(ago(now + 5 * 86400), "in 5 days");
+    }
 }

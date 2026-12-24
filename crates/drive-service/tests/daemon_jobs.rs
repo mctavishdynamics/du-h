@@ -118,6 +118,21 @@ fn a_blocked_job_goes_on_at_another_place() {
     // Five parts in all: none went twice.
     assert_eq!(desk.job(up)["segmentsSent"], 5, "{sent} before");
 
+    // One whose name is taken meanwhile stays beside it.
+    desk.ok(&["mkdir", "/Two"]);
+    desk.ok(&["limit", "--upload", "1500k"]);
+    let up = desk.ok(&["upload", &f, "/Two", "--on-collision", "keep-both"])["job"].clone();
+    let up = up.as_i64().unwrap();
+    desk.wait(up, "transferring");
+    desk.ok(&["mkdir", "/Two/long.bin"]);
+    desk.ok(&["limit", "--upload", "none"]);
+    desk.wait(up, "blocked");
+    let r = desk
+        .call(json!({"op": "redirect", "job": up, "keepBoth": true}))
+        .unwrap();
+    assert_eq!(r["name"], "long (2).bin", "{r}");
+    desk.wait(up, "complete");
+
     // A download whose name is taken meanwhile, to another folder.
     let (one, two) = (desk.folder("one"), desk.folder("two"));
     desk.ok(&["limit", "--download", "1500k"]);

@@ -172,15 +172,23 @@ fn form(fields: &[(&str, &str)]) -> String {
 }
 
 fn fetch(http: &Native, url: &str, body: Option<&str>) -> Result<Value, Refusal> {
+    let form = "application/x-www-form-urlencoded".to_string();
+    let head = [("content-type", form)];
+    let head: &[(&str, String)] = if body.is_some() { &head } else { &[] };
+    send(http, url, head, body)
+}
+
+fn send(
+    http: &Native,
+    url: &str,
+    headers: &[(&str, String)],
+    body: Option<&str>,
+) -> Result<Value, Refusal> {
     private_address(url)?;
-    let head = [(
-        "content-type",
-        "application/x-www-form-urlencoded".to_string(),
-    )];
     let r = http.send(&Request {
         method: if body.is_some() { "POST" } else { "GET" },
         url,
-        headers: if body.is_some() { &head } else { &[] },
+        headers,
         body: body.unwrap_or("").as_bytes(),
         limit: 1 << 20,
     })?;
@@ -361,6 +369,24 @@ impl Daemon {
             "service": kept.map(|k| k.service),
             "waiting": s.waiting, "error": s.error,
         })
+    }
+
+    /// What the service of the account session says of itself: the build it
+    /// runs, and how many vaults the account has. An older service says
+    /// neither, and then both are absent.
+    pub fn service_info(&self) -> Result<Value, String> {
+        let s = self.kept_session().ok_or("nobody is signed in")?;
+        let token = std::fs::read_to_string(token_file(&self.paths)).map_err(|e| e.to_string())?;
+        let answer = send(
+            &Native::default(),
+            &format!("{}/v1/protocol", s.service),
+            &[("authorization", format!("Bearer {}", token.trim()))],
+            None,
+        )
+        .map_err(|e| format!("the service does not answer: {e}"))?;
+        Ok(json!({
+            "service": s.service, "build": answer["service"], "vaults": answer["vaults"],
+        }))
     }
 
     /// Removes the account session from this computer, and ends it at the

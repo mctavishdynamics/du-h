@@ -12,10 +12,12 @@ The local interface through which the desktop GUI and the CLI control the per-us
 ## Operations
 
 - Status, lock, unlock and the evidence of a vault.
+- Which build the service of the account runs, and how many vaults the account has there.
 - Browse decrypted folders, search the local index and read previews.
-- Queue uploads of files and whole folders, with the choice for names that are taken, and downloads, pause, resume, cancel, set priority and bandwidth limits, pause all, and take ended jobs off the list.
+- Queue uploads of files and whole folders, with the choice for names that are taken. A window can have only the taken names back, each with the size and time of both sides, while the others go; it can ask how much is found so far, and stop before anything is queued.
+- Downloads, pause, resume, cancel, set priority and bandwidth limits, pause all, and take ended jobs off the list.
 - Start an upload again whose source changed, as a new job.
-- Give a job that waits for the person another folder or name. It goes on with the parts that are transferred already.
+- Give a job that waits for the person another folder or name. It goes on with the parts that are transferred already. For a taken name the client may ask for a new version, or to keep both, and the daemon then finds the free name.
 - Download one version, open a private copy of a file with its program, and check every byte of a file without keeping it. The outcome of the last check of each version is kept with its time.
 - An upload from a window names its folder by identifier, so that it goes to the folder that was on screen, wherever the person is by then. The command line names a path.
 - Subscribe to job and state events.
@@ -23,10 +25,12 @@ The local interface through which the desktop GUI and the CLI control the per-us
 
 ## Rules
 
+- An upload that needs more than the vault has free is refused as a whole, before anything is sent.
 - Every message carries a protocol version; a GUI and a daemon of different versions agree on one or show that an update is needed.
 - The daemon answers every request from its journal state; a closed GUI loses nothing.
 - The list of jobs holds every job that has not ended and the last ones that ended; older ones are asked for in pages. A client that names the state that it has seen gets a short answer when nothing changed.
 - Only one daemon runs for a state folder. A second one ends before it touches anything.
+- A client waits ten seconds for the state and a minute for a reading. What changes something or reads whole files has no limit. A daemon that does not answer in time is said to hang. A client can end it and start another, which goes on from the journal.
 - A daemon with a broken state ends itself, so that the next one goes on from the journal. It never stays without answers.
 - The private copies of opened files are readable by the user only. They are removed on lock and at the start.
 - Plaintext crosses the socket only to processes of the same user. A preview crosses it in memory and is never written to disk for a window.
