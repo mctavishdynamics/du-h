@@ -35,6 +35,8 @@ pub fn finding_of(kind: ErrorKind) -> Finding {
         ErrorKind::Missing => Finding::MissingObjects,
         ErrorKind::Authentication | ErrorKind::Malformed => Finding::DamagedCiphertext,
         ErrorKind::Invalid => Finding::ConflictingHistories,
+        // The grants say so, with a history that verifies.
+        ErrorKind::Removed => Finding::InsufficientAccess,
     }
 }
 

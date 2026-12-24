@@ -10,7 +10,9 @@ from ../interface/TrashView import TrashView
 from ../interface/VersionHistory import VersionHistory
 from ../trust/AccessControl import AccessControl
 from ../trust/EndpointTrust import EndpointTrust
+from ./BrowserCore import BrowserCore
 from ./BrowserLimits import BrowserLimits
+from ./BrowserLoader import BrowserLoader
 
 export anchor WebApp:
     description:
@@ -31,12 +33,13 @@ export anchor WebApp:
     help:
         A Help link in the sidebar, and on every page before the vault opens,
         leads to the guide for the owner in a tab of its own. That page is made
-        from the guide in the repository at the build. It has no script, needs no
-        sign-in, and has the look of @{Theme}.
+        from the guide in the repository at the build. It has no script, needs
+        no sign-in, and has the look of @{Theme}.
     rules:
         - The program files are served compressed. Files whose name holds their
             digest are kept by the browser for good; the page itself is always
-            asked for again.
+            asked for again. An address that names no file gives the page, but a
+            download that the server lacks is an error.
         - No background request blocks the core: the refresh first asks for the
             head beside it, and only a changed head makes the core read and
             verify the new revisions.
@@ -47,10 +50,11 @@ export anchor WebApp:
             request that moves data ends only after a minute of silence, and
             then runs again. A slow part of a download or a playback keeps its
             reader waiting for as long as it moves.
-        - Small files that are ready at nearly the same time are published in one
-            signed revision; a name that is taken leaves out its own file only.
-        - The page can be installed on a phone or a computer. It keeps no program
-            files for use without the service.
+        - Small files that are ready at nearly the same time are published in
+            one signed revision; a name that is taken leaves out its own file
+            only.
+        - The page can be installed on a phone or a computer. It keeps no
+            program files for use without the service.
         - While uploads run, the page reads the open folder again at most once a
             second, and everything else every ten.
         - Cryptography and media work run in dedicated workers, off the main
@@ -65,7 +69,21 @@ export anchor WebApp:
             the service reports and which device confirmed it.
         - The service signs the browser in at the identity provider and keeps
             the session of @{AccessControl} in the cookie. The page never
-            receives a token of the account.
+            receives a token of the account. A sign-in that fails returns to the
+            page with its reason, which the page shows once and then clears from
+            the address.
+        - The page asks the service for the head again every half minute while
+            it is visible, when it becomes visible again and when the network
+            returns.
+        - On first launch the page proposes a name for this device, taken from
+            its own browser and operating system.
+        - A browser whose removal the signed history proves deletes its keys,
+            the kept vault, the previews and the notes of its uploads at once,
+            and says that an owner device removed it. A refusal of the service
+            without that proof deletes nothing. A tab that keeps nothing only
+            locks.
         - Delivery follows @{EndpointTrust}.
         - Its limits are those of @{BrowserLimits}.
+        - The page reaches the core only through @{BrowserCore}, which
+            @{BrowserLoader} loads into a dedicated worker.
         - The layout responds from phone width to large screens.

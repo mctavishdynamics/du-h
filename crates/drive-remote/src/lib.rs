@@ -431,6 +431,11 @@ impl RemoteStore {
                     )
                 })
                 .map_err(Failure::into_error)?;
+            if let Some(at) = page.revoked_at {
+                return Err(ArchiveError::auth(format!(
+                    "the service refused: grantDenied: revision {at} removed this device from the vault"
+                )));
+            }
             if let Some(last) = expected.take() {
                 match page.revisions.first() {
                     Some(r) if (r.number, Digest::of(&r.bytes)) == last => {}
@@ -1385,6 +1390,49 @@ impl RemoteStore {
     pub fn source_of(&self, vault: Id) -> Result<Box<dyn Source>> {
         Ok(Box::new(self.fetch(vault)?))
     }
+
+    /// The bootstrap and the signed revisions alone, without manifests. The
+    /// service also gives them to a device that it refuses as removed, up to
+    /// the revision that removed it. Only a verified history that holds that
+    /// revision proves the removal; the word of the service never does.
+    pub fn history_of(&self, vault: Id) -> Result<Box<dyn Source>> {
+        let mut news = News::default();
+        let mut from = Some(1);
+        while let Some(n) = from {
+            let page: wire::RevisionsPage = self
+                .retrying(|| {
+                    self.send(
+                        "GET",
+                        &Self::path(&format!("/vaults/{vault}/revisions?from={n}&limit=500")),
+                        &[],
+                    )
+                })
+                .map_err(Failure::into_error)?;
+            for r in page.abandoned.into_iter().chain(page.revisions) {
+                news.objects.push((r.key, Arc::new(r.bytes)));
+            }
+            from = page.next;
+        }
+        let req = wire::RecordsRequest {
+            bootstrap: true,
+            manifests: Vec::new(),
+        };
+        let records: wire::Records = self
+            .retrying(|| {
+                self.json(
+                    "POST",
+                    &Self::path(&format!("/vaults/{vault}/records")),
+                    &req,
+                )
+            })
+            .map_err(Failure::into_error)?;
+        if let Some(b) = records.bootstrap {
+            news.objects.push((b.key, Arc::new(b.bytes)));
+        }
+        let seen = Arc::new(Seen::new(vault));
+        seen.records().add(news);
+        Ok(Box::new(self.source_on(seen)))
+    }
 }
 
 /// A store for one vault, which the session of the client core opens.
@@ -1451,6 +1499,9 @@ impl Store for VaultStore {
     }
     fn source(&self) -> Result<Box<dyn Source>> {
         self.remote.source_of(self.vault)
+    }
+    fn history(&self, vault: Id) -> Result<Option<Box<dyn Source>>> {
+        self.remote.history_of(vault).map(Some)
     }
     fn kind(&self) -> &str {
         self.remote.kind()

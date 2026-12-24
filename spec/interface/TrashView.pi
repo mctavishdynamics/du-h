@@ -16,10 +16,11 @@ export anchor TrashView extends Surface:
             confirmation. A purge takes the item only as the confirmation showed
             it. When it was restored meanwhile, also on another device, nothing
             is purged and the view says so.
-        - When the folder that held an item is gone, the desktop says so and
-            offers the top of the vault; when the name is taken there, it offers
-            to keep both, as @{CollisionDialog} describes. Nothing goes to
-            another folder without that choice.
+        - When the folder that held an item is gone, a restore moves nothing by
+            itself. The view says so and offers the top of the vault, in the
+            browser also another folder, and only the items without their folder
+            go there. When the name is taken, it offers to keep both, as
+            @{CollisionDialog} describes.
         - Both for several selected items, and Empty trash, each as one signed
             revision with one confirmation that says count and size.
         - A cleanup that the owner starts first lists what it purges and how

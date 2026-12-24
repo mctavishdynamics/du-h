@@ -7,7 +7,7 @@ import { createSignal, For, Show } from "solid-js";
 import type { Collision, Entry, Facts } from "../core/types";
 import { Dialog } from "./parts";
 import {
-  attempt, changed, core, enqueue, leaving, made as saved, onLock, say, setGathering, setLeaving, temporary, tooMuch, vault, fail, type Gathering, type Incoming,
+  attempt, changed, core, enqueue, leaving, made as saved, onLock, say, setGathering, setLeaving, temporary, tooMuch, vault, fail, type Gathering, type Incoming, type Upload,
 } from "./store";
 import { plain, plural, size, time } from "./format";
 
@@ -25,7 +25,7 @@ type Answer = "skip" | Collision;
 interface Clash {
   name: string;
   state: "identical" | "similar";
-  existing: { id: string; name: string; kind: string };
+  existing: { id: string; name: string; kind: string; version?: string | null };
   /** The file that comes in, or what is known of the item that moves. */
   incoming: { size?: number; lastModified?: number };
   known?: Facts;
@@ -78,7 +78,8 @@ export async function settleMove(list: Entry[], to: string): Promise<{ ids: stri
   const mine = era;
   const ids: string[] = [];
   const keepBoth: string[] = [];
-  const { names } = await core.call("preflight", { id: to, names: list.map((e) => e.name) });
+  // Each item is a source of its own: two that look alike are a collision.
+  const { names } = await core.call("preflight", { id: to, names: list.map((e) => e.name), sources: list.map((e) => e.id) });
   const taken = list.map((e, i) => ({ e, n: names[i] })).filter(({ n, e }) => n.state === "duplicate" || (n.existing && n.existing.id !== e.id));
   const files = [...taken.flatMap(({ n, e }) => [n.existing, e])].filter((x) => x?.kind === "file").map((x) => x.id);
   const facts: Record<string, Facts> = files.length ? await core.call("facts", { ids: files }).catch(() => ({})) : {};
@@ -229,17 +230,17 @@ async function gather(into: string, read: (go: () => void) => Promise<Chosen>) {
       }
       const { names } = await core.call("preflight", { id: target, names: group.map((g) => g.file.name) });
       go();
-      const ready: Incoming[] = [];
+      const ready: Upload[] = [];
       names.forEach((n: any, i: number) => {
         const f = group[i];
         const full = [...f.path, n.name].join("/");
-        if (n.state === "ok") ready.push(f);
+        if (n.state === "ok") ready.push({ ...f, target, collision: "ask", seen: n.alike && { alike: n.alike } });
         else if (n.state === "invalid") refused.invalid.push({ name: full, reason: n.reason });
         else if (n.state === "duplicate") refused.duplicates.push(full);
         else clashes.push({ f, target, clash: { ...n, incoming: f.file } });
       });
       // A file whose name is free waits for no question about another.
-      enqueue(ready.map((f) => ({ ...f, target, collision: "ask" })), batch);
+      enqueue(ready, batch);
       queued += ready.length;
     }
     // What the vault has already, by size and time, is no question.
@@ -266,7 +267,7 @@ async function gather(into: string, read: (go: () => void) => Promise<Chosen>) {
       }
       if (c === "skip") skipped.push(x.f.file.name);
       else {
-        enqueue([{ ...x.f, target: x.target, collision: c }], batch);
+        enqueue([{ ...x.f, target: x.target, collision: c, seen: { expects: x.clash.existing.version ?? undefined } }], batch);
         queued++;
       }
     }

@@ -28,6 +28,13 @@ fn call(req: Value) -> Value {
         .0
 }
 
+/// The kind of the error that a request ends with.
+fn kind_of(req: Value) -> String {
+    let (text, _) = drive_web::call_with(&req.to_string(), &[], clock);
+    let v: Value = serde_json::from_str(&text).unwrap();
+    v["error"]["kind"].as_str().unwrap_or_default().to_string()
+}
+
 /// Sends a request that the module signed, as the page does.
 fn send(signed: &Value, body: &[u8]) -> Vec<u8> {
     let method = signed["method"].as_str().unwrap();
@@ -225,7 +232,7 @@ fn a_browser_uses_a_vault_behind_the_service() {
 
     // Collisions: preflight names them, and each choice does what it says.
     let pre = call(
-        json!({"op": "preflight", "id": docs, "names": ["big.bin", "BIG.bin", "new.txt", "a/b", ""]}),
+        json!({"op": "preflight", "id": docs, "names": ["big.bin", "BIG.bin", "new.txt", "New.txt", "new.txt", "a/b", ""]}),
     );
     let states: Vec<&str> = pre["names"]
         .as_array()
@@ -235,8 +242,26 @@ fn a_browser_uses_a_vault_behind_the_service() {
         .collect();
     assert_eq!(
         states,
-        ["identical", "duplicate", "ok", "invalid", "invalid"]
+        [
+            "identical",
+            "similar",
+            "ok",
+            "ok",
+            "duplicate",
+            "invalid",
+            "invalid"
+        ]
     );
+    assert_eq!(pre["names"][2]["alike"], json!(["New.txt"]));
+    assert_eq!(
+        pre["names"][0]["existing"]["version"],
+        folder["entries"][0]["version"]
+    );
+    // From two source folders, the same two are a duplicate.
+    let pre = call(
+        json!({"op": "preflight", "id": docs, "names": ["new.txt", "New.txt"], "sources": ["a", "b"]}),
+    );
+    assert_eq!(pre["names"][1]["state"], "duplicate");
     assert!(upload(&docs, "big.bin", b"second", "ask")
         .unwrap_err()
         .contains("name collision"));
@@ -354,14 +379,18 @@ fn a_browser_uses_a_vault_behind_the_service() {
         let own = call(json!({"op": "devices"}));
         assert_eq!(own["devices"].as_array().unwrap().len(), 1);
         assert_eq!(own["devices"][0]["capabilities"], "read,contribute,derive");
+        let state = call(json!({"op": "sealState", "passphrase": "unlock", "workFactor": 10}))
+            ["state"]
+            .clone();
         // It never purges or approves.
         let id = call(json!({"op": "folder"}))["entries"][1]["id"].clone();
         assert!(try_call(json!({"op": "purgeItem", "id": id}), &[]).is_err());
         wait.recv().unwrap();
-        assert!(
-            try_call(json!({"op": "refresh"}), &[]).is_err(),
-            "a revoked browser reads on"
-        );
+        // It learns from the signed history that it was removed, here and
+        // when it opens what it kept.
+        assert_eq!(kind_of(json!({"op": "refresh"})), "removed");
+        let again = json!({"op": "openVault", "state": state, "passphrase": "unlock"});
+        assert_eq!(kind_of(again), "removed");
     });
     let code = rx.recv().unwrap();
     let asks = call(json!({"op": "pairings"}));
@@ -976,4 +1005,209 @@ fn many_changes_are_one_revision_and_a_cleanup_frees_the_storage() {
     );
     let r = at(json!({"op": "planCleanup"}));
     assert_eq!(r["ok"]["expired"], 1, "{r}");
+}
+
+/// What the owner saw before an upload began holds when it ends.
+#[test]
+fn an_upload_goes_only_where_the_owner_agreed() {
+    let Some(w) = World::new() else {
+        skip("DRIVE_TEST_DATABASE_URL is not set");
+        return;
+    };
+    call(json!({"op": "connect", "base": w.service.url, "token": w.idp.token("owner")}));
+    call(json!({"op": "createVault", "label": "one"}));
+    let root = call(json!({"op": "vault"}))["root"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // Names of one source folder that only look alike come together, each
+    // as it is; without the word of the preflight they collide.
+    let pre = call(json!({"op": "preflight", "id": root, "names": ["Plan.txt", "plan.txt"]}));
+    let group: Vec<Value> = pre["names"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| {
+            assert_eq!(n["state"], "ok");
+            let name = n["name"].as_str().unwrap();
+            json!({"upload": sent(&root, name, name.as_bytes()), "alike": n["alike"]})
+        })
+        .collect();
+    let done = call(json!({"op": "uploadFinishMany", "uploads": group}))["uploads"].clone();
+    for (d, text) in done
+        .as_array()
+        .unwrap()
+        .iter()
+        .zip(["Plan.txt", "plan.txt"])
+    {
+        assert_eq!(read(d["ok"]["id"].as_str().unwrap(), None), text.as_bytes());
+    }
+    assert!(upload(&root, "PLAN.txt", b"another plan", "ask")
+        .unwrap_err()
+        .contains("name collision"));
+    // So do folders, and again when they are there already.
+    let paths = json!([["Src"], ["src"], ["src", "In"], ["src", "in"]]);
+    let made = call(json!({"op": "newFolders", "id": root, "paths": paths}))["folders"].clone();
+    assert!(
+        made.as_array().unwrap().iter().all(|f| f["id"].is_string()),
+        "{made}"
+    );
+    assert_ne!(made[0], made[1]);
+    let again = call(json!({"op": "newFolders", "id": root, "paths": paths}))["folders"].clone();
+    assert_eq!(again, made);
+    let other = call(json!({"op": "newFolders", "id": root, "paths": [["SRC"]]}));
+    assert!(
+        other["folders"][0]["reason"].is_string(),
+        "a folder of another source"
+    );
+
+    // A new version goes on the version that the owner saw, and on no other.
+    let file = done[0]["ok"]["id"].as_str().unwrap().to_string();
+    let saw = done[0]["ok"]["version"].clone();
+    upload(&root, "Plan.txt", b"made meanwhile", "newVersion").unwrap();
+    let late = sent(&root, "Plan.txt", b"late");
+    let finish = |expects: &Value| {
+        try_call(
+            json!({"op": "uploadFinish", "upload": late, "collision": "newVersion", "expects": expects}),
+            &[],
+        )
+    };
+    let e = finish(&saw).unwrap_err();
+    assert!(e.starts_with("name collision"), "{e}");
+    assert_eq!(read(&file, None), b"made meanwhile");
+    // Asked again, the owner agrees to what is there now.
+    let now = call(json!({"op": "preflight", "id": root, "names": ["Plan.txt"]}));
+    finish(&now["names"][0]["existing"]["version"]).unwrap();
+    assert_eq!(read(&file, None), b"late");
+}
+
+#[test]
+fn a_restore_never_picks_a_folder_by_itself_and_a_purge_takes_the_previews() {
+    let Some(w) = World::new() else {
+        skip("DRIVE_TEST_DATABASE_URL is not set");
+        return;
+    };
+    call(json!({"op": "connect", "base": w.service.url, "token": w.idp.token("owner")}));
+    call(json!({"op": "createVault", "label": "one"}));
+    let root = call(json!({"op": "vault"}))["root"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let folder = |at: &str, name: &str| {
+        let made = call(json!({"op": "newFolder", "id": at, "name": name}));
+        made["id"].as_str().unwrap().to_string()
+    };
+    let (gone, kept, to) = (
+        folder(&root, "Gone"),
+        folder(&root, "Kept"),
+        folder(&root, "To"),
+    );
+    let deep = folder(&gone, "Deep");
+    let file = |at: &str, name: &str| {
+        let done = upload(at, name, name.as_bytes(), "ask").unwrap();
+        done["id"].as_str().unwrap().to_string()
+    };
+    let (a, b, c) = (
+        file(&deep, "a.txt"),
+        file(&kept, "b.txt"),
+        file(&deep, "c.txt"),
+    );
+    for id in [&a, &b, &c, &gone] {
+        call(json!({"op": "trashItem", "id": id}));
+    }
+    // The folder is gone: an error of its own, and nothing moved.
+    let before = head();
+    let e = try_call(json!({"op": "untrashItem", "ids": [a, b]}), &[]).unwrap_err();
+    assert!(e.starts_with("folder gone: "), "{e}");
+    assert_eq!(head(), before);
+    // Only what lost its folder goes into the chosen one.
+    call(json!({"op": "untrashItem", "ids": [a, b], "folder": to, "onlyGone": true}));
+    assert_eq!(head(), before + 1);
+    let inside = |id: &str| names(&call(json!({"op": "folder", "id": id})));
+    assert_eq!(
+        (inside(&to), inside(&kept)),
+        (vec!["a.txt".into()], vec!["b.txt".into()])
+    );
+    // A folder that comes back in the same change is not gone, however deep.
+    call(json!({"op": "untrashItem", "ids": [c, gone]}));
+    assert_eq!(inside(&deep), ["c.txt"]);
+    // A chosen folder takes it also when its own is there.
+    call(json!({"op": "trashItem", "id": c}));
+    call(json!({"op": "untrashItem", "id": c, "folder": to}));
+    assert_eq!(inside(&to), ["a.txt", "c.txt"]);
+    call(json!({"op": "trashItem", "id": b}));
+    call(json!({"op": "trashItem", "id": to}));
+    assert!(try_call(json!({"op": "untrashItem", "id": b, "folder": to}), &[]).is_err());
+
+    // The previews of a purged file go with it, and a service that cannot
+    // drop them does not stop the purge.
+    let previews = || query(&w, "SELECT count(*) FROM sidecars");
+    let pictures = ["one.png", "two.png"].map(|name| {
+        let id = file(&root, name);
+        let items = ["placeholder", "thumbnail", "preview"].map(|r| {
+            json!({"role": r, "length": 1, "width": 8, "height": 8, "contentType": "image/webp"})
+        });
+        try_call(
+            json!({"op": "publishPreviews", "id": id, "items": items}),
+            b"abc",
+        )
+        .unwrap();
+        call(json!({"op": "trashItem", "id": id}));
+        id
+    });
+    assert_eq!(previews(), "6");
+    call(json!({"op": "purgeItem", "id": pictures[0]}));
+    assert_eq!(previews(), "3");
+    w.sql("ALTER TABLE sidecars RENAME TO aside");
+    call(json!({"op": "purgeItem", "id": pictures[1]}));
+    w.sql("ALTER TABLE aside RENAME TO sidecars");
+    assert_eq!(previews(), "3");
+}
+
+/// What a browser keeps for itself opens after the keys of the vault
+/// changed, and so does what an earlier version sealed for the vault.
+#[test]
+fn what_a_browser_keeps_is_for_itself_alone() {
+    use drive_archive::crypto;
+    let Some(w) = World::new() else {
+        skip("DRIVE_TEST_DATABASE_URL is not set");
+        return;
+    };
+    let connect = json!({"op": "connect", "base": w.service.url, "token": w.idp.token("owner")});
+    call(connect.clone());
+    call(json!({"op": "createVault", "label": "one"}));
+    let root = call(json!({"op": "vault"}))["root"].clone();
+    let sealed = call(json!({"op": "sealState", "passphrase": "unlock", "workFactor": 10}));
+    let state = base64::engine::general_purpose::STANDARD
+        .decode(sealed["state"].as_str().unwrap())
+        .unwrap();
+    let keys = drive_client::state::DeviceState::unseal(&state, "unlock".to_string().into())
+        .unwrap()
+        .keys()
+        .unwrap();
+    let u =
+        call(json!({"op": "uploadStart", "id": root, "name": "a.txt", "size": 5, "mtimeMs": 0}));
+    let saved = seal_and_send(u["upload"].as_str().unwrap(), 0, b"first");
+    // Every device of the vault has this key.
+    assert!(crypto::open(&saved, &[&keys.catalog], 1 << 20).is_err());
+    let plain = crypto::open(&saved, &[&keys.device_unwrap], 1 << 20).unwrap();
+    let old = crypto::seal(&plain, &[&keys.catalog.recipient()]);
+
+    // A device joins and is removed, which changes the keys.
+    let other = Page::new();
+    other.call(connect);
+    let asked = other.call(json!({"op": "pair", "label": "two"}));
+    call(
+        json!({"op": "approvePairing", "request": asked["request"], "label": "two", "code": asked["fingerprint"]}),
+    );
+    assert_eq!(other.call(json!({"op": "pairStatus"}))["state"], "paired");
+    let device = other.call(json!({"op": "status"}))["deviceId"].clone();
+    call(json!({"op": "prepareKeys"}));
+    call(json!({"op": "revokeDevice", "device": device}));
+    other.close();
+    for kept in [saved, old] {
+        let r = try_call(json!({"op": "uploadResume"}), &kept).unwrap().0;
+        assert_eq!(r["confirmed"], json!([true]));
+    }
 }
