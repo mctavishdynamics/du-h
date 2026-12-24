@@ -262,6 +262,7 @@ fn handle(daemon: &Arc<Daemon>, req: &Value, token: &str) -> Value {
             "gc-plan" => daemon.gc_plan(req["expireTrash"].as_bool().unwrap_or(false)),
             "gc-list" => daemon.gc_list(),
             "gc-cancel" => daemon.gc_cancel(text(req, "plan")?),
+            "send-keys" => daemon.send_keys(),
             "revoke" => daemon.revoke(text(req, "device")?),
             "access-add" => daemon.access_add(
                 text(req, "name")?,

@@ -853,3 +853,48 @@ fn an_expired_owner_request_leaves_the_device_enrolled() {
     assert!(e.message.contains("did not say"), "{e}");
     assert_eq!(held(&owner), [given, caps::ALL]);
 }
+
+/// A restored database lacks the keys that a removal sent out. The owner
+/// device sends them again when it opens the vault.
+#[test]
+fn an_owner_device_sends_lost_keys_again() {
+    let Some(w) = World::new() else {
+        skip("DRIVE_TEST_DATABASE_URL is not set");
+        return;
+    };
+    let desk = Desk::new(&w);
+    let mut s = desk.session(&w);
+    let vault = s.state.vault();
+    let given = caps::READ | caps::CONTRIBUTE;
+    let (gone, _) = join(&w, &mut s, vault, given, None);
+    let (_, waits) = join(&w, &mut s, vault, given, None);
+    s.reload().unwrap();
+    s.revoke_device(gone.device_id).unwrap();
+    // The daemon has the new keys before they get lost.
+    desk.ok(&["mkdir", "/after"]);
+    for by_hand in [false, true] {
+        w.sql("DELETE FROM device_envelopes");
+        let store = VaultStore {
+            remote: device_store(&w, &waits),
+            vault,
+        };
+        let e = Session::open(Arc::new(store), waits.state.clone(), clock);
+        let e = e.err().expect("no keys");
+        assert!(e.message.contains("sends them again"), "{e}");
+        if by_hand {
+            assert_eq!(desk.ok(&["send-keys"])["sent"], 2);
+        } else {
+            desk.ok(&["lock"]);
+            desk.unlock();
+            let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            while query(&w, "SELECT count(*) FROM device_envelopes") == "0" {
+                assert!(std::time::Instant::now() < end, "nothing was sent");
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+        }
+        let again = owner_again(&w, &waits);
+        assert!(again.catalog.lookup("/after").is_some());
+        let left = device_store(&w, &s).devices(vault).unwrap();
+        assert!(left.iter().all(|d| !d.lacks_keys));
+    }
+}

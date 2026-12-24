@@ -1157,6 +1157,23 @@ pub fn deliver_approval(
     Err(error)
 }
 
+/// Sends the keys of the vault again when the service lacks those of a
+/// device, as after a restore of an older database. Only an owner device
+/// does it; the result is whether there was a need.
+pub fn send_missing_keys(s: &Session, remote: &RemoteStore) -> Result<bool> {
+    // The first epoch has no keys beside those of the approvals.
+    if s.keys.owner.is_none() || s.state.access_epoch <= 1 || s.stopped.is_some() {
+        return Ok(false);
+    }
+    let own = s.state.device_id.clone();
+    let devices = remote.devices(s.state.vault())?;
+    if !devices.iter().any(|d| d.lacks_keys && d.device_id != own) {
+        return Ok(false);
+    }
+    s.send_keys()?;
+    Ok(true)
+}
+
 fn closed(state: &str) -> ArchiveError {
     ArchiveError::invalid(match state {
         "expired" => "the request expired; start again on the new device",

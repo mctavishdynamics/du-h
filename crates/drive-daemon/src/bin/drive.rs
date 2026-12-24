@@ -211,6 +211,9 @@ enum Command {
     Reject { request: String },
     /// List the devices of the vault.
     Devices,
+    /// On an owner device: send the keys of the vault to every device again,
+    /// for one that says that it did not receive them.
+    SendKeys,
     /// On an owner device: revoke a device.
     Revoke { device: String },
     /// Write a derivative of a file's current version, such as its
@@ -893,6 +896,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             &paths,
             json!({"op": "tree", "change": "untrash", "path": path}),
         )?),
+        Command::SendKeys => out(ipc::call(&paths, json!({"op": "send-keys"}))?),
         Command::Revoke { device } => out(ipc::call(
             &paths,
             json!({"op": "revoke", "device": device}),

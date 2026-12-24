@@ -402,6 +402,10 @@ pub struct DeviceInfo {
     #[serde(with = "b64")]
     pub label: Vec<u8>,
     pub last_seen: Option<u64>,
+    /// The service has no keys of the present access epoch for this device.
+    /// An owner device sends them again.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub lacks_keys: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

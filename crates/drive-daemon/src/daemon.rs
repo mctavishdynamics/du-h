@@ -1293,6 +1293,14 @@ impl Daemon {
         })
     }
 
+    /// Sends the keys of the vault to every current device again.
+    pub fn send_keys(&self) -> Result<Value, String> {
+        self.owner_session(|s, _| {
+            let n = s.send_keys().map_err(|e| e.message)?;
+            Ok(json!({ "sent": n }))
+        })
+    }
+
     /// The jobs that go on and the last ones that ended: at most `ended`,
     /// with a smaller number than `before` for a look further back. With the
     /// `change` of an earlier answer as `since`, an answer without news is

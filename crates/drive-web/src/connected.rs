@@ -97,6 +97,10 @@ pub fn open_session(c: &Connection, state: DeviceState, clock: Clock) -> Result<
     let source = drive_client::Store::source(&store)?;
     let mut s = Session::open_on(Arc::new(store), source, state, clock, None)?;
     s.segment_bytes = SEGMENT_BYTES;
+    // Another device may wait for its keys. A failure here keeps nobody out;
+    // the next page tries it again.
+    let remote = c.device_remote(s.state.device(), &*state_seed(&s.state)?);
+    let _ = drive_remote::send_missing_keys(&s, &remote);
     Ok(s)
 }
 

@@ -214,6 +214,15 @@ impl Daemon {
         let mut s = Session::open_on(store, source, state, clock, before.as_deref())?;
         s.segment_bytes = self.segment_bytes;
         s.save = Some(self.save_state());
+        if before.is_none() {
+            // Another device may wait for its keys. The next unlock tries it
+            // again when it fails.
+            if let Ok(remote) = self.remote_in(era) {
+                if let Err(e) = drive_remote::send_missing_keys(&s, &remote) {
+                    eprintln!("the keys of another device were not sent: {e}");
+                }
+            }
+        }
         Ok(s)
     }
 
