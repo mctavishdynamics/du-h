@@ -22,6 +22,7 @@ export anchor VaultMount:
         - The mount serves only while the vault is unlocked. A lock, the removal
             of the device and the end of the daemon first refuse every request,
             also for files that are open, and then detach the folder at once.
+            A lock that follows the screen is a lock like every other one.
         - The folder is mounted without device files and set-user-ID programs.
         - A mount that a crash left dead is removed at the next start of the
             daemon.

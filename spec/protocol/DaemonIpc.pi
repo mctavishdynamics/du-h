@@ -64,6 +64,8 @@ export anchor DaemonIpc:
             hold the state when it changed, and of the jobs those that changed
             and the numbers of those that left the list. A client that connects
             again has therefore missed nothing.
+        - The state names the @{VaultMount} and each @{FolderSync} with its
+            question about deletions. A change of either is told at once.
         - An event holds what the same client could ask for at that moment and
             nothing else. After a lock the names are gone from the jobs.
         - Changes that come close together are one event. What has no moment of

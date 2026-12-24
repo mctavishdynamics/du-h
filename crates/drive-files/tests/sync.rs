@@ -15,6 +15,7 @@ use drive_archive::catalog::NodeKind;
 use drive_archive::model::{OpKind, Operation};
 use drive_archive::Id;
 use drive_client::Session;
+use drive_files::sync::runner::Runner;
 use drive_files::sync::{self, Conf, Engine, Halt};
 use drive_files::Vault;
 use memory::{devices, Memory};
@@ -1022,6 +1023,40 @@ fn devices_that_work_at_random_become_the_same_and_lose_nothing() {
     let first = number("DRIVE_TEST_SYNC_SEED", 1);
     for seed in first..first + number("DRIVE_TEST_SYNC_RUNS", 12) {
         at_random(seed, 2 + (seed % 2) as usize, 60);
+    }
+}
+
+/// Whoever listens looks only when it is told, and misses nothing.
+#[test]
+fn a_change_of_the_state_is_told() {
+    let (_, a) = one();
+    a.write("a.txt", "a");
+    let (to, told) = std::sync::mpsc::channel();
+    let trash = Some(a.trash.clone());
+    let tell = move || {
+        let _ = to.send(());
+    };
+    let r = Runner::start(a.vault.clone(), a.conf.clone(), &a.state, trash, tell);
+    let hear = |files: usize| loop {
+        told.recv_timeout(Duration::from_secs(30))
+            .expect("nobody told of the change");
+        let now = r.report();
+        if now.state == "synced" && now.files == files {
+            return;
+        }
+    };
+    hear(1);
+    a.write("b.txt", "b");
+    hear(2);
+    // The folder goes away: this too is a change, though no file moves.
+    fs::rename(a.at(""), a.tmp.path().join("elsewhere")).unwrap();
+    r.wake();
+    loop {
+        told.recv_timeout(Duration::from_secs(30))
+            .expect("nobody told of the missing folder");
+        if r.report().state == "stopped" {
+            break;
+        }
     }
 }
 

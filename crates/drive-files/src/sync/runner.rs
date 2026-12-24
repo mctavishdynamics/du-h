@@ -38,6 +38,8 @@ struct Events {
 
 struct Shared {
     report: Mutex<Report>,
+    /// Tells the owner of the runner that the report changed.
+    tell: Box<dyn Fn() + Send + Sync>,
     events: Mutex<Events>,
     /// The answer of the person and the question that it is for.
     answer: Mutex<Option<(Answer, String)>>,
@@ -53,12 +55,20 @@ pub struct Runner {
 }
 
 impl Runner {
-    pub fn start(vault: Arc<dyn Vault>, conf: Conf, dir: &Path, trash: Option<PathBuf>) -> Self {
+    /// `tell` is called after each change of the report.
+    pub fn start(
+        vault: Arc<dyn Vault>,
+        conf: Conf,
+        dir: &Path,
+        trash: Option<PathBuf>,
+        tell: impl Fn() + Send + Sync + 'static,
+    ) -> Self {
         let shared = Arc::new(Shared {
             report: Mutex::new(Report {
                 state: "working".into(),
                 ..Report::default()
             }),
+            tell: Box::new(tell),
             events: Mutex::default(),
             answer: Mutex::default(),
             due: Mutex::new(true),
@@ -68,11 +78,11 @@ impl Runner {
         let (mine, own, dir) = (shared.clone(), conf.clone(), dir.to_path_buf());
         let thread = std::thread::spawn(move || {
             if let Err(why) = mine.run(vault, own, &dir, trash) {
-                *mine.report.lock().expect("report") = Report {
+                mine.say(Report {
                     state: "stopped".into(),
                     reason: Some(why),
                     ..Report::default()
-                };
+                });
             }
         });
         Self {
@@ -127,6 +137,13 @@ impl Drop for Runner {
 }
 
 impl Shared {
+    fn say(&self, now: Report) {
+        let before = std::mem::replace(&mut *self.report.lock().expect("report"), now.clone());
+        if before != now {
+            (self.tell)();
+        }
+    }
+
     fn stopped(&self) -> bool {
         self.stop.load(Ordering::SeqCst)
     }
@@ -172,7 +189,7 @@ impl Shared {
                     watch = self.watch(&conf.root);
                 }
                 let end = engine.run();
-                *self.report.lock().expect("report") = engine.report.clone();
+                self.say(engine.report.clone());
                 seen = vault.session().ok().map(|s| s.head().0);
                 next = Instant::now()
                     + match &end {

@@ -439,6 +439,7 @@ impl Daemon {
                 let done = desk.mount(&m.dir, &program(), &self.paths.runtime);
                 let problem = done.err().map(|e| (e, Instant::now() + AGAIN));
                 self.files.with(vault, |o| o.problem = problem);
+                self.bell().ring();
             }
         }
         desk.tick();
@@ -552,9 +553,10 @@ impl Daemon {
             let mut files = self.files.0.lock().expect("files");
             let o = files.get_mut(vault).ok_or(crate::held::LOCKED)?;
             let dir = home(&self.paths, vault);
-            o.syncs
-                .entry(c.id.clone())
-                .or_insert_with(|| Runner::start(Arc::new(held), c, &dir, trash()));
+            let bell = self.bell();
+            o.syncs.entry(c.id.clone()).or_insert_with(|| {
+                Runner::start(Arc::new(held), c, &dir, trash(), move || bell.ring())
+            });
         }
         Ok(())
     }

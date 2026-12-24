@@ -133,6 +133,28 @@ fn a_listener_learns_of_every_change_without_asking() {
     assert!(d.ok(&["jobs"])["jobs"].is_array());
 }
 
+/// A synchronized folder and the mount are in the state that is told.
+#[test]
+fn a_listener_learns_of_a_synchronized_folder() {
+    let Some(w) = World::new() else {
+        return skip("DRIVE_TEST_DATABASE_URL is not set");
+    };
+    let d = Desk::with(&w, &[("DRIVE_TEST_SYNC_REST_MS", "300")]);
+    let from = listen(&d);
+    let dir = d.folder("Papers");
+    std::fs::write(std::path::Path::new(&dir).join("a.txt"), "a").unwrap();
+    d.ok(&["sync", "add", &dir, "/Papers"]);
+    let is = |e: &Value, state: &str| e["state"]["syncs"][0]["state"] == state;
+    let seen = upto(&from, "the synchronized folder", |e| {
+        is(e, "synced") && e["state"]["syncs"][0]["files"] == 1
+    });
+    assert!(seen.iter().any(|e| is(e, "working")), "{seen:#?}");
+    d.ok(&["sync", "pause", &dir]);
+    upto(&from, "the pause", |e| is(e, "paused"));
+    d.ok(&["sync", "remove", &dir]);
+    upto(&from, "its end", |e| e["state"]["syncs"] == json!([]));
+}
+
 #[test]
 fn nobody_listens_without_the_token_and_a_silent_client_harms_nobody() {
     let Some(w) = World::new() else {

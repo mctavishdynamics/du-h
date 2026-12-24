@@ -235,6 +235,53 @@ fn the_vault_locks_with_the_screen_only_when_the_owner_wants_it() {
     assert_eq!(d.ok(&["status"])["screenLock"]["on"], false);
 }
 
+/// What a lock ends also ends with the screen: the folder of the mount goes
+/// away, also for a file that is open, and the synchronization stands still.
+#[test]
+fn the_mount_and_the_synchronization_end_with_the_screen() {
+    if !std::path::Path::new("/dev/fuse").exists() {
+        return skip("this machine has no FUSE");
+    }
+    let Some(w) = World::new() else {
+        return skip("DRIVE_TEST_DATABASE_URL is not set");
+    };
+    let system = Bus::start();
+    let env = [
+        ("DBUS_SYSTEM_BUS_ADDRESS", system.address.as_str()),
+        ("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nowhere"),
+        ("DRIVE_TEST_SYNC_REST_MS", "300"),
+    ];
+    let d = Desk::with(&w, &env);
+    let login = Login::start(&system);
+    d.ok(&["screen-lock", "on"]);
+    until("the open screen", || state(&d) == "open");
+    let dir = d.dir.join("Vault");
+    d.ok(&["mount", &d.at("Vault")]);
+    let papers = d.folder("Papers");
+    let first = std::path::Path::new(&papers).join("a.txt");
+    fs::write(&first, "MARKER-a").unwrap();
+    d.ok(&["sync", "add", &papers, "/Papers"]);
+    let sync = || d.ok(&["sync", "list"])["syncs"][0].clone();
+    until("the synchronization", || sync()["state"] == "synced");
+    let seen = dir.join("Papers/a.txt");
+    until("the file in the mount", || seen.exists());
+    let mut open = fs::File::open(&seen).unwrap();
+
+    login.ask(SESSION, "Lock");
+    until("the lock", || locked(&d));
+    until("the end of the mount", || {
+        !drive_files::helper::is_ours(&dir)
+    });
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
+    assert!(std::io::Read::read(&mut open, &mut [0; 8]).is_err());
+    assert_eq!(sync()["state"], "locked");
+    // The files of the synchronized folder are the person's own and stay.
+    assert_eq!(fs::read(&first).unwrap(), b"MARKER-a");
+    d.unlock();
+    until("the mount again", || seen.exists());
+    until("the synchronization again", || sync()["state"] == "synced");
+}
+
 #[test]
 fn the_keyring_waits_for_the_screen_and_never_undoes_a_lock_by_hand() {
     let Some(program) = Keyring::program() else {
