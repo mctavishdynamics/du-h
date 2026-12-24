@@ -23,6 +23,8 @@ The examples use `https://drive.example.org` for the address of your drive. Comm
 with `drive` need the desktop app on a Linux computer; the operator of the server finds its
 installation in `deploy/README.md`.
 
+macOS and Windows are not supported yet. `docs/PLATFORMS.md` says what is missing.
+
 ## First setup
 
 1. Open the address of your drive in a browser, or open the desktop app, and sign in.

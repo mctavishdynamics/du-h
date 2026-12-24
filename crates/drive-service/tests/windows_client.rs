@@ -1,6 +1,6 @@
 //! The daemon and the command line of Windows against the service of this
 //! computer, in wine. Set `DRIVE_TEST_WINDOWS_CLIENT` to a `drive.exe`; see
-//! docs/platforms.md. Wine is not Windows: this shows that the programs work
+//! docs/PLATFORMS.md. Wine is not Windows: this shows that the programs work
 //! together, not what Windows itself allows or refuses. Needs
 //! DRIVE_TEST_DATABASE_URL.
 

@@ -1,0 +1,64 @@
+# The programs on the real macOS and Windows. Wine on Linux cannot show what
+# those systems refuse: the sandbox of the decoders, the access lists, the
+# keystore and the screen lock. See docs/PLATFORMS.md.
+name: platforms
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: platforms-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+  # The case of an S3 storage needs a server that runs on Linux.
+  DRIVE_TEST_ALLOW_SKIP: 1
+
+jobs:
+  client:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    steps:
+      # The fixtures are bytes: no line end may change.
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with: { go-version-file: readers/go/go.mod, cache-dependency-path: readers/go/go.sum }
+      - run: rustup toolchain install
+      - name: Lints of the code for this system
+        run: cargo clippy --locked -p drive-system -p drive-files -p drive-recover -p drive-daemon --all-targets -- -D warnings
+      # On Windows this holds the proof of the app container and of the
+      # access lists.
+      - name: What the system gives
+        run: cargo test --locked -p drive-system
+      - name: The recovery reader
+        run: cargo test --locked -p drive-recover
+      - name: The second reader
+        working-directory: readers/go
+        run: go vet ./... && go test -count=1 ./...
+        shell: bash
+      - name: Synchronized folders
+        run: cargo test --locked -p drive-files
+      - name: The daemon and the command line
+        run: cargo test --locked -p drive-daemon
+      - name: The window
+        working-directory: desktop
+        run: cargo test --locked
+      - name: The programs
+        run: |
+          cargo build --release --locked -p drive-daemon --bin drive
+          cargo build --release --locked -p drive-recover --bin drive-recover
+          cd desktop && cargo build --release --locked
+        shell: bash
