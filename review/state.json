@@ -124,7 +124,7 @@
  },
  "F1-26": {
   "is": "open",
-  "area": "desktop"
+  "area": "daemon"
  },
  "F1-27": {
   "is": "same",
@@ -680,7 +680,7 @@
  },
  "F4-15": {
   "is": "open",
-  "area": "keys"
+  "area": "daemon"
  },
  "F4-16": {
   "is": "fixed",

@@ -72,9 +72,16 @@ export async function browser(name, prefs = {}) {
 /** Waits for an element by role and name, as assistive technology sees it. */
 export const button = (p, name) => p.waitForSelector(`::-p-xpath(//button[normalize-space()=${JSON.stringify(name)} or @aria-label=${JSON.stringify(name)}])`, { visible: true });
 export const press = async (p, name) => {
-  const b = await button(p, name);
-  await p.waitForFunction((x) => !x.disabled, {}, b);
-  await b.click();
+  for (let tries = 3; ; tries--) {
+    const b = await button(p, name);
+    try {
+      await p.waitForFunction((x) => !x.disabled, {}, b);
+      return await b.click();
+    } catch (e) {
+      // The page drew the button anew in between.
+      if (tries === 1 || !/detached/.test(e.message)) throw e;
+    }
+  }
 };
 /** A question that was answered covers the page until it has gone. */
 const uncovered = (p) => p.waitForFunction(() => !document.querySelector(".dialog") && getComputedStyle(document.body).pointerEvents !== "none");
