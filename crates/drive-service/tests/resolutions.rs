@@ -86,14 +86,14 @@ fn a_blocked_download_moves_to_another_disk_with_its_ranges() {
     };
     // Blocks after every range is on the disk.
     let begin = |name: &str| {
-        desk.ok(&["limit", "--download", "2M"]);
+        desk.ok(&["limit", "--download", "512K"]);
         let to = desk.folder(name);
         let id = start(&desk, &["download", "/big.bin", &to]);
         sees(&desk, "a range", id, begun);
         desk.file(&format!("{name}/big.bin"), b"mine");
+        desk.ok(&["limit", "--download", "none"]);
         let j = desk.wait(id, "blocked");
         assert_eq!(j["resolutions"], json!(["to", "name"]), "{j}");
-        desk.ok(&["limit", "--download", "none"]);
         (id, to)
     };
     let (id, from) = begin("one");
