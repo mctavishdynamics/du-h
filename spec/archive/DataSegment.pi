@@ -1,4 +1,5 @@
 from ./ArchiveRecord import ArchiveRecord
+from ./VersionManifest import VersionManifest
 
 export anchor DataSegment extends ArchiveRecord:
     description:
@@ -20,3 +21,10 @@ export anchor DataSegment extends ArchiveRecord:
             a fresh encryption operation and a new object key.
         - Its plaintext length is at most the maximum segment size of the
             format, so a reader can bound memory before it reads.
+        - A data segment carries no signature. The manifest binds its bytes: a
+            reader checks the record's length and digest against the manifest
+            before it decodes the frame, and rejects a segment that carries a
+            signature.
+        - A reader that decrypts a whole segment checks the plaintext length and
+            the plaintext digest against the @{VersionManifest} before it uses
+            the plaintext, and reports a difference as damaged ciphertext.

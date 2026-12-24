@@ -19,6 +19,9 @@ import (
 func (a *Archive) ChooseHistory(branch string, from uint64) (*History, error) {
 	if from == 0 {
 		h := a.VerifyHistory(branch, nil)
+		if err := a.checkKit(h); err != nil {
+			return nil, err
+		}
 		if h.Selected != nil || len(h.Remaining) == 0 && len(h.Heads) == 0 {
 			a.offerSnapshots(h)
 		}
@@ -42,6 +45,9 @@ func (a *Archive) ChooseHistory(branch string, from uint64) (*History, error) {
 	}
 	a.Report, a.Notes = report, notes
 	h = a.VerifyHistory(branch, start)
+	if err := a.checkKit(h); err != nil {
+		return nil, err
+	}
 	a.Report.Add(MissingRevision, "restored from the snapshot of revision %d; history incomplete", from)
 	return h, nil
 }

@@ -2,9 +2,8 @@ from ./ArchiveRecord import ArchiveRecord
 
 export anchor ReplicaInventory extends ArchiveRecord:
     description:
-        The mapping from object identities to the places that hold them, with
-        the digest and coverage of each copy, so a reader can find every object
-        across buckets and relocated copies.
+        A record type that is reserved for the mapping from object identities to
+        the places that hold them, with the digest and coverage of each copy.
     recordType: inventory
     binds:
         For each object, its identity, its ciphertext digest and the revision up
@@ -15,9 +14,11 @@ export anchor ReplicaInventory extends ArchiveRecord:
         locators are also known to the service.
     rules:
         + {super.rules}
-        - An object read from any locator counts only when its digest matches. A
+        - No version 1 writer writes an inventory, and no revision refers to
+            one. A reader counts the inventories that it finds and ignores them.
+        - An object read from any place counts only when its digest matches. A
             root copied to a new bucket works by remapping the locator prefix,
             without changing any authenticated record.
-        - Each inventory names the target, the object key and the provider
-            version where one applies.
-        - A replica is discoverable from its own root without the primary.
+        - An inventory names the target and the object key.
+        - A replica is discoverable from its own root without the primary, and
+            without an inventory, because every root uses the same object keys.

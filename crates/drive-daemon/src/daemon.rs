@@ -846,7 +846,8 @@ impl Daemon {
                 fs::create_dir(d).map_err(|e| format!("{}: {e}", d.display()))?;
             }
             if !plan.mapped.is_empty() {
-                drive_recover::restore::write_name_map(&top, &plan.mapped)
+                let written = plan.mapped.iter().map(|m| m.written_path.clone()).collect();
+                drive_recover::restore::write_name_map(&top, &plan.mapped, &written)
                     .map_err(|e| format!("the name map: {e}"))?;
             }
             self.add_downloads(&jobs)

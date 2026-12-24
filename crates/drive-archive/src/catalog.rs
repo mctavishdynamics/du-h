@@ -422,6 +422,13 @@ impl Catalog {
                 }
             }
         }
+        // A storage root says where the archive lives.
+        if !body.storage_roots.is_empty() && signer_caps & caps::MANAGE == 0 {
+            return Err(ArchiveError::invalid(format!(
+                "revision {} adds a storage root but its signer lacks the manage capability",
+                r.number
+            )));
+        }
         Ok(())
     }
 
@@ -1081,6 +1088,21 @@ impl Catalog {
         }
         parts.reverse();
         format!("/{}", parts.join("/"))
+    }
+
+    /// Finds a node by a path of names from the root, also in trash. A live
+    /// entry goes before one in trash with its name.
+    pub fn lookup_with_trash(&self, path: &str) -> Option<Id> {
+        let mut at = self.root?;
+        for part in path.split('/').filter(|p| !p.is_empty()) {
+            at = self
+                .children_like(at, part)
+                .into_iter()
+                .filter(|n| n.name == part.as_bytes() && !n.purged)
+                .min_by_key(|n| n.trashed.is_some())?
+                .id;
+        }
+        Some(at)
     }
 
     /// Finds a live node by a path of names from the root.

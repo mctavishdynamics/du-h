@@ -48,7 +48,8 @@ type Catalog struct {
 }
 
 // Replay applies the operations of the chain up to and including revision
-// number upTo (0 = the head).
+// number upTo (0 = the head). With an error it still returns the tree of the
+// last revision that applied, when a history is selected.
 func (a *Archive) Replay(h *History, upTo uint64) (*Catalog, error) {
 	if h.Selected == nil {
 		return nil, Fail(Conflicting, "no history is selected")
@@ -59,13 +60,14 @@ func (a *Archive) Replay(h *History, upTo uint64) (*Catalog, error) {
 			break
 		}
 		if r.BodyErr != nil {
-			return nil, Fail(WrongKey, "revision %d cannot be read with this kit: %v", r.Number, r.BodyErr)
+			return c, Fail(WrongKey, "revision %d cannot be read with this kit: %v", r.Number, r.BodyErr)
 		}
 		if r.image != nil {
-			var err error
-			if c, err = catalogOfImage(r); err != nil {
-				return nil, Fail(DamagedCiphertext, "the snapshot image: %v", err)
+			of, err := catalogOfImage(r)
+			if err != nil {
+				return c, Fail(DamagedCiphertext, "the snapshot image: %v", err)
 			}
+			c = of
 		}
 		c.At = r
 		for i, op := range r.Ops {
@@ -79,10 +81,10 @@ func (a *Archive) Replay(h *History, upTo uint64) (*Catalog, error) {
 		if h.MaxNamed >= upTo {
 			o = MissingRevision
 		}
-		return nil, Fail(o, "revision %d is not in the verified history; the highest available revision is %d", upTo, h.Selected.Number)
+		return c, Fail(o, "revision %d is not in the verified history; the highest available revision is %d", upTo, h.Selected.Number)
 	}
 	if c.Root == nil {
-		return nil, Fail(MissingRevision, "the history creates no root")
+		return c, Fail(MissingRevision, "the history creates no root")
 	}
 	return c, nil
 }
@@ -282,6 +284,17 @@ func (n *Node) purge() {
 func (n *Node) InTrash() bool {
 	for q := n; q != nil; q = q.Parent {
 		if q.Trashed {
+			return true
+		}
+	}
+	return false
+}
+
+// InSystem reports whether the node or a folder above it carries the mark of
+// the reserved system area.
+func (n *Node) InSystem() bool {
+	for q := n; q != nil; q = q.Parent {
+		if q.System {
 			return true
 		}
 	}

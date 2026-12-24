@@ -316,6 +316,31 @@ impl History {
         self.head().map_or(0, |n| n.number)
     }
 
+    /// The authority at the selected head. Without one, that of the last
+    /// revision that all heads share, or else the one at the start.
+    pub fn settled_state(&self) -> &AuthorityState {
+        if let Some(head) = self.head() {
+            return &head.state;
+        }
+        let live = |b: &&Branch| !b.abandoned;
+        let all = !self.branches.iter().any(|b| live(&b));
+        let mut shared: Option<Vec<usize>> = None;
+        for b in self.branches.iter().filter(|b| all || live(b)) {
+            let end = self.nodes.iter().rposition(|n| n.digest == b.head_digest);
+            let theirs = end.map(|i| path(&self.nodes, i)).unwrap_or_default();
+            shared = Some(match shared {
+                None => theirs,
+                Some(s) => {
+                    let same = s.iter().zip(&theirs).take_while(|(a, b)| a == b);
+                    let n = same.count();
+                    s[..n].to_vec()
+                }
+            });
+        }
+        let last = shared.and_then(|s| s.last().copied()).unwrap_or(0);
+        &self.nodes[last].state
+    }
+
     /// The authority at the selected head, or the initial authority.
     pub fn state_at(&self, number: u64) -> Option<&AuthorityState> {
         if number == 0 {

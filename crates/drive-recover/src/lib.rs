@@ -21,7 +21,7 @@ use drive_archive::history::History;
 use drive_archive::kit::{self, Kit, KitFile};
 use drive_archive::model::ManifestSecret;
 use drive_archive::recover::{self, finding_of, Finding, Findings};
-use drive_archive::source::{LocalDir, Source};
+use drive_archive::source::{LocalDir, Source, Unopened};
 use drive_archive::{ArchiveError, Digest, ErrorKind, Id};
 
 use outcome::{Outcome, Outcomes};
@@ -126,7 +126,8 @@ pub fn read_kit(path: &Path, passphrase_file: Option<&Path>) -> Result<Kit, (Out
 }
 
 /// Opens every source: local directories, and `s3://bucket/prefix` roots
-/// read with a local credential profile.
+/// read with a local credential profile. One that does not open keeps its
+/// place as an access problem, unless none opens.
 pub fn open_sources(
     specs: &[String],
     s3: &s3::S3Options,
@@ -135,18 +136,26 @@ pub fn open_sources(
         return Err((Outcome::Usage, "give at least one --source".into()));
     }
     let mut out: Vec<Box<dyn Source>> = Vec::new();
+    let mut failed = Vec::new();
     for spec in specs {
-        if spec.starts_with("s3://") {
-            match s3::S3Source::open(spec, s3) {
-                Ok(src) => out.push(Box::new(Counted::new(Box::new(src)))),
-                Err(e) => return Err((Outcome::InsufficientAccess, e.message)),
+        let opened: Result<Box<dyn Source>, _> = if spec.starts_with("s3://") {
+            s3::S3Source::open(spec, s3).map(|s| Box::new(s) as _)
+        } else {
+            LocalDir::open(spec).map(|d| Box::new(d) as _)
+        };
+        match opened {
+            Ok(source) => out.push(Box::new(Counted::new(source))),
+            Err(e) => {
+                failed.push(e.message.clone());
+                out.push(Box::new(Unopened {
+                    name: spec.clone(),
+                    reason: e.message,
+                }));
             }
-            continue;
         }
-        match LocalDir::open(spec) {
-            Ok(dir) => out.push(Box::new(Counted::new(Box::new(dir)))),
-            Err(e) => return Err((Outcome::InsufficientAccess, e.message)),
-        }
+    }
+    if failed.len() == specs.len() {
+        return Err((Outcome::InsufficientAccess, failed.join("; ")));
     }
     Ok(out)
 }
@@ -407,11 +416,13 @@ pub fn list(o: &Opened, include_system: bool) {
     );
     let index = o.catalog.child_index();
     list_folder(o, &index, root, 1, include_system, false);
+    let system = o.catalog.system_area();
     let trashed: Vec<&Node> = o
         .catalog
         .nodes
         .values()
         .filter(|n| n.trashed.is_some() && !n.purged && !o.catalog.in_trash(n.parent))
+        .filter(|n| include_system || !system.contains(&n.id))
         .map(|n| &**n)
         .collect();
     if !trashed.is_empty() {
@@ -487,7 +498,7 @@ pub fn selected_versions<'a>(
     include_system: bool,
 ) -> Result<Vec<(&'a Node, &'a drive_archive::catalog::VersionEntry)>, String> {
     let scope = match path {
-        Some(p) => Some(o.catalog.lookup(p).ok_or_else(|| {
+        Some(p) => Some(o.catalog.lookup_with_trash(p).ok_or_else(|| {
             format!("{p} is not in the vault at revision {}", o.catalog.revision)
         })?),
         None => None,
@@ -638,8 +649,9 @@ pub fn verify(o: &mut Opened, path: Option<&str>, full: bool, include_system: bo
 pub fn export_catalog(o: &Opened, output: &Path, include_system: bool) -> Result<usize, String> {
     use serde_json::json;
     let mut nodes = Vec::new();
+    let system = o.catalog.system_area();
     for n in o.catalog.nodes.values() {
-        if Some(n.id) == o.catalog.root || (n.is_system() && !include_system) {
+        if Some(n.id) == o.catalog.root || (!include_system && system.contains(&n.id)) {
             continue;
         }
         let versions: Vec<_> = n

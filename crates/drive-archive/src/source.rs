@@ -40,6 +40,27 @@ pub trait Source: Send + Sync {
     }
 }
 
+/// A source that did not open. Every read of it is an access problem of this
+/// source, and a reader goes on with the others.
+pub struct Unopened {
+    pub name: String,
+    pub reason: String,
+}
+
+impl Source for Unopened {
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn list(&self, _prefix: &str) -> Result<Vec<String>> {
+        Err(ArchiveError::access(self.reason.clone()))
+    }
+
+    fn get(&self, _key: &str, _limit: usize) -> Result<Option<Vec<u8>>> {
+        Err(ArchiveError::access(self.reason.clone()))
+    }
+}
+
 /// Gets `keys` with as many requests at a time as the source gains by. The
 /// answers are in the order of the keys.
 pub(crate) fn get_all(

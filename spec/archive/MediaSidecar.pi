@@ -3,17 +3,27 @@ from ./ArchiveRecord import ArchiveRecord
 export anchor MediaSidecar extends ArchiveRecord:
     description:
         An encrypted derivative of one version, such as a thumbnail, a poster, a
-        scrub sheet, a playback proxy or a search index fragment.
+        playback proxy or, once content is indexed, a search index fragment.
     recordType: sidecar
     binds:
-        The source version identifier, the recipe identifier and version, the
-        output role and whether it is provisional, under the signature of a
-        device whose grant includes derive for that scope.
+        The vault, the sidecar identifier, the source version and the digest of
+        its manifest, the recipe identifier and version, the output role and
+        whether it is provisional, the signer device, the creation time and the
+        key of the job that made it, with the envelopes of a fresh rendition key
+        and the encrypted content, under the signature of a device whose grant
+        includes derive for that scope.
     readableBy:
         Holders of the rendition key, which is wrapped for the scope access key.
+    content:
+        The content type, the width and the height in pixels, and the payload
+        bytes.
     rules:
         + {super.rules}
         - The original remains recoverable when every derivative is missing. The
             recovery reader ignores sidecars.
         - A sidecar is published only into the derivative namespace of its
             source version.
+        - A sidecar carries exactly one signature.
+        - The provisional flag is reserved for a sidecar that is bound to a
+            pending upload. A version 1 writer always writes 0. A reader accepts
+            0 and 1 and rejects any other value.

@@ -251,6 +251,13 @@ digest is that revision and whose key opens the encrypted body of that revision.
 Only an owner device writes these envelopes, and only for the scope and the access
 epoch of the revision that carries them (section 7, rule 3).
 
+A revision that starts an access epoch carries the next epoch in header field 9 and
+encrypts its body with the new catalog key. The rotation adds no record type and no
+recipient kind. The remaining grants are not issued again: the access epoch in a grant
+is the epoch at which it was recorded, not a limit. The scope access keys of the new
+epoch reach devices outside the archive, so a recovery reader needs only the recovery
+recipient.
+
 ### 6.3 Continuation
 
 1 abandoned head number (u64), 2 abandoned head digest (digest).
@@ -296,8 +303,13 @@ An operation:
 Purging the current version leaves the file without a current version. A purged
 node is gone: no later operation may name it, and it never restores.
 
+A revision that adds a storage root needs a signer that holds manage, as an operation
+that needs manage does. This rule is stricter since 2026-12-24 as well: every writer
+before that date added storage roots only in revision 1, by the owner device.
+
 Every manifest digest in an operation must be in header field 11. A revision that
-breaks this, whose signer lacks the capability for one of its operations, or whose
+breaks this, whose signer lacks the capability for one of its operations or for its
+storage roots, or whose
 body does not open with the catalog key of its epoch or does not decode, has an
 **invalid body** (section 7, rule 8). An operation that breaks a tree rule (unknown node, a cycle, a
 reused identifier, an operation on the root) is skipped and reported as an anomaly;
@@ -573,10 +585,17 @@ outcome is insufficient access: the copy there may be good.
 
 - A restore of one path (`--path`) writes the selected folder or file at the output
   root under its own name. With the trash included, it also restores the trashed
-  items whose original folder is the selected folder or below it.
+  items whose original folder is the selected folder or below it. A `--path` that
+  names something in trash restores into `Restored trash/` and needs
+  `--include-trash`; without it the outcome is usage. When a live entry and one in
+  trash have the same path, the path names the live one.
 - `--version N` with `--path` of a file restores only the version that revision N
   committed. The current version keeps the name of the file, a retained one gets its
-  name of the next rule.
+  name of the next rule. When revision N committed several versions of the file, the
+  last one is restored.
+- When the destination did not show that a path longer than 260 characters works, or
+  Windows rules are forced, the reader names every longer full path before it writes
+  the first file. It still tries to write them.
 - Retained versions restore next to the current version as `<base> (rev N)<ext>`,
   where N is the revision that first committed the version, also when a version
   restore made it current again later, and `<ext>` starts at the last period that is
@@ -629,7 +648,10 @@ outcome is insufficient access: the copy there may be good.
   `writtenPath` is relative to the output root with `/` between names.
   `originalName` is the stored name, with invalid UTF-8 replaced, and
   `originalNameBase64` holds its exact bytes. `reason` is free text. Readers may add
-  other fields.
+  other fields. A later restore into the same output keeps the entries that it did
+  not write again, and removes the entry of a path that it wrote under its own name. A
+  file with this name that is no name map is never replaced; the names are then not
+  recorded, which is a destination problem.
 - `.drive-restore/journal` records the probe, the durable segments and the finished
   entries. Its form belongs to each reader and is not part of this format.
 
