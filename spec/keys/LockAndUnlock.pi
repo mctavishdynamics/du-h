@@ -85,8 +85,8 @@ export anchor LockAndUnlock:
         - Work that needs plaintext or keys pauses in the locked transfer state
             and resumes after unlock. Ciphertext-only work, such as receipt
             queries, continues.
-        - No key stays behind for a transfer. The question before a lock names
-            the transfers that will wait.
+        - No key stays behind for a transfer: a locked device moves no content.
+            The question before a lock names the transfers that will wait.
     distinctions:
         lock: Keys leave memory; the device stays enrolled and signed in.
         signOut: The account session ends; keys stay protected on the device.

@@ -13,7 +13,7 @@ publish = false
 [workspace.dependencies]
 age = "0.11"
 blake3 = "1"
-ed25519-dalek = { version = "2", features = ["zeroize"] }
+ed25519-dalek = { version = "3", features = ["zeroize"] }
 getrandom = "0.2"
 icu_normalizer = "2"
 icu_casemap = "2"

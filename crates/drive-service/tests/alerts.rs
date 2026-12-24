@@ -381,6 +381,57 @@ fn a_database_that_refuses_changes_is_told() {
     assert_eq!(count("Alerts of the drive arrive here"), 1);
 }
 
+/// Signs of life arrive while the drive works and stop when the database or
+/// the main storage is away.
+#[test]
+fn the_silence_of_the_server_is_a_message() {
+    let (url, _) = receiver(0);
+    let (beat, beats) = receiver(1);
+    let limits =
+        format!("\n[alerts]\nurl = \"{url}\"\nheartbeat_url = \"{beat}\"\nafter_seconds = 2\n");
+    let Some(w) = World::configured("", &limits) else {
+        skip("DRIVE_TEST_DATABASE_URL is not set");
+        return;
+    };
+    new_vault(&w);
+    let count = || beats.lock().unwrap().iter().filter(|(ok, _)| *ok).count();
+    // Until no more arrive: a round that began before may still send one.
+    let silence = |what: &str| {
+        wait_for(what, || {
+            let before = count();
+            std::thread::sleep(Duration::from_secs(4));
+            count() == before
+        });
+    };
+    let more = |what: &str| {
+        let before = count();
+        wait_for(what, || count() >= before + 2);
+    };
+    more("the signs of life");
+    assert!(beats.lock().unwrap()[0].1.starts_with("GET "));
+
+    let name = w.db.rsplit_once('/').unwrap().1.to_string();
+    let end_all = "SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity \
+         WHERE datname = current_database() AND pid <> pg_backend_pid()";
+    w.admin(&[format!(
+        "ALTER DATABASE {name} SET default_transaction_read_only = on"
+    )]);
+    w.sql(end_all);
+    silence("silence without the database");
+    w.admin(&[format!(
+        "ALTER DATABASE {name} RESET default_transaction_read_only"
+    )]);
+    w.sql(end_all);
+    more("the signs of life after it");
+
+    let aside = w.dir.path().join("aside");
+    fs::rename(&w.target, &aside).unwrap();
+    silence("silence without the main storage");
+    fs::rename(&aside, &w.target).unwrap();
+    more("the signs of life with the storage");
+    assert!(!fs::read_to_string(&w.service.log).unwrap().contains(TOPIC));
+}
+
 /// A disk that fills is told before it is full, and new uploads stop while
 /// the database on the same disk still has room.
 #[test]

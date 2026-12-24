@@ -20,10 +20,34 @@ const IMAGES: [(&str, &str, &str); 2] = [
 
 /// The files that the repository owns on the server. Its .env, service.toml,
 /// Caddyfile and secrets stay as they are.
-const FILES: [&str; 2] = ["deploy/shared/compose.yaml", "deploy/restore.sh"];
+const FILES: [&str; 3] = [
+    "deploy/shared/compose.yaml",
+    "deploy/restore.sh",
+    "deploy/upgrade-database.sh",
+];
 
 /// Runs on the server.
 const UPDATE: &str = include_str!("update.sh");
+
+/// Starts it there, with it on standard input: $1 the folder, then what the
+/// script takes. The update is a process apart that holds the lock and writes
+/// to a file, so the connection only follows it. When the connection ends,
+/// the update goes on to its end or its way back.
+const LAUNCH: &str = r#"
+cd "$1" || exit 1
+shift
+exec 9>.update.lock
+if ! flock -n 9; then
+  rm -rf "$4"
+  echo "another update is running; follow it with: tail -f $PWD/.update.log" >&2
+  exit 5
+fi
+cat >.update.sh
+: >.update.log
+setsid sh .update.sh "$@" >>.update.log 2>&1 </dev/null &
+tail -n +1 -f --pid=$! .update.log 9>&-
+wait $!
+"#;
 
 /// The builder of the drive's images. Its cache is apart, so that a limit on
 /// it takes nothing from other projects.
@@ -35,6 +59,30 @@ pub struct Options {
     pub prepare: bool,
     /// Update also when the old version cannot use the database afterwards.
     pub no_way_back: bool,
+    /// Let PostgreSQL take its next major version.
+    pub upgrade_database: bool,
+    /// Send images that were not tried here first.
+    pub skip_test: bool,
+}
+
+impl Options {
+    /// What the update script takes: "no-way-back" or "way-back", and then
+    /// "upgrade-database" or nothing.
+    fn words(&self) -> String {
+        format!(
+            "{} {}",
+            if self.no_way_back {
+                "no-way-back"
+            } else {
+                "way-back"
+            },
+            if self.upgrade_database {
+                "upgrade-database"
+            } else {
+                ""
+            }
+        )
+    }
 }
 
 pub fn deploy(root: &Path, to: &str, options: &Options) -> Result<(), String> {
@@ -53,6 +101,10 @@ pub fn deploy(root: &Path, to: &str, options: &Options) -> Result<(), String> {
         println!("Note: this sends the commit {version}. Changes that are not committed stay out.");
     }
 
+    if let Some(note) = checked(root) {
+        println!("{note}");
+    }
+
     // Before a long build, that the server is there and is set up.
     let check = format!(
         "cd {} && test -f .env && test -f service.toml && docker compose version >/dev/null",
@@ -62,14 +114,14 @@ pub fn deploy(root: &Path, to: &str, options: &Options) -> Result<(), String> {
         format!("{to} is not a folder with .env and service.toml, as deploy/shared/README.md describes, or has no Docker: {e}")
     })?;
 
-    builder()?;
-    for (image, file, context) in IMAGES {
+    build(&source, &version)?;
+    if options.skip_test {
+        println!("Note: {version} was not tried on this computer first.");
+    } else {
+        try_out(root, &source, &version, options)?;
+    }
+    for (image, _, _) in IMAGES {
         let tag = format!("{image}:{version}");
-        println!("Building {tag}");
-        run(Command::new("docker")
-            .current_dir(&source.folder)
-            .args(["buildx", "build", "--builder", BUILDER, "--load"])
-            .args(["--quiet", "-f", file, "-t", &tag, context]))?;
         let id = output(Command::new("docker").args(["image", "inspect", "-f", "{{.Id}}", &tag]))?;
         let there = ssh(
             server,
@@ -96,25 +148,25 @@ pub fn deploy(root: &Path, to: &str, options: &Options) -> Result<(), String> {
             "Updating"
         }
     );
-    let new = format!("{}/.new", folder.trim_end_matches('/'));
-    run(&mut ssh(
-        server,
-        &format!("rm -rf {0} && mkdir {0}", quote(&new)),
-    ))?;
+    // A name of its own, since another update may run.
+    let files = format!(".new-{version}-{}", std::process::id());
+    let new = format!("{}/{files}", folder.trim_end_matches('/'));
+    run(&mut ssh(server, &format!("mkdir {}", quote(&new))))?;
     run(Command::new("scp")
         .current_dir(&source.folder)
         .args(["-q", "-p", "-o", "BatchMode=yes", "--"])
         .args(FILES)
         .arg(format!("{server}:{new}/")))?;
     let mode = if options.prepare { "prepare" } else { "update" };
-    let way = if options.no_way_back {
-        "no-way-back"
-    } else {
-        "way-back"
-    };
+    let words = options.words();
+    let (way, more) = words.split_once(' ').expect("two words");
     let mut update = ssh(
         server,
-        &format!("sh -s -- {} {version} {mode} {way}", quote(folder)),
+        &format!(
+            "sh -c {} sh {} {version} {mode} {way} {files} {more}",
+            quote(LAUNCH),
+            quote(folder)
+        ),
     )
     .stdin(Stdio::piped())
     .spawn()
@@ -144,13 +196,168 @@ pub fn deploy(root: &Path, to: &str, options: &Options) -> Result<(), String> {
     Ok(())
 }
 
+/// What GitHub says about the checks of the commit, unless all is well. It is
+/// a word of warning: a deploy works without GitHub.
+fn checked(root: &Path) -> Option<String> {
+    let commit = output(git(root, &["rev-parse", "HEAD"])).ok()?;
+    let asked = Command::new("gh")
+        .current_dir(root)
+        .args([
+            "run",
+            "list",
+            "--workflow",
+            "check.yml",
+            "--commit",
+            &commit,
+        ])
+        .args(["--json", "conclusion", "--jq", ".[].conclusion"])
+        .env("GH_PROMPT_DISABLED", "1")
+        .stdin(Stdio::null())
+        .output();
+    let answer = match &asked {
+        Ok(o) if o.status.success() => Ok(String::from_utf8_lossy(&o.stdout).into_owned()),
+        Ok(o) => Err(String::from_utf8_lossy(&o.stderr).trim().to_string()),
+        Err(e) => Err(format!("gh: {e}")),
+    };
+    verdict(&commit[..12], answer)
+}
+
+fn verdict(commit: &str, answer: Result<String, String>) -> Option<String> {
+    let runs = match answer {
+        Ok(runs) => runs,
+        Err(why) => {
+            let why = why.lines().next().unwrap_or("no reason given");
+            return Some(format!(
+                "Note: GitHub could not be asked whether the checks of {commit} passed ({why})."
+            ));
+        }
+    };
+    // The newest run counts. One that goes on has no conclusion yet.
+    let what = match runs.lines().next() {
+        Some("success") => return None,
+        Some("") => "its checks on GitHub are not done",
+        Some(_) => "its checks on GitHub failed",
+        None => "GitHub never checked it",
+    };
+    Some(format!("WARNING: {commit} has no green run: {what}."))
+}
+
+/// Builds the images of a commit on this computer.
+fn build(source: &Source, version: &str) -> Result<(), String> {
+    // Another builder, for example one with a mirror of the registry.
+    let builder = match std::env::var("DRIVE_BUILDER") {
+        Ok(name) => name,
+        Err(_) => {
+            builder()?;
+            BUILDER.into()
+        }
+    };
+    for (image, file, context) in IMAGES {
+        let tag = format!("{image}:{version}");
+        println!("Building {tag}");
+        run(Command::new("docker")
+            .current_dir(&source.folder)
+            .args(["buildx", "build", "--builder", &builder, "--load"])
+            .args(["--build-arg", &format!("DRIVE_COMMIT={version}")])
+            .args(["--quiet", "-f", file, "-t", &tag, context]))?;
+    }
+    Ok(())
+}
+
+/// Tries the committed version on this computer, as it goes to a server.
+pub fn test(root: &Path) -> Result<(), String> {
+    let version = output(git(root, &["rev-parse", "--short=12", "HEAD"]))?;
+    let source = Source::of_commit(root, &version)?;
+    build(&source, &version)?;
+    try_out(root, &source, &version, &Options::default())
+}
+
+/// Installs the version before, updates it to this one, and lets another
+/// update fail: deploy/shared/test-deploy.sh.
+fn try_out(root: &Path, source: &Source, version: &str, options: &Options) -> Result<(), String> {
+    let target = root.join("target/deploy-test");
+    println!("Building the command line for the test");
+    run(Command::new("cargo")
+        .current_dir(&source.folder)
+        .args(["build", "--quiet", "--locked", "-p", "drive-daemon"])
+        .arg("--target-dir")
+        .arg(&target))?;
+    let before = source.folder.join("before");
+    fs::create_dir(&before).map_err(|e| format!("{}: {e}", before.display()))?;
+    let old = match version_before(root, version) {
+        Some(old) => {
+            for file in FILES {
+                // The version before may have fewer files.
+                let name = format!("{old}:{file}");
+                let mut there = git(root, &["cat-file", "-e", &name]);
+                if !there
+                    .stderr(Stdio::null())
+                    .status()
+                    .is_ok_and(|s| s.success())
+                {
+                    continue;
+                }
+                let text = output(git(root, &["show", &name]))?;
+                let to = before.join(Path::new(file).file_name().expect("a name"));
+                fs::write(&to, text + "\n").map_err(|e| format!("{}: {e}", to.display()))?;
+                if file.ends_with(".sh") {
+                    run(Command::new("chmod").arg("+x").arg(&to))?;
+                }
+            }
+            old
+        }
+        None => {
+            println!("Note: this computer has no image of a version before. The test updates {version} to itself.");
+            for file in FILES {
+                run(Command::new("cp")
+                    .arg("-p")
+                    .arg(source.folder.join(file))
+                    .arg(&before))?;
+            }
+            version.to_string()
+        }
+    };
+    println!("Trying the update from {old} to {version} on this computer");
+    let update = source.folder.join("crates/xtask/src/update.sh");
+    run(
+        Command::new(source.folder.join("deploy/shared/test-deploy.sh"))
+            .args([version, &old])
+            .env("DRIVE", target.join("debug/drive"))
+            .env("LAUNCH", LAUNCH)
+            .env("UPDATE", update)
+            .env("BEFORE", &before)
+            .env("ALLOW", options.words()),
+    )
+    .map_err(|e| format!("the version does not work here, so it goes nowhere: {e}"))
+}
+
+/// The newest other version whose images are on this computer.
+fn version_before(root: &Path, version: &str) -> Option<String> {
+    let tags = |image| {
+        output(Command::new("docker").args(["images", "--format", "{{.Tag}}", image]))
+            .unwrap_or_default()
+    };
+    let backups = tags("drive-backup");
+    commits(&tags("drive-service"))
+        .filter(|t| *t != version && backups.lines().any(|b| b == *t))
+        .find(|t| {
+            git(root, &["cat-file", "-e", &format!("{t}:{}", FILES[0])])
+                .stderr(Stdio::null())
+                .status()
+                .is_ok_and(|s| s.success())
+        })
+        .map(String::from)
+}
+
 /// What the end of the script on the server means.
 fn why(code: Option<i32>) -> &'static str {
     match code {
         Some(1) => "there was no update; the version before runs, and the reason is above",
         Some(3) => "THE DRIVE IS DOWN; what to try next is above",
+        Some(4) => "the drive did not start on this new server; the reason is above",
+        Some(5) => "nothing was done",
         // ssh itself, or a signal.
-        _ => "the connection ended before the update did; it goes on alone. Look at the server with `docker compose ps`",
+        _ => "the connection ended before the update did; it goes on alone. Read its end in .update.log in the folder on the server",
     }
 }
 
@@ -227,11 +434,13 @@ fn clean_up(version: &str) {
 /// Of the tags of an image, newest first, those of commits that may go: all
 /// but this version and the newest other one.
 fn old_tags<'a>(tags: &'a str, version: &str) -> Vec<&'a str> {
+    commits(tags).filter(|t| *t != version).skip(1).collect()
+}
+
+/// The tags that name a commit.
+fn commits(tags: &str) -> impl Iterator<Item = &str> {
     tags.lines()
         .filter(|t| (7..=40).contains(&t.len()) && t.bytes().all(|b| b.is_ascii_hexdigit()))
-        .filter(|t| *t != version)
-        .skip(1)
-        .collect()
 }
 
 fn git(root: &Path, args: &[&str]) -> Command {
@@ -272,6 +481,21 @@ mod tests {
     fn a_name_stays_one_word() {
         assert_eq!(quote("a b"), "'a b'");
         assert_eq!(quote("it's $HOME"), r"'it'\''s $HOME'");
+    }
+
+    #[test]
+    fn a_commit_without_a_green_run_is_named() {
+        let say = |a: &str| verdict("abc", Ok(a.into())).unwrap_or_default();
+        assert_eq!(say("success\nfailure\n"), "");
+        assert!(say("failure\nsuccess\n").contains("failed"));
+        assert!(say("\n").contains("not done"));
+        assert!(say("").contains("never checked"));
+        let none = verdict(
+            "abc",
+            Err("To get started, run: gh auth login\nmore".into()),
+        )
+        .unwrap();
+        assert!(none.contains("could not be asked") && none.contains("gh auth login"));
     }
 
     #[test]
@@ -329,11 +553,13 @@ echo "$*" >>"$STUB/calls"
 v="$(sed -n 's/^DRIVE_VERSION=//p' .env)"
 case "$*" in
   "compose config --services") printf 'duh-service\nduh-database\nbackup\n' ;;
-  "compose up"*--wait*) ! grep -qx "$v" "$STUB/sick" ;;
+  "compose up"*--wait*) while [ -e "$STUB/slow" ]; do /bin/sleep 0.1; done; ! grep -qx "$v" "$STUB/sick" ;;
   "compose ps -q") cat "$STUB/up" ;;
   "compose ps"*) echo "duh-service of $v" ;;
   "compose logs"*backup) echo "backup lines" ;;
   "compose logs"*) echo "lines of $v" ;;
+  "compose exec"*PG_VERSION) echo 17 ;;
+  "compose exec"*healthz) echo '{"healthy":true,"commit":"'"$(cat "$STUB/says" 2>/dev/null || echo "$v")"'"}' ;;
   "compose exec"*healthy) [ ! -e "$STUB/no-backup" ] ;;
   run*) for i in "$@"; do case "$i" in drive-service:*) cat "$STUB/schema-${i#*:}" || exit 1 ;; esac; done ;;
   images*) printf 'latest\nbbbbbbb\naaaaaaa\n9999999\n' ;;
@@ -352,9 +578,9 @@ esac
             sh(
                 &dir,
                 "chmod +x stub/*; touch stub/sick; echo container >stub/up
-                 mkdir drive drive/.new; cd drive
+                 mkdir drive drive/.new-t; cd drive
                  printf 'ID_HOST=x\nDRIVE_VERSION=aaaaaaa\nEDGE_SUBNET=y\n' >.env; chmod 640 .env
-                 for f in compose.yaml restore.sh; do echo old >$f; echo new >.new/$f; done",
+                 for f in compose.yaml restore.sh; do echo old >$f; echo new >.new-t/$f; done",
             );
             Self(dir)
         }
@@ -365,17 +591,37 @@ esac
 
         /// The exit code and all that the operator reads.
         fn update(&self, args: &[&str]) -> (i32, String) {
+            self.end_of(self.launch(args, ".new-t"))
+        }
+
+        fn launch(&self, args: &[&str], files: &str) -> std::process::Child {
+            self.launch_with(args, files, &[])
+        }
+
+        fn launch_with(&self, args: &[&str], files: &str, more: &[&str]) -> std::process::Child {
             let stub = self.0.join("stub");
             let path = format!("{}:{}", stub.display(), std::env::var("PATH").unwrap());
-            let out = Command::new("sh")
-                .args(["-c", UPDATE, "sh"])
+            let mut child = Command::new("sh")
+                .args(["-c", LAUNCH, "sh"])
                 .arg(self.0.join("drive"))
                 .arg("bbbbbbb")
                 .args(args)
+                .arg(files)
+                .args(more)
                 .env("PATH", path)
                 .env("STUB", &stub)
-                .output()
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
                 .unwrap();
+            // One that is refused reads nothing.
+            let _ = child.stdin.take().unwrap().write_all(UPDATE.as_bytes());
+            child
+        }
+
+        fn end_of(&self, child: std::process::Child) -> (i32, String) {
+            let out = child.wait_with_output().unwrap();
             let text = [out.stdout, out.stderr].concat();
             (out.status.code().unwrap(), String::from_utf8(text).unwrap())
         }
@@ -408,8 +654,80 @@ esac
         assert_eq!(s.state(), "bbbbbbb new new 640 ");
         assert!(text.contains("duh-service of bbbbbbb"), "{text}");
         assert!(!text.contains("WARNING"), "{text}");
+        assert!(text.contains("itself says that it is bbbbbbb"), "{text}");
         assert!(s.calls().contains("rmi drive-service:9999999"));
         assert!(!s.calls().contains("rmi drive-service:aaaaaaa"));
+    }
+
+    #[test]
+    fn two_updates_at_once_are_one() {
+        let s = Server::new("twice");
+        s.write("stub/slow", "");
+        let first = s.launch(&["update", "way-back"], ".new-t");
+        while !s.0.join("stub/calls").exists() || !s.calls().contains("--wait") {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        let before = s.calls();
+        sh(
+            &s.0,
+            "mkdir drive/.new-u; echo other >drive/.new-u/compose.yaml",
+        );
+        let (code, text) = s.end_of(s.launch(&["update", "way-back"], ".new-u"));
+        assert_eq!(code, 5, "{text}");
+        assert!(text.contains("another update is running"), "{text}");
+        assert_eq!(s.calls(), before, "the second one did something");
+        assert!(!s.0.join("drive/.new-u").exists());
+        fs::remove_file(s.0.join("stub/slow")).unwrap();
+        let (code, text) = s.end_of(first);
+        assert_eq!(code, 0, "{text}");
+        assert_eq!(s.state(), "bbbbbbb new new 640 ");
+    }
+
+    #[test]
+    fn an_update_goes_on_without_its_connection() {
+        let s = Server::new("lost");
+        s.write("stub/slow", "");
+        s.write("stub/sick", "bbbbbbb\n");
+        let mut first = s.launch(&["update", "way-back"], ".new-t");
+        while !s.0.join("stub/calls").exists() || !s.calls().contains("--wait") {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        first.kill().unwrap();
+        drop(first.stdout.take());
+        first.wait().unwrap();
+        assert!(s.state().starts_with("bbbbbbb new"), "{}", s.state());
+        fs::remove_file(s.0.join("stub/slow")).unwrap();
+        // The lock is free when it came to its end.
+        sh(&s.0, "flock -w 20 drive/.update.lock true");
+        assert_eq!(s.state(), "aaaaaaa old old 640 ");
+        let log = fs::read_to_string(s.0.join("drive/.update.log")).unwrap();
+        assert!(log.contains("aaaaaaa runs again"), "{log}");
+        assert!(why(None).contains(".update.log"));
+    }
+
+    #[test]
+    fn a_first_installation_has_no_way_back() {
+        let new = |name| {
+            let s = Server::new(name);
+            sh(&s.0, "cd drive; rm compose.yaml restore.sh; printf 'DRIVE_VERSION=none\nID_HOST=x\n' >.env; chmod 640 .env");
+            s
+        };
+        let s = new("first");
+        let (code, text) = s.update(&["update", "way-back"]);
+        assert_eq!(code, 0, "{text}");
+        assert_eq!(s.state(), "bbbbbbb new new 640 ");
+        assert!(text.contains("for the first time"), "{text}");
+
+        let s = new("first-fails");
+        s.write("stub/sick", "bbbbbbb\n");
+        let (code, text) = s.update(&["update", "way-back"]);
+        assert_eq!(code, 4, "{text}");
+        assert!(text.contains("DID NOT START"), "{text}");
+        assert!(text.contains("lines of bbbbbbb"), "{text}");
+        assert!(!text.contains("going back"), "{text}");
+        assert!(s.calls().ends_with("compose stop\n"), "{}", s.calls());
+        // The next try is a first one again.
+        assert!(s.state().starts_with("none new"), "{}", s.state());
     }
 
     #[test]
@@ -419,7 +737,18 @@ esac
         let (code, text) = s.update(&["update", "way-back"]);
         assert_eq!(code, 0, "{text}");
         assert!(text.contains("HAS NO GOOD BACKUP"), "{text}");
+        assert!(!text.contains("THE SERVICE SAYS"), "{text}");
         assert!(text.contains("backup lines"), "{text}");
+
+        // What runs is not what was sent.
+        let s = Server::new("other");
+        s.write("stub/says", "aaaaaaa");
+        let (code, text) = s.update(&["update", "way-back"]);
+        assert_eq!(code, 0, "{text}");
+        assert!(
+            text.contains("SAYS THAT IT IS aaaaaaa, and not bbbbbbb"),
+            "{text}"
+        );
     }
 
     #[test]
@@ -465,7 +794,7 @@ esac
 
         sh(
             &s.0,
-            "mkdir drive/.new; echo new >drive/.new/compose.yaml; echo new >drive/.new/restore.sh",
+            "mkdir drive/.new-t; echo new >drive/.new-t/compose.yaml; echo new >drive/.new-t/restore.sh",
         );
         s.write("stub/sick", "bbbbbbb\n");
         let (code, text) = s.update(&["update", "no-way-back"]);
@@ -480,6 +809,45 @@ esac
             s.write("stub/schema-bbbbbbb", new);
             let (code, text) = s.update(&["update", "way-back"]);
             assert_eq!(code == 0, open, "{new}: {text}");
+        }
+    }
+
+    /// A new major version of PostgreSQL needs a yes, and its way back too.
+    #[test]
+    fn a_new_postgresql_needs_a_yes() {
+        let with_18 = |name| {
+            let s = Server::new(name);
+            sh(
+                &s.0,
+                r#"cd drive/.new-t; echo "    image: x/postgres:18-y" >compose.yaml
+                 printf '#!/bin/sh\necho "upgrade $1" >>"$STUB/calls"\n[ ! -e "$STUB/no-upgrade" ] || [ -n "$1" ]\n' >upgrade-database.sh
+                 chmod +x upgrade-database.sh"#,
+            );
+            s
+        };
+        let s = with_18("postgres");
+        let (code, text) = s.update(&["update", "way-back"]);
+        assert_eq!(code, 1, "{text}");
+        assert!(text.contains("PostgreSQL 18"), "{text}");
+        assert_eq!(s.state(), "aaaaaaa old old 640 ");
+
+        let yes = |s: &Server| {
+            s.end_of(s.launch_with(&["update", "way-back"], ".new-t", &["upgrade-database"]))
+        };
+        let s = with_18("postgres-yes");
+        let (code, text) = yes(&s);
+        assert_eq!(code, 0, "{text}");
+        let calls = s.calls();
+        assert!(calls.find("upgrade \n").unwrap() < calls.find("up -d").unwrap());
+
+        // Neither a failed upgrade nor a sick version keeps the new one.
+        for (file, back) in [("no-upgrade", false), ("sick", true)] {
+            let s = with_18(file);
+            s.write(&format!("stub/{file}"), "bbbbbbb\n");
+            let (code, text) = yes(&s);
+            assert_eq!(code, 1, "{text}");
+            assert_eq!(s.calls().contains("upgrade back"), back, "{}", s.calls());
+            assert_eq!(s.state(), "aaaaaaa old old 640 ");
         }
     }
 

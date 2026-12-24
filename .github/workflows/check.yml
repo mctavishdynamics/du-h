@@ -65,7 +65,9 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
-      - run: docker build -f deploy/Containerfile -t drive-service .
-      - run: docker run --rm drive-service --version
+      - run: rustup toolchain install
+      # Builds both images and tries them as they go to a server.
+      - run: cargo xtask test-deploy
       - run: deploy/backup/test.sh
+      - run: deploy/backup/upgrade-test.sh
       - run: deploy/shared/test.sh

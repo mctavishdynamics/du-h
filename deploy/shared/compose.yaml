@@ -5,6 +5,11 @@
 # Networks: PostgreSQL is on `internal` only. The drive and Pocket ID are also
 # on `edge`, where the proxy reaches them. Nothing is published on the host.
 # Service names on `edge` are unique, because the network is shared.
+# The images of others are named by their content, so every server runs the same
+# ones and an update of them is a commit. The Debian release of PostgreSQL
+# (trixie) stays: another C library can sort text in another way, which breaks
+# the indexes of a database that exists.
+# Images as of 2026-12-24; `cargo xtask update-images` looks for newer ones.
 name: duh
 
 x-logging: &logging
@@ -29,7 +34,7 @@ services:
     volumes:
       - ./service.toml:/etc/drive/service.toml:ro
       - objects:/var/lib/drive/objects
-    secrets: [database-url, oidc-client-secret, s3-access-key, s3-secret-key, alerts-url]
+    secrets: [database-url, oidc-client-secret, s3-access-key, s3-secret-key, alerts-url, heartbeat-url]
     networks: [edge, internal]
     # Sign-in is on this server: straight to its Caddy, whatever the DNS says.
     extra_hosts: ["${ID_HOST}:host-gateway"]
@@ -44,12 +49,14 @@ services:
     # Without a limit, and the last one that the system ends when memory is
     # short: the others can start again without a loss.
     oom_score_adj: -500
-    image: postgres:17
+    image: docker.io/library/postgres:17-trixie@sha256:00bac32e99d4924150fa2a55aa5ae7ef0cea493b04f9484af55219ca20152a57
     restart: unless-stopped
     environment:
       POSTGRES_USER: drive
       POSTGRES_DB: drive
       POSTGRES_PASSWORD_FILE: /run/secrets/database-password
+      # Named here, since the images of version 18 and later have another one.
+      PGDATA: /var/lib/postgresql/data
     # Log that the backup has not fetched yet stays, up to this size.
     command: ["postgres", "-c", "max_slot_wal_keep_size=4GB", "-c", "wal_keep_size=256MB"]
     volumes:
@@ -66,8 +73,11 @@ services:
   duh-id:
     <<: *contained
     mem_limit: ${ID_MEMORY:-256m}
-    image: ghcr.io/pocket-id/pocket-id:v3.3.0@sha256:61e663242502fd0db1207219b3837ac08e6cfa3b82c5391b22852a5fd758aa75
+    image: ghcr.io/pocket-id/pocket-id:v3@sha256:61e663242502fd0db1207219b3837ac08e6cfa3b82c5391b22852a5fd758aa75
     restart: unless-stopped
+    # Killed sooner, it leaves a mark for half a minute that another one runs,
+    # and the next container refuses to start.
+    stop_grace_period: 2m
     environment:
       APP_URL: https://${ID_HOST:?set ID_HOST in .env}
       ENCRYPTION_KEY_FILE: /run/secrets/pocket-id-key
@@ -173,7 +183,8 @@ networks:
 volumes:
   # Ciphertext only.
   objects:
-  database:
+  # upgrade-database.sh makes another one for each major version.
+  database: { name: "${DATABASE_VOLUME:-${COMPOSE_PROJECT_NAME}_database}" }
   id-data:
   database-socket:
   # The log as it arrives, and the encrypted backups.
@@ -193,3 +204,5 @@ secrets:
   s3-secret-key: { file: "${S3_SECRET_KEY_FILE:-/dev/null}" }
   # The ntfy topic of the alerts, when service.toml has them.
   alerts-url: { file: "${ALERTS_URL_FILE:-/dev/null}" }
+  # The address of its sign of life, when it has one.
+  heartbeat-url: { file: "${HEARTBEAT_URL_FILE:-/dev/null}" }

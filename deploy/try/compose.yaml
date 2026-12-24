@@ -1,4 +1,5 @@
 # Added to ../compose.yaml by try.sh. Paths are relative to deploy/.
+# Images as of 2026-12-24; `cargo xtask update-images` looks for newer ones.
 services:
   caddy:
     ports: !override ["127.0.0.1:8088:8088"]
@@ -10,13 +11,15 @@ services:
       - ./try/service.toml:/etc/drive/service.toml:ro
     depends_on:
       dex: { condition: service_started }
+  # A trial keeps nothing worth a backup, and one that is off is unhealthy.
+  backup: { profiles: [backup] }
   dex:
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     mem_limit: 256m
     pids_limit: 512
     logging: { driver: json-file, options: { max-size: "50m", max-file: "3" } }
-    image: ghcr.io/dexidp/dex:v2.45.0
+    image: ghcr.io/dexidp/dex:v2.45.0@sha256:b8469881d3cb3a73001506f0d3aaefecb9c45d2311c1e0f405d8ac538316c59d
     restart: unless-stopped
     command: ["dex", "serve", "/etc/dex/config.yaml"]
     volumes:

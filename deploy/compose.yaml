@@ -1,5 +1,10 @@
 # The self-hosted drive: the service, PostgreSQL and Caddy. Set it up as
 # deploy/README.md says, then: docker compose -f deploy/compose.yaml up -d
+# The images of others are named by their content, so every server runs the same
+# ones and an update of them is a commit. The Debian release of PostgreSQL
+# (trixie) stays: another C library can sort text in another way, which breaks
+# the indexes of a database that exists.
+# Images as of 2026-12-24; `cargo xtask update-images` looks for newer ones.
 name: drive
 
 x-logging: &logging
@@ -19,7 +24,7 @@ services:
     cap_add: [NET_BIND_SERVICE]
     read_only: true
     mem_limit: ${CADDY_MEMORY:-256m}
-    image: docker.io/library/caddy:2
+    image: docker.io/library/caddy:2@sha256:ba5419d52b77fc3e52d78418342ed27f009d9d36dbae790d12a5dfbbde1b4ab7
     restart: unless-stopped
     ports: ["80:80", "443:443", "443:443/udp"]
     environment:
@@ -42,7 +47,7 @@ services:
     volumes:
       - ./service.toml:/etc/drive/service.toml:ro
       - objects:/var/lib/drive/objects
-    secrets: [database-url, oidc-client-secret]
+    secrets: [database-url, oidc-client-secret, alerts-url, heartbeat-url]
     networks: [front, back]
     depends_on:
       database: { condition: service_healthy }
@@ -55,12 +60,14 @@ services:
     # Without a limit, and the last one that the system ends when memory is
     # short: the others can start again without a loss.
     oom_score_adj: -500
-    image: docker.io/library/postgres:17
+    image: docker.io/library/postgres:17-trixie@sha256:00bac32e99d4924150fa2a55aa5ae7ef0cea493b04f9484af55219ca20152a57
     restart: unless-stopped
     environment:
       POSTGRES_USER: drive
       POSTGRES_DB: drive
       POSTGRES_PASSWORD_FILE: /run/secrets/database-password
+      # Named here, since the images of version 18 and later have another one.
+      PGDATA: /var/lib/postgresql/data
     # Log that the backup has not fetched yet stays, up to this size.
     command: ["postgres", "-c", "max_slot_wal_keep_size=4GB", "-c", "wal_keep_size=256MB"]
     volumes:
@@ -125,7 +132,8 @@ networks:
 volumes:
   caddy-data:
   caddy-config:
-  database:
+  # upgrade-database.sh makes another one for each major version.
+  database: { name: "${DATABASE_VOLUME:-${COMPOSE_PROJECT_NAME}_database}" }
   database-socket:
   # The database log as it arrives, and the encrypted backups.
   backup-log:
@@ -140,3 +148,6 @@ secrets:
   database-password: { file: ./secrets/database-password }
   database-url: { file: ./secrets/database-url }
   oidc-client-secret: { file: ./secrets/oidc-client-secret }
+  # Only for [alerts] in service.toml; .env names the files.
+  alerts-url: { file: "${ALERTS_URL_FILE:-/dev/null}" }
+  heartbeat-url: { file: "${HEARTBEAT_URL_FILE:-/dev/null}" }

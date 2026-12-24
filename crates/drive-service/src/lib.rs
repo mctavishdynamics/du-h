@@ -155,6 +155,7 @@ pub struct AppState {
 /// Where alerts go, with the secret address read.
 pub struct Alerts {
     pub url: String,
+    pub heartbeat: Option<String>,
     pub after: f64,
     pub database_backup: bool,
     http: reqwest::Client,
@@ -413,6 +414,7 @@ fn alerts(config: &Config) -> Result<Option<Alerts>, String> {
         .map_err(|e| e.to_string())?;
     Ok(Some(Alerts {
         url: a.url.value()?,
+        heartbeat: a.heartbeat_url.as_ref().map(|u| u.value()).transpose()?,
         after: a.after_seconds as f64,
         database_backup: a.database_backup,
         http,

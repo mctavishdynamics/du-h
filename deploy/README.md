@@ -66,6 +66,9 @@ You need a host name, an OpenID Connect provider, and Docker with Compose.
 
 The browser client is at `https://<host>/`.
 
+To update, also PostgreSQL and Caddy, run `git pull` and the same command again. The Compose file
+names their images by their content; `cargo xtask update-images` looks for newer ones.
+
 ## Copies
 
 One disk is one copy. Add an S3 target with `replica = true` in `service.toml`, and
@@ -133,8 +136,10 @@ ssh <server> "<folder>/deploy/restore.sh - '2027-01-31 14:00:00+00'" < drive-bac
 ```
 
 The command says which backup it takes, and checks the key before it stops anything. The
-replaced database is kept in the volume `before-restore`, and a restore that fails half way
-prints the command that brings it back. When the service starts it first takes in every revision that storage holds beyond the backup, so no file and no
+replaced database is kept, unencrypted, in the volume `before-restore`, and a restore that fails
+half way prints the command that brings it back. If you restored the wrong moment, `restore.sh --undo`
+goes back; `--kept` lists what is kept, and `--forget` deletes it when all is well. A restore for
+which the disk has no room stops nothing. When the service starts it first takes in every revision that storage holds beyond the backup, so no file and no
 change that clients saw is lost, whatever the age of the backup.
 
 On a new server, bring `deploy/.env`, `deploy/service.toml`, `deploy/secrets` and the rclone
@@ -143,6 +148,44 @@ not `docker compose up`, which would start with an empty database. If that happe
 at `BACKUP_REMOTE` is still whole: the backup refuses to write over the backups of another
 database, and `restore.sh` restores the lost one.
 `deploy/backup/test.sh` tries all of this on a throwaway database.
+
+## The next version of PostgreSQL
+
+A new major version cannot open the data of the one before, and backups belong to their version.
+With the new `compose.yaml` in place, and room on the disk for a second database, run:
+
+```sh
+deploy/upgrade-database.sh
+docker compose -f deploy/compose.yaml up -d
+```
+
+It stops the drive, copies the database by a dump into a new volume, compares the rows of every
+table, and names the new volume in `.env` as `DATABASE_VOLUME`. If something fails, nothing is
+changed. The old volume stays: `deploy/upgrade-database.sh back`, with the old `compose.yaml`,
+returns to it, without what was written since. Delete it when all is well; the command is printed.
+
+`BACKUP_REMOTE` in `.env` gets the version at its end, such as `drive-pg18`, because the backups
+of the new database must not mix with the old ones. Keep the new `.env` where you keep the old
+one: a lost server is restored from the place that it names. Delete the old place when the first
+restore test in the new one has passed.
+`deploy/backup/upgrade-test.sh` tries this on a throwaway database.
+
+## Alerts
+
+The service tells you when a storage target or the database fails, an object is damaged or the
+backups stop. Its silence is a sign too, for a watcher outside. Make both secret files, name them
+in `deploy/.env`, and switch `[alerts]` on in `service.toml`, with both addresses:
+
+```sh
+ALERTS_URL_FILE=./secrets/alerts-url          # an ntfy topic with a long random name
+HEARTBEAT_URL_FILE=./secrets/heartbeat-url    # a check of five minutes at healthchecks.io
+```
+
+[Alerts](shared/README.md#alerts) says what each one does. Try them after the start:
+
+```sh
+docker compose -f deploy/compose.yaml exec service drive-service --config /etc/drive/service.toml test-alert
+```
 
 ## A computer
 

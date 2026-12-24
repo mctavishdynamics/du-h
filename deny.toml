@@ -1,0 +1,14 @@
+# Known problems of the libraries, checked with `cargo deny check advisories`
+# (https://embarkstudios.github.io/cargo-deny), and for the window with
+# `cargo deny --config deny.toml --manifest-path desktop/Cargo.toml check advisories`.
+# Each exception says why it does not touch the drive and when it goes.
+[advisories]
+ignore = [
+    # The AVX-512 code of curve25519-dalek before 5.1 computes some points
+    # wrongly. All signatures use 5.1, through ed25519-dalek 3. Only age still
+    # brings 4.1.3, for X25519, which the advisory names as not affected; and
+    # that code exists only in builds of a nightly compiler, while
+    # rust-toolchain.toml pins a stable one. It goes with an age that uses
+    # x25519-dalek 3.
+    { id = "RUSTSEC-2026-0620", reason = "signatures use the fixed 5.1; age uses only the unaffected X25519" },
+]

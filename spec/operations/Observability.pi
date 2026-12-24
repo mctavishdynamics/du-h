@@ -40,7 +40,11 @@ export anchor Observability:
         - The operator can send a test message. It needs neither the database
             nor a storage.
         - The backups, the containers and the server itself are watched from
-            outside the service. The silence of the server is a message too.
+            outside the service. The silence of the server is a message too: at a
+            second address that the operator sets, the service gives a sign of life
+            every five minutes while the database takes changes and the main
+            storage answers. Who watches that address tells the owner when the signs
+            stop. This address is a secret like the first one.
     redaction:
         - Logs, traces, metrics and support bundles never contain bearer grants,
             query strings of signed URLs, credentials, filenames, paths, EXIF,
