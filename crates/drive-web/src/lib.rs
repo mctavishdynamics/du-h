@@ -270,6 +270,7 @@ fn kind(k: ErrorKind) -> &'static str {
         ErrorKind::Access => "access",
         ErrorKind::Missing => "missing",
         ErrorKind::Invalid => "invalid",
+        ErrorKind::Removed => "removed",
     }
 }
 

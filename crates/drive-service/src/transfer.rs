@@ -878,6 +878,10 @@ pub struct ReadQuery {
     /// The provider version of the object, where the target has versions.
     #[serde(default)]
     pin: Option<String>,
+    /// Which of the targets that hold the object answers, from 0 in the
+    /// order in which the service tries them. Without it, the first good one.
+    #[serde(default)]
+    replica: Option<usize>,
 }
 
 fn parse_range(value: &str, len: u64) -> Option<(u64, u64)> {
@@ -960,14 +964,18 @@ pub async fn read_range(
     };
     let share = share(&state, end - start).await?;
     let key = layout::object_key(&vault, &object);
-    let first = state
-        .primary()
-        .range_read(&key, start..end, q.pin.as_deref())
-        .await;
-    let bytes = match first {
-        Ok(b) if b.len() as u64 == end - start => b,
-        // It is away, lost the object or holds a damaged one.
-        _ => read_elsewhere(&state, &vault, &key, length, start..end).await?,
+    let bytes = if let Some(n) = q.replica {
+        read_replica(&state, &vault, &key, length, start..end, n).await?
+    } else {
+        let first = state
+            .primary()
+            .range_read(&key, start..end, q.pin.as_deref())
+            .await;
+        match first {
+            Ok(b) if b.len() as u64 == end - start => b,
+            // It is away, lost the object or holds a damaged one.
+            _ => read_elsewhere(&state, &vault, &key, length, start..end).await?,
+        }
     };
     let mut builder = Response::builder()
         .header(header::CONTENT_TYPE, "application/octet-stream")
@@ -984,6 +992,57 @@ pub async fn read_range(
     builder
         .body(body_within(bytes, share))
         .map_err(|e| Problem::internal(e.to_string()))
+}
+
+/// Reads a range from the target `n` of those that hold the object, for a
+/// client that got damaged bytes from the one before. Past the last holder
+/// nothing matches, unless a target did not say whether it is one.
+async fn read_replica(
+    state: &AppState,
+    vault: &Id,
+    key: &str,
+    length: u64,
+    range: std::ops::Range<u64>,
+    n: usize,
+) -> Result<Bytes> {
+    let mut left = n;
+    let mut away = None;
+    for target in &state.targets {
+        match target.stat(key).await {
+            // One of another length is damaged, and never what is asked for.
+            Ok(Some(stat)) if stat.length == length => {
+                if left == 0 {
+                    return target
+                        .range_read(key, range, None)
+                        .await
+                        .map_err(storage_problem);
+                }
+                left -= 1;
+            }
+            Ok(Some(_)) => {}
+            // A root that shows nothing of the vault is not mounted, and may
+            // hold the good copy.
+            Ok(None) => {
+                let folder = format!("{}{}/", layout::OBJECTS_PREFIX, vault.hex());
+                match target.list_for_recovery(&folder, None, 1).await {
+                    Ok(l) if !l.is_empty() => {}
+                    Ok(_) => {
+                        away.get_or_insert(StorageError::Failed(format!(
+                            "{} shows no object of this vault",
+                            target.target_id()
+                        )));
+                    }
+                    Err(e) => {
+                        away.get_or_insert(e);
+                    }
+                }
+            }
+            Err(e) => {
+                away.get_or_insert(e);
+            }
+        }
+    }
+    Err(away.map_or_else(Problem::not_found, storage_problem))
 }
 
 /// Reads a range after the primary did not give it: from the first target
