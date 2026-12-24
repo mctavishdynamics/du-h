@@ -14,7 +14,7 @@
 //! Failed staging attempts are removed separately, after the abandoned
 //! staging period and a fresh check that no accepted revision names them.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::time::Duration;
 
 use axum::body::Bytes as BodyBytes;
@@ -68,7 +68,7 @@ async fn objects_of(
 }
 
 /// What deleting the plan's locators would do now.
-pub async fn validate(state: &AppState, plan: &DeletionPlan) -> Res<wire::PlanReport> {
+pub async fn validate(state: &AppState, plan: &DeletionPlan, dry: bool) -> Res<wire::PlanReport> {
     let vault = plan.vault_id;
     let mut report = wire::PlanReport::default();
     let digest: Option<Vec<u8>> = sqlx::query_scalar(
@@ -170,9 +170,9 @@ pub async fn validate(state: &AppState, plan: &DeletionPlan) -> Res<wire::PlanRe
         .filter_map(|l| object_of(&l.key))
         .map(|o| o.0.to_vec())
         .collect();
-    let mut stored: HashSet<(Vec<u8>, i64, Vec<u8>)> = HashSet::new();
-    let rows = sqlx::query_as(
-        "SELECT c.object_id, c.length, c.digest FROM receipts c \
+    let mut stored: HashMap<(Vec<u8>, i64, Vec<u8>), bool> = HashMap::new();
+    let rows: Vec<(Vec<u8>, i64, Vec<u8>, bool)> = sqlx::query_as(
+        "SELECT c.object_id, c.length, c.digest, c.deleted_at IS NOT NULL FROM receipts c \
          JOIN upload_sessions s ON s.session_id = c.session_id \
          WHERE s.vault_id = $1 AND c.object_id = ANY($2)",
     )
@@ -181,7 +181,10 @@ pub async fn validate(state: &AppState, plan: &DeletionPlan) -> Res<wire::PlanRe
     .fetch_all(&state.db)
     .await
     .map_err(e)?;
-    stored.extend(rows);
+    for (object, length, digest, gone) in rows {
+        let all_gone = stored.entry((object, length, digest)).or_insert(true);
+        *all_gone &= gone;
+    }
     for l in &plan.locators {
         let entry = |reason: Option<String>| wire::LocatorEntry {
             target_id: l.target_id.clone(),
@@ -199,11 +202,20 @@ pub async fn validate(state: &AppState, plan: &DeletionPlan) -> Res<wire::PlanRe
                 .push(entry(Some("not an object of this vault".into())));
             continue;
         };
-        if !stored.contains(&(object.0.to_vec(), l.length as i64, l.digest.0.to_vec())) {
-            report.keep.push(entry(Some(
-                "not a stored object with this length and digest".into(),
-            )));
-            continue;
+        match stored.get(&(object.0.to_vec(), l.length as i64, l.digest.0.to_vec())) {
+            None => {
+                report.keep.push(entry(Some(
+                    "not a stored object with this length and digest".into(),
+                )));
+                continue;
+            }
+            // Once a plan runs, its own marks are among them: it goes on
+            // after an interruption and looks at every place itself.
+            Some(true) if dry => {
+                report.keep.push(entry(Some("already deleted".into())));
+                continue;
+            }
+            Some(_) => {}
         }
         if let Some(by) = why_live.get(&object) {
             let reason = format!("{by} references it");
@@ -298,7 +310,9 @@ pub async fn submit_plan(
         return Err(Problem::bad_request("a plan names 1 to 100000 locators"));
     }
     // Every plan runs first as a dry run.
-    let report = validate(&state, &plan).await.map_err(Problem::internal)?;
+    let report = validate(&state, &plan, true)
+        .await
+        .map_err(Problem::internal)?;
     let state_name = if report.stale.is_some() {
         "stale"
     } else {
@@ -380,6 +394,38 @@ async fn halted(state: &AppState, vault: Id) -> Result<Option<String>> {
     }))
 }
 
+/// Which of the named objects of a vault are still stored, so that a device
+/// plans no deletion of what is gone.
+pub async fn stored_objects(
+    State(state): State<SharedState>,
+    Path(vault): Path<String>,
+    method: Method,
+    OriginalUri(uri): OriginalUri,
+    headers: HeaderMap,
+    body: BodyBytes,
+) -> Result<Json<wire::Objects>> {
+    let vault = parse_id(&vault)?;
+    crate::catalog::reader(&state, vault, &method, &uri, &headers, &body, caps::MANAGE).await?;
+    let req: wire::Objects = serde_json::from_slice(&body)
+        .map_err(|x| Problem::bad_request(format!("the body: {x}")))?;
+    let mut ask = Vec::with_capacity(req.objects.len());
+    for o in &req.objects {
+        ask.push(parse_id(o)?.0.to_vec());
+    }
+    let stored: Vec<Vec<u8>> = sqlx::query_scalar(
+        "SELECT DISTINCT c.object_id FROM receipts c \
+         JOIN upload_sessions s ON s.session_id = c.session_id \
+         WHERE s.vault_id = $1 AND c.object_id = ANY($2) AND c.deleted_at IS NULL",
+    )
+    .bind(vault.0.as_slice())
+    .bind(&ask)
+    .fetch_all(&state.db)
+    .await?;
+    Ok(Json(wire::Objects {
+        objects: stored.iter().map(hex::encode).collect(),
+    }))
+}
+
 pub async fn list_plans(
     State(state): State<SharedState>,
     Path(vault): Path<String>,
@@ -454,7 +500,7 @@ pub async fn run_plans(state: &AppState) -> Res<usize> {
         // one that comes later is refused when it names a marked object.
         let slot = state.vaults.slot(plan.vault_id);
         let held = slot.lock().await;
-        let report = validate(state, &plan).await?;
+        let report = validate(state, &plan, false).await?;
         if report.stale.is_none() && report.waiting.is_none() {
             mark_deleted(state, &report.delete).await?;
         }

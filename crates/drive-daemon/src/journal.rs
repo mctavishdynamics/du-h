@@ -12,6 +12,7 @@ use drive_archive::crypto::{self, Identity};
 use drive_archive::{Digest, Id};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 /// The oldest SQLite that the journal accepts.
 pub const MINIMUM_SQLITE: (u32, u32, u32) = (3, 51, 3);
@@ -58,6 +59,11 @@ CREATE TABLE IF NOT EXISTS checks (
     version_id BLOB PRIMARY KEY,
     at INTEGER NOT NULL,
     problem TEXT
+);
+-- What the daemon remembers beside the jobs, as JSON.
+CREATE TABLE IF NOT EXISTS notes (
+    name TEXT PRIMARY KEY,
+    value TEXT NOT NULL
 );
 ";
 
@@ -336,6 +342,29 @@ impl Journal {
 
     pub fn check_of(&self, version: Id) -> Option<&Check> {
         self.checks.get(&version)
+    }
+
+    pub fn note(&self, name: &str) -> Sql<Value> {
+        let text: Option<String> = self
+            .conn
+            .query_row("SELECT value FROM notes WHERE name = ?1", [name], |r| {
+                r.get(0)
+            })
+            .optional()
+            .map_err(sql)?;
+        Ok(text
+            .and_then(|t| serde_json::from_str(&t).ok())
+            .unwrap_or(Value::Null))
+    }
+
+    pub fn set_note(&mut self, name: &str, value: &Value) -> Sql<()> {
+        self.conn
+            .execute(
+                "INSERT OR REPLACE INTO notes (name, value) VALUES (?1, ?2)",
+                params![name, value.to_string()],
+            )
+            .map_err(sql)?;
+        Ok(())
     }
 
     /// After a restart: every job that was moving reconciles first.

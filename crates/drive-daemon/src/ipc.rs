@@ -40,7 +40,7 @@ fn peer_uid(stream: &UnixStream) -> Option<u32> {
     (r == 0).then_some(cred.uid)
 }
 
-fn my_uid() -> u32 {
+pub(crate) fn my_uid() -> u32 {
     // SAFETY: getuid has no preconditions.
     unsafe { libc::getuid() }
 }
@@ -259,6 +259,7 @@ fn handle(daemon: &Arc<Daemon>, req: &Value, token: &str) -> Value {
                 req["version"].as_u64(),
                 req["live"].as_bool().unwrap_or(false),
             ),
+            "gc-plan" if req["preview"] == true => daemon.gc_preview(req["expireTrash"] == true),
             "gc-plan" => daemon.gc_plan(req["expireTrash"].as_bool().unwrap_or(false)),
             "gc-list" => daemon.gc_list(),
             "gc-cancel" => daemon.gc_cancel(text(req, "plan")?),

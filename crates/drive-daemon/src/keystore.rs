@@ -120,9 +120,7 @@ pub struct Unlocked {
 
 /// A lower scrypt cost for tests; without it the fixed one counts.
 pub fn work_factor() -> Option<u8> {
-    std::env::var("DRIVE_TEST_KDF_LOG_N")
-        .ok()
-        .and_then(|v| v.parse().ok())
+    crate::hook!("DRIVE_TEST_KDF_LOG_N").and_then(|v| v.parse().ok())
 }
 
 fn seal_key(key: &Identity, passphrase: SecretString) -> Vec<u8> {

@@ -6,6 +6,8 @@
 //! result feeds the independently recoverable flag, and a passed check is
 //! reported to the service as a confirmation of that target's coverage.
 
+use std::sync::Arc;
+
 use drive_archive::source::{LocalDir, Source};
 use drive_client::access::check_root;
 use drive_protocol as wire;
@@ -203,8 +205,9 @@ impl Daemon {
         })
     }
 
-    /// Runs the checks that are due; called by the scheduler when idle.
-    pub fn access_due(&self) {
+    /// Runs the checks that are due, beside the scheduler, which calls it
+    /// when idle: a path that hangs holds up no transfer.
+    pub(crate) fn access_due(self: &Arc<Self>) {
         let now = drive_client::system_clock();
         let due: Vec<String> = match self.read_keys(|k| {
             Ok(k.contents
@@ -226,8 +229,12 @@ impl Daemon {
             Ok(d) => d,
             Err(_) => return,
         };
-        for n in due {
-            let _ = self.access_check(Some(&n));
+        if !due.is_empty() {
+            self.beside("access", move |me| {
+                for n in due {
+                    let _ = me.access_check(Some(&n));
+                }
+            });
         }
     }
 

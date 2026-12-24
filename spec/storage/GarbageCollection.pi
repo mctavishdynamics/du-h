@@ -18,6 +18,21 @@ export anchor GarbageCollection:
             expiry first purges what has been in trash longer than the trash
             days, in a signed revision, so that a plan never names an object of
             a node that can still be restored.
+        - The desktop daemon of an owner device does this once a day by itself,
+            when it is unlocked, online and has no transfer. It does nothing
+            while another plan is open or deletion is halted, and signs no plan
+            when nothing is expired or unused. The owner sees when it last ran
+            and can cancel the plan during the grace.
+        - A daily run counts the age of an item in trash from the later of two
+            times: the signed one, and the last run at which this device had not
+            yet seen it there. A wrong clock on another device so never ends the
+            trash days early.
+        - A person who asks for a cleanup can first see what would be purged,
+            with place, size and date, and nothing changes.
+        - A plan names only objects that are still stored, and at most as many
+            as the service accepts; more objects take more plans. What an
+            earlier plan deleted is kept in a dry run as already deleted and
+            counts no space.
     execution:
         - A separate restricted storage identity executes plans after the
             deletion grace of @{RetentionDefaults}, with fenced leases and an

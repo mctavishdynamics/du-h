@@ -820,6 +820,30 @@ impl RemoteStore {
         .map_err(Failure::into_error)
     }
 
+    /// Which of these objects are still stored; none is the answer of an
+    /// older service that cannot tell.
+    pub fn stored_objects(&self, vault: Id, ask: &[Id]) -> Result<Option<HashSet<Id>>> {
+        let path = Self::path(&format!("/vaults/{vault}/objects/stored"));
+        let mut stored = HashSet::new();
+        for part in ask.chunks(20_000) {
+            let body = serde_json::to_vec(&wire::Objects {
+                objects: part.iter().map(|o| o.hex()).collect(),
+            })
+            .map_err(|e| ArchiveError::malformed(e.to_string()))?;
+            let answer: std::result::Result<wire::Objects, Failure> =
+                self.retrying(|| self.send("POST", &path, &body));
+            let list = match answer {
+                Ok(l) => l.objects,
+                Err(Failure::Problem(p)) if matches!(p.status, 404 | 405) => return Ok(None),
+                Err(e) => return Err(e.into_error()),
+            };
+            for o in list {
+                stored.insert(Id::parse_hex(&o)?);
+            }
+        }
+        Ok(Some(stored))
+    }
+
     pub fn plans(&self, vault: Id) -> Result<wire::Plans> {
         self.retrying(|| {
             self.send(

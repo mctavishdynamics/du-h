@@ -417,15 +417,22 @@ fn a_plan_also_covers_a_target_that_was_added_after_it() {
 
 /// The used bytes that the service answers, checked against the receipts.
 fn used(w: &World, dev: &drive_remote::RemoteStore, vault: Id) -> wire::Usage {
-    let usage = dev.usage(vault).unwrap();
-    assert_eq!(dev.coverage(vault).unwrap().usage, Some(usage));
-    assert_eq!(
-        query(
-            w,
-            "SELECT coalesce(sum(length), 0) FROM receipts WHERE deleted_at IS NULL"
-        ),
-        usage.used_bytes.to_string()
-    );
+    let read = || {
+        let usage = dev.usage(vault).unwrap();
+        let shown = dev.coverage(vault).unwrap().usage;
+        let sum = "SELECT coalesce(sum(length), 0) FROM receipts WHERE deleted_at IS NULL";
+        (
+            usage,
+            shown == Some(usage) && query(w, sum) == usage.used_bytes.to_string(),
+        )
+    };
+    // A cleanup between the three answers makes them differ once.
+    let (usage, same) = read();
+    if same {
+        return usage;
+    }
+    let (usage, same) = read();
+    assert!(same, "{usage:?}");
     usage
 }
 

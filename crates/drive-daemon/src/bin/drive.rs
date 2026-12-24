@@ -829,9 +829,10 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             )?)
         }
         Command::Gc(g) => match g {
-            GcCommand::Plan { expire_trash } => out(ipc::call(
+            GcCommand::Plan { expire_trash, yes } => out(ipc::call(
                 &paths,
-                json!({"op": "gc-plan", "expireTrash": expire_trash}),
+                json!({"op": "gc-plan", "expireTrash": expire_trash,
+                       "preview": expire_trash && !yes}),
             )?),
             GcCommand::List => out(ipc::call(&paths, json!({"op": "gc-list"}))?),
             GcCommand::Cancel { plan } => {
@@ -964,8 +965,12 @@ enum GcCommand {
     /// Compute, sign and submit a plan; prints its dry run.
     Plan {
         /// First purge what has been in trash longer than the trash period.
+        /// Without --yes it only lists that and changes nothing.
         #[arg(long)]
         expire_trash: bool,
+        /// Confirm that the history of the listed items is removed for good.
+        #[arg(long)]
+        yes: bool,
     },
     /// List the plans and whether deletion is halted.
     List,

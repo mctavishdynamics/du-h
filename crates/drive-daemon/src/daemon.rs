@@ -2,7 +2,7 @@
 //! change of a job is visible only after the journal recorded it, and every
 //! moving job resumes through reconciling after a restart.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
@@ -40,7 +40,7 @@ pub struct Settings {
 
 /// Why a job stopped running.
 #[derive(Debug)]
-enum Stop {
+pub(crate) enum Stop {
     /// The service or the network failed; the job waits and retries.
     Network(String),
     /// The service refused the account session; the job goes on by itself
@@ -79,7 +79,7 @@ struct Faults {
 
 impl Faults {
     fn from_env() -> Self {
-        let text = std::env::var("DRIVE_DAEMON_FAULT").unwrap_or_default();
+        let text = crate::hook!("DRIVE_DAEMON_FAULT").unwrap_or_default();
         let mut f = Faults {
             after_receipts: None,
             points: Vec::new(),
@@ -178,6 +178,15 @@ pub struct Daemon {
     use_keyring: AtomicBool,
     /// What the last look at the keyring found, and when.
     keyring: Mutex<(Option<Instant>, Option<crate::keyring::State>)>,
+    /// The work beside the scheduler that runs now; see `beside`.
+    beside: Mutex<HashSet<&'static str>>,
+    /// Failed renewals of the account session, and the time of the next try.
+    pub(crate) renew_at: Mutex<(u32, Instant)>,
+    /// When the next automatic cleanup is due, in Unix seconds.
+    pub(crate) cleanup_at: Mutex<u64>,
+    /// What the desktop session is told; see `notify`.
+    pub(crate) batch: Mutex<crate::notify::Batch>,
+    pub(crate) notices: crate::notify::Notices,
     /// The vault is being set aside: no request changes anything now.
     pub(crate) leaving: AtomicBool,
 }
@@ -254,7 +263,48 @@ impl Daemon {
             use_keyring: AtomicBool::new(false),
             keyring: Mutex::default(),
             leaving: AtomicBool::new(false),
+            beside: Mutex::default(),
+            renew_at: Mutex::new((0, Instant::now())),
+            cleanup_at: Mutex::default(),
+            batch: Mutex::default(),
+            notices: Default::default(),
         }))
+    }
+
+    /// Runs `f` on a thread of its own, one at a time of each name, so that
+    /// the scheduler never waits for it.
+    pub(crate) fn beside(
+        self: &Arc<Self>,
+        name: &'static str,
+        f: impl FnOnce(&Arc<Self>) + Send + 'static,
+    ) {
+        struct Ended(Arc<Daemon>, &'static str);
+        impl Drop for Ended {
+            fn drop(&mut self) {
+                self.0.beside.lock().expect("beside").remove(self.1);
+            }
+        }
+        if self.beside.lock().expect("beside").insert(name) {
+            let ended = Ended(self.clone(), name);
+            std::thread::spawn(move || f(&ended.0));
+        }
+    }
+
+    pub(crate) fn in_states(&self, states: &[&str]) -> bool {
+        let counts = self.journal.lock().expect("journal").counts();
+        counts
+            .unwrap_or_default()
+            .iter()
+            .any(|(s, _)| states.contains(&s.as_str()))
+    }
+
+    pub(crate) fn note(&self, name: &str) -> Value {
+        let j = self.journal.lock().expect("journal");
+        j.note(name).unwrap_or_default()
+    }
+
+    pub(crate) fn set_note(&self, name: &str, value: &Value) -> Result<(), String> {
+        self.journal.lock().expect("journal").set_note(name, value)
     }
 
     /// Lets every waiting job try again now.
@@ -280,7 +330,7 @@ impl Daemon {
         self.settings().ok().map(|s| s.vault)
     }
 
-    fn backoff() -> Backoff {
+    pub(crate) fn backoff() -> Backoff {
         match std::env::var("DRIVE_BACKOFF_MS")
             .ok()
             .and_then(|v| v.parse().ok())
@@ -1368,7 +1418,7 @@ impl Daemon {
         Ok(self.show(&job, &self.speeds()))
     }
 
-    fn find_job(&self, id: i64) -> Result<Job, String> {
+    pub(crate) fn find_job(&self, id: i64) -> Result<Job, String> {
         let job = self.journal.lock().expect("journal").job(id)?;
         job.ok_or_else(|| format!("no job {id}"))
     }
@@ -1621,12 +1671,14 @@ impl Daemon {
         loop {
             // A long transfer outlives an account session. After a night of
             // sleep a new one comes before the first request.
-            self.renew_account();
+            self.renew_in_time();
             self.try_new_token();
             let busy = self.schedule();
+            self.announce();
             if !busy {
                 self.look_for_work();
                 self.access_due();
+                self.cleanup_due();
             }
             let now = Instant::now();
             let wait = self
@@ -1778,6 +1830,7 @@ impl Daemon {
 
     fn run_job(self: &Arc<Self>, id: i64, meter: &Arc<JobMeter>) {
         self.run_to_stop(id, meter);
+        self.note_end(id);
         self.clean_after(id);
     }
 
@@ -1953,7 +2006,7 @@ impl Daemon {
         Ok(key)
     }
 
-    fn meta(&self, job: &Job) -> Result<Arc<Meta>, Stop> {
+    pub(crate) fn meta(&self, job: &Job) -> Result<Arc<Meta>, Stop> {
         // In this order a lock that comes now still drops what this keeps.
         let mut metas = self.metas.lock().expect("metas");
         if self.is_locked() {

@@ -9,10 +9,10 @@
 //! per response, and the server stops when the device locks.
 
 use std::io::{BufRead, BufReader, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::{SocketAddr, SocketAddrV4, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use drive_archive::catalog::VersionEntry;
 use drive_archive::{ArchiveError, Id};
@@ -39,6 +39,70 @@ pub struct Player {
     pub token: String,
     pub stop: Arc<AtomicBool>,
     pub url: String,
+}
+
+/// One file while it is served.
+struct Showing {
+    token: String,
+    version: VersionEntry,
+    media: Media,
+    size: u64,
+    content_type: String,
+    stop: Arc<AtomicBool>,
+    /// When a player last got something.
+    last: Mutex<Instant>,
+}
+
+/// Without a request for this long the player is gone.
+const IDLE: Duration = Duration::from_secs(30 * 60);
+/// A paused player takes nothing for a while; after this its connection
+/// ends, and it asks again when it goes on.
+const PAUSED: Duration = Duration::from_secs(10 * 60);
+
+fn idle() -> Duration {
+    crate::hook!("DRIVE_TEST_PLAYER_IDLE_MS")
+        .and_then(|v| v.parse().ok())
+        .map_or(IDLE, Duration::from_millis)
+}
+
+/// The user of the socket from `from` to `to`, as /proc/net/tcp or, for a
+/// socket of both families, /proc/net/tcp6 lists it.
+fn socket_user(table: &str, from: SocketAddrV4, to: SocketAddrV4) -> Option<u32> {
+    let text = |a: SocketAddrV4| {
+        let ip = u32::from_ne_bytes(a.ip().octets());
+        format!("{ip:08X}:{:04X}", a.port())
+    };
+    let mapped = format!(
+        "0000000000000000{:08X}",
+        u32::from_ne_bytes([0, 0, 255, 255])
+    );
+    let is = |field: Option<&str>, a: SocketAddrV4| {
+        field.is_some_and(|f| f.strip_prefix(&mapped).unwrap_or(f) == text(a))
+    };
+    table.lines().skip(1).find_map(|line| {
+        let mut f = line.split_whitespace().skip(1);
+        if !is(f.next(), from) || !is(f.next(), to) {
+            return None;
+        }
+        // The state, the queues, the timer and the retries come first.
+        f.nth(4)?.parse().ok()
+    })
+}
+
+/// Whether the other end of a loopback connection belongs to this user. The
+/// address of the player stands in the arguments of programs, which every
+/// user of the computer can read.
+fn is_ours(conn: &TcpStream, me: u32) -> bool {
+    let (Ok(SocketAddr::V4(peer)), Ok(SocketAddr::V4(here))) =
+        (conn.peer_addr(), conn.local_addr())
+    else {
+        return false;
+    };
+    ["/proc/net/tcp", "/proc/net/tcp6"]
+        .iter()
+        .filter_map(|p| std::fs::read_to_string(p).ok())
+        .find_map(|t| socket_user(&t, peer, here))
+        == Some(me)
 }
 
 fn content_type(name: &str, hint: &str) -> String {
@@ -128,7 +192,6 @@ impl Daemon {
         };
         facts["size"] = json!(size);
         facts["contentType"] = json!(ctype);
-        let media = Arc::new(media);
         self.stop_playing();
         let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
         listener.set_nonblocking(true).map_err(|e| e.to_string())?;
@@ -147,21 +210,37 @@ impl Daemon {
                 url: url.clone(),
             });
         }
+        let idle = idle();
+        facts["idleSeconds"] = json!(idle.as_secs());
+        let showing = Arc::new(Showing {
+            token,
+            version,
+            media,
+            size,
+            content_type: ctype,
+            stop,
+            last: Mutex::new(Instant::now()),
+        });
         let me = self.clone();
         std::thread::spawn(move || {
-            while !stop.load(Ordering::Relaxed) {
+            let user = crate::ipc::my_uid();
+            while !showing.stop.load(Ordering::Relaxed) {
+                if showing.last.lock().expect("last").elapsed() > idle {
+                    // Plaintext does not stay open for nobody.
+                    let mut player = me.player.lock().expect("player");
+                    if player.as_ref().is_some_and(|p| p.token == showing.token) {
+                        *player = None;
+                    }
+                    showing.stop.store(true, Ordering::Relaxed);
+                    break;
+                }
                 match listener.accept() {
                     Ok((conn, _)) => {
-                        let me = me.clone();
-                        let (token, version, ctype, stop, media) = (
-                            token.clone(),
-                            version.clone(),
-                            ctype.clone(),
-                            stop.clone(),
-                            media.clone(),
-                        );
+                        let (me, showing) = (me.clone(), showing.clone());
                         std::thread::spawn(move || {
-                            let _ = me.serve(conn, &token, &version, &media, size, &ctype, &stop);
+                            if is_ours(&conn, user) {
+                                let _ = me.serve(conn, &showing);
+                            }
                         });
                     }
                     Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
@@ -180,18 +259,19 @@ impl Daemon {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn serve(
-        &self,
-        mut conn: TcpStream,
-        token: &str,
-        version: &VersionEntry,
-        media: &Media,
-        size: u64,
-        ctype: &str,
-        stop: &AtomicBool,
-    ) -> std::io::Result<()> {
+    fn serve(&self, mut conn: TcpStream, showing: &Showing) -> std::io::Result<()> {
+        let Showing {
+            token,
+            version,
+            media,
+            size,
+            content_type: ctype,
+            stop,
+            last,
+        } = showing;
+        let size = *size;
         conn.set_nonblocking(false)?;
+        conn.set_write_timeout(Some(PAUSED))?;
         conn.set_read_timeout(Some(Duration::from_secs(30)))?;
         let mut reader = BufReader::new(conn.try_clone()?);
         loop {
@@ -227,6 +307,7 @@ impl Daemon {
                 reply(&mut conn, "404 Not Found", "")?;
                 return Ok(());
             }
+            *last.lock().expect("last") = Instant::now();
             if method != "GET" && method != "HEAD" {
                 reply(&mut conn, "405 Method Not Allowed", "Allow: GET, HEAD\r\n")?;
                 continue;
@@ -273,6 +354,7 @@ impl Daemon {
                     }
                     .map_err(std::io::Error::other)?;
                     conn.write_all(&bytes)?;
+                    *last.lock().expect("last") = Instant::now();
                     at += bytes.len() as u64;
                 }
             }
@@ -358,7 +440,26 @@ impl Daemon {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_range;
+    use super::{parse_range, socket_user};
+
+    /// Two users with a socket to the same port, one of them through a
+    /// socket of both families.
+    #[test]
+    fn the_user_of_a_connection() {
+        let v4 = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n\
+             0: 0100007F:A1B2 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 4242 1\n\
+             1: 0100007F:C350 0100007F:A1B2 01 00000000:00000000 00:00000000 00000000  1000        0 4243 1\n\
+             2: 0100007F:C351 0100007F:A1B2 01 00000000:00000000 00:00000000 00000000  1001        0 4244 1\n\
+             3: 0100007F:A1B2 0100007F:C351 01 00000000:00000000 00:00000000 00000000  1000        0 4245 1\n";
+        let v6 = "  sl  local_address                         remote_address                        st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n\
+             0: 0000000000000000FFFF00000100007F:C352 0000000000000000FFFF00000100007F:A1B2 01 00000000:00000000 00:00000000 00000000  1002        0 4246 1\n";
+        let at = |port| std::net::SocketAddrV4::new(std::net::Ipv4Addr::LOCALHOST, port);
+        let here = at(0xA1B2);
+        assert_eq!(socket_user(v4, at(0xC350), here), Some(1000));
+        assert_eq!(socket_user(v4, at(0xC351), here), Some(1001));
+        assert_eq!(socket_user(v4, at(0xC352), here), None);
+        assert_eq!(socket_user(v6, at(0xC352), here), Some(1002));
+    }
 
     #[test]
     fn ranges() {

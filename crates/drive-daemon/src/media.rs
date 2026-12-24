@@ -559,8 +559,7 @@ impl Daemon {
         let Some(t) = self.take_job(every)? else {
             return Ok(false);
         };
-        let delay = std::env::var("DRIVE_WORKER_DELAY_MS")
-            .ok()
+        let delay = crate::hook!("DRIVE_WORKER_DELAY_MS")
             .and_then(|v| v.parse().ok())
             .unwrap_or(0u64);
         std::thread::sleep(Duration::from_millis(delay));
