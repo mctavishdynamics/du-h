@@ -7,6 +7,8 @@ export anchor Revocation:
         stays usable until it expires, and what the removed device keeps.
     revoking:
         - One catalog revision revokes every current grant of the device.
+        - In the team-sharing phase, the removal of a person is one revision
+            that revokes every grant whose signed label names that person.
         - A device that holds no current grant cannot be revoked, and a device
             never revokes itself.
     stopsAtOnce:
