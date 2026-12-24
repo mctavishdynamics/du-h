@@ -42,12 +42,15 @@ mod parts;
 mod settings;
 mod saved;
 mod setup;
+mod shares;
 mod sidebar;
 mod storage;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod pages_test;
+#[cfg(test)]
+mod shares_test;
 mod transfers;
 mod trash;
 mod uploads;
@@ -78,6 +81,8 @@ enum View {
     Transfers,
     Trash,
     Devices,
+    /// Who has access to the shared folder on screen.
+    People,
     Storage,
     Settings,
 }
@@ -137,6 +142,8 @@ struct Fields {
     kit_again: Entity<TextInput>,
     /// How many earlier versions, or for how many days.
     limit: Entity<TextInput>,
+    /// The code of an invitation to a shared folder.
+    invite: Entity<TextInput>,
     // The page of an old vault.
     old_kit: Entity<TextInput>,
     old_pass: Entity<TextInput>,
@@ -150,13 +157,13 @@ struct Fields {
 
 impl Fields {
     /// Every field, so that a lock leaves no text behind.
-    fn all(&self) -> [&Entity<TextInput>; 35] {
+    fn all(&self) -> [&Entity<TextInput>; 36] {
         let f = self;
         [
             &f.unlock, &f.search, &f.name, &f.code, &f.label, &f.service, &f.device, &f.pass, &f.again, &f.source,
             &f.vault, &f.send, &f.receive, &f.filter, &f.present, &f.fresh, &f.repeat, &f.kit, &f.endpoint,
             &f.region, &f.access, &f.secret, &f.end, &f.confirm,
-            &f.kit_pass, &f.kit_again, &f.limit,
+            &f.kit_pass, &f.kit_again, &f.limit, &f.invite,
             &f.old_kit, &f.old_pass, &f.old_source, &f.old_endpoint, &f.old_region, &f.old_access, &f.old_secret, &f.old_to,
         ]
     }
@@ -208,7 +215,15 @@ pub struct Drive {
     service_asked: Option<Instant>,
 
     // What the daemon said.
+    /// The state of the vault on screen, made from `whole`.
     status: Value,
+    /// What the daemon said of the whole computer.
+    whole: Value,
+    /// The shared folder on screen; none for the own vault.
+    shared: Option<String>,
+    /// What the own vault is called, while a shared folder is on screen.
+    own_name: String,
+    people: Vec<Value>,
     online: bool,
     head: u64,
     vault: Value,
@@ -377,6 +392,7 @@ impl Drive {
             kit_pass: field("Kit passphrase", "", true, cx),
             kit_again: field("Repeat the kit passphrase", "", true, cx),
             limit: field("How many", "", false, cx),
+            invite: field("Code of the invitation", "share-…", false, cx),
             old_kit: field("Recovery kit", "The file that was saved", false, cx),
             old_pass: field("Passphrase of the kit", "", true, cx),
             old_source: field("Storage of the vault", "/mnt/copy", false, cx),
@@ -388,7 +404,11 @@ impl Drive {
         };
         for (f, submit) in [
             (&fields.unlock, Self::unlock as fn(&mut Self, &mut Window, &mut Context<Self>)),
-            (&fields.device, |this, window, cx| { let f = this.fields.clone(); this.next_field(&[&f.pass, &f.again], window, cx) }),
+            (&fields.device, |this, window, cx| if this.dialogs.is_open() {
+                this.enter(&this.fields.device.clone(), window, cx)
+            } else {
+                { let f = this.fields.clone(); this.next_field(&[&f.pass, &f.again], window, cx) }
+            }),
             (&fields.pass, |this, window, cx| { let f = this.fields.clone(); this.next_field(&[&f.again], window, cx) }),
             (&fields.again, |this, window, cx| if this.protect && this.setup == Setup::Create {
                 { let f = this.fields.clone(); this.next_field(&[&f.kit_pass, &f.kit_again], window, cx) }
@@ -416,6 +436,7 @@ impl Drive {
             (&fields.end, |this, window, cx| this.enter(&this.fields.end.clone(), window, cx)),
             (&fields.confirm, |this, window, cx| this.enter(&this.fields.confirm.clone(), window, cx)),
             (&fields.limit, |this, window, cx| this.enter(&this.fields.limit.clone(), window, cx)),
+            (&fields.invite, |this, window, cx| this.enter(&this.fields.invite.clone(), window, cx)),
             (&fields.old_kit, |this, window, cx| this.old_enter(&this.fields.old_kit.clone(), window, cx)),
             (&fields.old_pass, |this, window, cx| this.old_enter(&this.fields.old_pass.clone(), window, cx)),
             (&fields.old_source, |this, window, cx| this.old_enter(&this.fields.old_source.clone(), window, cx)),
@@ -486,6 +507,10 @@ impl Drive {
             service: Value::Null,
             service_asked: None,
             status: Value::Null,
+            whole: Value::Null,
+            shared: None,
+            own_name: String::new(),
+            people: Vec::new(),
             online: false,
             head: 0,
             vault: Value::Null,
@@ -847,6 +872,7 @@ impl Render for Drive {
                 View::Transfers => self.transfers(t, cx),
                 View::Trash => self.trash_page(t, cx),
                 View::Devices => self.devices_page(t, cx),
+                View::People => self.people_page(t, cx),
                 View::Storage => self.storage_page(t, cx),
                 View::Settings if self.old.open => {
                     let body = self.old_body(t, cx);
@@ -855,7 +881,7 @@ impl Render for Drive {
                 View::Settings => self.settings_page(t, cx),
             };
             div().size_full().flex().when(!self.slim(), |d| d.child(self.sidebar(t, cx)))
-                .child(div().flex_1().min_w(em(0.)).h_full().flex().flex_col().children(self.banner(t, cx)).children(self.asks_banner(t, cx)).children(self.gather_bar(t, cx)).children(self.import_bar(t, cx)).child(view))
+                .child(div().flex_1().min_w(em(0.)).h_full().flex().flex_col().children(self.banner(t, cx)).children(self.asks_banner(t, cx)).children(self.moves_bar(t, cx)).children(self.gather_bar(t, cx)).children(self.import_bar(t, cx)).child(view))
                 .when(self.drawer, |d| d.child(
                     div().id("drawer-room").occlude().absolute().inset_0().bg(gpui::black().opacity(0.3))
                         .on_mouse_down(gpui::MouseButton::Left, cx.listener(|this, _, _, cx| {
