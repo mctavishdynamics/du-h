@@ -488,3 +488,46 @@ fn owners_that_removed_each_other_are_told() {
         assert_eq!(store.records(), records, "something was written");
     }
 }
+
+/// Histories that nobody forged read as before: an owner device resolved
+/// one and was removed later, and an owner resolved one whose abandoned
+/// branch removed another device.
+#[test]
+fn honest_decisions_from_before_still_count() {
+    for removed_later in [true, false] {
+        let (store, mut a, kit) = vault();
+        let root = a.state.root();
+        let (b_id, state) = enroll(&store, &mut a, caps::ALL);
+        let old = store.copy();
+        let start = a.state.clone();
+        if removed_later {
+            file(&mut a, root, "lost.txt", b"x");
+        } else {
+            a.revoke_device(b_id).unwrap();
+        }
+        let end = head(&a);
+        let mut s = if removed_later {
+            // The device that will be removed decides.
+            let b = open(&old, state);
+            forge(&old, &b, vec![], Some(&end));
+            let mut s = open(&old, start);
+            s.revoke_device(b_id).unwrap();
+            s
+        } else {
+            let by = open(&old, start);
+            forge(&old, &by, vec![], Some(&end));
+            open(&old, by.state.clone())
+        };
+        file(&mut s, root, "after.txt", b"after");
+        // The storage also holds the branch that was given up.
+        for (k, v) in store.memory.objects() {
+            let _ = old.put(&k, &v);
+        }
+        let s = open(&old, s.state.clone());
+        assert!(s.catalog.lookup("/after.txt").is_some());
+        assert!(s.history.uncounted.is_empty());
+        let r = recovery::open_clean(kit, vec![old.source().unwrap()]).unwrap();
+        assert!(r.catalog.lookup("/after.txt").is_some());
+        assert!(r.history.branches.iter().any(|b| b.abandoned));
+    }
+}
