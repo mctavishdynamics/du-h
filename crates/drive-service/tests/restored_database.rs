@@ -10,8 +10,8 @@ use std::fs;
 use std::path::Path;
 
 use common::*;
-use drive_archive::layout;
-use drive_archive::model::{OpKind, Operation, Revision};
+use drive_archive::model::{Continuation, OpKind, Operation, Revision};
+use drive_archive::{layout, Digest, Id};
 use drive_client::resolve::{confirmation, overview, resolve_history, Head};
 use drive_client::{Session, Store};
 use serde_json::Value;
@@ -383,4 +383,143 @@ fn what_was_purged_after_the_backup_is_not_called_lost() {
     fs::remove_file(last.path()).unwrap();
     let (done, said) = service_command(&w, &["check-target", "local-1"]);
     assert!(!done && said.contains("1 lost"), "{said}");
+}
+
+/// A signed revision that creates nothing.
+fn bare_revision(
+    s: &Session,
+    key: &drive_archive::crypto::SigningKey,
+    on: (u64, Digest),
+    gives_up: Option<Continuation>,
+) -> Vec<u8> {
+    let device = s.state.device();
+    let made = s.sign_revision(on.0, on.1, vec![], &[], gives_up, key, device);
+    let mut rev = Revision::open(&made).unwrap().revision;
+    rev.reservation_id = Id::random();
+    rev.operation_ids = vec![Id::random()];
+    rev.seal(key)
+}
+
+fn put_record(w: &World, vault: Id, bytes: &[u8]) {
+    let path = w.target.join(layout::new_record_key(&vault));
+    fs::write(path, bytes).unwrap();
+}
+
+/// Another valid revision at a number of the database is a fork, also when
+/// it does not follow the head. Copies, strangers and loose ends are none.
+#[test]
+fn a_second_valid_revision_at_a_known_number_holds_the_vault() {
+    let Some(mut w) = World::new() else {
+        skip("DRIVE_TEST_DATABASE_URL is not set");
+        return;
+    };
+    let (mut s, _kit, vault) = new_vault(&w);
+    add_file(&mut s, "base.txt", b"base");
+    let base = s.head();
+    add_file(&mut s, "a.txt", b"a");
+    let ours = s.head();
+    add_file(&mut s, "c.txt", b"c");
+    let head = s.head();
+    let holds = |w: &World| query(w, "SELECT reason FROM vault_holds");
+
+    w.service.stop();
+    let key = query(
+        &w,
+        &format!(
+            "SELECT record_key FROM revisions WHERE digest = '\\x{}'",
+            ours.1.hex()
+        ),
+    );
+    put_record(&w, vault, &fs::read(w.target.join(key)).unwrap());
+    let loose = (base.0, Digest::of(b"no revision"));
+    put_record(&w, vault, &bare_revision(&s, &s.keys.device, loose, None));
+    let stranger = drive_archive::crypto::SigningKey::generate();
+    put_record(&w, vault, &bare_revision(&s, &stranger, base, None));
+    w.service.restart("");
+    assert_eq!(holds(&w), "");
+    assert_eq!(reopen(&w, &s.state, "owner").unwrap().head(), head);
+
+    // Another valid one holds the vault, and the reason names both ends.
+    w.service.stop();
+    let other = bare_revision(&s, &s.keys.device, base, None);
+    let sibling = Head {
+        number: base.0 + 1,
+        digest: Digest::of(&other),
+    };
+    put_record(&w, vault, &other);
+    w.service.restart("");
+    let why = holds(&w);
+    for part in [
+        format!("after revision {}", base.0),
+        head.1.short(),
+        sibling.digest.short(),
+    ] {
+        assert!(why.contains(&part), "{part}: {why}");
+    }
+    let mut folder = Operation::new(OpKind::CreateFolder, Id::random());
+    folder.parent_id = Some(s.state.root());
+    folder.name = Some(b"folder".to_vec());
+    let e = s.commit(vec![folder], &[]).unwrap_err();
+    assert!(
+        e.message.contains("fork") || e.message.contains("Fork"),
+        "{e}"
+    );
+
+    // The owner keeps the history of the service; the next start is quiet.
+    let store = || std::sync::Arc::new(vault_store(&w, &s.state, "owner"));
+    let typed = confirmation(&[sibling.clone()]);
+    let kept =
+        resolve_history(store(), s.state.clone(), clock, head.1, None, &typed, None).unwrap();
+    assert_eq!(names(&kept), ["a.txt", "base.txt", "c.txt"]);
+    assert_eq!(holds(&w), "");
+    w.service.restart("");
+    assert_eq!(holds(&w), "");
+    assert_eq!(
+        reopen(&w, &kept.state, "owner").unwrap().head(),
+        kept.head()
+    );
+
+    // What was added to the branch that was given up opens the fork again.
+    w.service.stop();
+    let on = (sibling.number, sibling.digest);
+    put_record(&w, vault, &bare_revision(&s, &s.keys.device, on, None));
+    w.service.restart("");
+    assert!(holds(&w).contains("forks"), "{}", holds(&w));
+}
+
+/// The owner can also keep the branch that leaves the history of the
+/// database before its head.
+#[test]
+fn an_owner_keeps_a_branch_beside_the_head_of_the_database() {
+    let Some(mut w) = World::new() else {
+        skip("DRIVE_TEST_DATABASE_URL is not set");
+        return;
+    };
+    let (mut s, _kit, vault) = new_vault(&w);
+    add_file(&mut s, "base.txt", b"base");
+    let base = s.head();
+    let start = s.state.clone();
+    add_file(&mut s, "a.txt", b"a");
+    let head = s.head();
+    w.service.stop();
+    let other = bare_revision(&s, &s.keys.device, base, None);
+    put_record(&w, vault, &other);
+    w.service.restart("");
+    let store = std::sync::Arc::new(vault_store(&w, &start, "owner"));
+    let lost = Head {
+        number: head.0,
+        digest: head.1,
+    };
+    let typed = confirmation(&[lost]);
+    let mut kept =
+        resolve_history(store, start, clock, Digest::of(&other), None, &typed, None).unwrap();
+    assert_eq!(names(&kept), ["base.txt"]);
+    assert_eq!(query(&w, "SELECT count(*) FROM vault_holds"), "0");
+    assert_eq!(query(&w, "SELECT count(*) FROM fork_revisions"), "0");
+    add_file(&mut kept, "b1.txt", b"goes on");
+    w.service.restart("");
+    let again = reopen(&w, &kept.state, "owner").unwrap();
+    assert_eq!(again.head(), kept.head());
+    assert_eq!(names(&again), ["b1.txt", "base.txt"]);
+    assert_eq!(query(&w, "SELECT count(*) FROM vault_holds"), "0");
 }

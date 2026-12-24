@@ -22,7 +22,7 @@ use sqlx::Row;
 use crate::config::Limits;
 use crate::problem::{Problem, Result};
 use crate::storage::{verify_read_back, StorageError};
-use crate::vaults::{authorize, index_of, VaultIndex};
+use crate::vaults::{authorize, index_of, no_grant, VaultIndex};
 use crate::{fault, parse_id, path_and_query, AppState, SharedState};
 
 fn parse_json<T: serde::de::DeserializeOwned>(body: &[u8]) -> Result<T> {
@@ -103,6 +103,17 @@ pub async fn start_upload(
     let session = Id::random();
     let bounds: Vec<i64> = req.bounds.iter().map(|&b| b as i64).collect();
     crate::health::has_room(&state, requested).await?;
+    // The device may have been removed since the first look. No commit comes
+    // in between now.
+    let slot = state.vaults.slot(vault);
+    let mut slot = slot.lock().await;
+    let index = index_of(&state, &mut slot, vault).await?;
+    if index
+        .device_keys(who.device, caps::CONTRIBUTE, crate::now())
+        .is_empty()
+    {
+        return Err(no_grant());
+    }
     let mut tx = state.db.begin().await?;
     // Two uploads that start at once each see the reservation of the other.
     sqlx::query("SELECT 1 FROM vaults WHERE vault_id = $1 FOR NO KEY UPDATE")
@@ -132,27 +143,32 @@ pub async fn start_upload(
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
+    drop(slot);
     let (info, _) = session_by_operation(&state, vault, operation)
         .await?
         .ok_or_else(|| Problem::internal("an upload session disappeared"))?;
     Ok((StatusCode::CREATED, Json(info)))
 }
 
-/// What a vault stores, and what its open uploads may still store. An object
+/// What a vault stores, and what its open uploads may still store. An upload
+/// that was ended counts until its last write in flight settled. An object
 /// that was purged or cleaned up is in neither.
 pub(crate) async fn usage_of(
     state: &AppState,
     db: &mut sqlx::PgConnection,
     vault: Id,
 ) -> Result<wire::Usage> {
+    let busy: Vec<Vec<u8>> = state.writes.busy().iter().map(|s| s.0.to_vec()).collect();
     let (used, reserved): (i64, i64) = sqlx::query_as(
         "SELECT coalesce((SELECT stored_bytes FROM vault_usage WHERE vault_id = $1), 0), \
          coalesce((SELECT sum(b.bound) FROM upload_sessions s, \
              unnest(s.bounds) WITH ORDINALITY b (bound, n) \
-           WHERE s.vault_id = $1 AND s.state = 'open' AND NOT EXISTS (SELECT 1 FROM receipts r \
+           WHERE s.vault_id = $1 AND (s.state = 'open' \
+               OR s.state = 'fenced' AND s.session_id = ANY($2)) AND NOT EXISTS (SELECT 1 FROM receipts r \
              WHERE r.session_id = s.session_id AND r.segment_index = b.n - 1)), 0)::bigint",
     )
     .bind(vault.0.as_slice())
+    .bind(busy)
     .fetch_one(db)
     .await?;
     Ok(wire::Usage {
@@ -362,7 +378,7 @@ pub async fn within_budget(
     if length > drive_archive::crypto::MAX_SEGMENT_CIPHERTEXT as u64 + 2 * 65536 {
         return Err(Problem::new(
             StatusCode::PAYLOAD_TOO_LARGE,
-            "badRequest",
+            "bodyTooLarge",
             "the body is larger than a segment",
         ));
     }
@@ -878,6 +894,10 @@ pub struct ReadQuery {
     /// The provider version of the object, where the target has versions.
     #[serde(default)]
     pin: Option<String>,
+    /// Which of the targets that hold the object answers, from 0 in the
+    /// order in which the service tries them. Without it, the first good one.
+    #[serde(default)]
+    replica: Option<usize>,
 }
 
 fn parse_range(value: &str, len: u64) -> Option<(u64, u64)> {
@@ -960,14 +980,18 @@ pub async fn read_range(
     };
     let share = share(&state, end - start).await?;
     let key = layout::object_key(&vault, &object);
-    let first = state
-        .primary()
-        .range_read(&key, start..end, q.pin.as_deref())
-        .await;
-    let bytes = match first {
-        Ok(b) if b.len() as u64 == end - start => b,
-        // It is away, lost the object or holds a damaged one.
-        _ => read_elsewhere(&state, &vault, &key, length, start..end).await?,
+    let bytes = if let Some(n) = q.replica {
+        read_replica(&state, &key, length, start..end, n).await?
+    } else {
+        let first = state
+            .primary()
+            .range_read(&key, start..end, q.pin.as_deref())
+            .await;
+        match first {
+            Ok(b) if b.len() as u64 == end - start => b,
+            // It is away, lost the object or holds a damaged one.
+            _ => read_elsewhere(&state, &vault, &key, length, start..end).await?,
+        }
     };
     let mut builder = Response::builder()
         .header(header::CONTENT_TYPE, "application/octet-stream")
@@ -984,6 +1008,39 @@ pub async fn read_range(
     builder
         .body(body_within(bytes, share))
         .map_err(|e| Problem::internal(e.to_string()))
+}
+
+/// Reads a range from the target `n` of those that hold the object, for a
+/// client that got damaged bytes from the one before. Past the last holder
+/// nothing matches, unless a target did not say whether it is one.
+async fn read_replica(
+    state: &AppState,
+    key: &str,
+    length: u64,
+    range: std::ops::Range<u64>,
+    n: usize,
+) -> Result<Bytes> {
+    let mut left = n;
+    let mut away = None;
+    for target in &state.targets {
+        match target.stat(key).await {
+            // One of another length is damaged, and never what is asked for.
+            Ok(Some(stat)) if stat.length == length => {
+                if left == 0 {
+                    return target
+                        .range_read(key, range, None)
+                        .await
+                        .map_err(storage_problem);
+                }
+                left -= 1;
+            }
+            Ok(_) => {}
+            Err(e) => {
+                away.get_or_insert(e);
+            }
+        }
+    }
+    Err(away.map_or_else(Problem::not_found, storage_problem))
 }
 
 /// Reads a range after the primary did not give it: from the first target

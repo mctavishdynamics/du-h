@@ -5,6 +5,8 @@ use axum::http::{header, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use serde_json::json;
 
+pub const CONTENT_TYPE: &str = "application/problem+json";
+
 #[derive(Debug)]
 pub struct Problem {
     pub status: StatusCode,
@@ -93,10 +95,9 @@ impl IntoResponse for Problem {
             }
         }
         let mut response = (self.status, axum::Json(body)).into_response();
-        response.headers_mut().insert(
-            header::CONTENT_TYPE,
-            HeaderValue::from_static("application/problem+json"),
-        );
+        response
+            .headers_mut()
+            .insert(header::CONTENT_TYPE, HeaderValue::from_static(CONTENT_TYPE));
         if let Some(r) = self.retry_after {
             if let Ok(v) = HeaderValue::from_str(&r.to_string()) {
                 response.headers_mut().insert(header::RETRY_AFTER, v);

@@ -31,7 +31,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::extract::{DefaultBodyLimit, Request, State};
-use axum::http::{StatusCode, Uri};
+use axum::http::{header, StatusCode, Uri};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
@@ -88,10 +88,23 @@ impl Writes {
         }
     }
 
+    /// The sessions with a write in flight.
+    pub fn busy(&self) -> Vec<Id> {
+        self.counts
+            .lock()
+            .expect("writes")
+            .keys()
+            .copied()
+            .collect()
+    }
+
     pub async fn settled(&self, session: Id, limit: Duration) {
         let deadline = tokio::time::Instant::now() + limit;
         loop {
+            // Listening starts before the look, so that no end is missed.
             let notified = self.changed.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
             if self
                 .counts
                 .lock()
@@ -499,7 +512,54 @@ async fn signed_in(State(state): State<SharedState>, request: Request, next: Nex
 /// An operation that this service does not have is never the page of the
 /// browser client.
 async fn unknown() -> Problem {
-    Problem::not_found()
+    Problem::new(
+        StatusCode::NOT_FOUND,
+        "unknownOperation",
+        "this service has no operation at this path",
+    )
+}
+
+/// Gives the refusals of the framework, such as an unserved method or a body
+/// that is too large, the form of every other problem.
+async fn refusals(request: Request, next: Next) -> Response {
+    let answer = next.run(request).await;
+    let status = answer.status();
+    let named = answer
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .is_some_and(|t| t == problem::CONTENT_TYPE);
+    if named || !(status.is_client_error() || status.is_server_error()) {
+        return answer;
+    }
+    let (head, body) = answer.into_parts();
+    let problem = match status {
+        StatusCode::METHOD_NOT_ALLOWED => Problem::new(
+            status,
+            "methodNotAllowed",
+            "this operation does not serve the method",
+        ),
+        StatusCode::PAYLOAD_TOO_LARGE => Problem::new(
+            status,
+            "bodyTooLarge",
+            "the body is larger than this operation accepts",
+        ),
+        s if s.is_client_error() => {
+            let text = axum::body::to_bytes(body, 1024).await.unwrap_or_default();
+            let text = String::from_utf8_lossy(&text);
+            let said = if text.is_empty() {
+                "the request does not parse".to_string()
+            } else {
+                text.into_owned()
+            };
+            Problem::new(status, "badRequest", said)
+        }
+        _ => Problem::internal(format!("an answer with status {status} without a problem")),
+    };
+    let mut answer = problem.into_response();
+    if let Some(allow) = head.headers.get(header::ALLOW) {
+        answer.headers_mut().insert(header::ALLOW, allow.clone());
+    }
+    answer
 }
 
 /// The commit that this service was built from.
@@ -704,9 +764,15 @@ pub fn router(state: SharedState) -> Router {
         .route("/storage", get(catalog::get_storage))
         .merge(signed)
         .fallback(unknown)
+        .layer(middleware::from_fn(refusals))
         .layer(middleware::from_fn(versions));
     Router::new()
         .nest(drive_protocol::PREFIX, v1)
+        // The nested routes do not see the bare prefix with its slash.
+        .route(
+            &format!("{}/", drive_protocol::PREFIX),
+            axum::routing::any(unknown),
+        )
         .route("/healthz", get(health))
         .route("/readyz", get(ready))
         .merge(web::sign_in_routes())
