@@ -9,7 +9,7 @@ import { Panel, Versions } from "./Panel";
 import { STATES } from "./Pages";
 import { Viewer } from "./Viewer";
 import {
-  arriving, attempt, change, core, downloadItems, edit, edited, epoch, facts, folder, folderError, folderId, go, key, loadFolder,
+  arriving, attempt, change, core, downloadItems, edit, edited, epoch, facts, folder, folderError, folderId, go, jobs, key, loadFolder,
   loadingFolder, offline, onLock, openFolder, places, remade, say, setPreviewed, setSought, sought, title, vault, visits, wantFacts,
 } from "./store";
 import { ago, plain, plural, size, time } from "./format";
@@ -190,13 +190,15 @@ export function Files(p: { onMenu: () => void; recent?: boolean }) {
   let content!: HTMLDivElement;
   let list: HTMLDivElement | undefined;
   /** The list takes the keyboard; without rows, what stands in its place. */
+  const lift = () => (clearTimeout(lifted), (lifted = window.setTimeout(() => setPointing(false), 1500)));
   const takeFocus = () => (list?.isConnected ? list : content).focus({ preventScroll: true });
   let search!: HTMLInputElement;
   let pick!: HTMLInputElement;
   let pickFolder!: HTMLInputElement;
 
+  const spot = () => (p.recent ? "recent" : folderId());
   const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
-  const entries = createMemo(() => {
+  const sorted = createMemo(() => {
     const hits = found()?.entries;
     const base = hits ? edited(hits) : (folder()?.entries ?? []);
     const order = hits || p.recent ? foundSort() : sort();
@@ -210,6 +212,53 @@ export function Files(p: { onMenu: () => void; recent?: boolean }) {
       return down ? -o : o;
     });
   });
+  /** The pointer is over the list, and aims at a row. */
+  const [pointing, setPointing] = createSignal(false);
+  let lifted = 0;
+  onCleanup(() => clearTimeout(lifted));
+  /** Files on their way into the open folder. */
+  const coming = () => (found() || p.recent ? [] : (arriving().get(folderId()) ?? []));
+  const order = () => (found() || p.recent ? foundSort() : sort());
+  /** The files on their way, one by one up to a number, and the rows below
+   *  them. An upload stays on its way until the folder was read with it. While
+   *  uploads end under the pointer no row moves: a file takes the place that
+   *  gets free above the others, or follows the last one, and all are in
+   *  order once the pointer has left. */
+  interface Layout { at: string; slots: string[]; more: number; pad: number; still: boolean; rows: Entry[] }
+  const above = (l: Layout) => l.slots.length + (l.more ? 1 : 0) + l.pad;
+  const layout = createMemo((last: Layout): Layout => {
+    const now = sorted();
+    const at = `${spot()} ${visits()} ${JSON.stringify(order())} ${!!found()}`;
+    const moving = new Set(coming().map((j) => j.id));
+    const before = last.at === at ? last : { at, slots: [], more: 0, pad: 0, still: false, rows: now };
+    const still = pointing() && (before.still || moving.size + before.slots.length > 0);
+    const had = new Set(still ? before.rows.map((e) => e.id) : []);
+    const slots = before.slots.filter((id) => {
+      const j = jobs[id];
+      if (!j || moving.has(id)) return !!j;
+      if (j.state === "complete" && (j.revision ?? 0) > (folder()?.head ?? 0)) return true;
+      // What became no new row, such as a version of another, keeps its place.
+      return still && (!j.item || had.has(j.item) || !now.some((e) => e.id === j.item));
+    });
+    for (const id of moving) if (slots.length < ARRIVING && !slots.includes(id)) slots.push(id);
+    const next: Layout = { at, slots, more: moving.size - slots.filter((id) => moving.has(id)).length, pad: 0, still, rows: now };
+    if (!still) return next;
+    const left = new Map(now.map((e) => [e.id, e]));
+    const rows = before.rows.flatMap((e) => left.get(e.id) ?? []);
+    const files: Entry[] = [];
+    now.forEach((e, i) => {
+      if (had.has(e.id)) return;
+      // A new folder is the work of a person, who looks for it in its place.
+      const after = e.kind === "folder" ? now.slice(i + 1).find((x) => had.has(x.id)) : undefined;
+      if (after) rows.splice(rows.indexOf(after), 0, e);
+      else files.push(e);
+    });
+    const free = Math.max(0, above(before) - above(next));
+    next.pad = Math.max(0, free - files.length);
+    next.rows = [...files.slice(0, free), ...rows, ...files.slice(free)];
+    return next;
+  }, { at: "", slots: [], more: 0, pad: 0, still: false, rows: [] });
+  const entries = createMemo(() => layout().rows);
   /** A place in the list belongs to its item: sorting and changes by other
    *  devices move it along. When the item is gone, its row stays the place. */
   const place = () => {
@@ -226,15 +275,11 @@ export function Files(p: { onMenu: () => void; recent?: boolean }) {
   const [focus, setFocus] = place();
   const [anchor, setAnchor] = place();
   /** An empty folder has its own upload button, the only primary one. */
-  const bare = () => writable() && !!folder() && !entries().length && !found() && !p.recent && !coming().length;
-  /** Files on their way into the open folder. */
-  const coming = () => (found() || p.recent ? [] : (arriving().get(folderId()) ?? []));
-  const waiting = createMemo(() => coming().slice(0, ARRIVING).map((j) => j.id));
+  const bare = () => writable() && !!folder() && !entries().length && !found() && !p.recent && !above(layout());
   const chosen = () => entries().filter((e) => selected().has(e.id));
   const one = () => (chosen().length === 1 ? chosen()[0] : null);
 
   // Opening the folder that is open already leaves the search, too.
-  const spot = () => (p.recent ? "recent" : folderId());
   createEffect(on([folderId, visits], () => {
     setSelected(new Set<string>());
     setPicking(false);
@@ -303,7 +348,7 @@ export function Files(p: { onMenu: () => void; recent?: boolean }) {
   const across = () => (grid() ? Math.max(1, Math.floor((box().w - 16) / tile().w)) : 1);
   const lineH = () => (grid() ? tile().h : row());
   /** What stands above the rows. */
-  const lead = () => (waiting().length + (coming().length > waiting().length ? 1 : 0)) * row();
+  const lead = () => above(layout()) * row();
   const shown = createMemo(() => {
     const over = 6;
     const from = Math.max(0, top() - lead());
@@ -650,7 +695,6 @@ export function Files(p: { onMenu: () => void; recent?: boolean }) {
     </Show>
   );
 
-  const order = () => (found() || p.recent ? foundSort() : sort());
   const Header = (h: { by: Sort["by"]; label: string; class?: string }) => (
     <button
       class={h.class}
@@ -670,7 +714,7 @@ export function Files(p: { onMenu: () => void; recent?: boolean }) {
 
   /** A file on its way: no item yet, so nothing can be done with it here. */
   const Arriving = (a: { id: string }) => {
-    const j = () => coming().find((x) => x.id === a.id);
+    const j = () => jobs[a.id];
     return (
       <Show when={j()}>
         {(j) => (
@@ -679,7 +723,7 @@ export function Files(p: { onMenu: () => void; recent?: boolean }) {
               <Icon name="upload" />
               <Name text={j().name} />
             </div>
-            <span class="small now cut" classList={{ stalled: ["blocked", "waitingForNetwork"].includes(j().state), failedText: j().state === "failed" }} title={j().reason}>
+            <span class="small now cut" classList={{ stalled: ["blocked", "waitingForNetwork"].includes(j().state) || !!j().conflict, failedText: j().state === "failed" }} title={j().reason}>
               {j().state === "transferring" && j().done && j().size ? `${Math.floor((100 * j().done) / j().size)}% sent` : STATES[j().state]}{j().reason ? `: ${j().reason}` : ""}
             </span>
             <span class="right dim size">{size(j().size)}</span>
@@ -793,6 +837,12 @@ export function Files(p: { onMenu: () => void; recent?: boolean }) {
           class="content"
           tabindex="-1"
           aria-busy={loadingFolder() || searching()}
+          onPointerEnter={(e) => e.pointerType !== "touch" && setPointing(true)}
+          onPointerLeave={(e) => e.pointerType !== "touch" && setPointing(false)}
+          // A finger points only while it is down, and a moment longer.
+          onPointerDown={(e) => e.pointerType === "touch" && (clearTimeout(lifted), setPointing(true))}
+          onPointerUp={(e) => e.pointerType === "touch" && lift()}
+          onPointerCancel={(e) => e.pointerType === "touch" && lift()}
           onScroll={() => (setTop(content.scrollTop), remember())}
           onKeyDown={keydown}
           onClick={(e) => (e.target === content || e.target === list) && !picking() && setSelected(new Set<string>())}
@@ -806,7 +856,7 @@ export function Files(p: { onMenu: () => void; recent?: boolean }) {
             <Show when={p.recent ? found() : folder()} fallback={
               <For each={Array.from({ length: 8 })}>{() => <div class="cols waiting"><div class="skeleton" /><div /><div /><div /></div>}</For>
             }>
-              <Show when={(entries().length || coming().length) && !grid()}>
+              <Show when={(entries().length || above(layout())) && !grid()}>
                 <div class="head cols">
                   <Header by="name" label="Name" />
                   <span class="marks">Evidence</span>
@@ -814,18 +864,19 @@ export function Files(p: { onMenu: () => void; recent?: boolean }) {
                   <Header by="time" label="Modified" class="right when" />
                 </div>
               </Show>
-              <Show when={waiting().length}>
+              <Show when={above(layout())}>
                 <ul aria-label="On their way into this folder">
-                  <For each={waiting()}>{(id) => <Arriving id={id} />}</For>
-                  <Show when={coming().length > waiting().length}>
+                  <For each={layout().slots}>{(id) => <Arriving id={id} />}</For>
+                  <Show when={layout().more}>
                     <li class="arriving cols" style={{ height: `${row()}px` }}>
-                      <button class="name-link" onClick={() => go("transfers")}>{plural(coming().length - waiting().length, "more file")} on the way</button>
+                      <button class="name-link" onClick={() => go("transfers")}>{plural(layout().more, "more file")} on the way</button>
                     </li>
                   </Show>
+                  <Show when={layout().pad}><li aria-hidden="true" style={{ height: `${layout().pad * row()}px` }} /></Show>
                 </ul>
               </Show>
               <Show when={entries().length} fallback={
-                <Show when={!coming().length}>
+                <Show when={!above(layout())}>
                 <State>
                   <Show when={!found()} fallback={
                     <Show when={query().trim()} fallback={<><h2>No files yet</h2><p>The files that arrived last show here, from every device.</p></>}>
