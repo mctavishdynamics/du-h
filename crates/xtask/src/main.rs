@@ -19,6 +19,9 @@ Usage: cargo xtask <task>
                     user service, and the window `drive-desktop`. Run it again
                     to update.
 
+  uninstall-desktop Stop the daemon and remove what install-desktop put in
+                    place. Keys and state stay, and it says where.
+
   deploy <server>:<folder>
                     Build the committed version of the service and update a
                     server that runs deploy/shared, over ssh. When the new
@@ -51,6 +54,7 @@ fn main() -> ExitCode {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let result = match args[..] {
         ["install-desktop"] => install_desktop(),
+        ["uninstall-desktop"] => uninstall_desktop(),
         ["test-setup"] => test_setup::setup(root()),
         ["update-images"] => images::update(root()),
         ["deploy", ref rest @ ..] => {
@@ -92,21 +96,87 @@ fn root() -> &'static Path {
         .expect("this crate is two folders below the root")
 }
 
+/// Where the parts of the client are for the current user.
+struct Places {
+    bin: PathBuf,
+    drive: PathBuf,
+    window: PathBuf,
+    unit: PathBuf,
+    entry: PathBuf,
+    icon: PathBuf,
+    /// Keys, journal and settings, which no task here writes or removes.
+    state: PathBuf,
+}
+
+impl Places {
+    fn of_user() -> Result<Self, String> {
+        let home = env::var_os("HOME")
+            .map(PathBuf::from)
+            .filter(|h| h.is_absolute())
+            .ok_or("HOME is not set")?;
+        let xdg = |name: &str, default: &str| {
+            env::var_os(name)
+                .map(PathBuf::from)
+                .filter(|p| p.is_absolute())
+                .unwrap_or_else(|| home.join(default))
+        };
+        let bin = home.join(".local/bin");
+        let data = xdg("XDG_DATA_HOME", ".local/share");
+        Ok(Self {
+            drive: bin.join("drive"),
+            window: bin.join("drive-desktop"),
+            unit: xdg("XDG_CONFIG_HOME", ".config")
+                .join("systemd/user")
+                .join(SERVICE),
+            entry: data.join("applications/drive.desktop"),
+            icon: data.join("icons/hicolor/scalable/apps/drive.svg"),
+            state: xdg("XDG_STATE_HOME", ".local/state").join("drive"),
+            bin,
+        })
+    }
+
+    fn files(&self) -> [&Path; 5] {
+        [
+            &self.drive,
+            &self.window,
+            &self.unit,
+            &self.entry,
+            &self.icon,
+        ]
+    }
+}
+
+/// Stops the daemon and removes the five files. What only this computer
+/// has, its keys above all, stays.
+fn uninstall_desktop() -> Result<(), String> {
+    let at = Places::of_user()?;
+    if at.unit.exists() && quiet(&["show-environment"]) {
+        systemctl(&["disable", "--now", "--quiet", SERVICE])?;
+        println!("  daemon stopped");
+    }
+    for file in at.files() {
+        match fs::remove_file(file) {
+            Ok(()) => println!("  removed {}", file.display()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("{}: {e}", file.display())),
+        }
+    }
+    if quiet(&["show-environment"]) {
+        systemctl(&["daemon-reload"])?;
+    }
+    if at.state.exists() {
+        println!(
+            "\nThe keys of this computer and its unfinished transfers are still in\n{}.\n\
+             Remove that folder only when another device or the recovery kit opens the vault.",
+            at.state.display()
+        );
+    }
+    Ok(())
+}
+
 fn install_desktop() -> Result<(), String> {
     let root = root();
-    let home = env::var_os("HOME")
-        .map(PathBuf::from)
-        .filter(|h| h.is_absolute())
-        .ok_or("HOME is not set")?;
-    let xdg = |name: &str, default: &str| {
-        env::var_os(name)
-            .map(PathBuf::from)
-            .filter(|p| p.is_absolute())
-            .unwrap_or_else(|| home.join(default))
-    };
-    let bin = home.join(".local/bin");
-    let data = xdg("XDG_DATA_HOME", ".local/share");
-    let units = xdg("XDG_CONFIG_HOME", ".config").join("systemd/user");
+    let at = Places::of_user()?;
 
     check_libraries(&root.join("target"))?;
     // Both are built before anything is installed, so a failed build leaves
@@ -116,23 +186,11 @@ fn install_desktop() -> Result<(), String> {
     let window = build(&desktop, &[])?.join("drive-desktop");
 
     println!("Installing");
-    install(&drive, &bin.join("drive"), 0o755)?;
-    install(&window, &bin.join("drive-desktop"), 0o755)?;
-    install(
-        &root.join("deploy").join(SERVICE),
-        &units.join(SERVICE),
-        0o644,
-    )?;
-    install_menu_entry(
-        &root.join("deploy/drive.desktop"),
-        &data.join("applications/drive.desktop"),
-        &bin.join("drive-desktop"),
-    )?;
-    install(
-        &root.join("web/app/public/icon.svg"),
-        &data.join("icons/hicolor/scalable/apps/drive.svg"),
-        0o644,
-    )?;
+    install(&drive, &at.drive, 0o755)?;
+    install(&window, &at.window, 0o755)?;
+    install(&root.join("deploy").join(SERVICE), &at.unit, 0o644)?;
+    install_menu_entry(&root.join("deploy/drive.desktop"), &at.entry, &at.window)?;
+    install(&root.join("web/app/public/icon.svg"), &at.icon, 0o644)?;
 
     start_daemon()?;
 
@@ -140,10 +198,10 @@ fn install_desktop() -> Result<(), String> {
         "\nInstalled. Open Drive from the menu of your desktop, or run `drive-desktop`.\n\
          A window that was open keeps the old version until you open it again."
     );
-    if !env::var_os("PATH").is_some_and(|p| env::split_paths(&p).any(|p| p == bin)) {
+    if !env::var_os("PATH").is_some_and(|p| env::split_paths(&p).any(|p| p == at.bin)) {
         println!(
             "Note: {} is not in your PATH. Add it to use the commands in a terminal.",
-            bin.display()
+            at.bin.display()
         );
     }
     Ok(())
