@@ -34,6 +34,7 @@ ntfy
 
 - Logs, traces, metrics and support bundles never contain bearer grants, query strings of signed URLs, credentials, filenames, paths, EXIF, previews, plaintext digests or keys.
 - Failed transfers are identified by opaque session and operation identifiers.
+- The storage of a customer appears in a log by its opaque identifier and with the kind of its failure, never with its bucket or address, and in no metric.
 - The TLS proxy of a self-hosted deployment keeps session cookies, authorization and signature headers, and the code and state of a sign-in, out of its access log.
 
 ## Rules

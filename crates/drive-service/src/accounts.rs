@@ -792,6 +792,18 @@ const FORGET: &[&str] = &[
 
 /// Gives up the vaults of the accounts whose waiting time is over.
 pub async fn finish_closures(state: &AppState) -> Res<usize> {
+    if state.hosted.is_none() {
+        // Nobody could take a closure back now. Its waiting time begins again
+        // when the deployment takes several accounts again.
+        sqlx::query(
+            "UPDATE accounts SET close_after = now() + (close_after - closing_since), \
+             closing_since = now() WHERE closing_since IS NOT NULL",
+        )
+        .execute(&state.db)
+        .await
+        .map_err(e)?;
+        return Ok(0);
+    }
     let due: Vec<String> = sqlx::query_scalar(
         "SELECT account FROM accounts WHERE close_after <= now() AND closed_at IS NULL",
     )

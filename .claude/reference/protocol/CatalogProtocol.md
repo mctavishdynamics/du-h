@@ -13,7 +13,7 @@ createVault:
   errors: vaultExists, accountDenied, signatureInvalid, bindingMismatch, grantDenied.
 getStorage:
   does: Tells the account where the storage targets are, before a vault exists, because the first revision and the kit name them.
-  returns: For each target its kind and one line of text: a folder on the server, or the bucket and prefix with endpoint and region. Never a credential.
+  returns: For each target its kind and one line of text: a folder on the server, or the bucket and prefix with endpoint and region. Never a credential. On a deployment with several accounts also the arrangement of the account, as [DeploymentProfiles.hosted](../deployment/DeploymentProfiles.md#hosted) describes, with the storage of the customer first.
   errors: accountDenied, for an account that may not create vaults.
 getHead:
   returns: The latest visible revision number and digest, and any accepted revision still being exported.
@@ -64,6 +64,7 @@ confirmCoverage:
 - A reservation belongs to the operation and the device that made it. A commit names that reservation and that operation, is signed by that device, and has the predecessor of the reservation and the number after it. Anything else is a binding mismatch.
 - getHead, getRevisions, getRecords, getKeyEnvelopes, commitStatus, listPlans, getCoverage and confirmCoverage need a current grant of the device with the read capability; reserve and commit need contribute; createVault, putRecord, submitPlan and cancelPlan need manage. A device without the capability is refused with grantDenied.
 - A device whose grant with read was revoked may still call getRevisions, and getRecords for the bootstrap alone, so that it can prove its removal by the signed history, as [Revocation](../keys/Revocation.md#revocation) states. Everything else is refused.
+- An account that is suspended or waits for its closure stores nothing new. Uploads, jobs, invitations of people and a commit that brings a new file are refused with accountSuspended or accountClosing, and for a member with ownerStorageClosed; every other commit goes on.
 - A commit that revokes a device fences its open uploads in the same transaction.
 - A commit raises the access epoch by one at most, and only an owner device raises it.
 - While storage holds a fork of a vault, a commit is refused, except the choice of an owner device as [HistoryContinuation](../publication/HistoryContinuation.md#history-continuation) states.

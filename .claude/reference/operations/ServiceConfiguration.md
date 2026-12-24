@@ -57,11 +57,18 @@ The PostgreSQL connection string.
 - Optionally the address that gets the sign of life, and whether the service tells of backups of the database that are switched off.
 - The addresses are secrets. Without this setting the service sends no message.
 
+### Accounts
+
+- Whether the deployment takes several accounts. Without this setting it has one owner, as [AccessControl](../trust/AccessControl.md#access-control) states.
+- The subjects of the accounts with the administrator role.
+- The bytes that an account may store when its invitation says nothing, which are those of a vault without a value here, and other times for an invitation and a closure than [AccountLifecycle](../trust/AccountLifecycle.md#account-lifecycle) has.
+- The secret that seals the credentials of the storages of customers, and whether these may be at private addresses, as [CustomerStorage](../storage/CustomerStorage.md#customer-storage) states.
+
 ## Secrets
 
 - A secret is the content of a secret file that the configuration names, or a value written in the file itself for a development deployment. Whitespace around the content of a secret file does not count.
-- The connection string of the database, the credentials and deletion credentials of the storage targets, the client secret of the web client and the addresses of the alerts are secrets.
+- The connection string of the database, the credentials and deletion credentials of the storage targets, the client secret of the web client, the addresses of the alerts and the key for the credentials of customers are secrets.
 
 ## Rules
 
-- The service refuses to start when the configuration names no storage target, when the first target is marked as a replica, when two targets have the same identifier, or when a target names only one half of its deletion credentials, or when the placement asks for more copies than there are targets. It says what is wrong.
+- The service refuses to start when the configuration names no storage target, when the first target is marked as a replica, when two targets have the same identifier, or when a target names only one half of its deletion credentials, or when the placement asks for more copies than there are targets, or when a target takes a name that the service gives to the storage of a customer. It says what is wrong.

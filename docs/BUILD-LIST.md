@@ -29,9 +29,9 @@ merged in `build-out`, and a test shows it. `partly` names what is missing. Noth
 | V2 | Provisional preview while the original uploads | media | done |
 | V3 | Lower-bandwidth proxy, hardware acceleration when available | media | done; hardware encoding was tried on NVIDIA alone |
 | T1 | Team sharing: read, contribute and manage for named people | sharing | done |
-| H1 | Account lifecycle: invitation, suspension, closure, data export | hosting | open |
-| H2 | Owner console with an administrator role | hosting | open |
-| H3 | Hosted profiles: customer bucket, mirror with coverage and bytes outstanding, provider only with export | hosting | open |
+| H1 | Account lifecycle: invitation, suspension, closure, data export | hosting | done |
+| H2 | Owner console with an administrator role | hosting | done (in the web app and on the server; the desktop has no console) |
+| H3 | Hosted profiles: customer bucket, mirror with coverage and bytes outstanding, provider only with export | hosting | done; no real provider was tried |
 | F1 | Two-way folder synchronization | files | done on Linux; macOS and Windows come with P1 and P2 |
 | F2 | Mount of a vault as a file system | files | done on Linux; macOS and Windows come with P1 and P2 |
 | P1 | Desktop client and daemon on macOS | platforms | open |

@@ -2,7 +2,7 @@
 
 ## Description
 
-How objects are deleted although the service cannot read what references them. This happens only through a client-signed plan, revalidated against the current head, executed after a grace period, and stopped whenever anything is uncertain.
+How objects are deleted although the service cannot read what references them. This happens only through a client-signed plan, revalidated against the current head, executed after a grace period, and stopped whenever anything is uncertain. The only other ways are the cleanup of failed uploads and the end of a whole vault with its account.
 
 ## Plan
 
@@ -60,3 +60,12 @@ canceled: The owner canceled it.
 - Where an accepted revision or a snapshot names a manifest that the service does not know, it removes no staging of that vault: the manifest can belong to the upload that looks abandoned.
 - The check, the end of the manifest and the note of what is to be deleted are one transaction while no commit of the vault runs. The objects are deleted after it. A stop in between leaves garbage that the next run deletes, never a version without its data.
 - The cleanup removes the object at every target and records the removal, so that the check of a target never copies it back.
+
+## Closure
+
+- The vaults of an account go when the waiting time of its closure in [AccountLifecycle](../trust/AccountLifecycle.md#account-lifecycle) is over. No owner device signs a plan for that, because nothing of the vault stays that a plan could protect.
+- One transaction, under the lock that the commits of each vault take, looks once more at the owner and the time, writes down the key of every stored object and record of these vaults, and takes the vaults out of the database. No other part of the service then copies, checks or repairs them.
+- The cleanup of staging deletes what was written down, with the deletion credentials, at every target of the operator, and tries again what a target did not delete. It looks a second time an hour later, for a copy that was on its way.
+- Each deletion enters the log like that of a plan.
+- No storage of a customer is among the targets, as [CustomerStorage](./CustomerStorage.md#customer-storage) states.
+- A deletion plan of an account that is suspended or waits for its closure does not run. It goes on when the account is open again.

@@ -42,6 +42,10 @@ deletionPlans: Each signed plan of [GarbageCollection](../storage/GarbageCollect
 deletionLog: Each attempt of a plan at one object, with the plan, the vault, the target, the key, the result and the time, indexed by key, so that a check never writes a purged object again.
 stagingRemoved: Each staging object that the cleanup removed, with its vault, key and time.
 serviceState: Facts about this database by name, such as the timeline of its last start, which the service compares after a restore, its primary target, the marks of the targets and the steps of the schema.
+accounts: Each account that owns or owned a vault or was invited, by its issuer and subject, with an opaque identifier, its quota, since when it is suspended, and since when, by whom and until when a closure waits, as [AccountLifecycle](../trust/AccountLifecycle.md#account-lifecycle) describes. The invitations keep the digest of their secret, their quota, their lifetime and the account that used them.
+administrators: The accounts to which a command on the server gave the role, and the audit record of what administrators and accounts changed.
+customerTargets: The storage of an account of [CustomerStorage](../storage/CustomerStorage.md#customer-storage): its place, its use, its sealed credentials, whether it holds everything, since when it fails and why. Its copies and its progress stand beside those of the other targets.
+closureKeys: The keys of the objects of closed accounts that are still to be deleted, with the time of the first deletion.
 backupState: What the backup containers say of themselves, for the alerts.
 backupTests: The restore tests of the database backup: the mark that was written after the base backup, when the test started and finished, and the reason it failed, as the restore test of [DatabaseOperations](../operations/DatabaseOperations.md#database-operations) describes.
 ```
