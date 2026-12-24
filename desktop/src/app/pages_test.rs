@@ -1526,7 +1526,14 @@ fn recovery_is_ready_only_without_the_service(cx: &mut TestAppContext) {
     assert!(!spots("The kit was opened and works", cx).is_empty() && spots("Recovery is ready", cx).is_empty());
     for (read_by, title) in [("service", "The kit was opened and works"), ("independent", "Recovery is ready")] {
         *read.lock().unwrap() = read_by;
-        press("test-kit", cx);
+        // The button may still be busy with the kit of the round before.
+        for _ in 0..200 {
+            press("test-kit", cx);
+            if cx.did_prompt_for_paths() {
+                break;
+            }
+            pause(cx, 20);
+        }
         cx.simulate_path_prompt_response(|_| Some(vec!["/tmp/kit.txt".into()]));
         until("the words of the daemon", &drive, cx, |d| d.toast == note(read_by) && d.vault["recoveryRead"] == read_by);
         assert!(!spots(title, cx).is_empty(), "{title}");
@@ -1566,6 +1573,33 @@ fn joining_says_once_what_nobody_could_check(cx: &mut TestAppContext) {
     drive.update_in(cx, |d, window, _| assert!(!d.dialogs.is_open() && d.list_focus.is_focused(window)));
     pause(cx, 2500);
     drive.read_with(cx, |d, _| assert!(!d.dialogs.is_open()));
+    assert_eq!(asks(&fake, "pair-status").len(), 1);
+}
+
+/// Canceled and asked again at once: the wait of before takes nothing away.
+#[gpui::test]
+fn joining_again_at_once_says_it_too(cx: &mut TestAppContext) {
+    let asked = Arc::new(AtomicU32::new(0));
+    let now = asked.clone();
+    let fake = Fake::start(move |r| match (text(r, "op"), now.load(Ordering::SeqCst)) {
+        ("status", 0) => Ok(json!({"vault": null, "pairingCode": "ABCD", "pairingExpiresAt": 4_000_000_000_u64})),
+        ("pair-status", _) => {
+            if now.fetch_add(1, Ordering::SeqCst) > 0 {
+                return Err("no pairing is in progress; start one with pair".into());
+            }
+            std::thread::sleep(Duration::from_millis(700));
+            Ok(json!({"state": "paired", "keyringProblem": null, "head": 41, "firstSight": "This device sees the vault for the first time."}))
+        }
+        _ => vault(r),
+    });
+    let (drive, cx) = fake.open(cx);
+    until("the wait", &drive, cx, |d| matches!(d.setup, Setup::Waiting { .. }));
+    drive.update(cx, |d, cx| {
+        d.leave_setup(cx);
+        d.setup = Setup::Waiting { code: "EFGH".into() };
+        d.poll_pairing(cx);
+    });
+    until("the words", &drive, cx, |d| d.dialogs.is_open());
     assert_eq!(asks(&fake, "pair-status").len(), 1);
 }
 

@@ -43,7 +43,9 @@ end() {
   exit $code
 }
 trap end EXIT
-until_ok() { for _ in $(seq 180); do if eval "$2"; then return; fi; sleep 0.5; done; echo "timed out: $1"; return 1; }
+# Pocket ID starts on restored data only when the lock of the one before ran
+# out, and Docker waits longer after each try.
+until_ok() { for _ in $(seq 600); do if eval "$2"; then return; fi; sleep 0.5; done; echo "timed out: $1"; return 1; }
 is() { [ "$2" = "$3" ] || { echo "FAIL $1: got '$2', want '$3'"; exit 1; }; echo "ok   $1"; }
 # The database of Pocket ID, as its own user.
 db() { c run --rm -T --no-deps --entrypoint sqlite3 restore-id /id/pocket-id.db ".timeout 10000" "$1" 2>/dev/null; }

@@ -283,6 +283,8 @@ pub struct Drive {
     history_failed: String,
     /// When a request to join ends, and what the last look at it said.
     join_ends: i64,
+    /// Which wait for an approval counts: the newest.
+    join_wait: u64,
     join_problem: String,
     /// After the vault was set aside the person goes on to join again.
     rejoin: bool,
@@ -535,6 +537,7 @@ impl Drive {
             history: Value::Null,
             history_failed: String::new(),
             join_ends: 0,
+            join_wait: 0,
             join_problem: String::new(),
             rejoin: false,
             shape: (kept.grid, kept.sort, kept.panel),
