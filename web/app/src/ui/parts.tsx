@@ -254,13 +254,16 @@ export function Menu(p: {
     onOpenChange: (d: { open: boolean }) => !d.open && p.onClose?.(),
   }));
   const api = createMemo(() => menu.connect(service, normalizeProps));
+  // The list behind the menu may change while it is open. Items that say the
+  // same stay in the page, or a press that has begun would hit nothing.
+  const items = createMemo(() => p.items, undefined, { equals: (a, b) => JSON.stringify(a) === JSON.stringify(b) });
   return (
     <>
       {p.trigger?.(api().getTriggerProps())}
       <Portal>
         <div {...api().getPositionerProps()}>
           <div {...api().getContentProps()} class="menu">
-            <For each={p.items}>
+            <For each={items()}>
               {(i) => (
                 <>
                   <Show when={i.rule}>
