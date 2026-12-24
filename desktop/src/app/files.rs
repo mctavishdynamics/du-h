@@ -29,7 +29,7 @@ fn shorten(name: &str, room: f32, width: impl Fn(&str) -> f32) -> String {
 }
 
 /// The picture in an answer of the daemon.
-fn picture(v: Value) -> Option<Arc<Image>> {
+pub(super) fn picture(v: Value) -> Option<Arc<Image>> {
     use base64::Engine;
     use gpui::ImageFormat;
     let format = match text(&v, "contentType") {
@@ -169,7 +169,7 @@ impl Drive {
         });
     }
 
-    fn want_picture(&mut self, e: &Value, role: &'static str, cx: &mut Context<Self>) {
+    pub(super) fn want_picture(&mut self, e: &Value, role: &'static str, cx: &mut Context<Self>) {
         let job = pictures::Job { id: pictures::name(&key(e), role), path: self.list.path_of(e), role };
         self.pictures.want(job, Instant::now());
         // After the frame it is known what is in view.
@@ -181,16 +181,26 @@ impl Drive {
         while let Some(job) = self.pictures.next() {
             let ticket = self.requests.ticket(None);
             let answer = self.call(json!({"op": "preview-data", "path": job.path, "role": job.role}), |r| match r {
-                Ok(v) if v["state"] == "none" => (None, Some(why_none(&v))),
-                r => (r.ok().and_then(picture), None),
+                Ok(v) if v["state"] == "none" => (None, Some(why_none(&v)), Value::Null),
+                Ok(v) => {
+                    let mut sheet = v["sheet"].clone();
+                    if !sheet.is_null() {
+                        (sheet["width"], sheet["height"]) = (v["width"].clone(), v["height"].clone());
+                    }
+                    (picture(v), None, sheet)
+                }
+                Err(_) => (None, None, Value::Null),
             });
             cx.spawn(async move |this, cx| {
-                let (picture, why) = answer.await.unwrap_or_default();
+                let (picture, why, sheet) = answer.await.unwrap_or_default();
                 this.update(cx, |this, cx| {
                     if this.requests.accept(ticket) {
                         match why {
                             Some(why) => _ = this.unpictured.insert(job.id.clone(), why),
                             None => _ = this.unpictured.remove(&job.id),
+                        }
+                        if !sheet.is_null() {
+                            this.sheets.insert(job.id.clone(), sheet);
                         }
                         this.pictures.answer(&job.id, picture, Instant::now());
                         this.fetch_pictures(cx);
@@ -242,7 +252,7 @@ impl Drive {
         cx.notify();
     }
 
-    fn picture_of(&self, e: &Value, role: &str) -> Option<Arc<Image>> {
+    pub(super) fn picture_of(&self, e: &Value, role: &str) -> Option<Arc<Image>> {
         self.pictures.get(&pictures::name(&key(e), role)).cloned()
     }
 
@@ -518,7 +528,7 @@ impl Drive {
                 let reading = self.list.found.as_ref().is_some_and(|f| f["reading"] == true);
                 if reading { empty(t, "", "") } else { empty(t, "No files yet", "The newest files of the vault show here, from every device.") }
             } else if self.list.found.is_some() {
-                empty(t, "No name matches", "The search looks at names in the whole vault, not inside files.")
+                empty(t, "Nothing matches", "The search looks at names, at the text of documents and at the tags of pictures, songs and videos, in the whole vault.")
             } else {
                 empty(t, "This folder is empty", "Drop files here, or use Upload. They are encrypted on this computer before they are sent.")
             }.into_any_element()
@@ -577,9 +587,11 @@ impl Drive {
                         cx.notify();
                     })).flex_none()))
                     .when(coverage.is_some_and(|c| c["indexed"] != c["total"]), |d| d.child("Some items are not indexed yet"))
+                    .when(unread(coverage), |d| d.child(div().text_color(t.text_2).child(content_words(&coverage.expect("read")["content"]))))
                     .when(failed, |d| d.child(button(t, "search-again", "Try again", Kind::Plain, true, cx.listener(|this, _, _, cx| { this.run_search(cx); cx.notify() }))))
                     .child(button(t, "clear", "Clear search", Kind::Plain, true, cx.listener(|this, _, w, cx| this.cancel(&Cancel, w, cx)))))
             })
+            .children(self.uploading_strip(t))
             .when(n > 0 && !self.grid, |d| d.child(
                 columns().h(em(28.)).border_b_1().border_color(t.border)
                     .child(div().flex_1().flex().child(self.sorter(t, "by-name", "Name", By::Name, cx)))
@@ -659,6 +671,7 @@ impl Drive {
                     .child(div().truncate().child(name))
                     .when(e["saving"] == true, |d| d.child(div().text_color(t.text_2).text_size(em(12.)).child("Saving")))
                     .children(self.moving(t, i, e))
+                    .children(e["within"].as_str().map(|w| div().flex_none().text_color(t.text_2).text_size(em(12.)).child(format!("in its {w}"))))
                     .when(self.list.found.is_some(), |d| {
                         let p = text(e, "path");
                         let folder = p.strip_suffix(text(e, "name")).unwrap_or(p);
@@ -696,19 +709,36 @@ impl Drive {
     /// Opens the player of this computer on the verified video and says
     /// which form of it plays.
     pub(super) fn play(&mut self, path: &str, original: bool, cx: &mut Context<Self>) {
-        let request = json!({"op": "play", "path": path, "original": original});
-        self.ask(request, cx, |this, r, cx| match r {
+        self.play_from(path, original, false, 0, cx);
+    }
+
+    /// Plays from a place in the video, where the player knows the place in
+    /// an address.
+    pub(super) fn play_at(&mut self, path: &str, seconds: u64, cx: &mut Context<Self>) {
+        self.play_from(path, false, false, seconds, cx);
+    }
+
+    /// Plays the copy for a slow connection.
+    fn play_low(&mut self, path: &str, cx: &mut Context<Self>) {
+        self.play_from(path, false, true, 0, cx);
+    }
+
+    fn play_from(&mut self, path: &str, original: bool, low: bool, seconds: u64, cx: &mut Context<Self>) {
+        let request = json!({"op": "play", "path": path, "original": original, "low": low});
+        self.ask(request, cx, move |this, r, cx| match r {
             Ok(v) => {
                 let bytes = ui::size(v["size"].as_u64().unwrap_or(0));
                 this.say(
                     if v["playing"] == "copy" {
-                        format!("Playing the streaming copy, {} by {}, {bytes}.", v["width"], v["height"])
+                        let form = if v["low"] == true { "copy for a slow connection" } else { "streaming copy" };
+                        format!("Playing the {form}, {} by {}, {bytes}.", v["width"], v["height"])
                     } else {
                         format!("Playing the original, {bytes}.")
                     },
                     cx,
                 );
-                cx.open_url(text(&v, "url"));
+                let url = text(&v, "url");
+                cx.open_url(&if seconds > 0 { format!("{url}#t={seconds}") } else { url.into() });
             }
             Err(e) => this.fail(&e, cx),
         });
@@ -729,10 +759,12 @@ impl Drive {
                     self.want_picture(&e, role, cx);
                 }
                 let picture = self.picture_of(&e, role);
+                let track = if video { self.track(t, &e, cx) } else { None };
+                let moment = if video { self.moment(&e) } else { None };
                 let flags = self.evidence(&e);
                 let f = self.list.facts.get(&key(&e)).cloned().unwrap_or(Value::Null);
                 let path = self.list.path_of(&e);
-                let (whole, of) = (path.clone(), path.clone());
+                let (whole, of, small) = (path.clone(), path.clone(), path.clone());
                 let makes = !e["media"].is_null() && !self.unpictured.contains_key(&pictures::name(&key(&e), role)) && self.can_write();
                 let (entry, opened, read) = (e.clone(), e.clone(), e.clone());
                 let reading = self.runs(&format!("verify-{}", text(&e, "id")));
@@ -741,18 +773,23 @@ impl Drive {
                 let transfer = transfers::latest(&self.jobs, text(&e, "version"), &self.list.path_of(&e)).map(|j| (transfers::state_words(j), transfers::is_stuck(j)));
                 let act = |id: &'static str, label: &'static str, act: Act, cx: &mut Context<Self>| button(t, id, label, Kind::Quiet, true, cx.listener(move |this, _, w, cx| this.act(act.clone(), w, cx)));
                 body = body
-                    .child(div().h(em(200.)).flex_none().rounded(em(6.)).bg(t.sunken).flex().items_center().justify_center().overflow_hidden().child(match picture {
-                        Some(p) => img(p).size_full().object_fit(gpui::ObjectFit::Contain).into_any_element(),
-                        None => div().w_full().p(em(16.)).flex().flex_col().items_center().gap(em(10.)).text_color(t.text_2)
+                    .child(div().h(em(200.)).flex_none().rounded(em(6.)).bg(t.sunken).flex().items_center().justify_center().overflow_hidden().child(match (moment, picture) {
+                        (Some(m), _) => m,
+                        (_, Some(p)) => img(p).size_full().object_fit(gpui::ObjectFit::Contain).into_any_element(),
+                        (_, None) => div().w_full().p(em(16.)).flex().flex_col().items_center().gap(em(10.)).text_color(t.text_2)
                             // The full width makes a long reason wrap.
                             .child(map::spot(div().id("no-picture"), "no-picture", "").role(Role::Label).aria_label(self.no_picture(&e, role)).w_full().text_center().child(self.no_picture(&e, role)))
                             .when(makes, |d| d.child(ui::unless(button(t, "make-previews", if self.runs("make-previews") { "Asking…" } else { "Make it now" }, Kind::Plain, self.online && !self.runs("make-previews"), cx.listener(move |this, _, _, cx| this.make_previews(of.clone(), cx))), self.online, AWAY)))
                             .into_any_element(),
                     }))
+                    .children(track)
                     .child(row()
                         .child(ui::unless(button(t, "side-open", "Open a read-only copy", if video { Kind::Plain } else { Kind::Primary }, self.online, cx.listener(move |this, _, _, cx| this.open_copy(&opened, cx))), self.online, AWAY))
                         .when(video, |d| d.child(ui::unless(button(t, "play", "Play", Kind::Plain, self.online, cx.listener(move |this, _, _, cx| {
                             this.play(&path, false, cx);
+                        })), self.online, AWAY)))
+                        .when(video, |d| d.child(ui::unless(button(t, "play-low", "Play for a slow connection", Kind::Plain, self.online, cx.listener(move |this, _, _, cx| {
+                            this.play_low(&small, cx);
                         })), self.online, AWAY)))
                         .when(video, |d| d.child(ui::unless(button(t, "play-original", "Play original", Kind::Plain, self.online, cx.listener(move |this, _, _, cx| {
                             this.play(&whole, true, cx);
@@ -893,6 +930,22 @@ impl Drive {
     }
 }
 
+/// Files whose content could be searched and is not indexed yet.
+fn unread(coverage: Option<&Value>) -> bool {
+    coverage.is_some_and(|c| c["content"]["indexed"].as_u64() < c["content"]["covered"].as_u64())
+}
+
+pub(super) fn content_words(c: &Value) -> String {
+    let n = |k: &str| c[k].as_u64().unwrap_or(0);
+    let cut = if n("cut") > 0 { format!(", of {} of them only the beginning", n("cut")) } else { String::new() };
+    format!("The content of {} of {} files is indexed{cut}", n("indexed"), n("covered"))
+}
+
+/// Whether a search may find more in a moment, as the index still grows.
+pub(super) fn index_moves(found: &Value) -> bool {
+    let i = &found["index"];
+    i["reading"] == true || i["rebuilding"] == true || unread(Some(&found["coverage"]))
+}
 
 #[cfg(test)]
 mod tests {

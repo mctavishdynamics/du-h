@@ -746,6 +746,7 @@ pub struct RecordStored {
 
 pub mod job;
 pub mod plan;
+pub mod worker;
 
 // -- deletion plans --------------------------------------------------------------
 
@@ -886,6 +887,9 @@ pub struct SubmitResult {
     pub pieces: Vec<String>,
 }
 
+/// The largest preview of a pending upload, as a sealed record.
+pub const PENDING_BYTES: usize = 192 << 10;
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
@@ -904,6 +908,46 @@ pub struct FailJob {
     #[serde(with = "b64")]
     #[cfg_attr(test, schemars(with = "schema::Base64"))]
     pub reason: Vec<u8>,
+}
+
+/// An order to a worker or its report: see `worker`.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct SignedNote {
+    #[serde(with = "b64")]
+    #[cfg_attr(test, schemars(with = "schema::Base64"))]
+    pub note: Vec<u8>,
+    #[serde(with = "b64")]
+    #[cfg_attr(test, schemars(with = "schema::Base64"))]
+    pub signature: Vec<u8>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct Worker {
+    pub device_id: String,
+    pub order: Option<SignedNote>,
+    pub report: Option<SignedNote>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct Workers {
+    pub workers: Vec<Worker>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct Fragments {
+    pub sidecars: Vec<SidecarBytes>,
+    /// Where the next request goes on; the client gives it back as it is.
+    pub next: String,
+    /// Whether there is more now.
+    pub more: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -977,6 +1021,14 @@ pub struct RevisionsQuery {
 pub struct OffersQuery {
     /// The last job of the page before.
     pub after: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct FragmentQuery {
+    /// Where the page begins: `next` of the one before.
+    #[serde(default)]
+    pub after: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

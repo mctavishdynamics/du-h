@@ -1,4 +1,5 @@
 from ../archive/BootstrapRecord import BootstrapRecord
+from ../deployment/DeploymentProfiles import DeploymentProfiles
 from ../recovery/RecoveryReader import RecoveryReader
 from ./KeyRoles import KeyRoles
 from ./RecoveryKit import RecoveryKit
@@ -8,8 +9,8 @@ export anchor VaultCreation:
         How the first client creates a vault locally and proves that it can be
         recovered before it reports recovery ready.
     steps:
-        - The owner signs in, chooses the deployment and the storage targets
-            that hold recovery roots, and names the first device.
+        - The owner signs in, chooses the deployment as
+            @{DeploymentProfiles.choice} describes, and names the first device.
         - The client asks the service where its storage targets are. When the
             service does not say, creation stops with an error and nothing is
             made, because a kit without locations helps least when it is needed.

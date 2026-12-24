@@ -159,6 +159,8 @@ pub struct Daemon {
     _alone: fs::File,
     /// Failed attempts to cancel sessions at the service, and the next one.
     fence_at: Mutex<(u32, Instant)>,
+    /// Rings for those who listen to events.
+    bell: Arc<crate::events::Bell>,
     journal: Mutex<Journal>,
     pub(crate) keys: Arc<Mutex<Option<Unlocked>>>,
     /// See `held` for how these change.
@@ -198,6 +200,8 @@ pub struct Daemon {
     pairing: Mutex<Option<PendingPairing>>,
     /// Takes processing jobs when idle: the headless client.
     pub worker: std::sync::atomic::AtomicBool,
+    /// Its order and its counts.
+    pub(crate) ward: Mutex<crate::worker::Ward>,
     /// Take every job as a headless worker does, until none is left; see
     /// `streaming_copies`.
     pub(crate) catching_up: AtomicBool,
@@ -207,9 +211,11 @@ pub struct Daemon {
     pub(crate) own_work: Mutex<Instant>,
     /// Uploaded videos that are still here, by version.
     pub(crate) sources: Mutex<HashMap<Id, PathBuf>>,
-    /// The local search index, in memory only, dropped on lock.
-    pub(crate) search: Mutex<Option<drive_client::search::SearchIndex>>,
-    /// Opened manifests for the views of a window, dropped on lock.
+    /// The verified source of the last job, for the next one of its version.
+    pub(crate) kept_source: Mutex<Option<(Id, crate::media::Work)>>,
+    /// What the content index of the search is doing.
+    pub(crate) indexing: Mutex<crate::index::Indexing>,
+    /// Opened manifests and the search index, dropped on lock.
     pub(crate) views: Mutex<drive_client::view::Views>,
     /// The sign-in that waits for the browser, or how the last one went.
     sign_in: Mutex<crate::account::SignIn>,
@@ -222,7 +228,7 @@ pub struct Daemon {
     /// What the last look at the keyring found, and when.
     keyring: Mutex<(Option<Instant>, Option<crate::keyring::State>)>,
     /// The work beside the scheduler that runs now; see `beside`.
-    beside: Mutex<HashSet<&'static str>>,
+    pub(crate) beside: Mutex<HashSet<&'static str>>,
     /// When due previews are tried again, and when earlier ones are looked
     /// at.
     pub(crate) previews_at: Mutex<Instant>,
@@ -245,6 +251,10 @@ pub struct Daemon {
     pub(crate) restore: Mutex<crate::restored::Restore>,
     /// The vault as local files.
     pub(crate) files: crate::files::Files,
+    /// What tells of the screen lock; see `screen`.
+    pub(crate) screen: crate::screen::Screen,
+    /// The recovery drill that runs.
+    pub(crate) drill: Mutex<crate::drill::Running>,
     /// The vault is being set aside: no request changes anything now.
     pub(crate) leaving: AtomicBool,
 }
@@ -285,6 +295,7 @@ impl Daemon {
         crate::media::clean_scratch(&paths.state);
         let _ = fs::remove_dir_all(paths.opened());
         crate::files::clean(&paths);
+        crate::drill::clean(&paths.drill())?;
         let limits = match fs::read(paths.limits()) {
             Ok(b) => serde_json::from_slice(&b).map_err(|e| format!("limits: {e}"))?,
             Err(_) => Limits::default(),
@@ -303,16 +314,19 @@ impl Daemon {
             renewing: Mutex::default(),
             metas: Mutex::default(),
             worker: std::sync::atomic::AtomicBool::new(false),
+            ward: Mutex::default(),
             catching_up: AtomicBool::new(false),
             working: AtomicBool::new(false),
             own_work: Mutex::new(Instant::now()),
             sources: Mutex::default(),
-            search: Mutex::new(None),
+            kept_source: Mutex::default(),
+            indexing: Mutex::default(),
             views: Mutex::default(),
             player: Mutex::new(None),
             warning: Mutex::new(None),
             sign_in: Mutex::default(),
             paths,
+            bell: journal.bell(),
             journal: Mutex::new(journal),
             keys: Arc::default(),
             session: Mutex::new(None),
@@ -341,6 +355,8 @@ impl Daemon {
             import: Mutex::default(),
             imported: Mutex::default(),
             restore: Mutex::default(),
+            drill: Mutex::default(),
+            screen: Default::default(),
         }))
     }
 
@@ -405,6 +421,7 @@ impl Daemon {
         let (lock, cvar) = &self.wake;
         *lock.lock().expect("wake") = true;
         cvar.notify_all();
+        self.bell.ring();
     }
 
     pub(crate) fn settings(&self) -> Result<Settings, String> {
@@ -439,7 +456,10 @@ impl Daemon {
             .map_err(|e| format!("the account session {}: {e}", settings.token_file.display()))
     }
 
-    fn remote(settings: &Settings, device: Option<(Id, [u8; 32])>) -> Result<RemoteStore, String> {
+    pub(crate) fn remote(
+        settings: &Settings,
+        device: Option<(Id, [u8; 32])>,
+    ) -> Result<RemoteStore, String> {
         let mut r = RemoteStore::new(&settings.service, &Self::read_token(settings)?);
         r.backoff = Self::backoff();
         Ok(match device {
@@ -509,6 +529,7 @@ impl Daemon {
         kit_passphrase: Option<SecretString>,
         keyring: bool,
         name: Option<&str>,
+        profile: Option<crate::profile::Chosen>,
     ) -> Result<Value, String> {
         if self.paths.keystore().exists() {
             return Err("this device already holds a vault".into());
@@ -525,6 +546,11 @@ impl Daemon {
             vault: String::new(),
         };
         let remote = Self::remote(&settings, None)?;
+        // A choice that does not hold is refused while nothing is made.
+        if let Some(p) = &profile {
+            let kinds = crate::profile::kinds(&remote)?;
+            drive_remote::profile::check(p.id, p.agreed, &kinds, false).map_err(|e| e.message)?;
+        }
         // The place of the kit is taken before the service makes a vault: a
         // vault without its kit is of no use to anybody.
         let kit = KitPlace::take(kit_out)?;
@@ -560,8 +586,11 @@ impl Daemon {
         self.fresh().map_err(|e| e.message)?;
         // The vault is there: a name that was not saved can be given later.
         let named = name.map(|n| self.view("nameVault", &json!({ "name": n })));
+        // So can the choice. Until then the vault shows that it waits.
+        let chosen = profile.map(|p| self.set_profile(&p));
         Ok(
-            json!({ "vault": vault, "nameProblem": named.and_then(Result::err), "kit": kit_out.display().to_string(), "kitProtected": protected,
+            json!({ "vault": vault, "profileWaits": !matches!(chosen, Some(Ok(_))),
+                   "profileProblem": chosen.and_then(Result::err), "nameProblem": named.and_then(Result::err), "kit": kit_out.display().to_string(), "kitProtected": protected,
                    "keyringProblem": keyring.flatten(),
                    "pending": pending,
                    "recovery": if pending {
@@ -578,8 +607,11 @@ impl Daemon {
 
     fn unlock_with(&self, era: Era, with: Opener) -> Result<Value, String> {
         let unlocked = Unlocked::open(&self.paths.keystore(), with)?;
-        let _ = fs::remove_file(self.paths.held());
         self.admit(&era, unlocked)?;
+        // A lock since then has a mark of its own.
+        if self.era().is(&era) {
+            let _ = fs::remove_file(self.paths.held());
+        }
         {
             let mut j = self.journal.lock().expect("journal");
             for id in j.in_states(&["locked"])? {
@@ -598,6 +630,11 @@ impl Daemon {
     /// Lock evicts the keys and the decrypted catalog; work that needs
     /// them waits in the locked state. It never waits for the network.
     pub fn lock(&self) -> Result<Value, String> {
+        self.lock_as(b"")
+    }
+
+    /// The same, with a word for who asked; see `screen`.
+    pub(crate) fn lock_as(&self, by: &[u8]) -> Result<Value, String> {
         let staged = self.close_files();
         self.evict();
         // One that opened meanwhile found no keys and holds nothing.
@@ -615,7 +652,7 @@ impl Daemon {
         };
         // The copies for other programs are decrypted files of this client.
         let _ = fs::remove_dir_all(self.paths.opened());
-        write_private(&self.paths.held(), b"")?;
+        write_private(&self.paths.held(), by)?;
         self.scratch_empties();
         Ok(json!({ "locked": true, "waiting": waiting, "staged": staged }))
     }
@@ -647,7 +684,9 @@ impl Daemon {
         }
         let cleared = self.journal().clear();
         self.batches.lock().expect("batches").clear();
+        *self.ward.lock().expect("ward") = Default::default();
         self.sources.lock().expect("sources").clear();
+        self.kept_source.lock().expect("kept source").take();
         self.retry.lock().expect("retry").clear();
         self.denied.store(false, Ordering::SeqCst);
         self.away.store(false, Ordering::SeqCst);
@@ -698,6 +737,13 @@ impl Daemon {
 
     /// Unlocks with the keyring, which may ask the person to open it.
     pub fn unlock_with_keyring(&self) -> Result<Value, String> {
+        if self.behind_screen() {
+            return Err(
+                "the screen is locked, and the vault locks with it: open the screen, or type the \
+                 passphrase"
+                    .into(),
+            );
+        }
         let era = self.era();
         self.unlock_with(era, crate::keyring::opener(&self.paths.keyring(), true)?)
     }
@@ -1469,13 +1515,15 @@ impl Daemon {
         self.reading(|s, remote| {
             let list = remote.devices(s.state.vault()).map_err(|e| e.message)?;
             let list = drive_remote::one_per_device(list);
+            let workers = Self::workers_shown(s, remote);
             Ok(json!({ "devices": list.iter().map(|d| {
                 let label = s.open_with_catalog(&d.label, 4096)
                     .ok()
                     .map(|l| String::from_utf8_lossy(&l).into_owned());
                 json!({ "device": d.device_id, "label": label, "state": d.state,
                         "capabilities": drive_archive::model::caps::names(d.capabilities),
-                        "lastSeen": d.last_seen, "thisDevice": d.device_id == s.state.device_id })
+                        "lastSeen": d.last_seen, "thisDevice": d.device_id == s.state.device_id,
+                        "worker": workers[&d.device_id] })
             }).collect::<Vec<_>>() }))
         })
     }
@@ -1526,6 +1574,9 @@ impl Daemon {
         if op == "versions" {
             self.mark_imported(&mut answer);
         }
+        if op == "search" {
+            answer["index"] = self.indexing();
+        }
         Ok(answer)
     }
 
@@ -1570,6 +1621,7 @@ impl Daemon {
         if let Some(list) = match op {
             "folder" | "search" | "recent" => answer["entries"].as_array_mut(),
             "versions" => answer["versions"].as_array_mut(),
+            "holds" => answer["holds"].as_array_mut(),
             _ => None,
         } {
             // What this device read back itself, for the evidence.
@@ -1782,30 +1834,27 @@ impl Daemon {
         self.reading(|s, _| Ok(json!({ "head": s.head().0 })))
     }
 
-    /// A local search over names and paths at the verified head. The query
-    /// never leaves this device.
-    pub fn search(&self, query: &str, include_trash: bool) -> Result<Value, String> {
-        let index = self.reading(|s, _| {
-            let mut cached = self.search.lock().expect("search");
-            self.last()?;
-            if cached
-                .as_ref()
-                .is_none_or(|i| i.coverage().revision != s.catalog.revision)
-            {
-                *cached = Some(drive_client::search::SearchIndex::build(&s.catalog));
-            }
-            Ok(cached.clone().expect("built"))
-        })?;
-        let (hits, found) = index.find(query, include_trash, 200);
-        let c = index.coverage();
+    /// A local search over names, paths and extracted content at the verified
+    /// head. The query never leaves this device.
+    pub fn search(self: &Arc<Self>, query: &str, include_trash: bool) -> Result<Value, String> {
+        self.reading(|_, _| Ok(()))?;
+        self.index_settles(Duration::from_secs(5));
+        let (hits, found, c) = {
+            let mut views = self.views.lock().expect("views");
+            let s = self.last()?;
+            let index = views.search_index(&s);
+            let (hits, found) = index.find(query, include_trash, 200);
+            (hits, found, index.coverage())
+        };
         Ok(json!({
             "query": query,
             "results": hits.iter().map(|h| json!({
                 "path": h.path, "kind": if h.folder { "folder" } else { "file" }, "trashed": h.trashed,
+                "within": h.within,
             })).collect::<Vec<_>>(),
             "total": found,
-            "coverage": { "indexed": c.indexed, "total": c.total, "revision": c.revision,
-                          "complete": c.complete() },
+            "coverage": drive_client::view::coverage(&c),
+            "index": self.indexing(),
         }))
     }
 
@@ -1973,6 +2022,11 @@ impl Daemon {
             // the file meanwhile.
             "conflict": meta.as_ref().filter(|_| job.state == "complete").and_then(|m| m.beside.as_ref()),
             "version": job.version_id.map(|v| v.hex()),
+            // Its record is made and may be in the vault soon, also while it
+            // waits for the network in between.
+            "publishing": job.direction == "upload" && (job.state == "publishing"
+                || job.manifest_digest.is_some()
+                    && !matches!(job.state.as_str(), "complete" | "canceled" | "failed")),
             "size": job.size,
             "confirmedBytes": job.done,
             "bytesPerSecond": speeds.get(&job.id),
@@ -2158,6 +2212,10 @@ impl Daemon {
         unpublished()
     }
 
+    pub(crate) fn bell(&self) -> Arc<crate::events::Bell> {
+        self.bell.clone()
+    }
+
     pub fn status(self: &Arc<Self>) -> Result<Value, String> {
         let settings = self.settings().ok();
         let locked = self.keys.lock().expect("keys").is_none();
@@ -2199,6 +2257,7 @@ impl Daemon {
             "sessionRefused": self.refused.lock().expect("refused").is_some(),
             "kept": crate::kept::list(&self.paths),
             "keyring": self.keyring_status(),
+            "screenLock": self.screen_status(),
             // The state of an import from an old vault, if there was one.
             "import": self.import_state(),
             // And of a restore into a folder.
@@ -2206,6 +2265,8 @@ impl Daemon {
             // The vault as a folder, and what was written there and waits.
             "mount": self.mount_state(),
             "syncs": self.sync_states(false).unwrap_or_default(),
+            // The recovery drill that runs, and the last one.
+            "drill": self.drill_status(),
             "limits": self.line.limits(),
             "mostWorkers": MAX_WORKERS,
             // Not while a call asks the service about it.
@@ -2253,6 +2314,7 @@ impl Daemon {
             self.files_due();
             self.restore_due();
             self.previews_due();
+            self.worker_due();
             if !busy {
                 self.look_for_work();
                 self.access_due();
@@ -2473,6 +2535,9 @@ impl Daemon {
             to,
             &why,
         );
+        if matches!(to, "blocked" | "failed") {
+            self.drop_early(id);
+        }
         if to == "waitingForNetwork" {
             let mut retry = self.retry.lock().expect("retry");
             let tries = retry.get(&id).map_or(0, |(n, _)| *n);
@@ -2627,7 +2692,7 @@ impl Daemon {
         Stop::Blocked(format!("source changed: {why}; restart as a new version"))
     }
 
-    fn check_source(meta: &Meta) -> Result<(), Stop> {
+    pub(crate) fn check_source(meta: &Meta) -> Result<(), Stop> {
         match Fingerprint::of(Path::new(&meta.source)) {
             Ok(f) if meta.fingerprint.is_still(&f, Path::new(&meta.source)) => Ok(()),
             Ok(_) => Err(Self::changed("its size, times or identity differ")),
@@ -2735,7 +2800,7 @@ impl Daemon {
     fn transfer(
         self: &Arc<Self>,
         job: &Job,
-        meta: &Meta,
+        meta: &Arc<Meta>,
         meter: &Arc<JobMeter>,
     ) -> Result<(), Stop> {
         let session_id = job
@@ -2756,6 +2821,7 @@ impl Daemon {
         let queue = Mutex::new(pending.into_iter());
         let file = Source::open(meta).map_err(|e| Self::changed(&e.to_string()))?;
         let errors: Mutex<Vec<Stop>> = Mutex::new(Vec::new());
+        let early = self.preview_early(job, meta);
         std::thread::scope(|scope| {
             for _ in 0..MAX_WORKERS {
                 scope.spawn(|| loop {
@@ -2788,6 +2854,7 @@ impl Daemon {
             }
         });
         let mut errors = errors.into_inner().expect("errors");
+        early.end(!errors.is_empty());
         for first in [
             |e: &Stop| matches!(e, Stop::Blocked(_)),
             |e: &Stop| !matches!(e, Stop::Interrupted),
@@ -3560,6 +3627,7 @@ fn erase_files(paths: &Paths) -> Result<(), String> {
     }
     let _ = fs::remove_dir_all(paths.opened());
     let _ = fs::remove_dir_all(paths.files());
+    let _ = fs::remove_dir_all(paths.state.join("index"));
     first.and(keyring)
 }
 
@@ -4017,6 +4085,7 @@ pub(crate) const VIEW_READS: &[&str] = &[
     "vault",
     "folder",
     "facts",
+    "holds",
     "folders",
     "versions",
     "trashList",

@@ -13,18 +13,19 @@ export anchor VersionLimit:
             The newest N versions of each file. The current version is one of
             them, also when it is an older one that was made current again.
         days:
-            The current version, and each earlier one until N days after
-            another version took its place. The days do not count from the day
-            when it was written, so that a change of an old file never takes its
-            only earlier state away at once.
+            The current version, and each earlier one until N days after another
+            version took its place. The days do not count from the day when it
+            was written, so that a change of an old file never takes its only
+            earlier state away at once.
     storedAs:
         - A small encrypted file in the hidden system folder of the @{Vault}. It
             uses the existing operations, so every reader that ever shipped
-            accepts it and leaves it out of a restore. Each change of the rule is
-            a new version of that file.
-        - The rule counts only when the device that made it the current one could
-            manage the vault at that revision. Anything else in that place, and a
-            rule that a client does not understand, means that all are kept.
+            accepts it and leaves it out of a restore. Each change of the rule
+            is a new version of that file.
+        - The rule counts only when the device that made it the current one
+            could manage the vault at that revision. Anything else in that
+            place, and a rule that a client does not understand, means that all
+            are kept.
     confirmation:
         - A new rule purges nothing. The client shows which versions of which
             files would go and how much storage that is, and the owner confirms
@@ -53,13 +54,13 @@ export anchor VersionLimit:
             flood of new ones before the owner can see it. The time runs from
             the day when this device first saw the change, also after it was off
             for long.
-        - The preview says so in one sentence: each version stays at least 30 days
-            after it was replaced. What the owner confirms after the preview
-            goes at once.
+        - The preview says so in one sentence: each version stays at least 30
+            days after it was replaced. What the owner confirms after the
+            preview goes at once.
         - For the days of a version it counts the latest of the signed time, the
             last time when this device saw the vault before the change, and,
             when it never did, the first time when it saw the vault after it. A
             version whose replacement it did not see before this run stays.
         - A person who confirms sees the dates and counts by them.
-        - The choice is made again on the present head before every signature, so
-            that a version that another device just made current stays.
+        - The choice is made again on the present head before every signature,
+            so that a version that another device just made current stays.

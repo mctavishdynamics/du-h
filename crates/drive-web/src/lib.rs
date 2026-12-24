@@ -126,7 +126,19 @@ fn route(
     }
     if let Some(c) = &m.connection {
         match op {
+            // What can be chosen for a vault that is still to be made.
+            "profiles" => {
+                let kinds = connected::kinds(&c.remote())?;
+                return Ok(drive_remote::profile::offer(&kinds));
+            }
             "createVault" => {
+                // Refused before anything is made; the page keeps the choice
+                // in the vault once that is stored.
+                if let Some(id) = opt_text(req, "profile") {
+                    let kinds = connected::kinds(&c.remote())?;
+                    let agreed = req["agree"] == true;
+                    drive_remote::profile::check(id, agreed, &kinds, false)?;
+                }
                 let created = create_vault(
                     &c.remote(),
                     opt_text(req, "label").unwrap_or("browser"),

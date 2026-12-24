@@ -27,6 +27,9 @@ submitResult:
 failJob:
   needs: Job, lease epoch and an encrypted reason.
   returns: Released for another device or marked failed after its attempts. A lease that ran out counts as an attempt, so that a job that ends its worker is not offered for ever. leaseLost when the lease belongs to another device or its epoch is not the current one.
+releaseLease:
+  needs: Job, lease epoch and the device that holds the lease.
+  returns: The job, free again, without a counted attempt, as when an owner pauses the worker. leaseLost when the lease belongs to another device or its epoch is not the current one.
 publishSidecars:
   needs: Sidecars that the uploading client made itself, one to 64, signed by a device that holds derive, each bound to a stored version.
   returns: The sidecars stored in the derivative area of their version. A repeat stores nothing more.
@@ -39,6 +42,16 @@ getSidecar:
   needs: The digest of a sidecar.
   returns: Its stored bytes, such as one piece of a proxy. One whose signer lost derive is answered as not found.
   errors: targetUnavailable.
+listFragments:
+  needs: The position after the page before.
+  returns: The fragments of the search index of the whole vault, in the order in which they were stored, whose signer still holds derive, with the position for the next request.
+  errors: targetUnavailable.
+putWorkerNote:
+  needs: An order of [HeadlessClient](../worker/HeadlessClient.md#headless-client) from a device that holds manage, or a report from the worker itself, encrypted and signed by the device that sends it.
+  returns: Stored in the place of the one before. noteStale when the stored one has the same or a higher number.
+  errors: bindingMismatch when the note names another vault, worker or signer, or a device that does not hold derive; signatureInvalid.
+listWorkers:
+  returns: The last order and the last report of each device that holds derive.
 dropDerivatives:
   needs: The identifiers of the versions that an owner device purged, and the keys of the jobs that may still wait for them, since the service cannot read which version a job is for.
   returns: The count of derivatives deleted, with their jobs and the named jobs. A worker that still holds one of these jobs finds it gone.
@@ -54,7 +67,7 @@ attemptsBeforeFailure: 3
 ## Rules
 
 - The service sees job identifiers, scope, state and lease holders, never the job kind, recipe or input.
-- The operations need a grant: createJob needs contribute; listOffers, claimLease, renewLease, submitResult, failJob and publishSidecars need derive; getSidecars and getSidecar need read; dropDerivatives needs manage.
+- The operations need a grant: createJob needs contribute; listOffers, claimLease, renewLease, releaseLease, submitResult, failJob and publishSidecars need derive; getSidecars, getSidecar, listFragments and listWorkers need read; dropDerivatives needs manage.
 - A sidecar is stored only when its signature verifies under a key of the sending device that holds derive and read, it names the vault and that device as its signer, and it names a source version and a manifest digest that the service stores. A sidecar of a result also names the job key of the job.
 - A claim raises the epoch of the lease. Only the device that holds the lease, with its current epoch, renews it, submits its result or reports its failure.
 - A result stands even when the pieces that it does not name cannot be deleted; those pieces stay until a later result of the version or a purge deletes them.

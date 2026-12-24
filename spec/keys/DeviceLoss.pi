@@ -1,6 +1,6 @@
+from ../recovery/RecoveredImport import RecoveredImport
 from ./DevicePairing import DevicePairing
 from ./RecoveryKit import RecoveryKit
-from ../recovery/RecoveredImport import RecoveredImport
 
 export anchor DeviceLoss:
     description:
@@ -19,10 +19,10 @@ export anchor DeviceLoss:
             owner authority and imports the verified restored content into it.
             The old vault stays read-only. Nothing infers a new trusted signer
             from an account reset.
-        - The import follows @{RecoveredImport}: it reads the old archive with the
-            kit, writes no plaintext to the disk, and keeps the version history
-            that the reader recovered as history of the new vault, labelled as
-            imported.
+        - The import follows @{RecoveredImport}: it reads the old archive with
+            the kit, writes no plaintext to the disk, and keeps the version
+            history that the reader recovered as history of the new vault,
+            labelled as imported.
         - Old sessions, tokens, worker enrolments and shares are never restored
             automatically.
     rules:

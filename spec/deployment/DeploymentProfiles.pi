@@ -60,6 +60,33 @@ export anchor DeploymentProfiles:
                 Recovery depends on the service. The interface marks it as
                 service-dependent and offers export to a customer-held store.
             phase: {Phases.managedHosting}
+    choice:
+        - The owner chooses the profile when a vault is created, in the browser,
+            the desktop and the command line, and can choose again later on any
+            owner device. The client offers only the profiles that exist and fit
+            the kind of storage that the service names, and suggests the one of
+            its first storage target.
+        - The client shows the guarantee of the chosen profile. The owner then
+            agrees to depend on the service, as the rules below say. No client
+            creates a vault with a chosen profile that does not fit or that
+            nobody agreed to.
+        - The choice and the consent are one encrypted file in the system area
+            of the vault, as the version limit is. Every device reads it, the
+            service does not see it, and only what an owner device wrote counts.
+        - Whether the vault is independently recoverable comes from the checks
+            of this device alone, never from the profile, the consent or a
+            confirmation that the service reports. A browser has no read path,
+            so it never says so.
+        - While a check of this device is valid, a choice needs no consent. When
+            that check expires, fails or its read path goes, a choice without
+            consent waits for the owner again.
+        - A vault without a choice, from an older client or a script, works as
+            before. Its owner devices show that the choice waits, and what
+            recovery depends on until then.
+        - When the storage of the service is no longer of the kind of the chosen
+            profile, the client says so and asks for another choice.
+        - A client that does not know the chosen profile says that a newer
+            version chose it, and never takes it for none.
     rules:
         - Before a weaker profile is used, the owner confirms a text that says
             recovery depends on the operator until an independent copy or access

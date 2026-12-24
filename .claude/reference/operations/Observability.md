@@ -6,8 +6,11 @@ What the service measures and logs, and what it never records, so an administrat
 
 ## Metrics
 
-- V1 has no endpoint for metrics. The coverage of each target gives its last answer, its last error, its last complete check, its lag, its free space and what is still to copy.
-- When metrics are built, they cover throughput per target, throttling, job age, time to preview, recovery export lag, independent coverage lag, verification age, replica lag, failed restores, free disk and capacity per target.
+- The coverage of each target gives its last answer, its last error, its last complete check, its lag, its free space and what is still to copy.
+- The service gives numbers in the text format of Prometheus, when the operator switches them on. They are off by default, on an address of their own that is a loopback address unless the operator sets another one, and never on the address of the service. Whoever reaches that address is not asked who they are.
+- They cover throughput per target, throttling, job age, time to preview, recovery export lag, independent coverage lag, verification age, replica lag, failed restore tests, free disk and capacity per target.
+- A label is the identifier of a target from the configuration, or one of a fixed list of words. No label and no value names a vault, an account, a device, a file or an object.
+- A number that the service does not know is left out and is not shown as zero. An address for the numbers that cannot be used never stops the service.
 
 ## Channel
 
@@ -35,4 +38,4 @@ ntfy
 
 ## Rules
 
-- A test checks that logs and outbound storage requests expose only the permitted metadata and ciphertext.
+- A test checks that logs and outbound storage requests expose only the permitted metadata and ciphertext, and that the metrics hold no identifier but those of the targets.

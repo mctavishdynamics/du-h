@@ -1,6 +1,7 @@
 // First launch and unlock: sign in, what the operator sees, create or
 // join, the recovery kit with its test, and the unlock passphrase.
 
+import { DeploymentChoice, type Offer } from "./Deployment";
 import { createSignal, For, Match, onCleanup, onMount, Show, Switch, type JSX, type ParentProps } from "solid-js";
 import { device } from "../core/device";
 import { change, core, enter, enterForNow, forgetDevice, hold, holdHere, keepDevice, keepMark, made, parting, phase, problem, proceed, say, setFirstSight, signIn, start, storing, unlock, untilStored, vaults, config } from "./store";
@@ -138,6 +139,9 @@ export function Setup(p: { at?: Step }) {
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal("");
   const [how, setHow] = createSignal<How>("keep");
+  const [offer, setOffer] = createSignal<Offer | null>(null);
+  const [deployed, setDeployed] = createSignal("");
+  const [agreed, setAgreed] = createSignal(false);
   const [saved, setSaved] = createSignal("");
   const [kitPass, setKitPass] = createSignal("");
   const [protect, setProtect] = createSignal(false);
@@ -157,6 +161,16 @@ export function Setup(p: { at?: Step }) {
     setBusy(false);
     // A button that was off for a moment lost the keyboard.
     if (document.activeElement === document.body && from?.isConnected) from.focus();
+  };
+
+  /** The page before a new vault, with what its service offers. */
+  const sees = () => {
+    setStep("sees");
+    void run(async () => {
+      const o = await core.call<Offer>("profiles");
+      setOffer(o);
+      setDeployed(deployed() || (o.suggested ?? ""));
+    });
   };
 
   const [copied, setCopied] = createSignal(false);
@@ -212,7 +226,7 @@ export function Setup(p: { at?: Step }) {
           </label>
           <Failure text={error()} />
           <div class="actions">
-            <button class="btn" classList={{ primary: vaults() === 0}} disabled={busy() || !label().trim()} onClick={() => setStep("sees")}>
+            <button class="btn" classList={{ primary: vaults() === 0}} disabled={busy() || !label().trim()} onClick={sees}>
               Create a new vault
             </button>
             <button class="btn" classList={{ primary: vaults() > 0 }} disabled={busy() || !label().trim()} onClick={() => setStep("how")}>
@@ -260,8 +274,13 @@ export function Setup(p: { at?: Step }) {
             The protocol has not had its external review. Keep another copy of files you cannot replace. If you have the
             desktop app, create the vault there: it tests the recovery more thoroughly.
           </p>
+          <Failure text={error()} />
+          <Show when={error()}><div><button class="btn" disabled={busy()} onClick={sees}>Try again</button></div></Show>
+          <Show when={offer()}>
+            {(o) => <DeploymentChoice offer={o()} chosen={deployed()} agreed={agreed()} onChoose={(id) => { setDeployed(id); setAgreed(false); }} onAgree={setAgreed} />}
+          </Show>
           <div class="actions">
-            <button class="btn primary" onClick={() => setStep("pass")}>
+            <button class="btn primary" disabled={!agreed()} onClick={() => setStep("pass")}>
               Continue
             </button>
             <button class="btn" onClick={() => setStep("choose")}>
@@ -278,13 +297,15 @@ export function Setup(p: { at?: Step }) {
             onDone={async (p) => {
               // Until they are kept, the only keys of the new vault are in this page.
               const { pending } = await hold(async () => {
-                const made = await core.call("createVault", { label: label().trim() });
+                const made = await core.call("createVault", { label: label().trim(), ...(deployed() ? { profile: deployed(), agree: agreed() } : {}) });
                 await keepDevice(p);
                 return made;
               });
               if (pending) await untilStored();
               // The vault works without a name; Settings can give it later.
               if (name().trim()) await change("nameVault", { name: name().trim() }).catch(() => {});
+              // So does the choice: until it is kept, the storage page asks for it.
+              if (deployed()) await change("setProfile", { profile: deployed(), agree: agreed() }).catch(() => {});
               setStep("kit");
             }}
           >

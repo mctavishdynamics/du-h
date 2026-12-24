@@ -56,6 +56,26 @@ pub(super) fn latest<'a>(jobs: &'a [Value], version: &str, path: &str) -> Option
     jobs.iter().filter(of).max_by_key(|j| j["job"].as_i64()).filter(|j| !matches!(text(j, "state"), "complete" | "canceled"))
 }
 
+/// The versions of the uploads that ended well.
+fn finished_uploads(jobs: &[Value]) -> Vec<String> {
+    let done = |j: &&Value| text(j, "direction") == "upload" && text(j, "state") == "complete" && !text(j, "version").is_empty();
+    jobs.iter().filter(done).map(|j| text(j, "version").to_string()).collect()
+}
+
+/// The marks while the record of an upload is being saved. The service and
+/// the history have not confirmed anything of the whole version yet.
+fn publishing_marks() -> Vec<Flag> {
+    let flag = |name, mark, text: &str| Flag { name, mark, text: text.into() };
+    vec![
+        flag("Stored", Mark::Pending, "The parts are sent. The record that joins them is being stored."),
+        flag("Catalog committed", Mark::Pending, "The history of the vault does not list this version yet."),
+        flag("Independently recoverable", Mark::Hollow, "Not before the history lists this version."),
+        flag("Verified", Mark::Hollow, "Not read back yet."),
+        flag("Backed up", Mark::Hollow, "Not before the history lists this version."),
+        flag("Preview ready", Mark::Hollow, "Not before the history lists this version."),
+    ]
+}
+
 /// Where a download is on this computer.
 fn file_of(j: &Value) -> PathBuf {
     j["file"].as_str().map_or_else(|| Path::new(text(j, "dest")).join(text(j, "name")), PathBuf::from)
@@ -120,8 +140,12 @@ fn show_items(path: &Path) -> zbus::Result<()> {
 impl Drive {
     /// Takes the new list of jobs, and says when downloads have ended.
     pub(super) fn got_jobs(&mut self, jobs: Vec<Value>, cx: &mut Context<Self>) {
+        let had = finished_uploads(&self.jobs);
         self.jobs = jobs;
         self.list.transfers(&self.jobs);
+        if self.view == View::Transfers && finished_uploads(&self.jobs) != had {
+            self.load_held(cx);
+        }
         let ended: Vec<Value> = self.jobs.iter().filter(|j| is_ended(j)).cloned().collect();
         let mut batches = std::mem::take(&mut self.batches);
         batches.retain_mut(|b| {
@@ -232,6 +256,8 @@ impl Drive {
             let shown = self.status["limits"][name].as_u64().map_or(String::new(), megabytes);
             f.update(cx, |f, cx| f.set(&shown, None, cx));
         }
+        let parts = self.status["limits"]["workers"].as_u64().map(|n| n.to_string()).unwrap_or_default();
+        self.fields.parts.update(cx, |f, cx| f.set(&parts, None, cx));
         self.dialogs.show(Modal::Limits);
         cx.notify();
     }
@@ -255,6 +281,14 @@ impl Drive {
                 Ok(n) if n.is_finite() && n > 0. => json!((n * 1e6) as u64),
                 _ => return self.dialog_error(&format!("{t} is not a number of megabytes per second."), cx),
             };
+        }
+        // An empty field leaves the count as it is.
+        let parts = self.fields.parts.read(cx).text().trim().to_string();
+        if !parts.is_empty() {
+            let Ok(n) = parts.parse::<u64>() else {
+                return self.dialog_error(&format!("{parts} is not a number of parts."), cx);
+            };
+            request["workers"] = json!(n);
         }
         self.change_in(request, "The limits are set.", cx);
     }
@@ -384,6 +418,42 @@ impl Drive {
             .into_any_element()
     }
 
+    /// Asks which finished uploads the vault still has: a mark never speaks
+    /// for a version that was deleted for good since.
+    pub(super) fn load_held(&mut self, cx: &mut Context<Self>) {
+        let versions = finished_uploads(&self.jobs);
+        if versions.is_empty() {
+            self.held.clear();
+            return;
+        }
+        self.read(Reading::Held, Self::view_change("holds", json!({"versions": versions})), cx, |this, r, _| {
+            let list = r.ok().and_then(|v| v["holds"].as_array().cloned()).unwrap_or_default();
+            this.held = list.into_iter().map(|h| (text(&h, "version").to_string(), h)).collect();
+        });
+    }
+
+    /// The marks of an upload from when its record is being saved. The same
+    /// as those of its file, once the vault has it.
+    pub(super) fn job_marks(&self, j: &Value) -> Vec<Flag> {
+        if text(j, "direction") != "upload" {
+            return Vec::new();
+        }
+        if j["publishing"] == true {
+            return publishing_marks();
+        }
+        match self.held.get(text(j, "version")).filter(|_| text(j, "state") == "complete") {
+            Some(e) => {
+                let mut marks = self.evidence(e);
+                // The pictures are fetched for the lists of files only.
+                if let Some(m) = marks.last_mut().filter(|m| m.mark == Mark::Hollow && !e["media"].is_null()) {
+                    m.text = "Its folder shows whether it has a preview.".into();
+                }
+                marks
+            }
+            None => Vec::new(),
+        }
+    }
+
     fn job_row(&self, t: Theme, i: usize, g: usize, cx: &mut Context<Self>) -> El {
         let j = &self.jobs[i];
         let slim = self.page_width() < 640.;
@@ -430,6 +500,8 @@ impl Drive {
         let open = !is_ended(j) && s != "publishing";
         // One line for what ended, but for a name that has to be read.
         let short = g == 2 && beside.is_none();
+        let marks = self.job_marks(j);
+        let said = marks.iter().map(|f| format!("{}: {}", f.name, f.mark.word())).collect::<Vec<_>>().join(", ");
         line(t)
             .when(short, |d| d.min_h(em(36.)).py(em(3.)))
             .child(icon(if upload { "upload" } else { "download" }, if g == 2 { t.text_2 } else { t.text }))
@@ -440,6 +512,7 @@ impl Drive {
             } else {
                 div().flex_1().min_w(em(0.)).flex().flex_col().child(div().truncate().font_weight(FontWeight::SEMIBOLD).child(name.clone())).child(map::spot(div().id(("note", n)), ("note", n), note.clone()).role(Role::Label).aria_label(note.clone()).text_size(em(12.)).text_color(color).child(note))
             })
+            .when(!marks.is_empty(), |d| d.child(map::spot(div().id(("marks", n)), ("marks", n), said.clone()).role(Role::Label).aria_label(said).flex_none().child(ui::strip(t, &marks, false))))
             .when(g == 1 && !slim, |d| d.child(div().w(em(150.)).h(em(4.)).rounded(em(2.)).bg(t.press()).child(div().h_full().rounded(em(2.)).bg(t.accent).w(gpui::relative(part)))))
             .when(!slim || g == 1, |d| d.child(div().flex_none().when(!slim, |d| d.w(em(130.))).flex().justify_end().text_color(t.text_2).child(if part > 0. && part < 1. { format!("{} of {}", ui::size(done), ui::size(size)) } else { ui::size(size) })))
             .child(div().flex_none().when(!slim, |d| d.min_w(em(150.))).flex().items_center().justify_end().gap(em(4.))

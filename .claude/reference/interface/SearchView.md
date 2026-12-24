@@ -15,7 +15,9 @@ The search field has a query.
 ## Shows
 
 - Matches with their folder path, and the index coverage of the scope.
-- How many names match when not all of them show.
+- The field that holds the words, for a match in the content.
+- For how many files of a covered kind the content is indexed, when that is not all of them, and whether the index is being built.
+- How many items match when not all of them show.
 
 ## Recent
 

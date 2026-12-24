@@ -37,6 +37,7 @@ Simple means fewer decisions and less duplication on each screen. It does not me
 - The accessible name of a row starts with its worst evidence state, and screen readers read the flags as text.
 - A mark never shows a success that is stale. Offline, the strip shows as cached with the time of the last refresh. A flag that waits, as in a paused transfer or a paused check, shows pending. A failed check shows the mark failed until a later check passes.
 - Hovering or focusing a mark shows its time, replica and covered revision. The PreviewPanel names each flag in words with what was checked and when, so no label exists only in a tooltip.
+- The row of an upload in the transfers shows the compact strip once its record is being saved. Until the history lists the version, stored and catalog committed are pending there and nothing else is set. Then it is the strip of that version, as the row of its file shows it. A version that was purged since, a failed or canceled upload and a download show no strip.
 - Nothing combines them into one success mark.
 
 ## Transfer State

@@ -154,6 +154,14 @@ pub(crate) fn clean(paths: &Paths) {
     }
 }
 
+impl Meta {
+    /// Whether the source is an encrypted staging file, which nothing but
+    /// `Source` can read.
+    pub(crate) fn is_sealed(&self) -> bool {
+        self.origin.as_ref().is_some_and(|o| o.sealed.is_some())
+    }
+}
+
 /// The contents of an upload: a file of the person, or a staging file.
 pub(crate) enum Source {
     Plain(fs::File),

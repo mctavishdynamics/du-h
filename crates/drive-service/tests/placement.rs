@@ -237,6 +237,13 @@ fn a_full_storage_gives_way_and_a_restore_takes_all_that_hold_a_part() {
     for (name, data) in &files {
         assert_eq!(&read(&s, &format!("/{name}")), data);
     }
+    // Each has the records of the head, or a restore from one alone would
+    // rightly give the older vault that it knows.
+    until("the records are at both", || {
+        let known = "SELECT coalesce(min(covered), 0) = (SELECT max(number) FROM revisions \
+                     WHERE state = 'visible') FROM replica_progress";
+        query(&w, &format!("SELECT ({known})::text")) == "true"
+    });
     // One of them is not the vault, both are.
     let (one, two) = (s3.root.join("one"), s3.root.join("two"));
     for root in [&one, &two] {

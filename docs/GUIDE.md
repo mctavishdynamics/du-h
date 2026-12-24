@@ -26,7 +26,8 @@ installation in `deploy/README.md`.
 ## First setup
 
 1. Open the address of your drive in a browser, or open the desktop app, and sign in.
-2. Create a vault. Choose an unlock passphrase with at least 10 characters.
+2. Create a vault. The app says where the server keeps the files and what that means when the
+   server is gone. Agree to it to go on. Then choose an unlock passphrase with at least 10 characters.
 3. Save the recovery kit. You can give it a passphrase of its own. Keep that apart from the
    kit: without it the kit is useless.
 4. Choose the saved kit once more when the app asks. It restores a small test file with the
@@ -65,6 +66,13 @@ drive approve REQUEST --code CODE --label laptop --capabilities owner
 
 A computer that is not yours joins with **Only until I close this tab**. Remove it in **Devices**
 afterwards.
+
+## Lock the vault with the screen
+
+In the desktop app, turn on **Settings, Lock the vault when the screen of this computer locks**, or
+run `drive screen-lock on`. It is off at first. While the screen is locked the transfers wait. When you
+open the screen, the vault asks for the passphrase, or the keyring of your session unlocks it when you
+turned that on. A vault that you locked by hand stays locked.
 
 ## Move your files in
 
@@ -131,6 +139,10 @@ on a change on one side goes to the other while this computer is unlocked.
 - `drive sync remove FOLDER` ends it and leaves both sides as they are.
 
 Synchronization is no backup: a change goes everywhere. Old versions stay in the vault.
+## Watch the transfers in a terminal
+
+`drive watch` shows each change of the drive on this computer as it happens, until you press Ctrl+C.
+`drive --json watch` gives a script one event in a line.
 
 ## Copies of the storage
 
@@ -151,6 +163,10 @@ place holds everything, and what to do when it does not.
 
   `copy` after `--profile` is a section of `~/.aws/credentials`. For a disk, `--source /path/to/copy`
   is enough.
+- **See what your recovery depends on.** The page **Storage and copies** in the browser, the settings
+  of the desktop app and `drive profile` say how the vault is deployed. A vault that was made before
+  this choice existed asks for it once; nothing else changes. Only a check with a way of your own, on
+  the computer that has it, makes the vault independent of the server.
 - **Keep the keys of the storage.** On a bad day you need to reach the bucket without the server.
   Write down with the kit where the copy is and how you sign in at its provider.
 
@@ -175,10 +191,66 @@ place holds everything, and what to do when it does not.
 A copy is not a backup against your own mistakes: a file that you delete for good goes from every
 place. Deleted files stay in the trash for 30 days first.
 
+## Pictures, videos and search
+
+A computer with FFmpeg and bubblewrap makes the previews of your files. The service never does it, since it
+cannot read them.
+
+- **Find a place in a video.** Point at the bar below the video, or move on it with the arrow keys: it shows
+  what is there. A press goes to that place. The desktop app opens your player from there; some players start
+  at the beginning all the same. The bar comes once a computer has made the small pictures for it.
+- **Watch on a slow connection.** Each video gets two smaller copies, one of up to 720 lines and one of up to
+  360. The app plays the first; choose the copy for a slow connection below the video, or run
+  `drive play <file> --low`. The original stays as it is. The copies count in the space of your vault.
+- **Faster copies.** A computer with a graphics chip that can encode video uses it by itself, after a test.
+  Start the daemon with `DRIVE_HARDWARE=off` if you do not want that.
+
+- **See a file before it is there.** While a computer sends a large picture, video or PDF, your other devices
+  show a small picture of it above the files of the folder. It is marked as provisional: the file is not saved
+  yet, and the picture goes when the upload ends or is canceled. `drive ls --uploading <folder>` lists them.
+
+- **Search in what files say.** A search looks at names and folders, at the text of documents and at the
+  tags of pictures, songs and videos. It covers plain text, Markdown, CSV and logs, PDF (the computer needs
+  `poppler-utils`), Word, Excel, PowerPoint and OpenDocument files. The position of a photo is left out. Of a
+  very long file only the beginning is indexed. Your computer reads the files, encrypts what it found for
+  your other devices, and each device searches by itself: nobody else learns what you look for.
+- **Files from before.** New files are indexed by themselves. For the ones that you had already, choose
+  **Settings > Build the index again**, or run `drive index --rebuild`. It works in the background, on a
+  computer or a worker and never in a browser, and `drive index` says how far it is.
+
+### A computer that does the work
+
+A worker is a second computer that makes previews, video copies and the search index while the others are off.
+`deploy/README.md` says how to set one up. On an owner device, **Devices** shows what it does, and you can:
+
+- **Pause** it: it stops at once. **Drain** it: it ends the job in hand and takes no other. **Let it work** ends both.
+- Set **Limits**: which work it takes, how many processor cores, how much memory and disk, and between which
+  hours of its own day. The command line does the same:
+
+  ```sh
+  drive worker cellar
+  drive worker cellar pause
+  drive worker cellar run --kinds previews,index --cores 2 --memory 4096 --hours 22:00-06:00
+  ```
+
+The worker follows an order when it sees it, which takes some seconds. Until then the page says that the order is
+not confirmed. If you no longer trust the computer, do not pause it: remove it.
+
 ## Once a year: the recovery drill
 
 This takes a quarter of an hour. It proves that you get your files back with the kit, one copy of
 the storage and the reader, and with nothing else. It changes nothing in the vault.
+
+Between two of these, the drive can practise by itself: **Settings, Recovery drill** in the desktop
+app, or
+
+```sh
+drive drill /path/to/vault.kit
+```
+
+It restores a few files with the kit alone, straight from a read path of yours (see above), compares
+them with the vault and removes them. That is quick, and it is only a sample on your own computer. The
+drill below reads everything and uses nothing of that computer:
 
 1. Take the kit and `recovery-reader.zip` from the place where you keep them, not from your
    computer. That is part of the test.

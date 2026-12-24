@@ -7,8 +7,8 @@ export anchor RetentionDefaults:
     level: {RequirementLevels.startingDefault}
     trashDays: 30
     retainedVersions:
-        All versions are kept until the owner purges them or sets a limit for the
-        vault, as @{VersionLimit} describes.
+        All versions are kept until the owner purges them or sets a limit for
+        the vault, as @{VersionLimit} describes.
     abandonedStagingDays: 30
     deletionGraceDays: 7
     backupRetentionDaysAfterPurge: 30

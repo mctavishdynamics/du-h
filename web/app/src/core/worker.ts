@@ -7,7 +7,7 @@ import wasmUrl from "../../../drive_web.wasm?url";
 import { DriveError, load, type Module } from "../../../drive.mjs";
 import { away, pause, Refused, Silent, transient, type Signed } from "./fault.ts";
 import * as uploads from "./queue.ts";
-import type { FromWorker, ToWorker } from "./types";
+import type { ContentCoverage, Copy, FromWorker, IndexState, ToWorker } from "./types";
 
 declare const self: DedicatedWorkerGlobalScope;
 
@@ -179,7 +179,7 @@ async function control(s: Signed) {
 
 const ROLES: Record<string, number> = { placeholder: 32, thumbnail: 320, preview: 1600 };
 
-async function previews(file: Blob, item: string, version: string, media: string) {
+async function previews(file: Blob, item: string, version: string, media: string | null) {
   const vault = core.call({ op: "vault" });
   if (media === "image-previews" && vault.derive && file.size < 100 << 20) {
     try {
@@ -213,6 +213,8 @@ async function previews(file: Blob, item: string, version: string, media: string
         }
         core.callWith({ op: "publishPreviews", id: item, version, items }, all);
         post({ t: "previews", version });
+        // The tags of the picture are for another device to extract.
+        if (vault.contribute) core.call({ op: "requestIndex", id: item, version });
         return;
       }
     } catch {
@@ -279,8 +281,8 @@ function crc32(before: number, b: Uint8Array) {
 }
 const sums = new Map<number, number>();
 
-async function readSegment(item: string, version: string, index: number, signal?: AbortSignal, copy = false, fresh = false) {
-  const key = `${copy ? "copy/" : ""}${version}/${index}`;
+async function readSegment(item: string, version: string, index: number, signal?: AbortSignal, copy?: Copy, fresh = false) {
+  const key = `${copy ? `${copy}/` : ""}${version}/${index}`;
   const hit = !fresh && cache.get(key);
   if (hit) {
     remember(key, hit);
@@ -288,9 +290,9 @@ async function readSegment(item: string, version: string, index: number, signal?
   }
   for (let attempt = 0; ; attempt++) {
     try {
-      const s = core.call({ op: copy ? "pieceRequest" : "segmentRequest", id: item, version, index });
+      const s = core.call({ op: copy ? "pieceRequest" : "segmentRequest", id: item, version, index, copy });
       const object = await exchange(s, null, signal);
-      const data = opened({ op: copy ? "pieceOpen" : "segmentOpen", id: item, version, index }, object);
+      const data = opened({ op: copy ? "pieceOpen" : "segmentOpen", id: item, version, index, copy }, object);
       if (!fresh) remember(key, data);
       return data;
     } catch (e) {
@@ -344,10 +346,12 @@ function remake(item: string, version: string) {
 
 async function sidecar(item: string, version: string, role: string, signal: AbortSignal) {
   const name = `/sealed/${version}/${role}`;
+  // The scrub sheet of a video comes with its measures.
+  const op = role === "scrub" ? "scrubOpen" : "sidecarOpen";
   const c = await kept();
   const have = await c?.match(name).catch(() => undefined);
   if (have) {
-    const r = core.callWith({ op: "sidecarOpen", id: item, version, role }, new Uint8Array(await have.arrayBuffer()));
+    const r = core.callWith({ op, id: item, version, role }, new Uint8Array(await have.arrayBuffer()));
     if (r.ok.state === "ready") {
       if (r.ok.again) remake(item, version);
       return r;
@@ -363,11 +367,97 @@ async function sidecar(item: string, version: string, role: string, signal: Abor
   } finally {
     fetches.give();
   }
-  const r = core.callWith({ op: "sidecarOpen", id: item, version, role }, list);
+  const r = core.callWith({ op, id: item, version, role }, list);
   // A pending preview is asked for again next time.
   if (r.ok.state === "ready") void keep(name, list).catch(() => {});
   if (r.ok.again) remake(item, version);
   return r;
+}
+
+/** The content index of the search. It is read beside everything else, and
+ *  the search uses the former one until this is through. A page of records
+ *  that nothing more is added to stays in the cache, encrypted. */
+let reading: Promise<void> | undefined;
+let lookedAt = 0;
+let lookedHead = -1;
+/** The wait before the next look, longer while nothing new comes. */
+let lookPause = 3000;
+/** When the page last asked for a search or the state of the index. */
+let wanted = 0;
+/** Whether files are without their fragment, as the last answer said. */
+let short = false;
+const isShort = (c?: { content: ContentCoverage }) => !!c && c.content.indexed < c.content.covered;
+const indexState: IndexState = { reading: false, waiting: 0, shown: 0, error: "" };
+function tellIndex(more: Partial<IndexState>) {
+  Object.assign(indexState, more);
+  post({ t: "index", state: { ...indexState } });
+}
+function readIndex(rebuild = false) {
+  if (reading) return rebuild ? (reading = reading.then(() => readPages(true)).finally(() => (reading = undefined))) : reading;
+  return (reading = readPages(rebuild).finally(() => (reading = undefined)));
+}
+async function readPages(rebuild: boolean) {
+  tellIndex({ reading: true, error: "" });
+  try {
+    const c = await kept();
+    if (rebuild) {
+      core.call({ op: "fragmentsReset" });
+      for (const k of (await c?.keys()) ?? []) if (new URL(k.url).pathname.startsWith("/sealed-index/")) await c!.delete(k);
+    }
+    let changed = lookedAt === 0 || rebuild;
+    for (let more = true; more; ) {
+      const signed = core.call({ op: "fragmentsRequest" });
+      const name = `/sealed-index/${signed.after || "first"}`;
+      const have = await c?.match(name).catch(() => undefined);
+      const page = have ? new Uint8Array(await have.arrayBuffer()) : await exchange(signed, null);
+      // The history after the page: it holds every version of the page.
+      if (!have) await refresh();
+      const r = core.callWith({ op: "fragmentsOpen" }, page).ok;
+      more = r.more;
+      changed ||= r.added > 0;
+      // Nothing of a purged file stays here.
+      if (have && r.gone) await c!.delete(name);
+      else if (!have && more && !r.gone) void keep(name, page).catch(() => {});
+    }
+    if (rebuild) {
+      for (let left = 1; left > 0; ) {
+        const r = core.call({ op: "fragmentsAsk" });
+        left = r.left;
+        tellIndex({ waiting: r.waiting + r.left });
+        await pause(0);
+      }
+    } else if (indexState.waiting) {
+      const { waiting } = core.call({ op: "fragmentsAsk" });
+      tellIndex({ waiting });
+    }
+    const { head } = core.call({ op: "vault" });
+    if (changed || lookedHead !== head) {
+      const { coverage } = core.call({ op: "fragmentsShow" });
+      short = isShort(coverage);
+      tellIndex({ coverage, shown: indexState.shown + 1 });
+    }
+    lookedHead = head;
+    lookPause = changed ? 3000 : Math.min(Date.now() - wanted < 60_000 ? 6000 : 60_000, lookPause * 2);
+    tellIndex({ reading: false });
+  } catch (e) {
+    // An older service has no such list, and names are searched as before.
+    const old = e instanceof Refused && e.status === 404;
+    lookPause = 60_000;
+    tellIndex({ reading: false, error: old ? "" : errorOf(e).message });
+  } finally {
+    lookedAt = Date.now();
+    setTimeout(indexDue);
+  }
+}
+/** Looks for new fragments when they are due. While files are without
+ *  theirs and somebody searches, it goes on looking by itself. */
+let next: ReturnType<typeof setTimeout> | undefined;
+function indexDue() {
+  const open = short || indexState.waiting > 0;
+  const wait = lookedAt + (open ? lookPause : 30_000) - Date.now();
+  clearTimeout(next);
+  if (wait <= 0) return void readIndex();
+  if (indexState.waiting || (short && Date.now() - wanted < 300_000)) next = setTimeout(indexDue, wait);
 }
 
 /** Asks for the head beside the core, which works only when it moved, or
@@ -390,16 +480,27 @@ async function pairings() {
   return core.callWith({ op: "pairingsOpen" }, answer).ok;
 }
 
+/** The uploads of other devices into a folder. An older service has none. */
+async function uploading(folder: string) {
+  try {
+    const answer = await control(core.call({ op: "pendingRequest" }));
+    return core.callWith({ op: "pendingOpen", folder }, answer).ok;
+  } catch (e) {
+    if (e instanceof Refused && e.status === 404) return { uploading: [] };
+    throw e;
+  }
+}
+
 async function coverage() {
   const answer = await control(core.call({ op: "coverageRequest" }));
   core.call({ op: "answered" });
   return JSON.parse(new TextDecoder().decode(answer));
 }
 
-/** The plan of the streaming copy of a video, when there is one. */
-async function copyPlan(item: string, version: string, signal: AbortSignal) {
-  const list = await exchange(core.call({ op: "sidecarsRequest", id: item, version, role: "proxy" }), null, signal);
-  return { ok: core.callWith({ op: "proxyPlan", id: item, version }, list).ok };
+/** The plan of a streaming copy of a video, when there is one. */
+async function copyPlan(item: string, version: string, copy: Copy, signal: AbortSignal) {
+  const list = await exchange(core.call({ op: "sidecarsRequest", id: item, version, role: copy }), null, signal);
+  return { ok: core.callWith({ op: "proxyPlan", id: item, version, copy }, list).ok };
 }
 
 /** Reads the whole version back from the storage and compares its whole-file digest. */
@@ -407,7 +508,7 @@ async function verify(item: string, version: string) {
   const plan = core.call({ op: "readPlan", id: item, version });
   const digest = core.call({ op: "verifyStart" }).verify;
   for (let i = 0; i < plan.segments.length; i++) {
-    const bytes = await readSegment(item, version, i, undefined, false, true);
+    const bytes = await readSegment(item, version, i, undefined, undefined, true);
     core.callWith({ op: "verifyUpdate", verify: digest }, bytes);
   }
   const end = core.call({ op: "verifyFinish", verify: digest, id: item, version });
@@ -455,7 +556,21 @@ self.onmessage = async (event: MessageEvent<ToWorker>) => {
         if (m.req.op === "refresh") return { ok: await refresh() };
         if (m.req.op === "coverage") return { ok: await coverage() };
         if (m.req.op === "pairings") return { ok: await pairings() };
+        if (m.req.op === "uploading") return { ok: await uploading(m.req.folder as string) };
+        if (m.req.op === "rebuildIndex") {
+          void readIndex(true);
+          return { ok: {} };
+        }
+        if (m.req.op === "index" || m.req.op === "search") {
+          if (m.req.op === "index" || m.req.query) wanted = Date.now();
+          lookPause = 3000;
+          if (m.req.op === "index") return indexDue(), { ok: {} };
+        }
         const r = core.callWith(m.req, m.input ?? new Uint8Array(0));
+        if (m.req.op === "search") {
+          short = isShort(r.ok.coverage);
+          indexDue();
+        }
         return { ok: r.ok, data: r.data };
       });
     case "upload":
@@ -491,7 +606,7 @@ self.onmessage = async (event: MessageEvent<ToWorker>) => {
         return { ok: { matches, crc } };
       });
     case "copyPlan":
-      return answer(m.id, () => copyPlan(m.item, m.version, abortable(m.id)));
+      return answer(m.id, () => copyPlan(m.item, m.version, m.copy, abortable(m.id)));
     case "sidecar":
       return answer(m.id, () => sidecar(m.item, m.version, m.role, abortable(m.id)));
     case "verify":

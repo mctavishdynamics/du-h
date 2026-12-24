@@ -19,6 +19,7 @@ drive-remote = { path = "../drive-remote" }
 drive-recover = { path = "../drive-recover" }
 drive-files = { path = "../drive-files" }
 age.workspace = true
+blake3.workspace = true
 clap.workspace = true
 hex.workspace = true
 libc = "0.2"
@@ -32,3 +33,6 @@ zbus = { version = "6", default-features = false, features = ["default-rt", "pro
 zruntime = { version = "0.2", features = ["helper"] }
 futures-util = { version = "0.3", default-features = false }
 zeroize.workspace = true
+# The text of office documents, read in the sandbox.
+flate2 = "1.1"
+quick-xml = "0.42"

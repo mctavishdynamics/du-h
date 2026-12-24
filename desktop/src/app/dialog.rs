@@ -123,7 +123,8 @@ impl Drive {
             Some(Modal::AddSync) => vec![(&f.source, true), (&f.sync_to, true)],
             Some(Modal::Passphrase) => vec![(&f.present, true), (&f.fresh, true), (&f.repeat, true)],
             Some(Modal::VersionLimit { keep, shown: None }) if keep != "all" => vec![(&f.limit, true)],
-            Some(Modal::Limits) => vec![(&f.send, false), (&f.receive, false)],
+            Some(Modal::WorkerLimits { .. }) => vec![(&f.work_cores, false), (&f.work_memory, false), (&f.work_disk, false), (&f.work_hours, false)],
+            Some(Modal::Limits) => vec![(&f.send, false), (&f.receive, false), (&f.parts, false)],
             // A passphrase for the kit is a choice, but then it is repeated.
             Some(Modal::NewKit) => vec![(&f.fresh, false), (&f.repeat, !f.fresh.read(cx).text().is_empty())],
             Some(Modal::KitPass { .. }) => vec![(&f.kit, true)],
@@ -172,6 +173,7 @@ impl Drive {
             Modal::AddSync => self.add_sync(cx),
             Modal::Passphrase => self.change_passphrase(window, cx),
             Modal::Limits => self.set_limits(cx),
+            Modal::WorkerLimits { .. } => self.set_worker_limits(cx),
             Modal::VersionLimit { .. } => self.look_at_limit(cx),
             Modal::Place { .. } => self.set_routing(cx),
             Modal::NewKit => self.make_kit(window, cx),
@@ -650,9 +652,14 @@ impl Drive {
             Modal::Limits => ("Speed limits".into(), vec![
                 self.field(t, "Most to send, in MB per second", &self.fields.send),
                 self.field(t, "Most to receive, in MB per second", &self.fields.receive),
-                dim("An empty field is no limit."),
+                self.field(t, &format!("Parts that move at once, from 1 to {}", self.status["mostWorkers"].as_u64().unwrap_or(4)), &self.fields.parts),
+                dim("An empty speed is no limit."),
             ], vec![cancel("Cancel", cx), ok("Set", cx)]),
             Modal::Place { name, now, to, .. } => self.routing_dialog(t, name, now, to.as_deref(), busy, cx),
+            Modal::WorkerLimits { label, kinds, .. } => {
+                let (title, body) = self.worker_limits_dialog(t, label, *kinds, cx);
+                (title, body, vec![cancel("Cancel", cx), ok(if busy { "Setting…" } else { "Set" }, cx)])
+            }
             Modal::VersionLimit { keep, shown } => self.limit_dialog(t, keep, shown.as_ref(), busy, cx),
             Modal::Keys => ("Keys".into(), {
                 // Two columns, so that all show at once; one where there is no room.
@@ -684,6 +691,8 @@ impl Drive {
                 (KitUse::Renew(_), _) => "Renew it",
                 (KitUse::Finish, _) => "Open it and finish",
                 (KitUse::Test, _) => "Test it",
+                (KitUse::Drill(_), true) => "Opening the kit…",
+                (KitUse::Drill(_), _) => "Start the drill",
             }, cx)]),
             Modal::Decide { keep, confirm, gone, .. } => self.decide_dialog(t, keep, confirm, gone, busy, cx),
             Modal::LostEnd => ("Another device warns".into(), vec![

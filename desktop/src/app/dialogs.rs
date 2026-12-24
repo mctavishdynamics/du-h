@@ -50,6 +50,9 @@ pub enum Modal {
     /// vault; `owner` is the choice to let it, where the request asks.
     Approve { request: String, asks: Vec<String>, known: Option<String>, owner: Option<bool> },
     Revoke { device: String, label: String },
+    /// The limits of a worker: which kinds of work it takes; the fields hold
+    /// the rest.
+    WorkerLimits { device: String, label: String, kinds: [bool; 3] },
     AddAccess,
     AddSync,
     /// A new unlock passphrase.
@@ -95,6 +98,8 @@ pub enum KitUse {
     Test,
     Renew(PathBuf),
     Finish,
+    /// A recovery drill through the read path of this name.
+    Drill(String),
 }
 
 impl Modal {

@@ -7,7 +7,7 @@ import { Core, CoreError } from "../core/client";
 import { device, persist, savedUploads, type Device, type SavedUpload } from "../core/device";
 import * as kept from "../core/kept";
 import * as streams from "../core/streams";
-import type { Collision, Entry, Facts, Folder, Job, Seen, Usage, Vault } from "../core/types";
+import type { Collision, Entry, Facts, Folder, IndexState, Job, Seen, Usage, Vault } from "../core/types";
 import { codeOf } from "../core/fault";
 import { plain, plural, size } from "./format";
 
@@ -80,6 +80,11 @@ export const [interrupted, setInterrupted] = createSignal<Interrupted[]>([]);
 export const [slow, setSlow] = createSignal(false);
 /** Whether the browser promised to keep the keys; null until it said so. */
 export const [persistent, setPersistent] = createSignal<boolean | null>(null);
+/** What the content index of the search is doing. */
+export const [indexing, setIndexing] = createSignal<IndexState>({ reading: false, waiting: 0, shown: 0, error: "" });
+/** Builds the content index again; the search goes on with the former one. */
+export const rebuildIndex = () => core.call("rebuildIndex");
+
 /** Counts the previews that this browser made for a version. */
 export const [remade, setRemade] = createStore<Record<string, number>>({});
 /** Counts what the owner opens, also when it is open already. */
@@ -1155,6 +1160,7 @@ function wire(c: Core) {
       if (m.data) void savedUploads.progress(m.job, m.data).catch(() => {});
       else forget([m.job]);
     } else if (m.t === "previews") setRemade(m.version, (n) => (n ?? 0) + 1);
+    else if (m.t === "index") setIndexing(m.state);
     else if (m.t === "changed") uploaded();
   });
   c.onSlow = setSlow;

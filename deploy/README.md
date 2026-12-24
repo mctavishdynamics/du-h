@@ -293,11 +293,50 @@ sudo -u drive-worker sh -c 'umask 077; head -c 32 /dev/urandom | base64 >/var/li
 worker pair --service https://<host> --label worker --capabilities read,derive --passphrase-file /var/lib/drive-worker/passphrase
 ```
 
-Approve it on your own computer with the code that it shows, then run `worker pair-wait`.
+Approve it on your own computer with the code that it shows, then run `worker pair-wait`. You can give it
+limits at once: `drive approve <request> --code <code> --label worker --capabilities read,derive --cores 2
+--memory 4096 --hours 22:00-06:00`. `drive worker` changes them later; the guide says more.
 After a restart of the computer it waits until you unlock it:
 
 ```sh
 worker unlock --passphrase-file /var/lib/drive-worker/passphrase
 ```
 
+The service file gives the worker no graphics chip (`PrivateDevices=yes`). To let it encode videos on one, set
+`PrivateDevices=no` and add its user to the group that owns `/dev/dri` or `/dev/nvidia*`; the worker tests the
+chip before it uses it.
+
 To stop using it, remove it in the devices view like any device.
+
+### A worker in a container
+
+`deploy/worker/` has the same worker as a container. It is a project of its own: it shares no
+image, network, volume or secret with the service, also when both run on one computer. The
+container has no privilege, a root that it cannot write, no open port and limits for memory,
+processor and programs. In the folder of the source:
+
+```sh
+docker compose -f deploy/worker/compose.yaml up -d --build
+worker() { docker compose -f deploy/worker/compose.yaml exec worker drive "$@"; }
+worker sign-in --service https://<host> --no-browser
+docker compose -f deploy/worker/compose.yaml exec worker \
+  sh -c 'umask 077; head -c 32 /dev/urandom | base64 >/var/lib/drive-worker/passphrase'
+worker pair --service https://<host> --label worker --capabilities read,derive \
+  --passphrase-file /var/lib/drive-worker/passphrase
+```
+
+Approve it as above, then run `worker pair-wait`. After each restart of the container run
+`worker unlock --passphrase-file /var/lib/drive-worker/passphrase`. The passphrase then lies in the
+same volume as the keys that it protects; to keep it apart, choose one yourself, leave
+`--passphrase-file` out and type it.
+
+- `WORKER_MEMORY` (4g), `WORKER_CPUS` (2) and `WORKER_TZ` (UTC, for the hours of an order) can be
+  set in the environment of `docker compose`. The limits of `drive worker` hold within them.
+- `seccomp.json` is the default profile of Docker with the calls that bubblewrap needs, so that
+  each decoder has a sandbox inside the container. On a system that forbids unprivileged user
+  namespaces, such as Ubuntu since 23.10
+  (`kernel.apparmor_restrict_unprivileged_userns=1`), no sandbox can be made: the worker then says
+  so in its log and makes no previews.
+- The container has no graphics chip and encodes videos on the processor.
+- `docker compose -f deploy/worker/compose.yaml down --volumes` removes it with its keys. Remove it
+  in the devices view first.

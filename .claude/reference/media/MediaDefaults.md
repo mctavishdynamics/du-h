@@ -20,6 +20,18 @@ starting default
 
 1600
 
+## Scrub Picture Pixels
+
+160
+
+## Scrub Pictures
+
+100
+
+## Scrub Step Seconds
+
+1
+
 ## Proxy Height Ceiling
 
 720
@@ -40,6 +52,22 @@ starting default
 
 128
 
+## Low Proxy Height Ceiling
+
+360
+
+## Low Proxy Bitrate Mbit
+
+0.5
+
+## Low Proxy Audio Kbit
+
+64
+
+## Low Direct Play Max Mbit
+
+1
+
 ## Browser Preview Cache Entries
 
 4000
@@ -58,7 +86,7 @@ starting default
 
 ## Author Defaults
 
-The placeholder size, keyframe interval, audio bitrate and cache budgets are author defaults; the image sizes, the proxy ceiling and the bitrate come from the brief.
+The placeholder size, the measures of a scrub sheet, keyframe interval, audio bitrate and cache budgets are author defaults; the image sizes, the proxy ceiling and the bitrate come from the brief.
 
 ## Illustration
 

@@ -54,9 +54,9 @@ from ./storage/Placement import Placement
 from ./storage/Replication import Replication
 from ./storage/StorageTargets import StorageTargets
 from ./storage/VersionLimit import VersionLimit
+from ./transfer/DirectTransfers import DirectTransfers
 from ./transfer/DownloadContract import DownloadContract
 from ./transfer/TransferDefaults import TransferDefaults
-from ./transfer/DirectTransfers import DirectTransfers
 from ./transfer/TransferRoutes import TransferRoutes
 from ./transfer/TransferScheduling import TransferScheduling
 from ./transfer/TransferStates import TransferStates
@@ -90,22 +90,22 @@ export anchor CoverageMap:
             @{FreshnessWitness}.
         transfers:
             @{TransferRoutes}, @{DirectTransfers}, @{UploadContract},
-            @{DownloadContract},
-            @{TransferScheduling}, @{TransferStates}, @{TransferDefaults}.
+            @{DownloadContract}, @{TransferScheduling}, @{TransferStates},
+            @{TransferDefaults}.
         recovery:
             @{RecoveryReader}, @{ReaderConformance}, @{DeploymentProfiles},
-            @{EvidenceStatus}, @{RestoreNames}, @{RecoveredImport}, @{RecoveredRestore}.
+            @{EvidenceStatus}, @{RestoreNames}, @{RecoveredImport},
+            @{RecoveredRestore}.
         headlessClient: @{HeadlessClient}, @{ProcessingJobs}.
         mediaAndInterfaces:
-            @{ImagePreviews}, @{DerivativeRecipes}, @{VideoPlayback}, @{LocalSearch}, @{DesktopApp},
-            @{WebApp}, @{BrowserLimits}, @{CatalogMutation}, @{Trash},
-            @{NodeNames}.
+            @{ImagePreviews}, @{DerivativeRecipes}, @{VideoPlayback},
+            @{LocalSearch}, @{DesktopApp}, @{WebApp}, @{BrowserLimits},
+            @{CatalogMutation}, @{Trash}, @{NodeNames}.
         storageAndOperations:
             @{StorageTargets}, @{Placement}, @{HetznerLimits}, @{Replication},
             @{GarbageCollection}, @{VersionLimit}, @{OwnerConsole},
-            @{Installation},
-            @{Observability}, @{DatabaseOperations}, @{Upgrades}, @{Migration},
-            @{RouteEvaluation}.
+            @{Installation}, @{Observability}, @{DatabaseOperations},
+            @{Upgrades}, @{Migration}, @{RouteEvaluation}.
         designStudy: @{DesignStudyEvidence}.
         deliveryAndAcceptance:
             @{DeliveryPlan}, @{AcceptanceSuite}, @{FaultMatrix},

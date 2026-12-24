@@ -206,6 +206,14 @@ fn derivatives_with_the_worker_absent_slow_present_and_revoked() {
     let signer = r["signer"].as_str().unwrap().to_string();
     assert!(signer == fast_id || signer == slow_id);
 
+    // The scrub sheet comes from a job of its own.
+    let sheet = w.dir.path().join("sheet.jpg");
+    let sc = wait_preview(&owner, "/clip.mp4", "scrub", &sheet, "ready");
+    assert_eq!(sc["sheet"]["pictures"], 2, "{sc}");
+    assert_eq!(sc["sheet"]["stepMs"], 1000, "{sc}");
+    assert_eq!(&fs::read(&sheet).unwrap()[..2], &[0xff, 0xd8]);
+    let sheet_signer = sc["signer"].as_str().unwrap().to_string();
+
     // Revoking the worker that made it: its derivatives are never shown
     // again, and a new upload still completes.
     let _ = fs::remove_file(&poster);
@@ -237,6 +245,17 @@ fn derivatives_with_the_worker_absent_slow_present_and_revoked() {
         r["state"], "pending",
         "a revoked worker's thumbnail is still shown: {r}"
     );
+    if sheet_signer == signer {
+        let (_, r) = owner.cli(&[
+            "preview",
+            "/clip.mp4",
+            "--role",
+            "scrub",
+            "--out",
+            &s(&sheet),
+        ]);
+        assert_eq!(r["state"], "pending", "{r}");
+    }
     if poster_signer == signer {
         let (_, r) = owner.cli(&[
             "preview",

@@ -28,9 +28,9 @@ export anchor ProtocolConventions:
         - Every operation of the catalog, transfer, device and job protocols
             carries an account session as @{AccessControl} describes.
         - A few requests belong to no operation and carry no session: the
-            version request, the schema, the sign-in configuration, the health requests, the
-            page of the web client with its program files, and the steps of the
-            web sign-in.
+            version request, the schema, the sign-in configuration, the health
+            requests, the page of the web client with its program files, and the
+            steps of the web sign-in.
         - A request that acts for a device also carries a device signature over
             the method, the path, the digest of the body and a fresh nonce, so a
             stolen session alone cannot act as a device. @{ProtocolMessages}

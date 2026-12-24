@@ -2,18 +2,20 @@
 
 import { createMemo, createResource, createSignal, For, onCleanup, Show, type ParentProps } from "solid-js";
 import { device } from "../core/device";
-import type { Job, Usage } from "../core/types";
+import type { Entry, Job, Usage } from "../core/types";
 import { Confirm } from "./Decide";
 import { Approve, AskOwner, can, OnlyOwner } from "./Owner";
 import { Recovery } from "./Recovery";
 import { FolderPicker } from "./Files";
-import { Dialog, FileButton, FilesButton, Icon, IconButton, Loaded, Secret, Setting, Skeleton, Standing, State } from "./parts";
+import { Dialog, evidence, FileButton, FilesButton, Icon, IconButton, Loaded, publishing, Secret, Setting, Skeleton, Standing, State, Strip, type Flag } from "./parts";
 import {
   active, attempt, cachedPreviews, change, clearFinished, clearPreviews, close, decide, prepareKeys, resolve, serviceBuild, temporary, core, coverage, asks, coverageError, dismiss, epoch, forget, forgetDevice, forgotten, interrupted, jobs,
-  keepDevice, kitKept, limit, limitUploads, loadAsks, loadCoverage, lockAfter, lockAfterMinutes, go, offline, openFolder, persistent, resumeSaved, say, setEpoch, setPhase, signOut, vault, verifiedAt,
+  keepDevice, kitKept, limit, limitUploads, loadAsks, loadCoverage, lockAfter, lockAfterMinutes, go, indexing, offline, openFolder, persistent, rebuildIndex, resumeSaved, say, setEpoch, setPhase, signOut, vault, verifiedAt,
   type Ask, type Head, type Interrupted, type DatabaseBackup, type Target,
 } from "./store";
+import { DeploymentSetting } from "./Deployment";
 import { LimitSetting, LimitWaits, type Limit } from "./Limit";
+import { isWorker, Worker, WorkerLimits, type WorkerState } from "./Worker";
 import { left, plain, plural, size, when } from "./format";
 import { flags, holding, provider, rooms, standing } from "./copies";
 
@@ -41,7 +43,18 @@ export const STATES: Record<Job["state"], string> = {
 
 const ENDED: Job["state"][] = ["complete", "canceled", "failed"];
 
-function JobRow(p: { job: Job }) {
+/** The marks of an upload once its record is being saved: those of its file
+ *  as soon as the vault has it, and none when the version is gone again. */
+function marks(j: Job, held: Record<string, Entry>): Flag[] {
+  if (j.direction !== "upload" || ["failed", "canceled"].includes(j.state)) return [];
+  if (j.publishing) return publishing();
+  const e = j.state === "complete" && j.version ? held[j.version] : undefined;
+  if (!e) return [];
+  return evidence(e).map((f) =>
+    f.id === "preview" && f.mark === "hollow" && e.media ? { ...f, text: "Its folder shows whether it has a preview." } : f);
+}
+
+function JobRow(p: { job: Job; held: Record<string, Entry> }) {
   const [open, setOpen] = createSignal(false);
   const j = () => p.job;
   const up = () => j().direction === "upload";
@@ -60,6 +73,7 @@ function JobRow(p: { job: Job }) {
           <span class="small" classList={{ dim: !bad() && j().state !== "failed", stalled: bad(), failedText: j().state === "failed" }}>
             {STATES[j().state]}{j().reason ? `: ${j().reason}` : ""}
           </span>
+          <Show when={marks(j(), p.held).length}><Strip flags={marks(j(), p.held)} /></Show>
         </div>
         <Show when={!ended()} fallback={<span />}>
           <div class="progress" role="progressbar" aria-label={`Progress of ${j().name}`} aria-valuemin="0" aria-valuemax="100"
@@ -177,6 +191,17 @@ export function Transfers(p: { onMenu: () => void }) {
     for (const l of Object.values(g)) l.reverse();
     return g;
   }, undefined, { equals: (a, b) => Object.keys(b).every((k) => a[k].length === b[k].length && a[k].every((x, i) => x === b[k][i])) });
+  /** The versions that the vault still has. A mark never speaks for one that
+   *  was deleted for good since. */
+  const [held] = createResource(
+    () => `${epoch()} ${Object.values(jobs).map((j) => (j.state === "complete" && j.direction === "upload" && j.version) || "").filter(Boolean).join(" ")}`,
+    async (key): Promise<Record<string, Entry>> => {
+      const versions = key.split(" ").slice(1).filter(Boolean);
+      if (!versions.length) return {};
+      const r = await core.call<{ holds: Entry[] }>("holds", { versions }).catch(() => ({ holds: [] }));
+      return Object.fromEntries(r.holds.map((e) => [e.version, e]));
+    },
+  );
   const listed = () => Object.values(groups()).some((g) => g.length);
   const finished = () => groups().Finished.length > 0;
   const all = (t: "pause" | "resume") => {
@@ -211,7 +236,7 @@ export function Transfers(p: { onMenu: () => void }) {
             return (
               <section class="section">
                 <h2>{name}</h2>
-                <ul class="table"><For each={groups()[name]?.slice(0, show())}>{(id) => <Show when={jobs[id]}><JobRow job={jobs[id]} /></Show>}</For></ul>
+                <ul class="table"><For each={groups()[name]?.slice(0, show())}>{(id) => <Show when={jobs[id]}><JobRow job={jobs[id]} held={held.latest ?? {}} /></Show>}</For></ul>
                 <Show when={rest() > 0}>
                   <div><button class="btn" onClick={() => setMore((m) => ({ ...m, [name]: (m[name] ?? 1) + 1 }))}>Show {Math.min(LISTED, rest())} more of {groups()[name].length}</button></div>
                 </Show>
@@ -385,16 +410,19 @@ export function Trash(p: { onMenu: () => void }) {
 
 // -- devices -----------------------------------------------------------------------------------
 
-interface DeviceRow { device: string; label: string | null; state: string; capabilities: string; lastSeen: number | null; thisDevice: boolean; lacksKeys?: boolean }
+interface DeviceRow { device: string; label: string | null; state: string; capabilities: string; lastSeen: number | null; thisDevice: boolean; lacksKeys?: boolean; worker?: WorkerState | null }
 
 export function Devices(p: { onMenu: () => void }) {
   const [rows, { refetch }] = createResource(epoch, async () => (await core.call("devices")).devices as DeviceRow[]);
   void loadAsks();
   const timer = setInterval(() => void loadAsks(), 4000);
-  onCleanup(() => clearInterval(timer));
+  // What a worker reports changes without a change of the vault.
+  const look = setInterval(() => rows.latest?.some((d) => d.state === "current" && isWorker(d.capabilities)) && !document.hidden && void refetch(), 5000);
+  onCleanup(() => (clearInterval(timer), clearInterval(look)));
   const [approve, setApprove] = createSignal<Ask | null>(null);
   const [revoke, setRevoke] = createSignal<DeviceRow | null>(null);
   const [owning, setOwning] = createSignal(false);
+  const [limited, setLimited] = createSignal<DeviceRow | null>(null);
   const [sending, setSending] = createSignal(false);
   const [busy, setBusy] = createSignal(false);
   /** The name of a device that is in the vault already and asks for more. */
@@ -435,13 +463,16 @@ export function Devices(p: { onMenu: () => void }) {
         <Loaded of={rows} retry={() => void refetch()}>
           <ul class="table">
             <For each={current()}>
-              {(d) => (
+              {(d) => (<>
                 <li class="line">
                   <span class="grow"><span class="lead">{d.label ?? d.device.slice(0, 8)}</span>{d.thisDevice ? <span class="dim"> (this browser)</span> : ""}<br /><span class="small dim">{can(d.capabilities)}. Last seen {d.lastSeen ? when(d.lastSeen * 1000) : "never"}</span><Show when={d.lacksKeys}><br /><span class="small stalled">Lacks the newest keys. Send them again below.</span></Show></span>
                   <Show when={vault()?.owner && !d.thisDevice}><button class="btn danger" disabled={offline()} onClick={() => setRevoke(d)}>Remove</button></Show>
                   <Show when={!vault()?.owner && d.thisDevice && vault()!.ownerDevices > 1 && !temporary()}><button class="btn" disabled={offline()} onClick={() => setOwning(true)}>Make this one an owner</button></Show>
                 </li>
-              )}
+                <Show when={vault()?.owner && isWorker(d.capabilities)}>
+                  <li class="line"><Worker device={d.device} label={d.label ?? d.device.slice(0, 8)} state={d.worker} changed={() => void refetch()} onLimits={() => setLimited(d)} /></li>
+                </Show>
+              </>)}
             </For>
           </ul>
         </Loaded>
@@ -465,6 +496,7 @@ export function Devices(p: { onMenu: () => void }) {
         </section>
       </Show>
       <Show when={approve()} keyed>{(a) => <Approve ask={a} known={known(a)} onClose={() => setApprove(null)} />}</Show>
+      <Show when={limited()} keyed>{(d) => <WorkerLimits device={d.device} label={d.label ?? d.device.slice(0, 8)} order={d.worker?.order} changed={() => void refetch()} onClose={() => setLimited(null)} />}</Show>
       <Show when={owning()}><AskOwner onClose={() => setOwning(false)} /></Show>
       <Show when={revoke()}>
         {(d) => (
@@ -560,6 +592,7 @@ export function Storage(p: { onMenu: () => void }) {
   void loadCoverage();
   return (
     <Page title="Storage and copies" onMenu={p.onMenu}>
+      <DeploymentSetting />
       <Show when={limit.latest?.waits}><LimitWaits limit={limit.latest!} /></Show>
       <Show when={coverage()} fallback={
         <Show when={coverageError()} fallback={<Skeleton />}>
@@ -820,6 +853,19 @@ export function Settings(p: { onMenu: () => void }) {
   const [warned, setWarned] = createSignal(false);
   const [cached, { refetch: again }] = createResource(cachedPreviews);
   const [service] = createResource(() => serviceBuild().catch(() => ""));
+  void core.call("index").catch(() => {});
+  /** How much of the content the search knows. */
+  const contentWords = () => {
+    const { coverage, waiting, reading, error } = indexing();
+    const c = coverage?.content;
+    return [
+      c ? `The content of ${c.indexed} of ${c.covered} files is indexed.` : "",
+      c?.cut ? `Of ${c.cut} of them only the beginning is.` : "",
+      reading ? "The index is being read; the search goes on meanwhile." : "",
+      waiting ? `${plural(waiting, "file waits", "files wait")} for a device that can read them. No browser does it.` : "",
+      error,
+    ].filter(Boolean).join(" ");
+  };
   /** The builds of the page and of the service, where they are known. */
   const versions = () => {
     const short = (c: string) => (/^[0-9a-f]{12,}$/.test(c) ? c.slice(0, 12) : c === "unknown" ? "without a build name" : c);
@@ -884,6 +930,9 @@ export function Settings(p: { onMenu: () => void }) {
           </Setting>
           <Setting title="Account" text="Signing out locks the vault. The keys stay protected in this browser.">
             <button class="btn" onClick={() => void signOut()}>Sign out</button>
+          </Setting>
+          <Setting title="Search in the content of files" text={contentWords()}>
+            <button class="btn" disabled={offline() || indexing().reading} onClick={() => void attempt(async () => { await rebuildIndex(); say("The index is being built. The search goes on meanwhile."); })}>Build the index again</button>
           </Setting>
           <Show when={cached.latest?.count}>
             <Setting title="Cached previews" text={`${size(cached.latest!.bytes)} in this browser, encrypted. They load again when you look at them.`}>

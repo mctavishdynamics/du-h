@@ -221,6 +221,7 @@ fn the_window_unlocks_browses_and_changes_the_vault() {
         v.wait_for(shows);
         v.picture(&format!("08-{name}"));
     }
+    v.reach("Name of the vault");
     v.press("Name of the vault");
     v.keys(&["ctrl+a", "BackSpace"]);
     v.middle_press("Name of the vault");
@@ -369,7 +370,7 @@ fn the_window_unlocks_browses_and_changes_the_vault() {
     v.press("second-owner");
     v.wait_for("Devices of this vault");
     v.press("nav-settings");
-    v.wait_for("Every version of every file stays.");
+    v.reach("Every version of every file stays.");
     v.reach("version-limit");
     v.press("version-limit");
     v.press("keep-last");

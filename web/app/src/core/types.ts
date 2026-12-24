@@ -15,6 +15,39 @@ export type JobState =
 
 export type Collision = "ask" | "newVersion" | "keepBoth";
 
+/** How much of the content a search looks through: files whose kind is
+ *  covered, those that are indexed, and those of which only the beginning is. */
+export interface ContentCoverage {
+  covered: number;
+  indexed: number;
+  cut: number;
+}
+
+/** What another device is uploading: a provisional preview of a file that is
+ *  not saved. `data` is a small JPEG in base64. */
+export interface Uploading {
+  upload: string;
+  name: string;
+  size: number;
+  from?: string;
+  provisional: true;
+  data: string;
+}
+
+/** The fragments of the content index: being read here, being made on other
+ *  devices, and how many of those are not there yet. */
+export interface IndexState {
+  reading: boolean;
+  waiting: number;
+  /** Counts the times that the search got a newer index. */
+  shown: number;
+  coverage?: { content: ContentCoverage };
+  error: string;
+}
+
+/** A streaming copy of a video: the usual one, or the one for a slow connection. */
+export type Copy = "proxy" | "proxy-low";
+
 export interface Job {
   id: string;
   batch: string;
@@ -38,6 +71,10 @@ export interface Job {
   conflict?: string;
   /** The revision that holds a finished upload. */
   revision?: number;
+  /** The version that a finished upload made. */
+  version?: string;
+  /** Its record is being saved, also while it waits in between. */
+  publishing?: boolean;
 }
 
 export interface Entry {
@@ -57,6 +94,8 @@ export interface Entry {
    *  which device. */
   at?: number;
   device?: string | null;
+  /** Of a match in the content: the field that holds the words. */
+  within?: string | null;
   /** Shown before its change is saved. */
   saving?: boolean;
 }
@@ -124,12 +163,12 @@ export type ToWorker =
   | { t: "limit"; bytesPerSecond: number }
   /** The service answers again: what waits for it tries at once. */
   | { t: "nudge" }
-  | { t: "segment"; id: number; item: string; version: string; index: number; copy?: boolean; verify?: number }
+  | { t: "segment"; id: number; item: string; version: string; index: number; copy?: Copy; verify?: number }
   /** Reads a part soon, which the page will ask for next. */
   | { t: "ahead"; item: string; version: string; index: number }
   /** Whether what was read with this number is the whole file, and its CRC-32. */
   | { t: "checked"; id: number; item: string; version: string; verify: number }
-  | { t: "copyPlan"; id: number; item: string; version: string }
+  | { t: "copyPlan"; id: number; item: string; version: string; copy: Copy }
   | { t: "sidecar"; id: number; item: string; version: string; role: string }
   | { t: "abort"; id: number }
   | { t: "verify"; id: number; item: string; version: string };
@@ -146,4 +185,6 @@ export type FromWorker =
   | { t: "asked"; open: 1 | -1 }
   /** This browser made the previews of a version. */
   | { t: "previews"; version: string }
+  /** What the content index of the search is doing. */
+  | { t: "index"; state: IndexState }
   | { t: "changed" };

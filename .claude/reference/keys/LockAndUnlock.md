@@ -18,7 +18,18 @@ How a device keeps its private keys protected, unlocks them, and what a lock rem
 - The daemon proves that the keystore gives the key back before it relies on it. A keystore that is missing, locked or changed leaves the passphrase as the way to unlock.
 - The daemon never makes the keystore ask the person anything unless the person just asked to unlock or to turn this on.
 - The device stays locked after the lock command until the person unlocks it, also when the daemon starts again in the same session of the operating system.
-- The default policy unlocks with the keystore when the operating system session starts and locks on the lock command, on sign-out of the operating system session and on removal of the device. Locking with the screen lock is an option, off by default.
+- The default policy unlocks with the keystore when the operating system session starts and locks on the lock command, on sign-out of the operating system session and on removal of the device. Locking with the screen lock is an option, off by default, as `screenLock` describes.
+
+## Screen Lock
+
+- The owner turns it on or off in the settings of the desktop or with `drive screen-lock`. It is about this computer and stays when a vault is set aside.
+- On Linux the vault then locks when the login manager asks the session of the user to lock, when it says that the session is locked, and when the screen saver of the session becomes active. Each of them is enough alone. The sessions of other people count for nothing.
+- It is a lock like every other one, with its [LockAndUnlock.lockEffects](./LockAndUnlock.md#lock-effects). Nothing asks first, because nobody is there to answer.
+- It cannot be turned on in a session that does not tell of its screen. When a session stops telling, the settings and the status say that the option does nothing now.
+- While the screen is locked, the keystore of the platform never unlocks the vault, neither by itself, nor on request, nor in a daemon that starts again. A person who types the passphrase, as from another computer, unlocks it.
+- When the screen opens, the keystore unlocks what the screen locked, where the owner lets it unlock at all. Otherwise the vault waits for the passphrase.
+- A lock by hand stays, whether it came before the screen lock or during it.
+- A request to lock that no screen lock confirms ends only with the request to unlock, with a screen lock that is seen to open later, or with the person.
 
 ## Browser Device
 

@@ -36,11 +36,11 @@ export anchor StorageTargets:
         - @{ProviderContractTests} qualify a provider beside the running
             service. The operator starts them, and the service keeps the last
             report of a target with its date.
-        - The report has a flag for each of streaming lengths, content checksums,
-            ranges, pagination, read after write, visibility after a timeout,
-            error mapping, version identifiers, conditional writes, CORS,
-            retention and exact deletion. A flag says yes, no or that it was not
-            tested, and whether the service needs it.
+        - The report has a flag for each of streaming lengths, content
+            checksums, ranges, pagination, read after write, visibility after a
+            timeout, error mapping, version identifiers, conditional writes,
+            CORS, retention and exact deletion. A flag says yes, no or that it
+            was not tested, and whether the service needs it.
         - The page Storage and copies shows the report. A target without one, or
             whose endpoint or bucket is another one since, is shown as not
             tested.

@@ -18,15 +18,7 @@ usersAndHosting: Sharing, account lifecycle, console, customer-controlled backup
 ## Open Work
 
 - Each item here is specified and not built. Its declaration stands, and nothing may claim that the feature exists.
-- Search in fields extracted from content, with its indexing job and shared index fragments, as [LocalSearch](../media/LocalSearch.md#local-search) describes.
-- A pause, a drain and a display of the jobs of a worker in [HeadlessClient](../worker/HeadlessClient.md#headless-client).
-- The choice of a deployment profile at vault creation, and the confirmation of a weaker guarantee, as [DeploymentProfiles.rules](../deployment/DeploymentProfiles.md#rules) requires.
-- The metrics that [Observability.metrics](../operations/Observability.md#metrics) names.
-- The count of bytes and objects of each target, with its alert and its change of routing, as [Placement.rules](../storage/Placement.md#rules) describes.
-- The placement policy of a folder, which a client sets and new versions follow, as [Placement.rules](../storage/Placement.md#rules) requires.
-- The option to lock the vault with the screen lock, as [LockAndUnlock.nativeDevice](../keys/LockAndUnlock.md#native-device) describes.
-- The evidence strip in the rows of [TransferPanel](../interface/TransferPanel.md#transfer-panel). The row of the file shows it.
-- The recovery drill that an owner starts from settings, as [RecoveryDrill.ownerDrill](./RecoveryDrill.md#owner-drill) requires.
+- The option to lock the vault with the screen lock on macOS and Windows, as [LockAndUnlock.nativeDevice](../keys/LockAndUnlock.md#native-device) describes. Linux has it.
 
 ## Rules
 

@@ -322,6 +322,34 @@ fn a_limit_for_earlier_versions_deletes_only_what_was_shown() {
     run("limit.mjs", false);
 }
 
+#[test]
+fn a_vault_without_a_deployment_asks_the_owner_for_it() {
+    let mut desk = None;
+    run_with("deployment.mjs", false, "", |w, what| {
+        if what == "make" {
+            desk = Some(Desk::new(w));
+            return;
+        }
+        let d = desk.as_ref().unwrap();
+        if let Some((how, code)) = what.split_once(' ') {
+            let list = d.ok(&["pairings"]);
+            let request = list["pairings"][0]["request"].as_str().unwrap().to_string();
+            let given = match how {
+                "own" => "read,contribute,derive,owner",
+                _ => "read,contribute",
+            };
+            let args = ["approve", &request, "--code", code, "--label", "browser"];
+            d.ok(&[&args[..], &["--capabilities", given]].concat());
+            return;
+        }
+        // The other device reads what the browser chose.
+        until("the choice", || {
+            let p = d.ok(&["profile"]);
+            p["profile"] == "localEncryptedStore" && p["agreed"] == true
+        });
+    });
+}
+
 /// Copies every file of `from` that `to` does not have.
 fn add_files(from: &Path, to: &Path) {
     std::fs::create_dir_all(to).unwrap();

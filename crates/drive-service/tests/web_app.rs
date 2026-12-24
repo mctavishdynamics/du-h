@@ -110,13 +110,18 @@ fn the_browser_client_works_end_to_end() {
     let home = w.dir.path().join("worker");
     std::fs::write(w.dir.path().join("token"), w.idp.token("owner")).unwrap();
     std::fs::write(w.dir.path().join("pass"), "worker passphrase\n").unwrap();
-    let _worker = DaemonProc::spawn_with(&bin, &home, "", &["--worker"], &[]);
+    let orders = [("DRIVE_TEST_ORDERS_MS", "500")];
+    let worker = DaemonProc::spawn_with(&bin, &home, "", &["--worker"], &orders);
+    // Another computer that adds files, whose line the steps make slow.
+    let second = w.dir.path().join("laptop");
+    let _laptop = DaemonProc::spawn_with(&bin, &second, "", &[], &[("DRIVE_TEST_EARLY_MS", "0")]);
     let out = Command::new("node")
         .arg(app.join("test/e2e.mjs"))
         .arg(&w.service.url)
         .arg(w.dir.path())
         .env("DRIVE_BIN", &bin)
         .env("DRIVE_HOME", &home)
+        .env("DRIVE_HOME_2", &second)
         .output()
         .unwrap();
     let report = format!(
@@ -125,6 +130,13 @@ fn the_browser_client_works_end_to_end() {
         String::from_utf8_lossy(&out.stderr)
     );
     println!("{report}");
+    if !out.status.success() {
+        let log = std::fs::read_to_string(home.join("daemon.log")).unwrap_or_default();
+        println!(
+            "the other computer: {log}\n{}",
+            worker.cli(&["index", "--wait"]).1
+        );
+    }
     assert!(out.status.success(), "the browser steps failed, see above");
     // The browser, the worker and the service kept to the published schema.
     let done = common::schema::hold_against(&seen);
@@ -144,6 +156,7 @@ fn the_browser_client_works_end_to_end() {
         b"report.txt",
         b"Holiday",
         b"photo.png",
+        b"Marmalade",
     ] {
         assert!(
             !contains(&stored, marker),

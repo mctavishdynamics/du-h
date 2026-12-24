@@ -34,6 +34,9 @@ pub struct Contents {
     /// that a lost file never leaves a vault that can have no kit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kit: Option<UntestedKit>,
+    /// The last recovery drill of the owner. It can name files.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drill: Option<crate::drill::Drill>,
 }
 
 /// A recovery kit that nobody proved yet.
@@ -187,6 +190,7 @@ impl Unlocked {
                 access_paths: BTreeMap::new(),
                 access_checks: BTreeMap::new(),
                 kit: None,
+                drill: None,
             },
             sealed_key: seal_key(&key, passphrase),
             key,
@@ -322,6 +326,7 @@ mod tests {
             access_paths: BTreeMap::new(),
             access_checks: BTreeMap::new(),
             kit: None,
+            drill: None,
         };
         let json = serde_json::to_vec(&first).unwrap();
         std::fs::write(&path, crypto::seal_passphrase(&json, pass("old"), Some(10))).unwrap();
