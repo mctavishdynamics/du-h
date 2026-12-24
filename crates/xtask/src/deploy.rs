@@ -36,7 +36,7 @@ exec 9>.update.lock
 if ! flock -n 9; then
   rm -rf "$4"
   echo "another update is running; follow it with: tail -f $PWD/.update.log" >&2
-  exit 1
+  exit 5
 fi
 cat >.update.sh
 : >.update.log
@@ -173,8 +173,9 @@ fn why(code: Option<i32>) -> &'static str {
         Some(1) => "there was no update; the version before runs, and the reason is above",
         Some(3) => "THE DRIVE IS DOWN; what to try next is above",
         Some(4) => "the drive did not start on this new server; the reason is above",
+        Some(5) => "nothing was done",
         // ssh itself, or a signal.
-        _ => "the connection ended before the update did; it goes on alone. Read its end in .update.log in the folder of the server, or start the command again: it waits for nothing and says whether the update still runs",
+        _ => "the connection ended before the update did; it goes on alone. Read its end in .update.log in the folder on the server",
     }
 }
 
@@ -465,7 +466,7 @@ esac
             "mkdir drive/.new-u; echo other >drive/.new-u/compose.yaml",
         );
         let (code, text) = s.end_of(s.launch(&["update", "way-back"], ".new-u"));
-        assert_eq!(code, 1, "{text}");
+        assert_eq!(code, 5, "{text}");
         assert!(text.contains("another update is running"), "{text}");
         assert_eq!(s.calls(), before, "the second one did something");
         assert!(!s.0.join("drive/.new-u").exists());
