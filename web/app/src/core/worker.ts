@@ -382,7 +382,7 @@ async function refresh() {
     return core.call({ op: "refresh" });
   }
   const { ok } = core.callWith({ op: "headSame" }, head);
-  return ok.same ? { head: ok.head, changed: false } : core.call({ op: "refresh" });
+  return ok.same ? { head: ok.head, changed: false, verifiedAt: ok.verifiedAt } : core.call({ op: "refresh" });
 }
 
 async function pairings() {

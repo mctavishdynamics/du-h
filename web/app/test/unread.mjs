@@ -2,30 +2,32 @@
 //
 //   node test/unread.mjs <page url> <work folder>
 
-import { gone, home, look, newFolder, newVault, problems, relay, row, see, shot, sleep, step, steps, until, url } from "./lib.mjs";
+import { go, gone, home, look, newFolder, newVault, problems, relay, row, see, shot, step, steps, until, url } from "./lib.mjs";
 
 const rules = relay(Number(new URL(url).port), process.env.SERVICE);
 /** The worker of the page gets a clock that a test can set back. */
-const clock = 'const realNow = Date.now; let back = 0; new BroadcastChannel("clock").onmessage = (e) => (back = e.data); Date.now = () => realNow() - back;\n';
+const clock = 'const realNow = Date.now; let back = 0; new BroadcastChannel("clock").onmessage = (e) => ((back = e.data), new BroadcastChannel("clock set").postMessage(back)); Date.now = () => realNow() - back;\n';
 const worker = (r) => (/\/assets\/worker.*\.js/.test(r.url) ? { edit: (t) => clock + t } : null);
-const setBack = (p, hours) => p.evaluate((ms) => new BroadcastChannel("clock").postMessage(ms), hours * 3_600_000);
+const setBack = (p, hours) => p.evaluate((ms) => new Promise((done) => {
+  new BroadcastChannel("clock set").onmessage = done;
+  new BroadcastChannel("clock").postMessage(ms);
+}), hours * 3_600_000);
 
 await steps("unread", {}, async (p) => {
   rules.of = worker;
   await newVault(p);
   await newFolder(p, "Known");
   // The head is confirmed at a time that is 25 hours ago.
+  await go(p, "Settings");
   let asked = false;
   let wait = true;
   rules.of = (r) => (/\/head$/.test(r.url) && wait ? ((asked = true), { hang: true }) : null);
   await look(p);
   await until("the question for the head", () => asked);
   await setBack(p, 25);
-  await sleep(300);
   wait = false;
-  await sleep(1000);
+  await see(p, "(yesterday)");
   await setBack(p, 0);
-  await sleep(300);
   if (await p.$(".banner.security")) throw new Error("a warning although the history was checked");
 
   // From now on it refuses the history and answers the rest.

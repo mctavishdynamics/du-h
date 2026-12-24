@@ -109,6 +109,8 @@ export const [limit, setLimit] = createSignal(Number(localStorage.getItem("uploa
 export const [vaults, setVaults] = createSignal(0);
 /** Whether this browser still holds the kit, because it is not tested. */
 export const [kitKept, setKitKept] = createSignal(false);
+/** When this browser last found the history whole, in seconds. */
+export const [verifiedAt, setVerifiedAt] = createSignal(0);
 /** What a browser that joined a moment ago says once: nothing vouches for
  *  the state that it received. */
 export const [firstSight, setFirstSight] = createSignal<{ text: string; head: number } | null>(null);
@@ -643,10 +645,10 @@ export async function enter() {
   const v = (await core.call("vault")) as Vault;
   batch(() => {
     setParting("");
-    setVault(v);
     setFolderId(v.root);
     setView("files");
     setPhase("open");
+    took(v);
   });
   history.replaceState(here(), "");
   keepStorage();
@@ -907,6 +909,7 @@ export async function refresh() {
     if (security() && !r.warning)
       fail(`The history of the vault ${UNCHECKED.test(security()) ? "could not be checked for a while and was checked now" : "was not whole for a while and is again"}. If that repeats, ask the operator of the service.`);
     setSecurity(r.warning ?? "");
+    if (r.verifiedAt) setVerifiedAt(r.verifiedAt);
     if (r.changed) await changed();
     void loadAsks();
   } catch (e) {
@@ -922,15 +925,15 @@ const UNCHECKED = /could not be checked/;
 /** The history could not be read. After a day of that, and when the service
  *  answers something else, it may hold changes back: a security warning. */
 async function unchecked() {
-  const v = vault();
-  if (!v) return;
+  if (!vault()) return;
   // Without this an open page asks for nothing else.
-  if (Date.now() / 1000 - v.verifiedAt > 86_400) await loadCoverage();
+  if (Date.now() / 1000 - verifiedAt() > 86_400) await loadCoverage();
   took(await core.call("vault"));
 }
 function took(v: Vault) {
   if (phase() !== "open") return;
   setVault(v);
+  setVerifiedAt(v.verifiedAt);
   if (v.historyWarning) setSecurity(v.historyWarning);
 }
 

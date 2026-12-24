@@ -10,7 +10,7 @@ import { FolderPicker } from "./Files";
 import { Dialog, FileButton, FilesButton, Icon, IconButton, Loaded, Secret, Setting, Skeleton, Standing, State, type Mark } from "./parts";
 import {
   active, attempt, cachedPreviews, change, clearFinished, clearPreviews, close, decide, prepareKeys, resolve, serviceBuild, temporary, core, coverage, asks, coverageError, dismiss, epoch, forget, forgetDevice, forgotten, interrupted, jobs,
-  keepDevice, kitKept, limit, limitUploads, loadAsks, loadCoverage, lockAfter, lockAfterMinutes, go, offline, openFolder, persistent, resumeSaved, say, setEpoch, setPhase, signOut, vault,
+  keepDevice, kitKept, limit, limitUploads, loadAsks, loadCoverage, lockAfter, lockAfterMinutes, go, offline, openFolder, persistent, resumeSaved, say, setEpoch, setPhase, signOut, vault, verifiedAt,
   type Ask, type Head, type Interrupted, type DatabaseBackup, type Target,
 } from "./store";
 import { LimitSetting, LimitWaits, type Limit } from "./Limit";
@@ -870,7 +870,7 @@ export function Settings(p: { onMenu: () => void }) {
         <dl class="facts">
           <dt>Vault</dt><dd class="mono">{vault()?.vaultId}</dd>
           <dt>This device</dt><dd>{vault()?.label}</dd>
-          <dt>Verified history</dt><dd>Revision {vault()?.head}, {when((vault()?.verifiedAt ?? 0) * 1000)}</dd>
+          <dt>Verified history</dt><dd>Revision {vault()?.head}, {when(verifiedAt() * 1000)}</dd>
           <Show when={vault()?.witnesses}><dt>Freshness</dt><dd>{plural(vault()!.witnesses, "witness key")} pinned</dd></Show>
           <Show when={versions()}><dt>Built from</dt><dd>{versions()}</dd></Show>
           <dt>Protocol</dt><dd>Version 1, not externally reviewed. Keep another copy of files you cannot replace.</dd>

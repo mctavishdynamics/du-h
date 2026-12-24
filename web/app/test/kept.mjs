@@ -119,7 +119,6 @@ await steps("kept", {}, async (p) => {
   }
   await p.bringToFront();
   await written(p);
-  await sleep(2500);
   await q.close();
   const after = await opening(p, COUNT + 9);
   if (after.manifests) throw new Error(`two tabs spoiled the store: ${JSON.stringify(after)}`);
@@ -157,6 +156,7 @@ await steps("kept", {}, async (p) => {
   await field(p, "Type", "First browser");
   await press(p, "Remove this device from the browser");
   await see(p, "This browser forgot its keys.");
+  // Longer than the page waits before it keeps something.
   await sleep(1500);
   if ((await kept(p)).records) throw new Error("it is there after the device is gone");
   step("nothing is kept after a sign-out, or after the browser was removed");

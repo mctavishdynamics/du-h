@@ -466,7 +466,7 @@ pub fn dispatch(
                 svc.remote.history_read();
                 s.confirm_head();
             }
-            json!({ "head": n, "same": same })
+            json!({ "head": n, "same": same, "verifiedAt": s.state.last_verified_at })
         }
         // The service answered a request that the page sent itself.
         "answered" => {
