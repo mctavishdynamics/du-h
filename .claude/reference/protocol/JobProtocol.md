@@ -9,7 +9,7 @@ The operations through which the service brokers opaque processing jobs of [Proc
 ```
 createJob:
   needs: Scope, stable job key, encrypted job details signed by the creating device.
-  returns: The job, new or the existing one with that key.
+  returns: The job, new or the existing one with that key. One that failed more than an hour ago is open again with the new details.
 listOffers:
   needs: Device.
   returns: Jobs in the device's scope that are free or whose lease expired.
@@ -27,10 +27,12 @@ failJob:
   returns: Released for another device or marked failed after its attempts.
 publishSidecars:
   needs: Sidecars that the uploading client made itself, signed by a device that holds derive, each bound to a stored version.
-  returns: The sidecars stored in the derivative area of their version.
+  returns: The sidecars stored in the derivative area of their version. A repeat stores nothing more.
+  errors: quotaExceeded.
 getSidecars:
   needs: A source version.
-  returns: Its sidecars whose signer still holds derive. A revoked worker's sidecars are never served.
+  returns: Its sidecars whose signer still holds derive. A revoked worker's sidecars are never served. They come from any target that has them.
+  errors: targetUnavailable when a target failed and no other had the bytes, so that a preview is never called missing by mistake.
 ```
 
 ## Rules

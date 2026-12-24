@@ -14,7 +14,10 @@ export anchor RecoveryKit:
             creation date and the kit format version, and says that whoever
             holds it and the archive can read every file, and that without it
             and without an enrolled device the files cannot be recovered by
-            anyone, operator and support included.
+            anyone, operator and support included. It lists the location hints,
+            also when a passphrase protects the key block, because they open
+            nothing without credentials, and it shows a restore command for the
+            first of them.
         recoveryIdentity:
             The private identity of the recovery recipient of @{KeyRoles}.
         trustAnchor:
@@ -26,8 +29,10 @@ export anchor RecoveryKit:
             Identifiers of the kit format and the archive formats it was made
             for.
         locationHints:
-            Optional storage endpoints, buckets and prefixes. Never credentials.
-            Hints can become stale; the reader also accepts explicit roots.
+            Where the archive is: for each storage target the bucket and prefix
+            with endpoint and region, or a folder. Never the address of the
+            service, which may be gone, and never credentials. Hints can become
+            stale; the reader also accepts explicit roots.
         bootstrap:
             The bootstrap record of the vault, which holds no secret, so that
             the loss of that one small object does not cost the vault. Kits made

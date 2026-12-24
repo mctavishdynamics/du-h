@@ -30,7 +30,7 @@ returns: The request for an owner device, or its outcome for the new device.
 ### Decide Pairing
 
 ```
-needs: Request identifier, approve or reject, and for approval the grant identifier of an accepted revision and the envelopes for the new device.
+needs: Request identifier, approve or reject, and for approval the grant identifier of an accepted revision and the envelopes for the new device. The device that asked can withdraw its own request, signed with the key of the request.
 returns: Consumed, or alreadyDecided, or expired.
 errors: bindingMismatch when the grant does not name the keys of the request.
 ```

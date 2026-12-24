@@ -386,3 +386,66 @@ impl Drop for Keyring {
         let _ = self.0.wait();
     }
 }
+
+/// A notice that the desktop session shows: its number, title and text.
+pub type Notice = (u32, String, String);
+
+struct Shown(Arc<Mutex<Vec<Notice>>>);
+
+#[zbus::interface(name = "org.freedesktop.Notifications")]
+impl Shown {
+    #[allow(clippy::too_many_arguments)] // The arguments of the interface.
+    fn notify(
+        &self,
+        _app: &str,
+        _replaces: u32,
+        _icon: &str,
+        summary: &str,
+        body: &str,
+        _actions: Vec<String>,
+        _hints: HashMap<String, OwnedValue>,
+        _timeout: i32,
+    ) -> u32 {
+        let mut all = self.0.lock().unwrap();
+        let id = all.len() as u32 + 1;
+        all.push((id, summary.into(), body.into()));
+        id
+    }
+}
+
+/// The notices of a session, with a person who can click them.
+pub struct Notices {
+    shown: Arc<Mutex<Vec<Notice>>>,
+    bus: zbus::blocking::Connection,
+}
+
+impl Notices {
+    pub fn start(bus: &Bus) -> Self {
+        let shown = Arc::new(Mutex::new(Vec::new()));
+        let bus = zbus::blocking::connection::Builder::address(bus.address.as_str())
+            .unwrap()
+            .name("org.freedesktop.Notifications")
+            .unwrap()
+            .serve_at("/org/freedesktop/Notifications", Shown(shown.clone()))
+            .unwrap()
+            .build()
+            .unwrap();
+        Self { shown, bus }
+    }
+
+    pub fn all(&self) -> Vec<Notice> {
+        self.shown.lock().unwrap().clone()
+    }
+
+    pub fn click(&self, id: u32) {
+        self.bus
+            .emit_signal(
+                None::<&str>,
+                "/org/freedesktop/Notifications",
+                "org.freedesktop.Notifications",
+                "ActionInvoked",
+                &(id, "default"),
+            )
+            .unwrap();
+    }
+}

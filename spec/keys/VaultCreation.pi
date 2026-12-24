@@ -10,6 +10,9 @@ export anchor VaultCreation:
     steps:
         - The owner signs in, chooses the deployment and the storage targets
             that hold recovery roots, and names the first device.
+        - The client asks the service where its storage targets are. When the
+            service does not say, creation stops with an error and nothing is
+            made, because a kit without locations helps least when it is needed.
         - The client generates the vault identifier and the keys of @{KeyRoles}:
             the owner signing key, its own device identity, the recovery
             recipient, the first scope access key and catalog key.

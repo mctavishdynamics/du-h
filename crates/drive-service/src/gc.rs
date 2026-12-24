@@ -14,7 +14,7 @@
 //! Failed staging attempts are removed separately, after the abandoned
 //! staging period and a fresh check that no accepted revision names them.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::time::Duration;
 
 use axum::body::Bytes as BodyBytes;
@@ -25,7 +25,7 @@ use drive_archive::model::{caps, Revision, Snapshot};
 use drive_archive::{layout, Digest, Id};
 use drive_protocol as wire;
 use drive_protocol::plan::DeletionPlan;
-use futures::TryStreamExt;
+use futures::{StreamExt, TryStreamExt};
 use sqlx::Row;
 
 use crate::problem::{Problem, Result};
@@ -68,7 +68,7 @@ async fn objects_of(
 }
 
 /// What deleting the plan's locators would do now.
-pub async fn validate(state: &AppState, plan: &DeletionPlan) -> Res<wire::PlanReport> {
+pub async fn validate(state: &AppState, plan: &DeletionPlan, dry: bool) -> Res<wire::PlanReport> {
     let vault = plan.vault_id;
     let mut report = wire::PlanReport::default();
     let digest: Option<Vec<u8>> = sqlx::query_scalar(
@@ -107,7 +107,21 @@ pub async fn validate(state: &AppState, plan: &DeletionPlan) -> Res<wire::PlanRe
         .fetch_one(&state.db)
         .await
         .map_err(e)?;
-        if covered < plan.number as i64 && report.waiting.is_none() {
+        // A copy that has everything but objects of this very plan never gets
+        // further without it.
+        let only_planned = {
+            let missing: Vec<String> = sqlx::query_scalar(
+                "SELECT key FROM missing_objects WHERE vault_id = $1 AND target_id = $2",
+            )
+            .bind(vault.0.as_slice())
+            .bind(t.target_id())
+            .fetch_all(&state.db)
+            .await
+            .map_err(e)?;
+            let planned: HashSet<&str> = plan.locators.iter().map(|l| l.key.as_str()).collect();
+            !missing.is_empty() && missing.iter().all(|k| planned.contains(k.as_str()))
+        };
+        if covered < plan.number as i64 && !only_planned && report.waiting.is_none() {
             report.waiting = Some(format!(
                 "target {} covers revision {covered}, before the plan's revision {}",
                 t.target_id(),
@@ -170,9 +184,9 @@ pub async fn validate(state: &AppState, plan: &DeletionPlan) -> Res<wire::PlanRe
         .filter_map(|l| object_of(&l.key))
         .map(|o| o.0.to_vec())
         .collect();
-    let mut stored: HashSet<(Vec<u8>, i64, Vec<u8>)> = HashSet::new();
-    let rows = sqlx::query_as(
-        "SELECT c.object_id, c.length, c.digest FROM receipts c \
+    let mut stored: HashMap<(Vec<u8>, i64, Vec<u8>), bool> = HashMap::new();
+    let rows: Vec<(Vec<u8>, i64, Vec<u8>, bool)> = sqlx::query_as(
+        "SELECT c.object_id, c.length, c.digest, c.deleted_at IS NOT NULL FROM receipts c \
          JOIN upload_sessions s ON s.session_id = c.session_id \
          WHERE s.vault_id = $1 AND c.object_id = ANY($2)",
     )
@@ -181,7 +195,10 @@ pub async fn validate(state: &AppState, plan: &DeletionPlan) -> Res<wire::PlanRe
     .fetch_all(&state.db)
     .await
     .map_err(e)?;
-    stored.extend(rows);
+    for (object, length, digest, gone) in rows {
+        let all_gone = stored.entry((object, length, digest)).or_insert(true);
+        *all_gone &= gone;
+    }
     for l in &plan.locators {
         let entry = |reason: Option<String>| wire::LocatorEntry {
             target_id: l.target_id.clone(),
@@ -199,11 +216,20 @@ pub async fn validate(state: &AppState, plan: &DeletionPlan) -> Res<wire::PlanRe
                 .push(entry(Some("not an object of this vault".into())));
             continue;
         };
-        if !stored.contains(&(object.0.to_vec(), l.length as i64, l.digest.0.to_vec())) {
-            report.keep.push(entry(Some(
-                "not a stored object with this length and digest".into(),
-            )));
-            continue;
+        match stored.get(&(object.0.to_vec(), l.length as i64, l.digest.0.to_vec())) {
+            None => {
+                report.keep.push(entry(Some(
+                    "not a stored object with this length and digest".into(),
+                )));
+                continue;
+            }
+            // Once a plan runs, its own marks are among them: it goes on
+            // after an interruption and looks at every place itself.
+            Some(true) if dry => {
+                report.keep.push(entry(Some("already deleted".into())));
+                continue;
+            }
+            Some(_) => {}
         }
         if let Some(by) = why_live.get(&object) {
             let reason = format!("{by} references it");
@@ -298,7 +324,9 @@ pub async fn submit_plan(
         return Err(Problem::bad_request("a plan names 1 to 100000 locators"));
     }
     // Every plan runs first as a dry run.
-    let report = validate(&state, &plan).await.map_err(Problem::internal)?;
+    let report = validate(&state, &plan, true)
+        .await
+        .map_err(Problem::internal)?;
     let state_name = if report.stale.is_some() {
         "stale"
     } else {
@@ -438,6 +466,7 @@ pub async fn run_plans(state: &AppState) -> Res<usize> {
                (p.state = 'pending' OR (p.state = 'executing' AND p.lease_until < now())) \
                AND p.execute_after <= now() AND (p.not_before IS NULL OR p.not_before <= now()) \
                AND NOT EXISTS (SELECT 1 FROM deletion_plans s WHERE s.vault_id = p.vault_id AND s.state = 'stale') \
+               AND NOT EXISTS (SELECT 1 FROM vault_holds h WHERE h.vault_id = p.vault_id) \
                ORDER BY p.created_at LIMIT 1 FOR UPDATE SKIP LOCKED) \
              RETURNING plan_id, plan, lease_epoch",
         )
@@ -450,88 +479,178 @@ pub async fn run_plans(state: &AppState) -> Res<usize> {
         let plan_id: Vec<u8> = row.get(0);
         let plan = DeletionPlan::decode(&row.get::<Vec<u8>, _>(1)).map_err(|x| x.message)?;
         let epoch: i64 = row.get(2);
-        // No commit runs between this look and the mark on the receipts, and
-        // one that comes later is refused when it names a marked object.
-        let slot = state.vaults.slot(plan.vault_id);
-        let held = slot.lock().await;
-        let report = validate(state, &plan).await?;
-        if report.stale.is_none() && report.waiting.is_none() {
-            mark_deleted(state, &report.delete).await?;
-        }
-        drop(held);
+        // A long plan runs in batches. No commit runs during one, and when
+        // anything was added since the last look, the plan is looked at again.
+        let mut seen = None;
+        let mut report = wire::PlanReport::default();
+        let mut deleted = 0;
+        let mut at = 0;
+        let finished = loop {
+            let slot = state.vaults.slot(plan.vault_id);
+            let held = slot.lock().await;
+            let now = Some(state_of(state, plan.vault_id).await?);
+            if now != seen {
+                let done: Vec<wire::LocatorEntry> = report.delete.drain(..at).collect();
+                let mut again = validate(state, &plan, false).await?;
+                again.delete.retain(|l| {
+                    !done
+                        .iter()
+                        .any(|d| d.key == l.key && d.target_id == l.target_id)
+                });
+                again.delete.splice(0..0, done);
+                report = again;
+                if now.is_some_and(|(_, _, stale)| stale > 0) && report.stale.is_none() {
+                    report.waiting = Some("another plan of this vault is stale".into());
+                }
+                if report.stale.is_none() && report.waiting.is_none() {
+                    mark_deleted(state, &report.delete).await?;
+                } else {
+                    unmark(state, &report.delete[at..]).await?;
+                    break false;
+                }
+                seen = now;
+            }
+            // The lease epoch fences a stale executor before each batch.
+            let mine = sqlx::query(
+                "UPDATE deletion_plans SET lease_until = now() + interval '10 minutes' \
+                 WHERE plan_id = $1 AND lease_epoch = $2 AND state = 'executing'",
+            )
+            .bind(&plan_id)
+            .bind(epoch)
+            .execute(&state.db)
+            .await
+            .map_err(e)?
+            .rows_affected();
+            if mine == 0 {
+                return Err("another executor took over the plan".into());
+            }
+            let end = (at + BATCH).min(report.delete.len());
+            let mut batch = Vec::new();
+            for l in &report.delete[at..end] {
+                batch.push(delete_one(state, &plan_id, &plan, l));
+            }
+            // Requests for the vault wait meanwhile, so the copies go side by
+            // side.
+            let did: Vec<bool> = futures::stream::iter(batch)
+                .buffer_unordered(8)
+                .try_collect()
+                .await?;
+            deleted += did.into_iter().filter(|d| *d).count() as i64;
+            at = end;
+            if at == report.delete.len() {
+                break true;
+            }
+            drop(held);
+            fault::pause("between-batches").await;
+        };
         if let Some(why) = &report.stale {
             tracing::warn!("deletion plan {} is stale: {why}", hex::encode(&plan_id));
-            finish(state, &plan_id, epoch, "stale", &report, 0).await?;
+            finish(state, &plan_id, epoch, "stale", &report, deleted).await?;
             continue;
         }
-        if report.waiting.is_some() {
+        if !finished {
             sqlx::query(
-                "UPDATE deletion_plans SET state = 'pending', report = $3, \
+                "UPDATE deletion_plans SET state = 'pending', report = $3, deleted = deleted + $4, \
                  not_before = now() + interval '30 seconds' WHERE plan_id = $1 AND lease_epoch = $2",
             )
             .bind(&plan_id)
             .bind(epoch)
             .bind(serde_json::to_value(&report).map_err(e)?)
+            .bind(deleted)
             .execute(&state.db)
             .await
             .map_err(e)?;
             continue;
         }
-        let mut deleted = 0;
-        for l in &report.delete {
-            // The lease epoch fences a stale executor before each deletion.
-            let mine: i64 = sqlx::query_scalar(
-                "SELECT count(*) FROM deletion_plans WHERE plan_id = $1 AND lease_epoch = $2",
-            )
-            .bind(&plan_id)
-            .bind(epoch)
-            .fetch_one(&state.db)
-            .await
-            .map_err(e)?;
-            if mine == 0 {
-                return Err("another executor took over the plan".into());
-            }
-            let Some(target) = state.targets.iter().find(|t| t.target_id() == l.target_id) else {
-                continue;
-            };
-            let result = match target.stat(&l.key).await {
-                Ok(None) => "absent".to_string(),
-                Ok(Some(_)) => match target.delete_exact_replica(&l.key, None).await {
-                    Ok(()) => "deleted".to_string(),
-                    Err(x) => format!("failed: {x}"),
-                },
-                Err(x) => format!("failed: {x}"),
-            };
-            sqlx::query(
-                "INSERT INTO deletion_log (plan_id, vault_id, target_id, key, result) VALUES ($1, $2, $3, $4, $5)",
-            )
-            .bind(&plan_id)
-            .bind(plan.vault_id.0.as_slice())
-            .bind(&l.target_id)
-            .bind(&l.key)
-            .bind(&result)
-            .execute(&state.db)
-            .await
-            .map_err(e)?;
-            if result.starts_with("failed") {
-                return Err(format!(
-                    "deletion of {} at {}: {result}",
-                    l.key, l.target_id
-                ));
-            }
-            sqlx::query("DELETE FROM replicas WHERE target_id = $1 AND key = $2")
-                .bind(&l.target_id)
-                .bind(&l.key)
-                .execute(&state.db)
-                .await
-                .map_err(e)?;
-            deleted += 1;
-            state.round("plans");
-            fault::point("after-delete");
-        }
         finish(state, &plan_id, epoch, "done", &report, deleted).await?;
         done += 1;
     }
+}
+
+/// How many copies a plan deletes before it looks again.
+const BATCH: usize = 100;
+
+/// What can make a plan wrong: how many revisions and other signed records
+/// the vault has, and how many of its plans are stale.
+async fn state_of(state: &AppState, vault: Id) -> Res<(i64, i64, i64)> {
+    sqlx::query_as(
+        "SELECT (SELECT count(*) FROM revisions WHERE vault_id = $1), \
+           (SELECT count(*) FROM extra_records WHERE vault_id = $1), \
+           (SELECT count(*) FROM deletion_plans WHERE vault_id = $1 AND state = 'stale')",
+    )
+    .bind(vault.0.as_slice())
+    .fetch_one(&state.db)
+    .await
+    .map_err(e)
+}
+
+/// Deletes one copy and logs it. False when its target is not configured.
+async fn delete_one(
+    state: &AppState,
+    plan_id: &[u8],
+    plan: &DeletionPlan,
+    l: &wire::LocatorEntry,
+) -> Res<bool> {
+    let Some(target) = state.targets.iter().find(|t| t.target_id() == l.target_id) else {
+        return Ok(false);
+    };
+    let result = match target.stat(&l.key).await {
+        Ok(None) => "absent".to_string(),
+        Ok(Some(_)) => match target.delete_exact_replica(&l.key, None).await {
+            Ok(()) => "deleted".to_string(),
+            Err(x) => format!("failed: {x}"),
+        },
+        Err(x) => format!("failed: {x}"),
+    };
+    sqlx::query(
+        "INSERT INTO deletion_log (plan_id, vault_id, target_id, key, result) VALUES ($1, $2, $3, $4, $5)",
+    )
+    .bind(plan_id)
+    .bind(plan.vault_id.0.as_slice())
+    .bind(&l.target_id)
+    .bind(&l.key)
+    .bind(&result)
+    .execute(&state.db)
+    .await
+    .map_err(e)?;
+    if result.starts_with("failed") {
+        return Err(format!(
+            "deletion of {} at {}: {result}",
+            l.key, l.target_id
+        ));
+    }
+    sqlx::query("DELETE FROM replicas WHERE target_id = $1 AND key = $2")
+        .bind(&l.target_id)
+        .bind(&l.key)
+        .execute(&state.db)
+        .await
+        .map_err(e)?;
+    state.round("plans");
+    fault::point("after-delete");
+    Ok(true)
+}
+
+/// Takes the mark back from objects that a plan leaves alone after all, but
+/// never from one of which a copy is gone.
+async fn unmark(state: &AppState, left: &[wire::LocatorEntry]) -> Res<()> {
+    let keys: Vec<&str> = left.iter().map(|l| l.key.as_str()).collect();
+    let objects: Vec<Vec<u8>> = keys
+        .iter()
+        .filter_map(|k| k.rsplit('/').next())
+        .filter_map(|o| hex::decode(o).ok())
+        .collect();
+    sqlx::query(
+        "UPDATE receipts c SET deleted_at = NULL WHERE c.object_id = ANY($1) AND NOT EXISTS ( \
+           SELECT 1 FROM deletion_log d WHERE d.key = ANY($2) \
+             AND right(d.key, 32) = encode(c.object_id, 'hex') AND d.result IN ('deleted', 'absent')) \
+         AND NOT EXISTS (SELECT 1 FROM staging_removed r WHERE r.object_id = c.object_id)",
+    )
+    .bind(&objects)
+    .bind(&keys)
+    .execute(&state.db)
+    .await
+    .map_err(e)?;
+    Ok(())
 }
 
 /// Marks the receipts of the objects that a plan is about to delete. They

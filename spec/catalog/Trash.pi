@@ -12,7 +12,8 @@ export anchor Trash:
             collision dialog decides: leave the item in the trash, or keep both,
             where the returning item gets a number in its name. Versions are not
             merged. The undo of a deletion keeps both without a question.
-        - Trash expires after the trash days of @{RetentionDefaults}. Expiry and
+        - Trash expires after the trash days of @{RetentionDefaults}, without a
+            command where the daemon of an owner device runs. Expiry and
             purge both go through a signed deletion plan.
         - A purge needs explicit confirmation that says it removes the version
             history, that independent backups keep their copies until their own

@@ -3,14 +3,17 @@
 //! write it reads their records and takes in every signed revision that
 //! follows its latest one, by the same checks as a commit
 //! (HistoryContinuation.serviceRestore). A service that went on from the old
-//! head instead would fork the history of every vault.
+//! head instead would fork the history of every vault. A vault whose history
+//! forks in storage, or lacks a part there, takes no change until that is
+//! resolved; the other vaults go on.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use drive_archive::encoding::MAX_RECORD_BYTES;
+use drive_archive::history::{verify, BranchSelector, History};
 use drive_archive::model::{
-    caps, Checkpoint, KeyEnvelopeRecord, Manifest, OpenedManifest, OpenedRevision, Revision,
-    Sidecar, Snapshot,
+    caps, Bootstrap, Checkpoint, KeyEnvelopeRecord, Manifest, OpenedManifest, OpenedRevision,
+    Revision, Sidecar, Snapshot,
 };
 use drive_archive::record::{self, RecordType};
 use drive_archive::{layout, Digest, Id};
@@ -61,7 +64,10 @@ pub async fn reconcile(state: &AppState) -> Res<()> {
     // The account of a vault is not in storage, so an operator decides.
     for key in list(state.primary().as_ref(), layout::BOOTSTRAP_PREFIX).await? {
         if !known.contains(&key) {
-            tracing::warn!("storage holds {key}, a vault that this database does not know");
+            tracing::warn!(
+                "storage holds {key}, a vault that this database does not know; \
+                 `drive-service adopt-vault` takes it in"
+            );
         }
     }
     if new_timeline(state).await? || adopted > 0 {
@@ -133,45 +139,317 @@ async fn one_vault(state: &AppState, vault: Id) -> Res<u64> {
     else {
         return Ok(0);
     };
+    let next = follow(state, &index, &mut found).await?;
+    let mut hold = None;
     let mut adopted = 0;
-    loop {
-        let mut next = Vec::new();
-        for (digest, (opened, _, _)) in &found.revisions {
-            if opened.revision.predecessor != index.accepted_digest {
-                continue;
+    for digest in next.path {
+        let (opened, bytes, key) = &found.revisions[&digest];
+        let after = match index.after(opened) {
+            Ok((after, ..)) => after,
+            Err(x) => {
+                hold = Some((
+                    "incomplete",
+                    format!("revision {} is refused: {}", opened.revision.number, e(x)),
+                ));
+                break;
             }
-            match index.after(opened) {
-                Ok((after, held)) if held & caps::CONTRIBUTE != 0 => next.push((*digest, after)),
-                Ok(_) => tracing::warn!("a stored revision has a signer without a grant"),
-                Err(x) => tracing::warn!("a stored revision does not verify: {x}"),
-            }
-        }
-        // The service accepted one revision per number; two would be a fork,
-        // which only the owner resolves.
-        if next.len() > 1 {
-            return Err(format!(
-                "storage holds {} different revisions {}; the owner must resolve this fork \
-                 before the service can go on",
-                next.len(),
-                index.accepted_number + 1
-            ));
-        }
-        let Some((digest, after)) = next.pop() else {
-            break;
         };
-        let (opened, bytes, key) = found.revisions.remove(&digest).expect("found");
-        adopt(state, vault, &opened, &bytes, &key, &found).await?;
+        if let Some(d) = lacking(state, vault, opened, &found).await? {
+            hold = Some((
+                "incomplete",
+                format!(
+                    "revision {} names manifest {}, which no recovery root holds",
+                    opened.revision.number,
+                    d.short()
+                ),
+            ));
+            break;
+        }
+        let mut tx = state.db.begin().await.map_err(e)?;
+        adopt_manifests(state, &mut tx, vault, opened, &found).await?;
+        accept(&mut tx, vault, opened, bytes, key).await?;
+        tx.commit().await.map_err(e)?;
         index = after;
         adopted += 1;
     }
-    for (opened, _, _) in found.revisions.values() {
-        tracing::warn!(
-            "storage holds a revision {} that does not follow the history",
-            opened.revision.number
-        );
+    if hold.is_none() && !next.branches.is_empty() {
+        hold = Some((
+            "fork",
+            format!(
+                "the history forks after revision {} into {} branches; the owner chooses one on an owner device",
+                index.accepted_number, next.heads
+            ),
+        ));
     }
+    keep_hold(state, vault, &found, hold, &next.branches, next.unresolved).await?;
     adopt_extra(state, vault, &index, &found).await?;
     adopt_sidecars(state, vault, &index).await?;
+    Ok(adopted)
+}
+
+/// What follows the head of the database in storage.
+#[derive(Default)]
+struct Next {
+    /// The revisions that every remaining branch shares, in order.
+    path: Vec<Digest>,
+    /// The revisions of the branches after them, when several remain.
+    branches: BTreeSet<Digest>,
+    heads: usize,
+    /// Whether any fork of this vault still waits for the owner.
+    unresolved: bool,
+}
+
+/// Verifies all that is known with the rules of every reader: a branch that
+/// a continuation abandoned does not count.
+async fn follow(state: &AppState, index: &VaultIndex, found: &mut Found) -> Res<Next> {
+    if found.revisions.is_empty() {
+        return Ok(Next::default());
+    }
+    let mut all: HashMap<Digest, OpenedRevision> = HashMap::new();
+    let kept: Vec<Vec<u8>> = sqlx::query_scalar("SELECT bytes FROM revisions WHERE vault_id = $1")
+        .bind(index.vault.0.as_slice())
+        .fetch_all(&state.db)
+        .await
+        .map_err(e)?;
+    for bytes in kept {
+        let opened = Revision::open(&bytes).map_err(|x| x.message)?;
+        all.insert(opened.digest, opened);
+    }
+    for (digest, (opened, _, _)) in &found.revisions {
+        all.insert(*digest, opened.clone());
+    }
+    let history = loop {
+        let h = verify(
+            &index.bootstrap,
+            index.bootstrap_digest,
+            &all,
+            &BranchSelector::None,
+        );
+        // The service takes a revision only from a contributor.
+        let refused: Vec<Digest> = h
+            .nodes
+            .iter()
+            .filter(|n| n.number > 0 && n.signer_caps & caps::CONTRIBUTE == 0)
+            .map(|n| n.digest)
+            .filter(|d| found.revisions.contains_key(d))
+            .collect();
+        if refused.is_empty() {
+            break h;
+        }
+        for d in refused {
+            tracing::warn!("a stored revision has a signer without a grant");
+            all.remove(&d);
+            found.revisions.remove(&d);
+        }
+    };
+    for r in &history.rejected {
+        tracing::warn!("a stored revision does not verify: {}", r.reason);
+    }
+    let ends: Vec<Vec<Digest>> = history
+        .branches
+        .iter()
+        .filter(|b| !b.abandoned)
+        .filter_map(|b| after_head(&history, b.head_digest, index.accepted_digest))
+        .filter(|p| !p.is_empty())
+        .collect();
+    let mut next = Next {
+        unresolved: history.unresolved_fork,
+        heads: ends.len(),
+        ..Default::default()
+    };
+    if let Some(first) = ends.first() {
+        let shared = (0..first.len())
+            .take_while(|&i| ends.iter().all(|p| p.get(i) == first.get(i)))
+            .count();
+        next.path = first[..shared].to_vec();
+        for p in &ends {
+            next.branches.extend(&p[shared..]);
+        }
+    }
+    // An old branch stays in storage for ever; only news are worth a line.
+    let taken: BTreeSet<Digest> = history.nodes.iter().map(|n| n.digest).collect();
+    for (digest, (opened, _, _)) in &found.revisions {
+        if !taken.contains(digest) && !all.contains_key(&opened.revision.predecessor) {
+            tracing::warn!(
+                "storage holds a revision {} that does not follow the history",
+                opened.revision.number
+            );
+        }
+    }
+    Ok(next)
+}
+
+/// The revisions after `from` up to the head `to`, or none when that branch
+/// does not go through `from`.
+fn after_head(history: &History, to: Digest, from: Digest) -> Option<Vec<Digest>> {
+    let mut at = history.nodes.iter().position(|n| n.digest == to)?;
+    let mut out = Vec::new();
+    while history.nodes[at].digest != from {
+        out.push(history.nodes[at].digest);
+        at = history.nodes[at].parent?;
+    }
+    out.reverse();
+    Some(out)
+}
+
+/// A manifest of the revision that neither the database nor storage has.
+async fn lacking(
+    state: &AppState,
+    vault: Id,
+    opened: &OpenedRevision,
+    found: &Found,
+) -> Res<Option<Digest>> {
+    let mut unknown = opened.revision.manifest_digests.clone();
+    unknown.retain(|d| !found.manifests.contains_key(d));
+    let kept: Vec<Vec<u8>> =
+        sqlx::query_scalar("SELECT digest FROM manifests WHERE vault_id = $1 AND digest = ANY($2)")
+            .bind(vault.0.as_slice())
+            .bind(crate::export::digest_list(&unknown))
+            .fetch_all(&state.db)
+            .await
+            .map_err(e)?;
+    Ok(unknown
+        .into_iter()
+        .find(|d| !kept.iter().any(|k| k.as_slice() == d.0.as_slice())))
+}
+
+/// Notes why a vault takes no change, with the branches of its fork, or that
+/// it is in order.
+async fn keep_hold(
+    state: &AppState,
+    vault: Id,
+    found: &Found,
+    hold: Option<(&str, String)>,
+    branches: &BTreeSet<Digest>,
+    unresolved: bool,
+) -> Res<()> {
+    let mut tx = state.db.begin().await.map_err(e)?;
+    let Some((kind, reason)) = hold else {
+        // Of more than two branches, some can still wait after the first
+        // choice of the owner. They no longer follow the head.
+        if !unresolved {
+            for sql in [
+                "DELETE FROM fork_revisions WHERE vault_id = $1",
+                "DELETE FROM vault_holds WHERE vault_id = $1",
+            ] {
+                sqlx::query(sql)
+                    .bind(vault.0.as_slice())
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(e)?;
+            }
+        }
+        return tx.commit().await.map_err(e);
+    };
+    tracing::error!("vault {vault} takes no change: {reason}");
+    sqlx::query("DELETE FROM fork_revisions WHERE vault_id = $1")
+        .bind(vault.0.as_slice())
+        .execute(&mut *tx)
+        .await
+        .map_err(e)?;
+    for digest in branches {
+        let (opened, bytes, key) = &found.revisions[digest];
+        if lacking(state, vault, opened, found).await?.is_none() {
+            adopt_manifests(state, &mut tx, vault, opened, found).await?;
+        }
+        sqlx::query(
+            "INSERT INTO fork_revisions (vault_id, digest, number, predecessor, record_key, bytes) \
+             VALUES ($1, $2, $3, $4, $5, $6)",
+        )
+        .bind(vault.0.as_slice())
+        .bind(digest.0.as_slice())
+        .bind(opened.revision.number as i64)
+        .bind(opened.revision.predecessor.0.as_slice())
+        .bind(key)
+        .bind(bytes)
+        .execute(&mut *tx)
+        .await
+        .map_err(e)?;
+    }
+    sqlx::query(
+        "INSERT INTO vault_holds (vault_id, kind, reason) VALUES ($1, $2, $3) \
+         ON CONFLICT (vault_id) DO UPDATE SET kind = excluded.kind, reason = excluded.reason",
+    )
+    .bind(vault.0.as_slice())
+    .bind(kind)
+    .bind(reason)
+    .execute(&mut *tx)
+    .await
+    .map_err(e)?;
+    tx.commit().await.map_err(e)
+}
+
+/// Takes in a vault that only storage knows, for an account that the operator
+/// names. The service must be stopped.
+pub async fn adopt_vault(state: &AppState, vault: Id, account: &str) -> Res<u64> {
+    let known: bool =
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM vaults WHERE vault_id = $1)")
+            .bind(vault.0.as_slice())
+            .fetch_one(&state.db)
+            .await
+            .map_err(e)?;
+    if known {
+        return Err(format!("the database knows the vault {vault} already"));
+    }
+    let key = layout::bootstrap_key(&vault);
+    let mut bytes = None;
+    for root in &state.roots {
+        let read = root.read(&key, MAX_RECORD_BYTES as u64).await;
+        bytes = read.map_err(|x| format!("target {}: {x}", root.target_id()))?;
+        if bytes.is_some() {
+            break;
+        }
+    }
+    let bytes = bytes.ok_or_else(|| format!("no recovery root holds a vault {vault}"))?;
+    let (bootstrap, digest) = Bootstrap::open(&bytes).map_err(|x| x.message)?;
+    if bootstrap.vault_id != vault {
+        return Err(format!("the record {key} is of another vault"));
+    }
+    let mut found = Found::default();
+    for root in &state.roots {
+        for key in list(root.as_ref(), &layout::records_prefix(&vault)).await? {
+            look(root.as_ref(), vault, key, &mut found).await?;
+        }
+    }
+    // Everything is looked at before the database changes.
+    let index = VaultIndex::new(account.into(), bootstrap, digest);
+    let next = follow(state, &index, &mut found).await?;
+    if !next.branches.is_empty() {
+        return Err(format!(
+            "the history of the vault {vault} forks after revision {}; the owner must resolve the fork first",
+            next.path.len()
+        ));
+    }
+    if next.path.is_empty() {
+        return Err(format!(
+            "storage holds no whole revision of the vault {vault}"
+        ));
+    }
+    for d in &next.path {
+        let opened = &found.revisions[d].0;
+        if let Some(m) = lacking(state, vault, opened, &found).await? {
+            return Err(format!(
+                "revision {} names manifest {}, which no recovery root holds",
+                opened.revision.number,
+                m.short()
+            ));
+        }
+    }
+    sqlx::query(
+        "INSERT INTO vaults (vault_id, account, create_operation, bootstrap, bootstrap_digest) \
+         VALUES ($1, $2, $3, $4, $5)",
+    )
+    .bind(vault.0.as_slice())
+    .bind(account)
+    .bind(Id::random().0.as_slice())
+    .bind(&bytes[..])
+    .bind(digest.0.as_slice())
+    .execute(&state.db)
+    .await
+    .map_err(e)?;
+    // From here on a repeat is the usual start: it takes in what is left.
+    let adopted = one_vault(state, vault).await?;
+    crate::export::reconcile(state).await?;
     Ok(adopted)
 }
 
@@ -217,40 +495,46 @@ async fn look(root: &dyn StorageAdapter, vault: Id, key: String, found: &mut Fou
     Ok(())
 }
 
-/// Records a revision as accepted, with its manifests and receipts. The
-/// usual reconciliation then checks it in every root, exports it where it
-/// is missing and makes it visible.
-async fn adopt(
+/// Records the manifests of a revision, with their receipts.
+async fn adopt_manifests(
     state: &AppState,
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     vault: Id,
     opened: &OpenedRevision,
-    bytes: &[u8],
-    key: &str,
     found: &Found,
 ) -> Res<()> {
-    let rev = &opened.revision;
-    let mut tx = state.db.begin().await.map_err(e)?;
-    for d in &rev.manifest_digests {
+    for d in &opened.revision.manifest_digests {
         let stored: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM manifests WHERE vault_id = $1 AND digest = $2",
         )
         .bind(vault.0.as_slice())
         .bind(d.0.as_slice())
-        .fetch_one(&mut *tx)
+        .fetch_one(&mut **tx)
         .await
         .map_err(e)?;
         if stored > 0 {
             continue;
         }
-        let (m, size, mkey) = found.manifests.get(d).ok_or_else(|| {
-            format!(
-                "revision {} names manifest {}, which no recovery root holds",
-                rev.number,
-                d.short()
-            )
-        })?;
-        adopt_manifest(state, &mut tx, vault, m, *size, mkey).await?;
+        let (m, size, key) = found
+            .manifests
+            .get(d)
+            .ok_or_else(|| format!("manifest {} is not in storage", d.short()))?;
+        adopt_manifest(state, tx, vault, m, *size, key).await?;
     }
+    Ok(())
+}
+
+/// Records a stored revision as accepted. The usual reconciliation then
+/// checks it in every root, exports it where it is missing and makes it
+/// visible.
+pub(crate) async fn accept(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    vault: Id,
+    opened: &OpenedRevision,
+    bytes: &[u8],
+    key: &str,
+) -> Res<()> {
+    let rev = &opened.revision;
     let operation = rev
         .operation_ids
         .first()
@@ -268,16 +552,16 @@ async fn adopt(
     .bind(rev.reservation_id.0.as_slice())
     .bind(key)
     .bind(rev.signer_device.0.as_slice())
-    .execute(&mut *tx)
+    .execute(&mut **tx)
     .await
     .map_err(e)?;
     sqlx::query("INSERT INTO export_jobs (vault_id, number) VALUES ($1, $2)")
         .bind(vault.0.as_slice())
         .bind(rev.number as i64)
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await
         .map_err(e)?;
-    tx.commit().await.map_err(e)
+    Ok(())
 }
 
 async fn adopt_manifest(
@@ -516,8 +800,8 @@ async fn adopt_sidecars(state: &AppState, vault: Id, index: &VaultIndex) -> Res<
             continue;
         }
         sqlx::query(
-            "INSERT INTO sidecars (vault_id, digest, source_version, record_key, signer_device, signer_key, role) \
-             SELECT $1, $2, $3, $4, $5, $6, $8 WHERE EXISTS (SELECT 1 FROM manifests \
+            "INSERT INTO sidecars (vault_id, digest, source_version, record_key, signer_device, signer_key, role, length) \
+             SELECT $1, $2, $3, $4, $5, $6, $8, $9 WHERE EXISTS (SELECT 1 FROM manifests \
                WHERE vault_id = $1 AND version_id = $3 AND digest = $7) ON CONFLICT DO NOTHING",
         )
         .bind(vault.0.as_slice())
@@ -528,6 +812,7 @@ async fn adopt_sidecars(state: &AppState, vault: Id, index: &VaultIndex) -> Res<
         .bind(s.signer_key.as_slice())
         .bind(s.sidecar.source_manifest.0.as_slice())
         .bind(&s.sidecar.role)
+        .bind(bytes.len() as i64)
         .execute(&state.db)
         .await
         .map_err(e)?;
@@ -535,21 +820,34 @@ async fn adopt_sidecars(state: &AppState, vault: Id, index: &VaultIndex) -> Res<
     Ok(())
 }
 
-/// PostgreSQL starts a new timeline when it is restored to a point in time.
-async fn new_timeline(state: &AppState) -> Res<bool> {
-    // Without the right to read it, storage alone tells.
+/// Whether this is the first start after the database was restored.
+pub(crate) async fn just_restored(state: &AppState) -> Res<bool> {
+    let timelines = timelines(state).await?;
+    Ok(timelines.is_some_and(|(before, now)| before.is_some_and(|b| b != now)))
+}
+
+/// The timeline of the last start and the present one. Without the right to
+/// read it, storage alone tells of a restore.
+async fn timelines(state: &AppState) -> Res<Option<(Option<String>, String)>> {
     let Ok(now) =
         sqlx::query_scalar::<_, String>("SELECT timeline_id::text FROM pg_control_checkpoint()")
             .fetch_one(&state.db)
             .await
     else {
+        return Ok(None);
+    };
+    let before = sqlx::query_scalar("SELECT value FROM service_state WHERE name = 'timeline'")
+        .fetch_optional(&state.db)
+        .await
+        .map_err(e)?;
+    Ok(Some((before, now)))
+}
+
+/// PostgreSQL starts a new timeline when it is restored to a point in time.
+async fn new_timeline(state: &AppState) -> Res<bool> {
+    let Some((before, now)) = timelines(state).await? else {
         return Ok(false);
     };
-    let before: Option<String> =
-        sqlx::query_scalar("SELECT value FROM service_state WHERE name = 'timeline'")
-            .fetch_optional(&state.db)
-            .await
-            .map_err(e)?;
     sqlx::query(
         "INSERT INTO service_state (name, value) VALUES ('timeline', $1) \
          ON CONFLICT (name) DO UPDATE SET value = excluded.value",
@@ -578,6 +876,15 @@ async fn fence(state: &AppState) -> Res<()> {
             .await
             .map_err(e)?;
     }
+    // The check that follows tells what was deleted after the backup from a
+    // loss as well as it can.
+    sqlx::query(
+        "INSERT INTO service_state (name, value) VALUES ('restored', now()::text) \
+         ON CONFLICT (name) DO UPDATE SET value = excluded.value",
+    )
+    .execute(&state.db)
+    .await
+    .map_err(e)?;
     sqlx::query("UPDATE reservations SET state = 'released' WHERE state = 'active'")
         .execute(&state.db)
         .await

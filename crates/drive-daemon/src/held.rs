@@ -46,8 +46,8 @@ impl Era {
     }
 }
 
-const LOCKED: &str = "the device is locked";
-const AWAY: &str = "the service is not reachable; try again";
+pub(crate) const LOCKED: &str = "the device is locked";
+pub(crate) const AWAY: &str = "the service is not reachable; try again";
 
 /// The service refused the account session, not the device.
 pub(crate) fn unauthorized(e: &ArchiveError) -> bool {

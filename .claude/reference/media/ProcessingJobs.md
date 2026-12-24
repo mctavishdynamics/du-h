@@ -19,6 +19,8 @@ snapshotCompaction: An owner device with full scope; meanwhile signed deltas rem
 
 - After a version is committed, the uploading client creates a job for each derivative and index fragment that it could not make itself, so the work survives the uploading client closing.
 - A job has a stable key built from the input version, the recipe and the output role, never from a plaintext hash. Creating it twice gives one job.
+- A job that failed can be asked for again after an hour, so that a full disk or a decoder that was repaired since does not cost the preview for ever.
+- Stored derivatives count in the quota of the vault.
 - Job details are encrypted and signed by the creating device. An executor decrypts them, checks that the signer was authorized, that the input version is committed or pending as stated, and that the job is in its own scope, before it takes the lease.
 - Executors download only the encrypted ranges they need and decode under [DecoderIsolation](./DecoderIsolation.md#decoder-isolation).
 - The service offers waiting jobs in pages, and finished jobs never take the place of waiting ones, so every executor reaches every job that it may do.

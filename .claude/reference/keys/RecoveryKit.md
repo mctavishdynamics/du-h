@@ -7,13 +7,13 @@ The recovery key file, one portable versioned bundle that, with read access to t
 ## Contents
 
 ```
-header: Readable text that says what the file is, so that a person recognises it years later. It names the product, says that this is the recovery key of one vault, gives the vault identifier, the creation date and the kit format version, and says that whoever holds it and the archive can read every file, and that without it and without an enrolled device the files cannot be recovered by anyone, operator and support included.
+header: Readable text that says what the file is, so that a person recognises it years later. It names the product, says that this is the recovery key of one vault, gives the vault identifier, the creation date and the kit format version, and says that whoever holds it and the archive can read every file, and that without it and without an enrolled device the files cannot be recovered by anyone, operator and support included. It lists the location hints, also when a passphrase protects the key block, because they open nothing without credentials, and it shows a restore command for the first of them.
 recoveryIdentity: The private identity of the recovery recipient of [KeyRoles](./KeyRoles.md#key-roles).
 trustAnchor: The public owner signing key of the vault at creation, which authenticates every later signer.
 vaultId: The vault identifier.
 recoveryEpoch: The recovery epoch that this kit opens.
 formats: Identifiers of the kit format and the archive formats it was made for.
-locationHints: Optional storage endpoints, buckets and prefixes. Never credentials. Hints can become stale; the reader also accepts explicit roots.
+locationHints: Where the archive is: for each storage target the bucket and prefix with endpoint and region, or a folder. Never the address of the service, which may be gone, and never credentials. Hints can become stale; the reader also accepts explicit roots.
 bootstrap: The bootstrap record of the vault, which holds no secret, so that the loss of that one small object does not cost the vault. Kits made before it was added stay valid, and older readers ignore it.
 checksum: A checksum over the key block, so that a damaged or mistyped kit fails with a clear message.
 ```

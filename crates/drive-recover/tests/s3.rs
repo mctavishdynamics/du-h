@@ -292,3 +292,87 @@ fn a_missing_credential_file_shows_what_to_write() {
     assert!(said.contains("aws_access_key_id = "), "{said}");
     assert!(said.contains(work.join("none").to_str().unwrap()), "{said}");
 }
+
+/// Every answer of a storage takes a while. Many small records are read at
+/// the same time, and the findings are those of a copy on the disk.
+#[test]
+fn a_slow_storage_does_not_make_a_thousand_records_slow() {
+    let work = scratch("slow");
+    let root = work.join("root");
+    copy(&fixtures().join("archives/history/store"), &root);
+    let vault = fs::read_dir(root.join("archive/records")).unwrap();
+    let records = vault.flatten().next().unwrap().path();
+    let mut files: Vec<_> = fs::read_dir(&records).unwrap().flatten().collect();
+    files.sort_by_key(|f| f.path());
+    for i in files.len()..1000 {
+        let mut b = fs::read(files[i % files.len()].path()).unwrap();
+        if i % 50 == 0 {
+            // Some are damaged, each in its own way.
+            let at = b.len() - 1 - i / 50;
+            b[at] ^= 1;
+        }
+        fs::write(records.join(format!("{i:032x}")), b).unwrap();
+    }
+    let plan: Plan = Arc::new(|_, _| {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        None
+    });
+    let server = Server::start(root.clone(), plan);
+    let started = std::time::Instant::now();
+    let remote = read(&work, &server, &["inspect"]);
+    let took = started.elapsed();
+    let local = Command::new(env!("CARGO_BIN_EXE_drive-recover"))
+        .args(["inspect", "--key-file", KIT, "--source"])
+        .arg(&root)
+        .current_dir(fixtures())
+        .output()
+        .unwrap();
+    assert_eq!(remote.status.code(), local.status.code());
+    let of = |o: &Output, name: &str| String::from_utf8_lossy(&o.stdout).replace(name, "ROOT");
+    let local = of(&local, root.to_str().unwrap());
+    assert_eq!(of(&remote, "s3://vault"), local);
+    assert!(local.matches("is damaged").count() > 5, "{local}");
+    // One after another they take 20 seconds.
+    assert!(took.as_secs_f32() < 3.0, "1,000 records took {took:?}");
+}
+
+#[test]
+fn a_restore_reads_up_to_four_segments_ahead() {
+    let work = scratch("ahead");
+    let now = Arc::new(Mutex::new((0usize, 0usize)));
+    let seen = now.clone();
+    let plan: Plan = Arc::new(move |key, _| {
+        if key.starts_with("archive/objects") {
+            {
+                let mut n = seen.lock().unwrap();
+                n.0 += 1;
+                n.1 = n.1.max(n.0);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            seen.lock().unwrap().0 -= 1;
+        }
+        None
+    });
+    let server = Server::start(fixtures().join("archives/history/store"), plan);
+    let out = work.join("out");
+    let o = read(
+        &work,
+        &server,
+        &["restore", "--output", out.to_str().unwrap()],
+    );
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o));
+    let most = now.lock().unwrap().1;
+    assert!((2..=4).contains(&most), "{most} reads at a time");
+}
+
+fn copy(from: &Path, to: &Path) {
+    fs::create_dir_all(to).unwrap();
+    for e in fs::read_dir(from).unwrap().flatten() {
+        let to = to.join(e.file_name());
+        if e.file_type().unwrap().is_dir() {
+            copy(&e.path(), &to);
+        } else {
+            fs::copy(e.path(), to).unwrap();
+        }
+    }
+}

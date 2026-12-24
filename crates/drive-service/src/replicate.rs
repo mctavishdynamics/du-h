@@ -19,7 +19,7 @@ use drive_protocol as wire;
 use sqlx::Row;
 
 use crate::problem::{Problem, Result};
-use crate::storage::{verify_read_back, StorageAdapter};
+use crate::storage::{verify_read_back, StorageAdapter, StorageError};
 use crate::vaults::{authorize, index_of};
 use crate::{fault, parse_id, path_and_query, AppState, SharedState};
 
@@ -33,6 +33,27 @@ pub(crate) struct Item {
     /// Known for objects; a record is checked by its digest alone.
     pub length: Option<u64>,
     pub digest: Digest,
+}
+
+/// Why an item was not copied.
+pub(crate) enum Failed {
+    /// Every target answered, and none has the right bytes.
+    Missing(String),
+    Other(String),
+}
+
+impl From<String> for Failed {
+    fn from(why: String) -> Self {
+        Failed::Other(why)
+    }
+}
+
+impl Failed {
+    fn why(self) -> String {
+        match self {
+            Failed::Missing(why) | Failed::Other(why) => why,
+        }
+    }
 }
 
 /// The items that revision `number` of `vault` adds to a root, in the order
@@ -152,9 +173,10 @@ pub(crate) async fn read_source(
     state: &AppState,
     except: &str,
     item: &Item,
-) -> std::result::Result<Bytes, String> {
+) -> std::result::Result<Bytes, Failed> {
     let limit = item.length.unwrap_or(RECORD_LIMIT);
     let mut last = format!("no target holds {}", item.key);
+    let mut away = false;
     for t in &state.targets {
         if t.target_id() == except {
             continue;
@@ -168,12 +190,16 @@ pub(crate) async fn read_source(
             }
             Ok(Some(_)) => last = format!("target {}: {} is damaged", t.target_id(), item.key),
             Ok(None) => last = format!("target {}: {} is missing", t.target_id(), item.key),
-            Err(e) => last = format!("target {}: {e}", t.target_id()),
+            Err(e) => {
+                away |= matches!(e, StorageError::Failed(_));
+                last = format!("target {}: {e}", t.target_id());
+            }
         }
     }
     match from_database(state, item).await? {
         Some(b) => Ok(b),
-        None => Err(last),
+        None if away => Err(Failed::Other(last)),
+        None => Err(Failed::Missing(last)),
     }
 }
 
@@ -206,7 +232,7 @@ async fn copy_item(
     target: &dyn StorageAdapter,
     vault: Id,
     item: &Item,
-) -> std::result::Result<(), String> {
+) -> std::result::Result<(), Failed> {
     state.round("replicate");
     fault::panic_once("panic-in-replication");
     let tid = target.target_id();
@@ -220,7 +246,7 @@ async fn copy_item(
                 .await
                 .map_err(|e| e.to_string())? =>
         {
-            return record(state, tid, vault, &item.key, l, &item.digest).await;
+            return Ok(record(state, tid, vault, &item.key, l, &item.digest).await?);
         }
         _ => match read_source(state, tid, item).await {
             Ok(b) => b,
@@ -238,9 +264,9 @@ async fn copy_item(
         .await
         .map_err(|e| e.to_string())?
     {
-        return Err(format!("target {tid}: {} did not read back", item.key));
+        return Err(format!("target {tid}: {} did not read back", item.key).into());
     }
-    record(
+    let recorded = record(
         state,
         tid,
         vault,
@@ -248,7 +274,82 @@ async fn copy_item(
         bytes.len() as u64,
         &item.digest,
     )
+    .await;
+    Ok(recorded?)
+}
+
+/// Copies what later revisions need while an earlier one waits for an object
+/// that no target has. Their records stay behind, since a record promises the
+/// history before it: coverage does not move. What is missing everywhere is
+/// noted, for the alert and for the plan that can explain it.
+async fn copy_ahead(
+    state: &AppState,
+    target: &dyn StorageAdapter,
+    vault: Id,
+) -> std::result::Result<(), String> {
+    let tid = target.target_id();
+    let rows = sqlx::query(
+        "SELECT i.key, i.length, i.digest FROM ( \
+           SELECT $3 || encode(c.object_id, 'hex') AS key, c.length, c.digest, 0 AS part, c.verified_at AS at \
+             FROM manifests m JOIN receipts c ON c.session_id = m.session_id \
+             WHERE m.vault_id = $1 AND m.visible \
+           UNION ALL SELECT record_key, NULL, digest, 1, NULL FROM manifests \
+             WHERE vault_id = $1 AND visible) i \
+         WHERE NOT EXISTS (SELECT 1 FROM replicas r WHERE r.target_id = $2 AND r.key = i.key) \
+           AND NOT EXISTS (SELECT 1 FROM deletion_log d WHERE d.key = i.key \
+             AND d.result IN ('deleted', 'absent')) \
+         ORDER BY i.part, i.at",
+    )
+    .bind(vault.0.as_slice())
+    .bind(tid)
+    .bind(format!("{}{}/", layout::OBJECTS_PREFIX, vault.hex()))
+    .fetch_all(&state.db)
     .await
+    .map_err(|e| e.to_string())?;
+    let mut missing: Vec<String> = Vec::new();
+    for r in rows {
+        let item = Item {
+            key: r.get(0),
+            length: r.get::<Option<i64>, _>(1).map(|l| l as u64),
+            digest: Digest::from_slice(&r.get::<Vec<u8>, _>(2)).map_err(|e| e.message)?,
+        };
+        match copy_item(state, target, vault, &item).await {
+            Ok(()) => {}
+            Err(Failed::Missing(_)) => missing.push(item.key),
+            Err(Failed::Other(why)) => return Err(why),
+        }
+    }
+    note_missing(state, vault, tid, &missing).await
+}
+
+/// Keeps which objects of a vault a target lacks for good.
+async fn note_missing(
+    state: &AppState,
+    vault: Id,
+    target: &str,
+    keys: &[String],
+) -> std::result::Result<(), String> {
+    let mut tx = state.db.begin().await.map_err(|e| e.to_string())?;
+    sqlx::query(
+        "DELETE FROM missing_objects WHERE vault_id = $1 AND target_id = $2 AND key <> ALL($3)",
+    )
+    .bind(vault.0.as_slice())
+    .bind(target)
+    .bind(keys)
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| e.to_string())?;
+    sqlx::query(
+        "INSERT INTO missing_objects (vault_id, target_id, key) \
+         SELECT $1, $2, unnest($3::text[]) ON CONFLICT DO NOTHING",
+    )
+    .bind(vault.0.as_slice())
+    .bind(target)
+    .bind(keys)
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| e.to_string())?;
+    tx.commit().await.map_err(|e| e.to_string())
 }
 
 /// Advances one vault on one target as far as visible history goes.
@@ -300,7 +401,14 @@ async fn advance(
                 return Ok(());
             }
             for item in items_of(state, vault, next).await? {
-                copy_item(state, target.as_ref(), vault, &item).await?;
+                match copy_item(state, target.as_ref(), vault, &item).await {
+                    Ok(()) => {}
+                    Err(Failed::Other(why)) => return Err(why),
+                    Err(Failed::Missing(why)) => {
+                        copy_ahead(state, target.as_ref(), vault).await?;
+                        return Err(why);
+                    }
+                }
             }
             fault::point("before-coverage");
             // The lease epoch fences a stale replicator.
@@ -327,6 +435,7 @@ async fn advance(
     .await;
     match &result {
         Ok(()) => {
+            note_missing(state, vault, &tid, &[]).await?;
             sqlx::query(
                 "UPDATE replica_progress SET lease_until = NULL \
                  WHERE vault_id = $1 AND target_id = $2 AND lease_epoch = $3",
@@ -380,9 +489,57 @@ async fn copy_extra(
             length: Some(bytes.len() as u64),
             digest,
         };
-        copy_item(state, target.as_ref(), vault, &item).await?;
+        copy_item(state, target.as_ref(), vault, &item)
+            .await
+            .map_err(Failed::why)?;
     }
     Ok(())
+}
+
+/// Copies what follows no revision, with a growing pause after a failure.
+async fn copy_beside(
+    state: &AppState,
+    vault: Id,
+    target: &Arc<dyn StorageAdapter>,
+) -> std::result::Result<(), String> {
+    let tid = target.target_id();
+    let row = sqlx::query(
+        "SELECT extra_error, coalesce(extra_after > now(), false) FROM replica_progress \
+         WHERE vault_id = $1 AND target_id = $2",
+    )
+    .bind(vault.0.as_slice())
+    .bind(tid)
+    .fetch_optional(&state.db)
+    .await
+    .map_err(|e| e.to_string())?;
+    let (before, pause): (Option<String>, bool) =
+        row.map_or((None, false), |r| (r.get(0), r.get(1)));
+    if pause {
+        return Ok(());
+    }
+    let records = copy_extra(state, vault, target).await;
+    let result = records.and(copy_derivatives(state, vault, target).await);
+    let error = result.as_ref().err();
+    if error.is_none() && before.is_none() {
+        return Ok(());
+    }
+    if let Some(e) = error.filter(|e| Some(*e) != before.as_ref()) {
+        tracing::warn!("copies of previews and snapshots to {tid}: {e}");
+    }
+    sqlx::query(
+        "UPDATE replica_progress SET extra_error = $3, \
+         extra_attempts = CASE WHEN $3::text IS NULL THEN 0 ELSE extra_attempts + 1 END, \
+         extra_after = CASE WHEN $3::text IS NOT NULL THEN \
+           now() + make_interval(secs => least(300, power(2, least(extra_attempts + 1, 9)))) END \
+         WHERE vault_id = $1 AND target_id = $2",
+    )
+    .bind(vault.0.as_slice())
+    .bind(tid)
+    .bind(error)
+    .execute(&state.db)
+    .await
+    .map_err(|e| e.to_string())?;
+    result
 }
 
 /// Copies the derivatives that a target lacks. They follow no revision.
@@ -418,7 +575,7 @@ async fn copy_derivatives(
         if still == 0 {
             forget(state, target.as_ref(), &item.key).await?;
         } else if let Err(e) = copied {
-            first_error.get_or_insert(e);
+            first_error.get_or_insert(e.why());
         }
     }
     first_error.map_or(Ok(()), Err)
@@ -456,10 +613,7 @@ pub async fn run_once(state: &AppState) -> std::result::Result<(), String> {
             if let Err(e) = advance(state, vault, target).await {
                 first_error.get_or_insert(e);
             }
-            if let Err(e) = copy_extra(state, vault, target).await {
-                first_error.get_or_insert(e);
-            }
-            if let Err(e) = copy_derivatives(state, vault, target).await {
+            if let Err(e) = copy_beside(state, vault, target).await {
                 first_error.get_or_insert(e);
             }
         }
@@ -472,7 +626,7 @@ pub async fn run_once(state: &AppState) -> std::result::Result<(), String> {
 
 /// A lease of a process that died is free again.
 pub async fn reconcile(state: &AppState) -> std::result::Result<(), String> {
-    sqlx::query("UPDATE replica_progress SET lease_until = NULL")
+    sqlx::query("UPDATE replica_progress SET lease_until = NULL, extra_after = NULL")
         .execute(&state.db)
         .await
         .map_err(|e| e.to_string())?;
@@ -524,7 +678,9 @@ pub async fn coverage_of(state: &AppState, vault: Id) -> Result<wire::Coverage> 
         let tid = t.target_id();
         let row = sqlx::query(
             "SELECT covered, last_error, confirmed_number, confirmed_digest, \
-             extract(epoch from confirmed_at)::bigint, confirmed_device, confirmed_sampled \
+             extract(epoch from confirmed_at)::bigint, confirmed_device, confirmed_sampled, \
+             extra_error, (SELECT count(*) FROM missing_objects m \
+               WHERE m.vault_id = $1 AND m.target_id = $2) \
              FROM replica_progress WHERE vault_id = $1 AND target_id = $2",
         )
         .bind(vault.0.as_slice())
@@ -567,7 +723,10 @@ pub async fn coverage_of(state: &AppState, vault: Id) -> Result<wire::Coverage> 
         let seen = sqlx::query(
             "SELECT extract(epoch FROM h.failing_since)::bigint, \
                extract(epoch FROM c.finished_at)::bigint, coalesce(c.checked, 0), \
-               coalesce(c.copied, 0), coalesce(c.repaired, 0), coalesce(c.lost, 0), coalesce(c.unreadable, 0) \
+               coalesce(c.copied, 0), coalesce(c.repaired, 0), coalesce(c.lost, 0), coalesce(c.unreadable, 0), \
+               h.total_bytes, h.free_bytes, \
+               (SELECT count(*) FROM unexplained_objects u WHERE NOT EXISTS (SELECT 1 FROM deletion_log d \
+                 WHERE d.key = u.key AND d.result IN ('deleted', 'absent'))) \
              FROM (SELECT 1) one LEFT JOIN target_health h ON h.target_id = $1 \
              LEFT JOIN target_checks c ON c.target_id = $1",
         )
@@ -585,7 +744,16 @@ pub async fn coverage_of(state: &AppState, vault: Id) -> Result<wire::Coverage> 
             pending_bytes: pending_bytes as u64,
             provisional: confirmed.as_ref().is_none_or(|c| c.number < covered as u64),
             confirmed,
-            last_error: row.and_then(|r| r.get(1)),
+            last_error: row.as_ref().and_then(|r| r.get(1)),
+            extra_error: row.as_ref().and_then(|r| r.get(7)),
+            missing: row.as_ref().map_or(0, |r| r.get::<i64, _>(8)) as u64,
+            space: seen
+                .get::<Option<i64>, _>(7)
+                .zip(seen.get::<Option<i64>, _>(8))
+                .map(|(total, free)| wire::Space {
+                    total_bytes: total as u64,
+                    free_bytes: free as u64,
+                }),
             failing_since: seen.get::<Option<i64>, _>(0).map(|s| s as u64),
             check: seen.get::<Option<i64>, _>(1).map(|at| wire::TargetCheck {
                 at: at as u64,
@@ -594,6 +762,7 @@ pub async fn coverage_of(state: &AppState, vault: Id) -> Result<wire::Coverage> 
                 repaired: seen.get::<i64, _>(4) as u64,
                 lost: seen.get::<i64, _>(5) as u64,
                 unreadable: seen.get::<i64, _>(6) as u64,
+                unexplained: seen.get::<i64, _>(9) as u64,
             }),
         });
     }
@@ -602,6 +771,7 @@ pub async fn coverage_of(state: &AppState, vault: Id) -> Result<wire::Coverage> 
         head: head as u64,
         targets,
         usage: Some(crate::transfer::usage_of(state, &mut db, vault).await?),
+        database_backup: Some(crate::health::database_backup(&mut db).await?),
     })
 }
 

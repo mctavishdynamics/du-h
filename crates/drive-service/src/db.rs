@@ -438,6 +438,71 @@ ALTER TABLE extra_records DROP CONSTRAINT extra_records_kind_check;
 ALTER TABLE extra_records ADD CONSTRAINT extra_records_kind_check
     CHECK (kind IN ('snapshot', 'checkpoint', 'envelope'));
 "#,
+    // 8: the disk of each target and of the backups; which objects a copy
+    // lacks and no target can give; problems with the copies of previews and
+    // snapshots; objects that were missing everywhere after a restore of the
+    // database; vaults that take no change until a fork is resolved or storage
+    // is whole, with the branches of a fork; the size of previews, which counts
+    // in the quota; and a field that no client ever filled.
+    r#"
+ALTER TABLE target_health ADD COLUMN total_bytes BIGINT;
+ALTER TABLE target_health ADD COLUMN free_bytes BIGINT;
+ALTER TABLE backup_state ADD COLUMN IF NOT EXISTS total_bytes BIGINT;
+ALTER TABLE backup_state ADD COLUMN IF NOT EXISTS free_bytes BIGINT;
+ALTER TABLE replica_progress ADD COLUMN extra_error TEXT;
+ALTER TABLE replica_progress ADD COLUMN extra_attempts INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE replica_progress ADD COLUMN extra_after TIMESTAMPTZ;
+CREATE TABLE missing_objects (
+    vault_id BYTEA NOT NULL REFERENCES vaults(vault_id),
+    target_id TEXT NOT NULL,
+    key TEXT NOT NULL,
+    PRIMARY KEY (target_id, key)
+);
+CREATE TABLE unexplained_objects (
+    key TEXT PRIMARY KEY,
+    vault_id BYTEA NOT NULL REFERENCES vaults(vault_id),
+    noted_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE TABLE vault_holds (
+    vault_id BYTEA PRIMARY KEY REFERENCES vaults(vault_id),
+    kind TEXT NOT NULL CHECK (kind IN ('fork', 'incomplete')),
+    reason TEXT NOT NULL,
+    since TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE TABLE fork_revisions (
+    vault_id BYTEA NOT NULL REFERENCES vaults(vault_id),
+    digest BYTEA NOT NULL,
+    number BIGINT NOT NULL,
+    predecessor BYTEA NOT NULL,
+    record_key TEXT NOT NULL,
+    bytes BYTEA NOT NULL,
+    PRIMARY KEY (vault_id, digest)
+);
+ALTER TABLE reservations ALTER COLUMN expected_versions SET DEFAULT '[]';
+ALTER TABLE sidecars ADD COLUMN length BIGINT;
+CREATE FUNCTION count_sidecars() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE
+    vault BYTEA;
+    change BIGINT := 0;
+BEGIN
+    IF TG_OP <> 'INSERT' THEN
+        vault := OLD.vault_id;
+        change := change - coalesce(OLD.length, 0);
+    END IF;
+    IF TG_OP <> 'DELETE' THEN
+        vault := NEW.vault_id;
+        change := change + coalesce(NEW.length, 0);
+    END IF;
+    IF change <> 0 THEN
+        INSERT INTO vault_usage (vault_id, stored_bytes) VALUES (vault, change)
+            ON CONFLICT (vault_id) DO UPDATE
+                SET stored_bytes = vault_usage.stored_bytes + EXCLUDED.stored_bytes;
+    END IF;
+    RETURN NULL;
+END $$;
+CREATE TRIGGER count_sidecars AFTER INSERT OR UPDATE OR DELETE ON sidecars
+    FOR EACH ROW EXECUTE FUNCTION count_sidecars();
+"#,
 ];
 
 /// Runs at every start: marks what a service without step 2 left unmarked,

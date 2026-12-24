@@ -44,6 +44,11 @@ export anchor VideoPlayback:
         - Buffers are bounded, old media is evicted, and rapid seeks cancel
             obsolete requests.
         - Original playback uses @{SparseReads}.
+        - The loopback address of a desktop serves only programs of the same
+            user of the computer, since others can read the address in the
+            arguments of the player. It closes after 30 minutes without a
+            request, and a connection ends after 10 minutes in which the player
+            takes nothing.
         - The player shows the current quality and whether the source or a proxy
             is playing, and the person can choose the original.
     fallback:

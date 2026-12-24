@@ -138,3 +138,31 @@ impl SearchIndex {
         (hits, total)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_short_list_tells_how_many_matches_there_are() {
+        let entry = |i: usize| Entry {
+            id: Id::random(),
+            path: format!("/photo {i}"),
+            folded_path: format!("/photo {i}"),
+            folded_name: format!("photo {i}"),
+            folder: false,
+            trashed: false,
+        };
+        let index = SearchIndex {
+            coverage: Coverage {
+                indexed: 300,
+                total: 300,
+                revision: 1,
+            },
+            entries: (0..300).map(entry).collect(),
+        };
+        let (hits, found) = index.find("photo", false, 200);
+        assert_eq!((hits.len(), found), (200, 300));
+        assert_eq!(index.find("", false, 200).1, 0);
+    }
+}

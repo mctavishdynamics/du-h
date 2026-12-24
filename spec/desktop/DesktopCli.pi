@@ -9,11 +9,35 @@ export anchor DesktopCli:
         - It talks only to the daemon over @{DaemonIpc}.
         - It queues uploads and downloads, lists and controls jobs, shows
             evidence, and waits for a job to finish when asked, with an exit
-            status that distinguishes complete, failed and canceled.
+            status that distinguishes complete, failed, canceled and blocked. A
+            locked device and a paused job end the wait too, each with a status
+            of its own, unless the person asks to wait through them. On a
+            terminal it shows how far the job is and how fast.
+        - It uploads several files, and folders with all that they hold. The
+            daemon walks a folder: it follows no link, makes the folders that
+            are missing, keeps empty ones, names what it left out and why, and
+            goes on after a restart in the middle.
+        - A file whose name the folder has already becomes a new version, a
+            second file or none only by the choice of the person. A script
+            without a choice gets an error and nothing is queued. A name that
+            comes into the folder later blocks the job.
+        - It lists the versions of a file and the trash, and makes an earlier
+            version the current one again.
+        - It empties the trash in one revision, after it said how many items and
+            how much space that is and the person confirmed.
         - It sets the limits for sending and receiving and the priority of a
             job.
         - It downloads a file or a folder with all that it holds.
-        - Output can be human-readable or JSON lines.
+        - Output can be human-readable or JSON lines. For people, lists are
+            tables with sizes and times, and no name can move the cursor or turn
+            text around: such characters are shown as their codes.
+        - A passphrase is typed without an echo, a new one twice, or comes from
+            a file or from standard input. It is never an argument.
+        - Before it revokes a device it shows its name, rights and last use, and
+            asks; a script must confirm with an option.
+        - An approval says what the device asks for and what it gets. More than
+            to read and contribute is agreed to by a person or named in the
+            command.
         - It takes ended jobs off the list and changes the unlock passphrase.
         - It signs in to the account of a service through the system browser and
             signs out; scripts can name a file with an account session instead.

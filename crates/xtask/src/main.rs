@@ -16,8 +16,12 @@ Usage: cargo xtask <task>
 
   install-desktop   Build the drive for this computer and install it for the
                     current user: the command `drive`, its daemon as a systemd
-                    user service, and the window `drive-desktop`. Run it again
-                    to update.
+                    user service, the window `drive-desktop` and the recovery
+                    readers. Run it again to update.
+
+  install-reader    Install only the recovery readers: `drive-recover`, and
+                    `drive-recover-go` when Go is here. docs/RESTORE.md is the
+                    guide for them.
 
   uninstall-desktop Stop the daemon and remove what install-desktop put in
                     place. Keys and state stay, and it says where.
@@ -55,6 +59,10 @@ fn main() -> ExitCode {
     let result = match args[..] {
         ["install-desktop"] => install_desktop(),
         ["uninstall-desktop"] => uninstall_desktop(),
+        ["install-reader"] => home().and_then(|home| {
+            let programs = build_readers(root())?;
+            install_readers(&programs, &home.join(".local/bin"))
+        }),
         ["test-setup"] => test_setup::setup(root()),
         ["update-images"] => images::update(root()),
         ["deploy", ref rest @ ..] => {
@@ -96,11 +104,52 @@ fn root() -> &'static Path {
         .expect("this crate is two folders below the root")
 }
 
+fn home() -> Result<PathBuf, String> {
+    env::var_os("HOME")
+        .map(PathBuf::from)
+        .filter(|h| h.is_absolute())
+        .ok_or_else(|| "HOME is not set".into())
+}
+
+/// Builds the recovery readers and returns their programs. The Go reader is
+/// the second opinion, so a computer without Go goes without it.
+fn build_readers(root: &Path) -> Result<Vec<PathBuf>, String> {
+    let mut programs = vec![build(root, &["-p", "drive-recover"])?.join("drive-recover")];
+    let go = Command::new("go")
+        .arg("version")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    if go.is_ok_and(|s| s.success()) {
+        let program = root.join("target/release/drive-recover-go");
+        run(Command::new("go")
+            .current_dir(root.join("readers/go"))
+            .env("CGO_ENABLED", "0")
+            .args(["build", "-trimpath", "-o"])
+            .arg(&program)
+            .arg("./cmd/drive-recover-go"))?;
+        programs.push(program);
+    } else {
+        println!("Note: Go is not here, so drive-recover-go is not installed.");
+    }
+    Ok(programs)
+}
+
+fn install_readers(programs: &[PathBuf], bin: &Path) -> Result<(), String> {
+    for program in programs {
+        let name = program.file_name().expect("a program has a name");
+        install(program, &bin.join(name), 0o755)?;
+        println!("Installed {}", bin.join(name).display());
+    }
+    Ok(())
+}
+
 /// Where the parts of the client are for the current user.
 struct Places {
     bin: PathBuf,
     drive: PathBuf,
     window: PathBuf,
+    readers: [PathBuf; 2],
     unit: PathBuf,
     entry: PathBuf,
     icon: PathBuf,
@@ -110,10 +159,7 @@ struct Places {
 
 impl Places {
     fn of_user() -> Result<Self, String> {
-        let home = env::var_os("HOME")
-            .map(PathBuf::from)
-            .filter(|h| h.is_absolute())
-            .ok_or("HOME is not set")?;
+        let home = home()?;
         Ok(Self::below(&home, |name| env::var_os(name)))
     }
 
@@ -129,6 +175,7 @@ impl Places {
         Self {
             drive: bin.join("drive"),
             window: bin.join("drive-desktop"),
+            readers: ["drive-recover", "drive-recover-go"].map(|r| bin.join(r)),
             unit: xdg("XDG_CONFIG_HOME", ".config")
                 .join("systemd/user")
                 .join(SERVICE),
@@ -139,10 +186,12 @@ impl Places {
         }
     }
 
-    fn files(&self) -> [&Path; 5] {
+    fn files(&self) -> [&Path; 7] {
         [
             &self.drive,
             &self.window,
+            &self.readers[0],
+            &self.readers[1],
             &self.unit,
             &self.entry,
             &self.icon,
@@ -150,7 +199,7 @@ impl Places {
     }
 }
 
-/// Stops the daemon and removes the five files. What only this computer
+/// Stops the daemon and removes the installed files. What only this computer
 /// has, its keys above all, stays.
 fn uninstall_desktop() -> Result<(), String> {
     let at = Places::of_user()?;
@@ -183,9 +232,16 @@ fn remove(at: &Places) -> Result<(), String> {
     Ok(())
 }
 
-fn place(root: &Path, at: &Places, drive: &Path, window: &Path) -> Result<(), String> {
+fn place(
+    root: &Path,
+    at: &Places,
+    drive: &Path,
+    window: &Path,
+    readers: &[PathBuf],
+) -> Result<(), String> {
     install(drive, &at.drive, 0o755)?;
     install(window, &at.window, 0o755)?;
+    install_readers(readers, &at.bin)?;
     install(&root.join("deploy").join(SERVICE), &at.unit, 0o644)?;
     install_menu_entry(&root.join("deploy/drive.desktop"), &at.entry, &at.window)?;
     install(&root.join("web/app/public/icon.svg"), &at.icon, 0o644)?;
@@ -202,9 +258,10 @@ fn install_desktop() -> Result<(), String> {
     let desktop = root.join("desktop");
     let drive = build(root, &["-p", "drive-daemon"])?.join("drive");
     let window = build(&desktop, &[])?.join("drive-desktop");
+    let readers = build_readers(root)?;
 
     println!("Installing");
-    place(root, &at, &drive, &window)?;
+    place(root, &at, &drive, &window, &readers)?;
 
     start_daemon()?;
 
@@ -375,7 +432,11 @@ mod desktop_tests {
         fs::write(at.state.join("keystore"), "x").unwrap();
         let program = top.join("program");
         fs::write(&program, "x").unwrap();
-        place(root(), &at, &program, &program).unwrap();
+        let readers = ["drive-recover", "drive-recover-go"].map(|r| top.join(r));
+        for r in &readers {
+            fs::write(r, "x").unwrap();
+        }
+        place(root(), &at, &program, &program, &readers).unwrap();
         assert!(at.files().iter().all(|f| f.is_file()));
         let files = || {
             let mut todo = vec![home.clone()];
@@ -392,7 +453,7 @@ mod desktop_tests {
             }
             found
         };
-        assert_eq!(files().len(), 6);
+        assert_eq!(files().len(), 8);
         remove(&at).unwrap();
         assert_eq!(files(), [at.state.join("keystore")]);
         fs::remove_dir_all(top).unwrap();

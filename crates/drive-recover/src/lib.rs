@@ -35,6 +35,7 @@ pub struct CommonOptions {
     pub sources: Vec<String>,
     pub branch: Option<String>,
     pub revision: Option<u64>,
+    pub from_snapshot: Option<u64>,
     pub checkpoint: Option<PathBuf>,
     pub include_system: bool,
     /// How `s3://` sources are reached.
@@ -116,9 +117,10 @@ pub fn read_kit(path: &Path, passphrase_file: Option<&Path>) -> Result<Kit, (Out
                     SecretString::from(entered)
                 }
             };
-            protected
-                .unlock(passphrase)
-                .map_err(|e| (Outcome::WrongKey, e.message))
+            protected.unlock(passphrase).map_err(|e| match e.kind {
+                ErrorKind::Unsupported => (Outcome::UnsupportedFormat, e.message),
+                _ => (Outcome::WrongKey, e.message),
+            })
         }
     }
 }
@@ -152,13 +154,39 @@ pub fn open_sources(
 /// Discovers and verifies the vault of the kit across the sources, and
 /// replays its catalog.
 pub fn open(opts: &CommonOptions) -> Result<Opened, Outcomes> {
-    let fail = |o: Outcome, m: String| {
-        let mut outs = Outcomes::default();
-        outs.add(o, m);
-        outs
-    };
     let kit =
         read_kit(&opts.key_file, opts.passphrase_file.as_deref()).map_err(|(o, m)| fail(o, m))?;
+    let hints = kit.location_hints.clone();
+    let opened = open_with(opts, kit);
+    // The next question is where the vault is, and the kit may know.
+    if opened
+        .as_ref()
+        .is_err_and(|o| o.exit_code() != Outcome::Usage.code())
+    {
+        print_locations(&hints);
+    }
+    opened
+}
+
+fn fail(o: Outcome, m: String) -> Outcomes {
+    let mut outs = Outcomes::default();
+    outs.add(o, m);
+    outs
+}
+
+/// The locations that the kit names.
+fn print_locations(hints: &[String]) {
+    if hints.is_empty() {
+        println!("the kit names no location of the archive");
+        return;
+    }
+    println!("where the archive was when the kit was made; it may have moved since");
+    for hint in hints {
+        println!("  location in the kit: {}", shown(hint));
+    }
+}
+
+fn open_with(opts: &CommonOptions, kit: Kit) -> Result<Opened, Outcomes> {
     let sources = open_sources(&opts.sources, &opts.s3).map_err(|(o, m)| fail(o, m))?;
     let checkpoint = match &opts.checkpoint {
         Some(path) => Some(std::fs::read(path).map_err(|e| {
@@ -172,6 +200,7 @@ pub fn open(opts: &CommonOptions) -> Result<Opened, Outcomes> {
     let options = recover::Options {
         branch: opts.branch.clone(),
         revision: opts.revision,
+        from_snapshot: opts.from_snapshot,
         checkpoint: checkpoint.as_deref(),
     };
     let opened = recover::open(kit, sources, &options).map_err(outcomes_of)?;
@@ -274,6 +303,10 @@ pub fn inspect(o: &Opened) {
             println!("  {} ({})", s.line(), s.digest.short());
         }
     }
+    print_locations(&o.kit.location_hints);
+    for r in &o.catalog.storage_roots {
+        println!("  storage root of the catalog: {}", shown(&r.location_hint));
+    }
     println!("roots");
     for r in &a.reports {
         let top = r.revisions.keys().next_back().copied().unwrap_or(0);
@@ -350,10 +383,9 @@ pub fn print_skipped_operations(o: &Opened, all: bool) {
 
 fn manifest_secret(
     o: &Opened,
-    digest: &Digest,
-    committed_at: u64,
+    version: &drive_archive::catalog::VersionEntry,
 ) -> Result<ManifestSecret, ArchiveError> {
-    let m = o.archive.manifest(digest, &o.history, committed_at)?;
+    let m = o.archive.version_manifest(version, &o.history)?;
     let key = o.archive.version_key(m, &o.keyring)?;
     m.manifest.open_secret(&key)
 }
@@ -419,12 +451,10 @@ fn list_folder(
             NodeKind::File => {
                 let current = n.current_version();
                 let size = current
-                    .map(
-                        |v| match manifest_secret(o, &v.manifest_digest, v.revision) {
-                            Ok(s) => format!("{} bytes", s.size),
-                            Err(e) => format!("unreadable: {}", e.message),
-                        },
-                    )
+                    .map(|v| match manifest_secret(o, v) {
+                        Ok(s) => format!("{} bytes", s.size),
+                        Err(e) => format!("unreadable: {}", e.message),
+                    })
                     .unwrap_or_default();
                 println!(
                     "{indent}{}  ({size}, revision {}){marker}",
@@ -504,10 +534,7 @@ pub fn verify(o: &mut Opened, path: Option<&str>, full: bool, include_system: bo
             o.catalog.display_path(node.id),
             v.revision
         );
-        let m = match o
-            .archive
-            .manifest(&v.manifest_digest, &o.history, v.revision)
-        {
+        let m = match o.archive.version_manifest(v, &o.history) {
             Ok(m) => m,
             Err(e) => {
                 out.add(kind_outcome(e.kind), format!("{label}: {}", e.message));
@@ -612,7 +639,7 @@ pub fn export_catalog(o: &Opened, output: &Path, include_system: bool) -> Result
             .versions
             .iter()
             .map(|v| {
-                let secret = manifest_secret(o, &v.manifest_digest, v.revision).ok();
+                let secret = manifest_secret(o, v).ok();
                 json!({
                     "versionId": v.version_id.hex(),
                     "manifestDigest": v.manifest_digest.hex(),

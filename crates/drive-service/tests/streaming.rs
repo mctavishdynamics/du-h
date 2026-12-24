@@ -208,6 +208,8 @@ fn a_worker_makes_a_copy_that_plays_until_it_is_revoked() {
         asked["fingerprint"].as_str().unwrap(),
         "--label",
         "worker",
+        "--capabilities",
+        "read,derive",
     ]);
     assert_eq!(code, 0, "{r}");
     let (code, r) = worker.cli(&["pair-wait", "--timeout", "30"]);
@@ -347,7 +349,7 @@ fn a_worker_makes_a_copy_that_plays_until_it_is_revoked() {
         .as_str()
         .unwrap()
         .to_string();
-    assert_eq!(owner.cli(&["revoke", &id]).0, 0);
+    assert_eq!(owner.cli(&["revoke", &id, "--yes"]).0, 0);
     let r = play(&owner, "/clip.mov", &[]);
     assert_eq!(
         (&r["playing"], &r["copy"]),
@@ -496,6 +498,8 @@ fn a_desktop_catches_up_on_request() {
         asked["fingerprint"].as_str().unwrap(),
         "--label",
         "second",
+        "--capabilities",
+        "read,contribute,derive",
     ]);
     assert_eq!(code, 0, "{r}");
     assert_eq!(second.cli(&["pair-wait", "--timeout", "30"]).0, 0);
@@ -510,18 +514,20 @@ fn a_desktop_catches_up_on_request() {
     });
     // It does the work of the other device only when asked.
     assert_eq!(play(&second, "/old.mkv", &[])["copy"], "none");
-    let (code, r) = second.cli(&["streaming-copies"]);
+    let (code, r) = second.cli(&["make-previews"]);
     assert_eq!(code, 0, "{r}");
+    // Of its own video the still pictures and the copy are ready.
     assert_eq!(
-        (&r["videos"], &r["ready"], &r["waiting"]),
-        (&2.into(), &1.into(), &1.into()),
+        (&r["pictures"], &r["videos"], &r["ready"], &r["waiting"]),
+        (&52.into(), &2.into(), &2.into(), &54.into()),
         "{r}"
     );
     // The pictures that wait come first, one at a time; a busy computer
     // needs some minutes for them.
     until("the old copy", 480, &second, || {
+        // The former name of the command still works.
         let (_, r) = second.cli(&["streaming-copies"]);
-        (r["ready"] == 2).then_some(())
+        (r["ready"] == 56).then_some(())
     });
     assert_eq!(play(&second, "/old.mkv", &[])["playing"], "copy");
 }

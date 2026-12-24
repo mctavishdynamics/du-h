@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use crate::catalog::{Catalog, CatalogKeys, KeyRing, ReplayStop};
+use crate::catalog::{Catalog, CatalogKeys, KeyRing, ReplayStop, VersionEntry};
 use crate::crypto::{self, Identity};
 use crate::encoding::MAX_RECORD_BYTES;
 use crate::error::{ArchiveError, ErrorKind, Result};
@@ -14,7 +14,7 @@ use crate::model::{
     OpenedRevision, RecipientKind, SegmentRef,
 };
 use crate::record::{self, RecordType, MAX_SIGNATURES, SIGNATURE_BYTES};
-use crate::source::Source;
+use crate::source::{self, Source};
 use crate::{Digest, Id};
 
 const RECORD_LIMIT: usize = MAX_RECORD_BYTES + 32 + MAX_SIGNATURES * SIGNATURE_BYTES;
@@ -54,9 +54,14 @@ pub struct Archive {
     pub bootstrap_lost: Option<ArchiveError>,
     pub revisions: HashMap<Digest, OpenedRevision>,
     pub manifests: HashMap<Digest, OpenedManifest>,
+    /// The versions that any decodable manifest record names, also one whose
+    /// signature or digest is wrong.
+    named_versions: HashSet<Id>,
     pub envelopes: Vec<KeyEnvelopeRecord>,
     pub checkpoints: Vec<OpenedCheckpoint>,
     pub snapshots: Vec<model::OpenedSnapshot>,
+    /// The revisions of the snapshot records that are there but damaged.
+    pub damaged_snapshots: Vec<u64>,
     /// Records of kinds that recovery does not need: snapshots, inventories
     /// and sidecars.
     pub ignored: BTreeMap<&'static str, usize>,
@@ -74,7 +79,7 @@ fn open_bootstrap(
     vault_id: Id,
     trust_anchor: &[u8; 32],
 ) -> Result<(Bootstrap, Digest)> {
-    let (boot, digest) = Bootstrap::open(bytes)?;
+    let (boot, digest) = Bootstrap::open(bytes).map_err(|e| record::refusal(bytes, e))?;
     if &boot.trust_anchor != trust_anchor {
         return Err(ArchiveError::wrong_key(
             "the trust anchor of the bootstrap is not the trust anchor of the kit",
@@ -269,9 +274,11 @@ impl Archive {
             bootstrap_lost,
             revisions: HashMap::new(),
             manifests: HashMap::new(),
+            named_versions: HashSet::new(),
             envelopes: Vec::new(),
             checkpoints: Vec::new(),
             snapshots: Vec::new(),
+            damaged_snapshots: Vec::new(),
             ignored: BTreeMap::new(),
             problems,
             reports,
@@ -283,27 +290,34 @@ impl Archive {
     }
 
     fn read_records(&mut self, known: Option<&Archive>) {
+        // Taken out, so that the records can go into `self` while it reads.
+        let sources = std::mem::take(&mut self.sources);
         let prefix = layout::records_prefix(&self.bootstrap.vault_id);
         // Whether each distinct record is good.
         let mut seen: HashMap<Digest, bool> = HashMap::new();
         // Keys with a good record. One source has no second copy to look for.
-        let several = self.sources.len() > 1;
+        let several = sources.len() > 1;
         let mut good: HashSet<String> = HashSet::new();
-        for i in 0..self.sources.len() {
-            let keys = match self.sources[i].list(&prefix) {
+        for i in 0..sources.len() {
+            let keys = match sources[i].list(&prefix) {
                 Ok(keys) => keys,
                 Err(e) => {
                     self.reports[i].access_error = Some(e.message.clone());
-                    self.problem(i, &prefix, e);
+                    self.problem(sources[i].name(), &prefix, e);
                     continue;
                 }
             };
-            for key in keys {
-                let bytes = match self.sources[i].get(&key, RECORD_LIMIT) {
+            // In parts, so that few records are in memory at a time.
+            let read = keys.chunks(64).flat_map(|part| {
+                let got = source::get_all(&*sources[i], part, RECORD_LIMIT);
+                part.iter().cloned().zip(got)
+            });
+            for (key, got) in read {
+                let bytes = match got {
                     Ok(Some(bytes)) => bytes,
                     Ok(None) => continue,
                     Err(e) => {
-                        self.problem(i, &key, e);
+                        self.problem(sources[i].name(), &key, e);
                         continue;
                     }
                 };
@@ -326,6 +340,7 @@ impl Archive {
                         continue;
                     }
                     if let Some(m) = k.manifests.get(&digest) {
+                        self.named_versions.insert(m.manifest.version_id);
                         self.manifests.entry(digest).or_insert_with(|| m.clone());
                         continue;
                     }
@@ -352,6 +367,7 @@ impl Archive {
                         let ok = match self.classify(&bytes) {
                             Ok(()) => true,
                             Err(e) => {
+                                let e = record::refusal(&bytes, e);
                                 // A snapshot, inventory, sidecar or
                                 // checkpoint changes no restore.
                                 let optional = record::peek(&bytes).is_ok_and(|(_, t)| {
@@ -365,7 +381,7 @@ impl Archive {
                                         )
                                     )
                                 });
-                                self.problem(i, &key, e);
+                                self.problem(sources[i].name(), &key, e);
                                 if optional {
                                     self.problems.last_mut().expect("added").lost = false;
                                 }
@@ -381,15 +397,16 @@ impl Archive {
                 }
             }
         }
+        self.sources = sources;
         for p in self.problems.iter_mut().filter(|p| p.lost) {
             p.lost = !good.contains(&p.key);
         }
     }
 
-    fn problem(&mut self, source: usize, key: &str, e: ArchiveError) {
+    fn problem(&mut self, source: &str, key: &str, e: ArchiveError) {
         self.problems.push(Problem {
             kind: e.kind,
-            source: self.sources[source].name().into(),
+            source: source.into(),
             key: key.into(),
             message: e.message,
             // Until the last source is read; see `read_records`.
@@ -409,6 +426,10 @@ impl Archive {
                 self.revisions.insert(rev.digest, rev);
             }
             RecordType::Manifest => {
+                let body = crate::encoding::decode(frame.body, "manifest");
+                if let Ok(id) = body.and_then(|b| b.id(2)) {
+                    self.named_versions.insert(id);
+                }
                 let m = model::Manifest::open(bytes)?;
                 if m.manifest.vault_id != vault {
                     return Err(ArchiveError::invalid("manifest names another vault"));
@@ -439,7 +460,12 @@ impl Archive {
                 ))
             }
             RecordType::Snapshot => {
-                let snap = model::Snapshot::open(bytes)?;
+                let snap = model::Snapshot::open(bytes).inspect_err(|_| {
+                    let body = crate::encoding::decode(frame.body, "snapshot").ok();
+                    let of = body.filter(|b| b.id(1).is_ok_and(|id| id == vault));
+                    self.damaged_snapshots
+                        .extend(of.and_then(|b| b.u64(2).ok()));
+                })?;
                 if snap.snapshot.vault_id == vault
                     && !self.snapshots.iter().any(|x| x.digest == snap.digest)
                 {
@@ -483,6 +509,41 @@ impl Archive {
         Catalog::replay(chain, &mut keys)
     }
 
+    /// Verifies the history that starts at a snapshot.
+    pub fn history_from(
+        &self,
+        start: &crate::snapshot::Start,
+        selector: &BranchSelector,
+    ) -> History {
+        let mut h = history::verify_from(
+            &self.bootstrap,
+            start.node.clone(),
+            &self.revisions,
+            selector,
+        );
+        h.highest_found = h.highest_found.max(self.highest_revision);
+        h
+    }
+
+    /// Replays the revisions after the snapshot that the history starts from.
+    pub fn catalog_from(
+        &self,
+        start: &crate::snapshot::Start,
+        history: &History,
+        keyring: &KeyRing,
+        upto: Option<u64>,
+    ) -> (Catalog, Option<ReplayStop>) {
+        let mut keys = CatalogKeys::new(keyring, &self.envelopes);
+        keys.insert(start.scope, start.epoch, start.key.clone_identity());
+        let later = history
+            .chain
+            .iter()
+            .map(|&i| &history.nodes[i])
+            .filter(|n| n.number > history.base && upto.is_none_or(|u| n.number <= u))
+            .map(|n| (&self.revisions[&n.digest], n.signer_caps));
+        start.catalog.clone().replay_on(later, &mut keys)
+    }
+
     /// Replays the whole selected chain, on the catalog of a session that
     /// already replayed it up to the revision with `digest`. The result is
     /// the one of [`Archive::catalog`]; a chain that does not pass that
@@ -511,6 +572,34 @@ impl Archive {
         known.clone().replay_on(rest, &mut keys)
     }
 
+    /// The manifest of a version of the catalog, as [`Self::manifest`] gives
+    /// it, which must also name that version.
+    pub fn version_manifest(
+        &self,
+        version: &VersionEntry,
+        history: &History,
+    ) -> Result<&OpenedManifest> {
+        if !self.manifests.contains_key(&version.manifest_digest)
+            && self.named_versions.contains(&version.version_id)
+        {
+            // It is there, so nobody should search for a lost object.
+            return Err(ArchiveError::malformed(format!(
+                "the manifest of version {} is damaged: no copy has the digest that the revision names",
+                version.version_id
+            )));
+        }
+        let m = self.manifest(&version.manifest_digest, history, version.revision)?;
+        if m.manifest.version_id != version.version_id {
+            return Err(ArchiveError::auth(format!(
+                "manifest {} names version {} and not version {}",
+                version.manifest_digest.short(),
+                m.manifest.version_id,
+                version.version_id
+            )));
+        }
+        Ok(m)
+    }
+
     /// Opens the manifest of a version and checks its signer: the device
     /// must have held a contribute grant at the revision that committed it.
     pub fn manifest(
@@ -524,7 +613,14 @@ impl Archive {
         })?;
         // A manifest that breaks a rule is damaged for a reader, not a
         // question of the history.
-        let node = history.at(committed_at).ok_or_else(|| {
+        // The authority at the snapshot that a history starts from also tells
+        // that of every revision before it.
+        let node = if committed_at <= history.base {
+            history.nodes.first()
+        } else {
+            history.at(committed_at)
+        }
+        .ok_or_else(|| {
             ArchiveError::auth(format!(
                 "revision {committed_at} is not in the verified history"
             ))
@@ -534,6 +630,7 @@ impl Archive {
         let time = self
             .revisions
             .get(&node.digest)
+            .filter(|_| committed_at > history.base)
             .map_or(0, |r| r.revision.created_at);
         let bits =
             node.state
@@ -547,6 +644,12 @@ impl Archive {
         }
         if m.manifest.vault_id != self.bootstrap.vault_id {
             return Err(ArchiveError::auth("manifest names another vault"));
+        }
+        if node.state.vault_scope != Some(m.manifest.scope_id) {
+            return Err(ArchiveError::auth(format!(
+                "manifest {} is not in the scope of the vault",
+                digest.short()
+            )));
         }
         Ok(m)
     }

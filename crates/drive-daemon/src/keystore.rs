@@ -120,9 +120,7 @@ pub struct Unlocked {
 
 /// A lower scrypt cost for tests; without it the fixed one counts.
 pub fn work_factor() -> Option<u8> {
-    std::env::var("DRIVE_TEST_KDF_LOG_N")
-        .ok()
-        .and_then(|v| v.parse().ok())
+    crate::hook!("DRIVE_TEST_KDF_LOG_N").and_then(|v| v.parse().ok())
 }
 
 fn seal_key(key: &Identity, passphrase: SecretString) -> Vec<u8> {
@@ -133,9 +131,17 @@ fn seal_key(key: &Identity, passphrase: SecretString) -> Vec<u8> {
     )
 }
 
+/// Why a passphrase does not open the keystore: one that asks for too much
+/// work is not a wrong one.
+fn refused(e: drive_archive::ArchiveError) -> String {
+    match e.kind {
+        drive_archive::ErrorKind::Unsupported => e.message,
+        _ => "the unlock passphrase does not open the keystore".into(),
+    }
+}
+
 fn open_key(sealed: &[u8], passphrase: SecretString) -> Result<Identity, String> {
-    let text = crypto::open_passphrase(sealed, passphrase, 1 << 10)
-        .map_err(|_| "the unlock passphrase does not open the keystore".to_string())?;
+    let text = crypto::open_passphrase(sealed, passphrase, 1 << 10).map_err(refused)?;
     std::str::from_utf8(&text)
         .ok()
         .and_then(|t| Identity::parse(t).ok())
@@ -200,8 +206,7 @@ impl Unlocked {
         let Opener::Passphrase(passphrase) = with else {
             return Err("the key does not open the keystore".into());
         };
-        let json = crypto::open_passphrase(file, passphrase.clone(), 1 << 24)
-            .map_err(|_| "the unlock passphrase does not open the keystore".to_string())?;
+        let json = crypto::open_passphrase(file, passphrase.clone(), 1 << 24).map_err(refused)?;
         let key = Identity::generate();
         let u = Self {
             contents: parse(&json)?,

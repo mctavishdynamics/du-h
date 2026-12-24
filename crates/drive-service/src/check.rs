@@ -34,6 +34,9 @@ pub struct Report {
     pub purged: u64,
     /// No target has the right bytes.
     pub lost: Vec<String>,
+    /// Missing everywhere since the database was restored: files that were
+    /// deleted on purpose after the backup, or a loss. A plan tells.
+    pub unexplained: Vec<String>,
     /// The check could neither read nor repair these now.
     pub unreadable: Vec<String>,
 }
@@ -52,6 +55,8 @@ enum Found {
     Returned,
     Repaired,
     Lost,
+    /// Missing everywhere, and the log of its deletion can be lost.
+    Unexplained,
     /// It was deleted meanwhile.
     Unwanted,
     /// A finished deletion plan covers it, and this target still had it.
@@ -144,6 +149,37 @@ async fn items(state: &AppState, target: &str, primary: bool) -> Res<Vec<(Id, Ki
     Ok(out)
 }
 
+/// True when an object that no target has can have been purged between the
+/// backup and the restore of the database: this target was not checked since,
+/// or an earlier check after the restore found the same.
+async fn unexplained(state: &AppState, target: &str, vault: Id, key: &str) -> Res<bool> {
+    let object = key.rsplit('/').next().and_then(|o| hex::decode(o).ok());
+    let yes: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM unexplained_objects WHERE key = $1) OR EXISTS ( \
+           SELECT 1 FROM service_state s JOIN receipts c ON c.object_id = $2 \
+           WHERE s.name = 'restored' AND c.verified_at < s.value::timestamptz \
+             AND NOT EXISTS (SELECT 1 FROM target_checks t \
+               WHERE t.target_id = $3 AND t.finished_at > s.value::timestamptz))",
+    )
+    .bind(key)
+    .bind(object.unwrap_or_default())
+    .bind(target)
+    .fetch_one(&state.db)
+    .await
+    .map_err(e)?;
+    if yes {
+        sqlx::query(
+            "INSERT INTO unexplained_objects (key, vault_id) VALUES ($1, $2) ON CONFLICT DO NOTHING",
+        )
+        .bind(key)
+        .bind(vault.0.as_slice())
+        .execute(&state.db)
+        .await
+        .map_err(e)?;
+    }
+    Ok(yes)
+}
+
 /// False for what a plan, the cleanup or a purge deleted. It waits for a
 /// plan that is at work, which logs a deletion only after doing it.
 async fn wanted(state: &AppState, vault: Id, kind: Kind, item: &Item) -> Res<bool> {
@@ -231,7 +267,20 @@ async fn check_item(
         .read(&item.key, item.length.unwrap_or(RECORD_LIMIT))
         .await
     {
-        Ok(Some(b)) if Digest::of(&b) == item.digest => return Ok(Found::Good),
+        Ok(Some(b)) if Digest::of(&b) == item.digest => {
+            if kind == Kind::Derivative {
+                // An older service did not keep the size.
+                sqlx::query(
+                    "UPDATE sidecars SET length = $2 WHERE record_key = $1 AND length IS NULL",
+                )
+                .bind(&item.key)
+                .bind(b.len() as i64)
+                .execute(&state.db)
+                .await
+                .map_err(e)?;
+            }
+            return Ok(Found::Good);
+        }
         // Other bytes, more of them than the object has, or a bad sector.
         Ok(Some(_)) | Err(StorageError::Conflict(_) | StorageError::Damaged(_)) => true,
         Ok(None) => false,
@@ -249,10 +298,15 @@ async fn check_item(
             }
         }
         // A purge may have been faster than the search.
-        return Ok(if wanted(state, vault, kind, item).await? {
-            Found::Lost
-        } else {
+        return Ok(if !wanted(state, vault, kind, item).await? {
             Found::Unwanted
+        } else if !there
+            && kind == Kind::Object
+            && unexplained(state, tid, vault, &item.key).await?
+        {
+            Found::Unexplained
+        } else {
+            Found::Lost
         });
     };
     let length = bytes.len() as u64;
@@ -345,6 +399,12 @@ pub async fn check_target(state: &SharedState, id: &str) -> Res<Report> {
                 tracing::error!("target {id}: {key} is missing or damaged, and no target has it");
                 report.lost.push(key);
             }
+            Found::Unexplained => {
+                tracing::warn!(
+                    "target {id}: {key} is missing everywhere since the database was restored"
+                );
+                report.unexplained.push(key);
+            }
             Found::Unwanted => report.checked -= 1,
             Found::Purged => {
                 report.checked -= 1;
@@ -409,15 +469,20 @@ async fn round(state: &SharedState) -> Res<()> {
 async fn check_if_due(state: &SharedState, at: usize) -> Res<()> {
     let id = state.targets[at].target_id();
     // What could not be read gets another try the next day.
-    let last: Option<(f64, bool)> = sqlx::query_as(
-        "SELECT extract(epoch FROM now() - finished_at)::float8 / 86400, unreadable > 0 \
+    // After a restore of the database it is due at once.
+    let last: Option<(f64, bool, bool)> = sqlx::query_as(
+        "SELECT extract(epoch FROM now() - finished_at)::float8 / 86400, unreadable > 0, \
+           EXISTS (SELECT 1 FROM service_state s WHERE s.name = 'restored' \
+             AND s.value::timestamptz > finished_at) \
          FROM target_checks WHERE target_id = $1 AND checked > 0",
     )
     .bind(id)
     .fetch_optional(&state.db)
     .await
     .map_err(e)?;
-    if last.is_some_and(|(age, again)| age < if again { 1.0 } else { EVERY_DAYS }) {
+    if last.is_some_and(|(age, again, restored)| {
+        !restored && age < if again { 1.0 } else { EVERY_DAYS }
+    }) {
         return Ok(());
     }
     if emptied(state, at, last.is_some()).await? {
@@ -427,11 +492,12 @@ async fn check_if_due(state: &SharedState, at: usize) -> Res<()> {
     }
     let r = check_target(state, id).await?;
     tracing::info!(
-        "target {id}: {} checked, {} copied, {} repaired, {} lost, {} not readable",
+        "target {id}: {} checked, {} copied, {} repaired, {} lost, {} unexplained, {} not readable",
         r.checked,
         r.copied,
         r.repaired,
         r.lost.len(),
+        r.unexplained.len(),
         r.unreadable.len()
     );
     Ok(())

@@ -62,7 +62,7 @@ You need a host name, an OpenID Connect provider, and Docker with Compose.
    On a small server, set `SERVICE_MEMORY` (1536m), `BACKUP_MEMORY` (768m) or
    `CADDY_MEMORY` (256m) in `deploy/.env`, and `transfer_budget_bytes` in `service.toml` to at
    most a quarter of the memory.
-3. `https://<host>/healthz` shows the database and each storage target.
+3. `https://<host>/healthz` says whether the database, the storage and the copies are well.
 
 The browser client is at `https://<host>/`.
 
@@ -71,6 +71,11 @@ The browser client is at `https://<host>/`.
 One disk is one copy. Add an S3 target with `replica = true` in `service.toml`, and
 give the desktop a read path of its own (`drive access add`). Only the desktop's own
 check makes a file count as independently recoverable.
+
+The web page offers the recovery readers at `/download/recovery-reader.zip`, with the
+checksum at `/download/recovery-reader.zip.sha256`. Keep that file with your recovery
+kit: this server may be gone when you need it. [RESTORE.md](../docs/RESTORE.md) is the
+guide for that day; the download holds it too.
 
 PostgreSQL is an index. Losing it never loses content: with the recovery kit and the
 objects, `drive-recover` restores every version. The image holds the reader too:
