@@ -327,7 +327,7 @@ fn quoted(states: &[&str]) -> String {
 pub struct Journal {
     conn: Connection,
     /// Goes up with every change.
-    changes: u64,
+    changes: crate::events::Changes,
     /// What `checks` holds, for the views of a window.
     checks: HashMap<Id, Check>,
 }
@@ -468,7 +468,10 @@ impl Journal {
             conn,
             checks,
             // Never the same count again after a restart.
-            changes: now() as u64 * 1_000_000,
+            changes: crate::events::Changes {
+                count: now() as u64 * 1_000_000,
+                bell: Default::default(),
+            },
         })
     }
 
@@ -732,7 +735,12 @@ impl Journal {
 
     /// Changes with every change of the journal, for clients that ask often.
     pub fn changes(&self) -> u64 {
-        self.changes
+        self.changes.count
+    }
+
+    /// Rings with every change of the journal.
+    pub fn bell(&self) -> std::sync::Arc<crate::events::Bell> {
+        self.changes.bell.clone()
     }
 
     /// The jobs in one of these states.

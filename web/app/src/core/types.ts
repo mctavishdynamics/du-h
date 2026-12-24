@@ -71,6 +71,10 @@ export interface Job {
   conflict?: string;
   /** The revision that holds a finished upload. */
   revision?: number;
+  /** The version that a finished upload made. */
+  version?: string;
+  /** Its record is being saved, also while it waits in between. */
+  publishing?: boolean;
 }
 
 export interface Entry {

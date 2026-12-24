@@ -31,6 +31,12 @@ The PostgreSQL connection string.
 - A target is marked as a replica when it never counts as a recovery root of publication, as [Replication](../storage/Replication.md#replication) states.
 - An S3-compatible target states whether its provider refuses a write to an existing key. Without that capability the adapter of [StorageAdapter](../protocol/StorageAdapter.md#storage-adapter) checks the key first.
 - The bytes that a bucket may hold, for the alert before it is full.
+- For a directory on the server, the bytes that permanent data, staging ciphertext and previews may each take, as [Placement](../storage/Placement.md#placement) describes.
+- The state of a target, as [StorageTargets](../storage/StorageTargets.md#storage-targets) describes it.
+
+### Placement
+
+- Whether the objects are spread over the targets, and how many targets keep each object, as [Placement](../storage/Placement.md#placement) describes. Without these every target holds everything.
 
 ### Limits
 
@@ -58,4 +64,4 @@ The PostgreSQL connection string.
 
 ## Rules
 
-- The service refuses to start when the configuration names no storage target, when the first target is marked as a replica, when two targets have the same identifier, or when a target names only one half of its deletion credentials. It says what is wrong.
+- The service refuses to start when the configuration names no storage target, when the first target is marked as a replica, when two targets have the same identifier, or when a target names only one half of its deletion credentials, or when the placement asks for more copies than there are targets. It says what is wrong.

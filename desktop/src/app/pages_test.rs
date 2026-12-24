@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use gpui::{Modifiers, TestAppContext, VisualTestContext, size};
 
-use super::tests::{Fake, file, opened, pause, press, rows, spot, spots, until, vault};
+use super::tests::{Fake, file, offer, opened, pause, press, rows, spot, spots, until, vault};
 use super::*;
 
 fn asks(fake: &Fake, op: &str) -> Vec<Value> {
@@ -82,6 +82,35 @@ fn an_idle_window_draws_nothing(cx: &mut TestAppContext) {
     }
     assert!(asks(&fake, "status").len() > asked + 3, "it still asks");
     assert_eq!(drive.read_with(cx, |d, _| d.frames), before);
+}
+
+#[gpui::test]
+fn an_event_of_the_daemon_is_shown_before_the_next_question(cx: &mut TestAppContext) {
+    let (tell, told) = std::sync::mpsc::channel::<()>();
+    let told = std::sync::Mutex::new(told);
+    let fake = Fake::start(move |r| match text(r, "op") {
+        "subscribe" => Ok(json!({"events": true})),
+        "next-event" => match told.lock().unwrap().recv() {
+            Ok(()) => Ok(json!({"event": "state", "state": {}})),
+            Err(_) => Err("the end".into()),
+        },
+        _ => vault(r),
+    });
+    let (drive, cx) = fake.open(cx);
+    opened(&drive, cx);
+    pause(cx, 300);
+    // The clock of the window stands still, so no interval ends.
+    let asked = asks(&fake, "status").len();
+    std::thread::sleep(Duration::from_millis(300));
+    cx.run_until_parked();
+    assert_eq!(asks(&fake, "status").len(), asked);
+    tell.send(()).unwrap();
+    let start = Instant::now();
+    while asks(&fake, "status").len() == asked {
+        assert!(start.elapsed() < Duration::from_secs(5), "the event changed nothing");
+        std::thread::sleep(Duration::from_millis(10));
+        cx.run_until_parked();
+    }
 }
 
 #[gpui::test]
@@ -286,14 +315,57 @@ fn ended_transfers_go_off_the_list(cx: &mut TestAppContext) {
     assert!(spots("Most to send, in MB per second", cx).is_empty());
     press("limits", cx);
     assert!(!spots("Most to send, in MB per second", cx).is_empty());
+    drive.update_in(cx, |d, _, cx| d.fields.parts.update(cx, |f, cx| f.set("2", None, cx)));
     cx.simulate_input("2,5");
     cx.simulate_keystrokes("enter");
     until("the limits", &drive, cx, |d| !d.dialogs.is_open());
     assert_eq!(asks(&fake, "limits")[0]["upload"], 2_500_000);
+    assert_eq!(asks(&fake, "limits")[0]["workers"], 2);
     press("clear-finished", cx);
     until("the count", &drive, cx, |d| d.jobs.len() == 1);
     assert_eq!(spot("nav-transfers", cx).label, "Transfers, 1 active");
     assert!(spots("clear-finished", cx).is_empty());
+}
+
+#[gpui::test]
+fn the_marks_of_a_transfer_follow_its_version(cx: &mut TestAppContext) {
+    let mut one = job(1, "one", "upload", "waitingForNetwork");
+    one["version"] = json!("v1");
+    one["publishing"] = json!(true);
+    let mut two = job(2, "two", "upload", "complete");
+    two["version"] = json!("v2");
+    let list = vec![one.clone(), two, job(3, "three", "upload", "transferring"), job(4, "four", "download", "complete"), job(5, "five", "upload", "failed")];
+    let jobs = Arc::new(std::sync::Mutex::new(list));
+    let answer = with_jobs(jobs.clone());
+    let kept = Arc::new(std::sync::Mutex::new(vec!["v2"]));
+    let now = kept.clone();
+    let fake = Fake::start(move |r| match text(r, "view") {
+        "holds" => {
+            let asked = r["params"]["versions"].as_array().unwrap().clone();
+            let there = now.lock().unwrap().clone();
+            Ok(json!({"holds": asked.iter().filter(|v| there.contains(&v.as_str().unwrap())).map(|v| json!({"version": v, "revision": 1, "name": "x", "media": null, "checked": {"ok": true, "at": 1}})).collect::<Vec<_>>()}))
+        }
+        _ => answer(r),
+    });
+    let (drive, cx) = fake.open(cx);
+    opened_with(&drive, cx);
+    press("nav-transfers", cx);
+    until("the marks", &drive, cx, |d| d.held.len() == 1);
+    // Saving its record, also while it waits: nothing is confirmed yet.
+    assert!(spot("marks-1", cx).label.starts_with("Stored: pending, Catalog committed: pending, Independently recoverable: no"));
+    let done = spot("marks-2", cx).label;
+    assert!(done.starts_with("Stored: yes, Catalog committed: yes") && done.contains("Verified: yes"), "{done}");
+    for other in ["marks-3", "marks-4", "marks-5"] {
+        assert!(spots(other, cx).is_empty(), "{other}");
+    }
+    // The first one ends, and the vault has it. The other was deleted.
+    *kept.lock().unwrap() = vec!["v1"];
+    one["state"] = json!("complete");
+    one["publishing"] = json!(false);
+    jobs.lock().unwrap()[0] = one;
+    until("the new marks", &drive, cx, |d| d.held.contains_key("v1") && d.held.len() == 1);
+    assert!(spot("marks-1", cx).label.starts_with("Stored: yes"));
+    assert!(spots("marks-2", cx).is_empty());
 }
 
 fn opened_with(drive: &Entity<Drive>, cx: &mut VisualTestContext) {
@@ -1587,14 +1659,134 @@ fn recovery_is_ready_only_without_the_service(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_recovery_drill_says_what_it_proved_and_why_it_failed(cx: &mut TestAppContext) {
+    let drill = Arc::new(std::sync::Mutex::new(json!({"running": false, "last": null})));
+    let now = drill.clone();
+    let fake = Fake::start(move |r| match (text(r, "op"), text(r, "passphrase")) {
+        ("access-list", _) => Ok(json!({"paths": [{"name": "home", "source": "/a"}, {"name": "copy", "source": "/b"}]})),
+        ("drill", "") => Err("the kit is protected; give its passphrase".into()),
+        ("drill", _) => {
+            *now.lock().unwrap() = json!({"running": true, "bytes": 4096, "bytesDone": 1024, "last": null});
+            Ok(json!({"running": true}))
+        }
+        ("drill-stop", _) => {
+            now.lock().unwrap()["running"] = json!(false);
+            Ok(json!({"stopped": true}))
+        }
+        ("status", _) => {
+            let mut s = vault(r)?;
+            s["drill"] = now.lock().unwrap().clone();
+            Ok(s)
+        }
+        _ => vault(r),
+    });
+    let (drive, cx) = fake.open(cx);
+    opened(&drive, cx);
+    until("the read paths", &drive, cx, |d| d.access.len() == 2);
+    press("nav-settings", cx);
+    // The second read path, and a kit with a passphrase.
+    press("drill-1", cx);
+    cx.simulate_path_prompt_response(|_| Some(vec!["/tmp/kit.txt".into()]));
+    until("the question", &drive, cx, |d| d.dialogs.is_open());
+    cx.simulate_input("of the kit");
+    cx.simulate_keystrokes("enter");
+    until("the drill", &drive, cx, |d| !d.dialogs.is_open() && d.status["drill"]["running"] == true);
+    let asked = asks(&fake, "drill");
+    assert_eq!((&asked[1]["name"], &asked[1]["kit"]), (&json!("copy"), &json!("/tmp/kit.txt")));
+    assert!(!spots("A recovery drill runs", cx).is_empty());
+    press("drill-stop", cx);
+    until("the stop", &drive, cx, |d| d.status["drill"]["running"] == false);
+    for (passed, title) in [(false, "The last recovery drill failed"), (true, "The last recovery drill passed")] {
+        *drill.lock().unwrap() = json!({"running": false, "last": {"at": 5, "passed": passed, "path": "copy", "files": 6, "vaultFiles": 40, "bytes": 9, "rootHead": 3, "head": 3, "problems": ["wrong key: the kit is old"]}});
+        until("the result", &drive, cx, |d| d.status["drill"]["last"]["passed"] == passed);
+        assert!(!spots(title, cx).is_empty(), "{title}");
+    }
+}
+
+#[gpui::test]
+fn the_screen_locks_the_vault_when_asked_and_says_when_it_cannot(cx: &mut TestAppContext) {
+    let lock = Arc::new(std::sync::Mutex::new(json!({"on": false, "state": null})));
+    let now = lock.clone();
+    let fake = Fake::start(move |r| match text(r, "op") {
+        "screen-lock" => {
+            *now.lock().unwrap() = json!({"on": r["on"], "state": "open"});
+            Ok(json!({"screenLock": r["on"]}))
+        }
+        "status" => {
+            let mut s = vault(r)?;
+            s["screenLock"] = now.lock().unwrap().clone();
+            Ok(s)
+        }
+        _ => vault(r),
+    });
+    let (drive, cx) = fake.open(cx);
+    opened(&drive, cx);
+    press("nav-settings", cx);
+    press("screen-lock", cx);
+    until("the option", &drive, cx, |d| d.status["screenLock"]["on"] == true);
+    assert_eq!(asks(&fake, "screen-lock")[0]["on"], true);
+    let warned = |cx: &mut VisualTestContext| !spots("The vault does not lock with the screen now", cx).is_empty();
+    assert!(!warned(cx));
+    lock.lock().unwrap()["state"] = json!("none");
+    until("the loss", &drive, cx, |d| d.status["screenLock"]["state"] == "none");
+    assert!(warned(cx));
+    press("screen-lock", cx);
+    until("the option", &drive, cx, |d| d.status["screenLock"]["on"] == false);
+}
+
+#[gpui::test]
+fn an_older_vault_asks_for_its_deployment(cx: &mut TestAppContext) {
+    let set = Arc::new(AtomicU32::new(0));
+    let now = set.clone();
+    let fake = Fake::start(move |r| {
+        let chosen = now.load(Ordering::SeqCst) == 1;
+        let mut v = offer();
+        match text(r, "op") {
+            "set-profile" => now.store(1, Ordering::SeqCst),
+            "profile" if chosen => {}
+            "profile" => {
+                v["waits"] = json!(true);
+                return Ok(v);
+            }
+            _ => return vault(r),
+        }
+        v["profile"] = json!("localEncryptedStore");
+        v["title"] = json!("The disk of the server");
+        Ok(v)
+    });
+    let (drive, cx) = fake.open(cx);
+    opened(&drive, cx);
+    press("nav-settings", cx);
+    until("the question", &drive, cx, |d| d.deployment.now["waits"] == true);
+    assert!(!spots("Choose how this vault is deployed", cx).is_empty());
+    press("deployment", cx);
+    // Without consent nothing is saved.
+    press("save-deployment", cx);
+    assert!(asks(&fake, "set-profile").is_empty());
+    press("agree", cx);
+    press("save-deployment", cx);
+    until("the choice", &drive, cx, |d| d.deployment.now["profile"] == "localEncryptedStore");
+    assert_eq!((&asks(&fake, "set-profile")[0]["profile"], &asks(&fake, "set-profile")[0]["agree"]), (&json!("localEncryptedStore"), &json!(true)));
+    assert!(spots("Choose how this vault is deployed", cx).is_empty());
+}
+
+#[gpui::test]
 fn joining_says_once_what_nobody_could_check(cx: &mut TestAppContext) {
     let joined = Arc::new(AtomicU32::new(0));
-    let now = joined.clone();
+    let (now, seen) = (joined.clone(), AtomicU32::new(0));
     let fake = Fake::start(move |r| match (text(r, "op"), now.load(Ordering::SeqCst)) {
         ("status", 0) => Ok(json!({"vault": null, "pairingCode": "ABCD", "pairingExpiresAt": 4_000_000_000_u64})),
         ("pair-status", _) => {
             now.store(1, Ordering::SeqCst);
             Ok(json!({"state": "paired", "keyringProblem": null, "head": 41, "firstSight": "This device sees the vault for the first time."}))
+        }
+        // The keys are there, and the vault opens a moment later.
+        ("status", 1) => {
+            seen.fetch_add(1, Ordering::SeqCst);
+            if seen.load(Ordering::SeqCst) > 1 {
+                now.store(2, Ordering::SeqCst);
+            }
+            Ok(json!({"vault": "v", "locked": true}))
         }
         _ => vault(r),
     });

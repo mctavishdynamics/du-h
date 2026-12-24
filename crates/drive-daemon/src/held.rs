@@ -34,6 +34,10 @@ pub(crate) struct Era {
 }
 
 impl Era {
+    pub(crate) fn is(&self, other: &Era) -> bool {
+        self.number == other.number
+    }
+
     pub(crate) fn new(number: u64, line: Arc<Line>) -> Self {
         let stop = Arc::new(AtomicBool::new(false));
         let meter = Arc::new(Interactive {
@@ -127,6 +131,19 @@ impl Daemon {
             Some(path) if !what["id"].is_string() => self.finding(path),
             _ => self.last(),
         }
+    }
+
+    /// What this device verified, to compare something with: after a new read
+    /// of the history, or, while the service is away, as it was left.
+    pub(crate) fn for_comparison(&self) -> Result<Arc<Session>, String> {
+        let why = match self.fresh() {
+            Ok(s) => return Ok(s),
+            Err(e) => e.message,
+        };
+        let kept = || self.kept.lock().expect("kept").session.clone();
+        (self.last().ok().or_else(kept)).ok_or_else(|| {
+            format!("this computer has nothing verified to compare the files with: {why}")
+        })
     }
 
     pub(crate) fn has_session(&self) -> bool {
@@ -394,6 +411,7 @@ impl Daemon {
         }
         let s = Arc::new(s);
         *session = Some(s.clone());
+        self.bell().ring();
         self.freed.store(true, Ordering::SeqCst);
         Ok(s)
     }
@@ -427,7 +445,9 @@ impl Daemon {
         self.metas.lock().expect("metas").clear();
         self.evict_import();
         self.evict_restore();
+        self.drill_stop();
         self.freed.store(true, Ordering::SeqCst);
+        self.bell().ring();
     }
 
     /// Opens the keys, unless the device was locked since `era`.

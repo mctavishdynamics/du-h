@@ -25,9 +25,9 @@ export anchor MediaDefaults:
     browserDerivativeCacheMiB: 256
     serviceCiphertextCacheGiB: 10
     authorDefaults:
-        The placeholder size, the measures of a scrub sheet, keyframe interval, audio bitrate and cache budgets
-        are author defaults; the image sizes, the proxy ceiling and the bitrate
-        come from the brief.
+        The placeholder size, the measures of a scrub sheet, keyframe interval,
+        audio bitrate and cache budgets are author defaults; the image sizes,
+        the proxy ceiling and the bitrate come from the brief.
     illustration:
         At 2 Mbit/s a proxy needs about 0.9 GB per hour before audio and
         overhead, so a thousand hours adds about 900 GB. Hit rates are measured

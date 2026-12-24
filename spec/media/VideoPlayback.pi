@@ -51,8 +51,8 @@ export anchor VideoPlayback:
             beyond the small differences of any encoder. An owner can keep the
             chip out of it with the environment setting DRIVE_HARDWARE.
         - The process that decodes a video never has a graphics chip. It hands
-            raw pictures in one fixed format to a second sandboxed process, which
-            holds the chip and never sees the file.
+            raw pictures in one fixed format to a second sandboxed process,
+            which holds the chip and never sees the file.
         - A source of high dynamic range is tone-mapped to standard range for
             the copy. When tone mapping fails, the copy is made without it.
         - A proxy is an MP4 file with its index first, cut into pieces that are

@@ -34,7 +34,7 @@ use drive_client::{seal_segment, Clock, Session, SourceHasher, StagedVersion, St
 use drive_protocol as wire;
 use drive_remote::cleanup::Trigger;
 use drive_remote::http::Http;
-use drive_remote::{media_job, Backoff, RemoteStore, VaultStore};
+use drive_remote::{media_job, profile, Backoff, RemoteStore, VaultStore};
 use serde_json::{json, Value};
 use zeroize::Zeroizing;
 
@@ -1100,6 +1100,18 @@ pub fn dispatch(
             let n = s.revoke_device(Id::parse_hex(text(req, "device")?)?)?;
             json!({ "revoked": n })
         }
+        // -- the deployment; see `drive_remote::profile` ----------------------------
+        // A browser has no way to the storage but the service.
+        "profile" => {
+            let choice = profile::choice(s)?;
+            profile::standing(&choice, &kinds(&svc.remote)?, false)
+        }
+        "setProfile" => {
+            let agreed = req["agree"] == true;
+            let kinds = kinds(&svc.remote)?;
+            profile::set(s, text(req, "profile")?, agreed, &kinds, false)?;
+            profile::standing(&profile::choice(s)?, &kinds, false)
+        }
         // -- maintenance ------------------------------------------------------------
         "coverage" => serde_json::to_value(svc.remote.coverage(vault)?)
             .map_err(|e| ArchiveError::malformed(e.to_string()))?,
@@ -1172,6 +1184,12 @@ fn uploaded(s: &Session, version: Id, name: &str) -> Option<Value> {
 fn beside(now: &[u8], asked: &str) -> Option<String> {
     let now = String::from_utf8_lossy(now);
     (now != asked && is_conflict(&now)).then(|| now.into_owned())
+}
+
+/// The kinds of the storage of the service.
+pub fn kinds(remote: &RemoteStore) -> Result<Vec<String>> {
+    let places = remote.locations()?;
+    Ok(places.into_iter().map(|(kind, _)| kind).collect())
 }
 
 fn trigger(req: &Value) -> Trigger {

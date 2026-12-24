@@ -26,7 +26,8 @@ installation in `deploy/README.md`.
 ## First setup
 
 1. Open the address of your drive in a browser, or open the desktop app, and sign in.
-2. Create a vault. Choose an unlock passphrase with at least 10 characters.
+2. Create a vault. The app says where the server keeps the files and what that means when the
+   server is gone. Agree to it to go on. Then choose an unlock passphrase with at least 10 characters.
 3. Save the recovery kit. You can give it a passphrase of its own. Keep that apart from the
    kit: without it the kit is useless.
 4. Choose the saved kit once more when the app asks. It restores a small test file with the
@@ -66,6 +67,13 @@ drive approve REQUEST --code CODE --label laptop --capabilities owner
 A computer that is not yours joins with **Only until I close this tab**. Remove it in **Devices**
 afterwards.
 
+## Lock the vault with the screen
+
+In the desktop app, turn on **Settings, Lock the vault when the screen of this computer locks**, or
+run `drive screen-lock on`. It is off at first. While the screen is locked the transfers wait. When you
+open the screen, the vault asks for the passphrase, or the keyring of your session unlocks it when you
+turned that on. A vault that you locked by hand stays locked.
+
 ## Move your files in
 
 In the browser and in the desktop app, drag files and folders into the list. For a whole disk or
@@ -80,6 +88,11 @@ drive compare /mnt/old "/Old drive" --full
 `import` sends what is new or changed and deletes nothing. If it stops, or the old place changed,
 run it again. `compare` reads both sides and names each difference. Keep the old place until
 `compare` finds none and your storage has a second copy.
+
+## Watch the transfers in a terminal
+
+`drive watch` shows each change of the drive on this computer as it happens, until you press Ctrl+C.
+`drive --json watch` gives a script one event in a line.
 
 ## Copies of the storage
 
@@ -100,6 +113,10 @@ place holds everything, and what to do when it does not.
 
   `copy` after `--profile` is a section of `~/.aws/credentials`. For a disk, `--source /path/to/copy`
   is enough.
+- **See what your recovery depends on.** The page **Storage and copies** in the browser, the settings
+  of the desktop app and `drive profile` say how the vault is deployed. A vault that was made before
+  this choice existed asks for it once; nothing else changes. Only a check with a way of your own, on
+  the computer that has it, makes the vault independent of the server.
 - **Keep the keys of the storage.** On a bad day you need to reach the bucket without the server.
   Write down with the kit where the copy is and how you sign in at its provider.
 
@@ -173,6 +190,17 @@ not confirmed. If you no longer trust the computer, do not pause it: remove it.
 
 This takes a quarter of an hour. It proves that you get your files back with the kit, one copy of
 the storage and the reader, and with nothing else. It changes nothing in the vault.
+
+Between two of these, the drive can practise by itself: **Settings, Recovery drill** in the desktop
+app, or
+
+```sh
+drive drill /path/to/vault.kit
+```
+
+It restores a few files with the kit alone, straight from a read path of yours (see above), compares
+them with the vault and removes them. That is quick, and it is only a sample on your own computer. The
+drill below reads everything and uses nothing of that computer:
 
 1. Take the kit and `recovery-reader.zip` from the place where you keep them, not from your
    computer. That is part of the test.

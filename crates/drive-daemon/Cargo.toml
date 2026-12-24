@@ -18,6 +18,7 @@ drive-protocol = { path = "../drive-protocol" }
 drive-remote = { path = "../drive-remote" }
 drive-recover = { path = "../drive-recover" }
 age.workspace = true
+blake3.workspace = true
 clap.workspace = true
 hex.workspace = true
 libc = "0.2"

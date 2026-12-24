@@ -7,7 +7,13 @@ How encrypted video plays and seeks on authorized clients, from a playback proxy
 ## Derivatives
 
 - A poster comes first.
-- Every video has a proxy job. A source plays as it is, and its proxy names no pieces, when it is H.264 in MP4 with AAC, MP3 or no audio, or VP8 or VP9 in WebM with Opus, Vorbis or no audio, in 8-bit 4:2:0 colour, at no more than 4 Mbit/s. An H.264 source in another container that meets the other conditions is remuxed. Any other source is transcoded within the ceiling and keyframe interval of [MediaDefaults](./MediaDefaults.md#media-defaults). Native devices use FFmpeg without hardware acceleration.
+- A scrub sheet comes with the poster, as a job of its own, since it reads the whole video. It holds small pictures at even steps, side by side in rows of ten in one JPEG, with a longer edge of 160 pixels each: one for every 1 second of a short video, and never more than 100. Picture n shows the video at n steps. The payload names the duration, the step, the columns and the number of pictures, and a reader refuses measures outside these bounds. A video that does not tell its length has a sheet without pictures, and the clients offer no places in it.
+- The clients show the picture of the place that a person points to, and play from it. Without a sheet the player works as before.
+- A video has several jobs. A device keeps the verified source of one job in its scratch folder for the next job of the same version, and removes it when a job of another version comes, no job waits, or the device locks.
+- Every video has a proxy job. A source plays as it is, and its proxy names no pieces, when it is H.264 in MP4 with AAC, MP3 or no audio, or VP8 or VP9 in WebM with Opus, Vorbis or no audio, in 8-bit 4:2:0 colour, at no more than 4 Mbit/s. An H.264 source in another container that meets the other conditions is remuxed. Any other source is transcoded within the ceiling and keyframe interval of [MediaDefaults](./MediaDefaults.md#media-defaults). Native devices use FFmpeg.
+- A video gets a second copy for a slow connection, made by the same rules with a height of at most 360 pixels and 0.5 Mbit/s. A source that needs no more than 1 Mbit/s and is in a form that every client plays has no pieces there either. It is a recipe with roles of its own, `proxy-low` and `proxy-low-piece`, so a client that does not know it never takes it for the other copy.
+- The pictures of a copy are encoded on a graphics chip, NVENC or VA-API, only where that chip made a right video of a test picture on this computer first. The result has the measures of the same plan, and the device checks its size, length and form before it publishes it. When the chip fails or makes something else, the software makes the copy in the same job, so the chip never changes what is shown beyond the small differences of any encoder. An owner can keep the chip out of it with the environment setting DRIVE_HARDWARE.
+- The process that decodes a video never has a graphics chip. It hands raw pictures in one fixed format to a second sandboxed process, which holds the chip and never sees the file.
 - A source of high dynamic range is tone-mapped to standard range for the copy. When tone mapping fails, the copy is made without it.
 - A proxy is an MP4 file with its index first, cut into pieces that are each a [MediaSidecar](../archive/MediaSidecar.md#media-sidecar) of their own, under the video proxy recipe of [DerivativeRecipes](./DerivativeRecipes.md#derivative-recipes). Every piece has the role `proxy-piece`, and one more sidecar has the role `proxy` and names the pieces in order. The `proxy` sidecar is published last, so a proxy is complete or not there. When the original plays well as it is, it names no pieces.
 - The payload of the `proxy` sidecar is the index of the proxy: the duration in milliseconds, and for each piece in order the digest of the complete record of that piece and the length of its payload in bytes. A piece holds at most 2,097,152 bytes of the file, and a reader refuses an index whose piece length is zero or above that bound.
@@ -23,15 +29,14 @@ How encrypted video plays and seeks on authorized clients, from a playback proxy
 - Buffers are bounded, old media is evicted, and rapid seeks cancel obsolete requests.
 - Original playback uses [SparseReads](../archive/SparseReads.md#sparse-reads).
 - The loopback address of a desktop serves only programs of the same user of the computer, since others can read the address in the arguments of the player. It closes after 30 minutes without a request, and a connection ends after 10 minutes in which the player takes nothing.
-- The player shows the current quality and whether the source or a proxy is playing, and the person can choose the original.
+- The player shows the current quality and whether the source or a proxy is playing, and the person can choose the original or the copy for a slow connection. A browser that says that its person saves data, or that its line is slow, starts with the small copy. Where the copy that is asked for does not exist yet, the next larger form plays.
 
 ## Fallback
 
 When no client can decode the format, the upload still completes, the processing waits for an authorized endpoint, and the original can be downloaded. No server ever decodes plaintext.
 
-## Not Built Yet
+## While Uploading
 
-- Each item here is specified and not built, and nothing may claim that it exists.
-- A scrub sheet comes with the poster.
-- A desktop can make a provisional preview while it uploads the original. It is bound to the pending upload, shown only to clients that label it provisional, and discarded if that version fails or is canceled.
-- The proxy has a lower-bandwidth option, and uses hardware acceleration when available.
+- While a desktop uploads a picture, a video or a PDF for longer than a few seconds, and it can make previews, it makes one small picture of the local file and publishes it as the provisional preview of [MediaSidecar.provisional](../archive/MediaSidecar.md#provisional). No failure of it stops or delays the upload, and a browser makes none.
+- The other devices show it in the open folder beside the files, never as one of them, with the name, the size, the device that uploads and the words that it is provisional and not saved yet. The command line lists the same on request. The device that uploads shows its own uploads as transfers.
+- It is gone from every client once the upload is saved, canceled, failed, stopped for a decision or expired. The saved version then gets its own previews, made from the committed bytes.

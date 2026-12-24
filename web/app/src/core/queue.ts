@@ -289,6 +289,7 @@ async function transfer(r: Running) {
 
 async function publish(r: Running) {
   check(r);
+  r.job.publishing = true;
   if (!r.accepted) report(r, "publishing", "Saving recovery record");
   // Let the page paint before the core blocks.
   await pause(0);
@@ -300,6 +301,8 @@ async function publish(r: Running) {
   }).finally(() => (r.gathered = false));
   r.job.item = f.id;
   r.job.revision = f.revision;
+  r.job.version = f.version;
+  r.job.publishing = false;
   r.job.conflict = f.conflict ?? undefined;
   return f;
 }

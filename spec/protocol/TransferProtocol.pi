@@ -83,12 +83,12 @@ export anchor TransferProtocol:
             until the writes that already began have ended.
         - A late putSegment of a retired attempt is rejected and never replaces
             the receipt of the winner.
-        - startUpload, putSegment, queryReceipts, putManifest,
-            cancelUpload, putPreview and dropPreview need a current grant of the
-            device with contribute; readRange, getUsage and listPreviews need
-            read. A device whose grant does not hold the
-            capability is refused with grantDenied, and a request on a session
-            of another device is not found.
+        - startUpload, putSegment, queryReceipts, putManifest, cancelUpload,
+            putPreview and dropPreview need a current grant of the device with
+            contribute; readRange, getUsage and listPreviews need read. A device
+            whose grant does not hold the capability is refused with
+            grantDenied, and a request on a session of another device is not
+            found.
         - readRange serves only an object that a visible version of the vault
             names.
         - The write grants, the read grants and the confirmation of a direct

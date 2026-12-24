@@ -18,9 +18,9 @@ export anchor LocalSearch:
             exactly the one term of the query comes first, then an item whose
             name holds every term, then an item that only its folder path
             matches, then an item that needs its content, with the name of the
-            field, and items of one of these come in the order of their path.
-            An item in trash is left out unless the query asks for trashed
-            items, and then it comes last.
+            field, and items of one of these come in the order of their path. An
+            item in trash is left out unless the query asks for trashed items,
+            and then it comes last.
         - The fields of a file come from an indexing job of @{ProcessingJobs}
             with the content index recipe of @{DerivativeRecipes}. They are
             shared between the devices only as fragments, which are encrypted

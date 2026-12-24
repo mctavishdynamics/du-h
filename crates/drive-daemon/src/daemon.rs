@@ -158,6 +158,8 @@ pub struct Daemon {
     _alone: fs::File,
     /// Failed attempts to cancel sessions at the service, and the next one.
     fence_at: Mutex<(u32, Instant)>,
+    /// Rings for those who listen to events.
+    bell: Arc<crate::events::Bell>,
     journal: Mutex<Journal>,
     pub(crate) keys: Arc<Mutex<Option<Unlocked>>>,
     /// See `held` for how these change.
@@ -246,6 +248,10 @@ pub struct Daemon {
     pub(crate) imported: Mutex<drive_remote::imported::Labels>,
     /// The restore of an old vault into a folder.
     pub(crate) restore: Mutex<crate::restored::Restore>,
+    /// What tells of the screen lock; see `screen`.
+    pub(crate) screen: crate::screen::Screen,
+    /// The recovery drill that runs.
+    pub(crate) drill: Mutex<crate::drill::Running>,
     /// The vault is being set aside: no request changes anything now.
     pub(crate) leaving: AtomicBool,
 }
@@ -285,6 +291,7 @@ impl Daemon {
             .unwrap_or(drive_archive::crypto::MAX_SEGMENT_PLAINTEXT);
         crate::media::clean_scratch(&paths.state);
         let _ = fs::remove_dir_all(paths.opened());
+        crate::drill::clean(&paths.drill())?;
         let limits = match fs::read(paths.limits()) {
             Ok(b) => serde_json::from_slice(&b).map_err(|e| format!("limits: {e}"))?,
             Err(_) => Limits::default(),
@@ -315,6 +322,7 @@ impl Daemon {
             warning: Mutex::new(None),
             sign_in: Mutex::default(),
             paths,
+            bell: journal.bell(),
             journal: Mutex::new(journal),
             keys: Arc::default(),
             session: Mutex::new(None),
@@ -342,6 +350,8 @@ impl Daemon {
             import: Mutex::default(),
             imported: Mutex::default(),
             restore: Mutex::default(),
+            drill: Mutex::default(),
+            screen: Default::default(),
         }))
     }
 
@@ -406,6 +416,7 @@ impl Daemon {
         let (lock, cvar) = &self.wake;
         *lock.lock().expect("wake") = true;
         cvar.notify_all();
+        self.bell.ring();
     }
 
     pub(crate) fn settings(&self) -> Result<Settings, String> {
@@ -440,7 +451,10 @@ impl Daemon {
             .map_err(|e| format!("the account session {}: {e}", settings.token_file.display()))
     }
 
-    fn remote(settings: &Settings, device: Option<(Id, [u8; 32])>) -> Result<RemoteStore, String> {
+    pub(crate) fn remote(
+        settings: &Settings,
+        device: Option<(Id, [u8; 32])>,
+    ) -> Result<RemoteStore, String> {
         let mut r = RemoteStore::new(&settings.service, &Self::read_token(settings)?);
         r.backoff = Self::backoff();
         Ok(match device {
@@ -510,6 +524,7 @@ impl Daemon {
         kit_passphrase: Option<SecretString>,
         keyring: bool,
         name: Option<&str>,
+        profile: Option<crate::profile::Chosen>,
     ) -> Result<Value, String> {
         if self.paths.keystore().exists() {
             return Err("this device already holds a vault".into());
@@ -526,6 +541,11 @@ impl Daemon {
             vault: String::new(),
         };
         let remote = Self::remote(&settings, None)?;
+        // A choice that does not hold is refused while nothing is made.
+        if let Some(p) = &profile {
+            let kinds = crate::profile::kinds(&remote)?;
+            drive_remote::profile::check(p.id, p.agreed, &kinds, false).map_err(|e| e.message)?;
+        }
         // The place of the kit is taken before the service makes a vault: a
         // vault without its kit is of no use to anybody.
         let kit = KitPlace::take(kit_out)?;
@@ -561,8 +581,11 @@ impl Daemon {
         self.fresh().map_err(|e| e.message)?;
         // The vault is there: a name that was not saved can be given later.
         let named = name.map(|n| self.view("nameVault", &json!({ "name": n })));
+        // So can the choice. Until then the vault shows that it waits.
+        let chosen = profile.map(|p| self.set_profile(&p));
         Ok(
-            json!({ "vault": vault, "nameProblem": named.and_then(Result::err), "kit": kit_out.display().to_string(), "kitProtected": protected,
+            json!({ "vault": vault, "profileWaits": !matches!(chosen, Some(Ok(_))),
+                   "profileProblem": chosen.and_then(Result::err), "nameProblem": named.and_then(Result::err), "kit": kit_out.display().to_string(), "kitProtected": protected,
                    "keyringProblem": keyring.flatten(),
                    "pending": pending,
                    "recovery": if pending {
@@ -579,8 +602,11 @@ impl Daemon {
 
     fn unlock_with(&self, era: Era, with: Opener) -> Result<Value, String> {
         let unlocked = Unlocked::open(&self.paths.keystore(), with)?;
-        let _ = fs::remove_file(self.paths.held());
         self.admit(&era, unlocked)?;
+        // A lock since then has a mark of its own.
+        if self.era().is(&era) {
+            let _ = fs::remove_file(self.paths.held());
+        }
         {
             let mut j = self.journal.lock().expect("journal");
             for id in j.in_states(&["locked"])? {
@@ -599,6 +625,11 @@ impl Daemon {
     /// Lock evicts the keys and the decrypted catalog; work that needs
     /// them waits in the locked state. It never waits for the network.
     pub fn lock(&self) -> Result<Value, String> {
+        self.lock_as(b"")
+    }
+
+    /// The same, with a word for who asked; see `screen`.
+    pub(crate) fn lock_as(&self, by: &[u8]) -> Result<Value, String> {
         self.evict();
         self.stop_playing();
         let waiting = {
@@ -613,7 +644,7 @@ impl Daemon {
         };
         // The copies for other programs are decrypted files of this client.
         let _ = fs::remove_dir_all(self.paths.opened());
-        write_private(&self.paths.held(), b"")?;
+        write_private(&self.paths.held(), by)?;
         self.scratch_empties();
         Ok(json!({ "locked": true, "waiting": waiting }))
     }
@@ -698,6 +729,13 @@ impl Daemon {
 
     /// Unlocks with the keyring, which may ask the person to open it.
     pub fn unlock_with_keyring(&self) -> Result<Value, String> {
+        if self.behind_screen() {
+            return Err(
+                "the screen is locked, and the vault locks with it: open the screen, or type the \
+                 passphrase"
+                    .into(),
+            );
+        }
         let era = self.era();
         self.unlock_with(era, crate::keyring::opener(&self.paths.keyring(), true)?)
     }
@@ -1571,6 +1609,7 @@ impl Daemon {
         if let Some(list) = match op {
             "folder" | "search" | "recent" => answer["entries"].as_array_mut(),
             "versions" => answer["versions"].as_array_mut(),
+            "holds" => answer["holds"].as_array_mut(),
             _ => None,
         } {
             // What this device read back itself, for the evidence.
@@ -1971,6 +2010,11 @@ impl Daemon {
             // the file meanwhile.
             "conflict": meta.as_ref().filter(|_| job.state == "complete").and_then(|m| m.beside.as_ref()),
             "version": job.version_id.map(|v| v.hex()),
+            // Its record is made and may be in the vault soon, also while it
+            // waits for the network in between.
+            "publishing": job.direction == "upload" && (job.state == "publishing"
+                || job.manifest_digest.is_some()
+                    && !matches!(job.state.as_str(), "complete" | "canceled" | "failed")),
             "size": job.size,
             "confirmedBytes": job.done,
             "bytesPerSecond": speeds.get(&job.id),
@@ -2156,6 +2200,10 @@ impl Daemon {
         unpublished()
     }
 
+    pub(crate) fn bell(&self) -> Arc<crate::events::Bell> {
+        self.bell.clone()
+    }
+
     pub fn status(self: &Arc<Self>) -> Result<Value, String> {
         let settings = self.settings().ok();
         let locked = self.keys.lock().expect("keys").is_none();
@@ -2197,10 +2245,13 @@ impl Daemon {
             "sessionRefused": self.refused.lock().expect("refused").is_some(),
             "kept": crate::kept::list(&self.paths),
             "keyring": self.keyring_status(),
+            "screenLock": self.screen_status(),
             // The state of an import from an old vault, if there was one.
             "import": self.import_state(),
             // And of a restore into a folder.
             "restore": self.restore_state(),
+            // The recovery drill that runs, and the last one.
+            "drill": self.drill_status(),
             "limits": self.line.limits(),
             "mostWorkers": MAX_WORKERS,
             // Not while a call asks the service about it.
@@ -4007,6 +4058,7 @@ pub(crate) const VIEW_READS: &[&str] = &[
     "vault",
     "folder",
     "facts",
+    "holds",
     "folders",
     "versions",
     "trashList",

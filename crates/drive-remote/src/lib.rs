@@ -30,6 +30,7 @@ pub mod http;
 pub mod imported;
 pub mod limit;
 pub mod pending;
+pub mod profile;
 pub mod workers;
 use http::Http;
 

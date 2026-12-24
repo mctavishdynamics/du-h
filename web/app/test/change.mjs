@@ -3,7 +3,7 @@
 //
 //   node test/change.mjs <service url> <work folder>
 
-import { choose, drop, go, gone, home, job, make, menu, newVault, pattern, pick, png, press, problems, revision, row, says, see, shot, sleep, step, steps, until } from "./lib.mjs";
+import { button, choose, drop, go, gone, home, job, make, menu, newVault, pattern, pick, png, press, problems, revision, row, says, see, shot, sleep, step, steps, until } from "./lib.mjs";
 
 const MARK = "WEB-PLAINTEXT";
 const listed = (p) => p.$$eval('[role="option"]', (l) => l.map((e) => e.getAttribute("aria-label")));
@@ -193,9 +193,17 @@ await steps("change", { "ui.primaryPointerCapabilities": process.env.TOUCH ? 1 :
   await see(p, "Planned deletions");
   await see(p, "Nothing to free");
   await shot(p, "77-planned");
+  // It is at the end of the page, which still grows while the sizes come.
+  const place = async () => (await button(p, "Cancel")).evaluate((b) => (b.scrollIntoView({ block: "center" }), b.getBoundingClientRect().top));
+  await until("the page rests", async () => {
+    const top = await place();
+    await sleep(500);
+    return (await place()) === top;
+  });
   await press(p, "Cancel");
   await see(p, "can be freed");
-  if (await p.evaluate(() => document.body.innerText.includes("Planned deletions"))) throw new Error("a section without plans shows");
+  // The plans and the sizes are read one by one.
+  await until("no section without plans", () => p.evaluate(() => !document.body.innerText.includes("Planned deletions")));
   step("one version, the whole trash and the storage behind it were freed, each with one question");
 
   // Many files on their way show in their folder, and are few revisions.

@@ -68,6 +68,8 @@ impl Drive {
         if self.owner() {
             body.extend(self.recovery_section(t, cx));
             body.push(div().text_color(t.text_2).child(independent).into_any_element());
+            body.extend(self.drill_section(t, cx));
+            body.extend(self.deployment_section(t, cx));
             if self.one_owner() {
                 body.push(notice(t, "Only one device owns this vault", "It is this computer. If it is lost, nobody can add or remove devices any more. Make another device of yours an owner too.", vec![
                     button(t, "second-owner", "Open Devices", Kind::Plain, true, cx.listener(|this, _, _, cx| this.go(View::Devices, cx))).into_any_element()]));
@@ -99,6 +101,21 @@ impl Drive {
                 })).into_any_element()
             } else {
                 div().text_color(t.text_2).child("This session has no keyring, so the passphrase unlocks this computer.").into_any_element()
+            },
+            {
+                let (s, on) = (&self.status["screenLock"], self.status["screenLock"]["on"] == true);
+                div().flex().flex_col().gap(em(4.)).child(ui::check(t, "screen-lock", "Lock the vault when the screen of this computer locks", on, cx.listener(move |this, _, _, cx| {
+                    let done = if on { "The screen does not lock the vault any more." } else { "From now on the vault locks with the screen." };
+                    this.change("screen-lock", json!({"op": "screen-lock", "on": !on}), done, cx)
+                }))).child(if on && s["state"] == "none" {
+                    notice(t, "The vault does not lock with the screen now", "Nothing in this session tells when its screen locks. Lock the vault by hand.", vec![])
+                } else {
+                    div().text_color(t.text_2).child(if self.status["keyring"]["on"] == true {
+                        "The transfers wait meanwhile. When you open the screen, the keyring unlocks the vault again, unless you locked it by hand."
+                    } else {
+                        "The transfers wait meanwhile. After that you type the passphrase."
+                    }).into_any_element()
+                }).into_any_element()
             },
             section("This window").into_any_element(),
             line(t).child(two(t, "Speed limits".into(), self.limit_words()))

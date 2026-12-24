@@ -214,6 +214,30 @@ impl Views {
                 }
                 Value::Object(out)
             }
+            // Which of these versions the vault still has, for the marks of
+            // what was uploaded: a version that was purged is not in the
+            // answer.
+            "holds" => {
+                let ids = req["versions"].as_array().cloned().unwrap_or_default();
+                let asked: HashSet<Id> = ids
+                    .iter()
+                    .filter_map(|v| Id::parse_hex(v.as_str()?).ok())
+                    .collect();
+                let mut list = Vec::new();
+                for n in s.catalog.nodes.values().filter(|n| !n.purged) {
+                    for v in &n.versions {
+                        if v.purged || !asked.contains(&v.version_id) {
+                            continue;
+                        }
+                        list.push(json!({
+                            "id": n.id.hex(), "name": n.name_text(), "kind": "file",
+                            "version": v.version_id.hex(), "revision": v.revision,
+                            "media": recipe_for(&n.name, "").map(|r| r.id),
+                        }));
+                    }
+                }
+                json!({ "holds": list })
+            }
             "folders" => {
                 let mut list: Vec<Value> = s
                 .catalog

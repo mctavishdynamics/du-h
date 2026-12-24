@@ -24,6 +24,8 @@ pub enum Reading {
     Pairings,
     Plans,
     Recovery,
+    Deployment,
+    Held,
     History,
     Refresh,
     Service,

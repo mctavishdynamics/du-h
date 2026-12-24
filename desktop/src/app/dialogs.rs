@@ -97,6 +97,8 @@ pub enum KitUse {
     Test,
     Renew(PathBuf),
     Finish,
+    /// A recovery drill through the read path of this name.
+    Drill(String),
 }
 
 impl Modal {

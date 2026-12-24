@@ -25,6 +25,15 @@ putManifest:
 cancelUpload:
   needs: Session and operation identifier.
   returns: Fenced, once outstanding writes settled.
+putPreview:
+  needs: Session and the provisional sidecar of [MediaSidecar](../archive/MediaSidecar.md#media-sidecar) for this upload, at most 196,608 bytes.
+  returns: Stored in the place of the one before.
+  errors: sessionFenced, bindingMismatch, signatureInvalid, grantDenied.
+dropPreview:
+  needs: Session.
+  returns: Deleted, also when there was none.
+listPreviews:
+  returns: The provisional sidecars of the open uploads of the vault, at most the 50 newest.
 getUsage:
   returns: The bytes that the vault stores, the bytes that open uploads may still store, and the quota, so that a client compares a batch with the free space before it sends anything.
 readRange:
@@ -39,7 +48,7 @@ readRange:
 - A cancel waits for the write that already began, and a segment that comes after it writes nothing.
 - A session that a revocation or a cancel fenced counts in the quota until the writes that already began have ended.
 - A late putSegment of a retired attempt is rejected and never replaces the receipt of the winner.
-- startUpload, putSegment, queryReceipts, putManifest and cancelUpload need a current grant of the device with contribute; readRange and getUsage need read. A device whose grant does not hold the capability is refused with grantDenied, and a request on a session of another device is not found.
+- startUpload, putSegment, queryReceipts, putManifest, cancelUpload, putPreview and dropPreview need a current grant of the device with contribute; readRange, getUsage and listPreviews need read. A device whose grant does not hold the capability is refused with grantDenied, and a request on a session of another device is not found.
 - readRange serves only an object that a visible version of the vault names.
 - The write grants, the read grants and the confirmation of a direct segment belong to the direct route, which v1 does not have. [TransferRoutes](../transfer/TransferRoutes.md#transfer-routes) states what they must keep when it is built.
 

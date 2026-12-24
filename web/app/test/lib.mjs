@@ -174,11 +174,18 @@ export async function askToJoin(p, name, how = "Keep it in this browser") {
 }
 export const codeOf = async (p) => (await p.waitForSelector(".code", { visible: true })).evaluate((e) => e.textContent.trim());
 
+/** Agrees to what the recovery of a new vault depends on. */
+export async function agree(p) {
+  const xpath = `//label[contains(normalize-space(), "I understand and agree")]//input`;
+  await (await p.waitForSelector(`::-p-xpath(${xpath})`)).click();
+}
+
 /** Creates a vault on a new browser and leaves its kit for later. */
 export async function newVault(p, name = "First browser") {
   await signIn(p);
   await field(p, "Name of this device", name);
   await press(p, "Create a new vault");
+  await agree(p);
   await press(p, "Continue");
   await field(p, "Unlock passphrase", PASS);
   await field(p, "Repeat it", PASS);

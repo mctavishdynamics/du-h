@@ -39,6 +39,7 @@ otherPlatforms: Open; chosen later from the desktop platform matrix.
 ## Watch
 
 - The window asks the daemon for its status and its jobs once a second while somebody uses it or something moves, and every 5 seconds otherwise. It asks the daemon to look for changes from other devices every 30 seconds while a vault is open, and reads the open view again whenever the verified head changes.
+- It also listens to the events of [DaemonIpc](../protocol/DaemonIpc.md#daemon-ipc), and asks at once when one comes.
 
 ## Keys
 

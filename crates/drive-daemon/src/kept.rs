@@ -20,6 +20,7 @@ const STAYS: &[&str] = &[
     "daemon.token",
     "daemon.lock",
     "limits.json",
+    "screen-lock",
     "window.json",
 ];
 

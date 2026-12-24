@@ -84,8 +84,10 @@ impl Drive {
 
     /// Asks for the state and the jobs every second, or every five while
     /// nothing moves behind other windows, and for the history twice a
-    /// minute, since other devices may change the vault.
+    /// minute, since other devices may change the vault. An event of the
+    /// daemon makes it ask at once.
     pub(super) fn watch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut events = events::listen(self.paths.clone());
         cx.spawn_in(window, async move |this, cx| {
             // The time that has passed since each of the slower readings.
             let (mut history, mut asking, mut words) = (Duration::ZERO, Duration::ZERO, Duration::ZERO);
@@ -98,7 +100,11 @@ impl Drive {
                     (ticket, t.call(json!({"op": "status"}), move |s| {
                         // One silence is enough to wait for.
                         let jobs = if s.is_ok() { ipc::call(&paths, jobs) } else { Err(String::new()) };
-                        (s, jobs)
+                        // A daemon that fell silent in between is silent.
+                        match jobs {
+                            Err(e) if e == ipc::SILENT => (Err(e), Err(String::new())),
+                            jobs => (s, jobs),
+                        }
                     }))
                 }) else {
                     return;
@@ -152,9 +158,11 @@ impl Drive {
                     every
                 });
                 let Ok(every) = every else { return };
-                cx.background_executor().timer(every).await;
+                let since = Instant::now();
+                let timer = cx.background_executor().timer(every);
+                let passed = if events::first(timer, &mut events).await { since.elapsed() } else { every };
                 for t in [&mut history, &mut asking, &mut words, &mut early] {
-                    *t += every;
+                    *t += passed;
                 }
             }
         })
@@ -257,7 +265,17 @@ impl Drive {
             changed = true;
             match self.phase {
                 Phase::Locked => {
+                    // While a computer joins, its keys are there a moment
+                    // before the vault is open. What joining had to say is
+                    // said once and must not go with that.
+                    let said = match self.dialogs.open().map(|o| &o.modal) {
+                        Some(Modal::Note { title, lines }) if was == Phase::NoVault => Some(Modal::Note { title: title.clone(), lines: lines.clone() }),
+                        _ => None,
+                    };
                     self.forget(cx);
+                    if let Some(note) = said {
+                        self.dialogs.show(note);
+                    }
                     let f = self.fields.unlock.read(cx).focus_handle_of();
                     window.focus(&f, cx);
                 }
@@ -318,6 +336,8 @@ impl Drive {
         self.checked.clear();
         self.recovery = Value::Null;
         self.index = Value::Null;
+        self.deployment = Default::default();
+        self.held.clear();
         self.limit = Value::Null;
         self.old = Default::default();
         self.history = Value::Null;
@@ -449,8 +469,10 @@ impl Drive {
                     this.plans = r.unwrap_or(Value::Null);
                 })
             }
+            View::Transfers => self.load_held(cx),
             View::Settings => {
                 self.load_recovery(cx);
+                self.load_deployment(cx);
                 self.load_limit(cx);
                 self.ask_service(cx);
             }
