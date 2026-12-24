@@ -22,7 +22,9 @@ export anchor DaemonIpc:
             bandwidth limits, pause all, and take ended jobs off the list.
         - Start an upload again whose source changed, as a new job.
         - Give a job that waits for the person another folder or name. It goes on
-            with the parts that are transferred already.
+            with the parts that are transferred already. For a taken name the
+            client may ask for a new version, or to keep both, and the daemon
+            then finds the free name.
         - Download one version, open a private copy of a file with its program,
             and check every byte of a file without keeping it. The outcome of
             the last check of each version is kept with its time.

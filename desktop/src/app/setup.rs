@@ -290,7 +290,7 @@ impl Drive {
         let get = |f: &Entity<TextInput>| f.read(cx).text().trim().to_string();
         let (service, label) = (text(&self.status["account"], "service").to_string(), get(&self.fields.device));
         let pass = self.fields.pass.read(cx).text();
-        let kit_pass = Some(self.fields.kit_pass.read(cx).text()).filter(|_| create && self.protect);
+        let kit_pass = (create && self.protect).then(|| self.fields.kit_pass.read(cx).text());
         if self.setup_busy {
             return;
         }
