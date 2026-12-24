@@ -56,6 +56,9 @@ export anchor RecoveredImport:
         - The passphrase of a protected kit and the keys of the old vault are never
             on the disk. After a lock or a restart the daemon reads the kit again
             from its file, and asks for the passphrase when it has one.
+        - An import that began before there is a vault here is kept in a private
+            file without any key. After a restart it goes on by itself, or asks
+            for the passphrase of the kit or the credentials of the bucket.
         - A canceled import keeps what is in the new vault. The same import can be
             started again there and brings what is missing.
     otherDevices:
@@ -82,6 +85,7 @@ export anchor RecoveredImport:
         paused: By the person.
         waitingForNetwork: The storage or the service does not answer.
         needsPassphrase: The kit is protected, and the daemon was locked or started.
+        needsKeys: The daemon was started before there was a vault, and the credentials of the bucket are missing.
         locked: The vault is locked.
         blocked: The person has to do something, which the reason says.
         complete: All is done, except for what the problems name.

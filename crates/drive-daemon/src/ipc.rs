@@ -241,8 +241,13 @@ fn handle(daemon: &Arc<Daemon>, req: &Value, token: &str) -> Value {
             "import-recovered" => daemon.import_start(req, secret(req, "passphrase")),
             "import-status" => daemon.import_status(req["problemsFrom"].as_u64().unwrap_or(0)),
             "import-pause" => daemon.import_pause(),
-            "import-resume" => daemon.import_resume(secret(req, "passphrase")),
+            "import-resume" => daemon.import_resume(req, secret(req, "passphrase")),
             "import-cancel" => daemon.import_cancel(),
+            "restore-recovered" => daemon.restore_start(req, secret(req, "passphrase")),
+            "restore-status" => daemon.restore_status(req["from"].as_u64().unwrap_or(0)),
+            "restore-pause" => daemon.restore_pause(),
+            "restore-resume" => daemon.restore_resume(req, secret(req, "passphrase")),
+            "restore-cancel" => daemon.restore_cancel(),
             "versions" => daemon.versions(text(req, "path")?),
             "restore-version" => daemon.restore_version(
                 text(req, "path")?,
@@ -408,7 +413,7 @@ fn patience(req: &Value) -> Option<Duration> {
         "versions",
     ];
     let seconds = match req["op"].as_str()? {
-        "status" | "jobs" | "upload-progress" | "import-status" => 10,
+        "status" | "jobs" | "upload-progress" | "import-status" | "restore-status" => 10,
         "view" if crate::daemon::VIEW_READS.contains(&req["view"].as_str()?) => 60,
         op if READS.contains(&op) => 60,
         _ => return None,
