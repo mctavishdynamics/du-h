@@ -16,8 +16,10 @@ use drive_archive::model::{caps, Sidecar};
 use drive_archive::{layout, Digest, Id};
 use drive_protocol as wire;
 use drive_protocol::job::JobDetails;
+use futures::StreamExt;
 use serde::Deserialize;
 use sqlx::Row;
+use std::collections::HashMap;
 
 use crate::problem::{Problem, Result};
 use crate::storage::verify_read_back;
@@ -26,6 +28,10 @@ use crate::{parse_id, path_and_query, AppState, SharedState};
 
 /// Attempts before a job is marked failed.
 pub const MAX_ATTEMPTS: i32 = 3;
+/// The sidecars of one request.
+const MAX_SIDECARS: usize = 64;
+/// The sidecars of one answer, in bytes before they are encoded as text.
+const SIDECAR_ANSWER: u64 = 48 << 20;
 
 fn unprocessable(code: &'static str, message: impl Into<String>) -> Problem {
     Problem::new(StatusCode::UNPROCESSABLE_ENTITY, code, message)
@@ -193,15 +199,30 @@ async fn valid_signers(state: &AppState, vault: Id, index: &VaultIndex) -> Resul
     Ok(valid)
 }
 
-/// The jobs that wait for a device. A finished job is offered again when no
-/// signer of its result holds derive any more, as after the revocation of
-/// the worker that made it.
+/// Marks the jobs failed whose last attempt ended without a word: the worker
+/// was killed, perhaps by the job itself.
+async fn give_up(state: &AppState, vault: Id) -> Result<()> {
+    sqlx::query(
+        "UPDATE jobs SET state = 'failed', attempts = attempts + 1, last_reason = NULL, \
+         lease_until = NULL, finished_at = now() \
+         WHERE vault_id = $1 AND state = 'leased' AND lease_until < now() AND attempts + 1 >= $2",
+    )
+    .bind(vault.0.as_slice())
+    .bind(MAX_ATTEMPTS)
+    .execute(&state.db)
+    .await?;
+    Ok(())
+}
+
 #[derive(Deserialize)]
 pub struct OffersQuery {
     /// The last job of the page before.
     after: Option<String>,
 }
 
+/// The jobs that wait for a device. A finished job is offered again when no
+/// signer of its result holds derive any more, as after the revocation of
+/// the worker that made it.
 pub async fn list_offers(
     State(state): State<SharedState>,
     Path(vault): Path<String>,
@@ -214,6 +235,7 @@ pub async fn list_offers(
     let (index, _) = vault_auth(&state, vault, &headers, &method, &uri, &[], caps::DERIVE).await?;
     let after = q.after.as_deref().map(parse_id).transpose()?;
     let valid = valid_signers(&state, vault, &index).await?;
+    give_up(&state, vault).await?;
     let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT {COLUMNS} FROM jobs WHERE vault_id = $1 AND (state = 'open' \
          OR (state = 'leased' AND lease_until < now()) \
@@ -263,8 +285,13 @@ pub async fn claim_lease(
     let (index, who) =
         vault_auth(&state, vault, &headers, &method, &uri, &body, caps::DERIVE).await?;
     let reopen = orphaned(&state, &index, &job.0).await?;
+    give_up(&state, vault).await?;
+    // A lease that ran out was an attempt; one for work that was done once
+    // starts to count again.
     let row = sqlx::query(
         "UPDATE jobs SET state = 'leased', lease_epoch = lease_epoch + 1, lease_holder = $2, \
+         attempts = CASE state WHEN 'leased' THEN attempts + 1 WHEN 'done' THEN 0 \
+           ELSE attempts END, \
          lease_until = now() + make_interval(secs => $3) \
          WHERE job_id = $1 AND (state = 'open' OR (state = 'leased' AND lease_until < now()) \
            OR (state = 'done' AND $4)) \
@@ -470,8 +497,8 @@ pub async fn submit_result(
             "the lease is stale or the job is finished; the result is discarded",
         ));
     }
-    if req.sidecars.is_empty() {
-        return Err(Problem::bad_request("a result has at least one sidecar"));
+    if req.sidecars.is_empty() || req.sidecars.len() > MAX_SIDECARS {
+        return Err(Problem::bad_request("a result has 1 to 64 sidecars"));
     }
     for s in &req.sidecars {
         store_sidecar(&state, &index, &who, vault, &s.record, Some((job, job_key))).await?;
@@ -566,7 +593,7 @@ pub async fn publish_sidecars(
         vault_auth(&state, vault, &headers, &method, &uri, &body, caps::DERIVE).await?;
     let req: wire::PublishSidecars = serde_json::from_slice(&body)
         .map_err(|e| Problem::bad_request(format!("the body: {e}")))?;
-    if req.sidecars.is_empty() || req.sidecars.len() > 64 {
+    if req.sidecars.is_empty() || req.sidecars.len() > MAX_SIDECARS {
         return Err(Problem::bad_request("publish 1 to 64 sidecars at once"));
     }
     for s in &req.sidecars {
@@ -702,7 +729,8 @@ pub async fn drop_derivatives(
 }
 
 /// The sidecars of a source version whose signer still holds derive,
-/// without the pieces of a proxy, which its index names.
+/// without the pieces of a proxy, which its index names. The newest of each
+/// role comes first; what does not fit in one answer is left out.
 pub async fn get_sidecars(
     State(state): State<SharedState>,
     Path(vault): Path<String>,
@@ -715,9 +743,9 @@ pub async fn get_sidecars(
     let (index, _) = vault_auth(&state, vault, &headers, &method, &uri, &[], caps::READ).await?;
     let version = parse_id(&q.version)?;
     let rows = sqlx::query(
-        "SELECT record_key, signer_device, signer_key, digest FROM sidecars \
+        "SELECT record_key, signer_device, signer_key, digest, role, length FROM sidecars \
          WHERE vault_id = $1 AND source_version = $2 AND role <> $3 \
-         AND ($4::text IS NULL OR role IN ($4, '')) ORDER BY published_at",
+         AND ($4::text IS NULL OR role IN ($4, '')) ORDER BY published_at DESC, digest",
     )
     .bind(vault.0.as_slice())
     .bind(version.0.as_slice())
@@ -727,6 +755,7 @@ pub async fn get_sidecars(
     .await?;
     let now = crate::now();
     let mut keys = Vec::new();
+    let mut seen: HashMap<String, usize> = HashMap::new();
     for r in rows {
         let device =
             Id::from_slice(&r.get::<Vec<u8>, _>(1)).map_err(|e| Problem::internal(e.message))?;
@@ -742,18 +771,30 @@ pub async fn get_sidecars(
         let record_key: String = r.get(0);
         let digest = Digest::from_slice(&r.get::<Vec<u8>, _>(3))
             .map_err(|e| Problem::internal(e.message))?;
-        keys.push((record_key, digest));
+        let newer = seen.entry(r.get(4)).or_default();
+        let length = r.get::<Option<i64>, _>(5).unwrap_or(0) as u64;
+        keys.push((*newer, record_key, digest, length));
+        *newer += 1;
     }
+    keys.sort_by_key(|(newer, ..)| *newer);
+    let mut total = 0;
+    keys.retain(|(.., length)| {
+        let fits = total == 0 || total + length <= SIDECAR_ANSWER;
+        total += if fits { *length } else { 0 };
+        fits
+    });
     // An outage is an error: without it, a client would take the preview for
     // one that was never made.
-    let read = keys
-        .iter()
-        .map(|(key, digest)| crate::transfer::read_whole(&state, key, digest));
-    let sidecars = futures::future::try_join_all(read)
-        .await?
-        .into_iter()
-        .flatten()
-        .map(|b| wire::SidecarBytes { record: b.to_vec() })
-        .collect();
+    let mut read = futures::stream::iter(keys)
+        .map(|(_, key, digest, _)| {
+            let state = &state;
+            async move { crate::transfer::read_whole(state, &key, &digest).await }
+        })
+        .buffered(8);
+    let mut sidecars = Vec::new();
+    while let Some(b) = read.next().await {
+        let Some(b) = b? else { continue };
+        sidecars.push(wire::SidecarBytes { record: b.to_vec() });
+    }
     Ok(Json(wire::Sidecars { sidecars }))
 }
