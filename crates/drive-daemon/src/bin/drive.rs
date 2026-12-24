@@ -86,6 +86,9 @@ enum Command {
     /// daemon starts it.
     #[command(hide = true)]
     ReadRoot,
+    /// Reads the text of a file inside the sandbox. The daemon starts it.
+    #[command(hide = true)]
+    Extract { how: String },
     /// Test a saved recovery kit: it must restore a probe. With a read path
     /// to a storage root (see `drive access`) the root is read without the
     /// service; only then is recovery ready.
@@ -285,6 +288,21 @@ enum Command {
         /// terminal, more than read and contribute must be named here.
         #[arg(long)]
         capabilities: Option<String>,
+        /// For a worker: the limits that it starts with.
+        #[command(flatten)]
+        limits: WorkerLimits,
+    },
+    /// On an owner device: say what a worker may do, or give it an order.
+    /// Without an order or a limit it shows what the worker reports.
+    Worker {
+        /// Its name, its identifier, or the beginning of that.
+        device: String,
+        /// `pause` stops its work at once, `drain` lets it end the job in
+        /// hand, and `run` lets it go on.
+        #[arg(value_parser = ["run", "pause", "drain"])]
+        order: Option<String>,
+        #[command(flatten)]
+        limits: WorkerLimits,
     },
     /// On an owner device: reject a request.
     Reject { request: String },
@@ -320,6 +338,9 @@ enum Command {
         /// Play the original also when a streaming copy exists.
         #[arg(long)]
         original: bool,
+        /// Play the copy for a slow connection, where there is one.
+        #[arg(long, conflicts_with = "original")]
+        low: bool,
         #[arg(long)]
         stop: bool,
     },
@@ -348,7 +369,21 @@ enum Command {
         #[arg(long, conflicts_with = "new_version")]
         keep_both: bool,
     },
-    /// Search names and paths on this device; the query never leaves it.
+    /// Say how much of the content of the files the search knows, and what
+    /// is being indexed. It covers plain text, Markdown, CSV, PDF, the
+    /// documents of office programs, and the tags of pictures, songs and
+    /// videos.
+    Index {
+        /// Build the index again: read what every device extracted, and ask
+        /// for what is missing. The search goes on meanwhile.
+        #[arg(long)]
+        rebuild: bool,
+        /// Wait until it is done.
+        #[arg(long)]
+        wait: bool,
+    },
+    /// Search names, paths and the content of files on this device; the
+    /// query never leaves it.
     Search {
         #[arg(required = true)]
         terms: Vec<String>,
@@ -360,6 +395,10 @@ enum Command {
     Ls {
         #[arg(default_value = "/")]
         path: String,
+        /// Show what the devices are uploading into the folder instead. None
+        /// of it is saved yet.
+        #[arg(long)]
+        uploading: bool,
     },
     /// Create a vault folder.
     Mkdir { path: String },
@@ -851,12 +890,84 @@ fn revoke(paths: &Paths, named: &str, yes: bool) -> Result<Value, String> {
     ipc::call(paths, json!({"op": "revoke", "device": d["device"]}))
 }
 
+/// What a worker may use. It keeps to a limit until another one comes.
+#[derive(clap::Args)]
+struct WorkerLimits {
+    /// The work that it takes, with commas: previews, video, index; or all.
+    #[arg(long)]
+    kinds: Option<String>,
+    /// The most processor cores of its decoders; 0 is no limit.
+    #[arg(long)]
+    cores: Option<u64>,
+    /// The most memory of a decoder in MiB; 0 is no limit.
+    #[arg(long)]
+    memory: Option<u64>,
+    /// The most disk of one job in MiB; 0 is no limit.
+    #[arg(long)]
+    disk: Option<u64>,
+    /// When it takes jobs, in its own time, such as 22:00-06:00; or always.
+    #[arg(long)]
+    hours: Option<String>,
+}
+
+impl WorkerLimits {
+    /// The change of an order, or nothing.
+    fn change(&self) -> Option<Value> {
+        let mut c = serde_json::Map::new();
+        if let Some(k) = &self.kinds {
+            let all = drive_protocol::worker::KINDS.join(",");
+            let k = if k == "all" { &all } else { k };
+            let list: Vec<&str> = k.split(',').map(str::trim).collect();
+            c.insert("kinds".into(), json!(list));
+        }
+        for (name, v) in [
+            ("cores", self.cores),
+            ("memoryMiB", self.memory),
+            ("diskMiB", self.disk),
+        ] {
+            if let Some(v) = v {
+                c.insert(name.into(), json!(v));
+            }
+        }
+        if let Some(h) = &self.hours {
+            c.insert("hours".into(), json!(h));
+        }
+        (!c.is_empty()).then_some(Value::Object(c))
+    }
+}
+
+fn worker(
+    paths: &Paths,
+    device: &str,
+    order: Option<String>,
+    limits: &WorkerLimits,
+) -> Result<Value, String> {
+    let list = ipc::call(paths, json!({"op": "devices"}))?;
+    let d = the_one(&list["devices"], "device", device, "device")?.clone();
+    let change = match (order, limits.change()) {
+        (None, None) => return Ok(d),
+        (Some(m), c) => {
+            let mut c = c.unwrap_or_else(|| json!({}));
+            c["mode"] = json!(m);
+            c
+        }
+        (None, Some(c)) => c,
+    };
+    let mut r = ipc::call(
+        paths,
+        json!({"op": "worker-order", "device": d["device"], "change": change}),
+    )?;
+    r["label"] = d["label"].clone();
+    Ok(r)
+}
+
 fn approve(
     paths: &Paths,
     named: &str,
     code: &str,
     label: &str,
     capabilities: Option<String>,
+    limits: Option<Value>,
 ) -> Result<Value, String> {
     use drive_archive::model::caps;
     let r = ipc::call(paths, json!({"op": "pairings"}))?;
@@ -898,11 +1009,31 @@ fn approve(
             ));
         }
     }
-    ipc::call(
+    if limits.is_some() && given & caps::DERIVE == 0 {
+        return Err("limits are for a worker, which may derive".into());
+    }
+    let mut r = ipc::call(
         paths,
         json!({"op": "approve", "request": p["request"], "code": code, "label": label,
                "capabilities": given}),
-    )
+    )?;
+    if let Some(change) = limits {
+        // The device is in the vault now, whatever becomes of this.
+        let sent = ipc::call(
+            paths,
+            json!({"op": "worker-order", "device": p["device"], "change": change}),
+        );
+        match sent {
+            Ok(o) => r["order"] = o["order"].clone(),
+            Err(e) => {
+                return Err(format!(
+                    "the worker is approved, but its limits did not reach it: {e}. \
+                     Give them again with `drive worker`"
+                ))
+            }
+        }
+    }
+    Ok(r)
 }
 
 /// Bytes per second from text such as 500K, 2M or 1.5M; none is no limit.
@@ -1037,6 +1168,14 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
     if let Command::ReadRoot = cli.command {
         return drive_daemon::access::read_root().map(|()| ExitCode::SUCCESS);
     }
+    if let Command::Extract { how } = &cli.command {
+        use std::io::Write;
+        let made = drive_daemon::extract::inside(how, Path::new("/work/in"))?;
+        return std::io::stdout()
+            .write_all(&made)
+            .map(|()| ExitCode::SUCCESS)
+            .map_err(|e| e.to_string());
+    }
     let paths = Paths::from_env()?;
     let tell = |req: Value| {
         let op = req["op"].as_str().unwrap_or("").to_string();
@@ -1109,7 +1248,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 _ => Err("several vaults start like that; give more of it".into()),
             }
         }
-        Command::ReadRoot => unreachable!("answered before"),
+        Command::ReadRoot | Command::Extract { .. } => unreachable!("answered before"),
         Command::TestKit {
             kit,
             kit_passphrase_file,
@@ -1309,10 +1448,23 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             code,
             label,
             capabilities,
+            limits,
         } => out(
             "approve",
-            approve(&paths, &request, &code, &label, capabilities)?,
+            approve(
+                &paths,
+                &request,
+                &code,
+                &label,
+                capabilities,
+                limits.change(),
+            )?,
         ),
+        Command::Worker {
+            device,
+            order,
+            limits,
+        } => out("worker", worker(&paths, &device, order, &limits)?),
         Command::Reject { request } => {
             // Any beginning, as for an approval; a whole one works while locked.
             let whole = request.len() == 32;
@@ -1377,19 +1529,31 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
         Command::Play {
             path,
             original,
+            low,
             stop,
         } => {
             if stop {
                 tell(json!({"op": "stop-playing"}))
             } else {
                 let path = path.ok_or("give the file to play, or --stop")?;
-                tell(json!({"op": "play", "path": path, "original": original}))
+                tell(json!({"op": "play", "path": path, "original": original, "low": low}))
             }
+        }
+        Command::Index { rebuild, wait } => {
+            let mut r = ipc::call(&paths, json!({"op": "index", "rebuild": rebuild}))?;
+            while wait && (r["index"]["rebuilding"] == true || r["index"]["reading"] == true) {
+                std::thread::sleep(std::time::Duration::from_millis(500));
+                r = ipc::call(&paths, json!({"op": "index"}))?;
+            }
+            out("index", r)
         }
         Command::Search { terms, trash } => {
             tell(json!({"op": "search", "query": terms.join(" "), "trash": trash}))
         }
-        Command::Ls { path } => tell(json!({"op": "ls", "path": path})),
+        Command::Ls { path, uploading } => {
+            let op = if uploading { "uploading" } else { "ls" };
+            tell(json!({"op": op, "path": path}))
+        }
         Command::Mkdir { path } => tell(json!({"op": "tree", "change": "mkdir", "path": path})),
         Command::Placement {
             path,

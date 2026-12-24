@@ -440,6 +440,15 @@ try {
     }),
   );
   if (copy.w !== 1280 || Math.abs(copy.at - 15) > 0.5) throw new Error(`the copy: ${JSON.stringify(copy)}`);
+  // The scrub sheet shows the place under the pointer; a press goes there.
+  const track = await until("the scrub sheet", () => p.$(".scrub input"));
+  const line = await track.boundingBox();
+  await p.mouse.move(line.x + line.width * 0.52, line.y + line.height / 2);
+  const moment = await until("the picture of the place", () => p.$eval(".scrub .moment", (e) => e.textContent).catch(() => null));
+  if (!/^0:(09|10|11)$/.test(moment)) throw new Error(`the place under the pointer: ${moment}`);
+  await p.mouse.click(line.x + line.width * 0.26, line.y + line.height / 2);
+  const there = await until("the player to go there", () => p.$eval("video", (v) => (v.currentTime < 10 && !v.seeking ? v.currentTime : null)));
+  if (there < 3 || there > 8) throw new Error(`the press went to ${there}`);
   const cut = await p.$eval(".panel .show", (e) => e.scrollHeight > e.clientHeight + 1);
   if (cut) throw new Error("the player or the line that says what plays is cut off");
   await shot(p, "20-streaming-copy");
@@ -449,6 +458,68 @@ try {
   await until("the copy again", () => p.$(".show video"));
   await press(p, "Stop");
   step("played and sought the streaming copy that another computer made");
+
+  // The other computer also reads what a text says; the search here finds
+  // it, and no address holds the query. What was sent is searched afterwards.
+  writeFileSync(join(files, "essay.txt"), "On the Marmaladeworks of the north\n");
+  await choose(p, ["essay.txt"]);
+  await row(p, "essay.txt");
+  const sent = [];
+  const listen = (r) => sent.push(r.url());
+  p.on("request", listen);
+  await p.type('input[type="search"]', "marmalade");
+  await until("the file by its text", async () => (await p.$$eval('[role="option"]', (l) => l.map((e) => e.innerText))).some((t) => t.includes("essay.txt") && t.includes("in its text")), 60000);
+  await shot(p, "20-content");
+  await go(p, "Settings");
+  await until("the state of the index", () => p.evaluate(() => /The content of ([1-9]\d*) of \d+ files is indexed/.test(document.body.innerText)));
+  await press(p, "Build the index again");
+  await until("the whole index", () => p.evaluate(() => { const m = /The content of (\d+) of (\d+) files is indexed/.exec(document.body.innerText); return m && m[1] === m[2]; }), 90000);
+  p.off("request", listen);
+  if (sent.some((s) => /marmal/i.test(s))) throw new Error("the query left the browser");
+  step("found a file by what it says, and built the index again");
+
+  // The owner pauses the other computer, and it says that it follows.
+  await go(p, "Devices");
+  await see(p, "since it started");
+  await press(p, "Limits");
+  await field(p, "Most processor cores", "2");
+  await press(p, "Set");
+  await see(p, "at most 2 processor cores");
+  await press(p, "Pause");
+  await until("the worker to follow", () => p.evaluate(() => document.body.innerText.includes("Paused.") && !document.body.innerText.includes("has not confirmed")), 60000);
+  await shot(p, "20-worker");
+  await press(p, "Let it work");
+  await until("the worker to go on", () => p.evaluate(() => document.body.innerText.includes("Idle.")), 60000);
+  step("limited, paused and released the other computer");
+
+  // A computer with a slow line uploads: its picture shows here before the
+  // file is saved, marked, and the file takes its place afterwards.
+  const laptop = (...a) => {
+    const env = { ...process.env, DRIVE_HOME: process.env.DRIVE_HOME_2 };
+    return JSON.parse(execFileSync(process.env.DRIVE_BIN, ["--json", ...a], { encoding: "utf8", env }).trim().split("\n").at(-1));
+  };
+  const joins = laptop("pair", "--service", url, "--token-file", join(work, "token"), "--passphrase-file", join(work, "pass"), "--label", "Laptop", "--capabilities", "read,contribute,derive");
+  await go(p, "Devices");
+  await press(p, "Enter its code");
+  await field(p, "Code on the new device", joins.fingerprint);
+  await field(p, "Name for the device", "Laptop");
+  await press(p, "Approve");
+  await see(p, "Laptop");
+  laptop("pair-wait", "--timeout", "30");
+  ff("-f", "lavfi", "-i", "nullsrc=s=1600x1200,geq=random(1)*255:128:128", "-frames:v", "1", join(files, "slow.png"));
+  laptop("limit", "--upload", "100K");
+  laptop("upload", join(files, "slow.png"), "/Holiday");
+  await go(p, "Holiday");
+  await until("the provisional preview", () => p.evaluate(() => {
+    const u = document.querySelector(".uploading");
+    return u?.querySelector("img")?.naturalWidth > 0 && u.innerText.includes("slow.png") && u.innerText.includes("Provisional preview, not saved yet.") && u.innerText.includes("from Laptop");
+  }), 60000);
+  if ((await p.$$eval('[role="option"]', (l) => l.map((e) => e.innerText))).some((t) => t.includes("slow.png"))) throw new Error("a file that is not saved shows as one");
+  await shot(p, "21-uploading");
+  laptop("limit", "--upload", "none");
+  await row(p, "slow.png");
+  await until("the end of the provisional preview", async () => !(await p.$(".uploading")));
+  step("saw a file that another computer was still uploading");
 
   if (shots) {
     await go(p, "Holiday");

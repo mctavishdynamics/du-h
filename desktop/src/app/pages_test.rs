@@ -1805,3 +1805,107 @@ fn a_computer_without_its_vault_says_who_removed_it(cx: &mut TestAppContext) {
         assert!(spot("removed", cx).label.starts_with("An owner device removed this computer"));
     }
 }
+
+#[gpui::test]
+fn a_place_in_a_video_shows_and_plays_from_there(cx: &mut TestAppContext) {
+    let fake = Fake::start(|r| match (text(r, "op"), text(r, "view")) {
+        ("view", "folder") => {
+            let mut all = vault(r)?;
+            all["entries"] = json!([
+                {"id": "v.mp4", "name": "v.mp4", "kind": "file", "media": "video-poster", "version": "v", "revision": 1, "versions": 1},
+                {"id": "w.mp4", "name": "w.mp4", "kind": "file", "media": "video-poster", "version": "w", "revision": 1, "versions": 1},
+                {"id": "x.txt", "name": "x.txt", "kind": "file", "version": "x", "revision": 1, "versions": 1},
+            ]);
+            Ok(all)
+        }
+        // A PNG of one pixel stands for the sheet; its measures are what counts.
+        ("preview-data", _) if r["role"] == "scrub" && r["path"] == "/v.mp4" => Ok(json!({
+            "state": "ready", "width": 160, "height": 90, "contentType": "image/png",
+            "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+            "sheet": {"stepMs": 20_000, "columns": 2, "pictures": 4, "durationMs": 80_000}})),
+        ("preview-data", _) => Ok(json!({"state": "pending", "reason": null})),
+        ("play", _) => Ok(json!({"playing": "copy", "copy": "ready", "width": 1, "height": 1, "size": 1, "url": "http://127.0.0.1:1/t"})),
+        _ => vault(r),
+    });
+    let (drive, cx) = fake.open(cx);
+    until("the files", &drive, cx, |d| d.list.rows.len() == 3);
+    press("row-0", cx);
+    cx.simulate_keystrokes("space");
+    until("the sheet", &drive, cx, |d| !d.sheets.is_empty());
+    let at = spot("place-3", cx).at.center();
+    cx.simulate_mouse_move(at, None, Modifiers::default());
+    assert_eq!(spot("moment", cx).label, "1:00");
+    press("place-3", cx);
+    until("the player", &drive, cx, |_| !asks(&fake, "play").is_empty());
+    until("the address", &drive, cx, |d| says(d, "Playing the streaming copy, 1 by 1, 1 B."));
+    assert_eq!(cx.opened_url().as_deref(), Some("http://127.0.0.1:1/t#t=60"));
+    press("play-low", cx);
+    until("the low copy", &drive, cx, |_| asks(&fake, "play").iter().any(|r| r["low"] == true));
+    // A video without a sheet has no track.
+    press("row-1", cx);
+    until("the other video", &drive, cx, |d| d.list.picked().iter().any(|e| e["id"] == "w.mp4"));
+    assert!(spots("track", cx).is_empty() && spots("moment", cx).is_empty());
+}
+
+#[gpui::test]
+fn an_owner_orders_a_worker(cx: &mut TestAppContext) {
+    let fake = Fake::start(move |r| match text(r, "op") {
+        "devices" => Ok(json!({"devices": [
+            {"device": "bb", "label": "Desk", "state": "current", "thisDevice": true, "capabilities": "read,contribute,manage"},
+            {"device": "cc", "label": "Laptop", "state": "current", "capabilities": "read,contribute,derive"},
+            {"device": "dd", "label": "Cellar", "state": "current", "capabilities": "read,derive", "worker": {
+                "followed": true, "words": ["Works on copies of videos.", "4 jobs done since it started."],
+                "order": {"mode": "run", "kinds": ["previews", "video", "index"], "cores": 2, "memoryMiB": 0, "diskMiB": 0, "hours": "always"},
+                "report": {"at": 1, "state": "working"}}}]})),
+        "worker-order" => Ok(json!({"order": {"mode": "pause"}})),
+        _ => vault(r),
+    });
+    let (drive, cx) = fake.open(cx);
+    opened(&drive, cx);
+    press("nav-devices", cx);
+    until("the devices", &drive, cx, |d| d.devices.len() == 3);
+    // Only the device that does nothing else has orders.
+    assert_eq!(spots("Pause", cx).len(), 1);
+    assert!(spot("worker-words-2", cx).label.contains("Works on copies of videos. 4 jobs done"));
+    press("worker-pause-2", cx);
+    until("the order", &drive, cx, |_| !asks(&fake, "worker-order").is_empty());
+    let first = asks(&fake, "worker-order")[0].clone();
+    assert_eq!((&first["device"], &first["change"]), (&json!("dd"), &json!({"mode": "pause"})));
+    until("the answer", &drive, cx, |d| !d.runs("worker-dd"));
+
+    press("worker-limits-2", cx);
+    press("work-video", cx);
+    until("the dialog", &drive, cx, |d| d.dialogs.is_open());
+    let hours = drive.read_with(cx, |d, _| d.fields.work_hours.clone());
+    hours.update(cx, |f, cx| f.set("22:00-06:00", None, cx));
+    press("modal-ok", cx);
+    until("the limits", &drive, cx, |d| !d.dialogs.is_open());
+    let last = asks(&fake, "worker-order")[1]["change"].clone();
+    assert_eq!(last, json!({"kinds": ["previews", "index"], "cores": 2, "memoryMiB": 0, "diskMiB": 0, "hours": "22:00-06:00"}));
+}
+
+#[gpui::test]
+fn uploads_of_other_devices_show_as_not_saved(cx: &mut TestAppContext) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let over = Arc::new(AtomicBool::new(false));
+    let ended = over.clone();
+    let fake = Fake::start(move |r| match text(r, "op") {
+        "uploading" if ended.load(Ordering::SeqCst) => Ok(json!({"uploading": []})),
+        "uploading" => Ok(json!({"uploading": [
+            {"upload": "11", "name": "holiday.mov", "size": 5_000_000, "from": "Laptop", "here": false, "provisional": true,
+             "contentType": "image/jpeg", "data": "/9j/"},
+            {"upload": "22", "name": "mine.mov", "size": 5, "from": "Desk", "here": true, "provisional": true}]})),
+        _ => vault(r),
+    });
+    let (drive, cx) = fake.open(cx);
+    opened(&drive, cx);
+    until("the upload", &drive, cx, |d| !d.uploading.1.is_empty());
+    let label = spot("uploading-0", cx).label;
+    assert!(label.contains("holiday.mov. Provisional preview, not saved yet.") && label.contains("from Laptop"), "{label}");
+    assert_eq!(drive.read_with(cx, |d, _| d.uploading.1.len()), 1, "its own upload has a line of its own");
+    // It is no item of the folder.
+    assert!(drive.read_with(cx, |d, _| d.list.rows.iter().all(|e| e["name"] != "holiday.mov")));
+    over.store(true, Ordering::SeqCst);
+    until("the end of it", &drive, cx, |d| d.uploading.1.is_empty());
+    assert!(spots("uploading-0", cx).is_empty());
+}

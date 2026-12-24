@@ -41,6 +41,7 @@ mod old;
 mod parts;
 mod settings;
 mod saved;
+mod scrub;
 mod setup;
 mod sidebar;
 mod storage;
@@ -50,7 +51,9 @@ mod tests;
 mod pages_test;
 mod transfers;
 mod trash;
+mod uploading;
 mod uploads;
+mod worker;
 
 use browse::Menu;
 use files::SKELETON;
@@ -137,6 +140,11 @@ struct Fields {
     kit_again: Entity<TextInput>,
     /// How many earlier versions, or for how many days.
     limit: Entity<TextInput>,
+    // The limits of a worker.
+    work_cores: Entity<TextInput>,
+    work_memory: Entity<TextInput>,
+    work_disk: Entity<TextInput>,
+    work_hours: Entity<TextInput>,
     // The page of an old vault.
     old_kit: Entity<TextInput>,
     old_pass: Entity<TextInput>,
@@ -236,9 +244,17 @@ pub struct Drive {
     opened: Instant,
     searching: bool,
     search_failed: String,
+    /// How much of the content of files the search knows.
+    index: Value,
+    /// The folder that was asked about, and what others upload into it.
+    uploading: (String, Vec<uploading::Upload>),
     pictures: Pictures<Arc<Image>>,
     /// Why some have none, which waiting does not change.
     unpictured: HashMap<String, String>,
+    /// The measures of the scrub sheets among the pictures.
+    sheets: HashMap<String, Value>,
+    /// The place in a video that the pointer is on.
+    moment: Option<(String, u64)>,
     grid: bool,
     panel: bool,
     unfolded: HashSet<String>,
@@ -377,6 +393,10 @@ impl Drive {
             kit_pass: field("Kit passphrase", "", true, cx),
             kit_again: field("Repeat the kit passphrase", "", true, cx),
             limit: field("How many", "", false, cx),
+            work_cores: field("No limit", "", false, cx),
+            work_memory: field("No limit", "", false, cx),
+            work_disk: field("No limit", "", false, cx),
+            work_hours: field("Always", "", false, cx),
             old_kit: field("Recovery kit", "The file that was saved", false, cx),
             old_pass: field("Passphrase of the kit", "", true, cx),
             old_source: field("Storage of the vault", "/mnt/copy", false, cx),
@@ -511,8 +531,12 @@ impl Drive {
             opened: Instant::now(),
             searching: false,
             search_failed: String::new(),
+            index: Value::Null,
+            uploading: Default::default(),
             pictures: Pictures::new(),
             unpictured: HashMap::new(),
+            sheets: HashMap::new(),
+            moment: None,
             grid: kept.grid,
             panel: kept.panel,
             unfolded: HashSet::new(),

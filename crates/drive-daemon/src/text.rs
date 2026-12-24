@@ -555,15 +555,38 @@ pub fn answer(op: &str, v: &Value) -> String {
                     } else {
                         ""
                     };
-                    vec![cell(&r["kind"]), cell(&r["path"]) + gone]
+                    let within = match r["within"].as_str() {
+                        Some("text") => " (in its text)".to_string(),
+                        Some(field) => format!(" (in its {})", clean(field)),
+                        None => String::new(),
+                    };
+                    vec![cell(&r["kind"]), cell(&r["path"]) + &within + gone]
                 },
             );
             let shown = v["results"].as_array().map_or(0, Vec::len) as u64;
             if v["total"].as_u64().is_some_and(|f| f > shown) {
                 t += &format!("{shown} of {} are shown.\n", v["total"]);
             }
+            let c = &v["coverage"]["content"];
+            if c["indexed"] != c["covered"] || v["index"]["reading"] == true {
+                t += &indexed(v);
+            }
             t
         }
+        "index" => indexed(v),
+        "uploading" => list(
+            &v["uploading"],
+            "No preview of an upload into this folder.",
+            &["STATE", "SIZE", "FROM", "NAME"],
+            |u| {
+                vec![
+                    "not saved yet".into(),
+                    bytes(&u["size"]),
+                    cell(&u["from"]),
+                    cell(&u["name"]),
+                ]
+            },
+        ),
         "jobs" => {
             let mut t = list(
                 &v["jobs"],
@@ -633,6 +656,16 @@ pub fn answer(op: &str, v: &Value) -> String {
                 ]
             },
         ),
+        "worker" => {
+            let name = cell(&v["label"]);
+            match v["order"]["mode"].as_str() {
+                Some(m) => {
+                    format!("{name} is ordered to {m}. `drive worker` shows when it follows.\n")
+                }
+                None => worker(&v["worker"])
+                    .unwrap_or_else(|| format!("{name} has not reported as a worker.\n")),
+            }
+        }
         "pairings" => list(
             &v["pairings"],
             "No device asks to join.",
@@ -1126,6 +1159,15 @@ fn sentence(op: &str, v: &Value) -> Option<String> {
             t
         }
         "preview" => match v["state"].as_str()? {
+            "ready" if !v["sheet"].is_null() => format!(
+                "The scrub sheet is written: {} pictures of {} x {}, {} beside each other, \
+                 one for every {} seconds.",
+                v["sheet"]["pictures"],
+                v["width"],
+                v["height"],
+                v["sheet"]["columns"],
+                v["sheet"]["stepMs"].as_u64()? as f64 / 1000.
+            ),
             "ready" => format!(
                 "The preview is written: {} x {}, {}.",
                 v["width"],
@@ -1144,6 +1186,49 @@ fn sentence(op: &str, v: &Value) -> Option<String> {
         ),
         _ => return None,
     })
+}
+
+/// What a worker says of itself, and how old that is.
+fn worker(w: &Value) -> Option<String> {
+    let words = w["words"].as_array()?;
+    let mut t: String = words
+        .iter()
+        .filter_map(Value::as_str)
+        .map(|l| clean(l) + "\n")
+        .collect();
+    if w["report"]["at"].is_u64() {
+        t += &format!("Reported {}.\n", when(&w["report"]["at"]));
+    }
+    Some(t)
+}
+
+/// How much of the content a search looks through.
+fn indexed(v: &Value) -> String {
+    let (c, i) = (&v["coverage"]["content"], &v["index"]);
+    let mut t = format!(
+        "The content of {} of {} files that can be searched is indexed.\n",
+        c["indexed"], c["covered"]
+    );
+    if c["cut"].as_u64().is_some_and(|n| n > 0) {
+        t += &format!("Of {} of them only the beginning is.\n", c["cut"]);
+    }
+    if i["rebuilding"] == true {
+        t += "The index is being built. Until it is ready, a search uses the former one.\n";
+    } else if i["reading"] == true {
+        t += "This device is still reading the index.\n";
+    } else if c["indexed"] != c["covered"] {
+        t += "`drive index --rebuild` indexes the rest.\n";
+    }
+    if let Some(n) = i["waiting"].as_u64().filter(|n| *n > 0) {
+        t += &format!("{n} wait for a device that can read them.\n");
+    }
+    if i["failed"].as_u64().is_some_and(|n| n > 0) {
+        t += &format!("{} could not be indexed lately.\n", i["failed"]);
+    }
+    if let Some(e) = i["error"].as_str() {
+        t += &format!("The index could not be read: {}\n", clean(e));
+    }
+    t
 }
 
 fn jobs(n: u64) -> String {
@@ -1436,6 +1521,11 @@ mod tests {
         assert_eq!(
             answer("ls", &json!({"entries": []})),
             "The folder is empty.\n"
+        );
+        let u = json!({"uploading": [{"name": BAD, "size": 1400, "from": "desk", "provisional": true}]});
+        assert_eq!(
+            answer("uploading", &u),
+            format!("STATE          SIZE    FROM  NAME\nnot saved yet  1.4 kB  desk  {SAFE}\n")
         );
         let found = json!({"total": 9, "results": [
             {"path": format!("/{BAD}"), "kind": "file", "trashed": true}]});

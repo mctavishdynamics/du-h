@@ -8,9 +8,11 @@
 pub mod access;
 pub mod cache;
 pub mod conflict;
+pub mod content;
 pub mod epochs;
 pub mod media;
 pub mod pairing;
+pub mod pending;
 pub mod placement;
 pub mod recovery;
 pub mod resolve;

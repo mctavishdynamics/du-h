@@ -299,9 +299,19 @@ fn handle(daemon: &Arc<Daemon>, req: &Value, token: &str) -> Value {
                 },
             ),
             "ls" => daemon.ls(text(req, "path")?),
-            "view" => daemon.view(text(req, "view")?, &req["params"]),
+            "uploading" => daemon.uploading(req),
+            "view" => {
+                if req["view"] == "search" {
+                    daemon.index_due();
+                }
+                daemon.view(text(req, "view")?, &req["params"])
+            }
             "refresh" => daemon.refresh(),
-            "play" => daemon.play(text(req, "path")?, req["original"] == true),
+            "play" => daemon.play(
+                text(req, "path")?,
+                req["original"] == true,
+                req["low"] == true,
+            ),
             // The former name; an older window or script uses it.
             "make-previews" | "streaming-copies" => daemon.make_previews(text(req, "path")?),
             "redirect" => daemon.redirect(
@@ -315,6 +325,9 @@ fn handle(daemon: &Arc<Daemon>, req: &Value, token: &str) -> Value {
                 daemon.stop_playing();
                 Ok(serde_json::json!({ "stopped": true }))
             }
+            "index" if req["rebuild"] == true => daemon.rebuild_index(),
+            "index" => daemon.index_state(),
+            "worker-order" => daemon.order_worker(text(req, "device")?, &req["change"]),
             "search" => daemon.search(text(req, "query")?, req["trash"].as_bool().unwrap_or(false)),
             "preview" => daemon.preview(
                 text(req, "path")?,
@@ -420,6 +433,7 @@ fn patience(req: &Value) -> Option<Duration> {
         "history",
         "job",
         "ls",
+        "uploading",
         "owner-status",
         "pair-status",
         "pairings",

@@ -830,8 +830,8 @@ Public part:
 | 4 | manifest digest of the source version | digest |
 | 5 | recipe identifier, such as `image-thumbnail` | text |
 | 6 | recipe version | u64 |
-| 7 | output role: `placeholder`, `thumbnail`, `preview`, `poster`, `proxy`, `proxy-piece` or `index` | text |
-| 8 | provisional: 1 when bound to a pending upload, else 0 | u64 |
+| 7 | output role: `placeholder`, `thumbnail`, `preview`, `poster`, `proxy`, `proxy-piece`, `proxy-low`, `proxy-low-piece`, `scrub`, `index` or `upload-preview` | text |
+| 8 | provisional: 1 when bound to a pending upload (section 18.4), else 0 | u64 |
 | 9 | signer device id | id |
 | 10 | creation time, Unix seconds | u64 |
 | 11 | job key: the stable key of the job that made it | digest |
@@ -873,3 +873,64 @@ the `proxy` sidecar as above. It then checks each piece before it uses a byte of
 it: the digest of the record equals the one in the list, the record passes the same
 check as every sidecar, its role is `proxy-piece`, and its payload has the length
 in the list. A piece that no shown `proxy` sidecar names is never used.
+
+The copy for a slow connection (recipe `video-proxy-low`) has the same form, with the
+role `proxy-low` in the place of `proxy` and `proxy-low-piece` in that of
+`proxy-piece`.
+
+### 18.2 Scrub sheet
+
+A scrub sheet (recipe `video-scrub`, role `scrub`) holds small pictures of a video
+at even steps, in one JPEG. Its content type is that of the picture, its width and
+height are those of one small picture, and its payload is this body:
+
+| Tag | Field | Form |
+| --- | --- | --- |
+| 1 | duration in milliseconds | u64 |
+| 2 | step from one picture to the next in milliseconds, above 0 | u64 |
+| 3 | pictures in one row, from 1 to 10 | u64 |
+| 4 | pictures in the sheet, from 1 to 100 | u64 |
+| 5 | the sheet: the pictures from left to right, row by row | bytes |
+
+A sheet with zero pictures and no bytes says that the video does not tell its length.
+
+### 18.3 Index fragment
+
+An index fragment (recipe `content-index`, role `index`) holds what a device
+extracted from the content of the version, for a search on the clients. Its content
+type is `application/x-drive-index`, its width and height are 0, and its payload is
+this body of at most 262144 bytes:
+
+| Tag | Field | Form |
+| --- | --- | --- |
+| 1 | 1 when the file holds more than the fragment, else 0 | u64 |
+| 2 | the fields, at most 32 | list of field bodies |
+
+A field body has the name of the field as tag 1 and its value as tag 2, both UTF-8.
+The value of the field `text` is the distinct words of the file in the order of their
+first place, with one space between two. A fragment without fields says that nothing
+could be read. A reader of the archive needs none of this and ignores the record.
+
+### 18.4 Preview of a pending upload
+
+A sidecar with field 8 = 1 is no derivative of a version and no object of the archive: a
+service keeps it only while the upload is open, and no reader ever meets it in the
+storage. Its recipe and its role are `upload-preview`, its version is 1. Field 3 is the
+id of the version that the upload will make. Field 4 is not the digest of a manifest but
+the BLAKE3 digest of the 23 ASCII bytes `drive-pending-upload:v1` followed by the 16 bytes of the
+operation id of the upload. Field 11 is the BLAKE3 digest of the operation id. Its content type is
+`application/x-drive-upload-preview`, its width and height are those of the picture, and
+its payload is this body:
+
+| Tag | Field | Form |
+| --- | --- | --- |
+| 1 | operation id | id |
+| 2 | folder id | id |
+| 3 | name of the file | text |
+| 4 | size of the file in bytes | u64 |
+| 5 | a JPEG picture of at most 320 pixels on the longer edge and 163840 bytes | bytes |
+
+A client shows it only as the provisional preview of a file that is not saved: the signer
+holds read, contribute and derive at the verified head and has never been revoked, field 4
+belongs to the operation id in the payload, and the catalog does not have the version of
+field 3. A sidecar with field 8 = 1 is never shown for a version, whatever it names.

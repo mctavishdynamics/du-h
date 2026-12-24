@@ -1,0 +1,49 @@
+# A worker in a container, on a computer that you control. "A worker in a
+# container" in deploy/README.md says how to pair it. It is a project of its
+# own beside a service that may run on the same computer.
+#
+#   docker compose -f deploy/worker/compose.yaml up -d --build
+name: drive-worker
+
+services:
+  worker:
+    image: drive-worker
+    build: { context: ../.., dockerfile: deploy/worker/Containerfile }
+    restart: unless-stopped
+    # Passes signals on and ends what a decoder leaves.
+    init: true
+    read_only: true
+    user: "10002:10002"
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+      # The default profile of Docker, and what bubblewrap needs to put each
+      # decoder into a sandbox without a privilege.
+      - seccomp=./seccomp.json
+      # The profile for containers of Debian and Ubuntu forbids each mount,
+      # also those inside a sandbox. Elsewhere this has no effect.
+      - apparmor=unconfined
+    environment:
+      # The hours of an order are those of this zone.
+      TZ: ${WORKER_TZ:-UTC}
+    # The keys, the settings and the scratch folder; nothing else is written.
+    volumes: ["state:/var/lib/drive-worker"]
+    tmpfs: ["/tmp:size=64m,mode=1777"]
+    # It opens connections and takes none: no port is published.
+    networks: [out]
+    mem_limit: ${WORKER_MEMORY:-4g}
+    cpus: ${WORKER_CPUS:-2}
+    cpu_shares: 256
+    pids_limit: 512
+    # Keys and plaintext never go into a core dump.
+    ulimits: { core: 0 }
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
+
+volumes:
+  state:
+
+networks:
+  out:
+    driver_opts: { com.docker.network.bridge.enable_icc: "false" }

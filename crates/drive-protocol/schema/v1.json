@@ -603,6 +603,30 @@
         ],
         "type": "object"
       },
+      "Fragments": {
+        "properties": {
+          "more": {
+            "description": "Whether there is more now.",
+            "type": "boolean"
+          },
+          "next": {
+            "description": "Where the next request goes on; the client gives it back as it is.",
+            "type": "string"
+          },
+          "sidecars": {
+            "items": {
+              "$ref": "#/components/schemas/SidecarBytes"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "sidecars",
+          "next",
+          "more"
+        ],
+        "type": "object"
+      },
       "Head": {
         "properties": {
           "pending": {
@@ -1526,6 +1550,24 @@
         ],
         "type": "object"
       },
+      "SignedNote": {
+        "description": "An order to a worker or its report: see `worker`.",
+        "properties": {
+          "note": {
+            "contentEncoding": "base64",
+            "type": "string"
+          },
+          "signature": {
+            "contentEncoding": "base64",
+            "type": "string"
+          }
+        },
+        "required": [
+          "note",
+          "signature"
+        ],
+        "type": "object"
+      },
       "Space": {
         "properties": {
           "freeBytes": {
@@ -2015,6 +2057,51 @@
           "quotaBytes"
         ],
         "type": "object"
+      },
+      "Worker": {
+        "properties": {
+          "deviceId": {
+            "type": "string"
+          },
+          "order": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SignedNote"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "report": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SignedNote"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "deviceId"
+        ],
+        "type": "object"
+      },
+      "Workers": {
+        "properties": {
+          "workers": {
+            "items": {
+              "$ref": "#/components/schemas/Worker"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "workers"
+        ],
+        "type": "object"
       }
     },
     "securitySchemes": {
@@ -2215,6 +2302,53 @@
           }
         },
         "summary": "Keep a job"
+      }
+    },
+    "/v1/jobs/{job}/release": {
+      "post": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "job",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LeaseRef"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobInfo"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "A refusal with its code."
+          }
+        },
+        "summary": "Let another device do a job"
       }
     },
     "/v1/jobs/{job}/result": {
@@ -2560,6 +2694,74 @@
           }
         },
         "summary": "Store the manifest of an upload"
+      }
+    },
+    "/v1/uploads/{session}/preview": {
+      "delete": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "2XX": {
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "A refusal with its code."
+          }
+        },
+        "summary": "Take the provisional preview back"
+      },
+      "put": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SidecarBytes"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "2XX": {
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "A refusal with its code."
+          }
+        },
+        "summary": "Store the provisional preview of an open upload"
       }
     },
     "/v1/uploads/{session}/receipts": {
@@ -3223,6 +3425,53 @@
         "summary": "Store key envelopes for devices"
       }
     },
+    "/v1/vaults/{vault}/fragments": {
+      "get": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "vault",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "after",
+            "required": false,
+            "schema": {
+              "default": "",
+              "description": "Where the page begins: `next` of the one before.",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Fragments"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "A refusal with its code."
+          }
+        },
+        "summary": "The fragments of the content index"
+      }
+    },
     "/v1/vaults/{vault}/head": {
       "get": {
         "parameters": [
@@ -3516,6 +3765,43 @@
           }
         },
         "summary": "Pairings that wait"
+      }
+    },
+    "/v1/vaults/{vault}/pending-previews": {
+      "get": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "vault",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Sidecars"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "A refusal with its code."
+          }
+        },
+        "summary": "The provisional previews of open uploads"
       }
     },
     "/v1/vaults/{vault}/record-uploads": {
@@ -3948,6 +4234,139 @@
           }
         },
         "summary": "The space that the vault uses"
+      }
+    },
+    "/v1/vaults/{vault}/workers": {
+      "get": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "vault",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Workers"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "A refusal with its code."
+          }
+        },
+        "summary": "The orders to headless workers and their reports"
+      }
+    },
+    "/v1/vaults/{vault}/workers/{device}/order": {
+      "put": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "vault",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "device",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SignedNote"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "2XX": {
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "A refusal with its code."
+          }
+        },
+        "summary": "Store an order to a worker"
+      }
+    },
+    "/v1/vaults/{vault}/workers/{device}/report": {
+      "put": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "vault",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "device",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SignedNote"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "2XX": {
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "A refusal with its code."
+          }
+        },
+        "summary": "Store the report of a worker"
       }
     }
   },

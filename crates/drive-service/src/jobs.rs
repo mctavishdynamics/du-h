@@ -36,7 +36,7 @@ fn unprocessable(code: &'static str, message: impl Into<String>) -> Problem {
     Problem::new(StatusCode::UNPROCESSABLE_ENTITY, code, message)
 }
 
-async fn vault_auth(
+pub(crate) async fn vault_auth(
     state: &AppState,
     vault: Id,
     headers: &HeaderMap,
@@ -361,6 +361,13 @@ async fn store_sidecar(
             "a sidecar names another vault or signer",
         ));
     }
+    // The preview of a pending upload has a place of its own.
+    if s.provisional {
+        return Err(unprocessable(
+            "bindingMismatch",
+            "a provisional sidecar is for no stored version",
+        ));
+    }
     if let Some((_, key)) = job {
         if s.job_key != key {
             return Err(unprocessable(
@@ -535,16 +542,18 @@ async fn sweep_pieces(state: &AppState, vault: Id, req: &wire::SubmitResult) -> 
         let Ok(o) = Sidecar::open(&s.record) else {
             continue;
         };
-        if o.sidecar.role != "proxy" {
+        // Each copy of a video has pieces of its own.
+        if !["proxy", "proxy-low"].contains(&o.sidecar.role.as_str()) {
             continue;
         }
+        let piece = format!("{}-piece", o.sidecar.role);
         let rows = sqlx::query(
             "SELECT digest, record_key FROM sidecars WHERE vault_id = $1 \
              AND source_version = $2 AND role = $3 AND digest <> ALL($4)",
         )
         .bind(vault.0.as_slice())
         .bind(o.sidecar.source_version.0.as_slice())
-        .bind(PIECE)
+        .bind(piece)
         .bind(&keep)
         .fetch_all(&state.db)
         .await?;
@@ -584,6 +593,35 @@ pub async fn fail_job(
     Ok(Json(info(&row)))
 }
 
+/// Gives a lease back before the work is done, as when an owner pauses the
+/// worker. The try does not count, and the job is offered again.
+pub async fn release_lease(
+    State(state): State<SharedState>,
+    Path(job): Path<String>,
+    method: Method,
+    OriginalUri(uri): OriginalUri,
+    headers: HeaderMap,
+    body: BodyBytes,
+) -> Result<Json<wire::JobInfo>> {
+    let job = parse_id(&job)?;
+    let (vault, _) = job_vault(&state, job).await?;
+    let (_, who) = vault_auth(&state, vault, &headers, &method, &uri, &body, caps::DERIVE).await?;
+    let req: wire::LeaseRef = serde_json::from_slice(&body)
+        .map_err(|e| Problem::bad_request(format!("the body: {e}")))?;
+    let row = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "UPDATE jobs SET state = 'open', lease_until = NULL \
+         WHERE job_id = $1 AND lease_epoch = $2 AND lease_holder = $3 AND state = 'leased' \
+         RETURNING {COLUMNS}"
+    )))
+    .bind(job.0.as_slice())
+    .bind(req.epoch as i64)
+    .bind(who.device.0.as_slice())
+    .fetch_optional(&state.db)
+    .await?
+    .ok_or_else(|| Problem::conflict("leaseLost", "the lease is stale"))?;
+    Ok(Json(info(&row)))
+}
+
 /// The uploading client's own derivatives, outside a job.
 pub async fn publish_sidecars(
     State(state): State<SharedState>,
@@ -612,8 +650,8 @@ pub async fn publish_sidecars(
     ))
 }
 
-/// The role of the pieces of a proxy, which are many and large.
-const PIECE: &str = "proxy-piece";
+/// The roles of the pieces of the copies of a video, which are many and large.
+const PIECES: &[&str] = &["proxy-piece", "proxy-low-piece"];
 
 /// One sidecar by its digest, as the stored bytes.
 pub async fn get_sidecar(
@@ -758,12 +796,12 @@ pub async fn get_sidecars(
     let version = parse_id(&q.version)?;
     let rows = sqlx::query(
         "SELECT record_key, signer_device, signer_key, digest, role, length FROM sidecars \
-         WHERE vault_id = $1 AND source_version = $2 AND role <> $3 \
+         WHERE vault_id = $1 AND source_version = $2 AND role <> ALL($3) \
          AND ($4::text IS NULL OR role IN ($4, '')) ORDER BY published_at DESC, digest",
     )
     .bind(vault.0.as_slice())
     .bind(version.0.as_slice())
-    .bind(PIECE)
+    .bind(PIECES)
     .bind(&q.role)
     .fetch_all(&state.db)
     .await?;
@@ -811,4 +849,92 @@ pub async fn get_sidecars(
         sidecars.push(wire::SidecarBytes { record: b.to_vec() });
     }
     Ok(Json(wire::Sidecars { sidecars }))
+}
+
+/// The role of the fragments of the content index.
+const FRAGMENT: &str = "index";
+/// The fragments of one page, and their bytes.
+const FRAGMENTS: i64 = 200;
+const FRAGMENTS_ANSWER: u64 = 4 << 20;
+
+/// The fragments of the content index of a vault whose signers still hold
+/// derive, in the order in which they came. The service knows them only by
+/// their public role; what they hold is encrypted.
+pub async fn list_fragments(
+    State(state): State<SharedState>,
+    Path(vault): Path<String>,
+    Query(q): Query<wire::FragmentQuery>,
+    method: Method,
+    OriginalUri(uri): OriginalUri,
+    headers: HeaderMap,
+) -> Result<Json<wire::Fragments>> {
+    let vault = parse_id(&vault)?;
+    let (index, _) = vault_auth(&state, vault, &headers, &method, &uri, &[], caps::READ).await?;
+    let (micros, digest) = match q.after.split_once('-') {
+        None if q.after.is_empty() => (0i64, Vec::new()),
+        Some((m, d)) => match (m.parse(), hex::decode(d)) {
+            (Ok(m), Ok(d)) => (m, d),
+            _ => return Err(Problem::bad_request("the position")),
+        },
+        None => return Err(Problem::bad_request("the position")),
+    };
+    let rows = sqlx::query(
+        "SELECT record_key, signer_device, signer_key, digest, length, \
+           (extract(epoch FROM published_at) * 1000000)::bigint AS at, \
+           (extract(epoch FROM now()) * 1000000)::bigint AS now \
+         FROM sidecars WHERE vault_id = $1 AND role = $2 \
+         AND ((extract(epoch FROM published_at) * 1000000)::bigint, digest) > ($3, $4) \
+         ORDER BY at, digest LIMIT $5",
+    )
+    .bind(vault.0.as_slice())
+    .bind(FRAGMENT)
+    .bind(micros)
+    .bind(&digest)
+    .bind(FRAGMENTS)
+    .fetch_all(&state.db)
+    .await?;
+    let whole = rows.len() as i64 == FRAGMENTS;
+    let now = crate::now();
+    let (mut total, mut more, mut next) = (0, whole, q.after.clone());
+    let mut sidecars = Vec::new();
+    for r in rows {
+        let digest = Digest::from_slice(&r.get::<Vec<u8>, _>("digest"))
+            .map_err(|e| Problem::internal(e.message))?;
+        let device = Id::from_slice(&r.get::<Vec<u8>, _>("signer_device"))
+            .map_err(|e| Problem::internal(e.message))?;
+        let key: Vec<u8> = r.get("signer_key");
+        let length = r.get::<Option<i64>, _>("length").unwrap_or(0) as u64;
+        if total > 0 && total + length > FRAGMENTS_ANSWER {
+            more = true;
+            break;
+        }
+        // One that is published at this moment can still come before the last
+        // of these, so the next request looks at the last seconds again.
+        let (at, latest) = (r.get::<i64, _>("at"), r.get::<i64, _>("now") - 10_000_000);
+        if at <= latest {
+            next = format!("{at}-{}", digest.hex());
+        }
+        // A revoked worker's derivatives are never served.
+        if !index
+            .device_keys(device, caps::DERIVE, now)
+            .iter()
+            .any(|k| k.as_slice() == key.as_slice())
+        {
+            continue;
+        }
+        total += length;
+        let record_key: String = r.get("record_key");
+        if let Some(b) = crate::transfer::read_whole(&state, &record_key, &digest).await? {
+            sidecars.push(wire::SidecarBytes { record: b.to_vec() });
+        }
+        // A page of new ones alone would come again and again.
+        if more && at > latest {
+            next = format!("{at}-{}", digest.hex());
+        }
+    }
+    Ok(Json(wire::Fragments {
+        sidecars,
+        next,
+        more,
+    }))
 }

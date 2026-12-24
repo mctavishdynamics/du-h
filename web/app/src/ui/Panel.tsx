@@ -9,22 +9,104 @@ import { Picture } from "./Files";
 import { FolderStorage } from "./FolderStorage";
 import { isPdf, isText, PdfView, TextView } from "./Read";
 import { attempt, change, checked, core, download, downloadItems, epoch, facts, fail, key, note, offline, say, setChecked, vault, wantFacts } from "./store";
-import { plain, size, when, written } from "./format";
+import { clock, plain, size, when, written } from "./format";
 
 const PLAYS = /\.(mp4|m4v|mov|webm|mkv|mp3|m4a|flac|ogg|opus|wav)$/i;
 
+type Sheet = { url: string; width: number; height: number; stepMs: number; columns: number; pictures: number; durationMs: number };
+
+/** Small pictures of a video at even steps: the one under the pointer shows,
+ *  and a press goes there. The arrow keys do the same. */
+function Scrub(p: { entry: Entry; onSeek: (seconds: number) => void }) {
+  const [sheet, setSheet] = createSignal<Sheet>();
+  const [at, setAt] = createSignal(0);
+  const [shown, setShown] = createSignal(false);
+  createEffect(
+    on(
+      createMemo(() => p.entry.version),
+      (version) => {
+        const c = new AbortController();
+        setSheet();
+        setAt(0);
+        let url = "";
+        // Without a sheet the player works as before.
+        core.sidecar(p.entry.id, version!, "scrub", c.signal).then((r) => {
+          if (c.signal.aborted || r.ok.state !== "ready") return;
+          url = URL.createObjectURL(new Blob([r.data as BlobPart], { type: "image/jpeg" }));
+          setSheet({ url, ...r.ok });
+        }).catch(() => {});
+        onCleanup(() => {
+          c.abort();
+          URL.revokeObjectURL(url);
+        });
+      },
+    ),
+  );
+  return (
+    <Show when={sheet()}>
+      {(s) => {
+        const seconds = () => (at() * s().stepMs) / 1000;
+        const go = (n: number) => setAt(Math.max(0, Math.min(s().pictures - 1, n)));
+        return (
+          <div class="scrub" onPointerLeave={() => setShown(false)}>
+            <Show when={shown()}>
+              <div
+                class="moment"
+                style={{
+                  width: `${s().width}px`,
+                  height: `${s().height}px`,
+                  "background-image": `url(${s().url})`,
+                  "background-position": `-${(at() % s().columns) * s().width}px -${Math.floor(at() / s().columns) * s().height}px`,
+                }}
+              ><span>{clock(seconds())}</span></div>
+            </Show>
+            <input
+              type="range"
+              aria-label="Find a place in the video"
+              aria-valuetext={clock(seconds())}
+              min={0}
+              max={s().pictures - 1}
+              value={at()}
+              onPointerMove={(e) => {
+                const box = e.currentTarget.getBoundingClientRect();
+                go(Math.floor(((e.clientX - box.left) / box.width) * s().pictures));
+                setShown(true);
+              }}
+              // The value is there already, so the press alone changes nothing.
+              onClick={() => p.onSeek(seconds())}
+              onFocus={() => setShown(true)}
+              onBlur={() => setShown(false)}
+              onInput={(e) => {
+                go(Number(e.currentTarget.value));
+                setShown(true);
+                p.onSeek(seconds());
+              }}
+            />
+          </div>
+        );
+      }}
+    </Show>
+  );
+}
+
+const FORMS: Record<streams.Wanted, string> = { copy: "streaming copy", low: "copy for a slow connection", original: "original" };
+/** The browser says that the person saves data, or that the line is slow. */
+const slow = () => {
+  const c = (navigator as { connection?: { saveData?: boolean; effectiveType?: string } }).connection;
+  return !!c?.saveData || /2g/.test(c?.effectiveType ?? "");
+};
+
 function Player(p: { entry: Entry }) {
+  let video: HTMLVideoElement | undefined;
   const [src, setSrc] = createSignal("");
   const [error, setError] = createSignal("");
-  const [original, setOriginal] = createSignal(false);
-  const [playing, setPlaying] = createSignal<{ copy: boolean; has: boolean; plan: streams.Plan }>();
+  const [wanted, setWanted] = createSignal<streams.Wanted>(slow() ? "low" : "copy");
+  const [playing, setPlaying] = createSignal<{ playing: streams.Wanted; has: Record<streams.Wanted, boolean>; plan: streams.Plan }>();
   let release = () => {};
-  // The list gives a new entry for the same file whenever the vault changed.
-  // Only another version starts the player again.
   const version = createMemo(() => p.entry.version);
   createEffect(
     on(
-      [version, original],
+      [version, wanted],
       async ([version, whole]) => {
         setSrc("");
         release();
@@ -44,6 +126,7 @@ function Player(p: { entry: Entry }) {
     <Show when={!error()} fallback={<p class="dim">{error()}</p>}>
       <Show when={src()} fallback={<p class="dim">Opening…</p>}>
         <video
+          ref={video}
           src={src()}
           controls
           preload="metadata"
@@ -52,18 +135,23 @@ function Player(p: { entry: Entry }) {
         />
       </Show>
     </Show>
+    <Show when={p.entry.media === "video-poster" && src() && !error()}>
+      <Scrub entry={p.entry} onSeek={(t) => video && (video.currentTime = t)} />
+    </Show>
     <Show when={playing()}>
       {(s) => (
         <p class="small dim">
           <Show when={!error()}>
-            {s().copy
-              ? `Playing the streaming copy, ${s().plan.width} by ${s().plan.height}, ${size(s().plan.size)}. `
-              : `Playing the original, ${size(s().plan.size)}. `}
+            {s().playing === "original"
+              ? `Playing the original, ${size(s().plan.size)}. `
+              : `Playing the ${FORMS[s().playing]}, ${s().plan.width} by ${s().plan.height}, ${size(s().plan.size)}. `}
             Every part is verified before the player gets it.{" "}
           </Show>
-          <Show when={error() && !s().has}>If a computer of this vault makes a streaming copy, it plays here.</Show>
-          <Show when={s().has}>
-            <button class="btn" onClick={() => setOriginal(!original())}>{s().copy ? "Play the original" : "Play the streaming copy"}</button>
+          <Show when={error() && !s().has.copy && !s().has.low}>If a computer of this vault makes a streaming copy, it plays here.</Show>
+          <Show when={s().has.copy || s().has.low}>
+            <For each={(["copy", "low", "original"] as const).filter((w) => w !== s().playing && s().has[w])}>
+              {(w) => <button class="btn" onClick={() => (setPlaying(), setWanted(w))}>Play the {FORMS[w]}</button>}
+            </For>
           </Show>
         </p>
       )}
@@ -88,8 +176,10 @@ export function Panel(p: {
   const [again, setAgain] = createSignal(0);
   const [playing, setPlaying] = createSignal(false);
   const [verifying, setVerifying] = createSignal(false);
-  const shown = createMemo(() => p.entry?.version);
-  createEffect(on(shown, () => (setPlaying(false), setState(""))));
+  // A folder that is read again gives new entries of the same versions, and
+  // that stops no player.
+  const version = createMemo(() => p.entry?.version);
+  createEffect(on(version, () => (setPlaying(false), setState(""))));
   createEffect(() => p.entry && wantFacts([p.entry]));
   // Another device makes the preview, and nothing tells when it is there.
   createEffect(() => {

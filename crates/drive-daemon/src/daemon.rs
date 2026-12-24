@@ -197,6 +197,8 @@ pub struct Daemon {
     pairing: Mutex<Option<PendingPairing>>,
     /// Takes processing jobs when idle: the headless client.
     pub worker: std::sync::atomic::AtomicBool,
+    /// Its order and its counts.
+    pub(crate) ward: Mutex<crate::worker::Ward>,
     /// Take every job as a headless worker does, until none is left; see
     /// `streaming_copies`.
     pub(crate) catching_up: AtomicBool,
@@ -206,9 +208,11 @@ pub struct Daemon {
     pub(crate) own_work: Mutex<Instant>,
     /// Uploaded videos that are still here, by version.
     pub(crate) sources: Mutex<HashMap<Id, PathBuf>>,
-    /// The local search index, in memory only, dropped on lock.
-    pub(crate) search: Mutex<Option<drive_client::search::SearchIndex>>,
-    /// Opened manifests for the views of a window, dropped on lock.
+    /// The verified source of the last job, for the next one of its version.
+    pub(crate) kept_source: Mutex<Option<(Id, crate::media::Work)>>,
+    /// What the content index of the search is doing.
+    pub(crate) indexing: Mutex<crate::index::Indexing>,
+    /// Opened manifests and the search index, dropped on lock.
     pub(crate) views: Mutex<drive_client::view::Views>,
     /// The sign-in that waits for the browser, or how the last one went.
     sign_in: Mutex<crate::account::SignIn>,
@@ -221,7 +225,7 @@ pub struct Daemon {
     /// What the last look at the keyring found, and when.
     keyring: Mutex<(Option<Instant>, Option<crate::keyring::State>)>,
     /// The work beside the scheduler that runs now; see `beside`.
-    beside: Mutex<HashSet<&'static str>>,
+    pub(crate) beside: Mutex<HashSet<&'static str>>,
     /// When due previews are tried again, and when earlier ones are looked
     /// at.
     pub(crate) previews_at: Mutex<Instant>,
@@ -299,11 +303,13 @@ impl Daemon {
             renewing: Mutex::default(),
             metas: Mutex::default(),
             worker: std::sync::atomic::AtomicBool::new(false),
+            ward: Mutex::default(),
             catching_up: AtomicBool::new(false),
             working: AtomicBool::new(false),
             own_work: Mutex::new(Instant::now()),
             sources: Mutex::default(),
-            search: Mutex::new(None),
+            kept_source: Mutex::default(),
+            indexing: Mutex::default(),
             views: Mutex::default(),
             player: Mutex::new(None),
             warning: Mutex::new(None),
@@ -639,7 +645,9 @@ impl Daemon {
         }
         let cleared = self.journal().clear();
         self.batches.lock().expect("batches").clear();
+        *self.ward.lock().expect("ward") = Default::default();
         self.sources.lock().expect("sources").clear();
+        self.kept_source.lock().expect("kept source").take();
         self.retry.lock().expect("retry").clear();
         self.denied.store(false, Ordering::SeqCst);
         self.away.store(false, Ordering::SeqCst);
@@ -1457,13 +1465,15 @@ impl Daemon {
         self.reading(|s, remote| {
             let list = remote.devices(s.state.vault()).map_err(|e| e.message)?;
             let list = drive_remote::one_per_device(list);
+            let workers = Self::workers_shown(s, remote);
             Ok(json!({ "devices": list.iter().map(|d| {
                 let label = s.open_with_catalog(&d.label, 4096)
                     .ok()
                     .map(|l| String::from_utf8_lossy(&l).into_owned());
                 json!({ "device": d.device_id, "label": label, "state": d.state,
                         "capabilities": drive_archive::model::caps::names(d.capabilities),
-                        "lastSeen": d.last_seen, "thisDevice": d.device_id == s.state.device_id })
+                        "lastSeen": d.last_seen, "thisDevice": d.device_id == s.state.device_id,
+                        "worker": workers[&d.device_id] })
             }).collect::<Vec<_>>() }))
         })
     }
@@ -1513,6 +1523,9 @@ impl Daemon {
         let mut answer = self.plain_view(op, req)?;
         if op == "versions" {
             self.mark_imported(&mut answer);
+        }
+        if op == "search" {
+            answer["index"] = self.indexing();
         }
         Ok(answer)
     }
@@ -1770,30 +1783,27 @@ impl Daemon {
         self.reading(|s, _| Ok(json!({ "head": s.head().0 })))
     }
 
-    /// A local search over names and paths at the verified head. The query
-    /// never leaves this device.
-    pub fn search(&self, query: &str, include_trash: bool) -> Result<Value, String> {
-        let index = self.reading(|s, _| {
-            let mut cached = self.search.lock().expect("search");
-            self.last()?;
-            if cached
-                .as_ref()
-                .is_none_or(|i| i.coverage().revision != s.catalog.revision)
-            {
-                *cached = Some(drive_client::search::SearchIndex::build(&s.catalog));
-            }
-            Ok(cached.clone().expect("built"))
-        })?;
-        let (hits, found) = index.find(query, include_trash, 200);
-        let c = index.coverage();
+    /// A local search over names, paths and extracted content at the verified
+    /// head. The query never leaves this device.
+    pub fn search(self: &Arc<Self>, query: &str, include_trash: bool) -> Result<Value, String> {
+        self.reading(|_, _| Ok(()))?;
+        self.index_settles(Duration::from_secs(5));
+        let (hits, found, c) = {
+            let mut views = self.views.lock().expect("views");
+            let s = self.last()?;
+            let index = views.search_index(&s);
+            let (hits, found) = index.find(query, include_trash, 200);
+            (hits, found, index.coverage())
+        };
         Ok(json!({
             "query": query,
             "results": hits.iter().map(|h| json!({
                 "path": h.path, "kind": if h.folder { "folder" } else { "file" }, "trashed": h.trashed,
+                "within": h.within,
             })).collect::<Vec<_>>(),
             "total": found,
-            "coverage": { "indexed": c.indexed, "total": c.total, "revision": c.revision,
-                          "complete": c.complete() },
+            "coverage": drive_client::view::coverage(&c),
+            "index": self.indexing(),
         }))
     }
 
@@ -2237,6 +2247,7 @@ impl Daemon {
             self.import_due();
             self.restore_due();
             self.previews_due();
+            self.worker_due();
             if !busy {
                 self.look_for_work();
                 self.access_due();
@@ -2457,6 +2468,9 @@ impl Daemon {
             to,
             &why,
         );
+        if matches!(to, "blocked" | "failed") {
+            self.drop_early(id);
+        }
         if to == "waitingForNetwork" {
             let mut retry = self.retry.lock().expect("retry");
             let tries = retry.get(&id).map_or(0, |(n, _)| *n);
@@ -2611,7 +2625,7 @@ impl Daemon {
         Stop::Blocked(format!("source changed: {why}; restart as a new version"))
     }
 
-    fn check_source(meta: &Meta) -> Result<(), Stop> {
+    pub(crate) fn check_source(meta: &Meta) -> Result<(), Stop> {
         match Fingerprint::of(Path::new(&meta.source)) {
             Ok(f) if meta.fingerprint.is_still(&f, Path::new(&meta.source)) => Ok(()),
             Ok(_) => Err(Self::changed("its size, times or identity differ")),
@@ -2719,7 +2733,7 @@ impl Daemon {
     fn transfer(
         self: &Arc<Self>,
         job: &Job,
-        meta: &Meta,
+        meta: &Arc<Meta>,
         meter: &Arc<JobMeter>,
     ) -> Result<(), Stop> {
         let session_id = job
@@ -2740,6 +2754,7 @@ impl Daemon {
         let queue = Mutex::new(pending.into_iter());
         let file = fs::File::open(&meta.source).map_err(|e| Self::changed(&e.to_string()))?;
         let errors: Mutex<Vec<Stop>> = Mutex::new(Vec::new());
+        let early = self.preview_early(job, meta);
         std::thread::scope(|scope| {
             for _ in 0..MAX_WORKERS {
                 scope.spawn(|| loop {
@@ -2772,6 +2787,7 @@ impl Daemon {
             }
         });
         let mut errors = errors.into_inner().expect("errors");
+        early.end(!errors.is_empty());
         for first in [
             |e: &Stop| matches!(e, Stop::Blocked(_)),
             |e: &Stop| !matches!(e, Stop::Interrupted),
@@ -3542,6 +3558,7 @@ fn erase_files(paths: &Paths) -> Result<(), String> {
         }
     }
     let _ = fs::remove_dir_all(paths.opened());
+    let _ = fs::remove_dir_all(paths.state.join("index"));
     first.and(keyring)
 }
 

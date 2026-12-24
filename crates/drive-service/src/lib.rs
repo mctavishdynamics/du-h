@@ -18,6 +18,7 @@ pub mod gc;
 pub mod health;
 pub mod jobs;
 pub mod metrics;
+pub mod pending;
 pub mod placement;
 pub mod problem;
 pub mod qualify;
@@ -29,6 +30,7 @@ pub mod storage;
 pub mod transfer;
 pub mod vaults;
 pub mod web;
+pub mod workers;
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -784,6 +786,12 @@ pub fn router(state: SharedState) -> Router {
             post(jobs::submit_result).layer(records()),
         )
         .route("/jobs/{job}/fail", post(jobs::fail_job))
+        .route("/jobs/{job}/release", post(jobs::release_lease))
+        .route("/vaults/{vault}/workers", get(workers::list))
+        .route(
+            "/vaults/{vault}/workers/{device}/{kind}",
+            put(workers::put_note),
+        )
         .route(
             "/vaults/{vault}/sidecars",
             get(jobs::get_sidecars)
@@ -791,6 +799,7 @@ pub fn router(state: SharedState) -> Router {
                 .layer(records()),
         )
         .route("/vaults/{vault}/sidecars/{digest}", get(jobs::get_sidecar))
+        .route("/vaults/{vault}/fragments", get(jobs::list_fragments))
         .route(
             "/vaults/{vault}/derivative-drops",
             post(jobs::drop_derivatives).layer(lists()),
@@ -846,6 +855,11 @@ pub fn router(state: SharedState) -> Router {
             post(transfer::put_manifest).layer(records()),
         )
         .route("/uploads/{session}/cancel", post(transfer::cancel_upload))
+        .route(
+            "/uploads/{session}/preview",
+            put(pending::put).delete(pending::discard),
+        )
+        .route("/vaults/{vault}/pending-previews", get(pending::list))
         .layer(DefaultBodyLimit::max(SMALL_BODY))
         .layer(middleware::from_fn_with_state(state.clone(), signed_in));
     let v1 = Router::new()

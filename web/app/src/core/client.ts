@@ -1,7 +1,7 @@
 // The page's side of the core worker: requests with answers, transfer
 // events, and one worker per unlock.
 
-import type { Collision, FromWorker, Job, Seen, ToWorker } from "./types";
+import type { Collision, FromWorker, Job, Seen, ToWorker, Copy } from "./types";
 
 export class CoreError extends Error {
   op = "";
@@ -100,7 +100,7 @@ export class Core {
 
   /** One verified part. With `verify` it also counts for the digest and the
    *  checksum of the whole file, so parts then come in order. */
-  segment(item: string, version: string, index: number, copy = false, signal?: AbortSignal, verify?: number) {
+  segment(item: string, version: string, index: number, copy?: Copy, signal?: AbortSignal, verify?: number) {
     return this.ask((id) => ({ t: "segment", id, item, version, index, copy, verify }), signal).then((r) => r.data!);
   }
 
@@ -108,8 +108,8 @@ export class Core {
     return this.ask((id) => ({ t: "checked", id, item, version, verify })).then((r) => r.ok);
   }
 
-  copyPlan(item: string, version: string): Promise<any> {
-    return this.ask((id) => ({ t: "copyPlan", id, item, version })).then((r) => r.ok);
+  copyPlan(item: string, version: string, copy: Copy): Promise<any> {
+    return this.ask((id) => ({ t: "copyPlan", id, item, version, copy })).then((r) => r.ok);
   }
 
   sidecar(item: string, version: string, role: string, signal?: AbortSignal) {

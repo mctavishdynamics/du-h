@@ -124,6 +124,51 @@ place holds everything, and what to do when it does not.
 A copy is not a backup against your own mistakes: a file that you delete for good goes from every
 place. Deleted files stay in the trash for 30 days first.
 
+## Pictures, videos and search
+
+A computer with FFmpeg and bubblewrap makes the previews of your files. The service never does it, since it
+cannot read them.
+
+- **Find a place in a video.** Point at the bar below the video, or move on it with the arrow keys: it shows
+  what is there. A press goes to that place. The desktop app opens your player from there; some players start
+  at the beginning all the same. The bar comes once a computer has made the small pictures for it.
+- **Watch on a slow connection.** Each video gets two smaller copies, one of up to 720 lines and one of up to
+  360. The app plays the first; choose the copy for a slow connection below the video, or run
+  `drive play <file> --low`. The original stays as it is. The copies count in the space of your vault.
+- **Faster copies.** A computer with a graphics chip that can encode video uses it by itself, after a test.
+  Start the daemon with `DRIVE_HARDWARE=off` if you do not want that.
+
+- **See a file before it is there.** While a computer sends a large picture, video or PDF, your other devices
+  show a small picture of it above the files of the folder. It is marked as provisional: the file is not saved
+  yet, and the picture goes when the upload ends or is canceled. `drive ls --uploading <folder>` lists them.
+
+- **Search in what files say.** A search looks at names and folders, at the text of documents and at the
+  tags of pictures, songs and videos. It covers plain text, Markdown, CSV and logs, PDF (the computer needs
+  `poppler-utils`), Word, Excel, PowerPoint and OpenDocument files. The position of a photo is left out. Of a
+  very long file only the beginning is indexed. Your computer reads the files, encrypts what it found for
+  your other devices, and each device searches by itself: nobody else learns what you look for.
+- **Files from before.** New files are indexed by themselves. For the ones that you had already, choose
+  **Settings > Build the index again**, or run `drive index --rebuild`. It works in the background, on a
+  computer or a worker and never in a browser, and `drive index` says how far it is.
+
+### A computer that does the work
+
+A worker is a second computer that makes previews, video copies and the search index while the others are off.
+`deploy/README.md` says how to set one up. On an owner device, **Devices** shows what it does, and you can:
+
+- **Pause** it: it stops at once. **Drain** it: it ends the job in hand and takes no other. **Let it work** ends both.
+- Set **Limits**: which work it takes, how many processor cores, how much memory and disk, and between which
+  hours of its own day. The command line does the same:
+
+  ```sh
+  drive worker cellar
+  drive worker cellar pause
+  drive worker cellar run --kinds previews,index --cores 2 --memory 4096 --hours 22:00-06:00
+  ```
+
+The worker follows an order when it sees it, which takes some seconds. Until then the page says that the order is
+not confirmed. If you no longer trust the computer, do not pause it: remove it.
+
 ## Once a year: the recovery drill
 
 This takes a quarter of an hour. It proves that you get your files back with the kit, one copy of
