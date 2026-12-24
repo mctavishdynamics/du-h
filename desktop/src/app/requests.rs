@@ -22,6 +22,9 @@ pub enum Reading {
     Devices,
     Pairings,
     Plans,
+    Recovery,
+    History,
+    Refresh,
 }
 
 #[derive(Clone, Copy, Debug)]

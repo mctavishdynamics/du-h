@@ -119,13 +119,20 @@ export async function menu(p, name, item) {
 /** Chooses an item of the menu that is open; closed ones have it, too. */
 export async function choice(p, item) {
   await until(`the item ${item}`, () => offered(p, item));
-  const at = await p.evaluate((t) => {
+  // The menu moves while it opens, so its place counts once it is still.
+  const place = () => p.evaluate((t) => {
     for (const e of document.querySelectorAll('[role="menuitem"]')) {
       const r = e.getBoundingClientRect();
       const [x, y] = [r.x + r.width / 2, r.y + r.height / 2];
       if (e.innerText.trim() === t && r.width > 0 && e.contains(document.elementFromPoint(x, y))) return [x, y];
     }
   }, item);
+  let at;
+  await until(`${item} stands still`, async () => {
+    const before = at;
+    at = await place();
+    return at && before?.join() === at.join();
+  });
   await p.mouse.click(...at);
 }
 /** Whether a person sees an item of a menu: it is on top, in the window. */
@@ -256,6 +263,8 @@ export async function steps(name, prefs, run) {
   } finally {
     await one.b.close().catch(() => {});
   }
+  // A connection of the relay that nobody ended would keep the program here.
+  process.exit();
 }
 
 /** The top folder of the vault. */

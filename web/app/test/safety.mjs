@@ -93,6 +93,7 @@ await steps("safety", {}, async (p) => {
   await unlock(p);
   make("fine.txt", `${MARK} fine`);
   await choose(p, ["fine.txt"]);
+  await row(p, "fine.txt"); // It comes above the other one, which moves.
   await pick(p, "small.bin", { count: 2 });
   await press(p, "Download");
   await go(p, "Transfers");

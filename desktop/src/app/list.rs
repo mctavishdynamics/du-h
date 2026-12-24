@@ -2,6 +2,7 @@
 //! changes that show before they are saved, the order, and the selection.
 
 use std::collections::{HashMap, HashSet};
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
@@ -37,6 +38,11 @@ pub fn is_folder(e: &Value) -> bool {
     e["kind"] == "folder"
 }
 
+/// A file on its way into this folder, which the vault does not hold yet.
+pub fn is_job(e: &Value) -> bool {
+    e["kind"] == "job"
+}
+
 pub struct List {
     /// The folder that is open; empty for the top until it was read.
     pub folder: String,
@@ -45,6 +51,13 @@ pub struct List {
     /// Why it could not be read.
     pub failed: String,
     pub found: Option<Value>,
+    /// The order that a heading gave to the matches.
+    found_sort: Option<(By, bool)>,
+    /// The uploads that have not ended well, of every folder.
+    coming: Vec<Value>,
+    /// What was typed to go to a name, and when.
+    typed: String,
+    typed_at: Option<Instant>,
     /// The rows as they show; see `arrange`.
     pub rows: Vec<Value>,
     edits: Vec<Edit>,
@@ -66,6 +79,10 @@ impl Default for List {
             listing: Value::Null,
             failed: String::new(),
             found: None,
+            found_sort: None,
+            coming: Vec::new(),
+            typed: String::new(),
+            typed_at: None,
             rows: Vec::new(),
             edits: Vec::new(),
             edit_count: 0,
@@ -148,6 +165,7 @@ impl List {
     }
 
     pub fn leave_search(&mut self) {
+        self.found_sort = None;
         if self.found.take().is_some() {
             self.selected.clear();
             self.arrange();
@@ -162,6 +180,11 @@ impl List {
 
     /// The rows that show: the folder or the matches, with the changes that
     /// are being saved, in the chosen order.
+    /// The order of what shows, if it has one of these.
+    pub fn order(&self) -> Option<(By, bool)> {
+        if self.found.is_some() { self.found_sort } else { Some(self.sort) }
+    }
+
     pub fn arrange(&mut self) {
         let at = self.rows.get(self.cursor).map(|e| text(e, "id").to_string());
         let source = self.found.as_ref().unwrap_or(&self.listing);
@@ -187,8 +210,8 @@ impl List {
                 }
             }
         }
-        if self.found.is_none() {
-            let (by, down) = self.sort;
+        // Matches come in an order of their own until a heading sorts them.
+        if let Some((by, down)) = self.order() {
             let fact = |e: &Value| {
                 let f = self.facts.get(&key(e));
                 f.and_then(|f| f[if by == By::Size { "size" } else { "mtimeMs" }].as_i64()).unwrap_or(-1)
@@ -201,6 +224,14 @@ impl List {
                 rows.reverse();
             }
             rows.sort_by_key(|e| !is_folder(e));
+            if self.ready() && self.found.is_none() {
+                let folder = self.folder_path();
+                let at = rows.iter().take_while(|e| is_folder(e)).count();
+                let coming = self.coming.iter().filter(|j| text(j, "dest") == folder).map(|j| {
+                    json!({"id": format!("job-{}", j["job"]), "name": j["name"], "kind": "job", "job": j})
+                });
+                rows.splice(at..at, coming);
+            }
         }
         self.rows = rows;
         let last = self.rows.len().saturating_sub(1);
@@ -212,9 +243,54 @@ impl List {
     }
 
     pub fn sort_by(&mut self, by: By) {
-        let (was, down) = self.sort;
-        self.sort = (by, if was == by { !down } else { by != By::Name });
+        let first = (by, by != By::Name);
+        let next = |now: (By, bool)| if now.0 == by { (by, !now.1) } else { first };
+        if self.found.is_some() {
+            self.found_sort = Some(self.found_sort.map_or(first, next));
+        } else {
+            self.sort = next(self.sort);
+        }
         self.arrange();
+    }
+
+    /// Notes the transfers; those into this folder show in it. True when a
+    /// row changed.
+    pub fn transfers(&mut self, jobs: &[Value]) -> bool {
+        let coming: Vec<Value> = jobs.iter()
+            .filter(|j| text(j, "direction") == "upload" && !matches!(text(j, "state"), "complete" | "canceled") && j["name"].is_string())
+            .cloned().collect();
+        if coming == self.coming {
+            return false;
+        }
+        self.coming = coming;
+        self.arrange();
+        true
+    }
+
+    /// Goes to the next name that starts with what was typed within a
+    /// second. The same letter again goes on to the one after.
+    pub fn type_ahead(&mut self, letter: &str, now: Instant) -> bool {
+        if self.typed_at.is_none_or(|at| now.duration_since(at) > Duration::from_secs(1)) {
+            self.typed.clear();
+        }
+        self.typed_at = Some(now);
+        self.typed += &letter.to_lowercase();
+        let first = self.typed.chars().next();
+        let same = self.typed.chars().all(|c| Some(c) == first);
+        let want: String = if same { first.into_iter().collect() } else { self.typed.clone() };
+        let n = self.rows.len();
+        // The first letter leaves the present row, the ones after may stay.
+        let from = if same && !self.selected.is_empty() { self.cursor + 1 } else { self.cursor };
+        let hit = (0..n).map(|i| (from + i) % n).find(|i| text(&self.rows[*i], "name").to_lowercase().starts_with(&want));
+        if let Some(i) = hit {
+            self.select(i, false, false);
+        }
+        hit.is_some()
+    }
+
+    /// Whether letters are being typed now, so that a space is one of them.
+    pub fn is_typing(&self, now: Instant) -> bool {
+        self.typed_at.is_some_and(|at| now.duration_since(at) <= Duration::from_secs(1))
     }
 
     /// Shows a change before it is saved; `edit_ended` takes its number.
@@ -245,7 +321,12 @@ impl List {
 
     /// The selected items that are in view; no action reaches others.
     pub fn picked(&self) -> Vec<Value> {
-        self.rows.iter().filter(|e| self.selected.contains(text(e, "id"))).cloned().collect()
+        self.rows.iter().filter(|e| !is_job(e) && self.selected.contains(text(e, "id"))).cloned().collect()
+    }
+
+    /// The selected transfers, which are not in the vault yet.
+    pub fn picked_jobs(&self) -> Vec<&Value> {
+        self.rows.iter().filter(|e| is_job(e) && self.selected.contains(text(e, "id"))).map(|e| &e["job"]).collect()
     }
 
     /// The folder that holds all of these, if one does.
@@ -464,6 +545,40 @@ mod tests {
         assert_eq!(press(&mut l, "home", false), "a");
         assert_eq!(l.step("right", 1, false), None);
         assert_eq!(l.step("end", 1, false), Some(2));
+    }
+
+    #[test]
+    fn letters_go_to_a_name() {
+        let mut l = list(&["alpha.txt", "beta.txt", "gamma.txt", "garden.txt"]);
+        let now = Instant::now();
+        let at = |l: &List| text(&l.rows[l.cursor], "name").to_string();
+        assert!(l.type_ahead("g", now));
+        assert!(l.type_ahead("a", now));
+        assert_eq!(at(&l), "gamma.txt");
+        assert!(l.type_ahead("r", now) && l.is_typing(now));
+        assert_eq!(at(&l), "garden.txt");
+        // After a second it is a new word; the same letter goes round.
+        let later = now + Duration::from_secs(2);
+        assert!(!l.is_typing(later));
+        l.type_ahead("G", later);
+        assert_eq!(at(&l), "gamma.txt");
+        l.type_ahead("g", later);
+        assert_eq!(at(&l), "garden.txt");
+        assert!(!l.type_ahead("x", later + Duration::from_secs(3)));
+        assert_eq!(at(&l), "garden.txt");
+    }
+
+    #[test]
+    fn what_is_on_its_way_shows_below_the_folders() {
+        let mut l = list(&["dir", "a"]);
+        let job = |n: u64, dest: &str, state: &str| json!({"job": n, "name": format!("new{n}"), "dest": dest, "state": state, "direction": "upload"});
+        assert!(l.transfers(&[job(1, "/", "transferring"), job(2, "/other", "queued"), job(3, "/", "complete"), job(4, "/", "failed")]));
+        assert_eq!(names(&l), ["dir", "new1", "new4", "a"]);
+        l.select_all();
+        assert_eq!((l.picked().len(), l.picked_jobs().len()), (2, 2));
+        assert!(!l.transfers(&[job(1, "/", "transferring"), job(2, "/other", "queued"), job(4, "/", "failed")]));
+        assert!(l.transfers(&[]));
+        assert_eq!(names(&l), ["dir", "a"]);
     }
 
     #[test]

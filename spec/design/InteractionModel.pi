@@ -116,6 +116,7 @@ export anchor InteractionModel:
         - A surface has at most one primary action in view. Something done once
             in a while is a button that opens its fields, never fields that
             always stand open.
+        - What is under way disables only the control that started it.
         - An error shows beside the field or the button that caused it, never
             only in a message that goes away.
         - A message about an error stays until it is closed. Others go by
@@ -155,6 +156,15 @@ export anchor InteractionModel:
             Shift extends a selection, Control or Command toggles an item, Enter
             opens, Space previews, F2 renames, Delete moves to trash, Control or
             Command F searches, and Escape closes the innermost panel or dialog.
+        - Enter in a field of a dialog goes to the next field that still needs
+            something, and in the last one presses the main button. A dialog that
+            deletes or removes waits for its button.
+        - The desktop also closes with Control Q or W, locks with Control L, reads
+            again with F5, makes a folder with Control Shift N, uploads with
+            Control U and lists every key with Control Slash. A menu shows the
+            key of each action beside it.
+        - Text fields move and delete by word and by line as the platform does. A
+            hidden field has no words, so that its dots reveal none.
         - Focus is visible, follows a logical order, and returns to the control
             that opened a dialog when it closes.
     accessibility:

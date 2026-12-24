@@ -23,6 +23,9 @@ Usage: cargo xtask <task>
                     `drive-recover-go` when Go is here. docs/RESTORE.md is the
                     guide for them.
 
+  uninstall-desktop Stop the daemon and remove what install-desktop put in
+                    place. Keys and state stay, and it says where.
+
   deploy <server>:<folder>
                     Build the committed version of the service and update a
                     server that runs deploy/shared, over ssh. When the new
@@ -55,6 +58,7 @@ fn main() -> ExitCode {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let result = match args[..] {
         ["install-desktop"] => install_desktop(),
+        ["uninstall-desktop"] => uninstall_desktop(),
         ["install-reader"] => home().and_then(|home| {
             let programs = build_readers(root())?;
             install_readers(&programs, &home.join(".local/bin"))
@@ -140,18 +144,113 @@ fn install_readers(programs: &[PathBuf], bin: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Where the parts of the client are for the current user.
+struct Places {
+    bin: PathBuf,
+    drive: PathBuf,
+    window: PathBuf,
+    readers: [PathBuf; 2],
+    unit: PathBuf,
+    entry: PathBuf,
+    icon: PathBuf,
+    /// Keys, journal and settings, which no task here writes or removes.
+    state: PathBuf,
+}
+
+impl Places {
+    fn of_user() -> Result<Self, String> {
+        let home = home()?;
+        Ok(Self::below(&home, |name| env::var_os(name)))
+    }
+
+    fn below(home: &Path, var: impl Fn(&str) -> Option<std::ffi::OsString>) -> Self {
+        let xdg = |name: &str, default: &str| {
+            var(name)
+                .map(PathBuf::from)
+                .filter(|p| p.is_absolute())
+                .unwrap_or_else(|| home.join(default))
+        };
+        let bin = home.join(".local/bin");
+        let data = xdg("XDG_DATA_HOME", ".local/share");
+        Self {
+            drive: bin.join("drive"),
+            window: bin.join("drive-desktop"),
+            readers: ["drive-recover", "drive-recover-go"].map(|r| bin.join(r)),
+            unit: xdg("XDG_CONFIG_HOME", ".config")
+                .join("systemd/user")
+                .join(SERVICE),
+            entry: data.join("applications/drive.desktop"),
+            icon: data.join("icons/hicolor/scalable/apps/drive.svg"),
+            state: xdg("XDG_STATE_HOME", ".local/state").join("drive"),
+            bin,
+        }
+    }
+
+    fn files(&self) -> [&Path; 7] {
+        [
+            &self.drive,
+            &self.window,
+            &self.readers[0],
+            &self.readers[1],
+            &self.unit,
+            &self.entry,
+            &self.icon,
+        ]
+    }
+}
+
+/// Stops the daemon and removes the installed files. What only this computer
+/// has, its keys above all, stays.
+fn uninstall_desktop() -> Result<(), String> {
+    let at = Places::of_user()?;
+    if at.unit.exists() && quiet(&["show-environment"]) {
+        systemctl(&["disable", "--now", "--quiet", SERVICE])?;
+        println!("  daemon stopped");
+    }
+    remove(&at)?;
+    if quiet(&["show-environment"]) {
+        systemctl(&["daemon-reload"])?;
+    }
+    if at.state.exists() {
+        println!(
+            "\nThe keys of this computer and its unfinished transfers are still in\n{}.\n\
+             Remove that folder only when another device or the recovery kit opens the vault.",
+            at.state.display()
+        );
+    }
+    Ok(())
+}
+
+fn remove(at: &Places) -> Result<(), String> {
+    for file in at.files() {
+        match fs::remove_file(file) {
+            Ok(()) => println!("  removed {}", file.display()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("{}: {e}", file.display())),
+        }
+    }
+    Ok(())
+}
+
+fn place(
+    root: &Path,
+    at: &Places,
+    drive: &Path,
+    window: &Path,
+    readers: &[PathBuf],
+) -> Result<(), String> {
+    install(drive, &at.drive, 0o755)?;
+    install(window, &at.window, 0o755)?;
+    install_readers(readers, &at.bin)?;
+    install(&root.join("deploy").join(SERVICE), &at.unit, 0o644)?;
+    install_menu_entry(&root.join("deploy/drive.desktop"), &at.entry, &at.window)?;
+    install(&root.join("web/app/public/icon.svg"), &at.icon, 0o644)?;
+    Ok(())
+}
+
 fn install_desktop() -> Result<(), String> {
     let root = root();
-    let home = home()?;
-    let xdg = |name: &str, default: &str| {
-        env::var_os(name)
-            .map(PathBuf::from)
-            .filter(|p| p.is_absolute())
-            .unwrap_or_else(|| home.join(default))
-    };
-    let bin = home.join(".local/bin");
-    let data = xdg("XDG_DATA_HOME", ".local/share");
-    let units = xdg("XDG_CONFIG_HOME", ".config").join("systemd/user");
+    let at = Places::of_user()?;
 
     check_libraries(&root.join("target"))?;
     // Both are built before anything is installed, so a failed build leaves
@@ -162,24 +261,7 @@ fn install_desktop() -> Result<(), String> {
     let readers = build_readers(root)?;
 
     println!("Installing");
-    install(&drive, &bin.join("drive"), 0o755)?;
-    install(&window, &bin.join("drive-desktop"), 0o755)?;
-    install_readers(&readers, &bin)?;
-    install(
-        &root.join("deploy").join(SERVICE),
-        &units.join(SERVICE),
-        0o644,
-    )?;
-    install_menu_entry(
-        &root.join("deploy/drive.desktop"),
-        &data.join("applications/drive.desktop"),
-        &bin.join("drive-desktop"),
-    )?;
-    install(
-        &root.join("web/app/public/icon.svg"),
-        &data.join("icons/hicolor/scalable/apps/drive.svg"),
-        0o644,
-    )?;
+    place(root, &at, &drive, &window, &readers)?;
 
     start_daemon()?;
 
@@ -187,10 +269,10 @@ fn install_desktop() -> Result<(), String> {
         "\nInstalled. Open Drive from the menu of your desktop, or run `drive-desktop`.\n\
          A window that was open keeps the old version until you open it again."
     );
-    if !env::var_os("PATH").is_some_and(|p| env::split_paths(&p).any(|p| p == bin)) {
+    if !env::var_os("PATH").is_some_and(|p| env::split_paths(&p).any(|p| p == at.bin)) {
         println!(
             "Note: {} is not in your PATH. Add it to use the commands in a terminal.",
-            bin.display()
+            at.bin.display()
         );
     }
     Ok(())
@@ -334,5 +416,46 @@ fn run(command: &mut Command) -> Result<(), String> {
         Ok(s) if s.success() => Ok(()),
         Ok(s) => Err(format!("{name} failed ({s})")),
         Err(e) => Err(format!("{name}: {e}")),
+    }
+}
+
+#[cfg(test)]
+mod desktop_tests {
+    use super::*;
+
+    #[test]
+    fn what_is_installed_is_removed_and_the_state_stays() {
+        let top = env::temp_dir().join(format!("drive-install-{}", std::process::id()));
+        let home = top.join("home");
+        let at = Places::below(&home, |_| None);
+        fs::create_dir_all(&at.state).unwrap();
+        fs::write(at.state.join("keystore"), "x").unwrap();
+        let program = top.join("program");
+        fs::write(&program, "x").unwrap();
+        let readers = ["drive-recover", "drive-recover-go"].map(|r| top.join(r));
+        for r in &readers {
+            fs::write(r, "x").unwrap();
+        }
+        place(root(), &at, &program, &program, &readers).unwrap();
+        assert!(at.files().iter().all(|f| f.is_file()));
+        let files = || {
+            let mut todo = vec![home.clone()];
+            let mut found = Vec::new();
+            while let Some(d) = todo.pop() {
+                for e in fs::read_dir(d).unwrap() {
+                    let p = e.unwrap().path();
+                    if p.is_dir() {
+                        todo.push(p);
+                    } else {
+                        found.push(p);
+                    }
+                }
+            }
+            found
+        };
+        assert_eq!(files().len(), 8);
+        remove(&at).unwrap();
+        assert_eq!(files(), [at.state.join("keystore")]);
+        fs::remove_dir_all(top).unwrap();
     }
 }

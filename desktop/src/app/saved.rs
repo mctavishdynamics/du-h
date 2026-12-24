@@ -1,0 +1,167 @@
+//! What the window remembers for its next start, and that only one of it
+//! runs. The file holds the shape of the window and no name of the vault.
+
+use std::io::{Read, Write};
+use std::os::unix::net::{UnixListener, UnixStream};
+
+use super::*;
+
+/// The shape of the window at the last start. A value that is missing, as
+/// in the file of an older version, has its first form.
+#[derive(Debug, PartialEq)]
+pub struct Saved {
+    pub grid: bool,
+    pub sort: (By, bool),
+    pub panel: bool,
+    /// Left, top, width and height.
+    pub bounds: Option<[f32; 4]>,
+    pub maximized: bool,
+}
+
+pub fn read(state: &Path) -> Saved {
+    let v: Value = std::fs::read(state.join("window.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or(Value::Null);
+    let by = match text(&v, "sort") { "size" => By::Size, "time" => By::Time, _ => By::Name };
+    let n: Vec<f32> = v["bounds"].as_array().into_iter().flatten().filter_map(|n| Some(n.as_f64()? as f32)).collect();
+    Saved {
+        grid: v["grid"] == true,
+        sort: (by, v["down"] == true),
+        panel: v["panel"] == true,
+        bounds: <[f32; 4]>::try_from(n).ok().filter(|b| b[2] >= 560. && b[3] >= 400. && b.iter().all(|x| x.abs() < 1e5)),
+        maximized: v["maximized"] == true,
+    }
+}
+
+fn write(state: &Path, s: &Saved) -> std::io::Result<()> {
+    let by = match s.sort.0 { By::Name => "name", By::Size => "size", By::Time => "time" };
+    let v = json!({"grid": s.grid, "sort": by, "down": s.sort.1, "panel": s.panel, "bounds": s.bounds, "maximized": s.maximized});
+    let part = state.join("window.json.part");
+    std::fs::write(&part, v.to_string())?;
+    std::fs::rename(part, state.join("window.json"))
+}
+
+impl Drive {
+    /// Writes the shape of the window. The next start may lose it, so a
+    /// failure is only noted.
+    pub(super) fn keep(&mut self, window: &Window) {
+        if !self.paths.state.is_dir() {
+            return;
+        }
+        let whole = window.window_bounds();
+        let b = whole.get_bounds();
+        let s = Saved {
+            grid: self.grid,
+            sort: self.list.sort,
+            panel: self.panel,
+            bounds: Some([b.origin.x, b.origin.y, b.size.width, b.size.height].map(f32::from)),
+            maximized: window.is_maximized(),
+        };
+        if let Err(e) = write(&self.paths.state, &s) {
+            eprintln!("the shape of the window was not kept: {e}");
+        }
+    }
+
+    /// Writes it once the window has stayed as it is for a moment.
+    pub(super) fn keep_later(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.moved += 1;
+        let mine = self.moved;
+        cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(500)).await;
+            this.update_in(cx, |this, window, _| {
+                if this.moved == mine {
+                    this.keep(window);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+}
+
+/// The window of this user that came first.
+pub enum Start {
+    /// This one: `Receiver` says when another start asks for it,
+    /// and for which page, if for one.
+    First(futures_channel::mpsc::UnboundedReceiver<String>),
+    /// Another runs, and comes to the front.
+    Second,
+}
+
+/// Takes the place of the only window, or asks the one that has it to show
+/// itself. Without a runtime folder every window is the first.
+pub fn start(runtime: &Path, page: &str) -> Start {
+    use std::os::unix::fs::DirBuilderExt;
+    let (tx, rx) = futures_channel::mpsc::unbounded();
+    if runtime.as_os_str().is_empty() {
+        return Start::First(rx);
+    }
+    let socket = runtime.join("window.sock");
+    let _ = std::fs::DirBuilder::new().recursive(true).mode(0o700).create(runtime);
+    // Held for as long as this program runs, so that two starts at one
+    // moment do not both take the socket for a left one.
+    let lock = std::fs::OpenOptions::new().create(true).write(true).truncate(false).open(runtime.join("window.lock"));
+    if let Ok(lock) = lock {
+        if matches!(lock.try_lock(), Err(std::fs::TryLockError::WouldBlock)) {
+            for _ in 0..20 {
+                if let Ok(mut s) = UnixStream::connect(&socket) {
+                    let _ = s.set_read_timeout(Some(Duration::from_secs(2)));
+                    let mut answer = String::new();
+                    if s.write_all(format!("show {page}\n").as_bytes()).is_ok() && s.shutdown(std::net::Shutdown::Write).is_ok() && s.read_to_string(&mut answer).is_ok() && answer == "shown\n" {
+                        return Start::Second;
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            // It holds the lock and does not answer; a window is better
+            // than none.
+            return Start::First(rx);
+        }
+        std::mem::forget(lock);
+    }
+    let _ = std::fs::remove_file(&socket);
+    if let Ok(listener) = UnixListener::bind(&socket) {
+        std::thread::spawn(move || {
+            for mut s in listener.incoming().flatten() {
+                let _ = s.set_read_timeout(Some(Duration::from_secs(2)));
+                let mut asked = String::new();
+                if (&mut s).take(100).read_to_string(&mut asked).is_ok()
+                    && let Some(page) = asked.strip_prefix("show ")
+                    && tx.unbounded_send(page.trim().into()).is_ok()
+                {
+                    let _ = s.write_all(b"shown\n");
+                }
+            }
+        });
+    }
+    Start::First(rx)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_shape_survives_and_an_older_file_still_reads() {
+        let dir = std::env::temp_dir().join(format!("drive-saved-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(read(&dir), Saved { grid: false, sort: (By::Name, false), panel: false, bounds: None, maximized: false });
+        std::fs::write(dir.join("window.json"), r#"{"grid":true}"#).unwrap();
+        assert!(read(&dir).grid);
+        let s = Saved { grid: true, sort: (By::Time, true), panel: true, bounds: Some([5., 6., 900., 700.]), maximized: false };
+        write(&dir, &s).unwrap();
+        assert_eq!(read(&dir), s);
+        // A size that no window has is not taken.
+        std::fs::write(dir.join("window.json"), r#"{"bounds":[0,0,10,10]}"#).unwrap();
+        assert_eq!(read(&dir).bounds, None);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_second_start_asks_the_first() {
+        let dir = std::env::temp_dir().join(format!("drive-start-{}", std::process::id()));
+        let Start::First(mut rx) = start(&dir, "") else { panic!("nobody was there") };
+        // A lock belongs to the open file, so the same process may ask.
+        assert!(matches!(start(&dir, "transfers"), Start::Second));
+        assert_eq!(rx.try_recv().unwrap(), "transfers");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}

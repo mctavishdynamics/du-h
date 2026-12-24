@@ -5,21 +5,34 @@ use super::*;
 
 /// Runs the service of the session, or the program itself. An error is what
 /// it said when it ended at once.
-fn run_daemon(unit: bool, again: bool, program: &Path, folder: &Path, log: &Path) -> Result<(), String> {
+fn run_daemon(unit: bool, session: bool, again: bool, program: &Path, folder: &Path, log: &Path) -> Result<(), String> {
     use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
-    use std::os::unix::process::CommandExt;
     use std::process::{Command, Stdio};
+    if program.is_absolute() && !program.exists() {
+        return Err(format!("{}: there is no such file. Is the drive command installed?", program.display()));
+    }
     if unit {
         let what = if again { "restart" } else { "start" };
         let out = Command::new("systemctl").args(["--user", what, UNIT]).output().map_err(|e| format!("systemctl: {e}"))?;
         return if out.status.success() { Ok(()) } else { Err(String::from_utf8_lossy(&out.stderr).trim().to_string()) };
     }
+    // Without the unit it still gets a place of its own in the session, so
+    // that what ends the window does not end it.
+    if session {
+        let done = Command::new("systemd-run")
+            .args(["--user", "--collect", "--quiet", "--service-type=exec", "--unit=drive-daemon", "--property=LimitCORE=0", "--property=UMask=0077", "--property=LockPersonality=yes", "--property=NoNewPrivileges=yes", "--property=Restart=on-failure"])
+            .arg(program).arg("daemon").output();
+        if done.is_ok_and(|o| o.status.success()) {
+            return Ok(());
+        }
+    }
     std::fs::DirBuilder::new().recursive(true).mode(0o700).create(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
     let file = std::fs::OpenOptions::new().create(true).write(true).truncate(true).mode(0o600).open(log).map_err(|e| format!("{}: {e}", log.display()))?;
     let more = file.try_clone().map_err(|e| e.to_string())?;
-    // A group of its own, so that what ends the window does not end it.
-    let mut child = Command::new(program).arg("daemon").stdin(Stdio::null()).stdout(file).stderr(more).process_group(0).spawn()
-        .map_err(|e| format!("{}: {e}. Is the drive command installed?", program.display()))?;
+    // A session of its own, so that neither a terminal nor the end of the
+    // window ends it.
+    let mut child = Command::new("setsid").arg(program).arg("daemon").stdin(Stdio::null()).stdout(file).stderr(more).spawn()
+        .map_err(|e| format!("setsid: {e}"))?;
     let status = child.wait().map_err(|e| e.to_string())?;
     let words = last_words(log);
     Err(if words.is_empty() { format!("It ended with {status} and said nothing.") } else { words })
@@ -33,12 +46,18 @@ fn last_words(log: &Path) -> String {
     lines[lines.len().saturating_sub(6)..].join("\n")
 }
 
+/// Whether this window may start something in the session of the person. A
+/// drive with a home of its own stays out of it, and so does every test.
+pub(super) fn uses_session() -> bool {
+    !cfg!(test) && std::env::var_os("DRIVE_HOME").is_none()
+}
+
 const UNIT: &str = "drive-daemon.service";
 
 /// Whether the installation put the service into this session. A drive with
 /// a home of its own, as in tests, never touches it.
 pub(super) fn has_unit() -> bool {
-    std::env::var_os("DRIVE_HOME").is_none()
+    uses_session()
         && std::process::Command::new("systemctl").args(["--user", "cat", UNIT]).output().is_ok_and(|o| o.status.success())
 }
 
@@ -99,12 +118,12 @@ impl Drive {
     pub(super) fn start_daemon(&mut self, again: bool, cx: &mut Context<Self>) {
         self.starting = Some(Instant::now());
         self.start_failed.clear();
-        let (unit, program, said) = (self.unit, self.program.clone(), self.paths.state.join("start.log"));
+        let (unit, session, program, said) = (self.unit, self.session, self.program.clone(), self.paths.state.join("start.log"));
         let folder = self.paths.state.clone();
         let (tx, ended) = futures_channel::oneshot::channel();
         let log = said.clone();
         let _ = std::thread::Builder::new().name("start".into()).spawn(move || {
-            let _ = tx.send(run_daemon(unit, again, &program, &folder, &log));
+            let _ = tx.send(run_daemon(unit, session, again, &program, &folder, &log));
         });
         cx.spawn(async move |this, cx| {
             if let Ok(Err(why)) = ended.await {
@@ -170,7 +189,7 @@ impl Drive {
         self.setup_error.clear();
         let service = text(&self.status["account"], "service").to_string();
         let name = std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or_default();
-        for (f, value) in [(&self.fields.service, service.as_str()), (&self.fields.device, name.trim())] {
+        for (f, value) in [(&self.fields.service, service.as_str()), (&self.fields.device, name.trim()), (&self.fields.vault, "My files")] {
             f.update(cx, |f, cx| {
                 if f.text().is_empty() && !value.is_empty() {
                     f.set(value, None, cx)
@@ -221,6 +240,7 @@ impl Drive {
                     Ok(v) => {
                         this.wipe_passphrases(cx);
                         this.setup = Setup::Waiting { code: text(&v, "fingerprint").into() };
+                        this.join_ends = v["expiresAt"].as_i64().unwrap_or(0);
                         this.poll_pairing(cx);
                     }
                     Err(e) => this.setup_error = ui::sentence(&e),
@@ -228,6 +248,7 @@ impl Drive {
             });
             return cx.notify();
         }
+        let vault = get(&self.fields.vault);
         let home = std::env::var("HOME").unwrap_or_else(|_| "/".into());
         let chosen = cx.prompt_for_new_path(Path::new(&home), Some("drive-recovery-kit.txt"));
         cx.spawn(async move |this, cx| {
@@ -249,7 +270,17 @@ impl Drive {
                 request["op"] = json!("create-vault");
                 request["kitOut"] = json!(kit);
                 this.ask_across(request, cx, move |this, r, cx| match r {
-                    Ok(_) => this.prove_kit(kit, cx),
+                    Ok(_) => {
+                        // The vault works without its name as well.
+                        if !vault.is_empty() {
+                            this.ask_across(Self::view_change("nameVault", json!({"name": vault})), cx, |this, r, cx| {
+                                if r.is_ok() {
+                                    this.load(cx);
+                                }
+                            });
+                        }
+                        this.prove_kit(kit, cx)
+                    }
                     Err(e) => {
                         this.setup_busy = false;
                         this.setup_error = ui::sentence(&e);
@@ -302,24 +333,59 @@ impl Drive {
         });
     }
 
+    /// Asks for the answer of the owner device until there is one. A fault
+    /// of the network ends nothing: the request lives until its time.
     pub(super) fn poll_pairing(&mut self, cx: &mut Context<Self>) {
+        self.join_problem.clear();
         cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(Duration::from_secs(2)).await;
-                let Ok(answer) = this.update(cx, |t, _| t.call(json!({"op": "pair-status"}), |r| r)) else { return };
+                let Ok(answer) = this.update(cx, |t, _| matches!(t.setup, Setup::Waiting { .. }).then(|| t.call(json!({"op": "pair-status"}), |r| r))) else { return };
+                let Some(answer) = answer else { return };
                 let Ok(r) = answer.await else { continue };
                 let go_on = this.update(cx, |this, cx| {
-                    let state = r.as_ref().map(|v| text(v, "state").to_string());
-                    match state.as_deref() {
-                        Ok("pending") => return matches!(this.setup, Setup::Waiting { .. }),
-                        Ok("paired") => {}
-                        Ok("rejected") => this.setup_error = "The owner device rejected this device.".into(),
-                        Ok(_) => this.setup_error = "The request expired.".into(),
-                        Err(e) => this.setup_error = ui::sentence(e),
+                    // Canceled while the answer was under way.
+                    if !matches!(this.setup, Setup::Waiting { .. }) {
+                        return false;
                     }
-                    this.leave_setup(cx);
-                    cx.notify();
-                    false
+                    let mut problem = String::new();
+                    let over = this.join_ends > 0 && chrono::Local::now().timestamp() > this.join_ends;
+                    let state = r.as_ref().map(|v| text(v, "state").to_string());
+                    let waits = match state.as_deref() {
+                        Ok("pending") => {
+                            let v = r.as_ref().expect("an answer");
+                            this.join_ends = v["expiresAt"].as_i64().unwrap_or(this.join_ends);
+                            problem = v["problem"].as_str().map(ui::sentence).unwrap_or_default();
+                            true
+                        }
+                        Ok("paired") => false,
+                        Ok("rejected") => {
+                            this.setup_error = "The owner device rejected this device.".into();
+                            false
+                        }
+                        // Nobody waits any more, as after a new start of the daemon.
+                        Err(e) if !over && !e.contains("no pairing is in progress") => {
+                            problem = ui::sentence(e);
+                            true
+                        }
+                        Err(e) if !over => {
+                            this.setup_error = ui::sentence(e);
+                            false
+                        }
+                        _ => {
+                            this.setup_error = "The request expired.".into();
+                            false
+                        }
+                    };
+                    if this.join_problem != problem {
+                        this.join_problem = problem;
+                        cx.notify();
+                    }
+                    if !waits {
+                        this.leave_setup(cx);
+                        cx.notify();
+                    }
+                    waits
                 });
                 if !go_on.unwrap_or(false) {
                     return;
@@ -374,6 +440,11 @@ impl Drive {
                         });
                         cx.notify();
                     }))))
+                    .child(div().flex_1())
+                    .child(button(t, "forgot", "I forgot the passphrase", Kind::Quiet, !self.setup_busy, cx.listener(|this, _, _, cx| {
+                        this.dialogs.show(Modal::Forgot);
+                        cx.notify();
+                    })))
                     .into_any_element(),
             ]),
             _ => match self.setup.clone() {
@@ -390,12 +461,24 @@ impl Drive {
                     line("On a device that owns the vault, open Devices and enter this code there."),
                     div().id("code").role(Role::Label).aria_label(code.clone()).py(px(14.)).rounded(px(6.)).bg(t.sunken).flex().justify_center()
                         .font_family("JetBrains Mono").text_size(px(20.)).child(code.clone()).into_any_element(),
-                    line("The code proves that the service did not put another key in between, so copy it only from this screen. Waiting for the owner device."),
+                    line("The code proves that the service did not put another key in between, so copy it only from this screen."),
+                    line(&if !self.join_problem.is_empty() {
+                        format!("{} It asks again by itself.", self.join_problem)
+                    } else if self.join_ends > 0 {
+                        format!("Waiting for the owner device. The request ends {}.", ui::when(self.join_ends))
+                    } else {
+                        "Waiting for the owner device.".into()
+                    }),
                     row().child(button(t, "copy-code", "Copy the code", Kind::Primary, true, cx.listener(move |this, _, _, cx| {
                         cx.write_to_clipboard(gpui::ClipboardItem::new_string(code.clone()));
                         this.say("The code is copied.", cx);
                         cx.notify();
-                    }))).child(button(t, "back", "Cancel", Kind::Plain, true, cx.listener(|this, _, _, cx| { this.leave_setup(cx); cx.notify() }))).into_any_element(),
+                    }))).child(button(t, "back", "Cancel", Kind::Plain, true, cx.listener(|this, _, _, cx| {
+                        // The request and its keys go, so that nobody approves it later.
+                        this.ask_across(json!({"op": "pair-cancel"}), cx, |_, _, _| {});
+                        this.leave_setup(cx);
+                        cx.notify()
+                    }))).into_any_element(),
                 ]),
                 step => {
                     let create = step == Setup::Create;
@@ -415,6 +498,7 @@ impl Drive {
                             .child(button(t, "sign-in", "Sign in", Kind::Plain, true, cx.listener(move |this, _, _, cx| this.sign_in(service.clone(), cx))))
                             .child(div().flex_1().min_w(px(220.)).text_color(t.text_2).child(words))
                             .into_any_element(),
+                        div().when(create, |d| d.child(self.field(t, "Name of the vault", &f.vault))).into_any_element(),
                         self.field(t, "Name of this computer", &f.device),
                         self.field(t, "Unlock passphrase for this computer, at least 10 characters", &f.pass),
                         self.field(t, "Repeat it", &f.again),
