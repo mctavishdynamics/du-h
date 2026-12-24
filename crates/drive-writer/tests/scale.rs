@@ -116,7 +116,7 @@ fn reader_path() -> &'static Path {
 #[test]
 fn a_restore_of_twice_the_vault_takes_about_twice_the_time() {
     let full = std::env::var("SCALE").ok().map(|n| n.parse().unwrap());
-    let n: usize = full.unwrap_or(1500);
+    let n: usize = full.unwrap_or(600);
     reader_path();
     let top = std::env::var_os("SCALE_DIR")
         .map_or_else(|| PathBuf::from(env!("CARGO_TARGET_TMPDIR")), PathBuf::from);

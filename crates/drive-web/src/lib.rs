@@ -565,6 +565,7 @@ fn read(req: &Value) -> Result<Value> {
             // A kit that does not parse or unlock is a wrong key.
             let f = match e.kind {
                 ErrorKind::Access => Finding::InsufficientAccess,
+                ErrorKind::Unsupported => Finding::UnsupportedFormat,
                 _ => Finding::WrongKey,
             };
             return Ok(json!({ "findings": [finding(f, e.message)], "files": [] }));
