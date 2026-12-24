@@ -809,6 +809,8 @@ impl Desk {
     /// that of its version.
     pub(crate) fn set_time(&self, ino: u64, mtime_ns: i64) -> Answer<()> {
         self.session()?;
+        let making = self.state().making.entry(ino).or_default().clone();
+        let _alone = making.lock().expect("making");
         let known = self.state().staged.get(&ino).map(|f| f.row.mtime_ns);
         if known.is_some_and(|t| t != mtime_ns) && self.thaw(ino)?.is_some() {
             self.touched(ino, mtime_ns);
@@ -1222,6 +1224,12 @@ impl Desk {
     /// Lets go of a staging file whose version the vault has.
     fn settle_one(&self, ino: u64) -> Answer<()> {
         let s = self.session()?;
+        // A writer that takes the file back cancels its upload. That is no
+        // person who gave it up, and what is staged stays.
+        let making = self.state().making.entry(ino).or_default().clone();
+        let Ok(_alone) = making.try_lock() else {
+            return Ok(());
+        };
         let (tag, folder) = {
             let st = self.state();
             match st.staged.get(&ino) {
@@ -1244,6 +1252,9 @@ impl Desk {
         let Some(f) = st.staged.remove(&ino) else {
             return Ok(());
         };
+        if st.users(ino, false) == 0 {
+            st.making.remove(&ino);
+        }
         match (node, st.what.get(&ino)) {
             (Some(id), Some(What::New)) => {
                 st.what.insert(ino, What::Node(id));

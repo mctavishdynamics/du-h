@@ -398,6 +398,43 @@ fn no_version_mixes_two_states_of_a_file() {
 }
 
 #[test]
+fn a_save_during_an_upload_keeps_what_was_there() {
+    let m = mounted!(Mounted::new());
+    m.vault.set_hold(true);
+    fs::write(m.at("a.txt"), "first ").unwrap();
+    let until = Instant::now() + Duration::from_secs(10);
+    while m.vault.jobs.lock().unwrap().is_empty() {
+        assert!(Instant::now() < until, "nothing is sent");
+        m.desk.tick();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    // The write takes the file back from its upload, and the desk goes on
+    // working meanwhile. It must not take that for a person who gave it up.
+    m.vault.slow_cancel.store(true, Ordering::SeqCst);
+    let (desk, done) = (
+        m.desk.clone(),
+        Arc::new(std::sync::atomic::AtomicBool::new(false)),
+    );
+    let ends = done.clone();
+    let works = std::thread::spawn(move || {
+        while !ends.load(Ordering::SeqCst) {
+            desk.tick();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    });
+    let mut f = OpenOptions::new().append(true).open(m.at("a.txt")).unwrap();
+    let wrote = f.write_all(b"second");
+    drop(f);
+    done.store(true, Ordering::SeqCst);
+    works.join().unwrap();
+    wrote.unwrap();
+    m.vault.slow_cancel.store(false, Ordering::SeqCst);
+    m.vault.let_go();
+    m.settle();
+    assert_eq!(m.vault.read("/a.txt").unwrap(), b"first second");
+}
+
+#[test]
 fn a_change_of_another_device_stays_beside_mine() {
     let (_, mut all) = devices(2);
     let root = all[0].state.root();

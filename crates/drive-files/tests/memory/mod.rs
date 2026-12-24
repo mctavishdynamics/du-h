@@ -38,6 +38,8 @@ pub struct Memory {
     pub hold: AtomicBool,
     /// Transfers are being published: nobody cancels them.
     pub publishing: AtomicBool,
+    /// A cancel is there for others this long before it returns.
+    pub slow_cancel: AtomicBool,
     pub offline: AtomicBool,
     pub room: Mutex<Option<u64>>,
 }
@@ -50,6 +52,7 @@ impl Memory {
             prints: Mutex::default(),
             hold: AtomicBool::new(false),
             publishing: AtomicBool::new(false),
+            slow_cancel: AtomicBool::new(false),
             offline: AtomicBool::new(false),
             room: Mutex::new(None),
         })
@@ -201,13 +204,14 @@ impl Vault for Memory {
             return Err(ArchiveError::invalid("it is being published"));
         }
         match self.jobs.lock().unwrap().get_mut(tag) {
-            Some((_, Carried::Done(_))) => Err(ArchiveError::invalid("it is done")),
-            Some((_, c)) => {
-                *c = Carried::Canceled;
-                Ok(())
-            }
-            None => Ok(()),
+            Some((_, Carried::Done(_))) => return Err(ArchiveError::invalid("it is done")),
+            Some((_, c)) => *c = Carried::Canceled,
+            None => return Ok(()),
         }
+        if self.slow_cancel.load(Ordering::SeqCst) {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+        }
+        Ok(())
     }
 }
 
