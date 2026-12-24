@@ -75,6 +75,9 @@ services:
     mem_limit: ${ID_MEMORY:-256m}
     image: ghcr.io/pocket-id/pocket-id:v3@sha256:61e663242502fd0db1207219b3837ac08e6cfa3b82c5391b22852a5fd758aa75
     restart: unless-stopped
+    # Killed sooner, it leaves a mark for half a minute that another one runs,
+    # and the next container refuses to start.
+    stop_grace_period: 2m
     environment:
       APP_URL: https://${ID_HOST:?set ID_HOST in .env}
       ENCRYPTION_KEY_FILE: /run/secrets/pocket-id-key

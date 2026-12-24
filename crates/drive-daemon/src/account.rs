@@ -65,6 +65,17 @@ impl std::fmt::Display for Refusal {
     }
 }
 
+/// Names below `localhost` belong to this computer, such as the sign-in of
+/// deploy/try.sh. Not every system keeps them from its name server, so what
+/// the name leads to counts.
+fn only_here(name: &str) -> bool {
+    use std::net::ToSocketAddrs;
+    (name, 0).to_socket_addrs().is_ok_and(|found| {
+        let found: Vec<_> = found.collect();
+        !found.is_empty() && found.iter().all(|a| a.ip().is_loopback())
+    })
+}
+
 /// Refuses an address that would carry an account session in the clear.
 /// Plain HTTP is good only inside this computer.
 pub fn private_address(url: &str) -> Result<(), String> {
@@ -86,7 +97,8 @@ pub fn private_address(url: &str) -> Result<(), String> {
     let here = name == "localhost"
         || name
             .parse::<std::net::IpAddr>()
-            .is_ok_and(|ip| ip.is_loopback());
+            .is_ok_and(|ip| ip.is_loopback())
+        || name.ends_with(".localhost") && only_here(name);
     if here && !host.contains('@') {
         Ok(())
     } else {
@@ -582,6 +594,9 @@ mod tests {
             "http://127.0.0.1.example.org",
             "http://127.0.0.1:1@example.org/",
             "http://localhost@example.org",
+            "http://localhost.example.org",
+            "http://example.org.localhost.invalid",
+            "http://notlocalhost",
             "ftp://example.org",
             "example.org",
             "https://",

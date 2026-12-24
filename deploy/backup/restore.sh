@@ -27,6 +27,14 @@ if [ "${1:-}" = log ]; then # log <name> <path>: the restore_command
   exit
 fi
 data=/var/lib/postgresql/data
+# known <name> <path>: the restore_command for a database that is put back. It
+# gives no log. It only says which timelines the backups have already, so that
+# the database takes a new one. What the database has itself comes from there.
+if [ "${1:-}" = known ]; then
+  [[ "$2" == *.history && ! -e "$data/pg_wal/$2" && -e "/backups/wal/$2.zst.age" ]] || exit 1
+  : >"$3"
+  exit
+fi
 remote="${BACKUP_REMOTE:-}"
 fetched=/backups/fetched
 # In the database folder from the first change until the restore is whole. It
@@ -85,6 +93,31 @@ set_aside() {
   done
 }
 
+# finish <option>...: starts the database in its folder until it is whole, on
+# a timeline of its own, and stops it again.
+finish() {
+  local server
+  chmod 700 "$data"
+  touch "$data/recovery.signal"
+  postgres -D "$data" -c listen_addresses= -c unix_socket_directories=/tmp -c archive_mode=off \
+    -c recovery_target_action=promote "$@" >/tmp/log 2>&1 &
+  server=$!
+  until [ "$(psql -h /tmp -U drive -d drive -XAtqc 'SELECT pg_is_in_recovery()' 2>/dev/null)" = f ]; do
+    if ! kill -0 "$server" 2>/dev/null; then tail -20 /tmp/log >&2; exit 1; fi
+    sleep 0.5
+  done
+  # The database may be older than the present password file.
+  if [ -f /run/secrets/database-password ]; then
+    printf "ALTER USER drive PASSWORD '%s';" "$(cat /run/secrets/database-password)" | psql -h /tmp -U drive -d drive -Xq -v ON_ERROR_STOP=1
+  fi
+  psql -h /tmp -U drive -d drive -XAtq -c CHECKPOINT
+  kill -INT "$server"
+  wait "$server" || true
+  # It begins a new chain of backups, beside the old one.
+  find /wal -type f -delete
+  rm -f /backups/last-base
+}
+
 case "${1:-}" in
   state)
     if [ -e "$unfinished" ]; then echo "unfinished $(cat "$unfinished")"; else echo whole; fi
@@ -125,7 +158,9 @@ case "${1:-}" in
       mv "/backups/other-$name"/* /backups/
       rmdir "/backups/other-$name"
     fi
-    rm -f /backups/last-base
+    # On its old timeline, the backups of the database that it replaces would
+    # look like its future, and a later restore would follow them.
+    finish -c recovery_target_timeline=current -c "restore_command=/usr/local/bin/restore.sh known %f %p"
     sync
     rm "$unfinished"
     # It runs now. What it replaced is kept in its place.
@@ -246,27 +281,20 @@ fi
 base="/backups/base/$name"
 say "restoring $name"
 age -d -i /tmp/key "$base" | zstd -dq | tar -x -C "$data"
-chmod 700 "$data"
-touch "$data/recovery.signal"
-options=(-c "listen_addresses=" -c "unix_socket_directories=/tmp" -c "archive_mode=off"
-  -c "restore_command=/usr/local/bin/restore.sh log %f %p" -c "recovery_target_action=promote")
+# The newest timeline that continues the one of this backup. Others belong to
+# databases that were given up.
+own="${name##*_}" own="${own:0:8}" timeline=$((16#$own))
+while read -r f; do
+  t="${f%%.*}"
+  [[ "$t" > "$own" ]] || break
+  if age -d -i /tmp/key "/backups/wal/$f" | zstd -dq | awk '{ print $1 }' | grep -qx "$((16#$own))"; then
+    timeline=$((16#$t))
+    break
+  fi
+done < <(find /backups/wal -name '*.history.zst.age' -printf '%f\n' | sort -r)
+options=(-c "restore_command=/usr/local/bin/restore.sh log %f %p" -c "recovery_target_timeline=$timeline")
 [ -z "$target" ] || options+=(-c "recovery_target_time=$target")
-postgres -D "$data" "${options[@]}" >/tmp/log 2>&1 &
-server=$!
-until [ "$(psql -h /tmp -U drive -d drive -XAtqc 'SELECT pg_is_in_recovery()' 2>/dev/null)" = f ]; do
-  if ! kill -0 "$server" 2>/dev/null; then tail -20 /tmp/log >&2; exit 1; fi
-  sleep 0.5
-done
-# The backup may be older than the present password file.
-if [ -f /run/secrets/database-password ]; then
-  printf "ALTER USER drive PASSWORD '%s';" "$(cat /run/secrets/database-password)" | psql -h /tmp -U drive -d drive -Xq -v ON_ERROR_STOP=1
-fi
-psql -h /tmp -U drive -d drive -XAtq -c CHECKPOINT
-kill -INT "$server"
-wait "$server" || true
-# The restored database begins a new chain of backups, beside its old one.
-find /wal -type f -delete
-rm -f /backups/last-base
+finish "${options[@]}"
 pg_controldata "$data" | sed -n 's/^Database system identifier: *//p' >/backups/cluster
 sync
 rm "$unfinished"

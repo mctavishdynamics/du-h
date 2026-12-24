@@ -49,9 +49,11 @@ if [ -n "$sign_in" ]; then
   grep -q '^DRIVE_VERSION=none' .env && { echo "the drive did not start yet: deploy it first" >&2; exit 1; }
   # A key for this moment. Pocket ID forgets it when it starts again below.
   key="$(random)"
-  forget() { POCKET_ID_BOOTSTRAP_KEY='' docker compose up -d --wait duh-id; }
+  # Killed while it still stops, it would not start again for half a minute.
+  id_with() { docker compose stop -t 120 duh-id; POCKET_ID_BOOTSTRAP_KEY="$1" docker compose up -d --wait duh-id; }
+  forget() { id_with ''; }
   trap forget EXIT
-  POCKET_ID_BOOTSTRAP_KEY="$key" docker compose up -d --wait duh-id
+  id_with "$key"
   ask() { # <method> <path> [json]: the key does not show in the list of programs
     printf 'header = "X-API-KEY: %s"\n' "$key" |
       docker compose exec -T duh-service curl -sS --fail-with-body -K - -X "$1" -H 'Content-Type: application/json' "http://duh-id:1411/api/admin/$2" ${3:+-d "$3"}

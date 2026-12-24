@@ -35,9 +35,10 @@ here() { (cd "$server" && PATH="$tmp/bin:$PATH" "$@"); }
 c() { here docker compose "$@"; }
 end() {
   code=$?
+  set +e
   if [ $code != 0 ]; then
     echo "--- the last lines of the containers"
-    c logs --no-log-prefix --tail 15 duh-service caddy dex 2>/dev/null || true
+    c logs --no-log-prefix --tail 15 duh-service duh-id caddy dex 2>/dev/null || true
     tail -20 "$log" 2>/dev/null || true
   fi
   [ -z "${daemon:-}" ] || { kill "$daemon" 2>/dev/null; wait "$daemon" 2>/dev/null; }
@@ -108,21 +109,20 @@ printf only-for-trying-it-out >"$server/secrets/oidc-client-secret"
 c up -d --wait --force-recreate duh-service >/dev/null 2>&1
 
 # -- a computer with the command line
-drive() {
-  env -u DBUS_SESSION_BUS_ADDRESS -u XDG_DATA_HOME -u XDG_CONFIG_HOME -u XDG_STATE_HOME -u XDG_CACHE_HOME \
-    HOME="$tmp/home" XDG_RUNTIME_DIR="$tmp/run" "$DRIVE" "$@"
-}
-drive daemon >"$tmp/daemon.log" 2>&1 &
+command=(env -u DBUS_SESSION_BUS_ADDRESS -u XDG_DATA_HOME -u XDG_CONFIG_HOME -u XDG_STATE_HOME -u XDG_CACHE_HOME
+  HOME="$tmp/home" XDG_RUNTIME_DIR="$tmp/run" "$DRIVE")
+drive() { "${command[@]}" "$@"; }
+"${command[@]}" daemon >"$tmp/daemon.log" 2>&1 &
 daemon=$!
 for _ in $(seq 50); do [ -S "$tmp/run/drive/daemon.sock" ] && break; sleep 0.2; done
 drive sign-in --service "http://localhost:$web" --no-browser >"$tmp/sign-in" 2>&1 &
 signing=$!
-for _ in $(seq 50); do grep -q "http://dex" "$tmp/sign-in" && break; sleep 0.2; done
-address="$(grep -o 'http://dex[^ ]*' "$tmp/sign-in" | head -1)"
+for _ in $(seq 50); do grep -q "/auth?" "$tmp/sign-in" && break; sleep 0.2; done
+address="$(grep -o "http://dex[^ ]*/auth?[^ ]*" "$tmp/sign-in" | head -1 || true)"
 [ -n "$address" ] || fail "no address to sign in: $(cat "$tmp/sign-in")"
 curl -sfL -c "$tmp/jar" -b "$tmp/jar" "$address" >"$tmp/form"
 form="$(sed -n 's/.*<form.*action="\([^"]*\)".*/\1/p' "$tmp/form" | head -1 | sed 's/&amp;/\&/g')"
-[ -n "$form" ] || fail "no sign-in form"
+[ -n "$form" ] || fail "no sign-in form at $address: $(head -c 3000 "$tmp/form")"
 curl -sfL -c "$tmp/jar" -b "$tmp/jar" --data-urlencode login=owner@example.org --data-urlencode password=password \
   "http://dex.localhost:$dex$form" >/dev/null || fail "the sign-in"
 wait $signing || fail "the sign-in of the command line: $(cat "$tmp/sign-in")"

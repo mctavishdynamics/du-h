@@ -134,6 +134,11 @@ is "a list of what is kept" "$(./restore.sh --kept 2>/dev/null | wc -l)" 2
 or_say ./restore.sh --undo >/dev/null 2>"$tmp/err"
 until_ok "the database" 'q "SELECT 1" >/dev/null 2>&1'
 is "an undo of the undo" "$(rows)" one,two
+# Its backups are its own, and not those of the database that it replaced.
+until_ok "a base backup on a new timeline" 'c exec -T backup sh -c "ls /backups/base | grep -q _00000005"'
+# An earlier test may have been cut off by a stop, so only the newest counts.
+until_ok "its restore test" '[ "$(q "SELECT finished_at IS NOT NULL FROM backup_tests ORDER BY started_at DESC LIMIT 1")" = t ]'
+is "the backup after an undo restores" "$(tested)" passed
 c exec -T backup touch /backups/full
 before="$(started)"
 if restore <"$tmp/key" >/dev/null; then echo "FAIL a full disk was accepted"; exit 1; fi
@@ -142,7 +147,7 @@ is "a full disk stops nothing" "$(started) $(rows)" "$before one,two"
 c exec -T backup rm /backups/full
 ./restore.sh --forget >/dev/null 2>&1
 is "forgotten databases are gone" "$(inside 'ls /before-restore | wc -l') $(./restore.sh --kept 2>/dev/null | wc -l) $(rows)" "0 0 one,two"
-until_ok "its base backup" 'c exec -T backup sh -c "ls /remote/base | grep -q _00000003"'
+until_ok "its base backup" 'c exec -T backup sh -c "ls /remote/base | grep -q _00000006"'
 # They go after the restore test of the newest.
 until_ok "the end of its restore test" '[ "$(c exec -T backup sh -c "ls /remote/base | wc -l")" -le 3 ]'
 # Its own timeline began at a lower position than the one before.
@@ -185,7 +190,7 @@ lose
 or_say restore <"$tmp/key" >/dev/null
 until_ok "the database" 'q "SELECT 1" >/dev/null 2>&1'
 is "from the remote copy alone" "$(rows)" one,two,five
-until_ok "backups after it" 'c exec -T backup sh -c "ls /remote/base | grep -q _00000004"'
+until_ok "backups after it" 'c exec -T backup sh -c "ls /remote/base | grep -q _00000006"'
 
 # The new server ran first: its empty database makes backups of its own, whose
 # log files have the names of the lost ones.

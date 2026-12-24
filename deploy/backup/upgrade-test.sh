@@ -69,7 +69,7 @@ docker volume rm ${name}_database-$to >/dev/null
 OLD_IMAGE="$next" ./upgrade-database.sh >/dev/null 2>err && { echo "FAIL the wrong server opened it"; exit 1; }
 grep -q "is as it was" err || { cat err; exit 1; }
 is "a failed upgrade leaves the setting" "$(grep -c DATABASE_VOLUME .env || true)" 0
-is "and no volume" "$(docker volume ls -q | grep -c "^${name}_database-" || true)" 0
+is "and no volume" "$(docker volume ls -q | grep -c "^${name}_database-[0-9]" || true)" 0
 
 ./upgrade-database.sh 2>err || { cat err; exit 1; }
 grep "rows are the same" err

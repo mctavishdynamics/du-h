@@ -276,9 +276,16 @@ fn try_out(root: &Path, source: &Source, version: &str) -> Result<(), String> {
         Some(old) => {
             for file in FILES {
                 // The version before may have fewer files.
-                let Ok(text) = output(git(root, &["show", &format!("{old}:{file}")])) else {
+                let name = format!("{old}:{file}");
+                let mut there = git(root, &["cat-file", "-e", &name]);
+                if !there
+                    .stderr(Stdio::null())
+                    .status()
+                    .is_ok_and(|s| s.success())
+                {
                     continue;
-                };
+                }
+                let text = output(git(root, &["show", &name]))?;
                 let to = before.join(Path::new(file).file_name().expect("a name"));
                 fs::write(&to, text + "\n").map_err(|e| format!("{}: {e}", to.display()))?;
                 if file.ends_with(".sh") {

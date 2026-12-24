@@ -69,4 +69,5 @@ jobs:
       # Builds both images and tries them as they go to a server.
       - run: cargo xtask test-deploy
       - run: deploy/backup/test.sh
+      - run: deploy/backup/upgrade-test.sh
       - run: deploy/shared/test.sh
