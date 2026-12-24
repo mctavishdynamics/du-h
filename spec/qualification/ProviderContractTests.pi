@@ -3,7 +3,8 @@ from ../storage/StorageTargets import StorageTargets
 export anchor ProviderContractTests:
     description:
         The tests that qualify a provider for the targets of @{StorageTargets},
-        run in an isolated prefix and outside the running service.
+        run by the operator with a command of the service, in an isolated prefix
+        and beside the running service.
     checks:
         - Credentials and endpoint style, streamed lengths, content checksums,
             range behaviour, pagination, read-after-write, visibility after a
@@ -12,5 +13,8 @@ export anchor ProviderContractTests:
     rules:
         - They run against local storage and against the real Hetzner service.
             An emulator never certifies a provider.
+        - They remove what they wrote, and touch nothing outside their prefix.
+        - Retention is read from the settings of the bucket, because trying it
+            would leave an object that nobody can delete.
         - They check that outbound requests carry only permitted metadata and
             ciphertext.

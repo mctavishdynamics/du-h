@@ -1,4 +1,5 @@
 from ../archive/ReplicaInventory import ReplicaInventory
+from ./Placement import Placement
 
 export anchor Replication:
     description:
@@ -18,6 +19,10 @@ export anchor Replication:
             revision references, the bootstrap with revision 1, then the
             revision record, each verified by a read back. Its coverage is the
             highest revision copied this way.
+        - Where @{Placement} spreads the objects, each target receives the
+            records of every revision and only the objects that belong there.
+            Its coverage then ends before the first revision that needs an
+            object it does not have.
         - A copy that stops part-way is taken up again from the first item that
             is not yet verified. Only one copy of a vault to a target runs at a
             time, and a copy whose service stopped is free again at the next
@@ -43,6 +48,7 @@ export anchor Replication:
             records, snapshots and head checkpoints only up to the revision that
             the target covers, because a revision record on a target promises
             its objects. The replication alone puts later ones there.
+        - An object that belongs to other targets is not missing here.
         - A snapshot or a head checkpoint that the service accepted in the last
             ten minutes is left out: its write may still be on its way.
         - What is missing or damaged is written again from a target that has the

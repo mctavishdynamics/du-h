@@ -25,6 +25,8 @@ pub(super) enum Act {
     UploadFiles,
     UploadFolder,
     MakePreviews,
+    /// The storage for the new files of a folder.
+    Place,
 }
 
 pub(super) struct Menu {
@@ -160,6 +162,10 @@ impl Drive {
             }
             if matches!(&picked[..], [e] if is_folder(e)) {
                 items.push((Act::MakePreviews, SharedString::from("Make missing previews")));
+                // Without spread files every place holds everything.
+                if self.owner() && self.coverage["placement"]["spread"] == true {
+                    items.push((Act::Place, SharedString::from("Storage for new files")));
+                }
             }
             items.extend([(Act::Move, "Move to a folder".into()), (Act::Trash, "Move to trash".into())]);
         }
@@ -226,6 +232,7 @@ impl Drive {
             Act::Sort(by) => self.sort_by(by, cx),
             Act::Transfer => self.go(View::Transfers, cx),
             Act::CopyPath => self.copy_paths(cx),
+            Act::Place => if let Some(e) = one { self.show_routing(&e, cx) },
             Act::MakePreviews => if let Some(e) = one { self.make_previews(self.list.path_of(&e), cx) },
             Act::Preview | Act::Verify | Act::CopyName | Act::Open | Act::Reveal | Act::Versions | Act::Rename => {
                 let Some(e) = one else { return };

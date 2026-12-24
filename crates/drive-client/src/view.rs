@@ -337,6 +337,7 @@ impl Views {
                 }).collect::<Vec<_>>() })
             }
             "preflight" => preflight(s, req)?,
+            "folderPlacement" => crate::placement::show(s, req)?,
             _ => return Ok(None),
         };
         Ok(Some(answer))
@@ -461,6 +462,7 @@ fn change(s: &mut Session, op: &str, req: &Value) -> Result<Option<Value>> {
             })?;
             json!({ "folders": made, "revision": revision })
         }
+        "placeFolder" => crate::placement::set(s, req)?,
         "nameVault" => {
             if !has_caps(s, caps::MANAGE) {
                 return Err(ArchiveError::invalid(

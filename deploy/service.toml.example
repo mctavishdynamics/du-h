@@ -19,6 +19,13 @@ client_secret = { file = "/run/secrets/oidc-client-secret" }
 kind = "server-local"
 id = "server-disk"
 root = "/var/lib/drive/objects"
+# Separate rooms on this disk, so that none takes the room of another: for the
+# files with their history, for uploads that are not finished (a file larger
+# than this cannot be uploaded) and for previews. Without a value each may use
+# the whole disk.
+# data_bytes = 1099511627776
+# staging_bytes = 107374182400
+# cache_bytes = 53687091200
 
 # A second copy in another failure domain. Put its keys into secret files,
 # name them in compose.yaml, and keep read-only keys of your own for the
@@ -37,8 +44,19 @@ root = "/var/lib/drive/objects"
 # delete_access_key = { file = "/run/secrets/s3-delete-access-key" }
 # delete_secret_key = { file = "/run/secrets/s3-delete-secret-key" }
 # replica = true
+# What the target is used for: active, read-only, draining (before it goes; read
+# "Copies" in README.md) or retired.
+# state = "active"
 # How much the bucket may hold, for the alert before it is full.
 # capacity_bytes = 1099511627776
+
+# Without this table every target holds everything, and any one of them restores
+# the vault with the recovery kit. With `spread` each object is at `copies` of
+# the targets, for storage that is too small to hold everything: a restore then
+# needs all the targets that hold a part. Read "Copies" in README.md first.
+# [placement]
+# spread = false
+# copies = 2
 
 # Messages when a target is away, stays behind or holds damaged objects: an
 # ntfy topic with a long random name, in a secret file that compose.yaml names.
@@ -53,6 +71,12 @@ root = "/var/lib/drive/objects"
 # database_backup = true
 
 # These are the values without this table; change what you need.
+# Numbers for a monitoring such as Prometheus, at /metrics on an address of
+# their own. Off without this table. They name targets and counts, never a
+# vault, an account or a file. Whoever reaches the address can read them.
+# [metrics]
+# listen = "127.0.0.1:9464"
+
 # [limits]
 # What one vault may store: 1 TiB.
 # quota_bytes = 1099511627776

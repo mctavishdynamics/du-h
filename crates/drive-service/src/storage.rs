@@ -6,6 +6,7 @@ use std::fs;
 use std::io::Write;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
@@ -20,6 +21,7 @@ use object_store::{
 };
 
 use crate::config::{Secret, Target};
+use crate::metrics::Traffic;
 
 /// What a storage operation failed with.
 #[derive(Debug)]
@@ -116,6 +118,10 @@ pub trait StorageAdapter: Send + Sync {
     async fn space(&self) -> StorageResult<Option<Space>> {
         Ok(None)
     }
+    /// How many operations failed because the provider asked to slow down.
+    fn throttled(&self) -> u64 {
+        0
+    }
     /// Removes what writes left that a stop cut short more than a day ago,
     /// and returns how many there were.
     async fn sweep(&self) -> StorageResult<usize> {
@@ -193,6 +199,7 @@ pub fn open(target: &Target) -> Result<Marked, String> {
                 store,
                 deleter,
                 conditional_writes: *conditional_writes,
+                throttled: AtomicU64::new(0),
             };
             Ok(Marked::new(Arc::new(target), Duration::from_secs(300)))
         }
@@ -216,6 +223,8 @@ pub struct Marked {
     /// When the mark was last seen, and for how long that is good.
     seen: Mutex<Option<Instant>>,
     keep: Duration,
+    /// What went through, for the metrics.
+    pub traffic: Traffic,
 }
 
 impl Marked {
@@ -225,7 +234,34 @@ impl Marked {
             expected: RwLock::new(None),
             seen: Mutex::new(None),
             keep,
+            traffic: Traffic::default(),
         }
+    }
+
+    pub fn id(&self) -> &str {
+        self.inner.target_id()
+    }
+
+    /// Counts an operation, with the bytes that it moved.
+    fn note<T>(
+        &self,
+        r: StorageResult<T>,
+        moved: impl FnOnce(&T) -> (usize, usize),
+    ) -> StorageResult<T> {
+        let add = |a: &AtomicU64, n: usize| a.fetch_add(n as u64, Ordering::Relaxed);
+        add(&self.traffic.operations, 1);
+        match &r {
+            Ok(x) => {
+                let (read, written) = moved(x);
+                add(&self.traffic.read, read);
+                add(&self.traffic.written, written);
+            }
+            Err(StorageError::Failed(_) | StorageError::Damaged(_)) => {
+                add(&self.traffic.failures, 1);
+            }
+            Err(StorageError::Conflict(_) | StorageError::InvalidRange) => {}
+        }
+        r
     }
 
     /// The target without the question for its mark.
@@ -292,11 +328,13 @@ impl StorageAdapter for Marked {
 
     async fn write_new(&self, key: &str, bytes: Bytes) -> StorageResult<Written> {
         self.here().await?;
-        self.inner.write_new(key, bytes).await
+        let len = bytes.len();
+        let r = self.inner.write_new(key, bytes).await;
+        self.note(r, |w| (0, if *w == Written::Created { len } else { 0 }))
     }
 
     async fn stat(&self, key: &str) -> StorageResult<Option<ObjectStat>> {
-        let found = self.inner.stat(key).await?;
+        let found = self.note(self.inner.stat(key).await, |_| (0, 0))?;
         if found.is_none() {
             self.here().await?;
         }
@@ -309,11 +347,13 @@ impl StorageAdapter for Marked {
         range: Range<u64>,
         version: Option<&str>,
     ) -> StorageResult<Bytes> {
-        self.inner.range_read(key, range, version).await
+        let r = self.inner.range_read(key, range, version).await;
+        self.note(r, |b| (b.len(), 0))
     }
 
     async fn read(&self, key: &str, limit: u64) -> StorageResult<Option<Bytes>> {
-        let found = self.inner.read(key, limit).await?;
+        let r = self.inner.read(key, limit).await;
+        let found = self.note(r, |b| (b.as_ref().map_or(0, Bytes::len), 0))?;
         if found.is_none() {
             self.here().await?;
         }
@@ -326,7 +366,8 @@ impl StorageAdapter for Marked {
         after: Option<&str>,
         page: usize,
     ) -> StorageResult<Vec<String>> {
-        let keys = self.inner.list_for_recovery(prefix, after, page).await?;
+        let r = self.inner.list_for_recovery(prefix, after, page).await;
+        let keys = self.note(r, |_| (0, 0))?;
         if keys.is_empty() {
             self.here().await?;
         }
@@ -335,12 +376,15 @@ impl StorageAdapter for Marked {
 
     async fn delete_exact_replica(&self, key: &str, version: Option<&str>) -> StorageResult<()> {
         self.here().await?;
-        self.inner.delete_exact_replica(key, version).await
+        let r = self.inner.delete_exact_replica(key, version).await;
+        self.note(r, |_| (0, 0))
     }
 
     async fn replace_damaged(&self, key: &str, bytes: Bytes) -> StorageResult<()> {
         self.here().await?;
-        self.inner.replace_damaged(key, bytes).await
+        let len = bytes.len();
+        let r = self.inner.replace_damaged(key, bytes).await;
+        self.note(r, |_| (0, len))
     }
 
     async fn probe(&self) -> StorageResult<()> {
@@ -726,6 +770,7 @@ pub struct S3Target {
     /// The client that deletes, with its own identity where one is set.
     deleter: Arc<dyn ObjectStore>,
     conditional_writes: bool,
+    throttled: AtomicU64,
 }
 
 impl S3Target {
@@ -739,17 +784,20 @@ impl S3Target {
         ObjectPath::parse(full).map_err(|e| StorageError::Failed(e.to_string()))
     }
 
-    fn failed(e: object_store::Error) -> StorageError {
+    fn failed(&self, e: object_store::Error) -> StorageError {
+        if matches!(status_of(&e), Some(429 | 503)) {
+            self.throttled.fetch_add(1, Ordering::Relaxed);
+        }
         StorageError::Failed(format!("s3: {e}"))
     }
 
     /// What a failed ranged read means. Only the status of the answer says
     /// that the range is wrong; the text also holds the address.
-    fn range_failed(status: Option<u16>, e: object_store::Error) -> StorageError {
+    fn range_failed(&self, status: Option<u16>, e: object_store::Error) -> StorageError {
         if status == Some(416) {
             StorageError::InvalidRange
         } else {
-            Self::failed(e)
+            self.failed(e)
         }
     }
 
@@ -791,6 +839,10 @@ impl StorageAdapter for S3Target {
 
     fn hint(&self) -> String {
         self.hint.clone()
+    }
+
+    fn throttled(&self) -> u64 {
+        self.throttled.load(Ordering::Relaxed)
     }
 
     async fn write_new(&self, key: &str, bytes: Bytes) -> StorageResult<Written> {
@@ -836,7 +888,7 @@ impl StorageAdapter for S3Target {
             // An uncertain result is settled by the stored object.
             Err(e) => match self.compare(key, &bytes).await {
                 Ok(Some(true)) => Ok(Written::Created),
-                _ => Err(Self::failed(e)),
+                _ => Err(self.failed(e)),
             },
         }
     }
@@ -848,7 +900,7 @@ impl StorageAdapter for S3Target {
                 version: meta.version,
             })),
             Err(object_store::Error::NotFound { .. }) => Ok(None),
-            Err(e) => Err(Self::failed(e)),
+            Err(e) => Err(self.failed(e)),
         }
     }
 
@@ -864,8 +916,8 @@ impl StorageAdapter for S3Target {
             ..Default::default()
         };
         match self.store.get_opts(&self.path(key)?, options).await {
-            Ok(r) => r.bytes().await.map_err(Self::failed),
-            Err(e) => Err(Self::range_failed(status_of(&e), e)),
+            Ok(r) => r.bytes().await.map_err(|e| self.failed(e)),
+            Err(e) => Err(self.range_failed(status_of(&e), e)),
         }
     }
 
@@ -876,9 +928,9 @@ impl StorageAdapter for S3Target {
             Ok(r) if r.meta.size > limit => Err(StorageError::Conflict(format!(
                 "{key} is larger than {limit} bytes"
             ))),
-            Ok(r) => r.bytes().await.map(Some).map_err(Self::failed),
+            Ok(r) => r.bytes().await.map(Some).map_err(|e| self.failed(e)),
             Err(object_store::Error::NotFound { .. }) => Ok(None),
-            Err(e) => Err(Self::failed(e)),
+            Err(e) => Err(self.failed(e)),
         }
     }
 
@@ -909,7 +961,7 @@ impl StorageAdapter for S3Target {
         });
         let mut keys = Vec::new();
         while keys.len() < page {
-            let Some(m) = listed.try_next().await.map_err(Self::failed)? else {
+            let Some(m) = listed.try_next().await.map_err(|e| self.failed(e))? else {
                 break;
             };
             let key = m.location.to_string();
@@ -922,7 +974,7 @@ impl StorageAdapter for S3Target {
         self.deleter
             .delete(&self.path(key)?)
             .await
-            .map_err(Self::failed)
+            .map_err(|e| self.failed(e))
     }
 
     async fn replace_damaged(&self, key: &str, bytes: Bytes) -> StorageResult<()> {
@@ -930,7 +982,7 @@ impl StorageAdapter for S3Target {
             .put(&self.path(key)?, PutPayload::from_bytes(bytes))
             .await
             .map(|_| ())
-            .map_err(Self::failed)
+            .map_err(|e| self.failed(e))
     }
 
     async fn probe(&self) -> StorageResult<()> {
@@ -972,13 +1024,14 @@ mod tests {
         make_dirs(&dir, &mut |_| panic!("nothing is new")).unwrap();
     }
 
-    #[test]
-    fn a_wrong_range_is_told_from_an_outage_by_the_status() {
+    #[tokio::test]
+    async fn a_wrong_range_is_told_from_an_outage_by_the_status() {
+        let (target, _) = provider(500, Vec::new()).await;
         let outage = || object_store::Error::Generic {
             store: "S3",
             source: "Error performing GET /objects/416abc in 1ms - 503 Range".into(),
         };
-        let failed = |status| S3Target::range_failed(status, outage());
+        let failed = |status| target.range_failed(status, outage());
         assert!(matches!(failed(Some(503)), StorageError::Failed(_)));
         assert!(matches!(failed(None), StorageError::Failed(_)));
         assert!(matches!(failed(Some(416)), StorageError::InvalidRange));
@@ -1052,8 +1105,78 @@ mod tests {
             store: store.clone(),
             deleter: store,
             conditional_writes: true,
+            throttled: AtomicU64::new(0),
         };
         (target, asked)
+    }
+
+    /// A provider learns nothing beyond the key and the ciphertext.
+    #[tokio::test]
+    async fn requests_carry_no_metadata() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let kept = seen.clone();
+        let app = axum::Router::new().fallback(
+            move |method: axum::http::Method, headers: axum::http::HeaderMap| {
+                let mut seen = kept.lock().unwrap();
+                for (name, value) in &headers {
+                    let value = value.to_str().unwrap().to_string();
+                    seen.push((method.to_string(), name.to_string(), value));
+                }
+                async {
+                    [
+                        ("etag", "x"),
+                        ("last-modified", "Thu, 01 Jan 2026 00:00:00 GMT"),
+                    ]
+                }
+            },
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        for conditional in [false, true] {
+            let target: Target = toml::from_str(&format!(
+                "kind = \"s3\"\nid = \"t\"\nendpoint = \"http://{addr}\"\nregion = \"r\"\n\
+                 bucket = \"b\"\nprefix = \"\"\naccess_key = \"a\"\nsecret_key = \"s\"\n\
+                 conditional_writes = {conditional}\n"
+            ))
+            .unwrap();
+            let marked = open(&target).unwrap();
+            let t = marked.bare();
+            let key = "archive/objects/v/o";
+            let _ = t.write_new(key, Bytes::from_static(b"cipher")).await;
+            let _ = t.replace_damaged(key, Bytes::from_static(b"cipher")).await;
+            let _ = t.stat(key).await;
+            let _ = t.read(key, 10).await;
+            let _ = t.range_read(key, 0..1, None).await;
+            let _ = t.delete_exact_replica(key, None).await;
+        }
+        let known = [
+            "host",
+            "authorization",
+            "user-agent",
+            "accept",
+            "accept-encoding",
+            "content-length",
+            "content-type",
+            "range",
+            "if-none-match",
+            "x-amz-date",
+            "x-amz-content-sha256",
+            // Of the list of keys to delete.
+            "content-md5",
+            "x-amz-checksum-sha256",
+        ];
+        let seen = seen.lock().unwrap();
+        // The client deletes with the list request of the protocol.
+        for method in ["PUT", "GET", "HEAD", "POST"] {
+            assert!(seen.iter().any(|(m, _, _)| m == method), "{method}");
+        }
+        for (method, name, value) in seen.iter() {
+            assert!(known.contains(&name.as_str()), "{method} {name}: {value}");
+            if name == "content-type" && method == "PUT" {
+                assert_eq!(value, "application/octet-stream");
+            }
+        }
     }
 
     #[tokio::test]
@@ -1063,6 +1186,11 @@ mod tests {
             let r = target.range_read("archive/objects/416", 0..9, None).await;
             assert_eq!(matches!(r, Err(StorageError::InvalidRange)), wrong, "{r:?}");
             assert_eq!(matches!(r, Err(StorageError::Failed(_))), !wrong, "{r:?}");
+            assert_eq!(
+                target.throttled(),
+                u64::from(!wrong),
+                "503 asks to slow down"
+            );
         }
     }
 

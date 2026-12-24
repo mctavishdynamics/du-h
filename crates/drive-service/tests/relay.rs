@@ -191,6 +191,7 @@ fn the_service_refuses_what_the_protocol_forbids() {
         operation_id: Id::random().hex(),
         bounds: vec![4096],
         route: "relay".into(),
+        targets: Vec::new(),
     })
     .unwrap();
     let info: wire::UploadSessionInfo = dev

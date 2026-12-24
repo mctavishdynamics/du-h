@@ -17,7 +17,11 @@ pub mod fault;
 pub mod gc;
 pub mod health;
 pub mod jobs;
+pub mod metrics;
+pub mod placement;
 pub mod problem;
+pub mod qualify;
+mod quotas;
 pub mod records;
 pub mod replicate;
 pub mod restored;
@@ -147,12 +151,30 @@ pub struct AppState {
     rounds: Mutex<HashMap<&'static str, std::time::Instant>>,
     /// For each target, how much it may hold, where the operator said so.
     pub capacity: Vec<Option<u64>>,
+    /// Answers since the start, for the metrics.
+    pub requests: metrics::Requests,
+    /// The rooms for files, unfinished uploads and previews at each target.
+    pub quotas: Vec<config::Quotas>,
+    /// Held while an upload gets its place, so that two that start at once
+    /// see each other.
+    pub landing: tokio::sync::Mutex<()>,
+    /// What each target is used for.
+    pub states: Vec<config::TargetState>,
+    /// At how many targets each object should be, where the configuration
+    /// does not say it.
+    remembered: std::sync::atomic::AtomicUsize,
+    /// Whether every target holds everything, or each object is at some.
+    pub placement: config::Placement,
+    /// The objects were spread before and are being brought together.
+    mixed: std::sync::atomic::AtomicBool,
     /// For each target, whether it is an asynchronous replica.
     pub replica: Vec<bool>,
-    /// The recovery roots of publication: every target that is not a
+    /// The recovery roots of publication: every active target that is not a
     /// replica, the primary first.
     pub roots: Vec<Arc<dyn StorageAdapter>>,
     pub replicate_notify: Notify,
+    /// Wakes the check of the targets.
+    pub check_notify: Notify,
     pub limits: Limits,
     pub web: Option<config::Web>,
     pub vaults: vaults::Vaults,
@@ -179,6 +201,43 @@ pub type SharedState = Arc<AppState>;
 impl AppState {
     pub fn primary(&self) -> &Arc<dyn StorageAdapter> {
         &self.targets[0]
+    }
+
+    /// The objects were spread and are not everywhere again yet.
+    pub fn mixed(&self) -> bool {
+        self.mixed.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Some target can lack an object without a fault.
+    pub fn places(&self) -> bool {
+        self.placement.spread || self.mixed()
+    }
+
+    /// Whether the target takes new objects.
+    pub fn takes(&self, at: usize) -> bool {
+        self.states[at] == config::TargetState::Active
+    }
+
+    /// Whether the target can lack an object without a fault.
+    pub fn partial(&self, at: usize) -> bool {
+        self.places() || !self.takes(at)
+    }
+
+    /// Whether a copy at the target counts as one that stays.
+    pub fn counts(&self, at: usize) -> bool {
+        use config::TargetState::*;
+        matches!(self.states[at], Active | ReadOnly)
+    }
+
+    /// Whether a target is being emptied.
+    pub fn drains(&self) -> bool {
+        (0..self.states.len()).any(|at| !self.counts(at))
+    }
+
+    /// At how many targets each object should be.
+    pub fn copies(&self) -> usize {
+        let remembered = self.remembered.load(std::sync::atomic::Ordering::SeqCst);
+        self.placement.copies.unwrap_or(remembered)
     }
 
     /// Notes that a background loop is alive: at each round, and within a
@@ -227,8 +286,15 @@ pub async fn start(config: &Config) -> Result<SharedState, String> {
 /// Opens the database and names the targets, without a question to them.
 async fn open(config: &Config) -> Result<SharedState, String> {
     let db = db::connect(&config.database.value()?).await?;
-    let marked = config
+    // A target that was emptied and retired is not asked for anything.
+    let gone = placement::retired(&db, config).await?;
+    let used: Vec<&config::Target> = config
         .targets
+        .iter()
+        .filter(|t| !gone.iter().any(|g| g == t.id()))
+        .collect();
+    let states: Vec<config::TargetState> = used.iter().map(|t| t.state()).collect();
+    let marked = used
         .iter()
         .map(|t| Ok(Arc::new(storage::open(t)?)))
         .collect::<Result<Vec<_>, String>>()?;
@@ -236,11 +302,11 @@ async fn open(config: &Config) -> Result<SharedState, String> {
         .iter()
         .map(|t| t.clone() as Arc<dyn StorageAdapter>)
         .collect();
-    let replica: Vec<bool> = config.targets.iter().map(|t| t.replica()).collect();
+    let replica: Vec<bool> = used.iter().map(|t| t.replica()).collect();
     let roots = targets
         .iter()
-        .zip(&replica)
-        .filter(|(_, r)| !**r)
+        .zip(replica.iter().zip(&states))
+        .filter(|(_, (r, s))| !**r && **s == config::TargetState::Active)
         .map(|(t, _)| t.clone())
         .collect();
     let budget = transfer::budget_permits(&config.limits) as usize;
@@ -252,10 +318,18 @@ async fn open(config: &Config) -> Result<SharedState, String> {
         marked,
         answers: Mutex::default(),
         rounds: Mutex::default(),
-        capacity: config.targets.iter().map(|t| t.capacity()).collect(),
+        capacity: used.iter().map(|t| t.capacity()).collect(),
+        remembered: states.len().into(),
+        quotas: used.iter().map(|t| t.quotas()).collect(),
+        landing: Default::default(),
+        requests: Default::default(),
+        states,
+        placement: config.placement.clone(),
+        mixed: false.into(),
         replica,
         roots,
         replicate_notify: Notify::new(),
+        check_notify: Notify::new(),
         limits: config.limits.clone(),
         web: config.web.clone(),
         vaults: vaults::Vaults::default(),
@@ -342,6 +416,12 @@ pub async fn accept_new_primary(config: &Config, id: &str) -> Result<(), String>
     remember_primary(&state).await
 }
 
+/// Forgets what a target had that is lost and not in the configuration.
+pub async fn accept_lost_target(config: &Config, id: &str) -> Result<u64, String> {
+    let state = open(config).await?;
+    placement::accept_lost(&state, id).await
+}
+
 /// Takes a vault that only storage holds into the database, for the account
 /// with this subject at the identity provider of the configuration.
 pub async fn adopt_vault(config: &Config, vault: &str, subject: &str) -> Result<u64, String> {
@@ -351,6 +431,7 @@ pub async fn adopt_vault(config: &Config, vault: &str, subject: &str) -> Result<
         health::take_into_use(&state, at).await?;
     }
     check_primary(&state).await?;
+    placement::begin(&state).await?;
     let account = auth::account_key(&config.identity.issuer, subject);
     restored::adopt_vault(&state, vault, &account).await
 }
@@ -411,6 +492,7 @@ async fn reconcile(state: &SharedState) -> Result<(), String> {
             tracing::warn!("{e}");
         }
     }
+    placement::begin(state).await?;
     restored::reconcile(state).await?;
     export::reconcile(state).await?;
     replicate::reconcile(state).await
@@ -573,20 +655,30 @@ pub const COMMIT: &str = match option_env!("DRIVE_COMMIT") {
 async fn protocol(
     State(state): State<SharedState>,
     headers: axum::http::HeaderMap,
-) -> Json<serde_json::Value> {
-    let mut body = serde_json::json!({ "versions": drive_protocol::PROTOCOL_VERSIONS });
+) -> Json<drive_protocol::ProtocolInfo> {
+    let mut info = drive_protocol::ProtocolInfo {
+        versions: drive_protocol::PROTOCOL_VERSIONS.to_vec(),
+        service: None,
+        vaults: None,
+    };
     if let Ok(account) = state.oidc.account(&headers).await {
-        body["service"] = COMMIT.into();
-        let vaults: Result<i64, _> =
-            sqlx::query_scalar("SELECT count(*) FROM vaults WHERE account = $1")
-                .bind(&account.key)
-                .fetch_one(&state.db)
-                .await;
-        if let Ok(n) = vaults {
-            body["vaults"] = n.into();
-        }
+        info.service = Some(COMMIT.into());
+        info.vaults = sqlx::query_scalar("SELECT count(*) FROM vaults WHERE account = $1")
+            .bind(&account.key)
+            .fetch_one(&state.db)
+            .await
+            .ok();
     }
-    Json(body)
+    Json(info)
+}
+
+/// The schema of the version of this prefix, for programs that speak it.
+async fn schema() -> impl IntoResponse {
+    let text = drive_protocol::SCHEMAS
+        .iter()
+        .find(|(v, _)| *v == 1)
+        .map_or("", |(_, text)| *text);
+    ([("content-type", "application/json")], text)
 }
 
 async fn database_answers(state: &AppState) -> bool {
@@ -759,6 +851,7 @@ pub fn router(state: SharedState) -> Router {
     let v1 = Router::new()
         .merge(web::routes())
         .route("/protocol", get(protocol))
+        .route("/schema", get(schema))
         // Asked before the vault and its first device exist. It checks the
         // account itself, and it has no body.
         .route("/storage", get(catalog::get_storage))
@@ -777,6 +870,10 @@ pub fn router(state: SharedState) -> Router {
         .route("/readyz", get(ready))
         .merge(web::sign_in_routes())
         .layer(middleware::from_fn(arrival))
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            metrics::count,
+        ))
         .with_state(state)
 }
 
@@ -878,6 +975,9 @@ pub async fn serve(config: Config) -> Result<(), String> {
     keep_running(&state, "check", check::worker);
     keep_running(&state, "health", health::worker);
     keep_running(&state, "tidy", tidy);
+    if let Some(m) = &config.metrics {
+        tokio::spawn(metrics::serve(state.clone(), m.listen.clone()));
+    }
     let listener = tokio::net::TcpListener::bind(&config.listen)
         .await
         .map_err(|e| format!("cannot listen on {}: {e}", config.listen))?;

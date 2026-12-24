@@ -92,14 +92,14 @@ async fn cached(request: axum::extract::Request, next: axum::middleware::Next) -
 }
 
 /// What a client needs before it signs in. It holds no secret.
-pub async fn client_config(State(state): State<SharedState>) -> Json<serde_json::Value> {
-    Json(json!({
-        "versions": drive_protocol::PROTOCOL_VERSIONS,
-        "issuer": state.oidc.issuer(),
-        "audience": state.oidc.audience(),
-        "desktopClientId": state.oidc.desktop_client(),
-        "webSignIn": state.web.is_some(),
-    }))
+pub async fn client_config(State(state): State<SharedState>) -> Json<drive_protocol::ClientConfig> {
+    Json(drive_protocol::ClientConfig {
+        versions: drive_protocol::PROTOCOL_VERSIONS.to_vec(),
+        issuer: state.oidc.issuer().into(),
+        audience: state.oidc.audience().into(),
+        desktop_client_id: state.oidc.desktop_client().map(str::to_string),
+        web_sign_in: state.web.is_some(),
+    })
 }
 
 pub fn routes() -> Router<SharedState> {

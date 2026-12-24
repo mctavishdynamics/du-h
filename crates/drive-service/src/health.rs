@@ -129,47 +129,21 @@ async fn shows_a_vault(state: &AppState, target: &dyn StorageAdapter) -> Res<boo
 
 /// The room of a target: its disk, or the capacity that the operator set
 /// less what the service stored there.
-async fn space(state: &AppState, at: usize) -> Res<Option<Space>> {
+pub(crate) async fn space(state: &AppState, at: usize) -> Res<Option<Space>> {
     let target = &state.targets[at];
     let Some(total) = state.capacity[at] else {
         return target.space().await.map_err(e);
     };
-    let used: i64 = if at == 0 {
-        sqlx::query_scalar("SELECT coalesce(sum(stored_bytes), 0)::bigint FROM vault_usage")
-            .fetch_one(&state.db)
+    let used: Option<i64> =
+        sqlx::query_scalar("SELECT bytes FROM target_usage WHERE target_id = $1")
+            .bind(target.target_id())
+            .fetch_optional(&state.db)
             .await
-    } else {
-        sqlx::query_scalar(
-            "SELECT coalesce(sum(length), 0)::bigint FROM replicas WHERE target_id = $1",
-        )
-        .bind(target.target_id())
-        .fetch_one(&state.db)
-        .await
-    }
-    .map_err(e)?;
+            .map_err(e)?;
     Ok(Some(Space {
         total,
-        free: total.saturating_sub(used as u64),
+        free: total.saturating_sub(used.unwrap_or(0).max(0) as u64),
     }))
-}
-
-/// Refuses an upload that would leave less than the reserve free at the main
-/// storage. What is already uploaded can still be published.
-pub(crate) async fn has_room(state: &AppState, bytes: u64) -> crate::problem::Result<()> {
-    let space = match space(state, 0).await {
-        Ok(Some(s)) => s,
-        // The upload itself finds out that the storage is away.
-        Ok(None) | Err(_) => return Ok(()),
-    };
-    if space.free.saturating_sub(bytes) >= state.limits.disk_reserve_bytes {
-        return Ok(());
-    }
-    Err(crate::problem::Problem::new(
-        axum::http::StatusCode::INSUFFICIENT_STORAGE,
-        "storageFull",
-        "the storage of the service is nearly full; it takes no new upload of this size",
-    )
-    .with(serde_json::json!({ "freeBytes": space.free })))
 }
 
 /// The alerts about a disk that fills: one early, one shortly before uploads
@@ -302,7 +276,7 @@ async fn problems(state: &AppState) -> Res<Vec<Problem>> {
                 ),
                 after: away,
             });
-        } else if i > 0 && row.get::<bool, _>(3) {
+        } else if i > 0 && state.takes(i) && row.get::<bool, _>(3) {
             // Objects that no cleanup explained yet have their own message.
             let (missing, known): (i64, bool) = (row.get(7), row.get(8));
             if missing > 0 {
@@ -323,7 +297,31 @@ async fn problems(state: &AppState) -> Res<Vec<Problem>> {
                 });
             }
         }
-        if !failing && i > 0 && row.get::<bool, _>(9) {
+        if let Some(d) = crate::placement::drain_of(state, i)
+            .await
+            .map_err(|x| x.message)?
+        {
+            if d.done {
+                out.push(Problem {
+                    key: format!("drained:{id}"),
+                    text: format!(
+                        "Everything on the storage {id} has its copies elsewhere now, and they were read \
+                         back. Set its state to retired and restart the service."
+                    ),
+                    after: 0.0,
+                });
+            } else {
+                out.push(Problem {
+                    key: format!("drain:{id}"),
+                    text: format!(
+                        "The storage {id} cannot go yet: {}.",
+                        d.why.unwrap_or_default()
+                    ),
+                    after: 86400.0,
+                });
+            }
+        }
+        if !failing && i > 0 && state.takes(i) && row.get::<bool, _>(9) {
             out.push(Problem {
                 key: format!("extra:{id}"),
                 text: format!("Previews or snapshots are not copied to the storage {id}."),
@@ -340,7 +338,14 @@ async fn problems(state: &AppState) -> Res<Vec<Problem>> {
                 percent,
             );
         }
-        if lost > 0 {
+        for (key, text) in crate::quotas::warnings(state, i).await? {
+            out.push(Problem {
+                key,
+                text,
+                after: away,
+            });
+        }
+        if lost > 0 && state.takes(i) {
             out.push(Problem {
                 key: format!("lost:{id}"),
                 text: format!(
@@ -426,6 +431,19 @@ async fn problems(state: &AppState) -> Res<Vec<Problem>> {
                  after it is lost."
             ),
             after: 0.0,
+        });
+    }
+    let (short, _) = crate::placement::short(state, None).await?;
+    if short > 0 && !state.mixed() {
+        out.push(Problem {
+            key: "short".into(),
+            text: format!(
+                "{short} stored object{} fewer than {} copies: no storage takes another one, or none \
+                 has the bytes. Files with fewer copies are less safe.",
+                if short == 1 { " has" } else { "s have" },
+                state.copies()
+            ),
+            after: away * 6.0,
         });
     }
     if held > 0 {

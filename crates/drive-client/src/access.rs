@@ -65,6 +65,17 @@ pub fn check_root(
     sample: usize,
     seed: u64,
 ) -> RootCheck {
+    check_roots(session, vec![source], sample, seed)
+}
+
+/// Checks several roots as the one archive that they are together, where
+/// each can hold a part of the objects. All of them must answer.
+pub fn check_roots(
+    session: &Session,
+    sources: Vec<Box<dyn Source>>,
+    sample: usize,
+    seed: u64,
+) -> RootCheck {
     let mut out = RootCheck::default();
     let anchor: [u8; 32] = match hex::decode(&session.state.trust_anchor)
         .ok()
@@ -77,7 +88,7 @@ pub fn check_root(
         }
     };
     let vault = session.state.vault();
-    let archive = match Archive::load(vec![source], vault, &anchor) {
+    let archive = match Archive::load(sources, vault, &anchor) {
         Ok(a) => a,
         Err(f) => {
             out.problem = Some(format!("the root does not open: {}", f.error.message));
@@ -121,9 +132,10 @@ pub fn check_root(
     }
     // Every retained version up to the head needs its manifest and every
     // object in the root; the first that lacks one bounds the coverage.
-    let objects: BTreeSet<String> =
-        match archive.sources[0].list(&format!("{}{}", layout::OBJECTS_PREFIX, vault.hex())) {
-            Ok(keys) => keys.into_iter().collect(),
+    let mut objects: BTreeSet<String> = BTreeSet::new();
+    for source in &archive.sources {
+        match source.list(&format!("{}{}", layout::OBJECTS_PREFIX, vault.hex())) {
+            Ok(keys) => objects.extend(keys),
             Err(e) => {
                 out.problem = Some(format!(
                     "the objects of the root do not list: {}",
@@ -131,7 +143,8 @@ pub fn check_root(
                 ));
                 return out;
             }
-        };
+        }
+    }
     let mut covered = head.number;
     let mut segments: Vec<(u64, model::SegmentRef)> = Vec::new();
     for node in session.catalog.nodes.values() {

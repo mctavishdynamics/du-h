@@ -16,8 +16,8 @@ export anchor Node:
         currentVersion: For a file, the current @{FileVersion}.
         retainedVersions: For a file, earlier versions that retention keeps.
         placementPolicy:
-            For a folder, an optional storage target policy of the deferred
-            @{Placement}. v1 reads it and never sets it.
+            For a folder, an optional storage target policy of
+            @{Placement}.
         trashed:
             The revision and the original parent when it was moved to trash.
         sourceTimes:

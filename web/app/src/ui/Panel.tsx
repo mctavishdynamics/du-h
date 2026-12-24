@@ -6,6 +6,7 @@ import type { CoreError } from "../core/client";
 import * as streams from "../core/streams";
 import { Dialog, evidence, Glyph, IconButton, Loaded, State, Strip } from "./parts";
 import { Picture } from "./Files";
+import { FolderStorage } from "./FolderStorage";
 import { isPdf, isText, PdfView, TextView } from "./Read";
 import { attempt, change, checked, core, download, downloadItems, epoch, facts, fail, key, note, offline, say, setChecked, vault, wantFacts } from "./store";
 import { plain, size, when, written } from "./format";
@@ -129,6 +130,7 @@ export function Panel(p: {
               <>
                 <p class="dim">A folder. Press Enter to open it.</p>
                 <div class="actions"><button class="btn" onClick={() => void downloadItems([e()])}>Download as ZIP</button></div>
+                <FolderStorage folder={e().id} />
               </>
             }>
               <Show when={e().conflict}>

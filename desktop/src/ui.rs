@@ -182,7 +182,7 @@ pub fn check(
 /// One of several choices, of which one holds: a round mark.
 pub fn choice(
     t: Theme,
-    id: &'static str,
+    id: impl Into<ElementId>,
     label: impl Into<SharedString>,
     on: bool,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,

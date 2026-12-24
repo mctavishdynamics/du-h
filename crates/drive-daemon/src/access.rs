@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use drive_archive::kit::{Kit, KitFile};
 use drive_archive::source::{LocalDir, Source};
-use drive_client::access::check_root;
+use drive_client::access::{check_root, check_roots, RootCheck};
 use drive_protocol as wire;
 use drive_recover::s3::{Addressing, S3Options, S3Source, StaticKeys};
 use serde::{Deserialize, Serialize};
@@ -27,6 +27,10 @@ pub const CHECK_EXPIRY_SECONDS: u64 = 14 * 86400;
 pub const RETRY_SECONDS: u64 = 3600;
 /// The objects that one check authenticates.
 pub const SAMPLE: usize = 8;
+
+/// The name of the check that takes all read paths as one archive. No read
+/// path can have it.
+const TOGETHER: &str = "";
 
 /// How long a check tries. It runs again later, and does not hold up the
 /// client.
@@ -73,19 +77,19 @@ pub fn open_source_for(
 /// What the reading process is told, through its input alone.
 #[derive(Serialize, Deserialize)]
 struct Alone {
-    path: AccessPath,
+    paths: Vec<AccessPath>,
     kit: String,
     probe: Vec<u8>,
 }
 
 /// Runs the reader core in a process that has no keystore, no session and no
 /// address of the service.
-fn read_alone(path: &AccessPath, kit: &str, probe: &[u8]) -> Result<(), String> {
+fn read_alone(paths: &[AccessPath], kit: &str, probe: &[u8]) -> Result<(), String> {
     use std::io::Write;
     use std::process::{Command, Stdio};
     let request = Zeroizing::new(
         serde_json::to_vec(&Alone {
-            path: path.clone(),
+            paths: paths.to_vec(),
             kit: kit.into(),
             probe: probe.into(),
         })
@@ -128,9 +132,9 @@ pub fn read_root() -> Result<(), String> {
         KitFile::Open(k) => k,
         KitFile::Protected(_) => return Err("the kit is protected".into()),
     };
-    let source = open_source(&r.path)?;
+    let sources = r.paths.iter().map(open_source).collect::<Result<_, _>>()?;
     let path = drive_client::Session::probe_path();
-    drive_client::recovery::round_trip(kit, vec![source], &path, &r.probe).map_err(|e| e.message)
+    drive_client::recovery::round_trip(kit, sources, &path, &r.probe).map_err(|e| e.message)
 }
 
 /// The service's target that a root copies: named, or found by location.
@@ -157,13 +161,39 @@ fn view(path: &AccessPath, check: Option<&AccessCheck>, now: u64) -> Value {
         "endpoint": path.endpoint,
         "target": path.target_id,
         "hasCredentials": path.access_key.is_some(),
-        "lastCheck": check.map(|c| json!({
-            "at": c.at, "passed": c.passed, "rootHead": c.root_head, "covered": c.covered,
-            "sampled": c.sampled, "missing": c.missing, "damaged": c.damaged,
-            "problem": c.problem, "confirmedTarget": c.confirmed_target,
-            "expired": now.saturating_sub(c.at) > CHECK_EXPIRY_SECONDS,
-        })),
+        "lastCheck": check.map(|c| check_view(c, now)),
     })
+}
+
+fn check_view(c: &AccessCheck, now: u64) -> Value {
+    json!({
+        "at": c.at, "passed": c.passed, "rootHead": c.root_head, "covered": c.covered,
+        "sampled": c.sampled, "missing": c.missing, "damaged": c.damaged,
+        "problem": c.problem, "confirmedTarget": c.confirmed_target,
+        "expired": now.saturating_sub(c.at) > CHECK_EXPIRY_SECONDS,
+    })
+}
+
+fn failed(problem: String) -> RootCheck {
+    RootCheck {
+        problem: Some(problem),
+        ..Default::default()
+    }
+}
+
+/// A check in the form that the keystore keeps.
+fn kept(check: RootCheck, now: u64, confirmed_target: Option<String>) -> AccessCheck {
+    AccessCheck {
+        at: now,
+        passed: check.passed(),
+        root_head: check.root_head,
+        covered: check.covered,
+        sampled: check.sampled,
+        missing: check.missing.len(),
+        damaged: check.damaged,
+        problem: check.problem,
+        confirmed_target,
+    }
 }
 
 impl Daemon {
@@ -176,6 +206,7 @@ impl Daemon {
         self.change_keys(|k, _| {
             k.contents.access_paths.insert(name.to_string(), path);
             k.contents.access_checks.remove(name);
+            k.contents.access_checks.remove(TOGETHER);
             Ok(())
         })?;
         Ok(json!({ "added": name }))
@@ -184,6 +215,7 @@ impl Daemon {
     pub fn access_remove(&self, name: &str) -> Result<Value, String> {
         let removed = self.change_keys(|k, _| {
             k.contents.access_checks.remove(name);
+            k.contents.access_checks.remove(TOGETHER);
             Ok(k.contents.access_paths.remove(name).is_some())
         })?;
         if !removed {
@@ -195,8 +227,9 @@ impl Daemon {
     pub fn access_list(&self) -> Result<Value, String> {
         let now = drive_client::system_clock();
         self.read_keys(|k| {
+            let together = k.contents.access_checks.get(TOGETHER);
             Ok(
-                json!({ "paths": k.contents.access_paths.iter().map(|(n, p)| {
+                json!({ "together": together.map(|c| check_view(c, now)), "paths": k.contents.access_paths.iter().map(|(n, p)| {
                 let mut v = view(p, k.contents.access_checks.get(n), now);
                 v["name"] = json!(n);
                 v
@@ -234,7 +267,45 @@ impl Daemon {
             v["name"] = json!(n);
             results.push(v);
         }
-        Ok(json!({ "checks": results }))
+        let together = self.check_together(now)?;
+        Ok(json!({ "checks": results, "together": together }))
+    }
+
+    /// Where a storage holds a part of the objects, no read path alone shows
+    /// that everything is there. All of them together can.
+    fn check_together(&self, now: u64) -> Result<Option<Value>, String> {
+        let (paths, partial) = self.read_keys(|k| {
+            let c = &k.contents;
+            let partial = c
+                .access_paths
+                .keys()
+                .any(|n| c.access_checks.get(n).is_some_and(|c| c.missing > 0));
+            Ok((
+                c.access_paths.values().cloned().collect::<Vec<_>>(),
+                partial,
+            ))
+        })?;
+        if paths.len() < 2 || !partial {
+            self.change_keys(|k, _| {
+                k.contents.access_checks.remove(TOGETHER);
+                Ok(())
+            })?;
+            return Ok(None);
+        }
+        let sources: Result<Vec<_>, String> = paths.iter().map(open_source).collect();
+        let check = self.reading(|s, _| {
+            Ok(match sources {
+                Ok(all) => check_roots(s, all, SAMPLE, now),
+                Err(e) => failed(e),
+            })
+        })?;
+        let check = kept(check, now, None);
+        let v = check_view(&check, now);
+        self.change_keys(|k, _| {
+            k.contents.access_checks.insert(TOGETHER.into(), check);
+            Ok(())
+        })?;
+        Ok(Some(v))
     }
 
     /// Lets another process read each root that has a read path here, with
@@ -242,9 +313,26 @@ impl Daemon {
     /// that does not restore the probe.
     pub(crate) fn read_roots(&self, kit: &str, probe: &[u8]) -> Result<bool, String> {
         let paths = self.read_keys(|k| Ok(k.contents.access_paths.clone()))?;
+        let spread = self
+            .coverage()
+            .is_ok_and(|c| c["placement"]["spread"] == true);
+        if spread && !paths.is_empty() {
+            // The test file is at some of the storages, and there may be no
+            // read path to those. Then nothing was read independently.
+            let all: Vec<AccessPath> = paths.into_values().collect();
+            for attempt in 0..5 {
+                if attempt > 0 {
+                    std::thread::sleep(std::time::Duration::from_secs(1));
+                }
+                if read_alone(&all, kit, probe).is_ok() {
+                    return Ok(true);
+                }
+            }
+            return Ok(false);
+        }
         for (name, path) in &paths {
             let mut attempt = 0;
-            while let Err(why) = read_alone(path, kit, probe) {
+            while let Err(why) = read_alone(std::slice::from_ref(path), kit, probe) {
                 // A copy gets the newest records a moment later.
                 attempt += 1;
                 if attempt == 5 {
@@ -263,10 +351,7 @@ impl Daemon {
         let (check, confirmed_target) = self.reading(|s, remote| {
             let check = match source {
                 Ok(src) => check_root(s, src, SAMPLE, now),
-                Err(e) => drive_client::access::RootCheck {
-                    problem: Some(e),
-                    ..Default::default()
-                },
+                Err(e) => failed(e),
             };
             let mut confirmed = None;
             if check.passed() {
@@ -290,17 +375,7 @@ impl Daemon {
             }
             Ok((check, confirmed))
         })?;
-        Ok(AccessCheck {
-            at: now,
-            passed: check.passed(),
-            root_head: check.root_head,
-            covered: check.covered,
-            sampled: check.sampled,
-            missing: check.missing.len(),
-            damaged: check.damaged,
-            problem: check.problem,
-            confirmed_target,
-        })
+        Ok(kept(check, now, confirmed_target))
     }
 
     /// Runs the checks that are due, beside the scheduler, which calls it
@@ -349,7 +424,8 @@ impl Daemon {
                 .max_by_key(|(_, c)| (c.covered, c.at));
             Ok(match best {
                 Some((n, c)) => json!({
-                    "covered": c.covered, "path": n, "checkedAt": c.at,
+                    "covered": c.covered, "checkedAt": c.at,
+                    "path": if n == TOGETHER { "all read paths together" } else { n.as_str() },
                 }),
                 None => json!({
                     "covered": null,

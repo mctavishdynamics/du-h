@@ -13,7 +13,6 @@ use drive_archive::model::{caps, Bootstrap, Revision};
 use drive_archive::{layout, Digest, Id};
 use drive_protocol as wire;
 use futures::{StreamExt, TryStreamExt};
-use serde::Deserialize;
 use serde_json::json;
 use sqlx::Row;
 
@@ -356,16 +355,10 @@ pub async fn get_head(
     Ok(Json(head))
 }
 
-#[derive(Deserialize)]
-pub struct RevisionsQuery {
-    from: Option<u64>,
-    limit: Option<u64>,
-}
-
 pub async fn get_revisions(
     State(state): State<SharedState>,
     Path(vault): Path<String>,
-    Query(q): Query<RevisionsQuery>,
+    Query(q): Query<wire::RevisionsQuery>,
     method: Method,
     OriginalUri(uri): OriginalUri,
     headers: HeaderMap,

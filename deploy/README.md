@@ -75,6 +75,57 @@ One disk is one copy. Add an S3 target with `replica = true` in `service.toml`, 
 give the desktop a read path of its own (`drive access add`). Only the desktop's own
 check makes a file count as independently recoverable.
 
+By default every target holds everything: any one of them restores the vault with the kit.
+When one disk or bucket is too small for that, the objects can be spread:
+
+```toml
+[placement]
+spread = true
+copies = 2      # how many targets keep each object
+```
+
+New versions then go to the first target until it reaches its warning
+(`disk_alert_percent` of the disk or of `capacity_bytes`), and after that to the next
+one with room; a version that fits nowhere whole is split. **No target alone restores a
+vault any more**: the owner needs the kit and every target that holds a part, so tell them.
+The service does not start without a target that has the only copy of something, so do
+not take one out of the configuration to save space. When a target is lost for good, run
+`drive-service accept-lost-target <id>` with the service stopped; it then makes new copies
+of what the others have. Remove `[placement]` to go back; the service copies everything to
+every target again, and says which are not complete yet. An older version of the service
+does not start any more once objects were spread.
+
+On a disk of the server `data_bytes`, `staging_bytes` and `cache_bytes` give files,
+unfinished uploads and previews a room each, so that a large upload or many previews never
+take the last room of the files. `service.toml.example` shows them.
+
+`drive-service qualify-target <id>` tests what the provider of a target can do: whether
+broken uploads leave nothing, whether ranges, lists and deletions are exact, and whether it
+refuses a write to an existing key. It works beside the running service, in the folder
+`contract-test` next to `archive`, and removes what it wrote. The page Storage and copies
+then shows the result with its date. Run it before you take a new provider into use and once
+a year. If it says `no` to conditional writes, leave `conditional_writes` at `false`. A run
+that was cut short leaves that folder, which you may delete.
+
+`/v1/schema` gives the protocol as an OpenAPI document, for whoever writes another client.
+
+The table `[metrics]` switches on numbers for a monitoring such as Prometheus: what each
+target holds, how far it is behind, its free space and last check, waiting jobs, the time to
+a preview and the restore tests. They are at `http://127.0.0.1:9464/metrics` by default. In a
+container that address is only inside it: set `listen = "0.0.0.0:9464"` there and publish the
+port in `compose.yaml` as `127.0.0.1:9464:9464`, never on a public address, since nobody who
+reaches it is asked who they are. The numbers name targets, and never a vault, an account or
+a file. Those with `_total` start at zero with each start of the service.
+
+To replace a target, add the new one, wait until the page **Storage and copies** shows no
+lag, and drain the old one with `state = "draining"` in its table, then restart. The service makes
+the copies that are missing elsewhere, reads every target that stays in whole, and then says
+that the old one can go: in the log, in an alert and on the page. Set `state = "retired"` and
+restart; after that its table and its disk or bucket can go. Its files are yours to erase. When
+fewer targets stay than there were copies, say so with `copies` in `[placement]`; without
+that the drain waits. The first target cannot be drained: write another one first before.
+`state = "read-only"` keeps a target that shall get nothing new.
+
 The service deletes from an S3 target only what a signed deletion plan names after its
 grace, what an upload left behind, a dropped preview, and a damaged or purged copy that
 its own check finds. Where the provider offers restricted identities, make a second one

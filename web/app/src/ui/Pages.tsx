@@ -7,7 +7,7 @@ import { Confirm } from "./Decide";
 import { Approve, AskOwner, can, OnlyOwner } from "./Owner";
 import { Recovery } from "./Recovery";
 import { FolderPicker } from "./Files";
-import { Dialog, FileButton, FilesButton, Icon, IconButton, Loaded, Secret, Setting, Skeleton, Standing, State, type Mark } from "./parts";
+import { Dialog, FileButton, FilesButton, Icon, IconButton, Loaded, Secret, Setting, Skeleton, Standing, State } from "./parts";
 import {
   active, attempt, cachedPreviews, change, clearFinished, clearPreviews, close, decide, prepareKeys, resolve, serviceBuild, temporary, core, coverage, asks, coverageError, dismiss, epoch, forget, forgetDevice, forgotten, interrupted, jobs,
   keepDevice, kitKept, limit, limitUploads, loadAsks, loadCoverage, lockAfter, lockAfterMinutes, go, offline, openFolder, persistent, resumeSaved, say, setEpoch, setPhase, signOut, vault, verifiedAt,
@@ -15,6 +15,7 @@ import {
 } from "./store";
 import { LimitSetting, LimitWaits, type Limit } from "./Limit";
 import { left, plain, plural, size, when } from "./format";
+import { flags, holding, provider, rooms, standing } from "./copies";
 
 function Page(p: ParentProps<{ title: string; onMenu: () => void; actions?: any }>) {
   return (
@@ -506,20 +507,6 @@ function checkNote(t: Target): string {
 const ROLE: Record<string, string> = { primary: "main copy", root: "recovery root", replica: "second copy" };
 const KIND: Record<string, string> = { "server-local": "on the server", s3: "S3 storage" };
 
-/** What the owner has to know first about the copies. A problem comes
- *  before a count, and a count is what the service says. */
-function standing(all: Target[]): { mark: Mark; title: string; text: string } {
-  const full = all.filter((t) => !t.lag && !t.failingSince && !t.check?.lost && !t.missing);
-  const lost = all.find((t) => t.check?.lost || t.missing);
-  const away = all.find((t) => t.failingSince || t.lastError);
-  const behind = all.find((t) => t.lag);
-  if (lost) return { mark: "failed", title: `${lost.targetId} misses data that no copy has`, text: "Keep every device that still has the files. The details are below." };
-  if (away) return { mark: "failed", title: `${away.targetId} cannot be reached`, text: full.length ? `${plural(full.length, "other place")} ${full.length === 1 ? "holds" : "hold"} everything. Copying goes on by itself when it answers.` : "Copying goes on by itself when it answers." };
-  if (all.length === 1) return { mark: "pending", title: "There is only one copy", text: "If this storage is lost, the files are lost with it. Add a second storage target in the configuration of the service." };
-  if (behind) return { mark: "pending", title: `${behind.targetId} is catching up`, text: `${plural(behind.lag, "revision")} and ${size(behind.pendingBytes)} are still to be copied.` };
-  return { mark: "filled", title: `${all.length} places hold the whole vault`, text: "This is what the service says. A desktop app can check each copy through its own access." };
-}
-
 /** The backup of the database of the service, in one line. */
 function backup(b: DatabaseBackup): { bad: boolean; text: string } {
   const safe = "Without it no file is lost, but a repair of the service takes longer.";
@@ -581,7 +568,7 @@ export function Storage(p: { onMenu: () => void }) {
       }>
         {(c) => (
           <>
-            <Standing flag="backedUp" mark={standing(c().targets).mark} title={standing(c().targets).title}>{standing(c().targets).text}</Standing>
+            <Standing flag="backedUp" mark={standing(c().targets, c().placement).mark} title={standing(c().targets, c().placement).title}>{standing(c().targets, c().placement).text}</Standing>
             <Show when={c().usage}>{(u) => <Space usage={u()} />}</Show>
             <section class="section">
               <h2>Where the vault is stored</h2>
@@ -593,12 +580,22 @@ export function Storage(p: { onMenu: () => void }) {
                         <span class="lead">{t.targetId}</span> <span class="dim">({ROLE[t.role] ?? t.role}, {KIND[t.kind] ?? t.kind})</span><br />
                         <Show when={t.failingSince}>{(since) => <><span class="small failedText">The service cannot reach it since {when(since() * 1000)}</span><br /></>}</Show>
                         <span class="small" classList={{ dim: !t.lastError, failedText: !!t.lastError }}>
-                          {t.lag ? `${plural(t.lag, "revision")} behind, ${size(t.pendingBytes)} to copy` : `Holds everything up to revision ${t.covered}`}
+                          {holding(t)}
                           {t.lastError ? `. ${t.lastError}` : ""}
                         </span><br />
                         <span class="small" classList={{ dim: !t.check?.lost, failedText: !!t.check?.lost }}>{checkNote(t)}</span><br />
                         <Show when={t.missing}>{(n) => <><span class="small failedText">Lacks {plural(n(), "object")} that no other place can give</span><br /></>}</Show>
                         <Show when={t.extraError}>{(why) => <><span class="small stalled">Previews were not copied here: {why()}</span><br /></>}</Show>
+                        <Show when={t.stored}>{(s) => <><span class="small dim">{size(s().bytes)} in {plural(s().objects, "object")}</span><br /></>}</Show>
+                        <Show when={t.report} fallback={<><span class="small dim">{provider(t, when)}</span><br /></>}>
+                          {(r) => (
+                            <details class="small" classList={{ dim: r().fit, failedText: !r().fit }}>
+                              <summary>{provider(t, when)}</summary>
+                              <For each={flags(t)}>{(f) => <>{f}<br /></>}</For>
+                            </details>
+                          )}
+                        </Show>
+                        <For each={rooms(t)}>{(r) => <><span class="small dim">{r}</span><br /></>}</For>
                         <Show when={t.space}>
                           {(s) => <><span class="small" classList={{ dim: s().freeBytes >= s().totalBytes / 10, stalled: s().freeBytes < s().totalBytes / 10 }}>{size(s().freeBytes)} of {size(s().totalBytes)} free on it</span><br /></>}
                         </Show>

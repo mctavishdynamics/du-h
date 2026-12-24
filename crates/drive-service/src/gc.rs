@@ -258,7 +258,10 @@ pub async fn validate(state: &AppState, plan: &DeletionPlan, dry: bool) -> Res<w
     }
     // Every target must cover the plan's revision, so that no replica job
     // still needs a planned object.
-    for t in state.targets.iter().skip(1) {
+    for (at, t) in state.targets.iter().enumerate().skip(1) {
+        if !state.takes(at) {
+            continue;
+        }
         let covered: i64 = sqlx::query_scalar(
             "SELECT coalesce((SELECT covered FROM replica_progress WHERE vault_id = $1 AND target_id = $2), 0)",
         )
@@ -1101,6 +1104,11 @@ async fn delete_given_up(state: &AppState) -> Res<usize> {
             gone.push(key.clone());
         }
     }
+    sqlx::query("DELETE FROM replicas WHERE key = ANY($1)")
+        .bind(&gone)
+        .execute(&state.db)
+        .await
+        .map_err(e)?;
     sqlx::query("UPDATE staging_removed SET removed = true WHERE NOT removed AND key = ANY($1)")
         .bind(&gone)
         .execute(&state.db)

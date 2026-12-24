@@ -17,7 +17,6 @@ use drive_archive::{layout, Digest, Id};
 use drive_protocol as wire;
 use drive_protocol::job::JobDetails;
 use futures::StreamExt;
-use serde::Deserialize;
 use sqlx::Row;
 use std::collections::HashMap;
 
@@ -214,19 +213,13 @@ async fn give_up(state: &AppState, vault: Id) -> Result<()> {
     Ok(())
 }
 
-#[derive(Deserialize)]
-pub struct OffersQuery {
-    /// The last job of the page before.
-    after: Option<String>,
-}
-
 /// The jobs that wait for a device. A finished job is offered again when no
 /// signer of its result holds derive any more, as after the revocation of
 /// the worker that made it.
 pub async fn list_offers(
     State(state): State<SharedState>,
     Path(vault): Path<String>,
-    Query(q): Query<OffersQuery>,
+    Query(q): Query<wire::OffersQuery>,
     method: Method,
     OriginalUri(uri): OriginalUri,
     headers: HeaderMap,
@@ -426,6 +419,7 @@ async fn store_sidecar(
         )
         .with(serde_json::to_value(usage).unwrap_or_default()));
     }
+    crate::quotas::preview_fits(state, 0, record.len() as u64).await?;
     let key = layout::new_sidecar_key(&vault, &s.source_version);
     let target = state.primary();
     target
@@ -458,7 +452,18 @@ async fn store_sidecar(
     .execute(&state.db)
     .await?
     .rows_affected();
-    if kept == 0 {
+    if kept == 1 {
+        crate::replicate::record(
+            state,
+            target.target_id(),
+            vault,
+            &key,
+            record.len() as u64,
+            &digest,
+        )
+        .await
+        .map_err(Problem::internal)?;
+    } else {
         // The same request at the same time was faster.
         if let Err(e) = target.delete_exact_replica(&key, None).await {
             tracing::warn!("a second copy of a preview stays at {key}: {e}");
@@ -607,14 +612,6 @@ pub async fn publish_sidecars(
     ))
 }
 
-#[derive(Deserialize)]
-pub struct SidecarQuery {
-    version: String,
-    /// Only the sidecars of this output role.
-    #[serde(default)]
-    role: Option<String>,
-}
-
 /// The role of the pieces of a proxy, which are many and large.
 const PIECE: &str = "proxy-piece";
 
@@ -751,7 +748,7 @@ pub async fn drop_derivatives(
 pub async fn get_sidecars(
     State(state): State<SharedState>,
     Path(vault): Path<String>,
-    Query(q): Query<SidecarQuery>,
+    Query(q): Query<wire::SidecarQuery>,
     method: Method,
     OriginalUri(uri): OriginalUri,
     headers: HeaderMap,

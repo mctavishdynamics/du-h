@@ -320,3 +320,91 @@ fn a_silent_read_path_holds_up_nothing_else() {
         assert!(!check.is_finished(), "the check has to be under way");
     });
 }
+
+/// Where the objects are spread, no read path alone claims the vault; all of
+/// them together do, and only while they really have everything.
+#[test]
+fn read_paths_to_spread_storage_count_only_together() {
+    let tmp = tempfile::tempdir().unwrap();
+    let Some(s3) = S3Server::start(tmp.path()) else {
+        skip("DRIVE_TEST_S3FS is not set");
+        return;
+    };
+    let bucket = |id: &str| s3.target(id, id, "", id != "one") + "capacity_bytes = 1000000\n\n";
+    let targets = [bucket("one"), bucket("two")].concat();
+    let spread = "[placement]\nspread = true\ncopies = 1\n";
+    let Some(mut w) = World::custom(&(targets + spread), s3.root.join("one")) else {
+        skip("DRIVE_TEST_DATABASE_URL is not set");
+        return;
+    };
+    w.service.stop();
+    change_config(&w, "[limits]\n", "[limits]\ndisk_reserve_bytes = 1000\n");
+    w.service.restart("");
+    let bin = workspace_bin("drive-daemon", "drive");
+    let (token, pass) = (w.dir.path().join("token"), w.dir.path().join("pass"));
+    let kit = w.dir.path().join("vault.kit");
+    fs::write(&token, w.idp.token("owner")).unwrap();
+    fs::write(&pass, "correct horse battery staple\n").unwrap();
+    let d = DaemonProc::spawn(&bin, &w.dir.path().join("device"), "");
+    let ok = |args: &[&str]| {
+        let (code, r) = d.cli(args);
+        assert_eq!(code, 0, "{args:?}: {r}");
+        r
+    };
+    ok(&[
+        "create-vault",
+        "--service",
+        &w.service.url,
+        "--token-file",
+        &s(&token),
+        "--passphrase-file",
+        &s(&pass),
+        "--kit-out",
+        &s(&kit),
+        "--label",
+        "desktop",
+    ]);
+    for n in 0..3 {
+        let file = w.dir.path().join(format!("{n}.bin"));
+        fs::write(&file, sample(350_000, &format!("spread {n}"))).unwrap();
+        let job = ok(&["upload", &s(&file), "/"])["job"].to_string();
+        ok(&["wait", &job, "--timeout", "120"]);
+    }
+    let head = ok(&["status"])["head"].as_u64().unwrap();
+    let covered = || ok(&["status"])["independent"]["covered"].as_u64();
+
+    // With one path the test of the kit does not claim the storage.
+    ok(&["access", "add", "two", "--source", &s(&s3.root.join("two"))]);
+    let r = until_ok("the records are in the second bucket", || {
+        let (_, r) = d.cli(&["access", "check"]);
+        match r["checks"][0]["lastCheck"]["rootHead"].as_u64() == Some(head) {
+            true => Ok(r),
+            false => Err(r),
+        }
+    });
+    assert!(r["together"].is_null(), "{r}");
+    assert!(covered() < Some(head));
+    let r = ok(&["test-kit", &s(&kit)]);
+    assert_eq!(r["recoveryRead"], "service", "{r}");
+    // The test wrote a file of its own.
+    let head = ok(&["status"])["head"].as_u64().unwrap();
+
+    ok(&["access", "add", "one", "--source", &s(&s3.root.join("one"))]);
+    let r = until_ok("both have the last records", || {
+        let (_, r) = d.cli(&["access", "check"]);
+        match r["together"]["covered"].as_u64() == Some(head) {
+            true => Ok(r),
+            false => Err(r),
+        }
+    });
+    for c in r["checks"].as_array().unwrap() {
+        assert!(c["lastCheck"]["covered"].as_u64() < Some(head), "{r}");
+    }
+    assert_eq!(covered(), Some(head));
+    let r = ok(&["test-kit", &s(&kit)]);
+    assert_eq!(r["recoveryRead"], "independent", "{r}");
+
+    // What was said of both does not outlive one of them.
+    ok(&["access", "remove", "two"]);
+    assert!(covered() < Some(head));
+}

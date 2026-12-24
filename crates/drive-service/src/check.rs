@@ -57,6 +57,9 @@ enum Found {
     Lost,
     /// Missing everywhere, and the log of its deletion can be lost.
     Unexplained,
+    /// Damaged or gone at a target that is not written any more; another one
+    /// has it.
+    Dropped,
     /// It was deleted meanwhile.
     Unwanted,
     /// A finished deletion plan covers it, and this target still had it.
@@ -72,13 +75,21 @@ fn e(x: impl std::fmt::Display) -> String {
 /// there promises its objects. The database names a new vault and a new
 /// signed record before they are stored, so those that can still be on
 /// their way are left out: they are not lost.
-async fn items(state: &AppState, target: &str, primary: bool) -> Res<Vec<(Id, Kind, Item)>> {
+async fn items(state: &AppState, at: usize) -> Res<Vec<(Id, Kind, Item)>> {
+    let (target, primary) = (state.targets[at].target_id(), at == 0);
     let mut out = Vec::new();
     let rows = sqlx::query(
         "SELECT s.vault_id, c.object_id, c.length, c.digest FROM receipts c \
          JOIN upload_sessions s ON s.session_id = c.session_id \
-         WHERE NOT EXISTS (SELECT 1 FROM staging_removed r WHERE r.object_id = c.object_id)",
+         WHERE NOT EXISTS (SELECT 1 FROM staging_removed r WHERE r.object_id = c.object_id) \
+           AND (NOT $1 OR c.deleted_at IS NOT NULL OR EXISTS (SELECT 1 FROM replicas x \
+             WHERE x.target_id = $2 \
+               AND x.key = $3 || encode(s.vault_id, 'hex') || '/' || encode(c.object_id, 'hex')))",
     )
+    // Where objects are spread, those belong here that were put here.
+    .bind(state.partial(at))
+    .bind(target)
+    .bind(layout::OBJECTS_PREFIX)
     .fetch_all(&state.db)
     .await
     .map_err(e)?;
@@ -217,6 +228,16 @@ async fn wanted(state: &AppState, vault: Id, kind: Kind, item: &Item) -> Res<boo
     Ok(removed == 0 && !crate::gc::deleted_by_plan(state, &item.key).await?)
 }
 
+/// The same for an object by its key.
+pub(crate) async fn object_wanted(state: &AppState, vault: Id, key: &str) -> Res<bool> {
+    let item = Item {
+        key: key.into(),
+        length: None,
+        digest: Digest::of(&[]),
+    };
+    wanted(state, vault, Kind::Object, &item).await
+}
+
 /// True when a plan that ran to its end deleted the object. A target that
 /// was not configured then can still have it.
 async fn purged(state: &AppState, key: &str) -> Res<bool> {
@@ -236,6 +257,7 @@ async fn check_item(
     vault: Id,
     kind: Kind,
     item: &Item,
+    writes: bool,
 ) -> Res<Found> {
     let tid = target.target_id();
     let at = |x: StorageError| format!("target {tid}: {}: {x}", item.key);
@@ -280,6 +302,8 @@ async fn check_item(
                 .await
                 .map_err(e)?;
             }
+            crate::replicate::record(state, tid, vault, &item.key, b.len() as u64, &item.digest)
+                .await?;
             return Ok(Found::Good);
         }
         // Other bytes, more of them than the object has, or a bad sector.
@@ -289,6 +313,27 @@ async fn check_item(
     };
     if !wanted(state, vault, kind, item).await? {
         return Ok(Found::Unwanted);
+    }
+    if !writes {
+        // A target that goes away or takes nothing is not repaired. Its copy
+        // does not count any more, and the others have theirs.
+        let known = crate::replicate::recorded(state, tid, &item.key).await?;
+        let elsewhere = read_source(state, tid, item).await.is_ok();
+        if elsewhere {
+            sqlx::query("DELETE FROM replicas WHERE target_id = $1 AND key = $2")
+                .bind(tid)
+                .bind(&item.key)
+                .execute(&state.db)
+                .await
+                .map_err(e)?;
+        }
+        return match (elsewhere, known || there) {
+            (true, false) => Ok(Found::Unwanted),
+            (true, true) => Ok(Found::Dropped),
+            (false, true) => Ok(Found::Lost),
+            // It never had this, and the check of another target tells.
+            (false, false) => Ok(Found::Unwanted),
+        };
     }
     let Ok(bytes) = read_source(state, tid, item).await else {
         // A target that is away may have it: that is no loss.
@@ -332,9 +377,11 @@ async fn check_item(
     }
     // Everything that the database knows was on the primary once.
     let primary = tid == state.primary().target_id();
+    let before = primary || crate::replicate::recorded(state, tid, &item.key).await?;
+    crate::replicate::record(state, tid, vault, &item.key, length, &item.digest).await?;
     Ok(if there {
         Found::Repaired
-    } else if primary || crate::replicate::recorded(state, tid, &item.key).await? {
+    } else if before {
         Found::Returned
     } else {
         Found::Copied
@@ -352,7 +399,12 @@ pub async fn check_target(state: &SharedState, id: &str) -> Res<Report> {
         .ok_or_else(|| format!("the configuration names no target {id}"))?;
     let target = state.targets[at].clone();
     let mut report = Report::default();
-    let mut left = items(state, id, at == 0).await?.into_iter();
+    let writes = state.takes(at);
+    let started: String = sqlx::query_scalar("SELECT now()::text")
+        .fetch_one(&state.db)
+        .await
+        .map_err(e)?;
+    let mut left = items(state, at).await?.into_iter();
     let mut running = JoinSet::new();
     loop {
         while running.len() < AT_ONCE {
@@ -362,7 +414,7 @@ pub async fn check_target(state: &SharedState, id: &str) -> Res<Report> {
             let (state, target): (SharedState, Arc<dyn StorageAdapter>) =
                 (state.clone(), target.clone());
             running.spawn(async move {
-                let found = check_item(&state, target.as_ref(), vault, kind, &item).await;
+                let found = check_item(&state, target.as_ref(), vault, kind, &item, writes).await;
                 (item.key, found)
             });
         }
@@ -406,6 +458,9 @@ pub async fn check_target(state: &SharedState, id: &str) -> Res<Report> {
                 );
                 report.unexplained.push(key);
             }
+            Found::Dropped => {
+                tracing::warn!("target {id}: {key} is damaged or gone; another target has it");
+            }
             Found::Unwanted => report.checked -= 1,
             Found::Purged => {
                 report.checked -= 1;
@@ -415,7 +470,8 @@ pub async fn check_target(state: &SharedState, id: &str) -> Res<Report> {
     }
     sqlx::query(
         "INSERT INTO target_checks (target_id, checked, copied, repaired, lost, unreadable, \
-         vanished) VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT (target_id) DO UPDATE SET \
+         vanished, started_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8::timestamptz) \
+         ON CONFLICT (target_id) DO UPDATE SET started_at = excluded.started_at, \
          finished_at = now(), checked = $2, copied = $3, repaired = $4, lost = $5, unreadable = $6, \
          vanished = $7",
     )
@@ -426,6 +482,7 @@ pub async fn check_target(state: &SharedState, id: &str) -> Res<Report> {
     .bind(report.lost.len() as i64)
     .bind(report.unreadable.len() as i64)
     .bind(report.vanished as i64)
+    .bind(&started)
     .execute(&state.db)
     .await
     .map_err(e)?;
@@ -470,14 +527,17 @@ async fn round(state: &SharedState) -> Res<()> {
 async fn check_if_due(state: &SharedState, at: usize) -> Res<()> {
     let id = state.targets[at].target_id();
     // What could not be read gets another try the next day.
-    // After a restore of the database it is due at once.
+    // After a restore of the database it is due at once, and also when
+    // another target is about to go: the copies that stay are read then.
     let last: Option<(f64, bool, bool)> = sqlx::query_as(
         "SELECT extract(epoch FROM now() - finished_at)::float8 / 86400, unreadable > 0, \
            EXISTS (SELECT 1 FROM service_state s WHERE s.name = 'restored' \
-             AND s.value::timestamptz > finished_at) \
+             AND s.value::timestamptz > finished_at) OR $2 AND EXISTS (SELECT 1 FROM service_state s \
+             WHERE s.name LIKE 'drain-ready:%' AND s.value::timestamptz > coalesce(started_at, '-infinity')) \
          FROM target_checks WHERE target_id = $1 AND checked > 0",
     )
     .bind(id)
+    .bind(state.counts(at))
     .fetch_optional(&state.db)
     .await
     .map_err(e)?;
@@ -508,6 +568,9 @@ pub async fn worker(state: SharedState) {
     loop {
         state.begin_round("check");
         let _ = round(&state).await;
-        tokio::time::sleep(Duration::from_secs(600)).await;
+        tokio::select! {
+            _ = state.check_notify.notified() => {}
+            _ = tokio::time::sleep(Duration::from_secs(600)) => {}
+        }
     }
 }

@@ -36,7 +36,7 @@ impl Drive {
         if targets.is_empty() {
             body.push(div().text_color(t.text_2).child("The service has not yet said where the vault is stored.").into_any_element());
         } else {
-            let (mark, title, words) = copies(&targets);
+            let (mark, title, words) = copies(&targets, &self.coverage["placement"]);
             body.push(standing(t, 4, mark, title, words, vec![]));
             body.extend(self.space(t));
             body.push(section("Where the vault is stored").into_any_element());
@@ -45,7 +45,18 @@ impl Drive {
             let lag = x["lag"].as_u64().unwrap_or(0) as usize;
             let role = match text(x, "role") { "primary" => "main copy", "root" => "recovery root", _ => "second copy" };
             let kind = match text(x, "kind") { "server-local" => ", on the server", "s3" => ", S3 storage", _ => "" };
-            let mut note = if lag == 0 { format!("Holds everything up to revision {}", x["covered"]) } else { format!("{} behind, {} to copy", ui::plural(lag, "revision"), ui::size(x["pendingBytes"].as_u64().unwrap_or(0))) };
+            let state = text(x, "state");
+            let mut note = if state == "read-only" { "It keeps what it has and gets nothing new".to_string() } else if matches!(state, "draining" | "retired") {
+                if x["drain"]["done"] == true { "Everything on it is elsewhere now; the operator can retire it".to_string() } else { format!("It is being emptied: {}", x["drain"]["why"].as_str().unwrap_or("the service did not look yet")) }
+            } else if x["partial"] == true { "Holds a part of the files; the others are elsewhere".to_string() } else if lag == 0 { format!("Holds everything up to revision {}", x["covered"]) } else { format!("{} behind, {} to copy", ui::plural(lag, "revision"), ui::size(x["pendingBytes"].as_u64().unwrap_or(0))) };
+            if let Some(n) = x["stored"]["objects"].as_u64() {
+                note += &format!(". {} in {}", ui::size(x["stored"]["bytes"].as_u64().unwrap_or(0)), ui::plural(n as usize, "object"));
+            }
+            note += &provider(&x["report"]);
+            for q in x["quotas"].as_array().into_iter().flatten() {
+                let what = match text(q, "kind") { "data" => "files", "staging" => "unfinished uploads", _ => "previews" };
+                note += &format!(". Room for {what}: {} of {} used", ui::size(q["usedBytes"].as_u64().unwrap_or(0)), ui::size(q["limitBytes"].as_u64().unwrap_or(0)));
+            }
             if let Some(e) = x["lastError"].as_str() {
                 note += &format!(". {}", ui::sentence(e).trim_end_matches('.'));
             }
@@ -89,7 +100,9 @@ impl Drive {
         for (i, a) in self.access.iter().enumerate() {
             let c = &a["lastCheck"];
             let name = text(a, "name").to_string();
-            let (note, bad) = if c.is_null() { ("Not checked yet".to_string(), false) } else if c["passed"] == true {
+            let (note, bad) = if c["passed"] == true && c["missing"].as_u64() > Some(0) {
+                (format!("Read {}: it holds a part of the files, {} objects are not in it", ui::when(c["at"].as_i64().unwrap_or(0)), c["missing"]), false)
+            } else if c.is_null() { ("Not checked yet".to_string(), false) } else if c["passed"] == true {
                 (format!("Passed {}: everything up to revision {}, {} objects read", ui::when(c["at"].as_i64().unwrap_or(0)), c["covered"], c["sampled"]), false)
             } else {
                 (format!("Failed {}: {}", ui::when(c["at"].as_i64().unwrap_or(0)), c["problem"].as_str().unwrap_or("an object is missing or damaged")), true)
@@ -97,6 +110,16 @@ impl Drive {
             body.push(line(t).child(two(t, text(a, "source").to_string(), note).when(bad, |d| d.text_color(t.failure)))
                 .child(button(t, ("drop-access", i), "Remove", Kind::Plain, true, cx.listener(move |this, _, _, cx| this.change(format!("drop-{name}"), json!({"op": "access-remove", "name": name}), "Removed.", cx))))
                 .into_any_element());
+        }
+        if let Some(at) = self.together["at"].as_i64() {
+            let c = &self.together;
+            let (words, bad) = if c["passed"] == true && c["missing"] == 0 {
+                (format!("All read paths together have everything up to revision {}, checked {}.", c["covered"], ui::when(at)), false)
+            } else {
+                (format!("All read paths together do not have everything, checked {}: {}", ui::when(at), c["problem"].as_str().map_or_else(|| format!("{} objects are missing. Add a read path for each storage.", c["missing"]), ui::sentence)), true)
+            };
+            let id = map::spot(div().id("together"), "together", words.clone());
+            body.push(id.role(Role::Label).aria_label(words.clone()).text_color(if bad { t.pending } else { t.text_2 }).child(words).into_any_element());
         }
         if self.owner() {
             body.push(row().pt(em(18.)).child(div().flex_1().child(heading("Cleanup", 13.)))
@@ -192,7 +215,7 @@ pub(super) const TIGHT: f64 = 0.8;
 
 /// What the owner has to know first about the copies: a problem before a
 /// count, and the count is what the service says.
-fn copies(all: &[Value]) -> (Mark, String, String) {
+pub(super) fn copies(all: &[Value], placement: &Value) -> (Mark, String, String) {
     let lag = |x: &Value| x["lag"].as_u64().unwrap_or(0);
     let lost = |x: &&Value| x["check"]["lost"].as_u64().unwrap_or(0) > 0 || x["missing"].as_u64().unwrap_or(0) > 0;
     let away = |x: &&Value| !x["failingSince"].is_null() || !x["lastError"].is_null();
@@ -204,6 +227,19 @@ fn copies(all: &[Value]) -> (Mark, String, String) {
         let others = if full > 0 { format!("{} everything. ", if full == 1 { "1 other place holds".into() } else { format!("{full} other places hold") }) } else { String::new() };
         return (Mark::Failed, format!("{} cannot be reached", text(x, "targetId")), format!("{others}Copying goes on by itself when it answers."));
     }
+    if let Some(x) = all.iter().find(|x| matches!(text(x, "state"), "draining" | "retired")) {
+        let done = x["drain"]["done"] == true;
+        return (if done { Mark::Filled } else { Mark::Pending }, format!("{} {}", text(x, "targetId"), if done { "can go" } else { "is being emptied" }), if done { "Everything on it is elsewhere now. The operator sets its state to retired.".into() } else { format!("Do not remove it yet: {}.", x["drain"]["why"].as_str().unwrap_or("the service did not look yet")) });
+    }
+    let all: Vec<&Value> = all.iter().filter(|x| text(x, "state") != "read-only").collect();
+    let number = |key: &str| placement[key].as_u64().unwrap_or(0);
+    if number("shortObjects") > 0 && (placement["spread"] == true || all.iter().any(|x| x["partial"] == true)) {
+        return (Mark::Pending, format!("{} still {} a copy", ui::plural(number("shortObjects") as usize, "object"), if number("shortObjects") == 1 { "lacks" } else { "lack" }), format!("Each should be at {}. {} are still to be copied.", ui::plural(number("copies") as usize, "place"), ui::size(number("shortBytes"))));
+    }
+    if placement["spread"] == true {
+        let one = number("copies") < 2;
+        return (if one { Mark::Pending } else { Mark::Filled }, if one { "There is only one copy of each object".into() } else { format!("Each object is at {} of {} places", number("copies"), all.len()) }, "To get everything back without the service you need every place that holds a part.".into());
+    }
     if all.len() == 1 {
         return (Mark::Pending, "There is only one copy".into(), "If this storage is lost, the files are lost with it. Add a second storage target in the configuration of the service.".into());
     }
@@ -211,4 +247,18 @@ fn copies(all: &[Value]) -> (Mark, String, String) {
         return (Mark::Pending, format!("{} is catching up", text(x, "targetId")), format!("{} and {} are still to be copied.", ui::plural(lag(x) as usize, "revision"), ui::size(x["pendingBytes"].as_u64().unwrap_or(0))));
     }
     (Mark::Filled, format!("{} places hold the whole vault", all.len()), "This is what the service says. Your own read paths below check it without the service.".into())
+}
+
+/// What the tests of the provider found.
+fn provider(r: &Value) -> String {
+    let Some(at) = r["at"].as_i64() else { return ". Its provider was not tested".into() };
+    let mut out = format!(". Provider tested {}: it {}", ui::when(at), if r["fit"] == true { "has what the service needs" } else { "lacks something that the service needs" });
+    for (result, word) in [("no", "Not there"), ("untested", "Not tested")] {
+        let all = r["flags"].as_array().into_iter().flatten();
+        let names: Vec<&str> = all.filter(|f| f["result"] == result).map(|f| text(f, "name")).collect();
+        if !names.is_empty() {
+            out += &format!(". {word}: {}", names.join(", "));
+        }
+    }
+    out
 }

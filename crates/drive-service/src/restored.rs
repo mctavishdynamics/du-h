@@ -13,7 +13,7 @@ use drive_archive::encoding::MAX_RECORD_BYTES;
 use drive_archive::history::{verify, BranchSelector, History};
 use drive_archive::model::{
     caps, Bootstrap, Checkpoint, KeyEnvelopeRecord, Manifest, OpenedManifest, OpenedRevision,
-    Revision, Sidecar, Snapshot,
+    Revision, SegmentRef, Sidecar, Snapshot,
 };
 use drive_archive::record::{self, RecordType};
 use drive_archive::{layout, Digest, Id};
@@ -892,7 +892,7 @@ async fn adopt_manifest(
         .execute(&mut **tx)
         .await
         .map_err(e)?;
-        gone(state, tx, vault, &g.object_id).await?;
+        locate(state, tx, vault, g).await?;
     }
     let names: Vec<String> = segments.iter().map(|g| g.object_id.hex()).collect();
     sqlx::query(
@@ -912,21 +912,37 @@ async fn adopt_manifest(
     Ok(())
 }
 
-/// An object that no target holds was purged after the backup, and the log
-/// of that is lost with the database. Copies do not wait for it.
-async fn gone(
+/// Notes where an object is that only storage knew. One that no target holds
+/// was purged after the backup, and the log of that is lost with the
+/// database. Copies do not wait for it.
+async fn locate(
     state: &AppState,
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     vault: Id,
-    object: &Id,
+    segment: &SegmentRef,
 ) -> Res<()> {
+    let object = &segment.object_id;
     let key = layout::object_key(&vault, object);
+    let mut away = false;
     for t in &state.targets {
         match t.stat(&key).await {
             Ok(None) => {}
+            // The filler and the check find the other copies and read them.
+            Ok(Some(_)) => {
+                sqlx::query("UPDATE receipts SET target_id = $2 WHERE object_id = $1")
+                    .bind(object.0.as_slice())
+                    .bind(t.target_id())
+                    .execute(&mut **tx)
+                    .await
+                    .map_err(e)?;
+                return Ok(());
+            }
             // A target that does not answer may hold it.
-            Ok(Some(_)) | Err(_) => return Ok(()),
+            Err(_) => away = true,
         }
+    }
+    if away {
+        return Ok(());
     }
     tracing::warn!("{key} is in no storage target");
     sqlx::query(

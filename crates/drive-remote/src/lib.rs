@@ -66,7 +66,8 @@ impl Failure {
                 "staleHead" | "staleKeys" | "operationConflict" | "conflictingBytes"
                 | "bindingMismatch" | "signatureInvalid" | "reservationExpired"
                 | "missingReceipts" | "vaultExists" | "sessionFenced" | "attemptRetired"
-                | "lengthMismatch" | "digestMismatch" | "notCiphertext" | "quotaExceeded" => {
+                | "lengthMismatch" | "digestMismatch" | "notCiphertext" | "quotaExceeded"
+                | "cacheFull" => {
                     ArchiveError::invalid(format!("the service refused: {}: {}", p.code, p.title))
                 }
                 "grantDenied" | "unauthorized" | "accountDenied" => {
@@ -709,6 +710,7 @@ impl Store for RemoteStore {
             operation_id: operation.hex(),
             bounds: bounds.to_vec(),
             route: "relay".into(),
+            targets: Vec::new(),
         };
         let info: wire::UploadSessionInfo = self
             .retrying(|| {
@@ -1596,10 +1598,22 @@ impl RemoteStore {
         operation: Id,
         bounds: &[u64],
     ) -> Result<wire::UploadSessionInfo> {
+        self.start_upload_at(vault, operation, bounds, &[])
+    }
+
+    /// The same, with the targets that the folder of the version names.
+    pub fn start_upload_at(
+        &self,
+        vault: Id,
+        operation: Id,
+        bounds: &[u64],
+        targets: &[String],
+    ) -> Result<wire::UploadSessionInfo> {
         let req = wire::StartUpload {
             operation_id: operation.hex(),
             bounds: bounds.to_vec(),
             route: "relay".into(),
+            targets: targets.to_vec(),
         };
         self.retrying(|| {
             self.json(

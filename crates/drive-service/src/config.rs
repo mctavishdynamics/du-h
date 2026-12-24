@@ -16,6 +16,9 @@ pub struct Config {
     /// The storage targets. The first is the primary; every target that is
     /// not a replica is a recovery root of publication.
     pub targets: Vec<Target>,
+    /// How many storages keep each object, and whether that is all of them.
+    #[serde(default)]
+    pub placement: Placement,
     #[serde(default)]
     pub limits: Limits,
     /// The browser client that the service delivers, when it does.
@@ -24,6 +27,37 @@ pub struct Config {
     /// Where the service tells the owner that something needs attention.
     #[serde(default)]
     pub alerts: Option<Alerts>,
+    /// Numbers for a monitoring of the operator. Off without this table.
+    #[serde(default)]
+    pub metrics: Option<Metrics>,
+}
+
+/// Where the numbers in the format of Prometheus are.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Metrics {
+    /// An address of its own, never the one of the service. Nobody who
+    /// reaches it is asked who they are.
+    #[serde(default = "default_metrics")]
+    pub listen: String,
+}
+
+fn default_metrics() -> String {
+    "127.0.0.1:9464".into()
+}
+
+/// Where the objects of a version go. Signed records go to every target.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Placement {
+    /// False: every target holds everything, and each alone restores the
+    /// vault. True: each object is at `copies` targets, and a restore needs
+    /// all the targets that hold a part.
+    #[serde(default)]
+    pub spread: bool,
+    /// How many targets keep each object.
+    #[serde(default)]
+    pub copies: Option<usize>,
 }
 
 /// Messages to the owner, as a POST with the text as its body and a
@@ -131,6 +165,17 @@ pub enum Target {
         /// An asynchronous replica: never a recovery root of publication.
         #[serde(default)]
         replica: bool,
+        #[serde(default)]
+        state: TargetState,
+        /// What the files and their records may take on this disk.
+        #[serde(default)]
+        data_bytes: Option<u64>,
+        /// What uploads that are not finished may take.
+        #[serde(default)]
+        staging_bytes: Option<u64>,
+        /// What previews may take.
+        #[serde(default)]
+        cache_bytes: Option<u64>,
     },
     /// A private S3-compatible bucket.
     S3 {
@@ -159,13 +204,70 @@ pub enum Target {
         /// How much the bucket may hold, for the alert before it is full.
         #[serde(default)]
         capacity_bytes: Option<u64>,
+        #[serde(default)]
+        state: TargetState,
     },
+}
+
+/// The separate rooms on a disk of the server.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Quotas {
+    pub data: Option<u64>,
+    pub staging: Option<u64>,
+    pub cache: Option<u64>,
+}
+
+/// What a target is used for.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum TargetState {
+    #[default]
+    Active,
+    /// It keeps what it has and gets nothing new.
+    ReadOnly,
+    /// It is to go: what it has gets its copies elsewhere first.
+    Draining,
+    /// It is gone, once the drain was complete.
+    Retired,
+}
+
+impl TargetState {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Active => "active",
+            Self::ReadOnly => "read-only",
+            Self::Draining => "draining",
+            Self::Retired => "retired",
+        }
+    }
 }
 
 impl Target {
     pub fn id(&self) -> &str {
         match self {
             Target::ServerLocal { id, .. } | Target::S3 { id, .. } => id,
+        }
+    }
+
+    pub fn state(&self) -> TargetState {
+        match self {
+            Target::ServerLocal { state, .. } | Target::S3 { state, .. } => *state,
+        }
+    }
+
+    pub fn quotas(&self) -> Quotas {
+        match self {
+            Target::ServerLocal {
+                data_bytes,
+                staging_bytes,
+                cache_bytes,
+                ..
+            } => Quotas {
+                data: *data_bytes,
+                staging: *staging_bytes,
+                cache: *cache_bytes,
+            },
+            Target::S3 { .. } => Quotas::default(),
         }
     }
 
@@ -255,6 +357,11 @@ impl Config {
         if config.targets.is_empty() {
             return Err("the configuration names no storage target".into());
         }
+        let port = |a: &str| a.rsplit(':').next().map(str::to_string);
+        let metrics = config.metrics.as_ref().map(|m| port(&m.listen));
+        if metrics.is_some_and(|p| p == port(&config.listen)) {
+            return Err("[metrics] listen needs a port of its own".into());
+        }
         if config.targets[0].replica() {
             return Err("the first storage target is the primary and cannot be a replica".into());
         }
@@ -273,12 +380,42 @@ impl Config {
                 }
             }
         }
+        config.check_placement()?;
         let mut ids: Vec<&str> = config.targets.iter().map(Target::id).collect();
         ids.sort();
         if ids.windows(2).any(|w| w[0] == w[1]) {
             return Err("two storage targets share one identifier".into());
         }
         Ok(config)
+    }
+
+    fn check_placement(&self) -> Result<(), String> {
+        let p = &self.placement;
+        let targets = self.targets.len();
+        if p.copies.is_some_and(|c| c == 0 || c > targets) {
+            return Err(format!(
+                "[placement] copies must be from 1 to the number of targets, {targets}"
+            ));
+        }
+        let active = |t: &&Target| t.state() == TargetState::Active;
+        if self.targets.first().is_some_and(|t| !active(&t)) {
+            return Err(
+                "the first target is the main storage and must be active; write another target first \
+                 before this one is drained"
+                    .into(),
+            );
+        }
+        if p.spread && p.copies > Some(self.targets.iter().filter(active).count()) {
+            return Err("[placement] copies is more than there are active targets".into());
+        }
+        if p.spread && (p.copies.is_none() || targets < 2) {
+            return Err(
+                "[placement] spread needs two targets or more, and copies: at how many of them each \
+                 object is kept"
+                    .into(),
+            );
+        }
+        Ok(())
     }
 }
 

@@ -1109,6 +1109,52 @@ fn the_space_and_the_backup_show(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_menu_of_a_folder_chooses_its_storage(cx: &mut TestAppContext) {
+    let fake = Fake::start(|r| match (text(r, "op"), text(r, "view")) {
+        ("coverage", _) => Ok(json!({"targets": [
+            {"targetId": "a", "role": "primary", "state": "active"}, {"targetId": "b", "role": "replica", "state": "active"},
+            {"targetId": "old", "role": "replica", "state": "draining"}],
+            "placement": {"spread": true, "copies": 1, "shortObjects": 0, "shortBytes": 0}})),
+        ("view", "folderPlacement") => Ok(json!({"own": [], "targets": ["a"], "from": "/", "mayChange": true})),
+        ("view", "placeFolder") => Ok(json!({"revision": 9})),
+        _ => vault(r),
+    });
+    let (drive, cx) = fake.open(cx);
+    opened(&drive, cx);
+    until("the places", &drive, cx, |d| d.coverage["placement"]["spread"] == true);
+    let folder = drive.read_with(cx, |d, _| d.list.rows.iter().find(|e| list::is_folder(e)).unwrap().clone());
+    drive.update(cx, |d, cx| d.show_routing(&folder, cx));
+    until("the dialog", &drive, cx, |d| d.dialogs.is_open());
+    press("place-2", cx);
+    press("modal-ok", cx);
+    until("the choice", &drive, cx, |d| !d.dialogs.is_open());
+    let sent = asks(&fake, "view").into_iter().find(|r| r["view"] == "placeFolder").unwrap();
+    assert_eq!(sent["params"]["targets"], json!(["b"]));
+    assert_eq!(sent["params"]["id"], folder["id"]);
+}
+
+#[gpui::test]
+fn spread_storage_is_not_called_a_whole_vault(cx: &mut TestAppContext) {
+    let fake = Fake::start(|r| match text(r, "op") {
+        "coverage" => Ok(json!({"targets": [
+            {"targetId": "a", "role": "primary", "kind": "s3", "lag": 2, "covered": 1, "partial": true},
+            {"targetId": "b", "role": "replica", "kind": "s3", "lag": 1, "covered": 2, "partial": true}],
+            "placement": {"spread": true, "copies": 1, "shortObjects": 0, "shortBytes": 0}})),
+        "access-list" => Ok(json!({"paths": [{"name": "a", "source": "/a", "lastCheck": {"at": 1, "passed": true, "covered": 1, "missing": 3, "sampled": 0}}],
+            "together": {"at": 1, "passed": true, "covered": 2, "missing": 1, "problem": null}})),
+        _ => vault(r),
+    });
+    let (drive, cx) = fake.open(cx);
+    opened(&drive, cx);
+    press("nav-storage", cx);
+    until("the read paths", &drive, cx, |d| !d.together.is_null() && !d.coverage.is_null());
+    let says = drive.read_with(cx, |d, _| storage::copies(d.coverage["targets"].as_array().unwrap(), &d.coverage["placement"]));
+    assert_eq!(says.1, "There is only one copy of each object");
+    assert!(says.2.contains("every place that holds a part"));
+    assert!(spot("together", cx).label.starts_with("All read paths together do not have everything"));
+}
+
+#[gpui::test]
 fn an_owner_sends_the_keys_again(cx: &mut TestAppContext) {
     let fake = Fake::start(|r| match text(r, "op") {
         "devices" => Ok(json!({"devices": [

@@ -1266,12 +1266,21 @@ impl Daemon {
             parts.insert(name.clone(), part.clone());
             self.keep_parts(&parts)
         };
+        let wanted = self.last().ok().map_or_else(Vec::new, |s| {
+            let nodes = &w.old.catalog().nodes;
+            let folder = nodes.get(&t.node).map(|n| n.parent);
+            let folder = folder.and_then(|f| w.folder(&s, f));
+            let folder = folder.unwrap_or_else(|| s.state.root());
+            drive_client::placement::of(&s, folder).0
+        });
         let session = loop {
             // The operation is in the journal first, so that no session of
             // the service is ever forgotten.
             keep(&part)?;
             let operation = parsed(&part.operation)?;
-            let info = w.remote.start_upload(w.vault, operation, &bounds)?;
+            let info = w
+                .remote
+                .start_upload_at(w.vault, operation, &bounds, &wanted)?;
             if info.state == "open" {
                 part.session = Some(info.session_id.clone());
                 break parsed(&info.session_id)?;

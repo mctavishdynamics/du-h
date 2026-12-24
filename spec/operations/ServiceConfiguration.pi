@@ -1,6 +1,7 @@
 from ../keys/DevicePairing import DevicePairing
 from ../media/ProcessingJobs import ProcessingJobs
 from ../protocol/StorageAdapter import StorageAdapter
+from ../storage/Placement import Placement
 from ../storage/Replication import Replication
 from ../storage/RetentionDefaults import RetentionDefaults
 from ../storage/StorageTargets import StorageTargets
@@ -46,6 +47,14 @@ export anchor ServiceConfiguration:
                 write to an existing key. Without that capability the adapter of
                 @{StorageAdapter} checks the key first.
             - The bytes that a bucket may hold, for the alert before it is full.
+            - For a directory on the server, the bytes that permanent data,
+                staging ciphertext and previews may each take, as @{Placement}
+                describes.
+            - The state of a target, as @{StorageTargets} describes it.
+        placement:
+            - Whether the objects are spread over the targets, and how many
+                targets keep each object, as @{Placement} describes. Without
+                these every target holds everything.
         limits:
             - Settings that replace the starting defaults of the declarations
                 that own them: the lifetime of a reservation, the grace of a
@@ -98,4 +107,5 @@ export anchor ServiceConfiguration:
         - The service refuses to start when the configuration names no storage
             target, when the first target is marked as a replica, when two
             targets have the same identifier, or when a target names only one
-            half of its deletion credentials. It says what is wrong.
+            half of its deletion credentials, or when the placement asks for
+            more copies than there are targets. It says what is wrong.

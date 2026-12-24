@@ -28,5 +28,6 @@ pub mod proxy;
 pub mod raw;
 mod recovered;
 mod restored;
+pub mod routing;
 pub mod schedule;
 pub mod text;

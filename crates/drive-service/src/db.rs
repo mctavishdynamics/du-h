@@ -526,6 +526,100 @@ ALTER TABLE manifests ADD COLUMN access_epoch BIGINT;
     r#"
 ALTER TABLE pairings ADD COLUMN code_version INTEGER NOT NULL DEFAULT 1;
 "#,
+    // 11: what each target holds, as numbers that follow the list of copies
+    // by triggers, and where the parts of an upload land that fits at no
+    // target whole.
+    r#"
+CREATE INDEX replicas_by_key ON replicas (key);
+CREATE TABLE target_usage (
+    target_id TEXT PRIMARY KEY,
+    bytes BIGINT NOT NULL,
+    objects BIGINT NOT NULL
+);
+INSERT INTO target_usage SELECT target_id, sum(length), count(*) FROM replicas GROUP BY target_id;
+CREATE FUNCTION count_replicas() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF TG_OP <> 'INSERT' THEN
+        INSERT INTO target_usage SELECT target_id, -sum(length), -count(*) FROM old_rows
+            GROUP BY target_id ORDER BY target_id
+            ON CONFLICT (target_id) DO UPDATE SET bytes = target_usage.bytes + EXCLUDED.bytes,
+                objects = target_usage.objects + EXCLUDED.objects;
+    END IF;
+    IF TG_OP <> 'DELETE' THEN
+        INSERT INTO target_usage SELECT target_id, sum(length), count(*) FROM new_rows
+            GROUP BY target_id ORDER BY target_id
+            ON CONFLICT (target_id) DO UPDATE SET bytes = target_usage.bytes + EXCLUDED.bytes,
+                objects = target_usage.objects + EXCLUDED.objects;
+    END IF;
+    RETURN NULL;
+END $$;
+CREATE TRIGGER count_new_replicas AFTER INSERT ON replicas
+    REFERENCING NEW TABLE AS new_rows
+    FOR EACH STATEMENT EXECUTE FUNCTION count_replicas();
+CREATE TRIGGER count_changed_replicas AFTER UPDATE ON replicas
+    REFERENCING OLD TABLE AS old_rows NEW TABLE AS new_rows
+    FOR EACH STATEMENT EXECUTE FUNCTION count_replicas();
+CREATE TRIGGER count_gone_replicas AFTER DELETE ON replicas
+    REFERENCING OLD TABLE AS old_rows
+    FOR EACH STATEMENT EXECUTE FUNCTION count_replicas();
+-- The revision that made a version visible; none for those of before.
+ALTER TABLE manifests ADD COLUMN number BIGINT;
+CREATE TABLE upload_places (
+    session_id BYTEA NOT NULL REFERENCES upload_sessions(session_id),
+    first_segment BIGINT NOT NULL,
+    end_segment BIGINT NOT NULL,
+    target_id TEXT NOT NULL,
+    PRIMARY KEY (session_id, first_segment)
+);
+"#,
+    // 12: when the last check of a target began, since a target goes only
+    // after the others were read.
+    r#"
+ALTER TABLE target_checks ADD COLUMN started_at TIMESTAMPTZ;
+"#,
+    // 13: the targets that the folder of an upload names, for the copies that
+    // are made later too.
+    r#"
+ALTER TABLE upload_sessions ADD COLUMN wanted TEXT[] NOT NULL DEFAULT '{}';
+"#,
+    // 14: how much of a target are previews, which have a room of their own
+    // on a disk of the server.
+    r#"
+ALTER TABLE target_usage ADD COLUMN cache_bytes BIGINT NOT NULL DEFAULT 0;
+UPDATE target_usage u SET cache_bytes = coalesce((SELECT sum(length) FROM replicas r
+    WHERE r.target_id = u.target_id AND r.key LIKE 'archive/derivatives/%'), 0);
+CREATE INDEX upload_sessions_unfinished ON upload_sessions (session_id) WHERE state <> 'committed';
+CREATE OR REPLACE FUNCTION count_replicas() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF TG_OP <> 'INSERT' THEN
+        INSERT INTO target_usage (target_id, bytes, objects, cache_bytes)
+            SELECT target_id, -sum(length), -count(*),
+                -coalesce(sum(length) FILTER (WHERE key LIKE 'archive/derivatives/%'), 0)
+            FROM old_rows GROUP BY target_id ORDER BY target_id
+            ON CONFLICT (target_id) DO UPDATE SET bytes = target_usage.bytes + EXCLUDED.bytes,
+                objects = target_usage.objects + EXCLUDED.objects,
+                cache_bytes = target_usage.cache_bytes + EXCLUDED.cache_bytes;
+    END IF;
+    IF TG_OP <> 'DELETE' THEN
+        INSERT INTO target_usage (target_id, bytes, objects, cache_bytes)
+            SELECT target_id, sum(length), count(*),
+                coalesce(sum(length) FILTER (WHERE key LIKE 'archive/derivatives/%'), 0)
+            FROM new_rows GROUP BY target_id ORDER BY target_id
+            ON CONFLICT (target_id) DO UPDATE SET bytes = target_usage.bytes + EXCLUDED.bytes,
+                objects = target_usage.objects + EXCLUDED.objects,
+                cache_bytes = target_usage.cache_bytes + EXCLUDED.cache_bytes;
+    END IF;
+    RETURN NULL;
+END $$;
+"#,
+    // 15: what the tests of a provider found, and at which place.
+    r#"
+CREATE TABLE target_reports (
+    target_id TEXT PRIMARY KEY,
+    place TEXT NOT NULL,
+    report JSONB NOT NULL
+);
+"#,
 ];
 
 /// Runs at every start: marks what a service without step 2 left unmarked,
@@ -546,7 +640,10 @@ UPDATE receipts c SET deleted_at = d.at FROM (
 
 /// The version of this schema. A step that an older service cannot work with
 /// raises it, and `OLDEST_SERVICE` with it; migrations only run forward.
-pub const SCHEMA_VERSION: i32 = 1;
+/// Version 2 can keep the objects of a vault at several targets. The service of
+/// version 1 works with it until the operator turns that on, which then raises
+/// the oldest service in the database itself (see `placement::begin`).
+pub const SCHEMA_VERSION: i32 = 2;
 
 /// The oldest schema version whose service can work with this schema.
 /// `cargo xtask deploy` asks for both numbers before an update.

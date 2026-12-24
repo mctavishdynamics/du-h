@@ -313,6 +313,7 @@ impl Drive {
         self.pairings.clear();
         self.coverage = Value::Null;
         self.access.clear();
+        self.together = Value::Null;
         self.plans = Value::Null;
         self.unread = None;
         self.pictures.forget();
@@ -394,7 +395,10 @@ impl Drive {
     pub(super) fn load_evidence(&mut self, cx: &mut Context<Self>) {
         self.look(Reading::Coverage, json!({"op": "coverage"}), cx, |this, r, _| r.is_ok_and(|v| replaced(&mut this.coverage, v)));
         self.look(Reading::Access, json!({"op": "access-list"}), cx, |this, r, _| {
-            r.is_ok_and(|v| replaced(&mut this.access, v["paths"].as_array().cloned().unwrap_or_default()))
+            r.is_ok_and(|v| {
+                let one = replaced(&mut this.together, v["together"].clone());
+                replaced(&mut this.access, v["paths"].as_array().cloned().unwrap_or_default()) || one
+            })
         });
     }
 

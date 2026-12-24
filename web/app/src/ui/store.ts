@@ -31,7 +31,14 @@ export interface Target {
   missing?: number;
   extraError?: string | null;
   space?: { totalBytes: number; freeBytes: number } | null;
+  partial?: boolean;
+  report?: { at: number; fit: boolean; flags: { name: string; result: "yes" | "no" | "untested"; needed: boolean; note?: string }[] };
+  quotas?: { kind: "data" | "staging" | "cache"; usedBytes: number; limitBytes: number }[];
+  state?: "active" | "read-only" | "draining" | "retired";
+  drain?: { done: boolean; leftObjects: number | null; why: string | null };
+  stored?: { bytes: number; objects: number };
 }
+export interface Placement { spread: boolean; copies: number; shortObjects: number; shortBytes: number }
 export interface DatabaseBackup { state: string; at: number | null; testedAt: number | null; testProblem: string | null }
 
 export const [phase, setPhase] = createSignal<Phase>("loading");
@@ -50,7 +57,7 @@ export const [offline, setOffline] = createSignal(false);
 export const [refreshedAt, setRefreshedAt] = createSignal(0);
 export const [expired, setExpired] = createSignal(false);
 export const [security, setSecurity] = createSignal("");
-export const [coverage, setCoverage] = createSignal<{ head: number; targets: Target[]; usage?: Usage; databaseBackup?: DatabaseBackup } | null>(null);
+export const [coverage, setCoverage] = createSignal<{ head: number; targets: Target[]; usage?: Usage; databaseBackup?: DatabaseBackup; placement?: Placement } | null>(null);
 /** An upload that did not end when its page closed. */
 export interface Interrupted {
   job: string;

@@ -98,6 +98,7 @@ fn storage(v: &Value) -> String {
         &[
             "STORAGE",
             "ROLE",
+            "STORED",
             "BEHIND",
             "CHECKED BY A DEVICE",
             "PROBLEM",
@@ -106,7 +107,12 @@ fn storage(v: &Value) -> String {
             vec![
                 cell(&t["targetId"]),
                 cell(&t["role"]),
+                t["stored"]["bytes"].as_u64().map_or("-".into(), size),
                 match t["lag"].as_u64() {
+                    _ if t["drain"]["done"] == true => "can be retired".into(),
+                    _ if t["drain"].is_object() => "being emptied".into(),
+                    _ if t["state"] == "read-only" => "read-only".into(),
+                    _ if t["partial"] == true => "holds a part".into(),
                     Some(0) => "no".into(),
                     lag => format!("{} revisions", lag.unwrap_or(0)),
                 },
@@ -120,6 +126,39 @@ fn storage(v: &Value) -> String {
             ]
         },
     );
+    for t in v["targets"].as_array().into_iter().flatten() {
+        out += &provider_note(t);
+        for q in t["quotas"].as_array().into_iter().flatten() {
+            let what = match q["kind"].as_str() {
+                Some("data") => "files",
+                Some("staging") => "unfinished uploads",
+                _ => "previews",
+            };
+            out += &format!(
+                "{}, room for {what}: {} of {} used.\n",
+                cell(&t["targetId"]),
+                size(q["usedBytes"].as_u64().unwrap_or(0)),
+                size(q["limitBytes"].as_u64().unwrap_or(0))
+            );
+        }
+        if let Some(why) = t["drain"]["why"].as_str() {
+            out += &format!("{} cannot go yet: {}.\n", cell(&t["targetId"]), clean(why));
+        }
+    }
+    let p = &v["placement"];
+    if p["spread"] == true {
+        out += &format!(
+            "Each stored object is at {} of these places. A restore needs all that hold a part.\n",
+            p["copies"]
+        );
+    }
+    if let Some(n) = p["shortObjects"].as_u64().filter(|n| *n > 0) {
+        out += &format!(
+            "{n} stored objects ({}) have fewer than {} copies yet.\n",
+            size(p["shortBytes"].as_u64().unwrap_or(0)),
+            p["copies"]
+        );
+    }
     let b = &v["databaseBackup"];
     let tested = match b["testedAt"].as_u64() {
         Some(t) => format!("last restore test {}", time(t)),
@@ -461,6 +500,28 @@ pub fn answer(op: &str, v: &Value) -> String {
     match op {
         "status" => status(v),
         "coverage" => storage(v),
+        "folder-placement" => {
+            let list = |v: &Value| {
+                let ids = v.as_array().into_iter().flatten().map(cell);
+                ids.collect::<Vec<_>>().join(", then ")
+            };
+            let mut out = match (list(&v["targets"]), v["from"].as_str()) {
+                (l, _) if l.is_empty() => {
+                    "New files go where the service has room; no folder names a storage.\n".into()
+                }
+                (l, Some(from)) => {
+                    format!("New files go to {l}, as the folder {} says.\n", clean(from))
+                }
+                (l, None) => format!("New files go to {l}.\n"),
+            };
+            out += match v["spread"].as_bool() {
+                Some(false) => {
+                    "This has no effect now: the service keeps every file at every storage.\n"
+                }
+                _ => "Files that are there stay where they are. A storage that is full gives way to another.\n",
+            };
+            out
+        }
         "ls" => {
             away(v)
                 + &list(
@@ -611,6 +672,9 @@ pub fn answer(op: &str, v: &Value) -> String {
                 |p| {
                     let c = &p["lastCheck"];
                     let result = match (&c["passed"], c["problem"].as_str()) {
+                        (Value::Bool(true), _) if c["missing"].as_u64() > Some(0) => {
+                            "holds a part of the files".into()
+                        }
                         (Value::Bool(true), _) => "passed".into(),
                         (Value::Bool(false), Some(e)) => format!("failed: {}", clean(e)),
                         (Value::Bool(false), None) => "failed".into(),
@@ -618,7 +682,18 @@ pub fn answer(op: &str, v: &Value) -> String {
                     };
                     vec![cell(&p["name"]), when(&c["at"]), result, cell(&p["source"])]
                 },
-            )
+            ) + &match (&v["together"]["passed"], v["together"]["missing"].as_u64()) {
+                (Value::Bool(true), Some(0)) => format!(
+                    "All read paths together have everything up to revision {}.\n",
+                    v["together"]["covered"]
+                ),
+                (Value::Bool(_), _) => {
+                    "All read paths together do not have everything. Add a read path \
+                     for each storage.\n"
+                        .into()
+                }
+                _ => String::new(),
+            }
         }
         "versions" => list(
             &v["versions"],
@@ -1260,6 +1335,37 @@ fn status(v: &Value) -> String {
         say(format!("Note: {}.", clean(n)));
     }
     out
+}
+
+/// What the tests of the provider of a target found.
+fn provider_note(t: &Value) -> String {
+    let id = cell(&t["targetId"]);
+    let r = &t["report"];
+    if r.is_null() {
+        return format!("{id}: its provider was not tested.\n");
+    }
+    let named = |result: &str| -> Vec<&str> {
+        let all = r["flags"].as_array().into_iter().flatten();
+        all.filter(|f| f["result"] == result)
+            .filter_map(|f| f["name"].as_str())
+            .collect()
+    };
+    let mut out = format!(
+        "{id}: its provider was tested on {} and {}.",
+        time(r["at"].as_u64().unwrap_or(0)),
+        if r["fit"] == true {
+            "has what the service needs"
+        } else {
+            "lacks something that the service needs"
+        }
+    );
+    for (result, word) in [("no", "Not there"), ("untested", "Not tested")] {
+        let names = named(result);
+        if !names.is_empty() {
+            out += &format!(" {word}: {}.", names.join(", "));
+        }
+    }
+    out + "\n"
 }
 
 #[cfg(test)]

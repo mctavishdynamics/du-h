@@ -29,6 +29,9 @@ pub enum Modal {
     /// its name.
     Move { ids: Vec<String>, from: Option<String>, folders: Vec<Value>, shown: Vec<usize>, job: Option<(i64, String)> },
     Versions { id: String, name: String, list: Vec<Value> },
+    /// The storage for the new files of a folder: `now` is what holds, and
+    /// `to` what is chosen here, none to follow the folder above.
+    Place { id: String, name: String, now: Value, to: Option<String> },
     /// `problems` are the items of the same upload that cannot be sent.
     Clashes { list: Vec<Clash>, all: bool, problems: Vec<String> },
     /// `request` deletes what `title` and `about` name.

@@ -27,7 +27,7 @@ fn the_browser_client_works_end_to_end() {
         "pairing_seconds = 120\n\n[web]\nroot = \"{}\"\npublic_url = \"{{url}}\"\nclient_id = \"drive-web\"\nclient_secret = \"web secret\"\n",
         dist.canonicalize().unwrap().display()
     );
-    let Some(w) = World::configured("", &web) else {
+    let Some((w, seen)) = World::watched(&web) else {
         skip("DRIVE_TEST_DATABASE_URL is not set");
         return;
     };
@@ -126,6 +126,17 @@ fn the_browser_client_works_end_to_end() {
     );
     println!("{report}");
     assert!(out.status.success(), "the browser steps failed, see above");
+    // The browser, the worker and the service kept to the published schema.
+    let done = common::schema::hold_against(&seen);
+    for op in [
+        "get /v1/client-config",
+        "post /v1/vaults/{vault}/commits",
+        "put /v1/uploads/{session}/segments/{index}",
+        "post /v1/pairings",
+        "get /v1/vaults/{vault}/objects/{object}",
+    ] {
+        assert!(done.contains(op), "{op} was not asked: {done:#?}");
+    }
     // What the browser sent holds no plaintext and no name.
     let stored = every_stored_byte(&w.target);
     for marker in [
