@@ -265,6 +265,8 @@ impl Vaults {
 pub struct Authorized {
     pub account: Account,
     pub device: Id,
+    /// None for the owner of the vault.
+    pub member: Option<crate::members::Member>,
 }
 
 /// Loads the index of a vault into its slot.
@@ -289,7 +291,8 @@ pub(crate) fn no_grant() -> Problem {
 
 /// Authenticates the account and the device of a request for a vault.
 /// The device must hold every capability of `need`. A vault of another
-/// account is not found.
+/// account is not found, unless the account is a member of it: then the role
+/// and the approval of this device for this person count beside the grant.
 #[allow(clippy::too_many_arguments)]
 pub async fn authorize(
     state: &AppState,
@@ -301,10 +304,15 @@ pub async fn authorize(
     need: u64,
 ) -> Result<Authorized> {
     let account = state.oidc.account(headers).await?;
-    if account.key != index.account {
-        return Err(Problem::not_found());
-    }
+    let member = crate::members::standing(state, index.vault, &index.account, &account).await?;
     let claim = DeviceClaim::from_headers(headers)?;
+    if let Some(m) = &member {
+        if need & !m.caps != 0
+            || !crate::members::holds(state, index.vault, m.id, claim.device).await?
+        {
+            return Err(no_grant());
+        }
+    }
     let now = crate::now();
     let keys = index.device_keys(claim.device, need, now);
     if keys.is_empty() {
@@ -327,6 +335,7 @@ pub async fn authorize(
     Ok(Authorized {
         account,
         device: claim.device,
+        member,
     })
 }
 
@@ -388,10 +397,13 @@ pub async fn authorize_history(
         .await?;
         return Ok(None);
     };
-    if state.oidc.account(headers).await?.key != index.account {
+    let account = state.oidc.account(headers).await?;
+    let claim = DeviceClaim::from_headers(headers)?;
+    if account.key != index.account
+        && !crate::members::held(state, index.vault, &account, claim.device).await?
+    {
         return Err(Problem::not_found());
     }
-    let claim = DeviceClaim::from_headers(headers)?;
     signed(
         state,
         &claim,

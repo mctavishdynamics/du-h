@@ -1152,7 +1152,7 @@ pub fn labels(s: &Session) -> HashMap<Id, String> {
             let label = s.open_with_catalog(&g.grant.label, 4096).ok()?;
             Some((
                 g.grant.device_id,
-                String::from_utf8_lossy(&label).into_owned(),
+                crate::sharing::Label::parse(&String::from_utf8_lossy(&label)).shown(),
             ))
         })
         .collect()

@@ -620,6 +620,27 @@ CREATE TABLE target_reports (
     report JSONB NOT NULL
 );
 "#,
+    // 16: shared vaults and their people. Vaults from before are not shared,
+    // and their pairings are of their owner.
+    r#"
+ALTER TABLE vaults ADD COLUMN shared BOOLEAN NOT NULL DEFAULT false;
+CREATE TABLE vault_members (
+    member_id BYTEA PRIMARY KEY,
+    vault_id BYTEA NOT NULL REFERENCES vaults(vault_id),
+    role TEXT NOT NULL,
+    label BYTEA NOT NULL,
+    secret_digest BYTEA NOT NULL,
+    state TEXT NOT NULL,
+    account TEXT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    expires_at TIMESTAMPTZ NOT NULL,
+    changed_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE UNIQUE INDEX vault_members_account ON vault_members (vault_id, account)
+    WHERE state = 'active';
+CREATE INDEX vault_members_by_account ON vault_members (account);
+ALTER TABLE pairings ADD COLUMN member_id BYTEA REFERENCES vault_members(member_id);
+"#,
 ];
 
 /// Runs at every start: marks what a service without step 2 left unmarked,

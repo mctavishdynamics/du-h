@@ -181,14 +181,15 @@ pub async fn create_vault(
         }
     }
     sqlx::query(
-        "INSERT INTO vaults (vault_id, account, create_operation, bootstrap, bootstrap_digest) \
-         VALUES ($1, $2, $3, $4, $5)",
+        "INSERT INTO vaults (vault_id, account, create_operation, bootstrap, bootstrap_digest, shared) \
+         VALUES ($1, $2, $3, $4, $5, $6)",
     )
     .bind(vault.0.as_slice())
     .bind(&account.key)
     .bind(operation.0.as_slice())
     .bind(&req.bootstrap)
     .bind(bootstrap_digest.0.as_slice())
+    .bind(req.shared)
     .execute(&mut *tx)
     .await?;
     insert_accepted(
@@ -1065,6 +1066,9 @@ pub async fn commit(
             "grantDenied",
             "the signer holds no contribute grant",
         ));
+    }
+    if who.member.is_some() {
+        crate::members::check_manager(&state, &next, rev).await?;
     }
 
     let key = layout::new_record_key(&vault);

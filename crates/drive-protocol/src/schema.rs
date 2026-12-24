@@ -160,6 +160,12 @@ fn current() -> Value {
         get "/vaults/{vault}/envelopes" (), Nothing => Of<Envelopes>, "Key envelopes of this device";
         post "/vaults/{vault}/envelopes" (), Of<Envelopes> => Of<EnvelopesStored>, "Store key envelopes for devices";
         get "/vaults/{vault}/key-envelopes" EnvelopesQuery, Nothing => Of<KeyEnvelopes>, "Recovery key envelopes";
+        get "/memberships" (), Nothing => Of<Memberships>, "The vaults of the account";
+        post "/invitations/accept" (), Of<AcceptInvitation> => Of<Membership>, "Accept an invitation into a shared vault";
+        post "/vaults/{vault}/leave" (), AnyJson => Of<MemberRemoved>, "Leave a shared vault";
+        get "/vaults/{vault}/members" (), Nothing => Of<Members>, "The people of a shared vault";
+        post "/vaults/{vault}/members" (), Of<InviteMember> => Of<Invited>, "Invite a person into a shared vault";
+        post "/vaults/{vault}/members/{member}/remove" (), AnyJson => Of<MemberRemoved>, "End a membership";
         post "/vaults/{vault}/jobs" (), Of<CreateJob> => Of<JobInfo>, "Ask for a derivative";
         get "/vaults/{vault}/jobs/offers" OffersQuery, Nothing => Of<Jobs>, "Jobs that wait for a device";
         post "/jobs/{job}/lease" (), AnyJson => Of<Lease>, "Take a job";

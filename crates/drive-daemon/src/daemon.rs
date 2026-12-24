@@ -1460,7 +1460,9 @@ impl Daemon {
             Ok(json!({ "devices": list.iter().map(|d| {
                 let label = s.open_with_catalog(&d.label, 4096)
                     .ok()
-                    .map(|l| String::from_utf8_lossy(&l).into_owned());
+                    .map(|l| {
+                        drive_client::sharing::Label::parse(&String::from_utf8_lossy(&l)).shown()
+                    });
                 json!({ "device": d.device_id, "label": label, "state": d.state,
                         "capabilities": drive_archive::model::caps::names(d.capabilities),
                         "lastSeen": d.last_seen, "thisDevice": d.device_id == s.state.device_id })

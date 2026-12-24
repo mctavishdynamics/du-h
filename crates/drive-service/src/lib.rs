@@ -17,6 +17,7 @@ pub mod fault;
 pub mod gc;
 pub mod health;
 pub mod jobs;
+pub mod members;
 pub mod metrics;
 pub mod placement;
 pub mod problem;
@@ -424,7 +425,12 @@ pub async fn accept_lost_target(config: &Config, id: &str) -> Result<u64, String
 
 /// Takes a vault that only storage holds into the database, for the account
 /// with this subject at the identity provider of the configuration.
-pub async fn adopt_vault(config: &Config, vault: &str, subject: &str) -> Result<u64, String> {
+pub async fn adopt_vault(
+    config: &Config,
+    vault: &str,
+    subject: &str,
+    shared: bool,
+) -> Result<u64, String> {
     let vault = Id::parse_hex(vault).map_err(|_| format!("not a vault identifier: {vault}"))?;
     let state = open(config).await?;
     for at in 0..state.marked.len() {
@@ -433,7 +439,7 @@ pub async fn adopt_vault(config: &Config, vault: &str, subject: &str) -> Result<
     check_primary(&state).await?;
     placement::begin(&state).await?;
     let account = auth::account_key(&config.identity.issuer, subject);
-    restored::adopt_vault(&state, vault, &account).await
+    restored::adopt_vault(&state, vault, &account, shared).await
 }
 
 /// Gives the vaults of one account to another one, as after the loss of the
@@ -464,7 +470,19 @@ pub async fn move_account(config: &Config, from: &str, to: &str) -> Result<Vec<S
             .fetch_all(&mut *tx)
             .await
             .map_err(e)?;
-    if vaults.is_empty() {
+    // The memberships of a person move too, unless the new account is a
+    // member there already.
+    let joined = sqlx::query(
+        "UPDATE vault_members m SET account = $2 WHERE account = $1 AND NOT EXISTS (SELECT 1 \
+         FROM vault_members o WHERE o.vault_id = m.vault_id AND o.account = $2)",
+    )
+    .bind(from)
+    .bind(to)
+    .execute(&mut *tx)
+    .await
+    .map_err(e)?
+    .rows_affected();
+    if vaults.is_empty() && joined == 0 {
         let known: Vec<String> = sqlx::query_scalar("SELECT DISTINCT account FROM vaults")
             .fetch_all(&mut *tx)
             .await
@@ -663,11 +681,12 @@ async fn protocol(
     };
     if let Ok(account) = state.oidc.account(&headers).await {
         info.service = Some(COMMIT.into());
-        info.vaults = sqlx::query_scalar("SELECT count(*) FROM vaults WHERE account = $1")
-            .bind(&account.key)
-            .fetch_one(&state.db)
-            .await
-            .ok();
+        info.vaults =
+            sqlx::query_scalar("SELECT count(*) FROM vaults WHERE account = $1 AND NOT shared")
+                .bind(&account.key)
+                .fetch_one(&state.db)
+                .await
+                .ok();
     }
     Json(info)
 }
@@ -824,6 +843,14 @@ pub fn router(state: SharedState) -> Router {
                     transfer::within_budget,
                 )),
         )
+        .route(
+            "/vaults/{vault}/members",
+            get(members::list).post(members::invite),
+        )
+        .route(
+            "/vaults/{vault}/members/{member}/remove",
+            post(members::remove),
+        )
         .route("/pairings", post(devices::create_pairing))
         .route("/pairings/{request}", get(devices::get_pairing))
         .route(
@@ -855,6 +882,14 @@ pub fn router(state: SharedState) -> Router {
         // Asked before the vault and its first device exist. It checks the
         // account itself, and it has no body.
         .route("/storage", get(catalog::get_storage))
+        // What an account does before it has a device in the vault.
+        .merge(
+            Router::new()
+                .route("/memberships", get(members::memberships))
+                .route("/invitations/accept", post(members::accept))
+                .route("/vaults/{vault}/leave", post(members::leave))
+                .layer(DefaultBodyLimit::max(4096)),
+        )
         .merge(signed)
         .fallback(unknown)
         .layer(middleware::from_fn(refusals))

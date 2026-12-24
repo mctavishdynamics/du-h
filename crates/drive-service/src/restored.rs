@@ -635,7 +635,7 @@ pub(crate) async fn again_forked(
 
 /// Takes in a vault that only storage knows, for an account that the operator
 /// names. The service must be stopped.
-pub async fn adopt_vault(state: &AppState, vault: Id, account: &str) -> Res<u64> {
+pub async fn adopt_vault(state: &AppState, vault: Id, account: &str, shared: bool) -> Res<u64> {
     let known: bool =
         sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM vaults WHERE vault_id = $1)")
             .bind(vault.0.as_slice())
@@ -690,14 +690,15 @@ pub async fn adopt_vault(state: &AppState, vault: Id, account: &str) -> Res<u64>
         }
     }
     sqlx::query(
-        "INSERT INTO vaults (vault_id, account, create_operation, bootstrap, bootstrap_digest) \
-         VALUES ($1, $2, $3, $4, $5)",
+        "INSERT INTO vaults (vault_id, account, create_operation, bootstrap, bootstrap_digest, shared) \
+         VALUES ($1, $2, $3, $4, $5, $6)",
     )
     .bind(vault.0.as_slice())
     .bind(account)
     .bind(Id::random().0.as_slice())
     .bind(&bytes[..])
     .bind(digest.0.as_slice())
+    .bind(shared)
     .execute(&state.db)
     .await
     .map_err(e)?;

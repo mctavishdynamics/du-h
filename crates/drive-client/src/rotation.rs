@@ -71,6 +71,11 @@ impl Session {
                 "only an owner device replaces the recovery key",
             ));
         }
+        if self.own_person().is_some() {
+            return Err(ArchiveError::auth(
+                "only the owner of the folder replaces its recovery key",
+            ));
+        }
         Ok(())
     }
 

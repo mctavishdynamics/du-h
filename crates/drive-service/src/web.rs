@@ -320,10 +320,11 @@ async fn session(State(state): State<SharedState>, headers: HeaderMap) -> Result
         return Err(Problem::unauthorized("not signed in"));
     };
     let account = state.oidc.web_session(s).await?;
-    let vaults: i64 = sqlx::query_scalar("SELECT count(*) FROM vaults WHERE account = $1")
-        .bind(&account.key)
-        .fetch_one(&state.db)
-        .await?;
+    let vaults: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM vaults WHERE account = $1 AND NOT shared")
+            .bind(&account.key)
+            .fetch_one(&state.db)
+            .await?;
     let mut r = Json(json!({ "csrf": csrf_of(s), "vaults": vaults })).into_response();
     r.headers_mut()
         .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));

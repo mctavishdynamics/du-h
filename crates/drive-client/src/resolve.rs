@@ -492,7 +492,7 @@ fn label(c: &Choice, device: Id) -> Option<String> {
     let mut texts = sealed.filter_map(|g| crypto::open(&g.grant.label, &open, 4096).ok());
     texts
         .next()
-        .map(|t| String::from_utf8_lossy(&t).into_owned())
+        .map(|t| crate::sharing::Label::parse(&String::from_utf8_lossy(&t)).shown())
 }
 
 fn all_catalog_keys(state: &DeviceState) -> Vec<Identity> {

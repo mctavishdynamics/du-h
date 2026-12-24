@@ -41,6 +41,9 @@ enum Command {
         /// The subject of the owner at the identity provider.
         #[arg(long)]
         account: String,
+        /// It is a shared folder. Its people have to be invited again.
+        #[arg(long)]
+        shared: bool,
     },
     /// Give the vaults of one account to another, as after the loss or a new
     /// address of the identity provider. Stop the service first. An account is
@@ -161,8 +164,12 @@ async fn main() -> ExitCode {
                 .await
                 .map(|n| format!("forgot {n} copies at {id}; start the service")),
         ),
-        Some(Command::AdoptVault { vault, account }) => Some(
-            drive_service::adopt_vault(&config, &vault, &account)
+        Some(Command::AdoptVault {
+            vault,
+            account,
+            shared,
+        }) => Some(
+            drive_service::adopt_vault(&config, &vault, &account, shared)
                 .await
                 .map(|n| {
                     format!("took in the vault {vault} with {n} revisions; start the service")
