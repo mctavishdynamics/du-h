@@ -991,6 +991,59 @@ impl Desk {
     }
 }
 
+/// The same with the second reader, or none when Go is missing.
+pub fn restore_all_with_go(w: &World, kit_path: &Path) -> Option<PathBuf> {
+    let go = w.dir.path().join("drive-recover-go");
+    if !go.exists() {
+        let readers = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../readers/go");
+        let Ok(built) = Command::new("go")
+            .args(["build", "-o"])
+            .arg(&go)
+            .arg("./cmd/drive-recover-go")
+            .current_dir(readers)
+            .status()
+        else {
+            skip("the Go reader, since Go is missing");
+            return None;
+        };
+        assert!(built.success());
+    }
+    let out = w.dir.path().join(format!("go-{}", Id::random().hex()));
+    let r = Command::new(&go)
+        .arg("restore")
+        .arg("--key-file")
+        .arg(kit_path)
+        .arg("--source")
+        .arg(&w.target)
+        .arg("--output")
+        .arg(&out)
+        .output()
+        .unwrap();
+    assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
+    Some(out)
+}
+
+/// The names and bytes of every file below a restored folder.
+pub fn restored(out: &Path) -> std::collections::BTreeMap<String, Vec<u8>> {
+    let mut all = std::collections::BTreeMap::new();
+    let mut open = vec![out.to_path_buf()];
+    while let Some(dir) = open.pop() {
+        for e in fs::read_dir(&dir).unwrap() {
+            let p = e.unwrap().path();
+            let name = p.strip_prefix(out).unwrap().display().to_string();
+            if name == ".drive-restore" || name.ends_with("restore-name-map.json") {
+                continue;
+            }
+            if p.is_dir() {
+                open.push(p);
+            } else {
+                all.insert(name, fs::read(&p).unwrap());
+            }
+        }
+    }
+    all
+}
+
 /// Restores everything from the recovery root and returns the folder.
 pub fn restore_all(w: &World, kit_path: &Path) -> PathBuf {
     let out = w.dir.path().join(format!("restore-{}", Id::random().hex()));

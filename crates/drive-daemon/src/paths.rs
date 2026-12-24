@@ -106,6 +106,11 @@ impl Paths {
     pub fn opened(&self) -> PathBuf {
         self.state.join("opened")
     }
+    /// A job on an old vault that has no journal to be kept in: `import`
+    /// before there is a vault here, and `restore`.
+    pub fn old_vault(&self, job: &str) -> PathBuf {
+        self.state.join(format!("{job}-old-vault.json"))
+    }
     pub fn limits(&self) -> PathBuf {
         self.state.join("limits.json")
     }

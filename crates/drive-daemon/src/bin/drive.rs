@@ -162,6 +162,39 @@ enum Command {
         #[arg(long)]
         wait: bool,
     },
+    /// Move in from another drive: bring what a local folder holds into a
+    /// vault folder, which is made when it is missing. The folder can be a
+    /// read-only mount. Only what is new or changed is sent, so that the same
+    /// command later brings the last changes. Nothing is deleted on any side.
+    Import {
+        folder: PathBuf,
+        /// The vault folder, such as /Old drive.
+        dest: String,
+        /// Say what it would do, and change nothing.
+        #[arg(long)]
+        dry_run: bool,
+        /// Wait until the jobs end, with the exit status of `drive wait`.
+        #[arg(long, conflicts_with = "dry_run")]
+        wait: bool,
+    },
+    /// Bring the content of an old vault, with its versions, into the new and
+    /// empty vault of this computer.
+    #[command(subcommand)]
+    ImportRecovered(RecoveredCommand),
+    /// Restore a vault from its recovery kit and its storage into a folder of
+    /// this computer. It needs no vault here and no service.
+    #[command(subcommand)]
+    RestoreRecovered(RestoreCommand),
+    /// Compare what a local folder holds with a vault folder. Exit status: 0
+    /// the same, 1 something differs, 2 the comparison could not be made.
+    Compare {
+        folder: PathBuf,
+        dest: String,
+        /// Read every local file too, and compare the content and not only
+        /// the size.
+        #[arg(long)]
+        full: bool,
+    },
     /// Queue the download of a vault file, or of everything in a vault
     /// folder, into a local folder.
     Download {
@@ -324,6 +357,16 @@ enum Command {
     EmptyTrash {
         /// Do it without a question.
         #[arg(long)]
+        yes: bool,
+    },
+    /// Show how many earlier versions of its files the vault keeps. On an
+    /// owner device: change it. It shows what would go and asks before
+    /// anything goes; the daily cleanup follows the rule from then on.
+    VersionLimit {
+        #[command(subcommand)]
+        rule: Option<LimitCommand>,
+        /// Purge what the rule takes without a question.
+        #[arg(long, global = true)]
         yes: bool,
     },
     /// List the versions of a file with their revisions.
@@ -659,6 +702,49 @@ fn the_one<'a>(list: &'a Value, id: &str, named: &str, what: &str) -> Result<&'a
         }
     }
     Err(format!("no {what} fits {named:?}"))
+}
+
+/// Shows or changes the rule for earlier versions. A rule that would purge
+/// something is confirmed by a person who saw what goes, or by --yes.
+fn version_limit(
+    paths: &Paths,
+    rule: Option<LimitCommand>,
+    yes: bool,
+    json_out: bool,
+) -> Result<Value, String> {
+    let shown = match rule {
+        None => return ipc::call(paths, json!({"op": "version-limit"})),
+        Some(LimitCommand::Confirm) => ipc::call(paths, json!({"op": "version-limit"}))?,
+        Some(rule) => {
+            let mut req = match rule {
+                LimitCommand::Last { versions } => json!({"keep": "last", "n": versions}),
+                LimitCommand::Days { days } => json!({"keep": "days", "n": days}),
+                _ => json!({"keep": "all"}),
+            };
+            req["op"] = json!("set-version-limit");
+            ipc::call(paths, req)?
+        }
+    };
+    if shown["waits"] != true {
+        return Ok(shown);
+    }
+    if !yes {
+        if !is_person() {
+            return Ok(shown);
+        }
+        if !json_out {
+            eprint!("{}", text::answer("version-limit", &shown));
+        }
+        if !agrees("Follow this rule from now on?")? {
+            return Err(
+                "the rule waits, and nothing was purged. `drive version-limit confirm` \
+                        asks again, `drive version-limit all` keeps every version"
+                    .into(),
+            );
+        }
+    }
+    let id = shown["rule"]["id"].clone();
+    ipc::call(paths, json!({"op": "confirm-version-limit", "id": id}))
 }
 
 /// Purges what the trash holds now, in one signed revision. An item that
@@ -1262,6 +1348,80 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             Ok(ExitCode::SUCCESS)
         }
         Command::EmptyTrash { yes } => out("empty-trash", empty_trash(&paths, yes)?),
+        Command::Import {
+            folder,
+            dest,
+            dry_run,
+            wait,
+        } => {
+            let source = absolute(&folder)?;
+            let r = ipc::call(
+                &paths,
+                json!({"op": "import", "source": source, "dest": dest, "dryRun": dry_run}),
+            )?;
+            print("import", &r, cli.json);
+            match wait {
+                true => wait_all(&paths, &r, cli.json),
+                false => Ok(ExitCode::SUCCESS),
+            }
+        }
+        Command::RestoreRecovered(command) => restore_command(&paths, command, cli.json),
+        Command::ImportRecovered(command) => {
+            let (r, w) = match command {
+                RecoveredCommand::Start {
+                    kit,
+                    kit_passphrase_file,
+                    storage,
+                    branch,
+                    check,
+                    wait,
+                } => {
+                    let req = json!({"op": "import-recovered", "kit": absolute(&kit)?,
+                        "sources": storage.list()?, "branch": branch, "check": check});
+                    // A look is worth nothing before its answer.
+                    let w = wait || check;
+                    (with_kit(&paths, req, kit_passphrase_file)?, w)
+                }
+                RecoveredCommand::Resume {
+                    kit_passphrase_file,
+                    storage,
+                    wait,
+                } => {
+                    let req = json!({"op": "import-resume", "sources": storage.list()?});
+                    (with_kit(&paths, req, kit_passphrase_file)?, wait)
+                }
+                RecoveredCommand::Status => (import_state(&paths)?, false),
+                RecoveredCommand::Pause => {
+                    (ipc::call(&paths, json!({"op": "import-pause"}))?, false)
+                }
+                RecoveredCommand::Cancel => {
+                    (ipc::call(&paths, json!({"op": "import-cancel"}))?, false)
+                }
+            };
+            if w {
+                return wait_import(&paths, cli.json);
+            }
+            out("import-status", r)
+        }
+        Command::Compare { folder, dest, full } => {
+            let made = absolute(&folder).and_then(|source| {
+                let req = json!({"op": "compare", "source": source, "dest": dest, "full": full});
+                ipc::call(&paths, req)
+            });
+            match made {
+                Ok(r) => {
+                    print("compare", &r, cli.json);
+                    Ok(ExitCode::from(u8::from(r["same"] != true)))
+                }
+                Err(e) => {
+                    refuse(&e, cli.json);
+                    Ok(ExitCode::from(2))
+                }
+            }
+        }
+        Command::VersionLimit { rule, yes } => {
+            out("version-limit", version_limit(&paths, rule, yes, cli.json)?)
+        }
         Command::Versions { path } => tell(json!({"op": "versions", "path": path})),
         Command::RestoreVersion { path, revision } => tell(json!({
             "op": "restore-version", "path": path, "revision": revision})),
@@ -1328,6 +1488,18 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
 }
 
 #[derive(Subcommand)]
+enum LimitCommand {
+    /// Keep every version: the default.
+    All,
+    /// Keep the newest versions of each file, the current one among them.
+    Last { versions: u64 },
+    /// Keep each earlier version until so many days after it was replaced.
+    Days { days: u64 },
+    /// Agree to the rule that waits, after another look at what it takes.
+    Confirm,
+}
+
+#[derive(Subcommand)]
 enum GcCommand {
     /// Compute, sign and submit a plan; prints its dry run.
     Plan {
@@ -1344,6 +1516,271 @@ enum GcCommand {
     /// Cancel a pending or stale plan; a stale plan halts deletion until
     /// it is canceled.
     Cancel { plan: String },
+}
+
+/// Where an old vault is.
+#[derive(clap::Args)]
+struct OldStorage {
+    /// The storage of the old vault: a folder that holds it or a copy of
+    /// it, or s3://bucket/prefix. Give several to combine copies.
+    #[arg(long = "source")]
+    sources: Vec<String>,
+    #[arg(long)]
+    endpoint: Option<String>,
+    #[arg(long)]
+    region: Option<String>,
+    /// The profile of the local AWS-compatible credential file.
+    #[arg(long)]
+    profile: Option<String>,
+    /// Put the bucket in the host name instead of the path.
+    #[arg(long)]
+    virtual_hosted: bool,
+}
+
+impl OldStorage {
+    fn list(self) -> Result<Vec<Value>, String> {
+        let one = |source: &String| {
+            if !source.starts_with("s3://") {
+                return Ok(json!({"source": absolute(Path::new(source))?}));
+            }
+            let profile = self.profile.as_deref().unwrap_or("default");
+            let keys = drive_recover::s3::profile_keys(profile).map_err(|e| e.message)?;
+            Ok(
+                json!({"source": source, "endpoint": self.endpoint, "region": self.region,
+                "virtualHosted": self.virtual_hosted, "accessKey": keys.access_key,
+                "secretKey": keys.secret_key}),
+            )
+        };
+        self.sources.iter().map(one).collect()
+    }
+}
+
+#[derive(Subcommand)]
+enum RestoreCommand {
+    /// Start it. The folder must be new or empty.
+    Start {
+        /// The recovery kit of the vault.
+        #[arg(long, value_name = "FILE")]
+        kit: PathBuf,
+        /// Reads the passphrase of the kit from the first line of a file.
+        #[arg(long, value_name = "FILE")]
+        kit_passphrase_file: Option<PathBuf>,
+        #[command(flatten)]
+        storage: OldStorage,
+        /// The folder to restore into.
+        #[arg(long, value_name = "DIR")]
+        output: Option<PathBuf>,
+        /// The branch to follow when the history has a fork.
+        #[arg(long, value_name = "DIGEST")]
+        branch: Option<String>,
+        /// A saved head checkpoint, which shows a rollback.
+        #[arg(long, value_name = "FILE")]
+        checkpoint: Option<PathBuf>,
+        /// Only this file or folder of the vault.
+        #[arg(long)]
+        path: Option<String>,
+        /// Leave earlier versions out.
+        #[arg(long)]
+        current_only: bool,
+        #[arg(long)]
+        include_trash: bool,
+        /// Start without enough free space.
+        #[arg(long)]
+        ignore_space: bool,
+        /// Only say what is there, and write nothing.
+        #[arg(long)]
+        check: bool,
+        /// Wait for the end. The exit status is that of `drive-recover`, or 4
+        /// canceled, 5 it needs you, 6 paused.
+        #[arg(long)]
+        wait: bool,
+    },
+    /// Say how far it is, and what was not restored.
+    Status,
+    Pause,
+    /// Go on after a pause, a check, a question or an incomplete restore.
+    Resume {
+        #[arg(long, value_name = "FILE")]
+        kit_passphrase_file: Option<PathBuf>,
+        #[command(flatten)]
+        storage: OldStorage,
+        #[arg(long, value_name = "DIR")]
+        output: Option<PathBuf>,
+        #[arg(long, value_name = "DIGEST")]
+        branch: Option<String>,
+        #[arg(long)]
+        ignore_space: bool,
+        #[arg(long)]
+        wait: bool,
+    },
+    /// Give it up. The files that are whole stay.
+    Cancel,
+}
+
+/// The state of the restore, with everything that was not restored.
+fn restore_state(paths: &Paths) -> Result<Value, String> {
+    let mut all = ipc::call(paths, json!({"op": "restore-status"}))?;
+    let mut from = 0;
+    loop {
+        from += 200;
+        let left = |k: &str| all[k].as_u64().unwrap_or(0) > from;
+        if !left("problemCount") && !left("notRestoredCount") {
+            return Ok(all);
+        }
+        let mut next = ipc::call(paths, json!({"op": "restore-status", "from": from}))?;
+        for k in ["problems", "notRestored"] {
+            if let (Some(list), Some(more)) = (all[k].as_array_mut(), next[k].as_array_mut()) {
+                list.append(more);
+            }
+        }
+    }
+}
+
+fn wait_restore(paths: &Paths, json_out: bool) -> Result<ExitCode, String> {
+    loop {
+        let r = restore_state(paths)?;
+        let code = r["outcome"]["code"].as_u64().unwrap_or(0) as u8;
+        let code = match r["state"].as_str().unwrap_or("") {
+            "complete" | "incomplete" | "checked" => code,
+            // The reader has a code for what it found.
+            "blocked" | "needsBranch" if code != 0 => code,
+            "blocked" | "needsBranch" | "needsPassphrase" | "needsKeys" => 5,
+            "canceled" => 4,
+            "paused" => 6,
+            _ => {
+                std::thread::sleep(Duration::from_millis(300));
+                continue;
+            }
+        };
+        print("restore-status", &r, json_out);
+        return Ok(ExitCode::from(code));
+    }
+}
+
+fn restore_command(
+    paths: &Paths,
+    command: RestoreCommand,
+    json_out: bool,
+) -> Result<ExitCode, String> {
+    let full = |p: Option<PathBuf>| p.map(|p| absolute(&p)).transpose();
+    let (r, w) = match command {
+        RestoreCommand::Start {
+            kit,
+            kit_passphrase_file,
+            storage,
+            output,
+            branch,
+            checkpoint,
+            path,
+            current_only,
+            include_trash,
+            ignore_space,
+            check,
+            wait,
+        } => {
+            let req = json!({"op": "restore-recovered", "kit": absolute(&kit)?,
+                "sources": storage.list()?, "destination": full(output)?, "branch": branch,
+                "checkpoint": full(checkpoint)?, "path": path, "currentOnly": current_only,
+                "includeTrash": include_trash, "ignoreSpace": ignore_space, "check": check});
+            (with_kit(paths, req, kit_passphrase_file)?, wait || check)
+        }
+        RestoreCommand::Resume {
+            kit_passphrase_file,
+            storage,
+            output,
+            branch,
+            ignore_space,
+            wait,
+        } => {
+            let req = json!({"op": "restore-resume", "sources": storage.list()?,
+                "destination": full(output)?, "branch": branch, "ignoreSpace": ignore_space});
+            (with_kit(paths, req, kit_passphrase_file)?, wait)
+        }
+        RestoreCommand::Status => (restore_state(paths)?, false),
+        RestoreCommand::Pause => (ipc::call(paths, json!({"op": "restore-pause"}))?, false),
+        RestoreCommand::Cancel => (ipc::call(paths, json!({"op": "restore-cancel"}))?, false),
+    };
+    if w {
+        return wait_restore(paths, json_out);
+    }
+    print("restore-status", &r, json_out);
+    Ok(ExitCode::SUCCESS)
+}
+
+#[derive(Subcommand)]
+enum RecoveredCommand {
+    /// Start it. It can start before the new vault exists, and goes on when
+    /// `drive create-vault` made it.
+    Start {
+        /// The recovery kit of the old vault.
+        #[arg(long, value_name = "FILE")]
+        kit: PathBuf,
+        /// Reads the passphrase of the kit from the first line of a file.
+        #[arg(long, value_name = "FILE")]
+        kit_passphrase_file: Option<PathBuf>,
+        #[command(flatten)]
+        storage: OldStorage,
+        /// The branch to follow when the old history has a fork.
+        #[arg(long, value_name = "DIGEST")]
+        branch: Option<String>,
+        /// Only open the old vault and say what it holds.
+        #[arg(long)]
+        check: bool,
+        /// Wait for the end. Exit status: 0 all is there, 3 something was
+        /// left out, 4 canceled, 5 it needs you, 6 locked or paused.
+        #[arg(long)]
+        wait: bool,
+    },
+    /// Say how far it is, and what was left out.
+    Status,
+    Pause,
+    /// Go on after a pause, a check or a problem.
+    Resume {
+        #[arg(long, value_name = "FILE")]
+        kit_passphrase_file: Option<PathBuf>,
+        #[command(flatten)]
+        storage: OldStorage,
+        #[arg(long)]
+        wait: bool,
+    },
+    /// Give it up. What came already stays in the vault.
+    Cancel,
+}
+
+/// The state of the import, with every problem and not only the first page.
+fn import_state(paths: &Paths) -> Result<Value, String> {
+    let mut all = ipc::call(paths, json!({"op": "import-status"}))?;
+    loop {
+        let have = all["problems"].as_array().map_or(0, Vec::len);
+        if have as u64 >= all["problemCount"].as_u64().unwrap_or(0) {
+            return Ok(all);
+        }
+        let mut next = ipc::call(paths, json!({"op": "import-status", "problemsFrom": have}))?;
+        let more = next["problems"].as_array_mut().map(std::mem::take);
+        match (more, all["problems"].as_array_mut()) {
+            (Some(mut more), Some(list)) if !more.is_empty() => list.append(&mut more),
+            _ => return Ok(all),
+        }
+    }
+}
+
+fn wait_import(paths: &Paths, json_out: bool) -> Result<ExitCode, String> {
+    loop {
+        let r = import_state(paths)?;
+        let code = match r["state"].as_str().unwrap_or("") {
+            "complete" if r["problemCount"] != 0 => 3,
+            "complete" | "checked" | "waitingForVault" => 0,
+            "canceled" => 4,
+            "blocked" | "needsPassphrase" | "needsKeys" => 5,
+            "locked" | "paused" => 6,
+            _ => {
+                std::thread::sleep(Duration::from_millis(300));
+                continue;
+            }
+        };
+        print("import-status", &r, json_out);
+        return Ok(ExitCode::from(code));
+    }
 }
 
 #[derive(Subcommand)]
@@ -1384,17 +1821,22 @@ fn clean_lines(e: &str) -> String {
     e.lines().map(text::clean).collect::<Vec<_>>().join("\n")
 }
 
+/// Says why something was not done.
+fn refuse(why: &str, json_out: bool) {
+    if json_out {
+        println!("{}", json!({"ok": false, "error": why}));
+    } else {
+        eprintln!("drive: {}", clean_lines(&text::refusal(why)));
+    }
+}
+
 fn main() -> ExitCode {
     let cli = Cli::parse();
     let json_out = cli.json;
     match run(cli) {
         Ok(code) => code,
         Err(e) => {
-            if json_out {
-                println!("{}", json!({"ok": false, "error": e}));
-            } else {
-                eprintln!("drive: {}", clean_lines(&text::refusal(&e)));
-            }
+            refuse(&e, json_out);
             ExitCode::from(1)
         }
     }

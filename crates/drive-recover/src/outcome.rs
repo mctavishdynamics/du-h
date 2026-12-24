@@ -76,13 +76,19 @@ impl Outcomes {
             .map_or(0, Outcome::code)
     }
 
+    /// The outcomes in the order of precedence.
+    pub fn sorted(&self) -> Vec<(Outcome, String)> {
+        let mut items = self.items.clone();
+        items.sort_by_key(|(o, _)| *o);
+        items
+    }
+
     pub fn print(&self) {
         if self.items.is_empty() {
             println!("outcome: complete");
             return;
         }
-        let mut items = self.items.clone();
-        items.sort_by_key(|(o, _)| *o);
+        let items = self.sorted();
         let first = items[0].0;
         println!("outcome: {first} (exit code {})", first.code());
         for (o, reason) in &items {

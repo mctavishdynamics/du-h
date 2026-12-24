@@ -4,6 +4,7 @@
 //! platform keystore is in use. Where the sealed bytes live is the
 //! platform's choice.
 
+use crate::view::TRASH_DAYS;
 use age::secrecy::SecretString;
 use drive_archive::crypto::{self, Identity, SigningKey};
 use drive_archive::{ArchiveError, Digest, Id};
@@ -90,7 +91,11 @@ impl DeviceState {
             _ => {}
         }
         seen.push(head);
-        let extra = seen.len().saturating_sub(2);
+        // One head from before the trash period stays, to tell what is older,
+        // and always the head of an earlier day.
+        let now = seen.last().map_or(0, |h| h.at);
+        let old = seen.partition_point(|h| now.saturating_sub(h.at) > TRASH_DAYS * DAY);
+        let extra = old.saturating_sub(1).min(seen.len().saturating_sub(2));
         seen.drain(..extra);
     }
 

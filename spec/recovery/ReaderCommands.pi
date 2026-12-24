@@ -1,3 +1,5 @@
+from ./RecoveredImport import RecoveredImport
+
 export anchor ReaderCommands:
     description:
         The commands of the recovery reader, each with what it does and when it
@@ -39,9 +41,9 @@ export anchor ReaderCommands:
         ends: As restore.
     exportCatalog:
         does:
-            Writes the recovered catalog, without content, to a file that a
-            fresh vault can import, so that names and history can seed a new
-            vault.
+            Writes the recovered catalog, without content, to a file for scripts
+            and checks. A new vault does not need it: the desktop reads the old
+            archive itself, as @{RecoveredImport} describes.
         ends: After the file is written and synced.
     options:
         - A history selector for a fork: the reader never picks a branch by

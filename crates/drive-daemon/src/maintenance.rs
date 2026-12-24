@@ -12,6 +12,7 @@ use drive_client::view::{times, TRASH_DAYS};
 use drive_client::Session;
 pub use drive_remote::cleanup::unreferenced;
 use drive_remote::cleanup::{Age, Trigger};
+use drive_remote::limit::{self, Keep};
 use serde_json::{json, Value};
 
 use crate::daemon::Daemon;
@@ -33,6 +34,7 @@ fn age(seen: Option<Vec<(u64, u64)>>) -> Age {
     Age {
         period: periods().0,
         seen,
+        settled: periods().1,
     }
 }
 
@@ -134,7 +136,8 @@ impl Daemon {
                 .collect();
             // What the storage gives back, also that of the listed items.
             Ok(
-                json!({ "preview": true, "expiring": list, "objects": o.objects.len(),
+                json!({ "preview": true, "expiring": list, "versions": o.versions.len(),
+                       "limitWaits": o.waits.is_some(), "objects": o.objects.len(),
                        "bytes": o.bytes() }),
             )
         })
@@ -145,6 +148,43 @@ impl Daemon {
     /// been in trash longer than the trash period. The answer is the dry run.
     pub fn gc_plan(&self, expire_trash: bool) -> Result<Value, String> {
         self.clean(Trigger::Owner { expire_trash }, &age(None))
+    }
+
+    /// How many earlier versions the vault keeps; with `keep`, what another
+    /// rule would take. See [`drive_remote::limit::answer`].
+    pub fn version_limit(&self, req: &Value) -> Result<Value, String> {
+        let op = match req["keep"].is_null() {
+            true => "versionLimit",
+            false => "previewVersionLimit",
+        };
+        self.reading(|s, _| {
+            let r = limit::look(s, op, req).map_err(|e| e.message)?;
+            Ok(r.expect("a known operation"))
+        })
+    }
+
+    /// Sets the rule for earlier versions, which purges nothing before
+    /// [`Self::confirm_version_limit`].
+    pub fn set_version_limit(&self, req: &Value) -> Result<Value, String> {
+        self.change_limit("setVersionLimit", req)
+    }
+
+    pub fn confirm_version_limit(&self, req: &Value) -> Result<Value, String> {
+        self.change_limit("confirmVersionLimit", req)
+    }
+
+    fn change_limit(&self, op: &str, req: &Value) -> Result<Value, String> {
+        let r = self.owner_session(|s, _| {
+            let r = limit::answer(s, op, req).map_err(|e| e.message)?;
+            Ok(r.expect("a known operation"))
+        })?;
+        // The last cleanup spoke of the rule before.
+        let mut last = self.note("cleanup");
+        if last.is_object() {
+            last["limitWaits"] = json!(r["waits"] == true);
+            self.set_note("cleanup", &last)?;
+        }
+        Ok(r)
     }
 
     /// Cleans up once a day, beside the scheduler, which calls it when idle.
@@ -193,42 +233,55 @@ impl Daemon {
             let heads = self.note("heads");
             let mut heads: Vec<(u64, u64)> = serde_json::from_value(heads).unwrap_or_default();
             let age = age(Some(heads.clone()));
-            let work = !remote
+            let outlook = remote
                 .cleanup_outlook_at(s, Trigger::Daily, &age)
-                .map_err(|e| e.message)?
-                .is_empty();
+                .map_err(|e| e.message)?;
+            let work = !outlook.is_empty();
             heads.push((s.head().0, now));
-            // The newest one from before the trash period is enough.
-            let old = heads.partition_point(|(_, at)| now.saturating_sub(*at) > periods().0);
+            // The newest one from before the longest period is enough.
+            let keep = limit::limit(s).map_err(|e| e.message)?.keep;
+            let longest = match keep {
+                Keep::Days(n) => periods().0.max(n.saturating_mul(86400)),
+                _ => periods().0,
+            };
+            let old = heads.partition_point(|(_, at)| now.saturating_sub(*at) > longest);
             heads.drain(..old.saturating_sub(1));
             self.set_note("heads", &json!(heads))?;
             Ok(Some((
                 p.halted.or(open.then(|| "a plan is open".into())),
                 work,
                 age,
+                outlook.waits.is_some(),
             )))
         })?;
-        Ok(match seen {
-            None => None,
-            Some((Some(why), true, _)) => Some(json!({ "waits": why })),
-            Some((None, true, age)) => {
+        let waits = matches!(seen, Some((.., true)));
+        let done = match seen {
+            None => return Ok(None),
+            Some((Some(why), true, ..)) => json!({ "waits": why }),
+            Some((None, true, age, _)) => {
                 let r = self.clean(Trigger::Daily, &age)?;
-                Some(json!({ "expiredFromTrash": r["expiredFromTrash"],
-                             "plan": r["plan"]["planId"] }))
+                json!({ "expiredFromTrash": r["expiredFromTrash"],
+                        "purgedVersions": r["purgedVersions"], "plan": r["plan"]["planId"] })
             }
-            Some((_, false, _)) => Some(json!({ "expiredFromTrash": 0, "plan": null })),
-        })
+            Some((_, false, ..)) => {
+                json!({ "expiredFromTrash": 0, "purgedVersions": 0, "plan": null })
+            }
+        };
+        let mut done = done;
+        done["limitWaits"] = json!(waits);
+        Ok(Some(done))
     }
 
     fn clean(&self, trigger: Trigger, age: &Age) -> Result<Value, String> {
         self.owner_session(|s, remote| {
             let (outlook, plans) = remote.clean_up_at(s, trigger, age).map_err(|e| e.message)?;
             let expired = outlook.expired.len();
+            let old = outlook.versions.len();
             Ok(match plans.first() {
-                None => json!({ "plan": null, "expiredFromTrash": expired,
+                None => json!({ "plan": null, "expiredFromTrash": expired, "purgedVersions": old,
                                 "message": "no object is unreferenced; nothing to delete" }),
                 Some(info) => json!({ "plan": info, "plans": plans.len(),
-                                      "expiredFromTrash": expired }),
+                                      "expiredFromTrash": expired, "purgedVersions": old }),
             })
         })
     }

@@ -202,6 +202,30 @@ impl Fingerprint {
     }
 }
 
+impl Fingerprint {
+    /// Whether `now` is the same state of the same file at `path`. A mount
+    /// that a program serves, as one of another drive, can give a file a new
+    /// identity at any time: there the size and the modified time decide.
+    pub fn is_still(&self, now: &Self, path: &Path) -> bool {
+        self == now
+            || (self.size, self.mtime_ns) == (now.size, now.mtime_ns) && served_by_program(path)
+    }
+}
+
+fn served_by_program(path: &Path) -> bool {
+    if let Some(mount) = crate::hook!("DRIVE_TEST_PROGRAM_MOUNT") {
+        return path.starts_with(mount);
+    }
+    use std::os::unix::ffi::OsStrExt;
+    let Ok(c) = std::ffi::CString::new(path.as_os_str().as_bytes()) else {
+        return false;
+    };
+    let mut st: libc::statfs = unsafe { std::mem::zeroed() };
+    // SAFETY: statfs writes into `st` for a valid NUL-terminated path.
+    let r = unsafe { libc::statfs(c.as_ptr(), &mut st) };
+    r == 0 && st.f_type == libc::FUSE_SUPER_MAGIC
+}
+
 #[derive(Clone, Debug)]
 pub struct Job {
     pub id: i64,

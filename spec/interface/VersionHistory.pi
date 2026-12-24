@@ -1,4 +1,5 @@
 from ../catalog/FileVersion import FileVersion
+from ../recovery/RecoveredImport import RecoveredImport
 from ./Surface import Surface
 
 export anchor VersionHistory extends Surface:
@@ -9,7 +10,8 @@ export anchor VersionHistory extends Surface:
     shows:
         - Each @{FileVersion} with its size, the device that wrote it, its
             revision and time, and its evidence strip; restored versions name
-            the version they came from.
+            the version they came from. A version of a @{RecoveredImport} says that
+            it is imported and shows its original time.
     actions:
         - Restore makes the version current through a new revision; the text
             says that history is kept.

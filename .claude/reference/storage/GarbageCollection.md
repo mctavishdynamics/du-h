@@ -20,6 +20,7 @@ current head, executed by a restricted identity after a grace period, and stoppe
 - The desktop daemon of an owner device does this once a day by itself, when it is unlocked, online and has no transfer. It does nothing while another plan is open or deletion is halted, and signs no plan when nothing is expired or unused. The owner sees when it last ran and can cancel the plan during the grace.
 - The age of an item in trash counts from the latest time in the history up to the revision that moved it there; a time in the future does not count. A daily run of the desktop also counts from its last run before the item was there, and purges only what an earlier run saw in the trash. A false date from another device so never ends the trash days early there.
 - A person who asks for a cleanup can first see what would be purged, with place, size and date, and nothing changes.
+- The same run purges the versions beyond the confirmed [VersionLimit](./VersionLimit.md#version-limit) of the vault, in the same signed revision as the expired trash.
 - More objects than the service accepts in a plan take more plans. What an earlier plan deleted is kept in a dry run as already deleted and counts no space.
 
 ## Execution

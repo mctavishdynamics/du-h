@@ -2,19 +2,24 @@
 
 ## Description
 
-How the existing OpenCloud deployment with rclone crypt storage moves into a vault without the operator ever learning the old password.
+How an owner moves in from another drive, such as a hosted one, a network share or an encrypted archive of another program, and knows that everything arrived before the old copy goes.
+
+## Source
+
+- A folder on a computer of the owner. It can be the folder that the other drive keeps in sync, or a mount of it, also a read-only one. The drive talks to no other provider itself.
+- What is encrypted in the old place is opened there by its own program, on a computer that the owner trusts. No password of it goes to the service or its operator, and the content goes through the normal [UploadContract](../transfer/UploadContract.md#upload-contract), which encrypts it before anything leaves.
+- On a mount whose files have no lasting identity, the size and the modified time stand for it in the checks of [SourceConsistency](../transfer/SourceConsistency.md#source-consistency). What was sent is compared with a second read in every case.
 
 ## Steps
 
-- Isolate the old storage as a read-only source.
-- Inventory files through a supported logical export that keeps names and ownership.
-- On a trusted migration endpoint, decrypt the old archive with rclone read-only and upload through the normal [UploadContract](../transfer/UploadContract.md#upload-contract), which encrypts with the vault format before anything leaves.
-- Import a representative subset first, compare counts, sizes and independently read hashes, and test a clean restore with the reader.
-- Import the rest, then reconcile the final changes.
-- Keep the old data and keys until the new primary and the backup both pass, and treat old backups as immutable until the rollback window closes.
+- A dry run says what an import would do and changes nothing: the files that are new, those that differ, those that the vault has already, the space that they take, and what cannot come along and why.
+- The import puts what is in the folder into a folder of the vault, which it makes when it is missing. It sends only what is new or changed, so that the same command brings the last changes later.
+- The comparison names every file and folder that only one side has, each that is a file on one side and a folder on the other, and each file of another size. In full it also reads every local file and compares its digest with the signed one of the vault. It says how many files and bytes are the same, and ends with a status of its own when anything differs.
+- What was left out of the import, such as a link, counts as a difference.
+- The owner keeps the old data until the comparison finds no difference, the vault is in its copies, and a restore with the reader was tried.
 
 ## Rules
 
-- The operator never receives the rclone password.
-- Migration is rate-limited, journals completed work, and has a dry run that can repeat.
-- Old share links, versions and access lists are checked separately; nothing is migrated silently.
+- An import never changes or deletes anything in the source, and deletes nothing in the vault.
+- It keeps to the limits of the transfers, journals completed work, and goes on after an interruption without sending a file twice.
+- Share links, versions and access lists of the old place do not come along, and the client says so.

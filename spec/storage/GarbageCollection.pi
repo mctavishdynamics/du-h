@@ -1,5 +1,6 @@
 from ../keys/Grants import Grants
 from ./RetentionDefaults import RetentionDefaults
+from ./VersionLimit import VersionLimit
 
 export anchor GarbageCollection:
     description:
@@ -35,6 +36,8 @@ export anchor GarbageCollection:
             trash days early there.
         - A person who asks for a cleanup can first see what would be purged,
             with place, size and date, and nothing changes.
+        - The same run purges the versions beyond the confirmed @{VersionLimit} of
+            the vault, in the same signed revision as the expired trash.
         - More objects than the service accepts in a plan take more plans. What
             an earlier plan deleted is kept in a dry run as already deleted and
             counts no space.

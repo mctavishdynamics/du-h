@@ -15,7 +15,7 @@ use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine;
 use drive_archive::archive::Archive;
 use drive_archive::catalog::{Node, NodeKind, VersionEntry};
-use drive_archive::{Digest, Id};
+use drive_archive::{layout, Digest, Id};
 
 use crate::destnames::{self, Assigned, CollisionPolicy, FolderNames, Probe};
 use crate::outcome::{Outcome, Outcomes};
@@ -23,6 +23,7 @@ use crate::progress::Progress;
 use crate::Opened;
 
 pub const JOURNAL_DIR: &str = ".drive-restore";
+const PARTIAL: &str = ".drive-partial-";
 pub const NAME_MAP: &str = "restore-name-map.json";
 pub const TRASH_FOLDER: &str = "Restored trash";
 pub const SALVAGE_FOLDER: &str = "Unverified salvage";
@@ -56,6 +57,61 @@ pub struct RestoreReport {
     pub long_paths: Vec<String>,
     pub probe: Option<Probe>,
     /// Items of the trash that the selection holds and that were left out.
+    pub trash_left: usize,
+    /// The caller stopped it. The same restore goes on from there.
+    pub stopped: bool,
+}
+
+/// Files, or versions that become files, and their bytes.
+pub type Amount = (usize, u64);
+
+/// Who follows a restore, and may stop it.
+pub trait Watch {
+    /// Before the first file: what is still to write, and of what in all.
+    fn begin(&self, _left: Amount, _all: Amount, _free: Option<u64>) {}
+    /// The file that is written now.
+    fn file(&self, _path: &str) {}
+    /// So many bytes of it are written, also by an earlier run.
+    fn part(&self, _written: u64) {}
+    /// It is whole and has its name.
+    fn done(&self, _bytes: u64) {}
+    fn stopped(&self) -> bool {
+        false
+    }
+}
+
+/// The progress of the program on standard error.
+struct OnTerminal(std::cell::RefCell<Progress>);
+
+impl Watch for OnTerminal {
+    fn begin(&self, left: Amount, _: Amount, free: Option<u64>) {
+        let (files, bytes) = left;
+        self.0.borrow_mut().total = Some(left);
+        eprintln!(
+            "restoring {files} files, {bytes} bytes; {}. Stopping is safe: the same command continues.",
+            free.map_or("the free space is unknown".into(), |f| format!(
+                "{f} bytes are free"
+            ))
+        );
+    }
+
+    fn file(&self, path: &str) {
+        self.0.borrow_mut().show(path);
+    }
+
+    fn done(&self, bytes: u64) {
+        self.0.borrow_mut().add(bytes);
+    }
+}
+
+/// What a restore would write, found without writing anything.
+#[derive(Default, Debug)]
+pub struct Look {
+    /// The files that it would write, one for each version.
+    pub all: Amount,
+    pub folders: usize,
+    /// Those among the files that are the current version.
+    pub current: usize,
     pub trash_left: usize,
 }
 
@@ -172,10 +228,7 @@ impl Journal {
                 }
             }
         }
-        let file = fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&path)?;
+        let file = private_file().create(true).append(true).open(&path)?;
         Ok(Self {
             file,
             done,
@@ -195,6 +248,23 @@ impl Journal {
     }
 }
 
+/// Makes folders that only this user can look into, as the files in them.
+fn private_dirs(recursive: bool) -> fs::DirBuilder {
+    let mut b = fs::DirBuilder::new();
+    b.recursive(recursive);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
+    b
+}
+
+/// The same for a file.
+fn private_file() -> fs::OpenOptions {
+    let mut o = fs::OpenOptions::new();
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
+    o
+}
+
 /// Creates a folder or accepts an existing plain folder. A symbolic link
 /// or a file at the path is refused.
 fn ensure_plain_dir(path: &Path) -> std::io::Result<bool> {
@@ -209,7 +279,7 @@ fn ensure_plain_dir(path: &Path) -> std::io::Result<bool> {
             path.display()
         ))),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            fs::create_dir(path)?;
+            private_dirs(false).create(path)?;
             Ok(true)
         }
         Err(e) => Err(e),
@@ -220,10 +290,7 @@ fn ensure_plain_dir(path: &Path) -> std::io::Result<bool> {
 pub fn write_synced(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let tmp = path.with_extension(format!("tmp-{}", Id::random().hex()));
     {
-        let mut f = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&tmp)?;
+        let mut f = private_file().write(true).create_new(true).open(&tmp)?;
         f.write_all(bytes)?;
         f.sync_all()?;
     }
@@ -372,8 +439,8 @@ fn measure<'a>(
     mut plan: Vec<PlannedFolder<'a>>,
     opts: &RestoreOptions,
     journal: &Journal,
-) -> (usize, u64) {
-    let (mut files, mut bytes) = (0, 0);
+) -> (Amount, Amount) {
+    let (mut left, mut all): (Amount, Amount) = ((0, 0), (0, 0));
     let (mut r, mut u) = (RestoreReport::default(), Outcomes::default());
     while let Some(folder) = plan.pop() {
         for (item, _) in folder.entries {
@@ -393,58 +460,171 @@ fn measure<'a>(
                         .done
                         .get(&item.journal_key())
                         .is_some_and(|rel| fs::symlink_metadata(opts.output.join(rel)).is_ok());
+                    let size = crate::manifest_secret(o, version).map_or(0, |s| s.size);
+                    all = (all.0 + 1, all.1 + size);
                     if !done {
-                        files += 1;
-                        bytes += crate::manifest_secret(o, version).map_or(0, |s| s.size);
+                        left = (left.0 + 1, left.1 + size);
                     }
                 }
             }
         }
     }
-    (files, bytes)
+    (left, all)
 }
 
 /// The bytes that this user can still write below `path`.
 #[cfg(unix)]
-fn free_space(path: &Path) -> Option<u64> {
+pub fn free_space(path: &Path) -> Option<u64> {
     let s = rustix::fs::statvfs(path).ok()?;
     s.f_bavail.checked_mul(s.f_frsize)
 }
 
 #[cfg(not(unix))]
-fn free_space(_: &Path) -> Option<u64> {
+pub fn free_space(_: &Path) -> Option<u64> {
     None
 }
 
-pub fn restore(o: &Opened, opts: &RestoreOptions) -> (RestoreReport, Outcomes) {
-    let mut report = RestoreReport::default();
+/// What a restore begins with: the selected node and the items of the trash
+/// that belong to it.
+fn begin<'a>(o: &'a Opened, opts: &RestoreOptions) -> Result<(&'a Node, Vec<&'a Node>), Outcomes> {
     let mut out = Outcomes::default();
     if o.history.unresolved_fork {
         out.add(
             Outcome::ConflictingHistories,
             "restore stops at a fork; select a branch with --branch",
         );
-        return (report, out);
+        return Err(out);
     }
     if o.history.branch_unknown {
-        return (report, out);
+        return Err(out);
     }
     let Some(root) = o.catalog.root else {
         out.add(Outcome::MissingRevision, "no catalog to restore");
-        return (report, out);
+        return Err(out);
     };
     // A wrong selection creates nothing in the output.
-    let start = match select(o, root, opts) {
-        Ok(n) => n,
-        Err(e) => {
-            out.add(Outcome::Usage, e);
-            return (report, out);
-        }
-    };
+    let start = select(o, root, opts).map_err(|e| {
+        out.add(Outcome::Usage, e);
+        std::mem::take(&mut out)
+    })?;
     let trash = match opts.version_revision {
         Some(_) => Vec::new(),
         None => trash_of(o, start, opts.include_system),
     };
+    Ok((start, trash))
+}
+
+/// Says what a restore would write, and which files cannot be whole: those
+/// whose manifest does not open, and those with an object that no source
+/// lists. No object is read.
+pub fn look(o: &Opened, opts: &RestoreOptions) -> (Look, Outcomes) {
+    let (mut look, mut report) = (Look::default(), RestoreReport::default());
+    let (start, trash) = match begin(o, opts) {
+        Ok(x) => x,
+        Err(out) => return (look, out),
+    };
+    let mut out = Outcomes::default();
+    if !opts.include_trash {
+        look.trash_left = trash.len();
+    }
+    // With a source that cannot list, nothing is said about the objects.
+    let vault = o.archive.bootstrap.vault_id;
+    let sample = layout::object_key(&vault, &vault);
+    let folder = sample.rsplit_once('/').map_or("", |(f, _)| f);
+    let mut listed: Option<HashSet<String>> = Some(HashSet::new());
+    for source in &o.archive.sources {
+        match (source.list(&format!("{folder}/")), &mut listed) {
+            (Ok(keys), Some(all)) => all.extend(keys),
+            (Err(e), _) => {
+                out.add(Outcome::InsufficientAccess, e.message);
+                listed = None;
+            }
+            _ => {}
+        }
+    }
+    let walk = Walk {
+        index: o.catalog.child_index(),
+    };
+    let mut plan = first_plan(o, &walk, start, &trash, opts, &mut report, &mut out);
+    while let Some(folder) = plan.pop() {
+        for (item, _) in folder.entries {
+            let (node, version) = match &item {
+                Item::Folder { node } => {
+                    look.folders += 1;
+                    walk.collect(
+                        o,
+                        node.id,
+                        Vec::new(),
+                        opts,
+                        folder.in_trash,
+                        &mut plan,
+                        &mut report,
+                        &mut out,
+                    );
+                    continue;
+                }
+                Item::File {
+                    node,
+                    version,
+                    current,
+                } => {
+                    look.current += usize::from(*current);
+                    (node, version)
+                }
+            };
+            look.all.0 += 1;
+            let label = format!(
+                "{} (revision {})",
+                o.catalog.display_path(node.id),
+                version.revision
+            );
+            match crate::manifest_secret(o, version) {
+                Ok(s) => look.all.1 += s.size,
+                Err(e) => {
+                    out.add(
+                        crate::kind_outcome(e.kind),
+                        format!("{label}: {}", e.message),
+                    );
+                    continue;
+                }
+            }
+            let segments = o.archive.version_manifest(version, &o.history);
+            let segments = segments.map_or(&[][..], |m| &m.manifest.segments);
+            let gone = segments.iter().enumerate().find(|(_, s)| {
+                let key = layout::object_key(&vault, &s.object_id);
+                listed.as_ref().is_some_and(|all| !all.contains(&key))
+            });
+            if let Some((i, s)) = gone {
+                out.add(
+                    Outcome::MissingObjects,
+                    format!(
+                        "{label}: segment {i}: object {} is in no source",
+                        s.object_id
+                    ),
+                );
+            }
+        }
+    }
+    (look, out)
+}
+
+pub fn restore(o: &Opened, opts: &RestoreOptions) -> (RestoreReport, Outcomes) {
+    let progress = OnTerminal(std::cell::RefCell::new(Progress::new("restored")));
+    restore_watched(o, opts, &progress)
+}
+
+/// The same for a caller that shows the progress itself.
+pub fn restore_watched(
+    o: &Opened,
+    opts: &RestoreOptions,
+    watch: &dyn Watch,
+) -> (RestoreReport, Outcomes) {
+    let mut report = RestoreReport::default();
+    let (start, trash) = match begin(o, opts) {
+        Ok(x) => x,
+        Err(out) => return (report, out),
+    };
+    let mut out = Outcomes::default();
     if !opts.include_trash {
         report.trash_left = trash.len();
     }
@@ -470,16 +650,10 @@ pub fn restore(o: &Opened, opts: &RestoreOptions) -> (RestoreReport, Outcomes) {
         index: o.catalog.child_index(),
     };
     let mut plan = first_plan(o, &walk, start, &trash, opts, &mut report, &mut out);
-    let (files, bytes) = measure(o, &walk, plan.clone(), opts, &journal);
+    let (left, all) = measure(o, &walk, plan.clone(), opts, &journal);
+    let bytes = left.1;
     let free = free_space(&opts.output);
-    let mut progress = Progress::new("restored");
-    progress.total = Some((files, bytes));
-    eprintln!(
-        "restoring {files} files, {bytes} bytes; {}. Stopping is safe: the same command continues.",
-        free.map_or("the free space is unknown".into(), |f| format!(
-            "{f} bytes are free"
-        ))
-    );
+    watch.begin(left, all, free);
     if let Some(free) = free.filter(|f| *f < bytes && !opts.ignore_space) {
         out.add(
             Outcome::DestinationProblem,
@@ -516,9 +690,7 @@ pub fn restore(o: &Opened, opts: &RestoreOptions) -> (RestoreReport, Outcomes) {
             .map(|rd| {
                 rd.filter_map(|e| e.ok())
                     .filter_map(|e| e.file_name().to_str().map(str::to_string))
-                    .filter(|n| {
-                        !n.starts_with(".drive-partial-") && !n.starts_with(".drive-probe-")
-                    })
+                    .filter(|n| !n.starts_with(PARTIAL) && !n.starts_with(".drive-probe-"))
                     .collect()
             })
             .unwrap_or_default();
@@ -620,7 +792,11 @@ pub fn restore(o: &Opened, opts: &RestoreOptions) -> (RestoreReport, Outcomes) {
                     );
                     plan.extend(sub);
                 }
-                Item::File { node, version, .. } => {
+                Item::File { version, .. } => {
+                    if watch.stopped() {
+                        report.stopped = true;
+                        break 'folders;
+                    }
                     let key = item.journal_key();
                     let path = rel_path(&opts.output, &rel);
                     if journal.done.get(&key) == Some(&rel_text)
@@ -648,12 +824,16 @@ pub fn restore(o: &Opened, opts: &RestoreOptions) -> (RestoreReport, Outcomes) {
                             None => {}
                         }
                     }
-                    progress.show(&display);
-                    match write_file(o, opts, &mut journal, &key, &rel, node, version, overwrite) {
+                    watch.file(&display);
+                    match write_file(o, opts, &mut journal, &key, &rel, version, overwrite, watch) {
                         Ok(bytes) => {
                             report.written_files += 1;
                             report.written_bytes += bytes;
-                            progress.add(bytes);
+                            watch.done(bytes);
+                        }
+                        Err(_) if watch.stopped() => {
+                            report.stopped = true;
+                            break 'folders;
                         }
                         Err(failure) => {
                             report
@@ -723,8 +903,29 @@ fn prepare_output(output: &Path) -> Result<(), String> {
             Ok(())
         }
         Ok(_) => Err(format!("{} exists and is not a folder", output.display())),
-        Err(_) => fs::create_dir_all(output)
+        Err(_) => private_dirs(true)
+            .create(output)
             .map_err(|e| format!("cannot create {}: {e}", output.display())),
+    }
+}
+
+/// Removes the parts of files that a restore which goes on no more left in
+/// its output. Whole files stay.
+pub fn remove_parts(output: &Path) {
+    let ours = |name: &str| {
+        let id = name.strip_prefix(PARTIAL);
+        id.is_some_and(|id| Id::parse_hex(id).is_ok())
+    };
+    let mut open = vec![output.to_path_buf()];
+    while let Some(dir) = open.pop() {
+        for e in fs::read_dir(&dir).into_iter().flatten().flatten() {
+            let Ok(kind) = e.file_type() else { continue };
+            if kind.is_dir() {
+                open.push(e.path());
+            } else if ours(&e.file_name().to_string_lossy()) {
+                let _ = fs::remove_file(e.path());
+            }
+        }
     }
 }
 
@@ -936,9 +1137,9 @@ fn write_file(
     journal: &mut Journal,
     key: &str,
     rel: &[String],
-    node: &Node,
     version: &VersionEntry,
     overwrite: bool,
+    watch: &dyn Watch,
 ) -> Result<u64, Failure> {
     let m = o
         .archive
@@ -956,7 +1157,7 @@ fn write_file(
     })?;
     let final_path = rel_path(&opts.output, rel);
     let dir = final_path.parent().expect("files have a folder");
-    let partial = dir.join(format!(".drive-partial-{}", version.version_id.hex()));
+    let partial = dir.join(format!("{PARTIAL}{}", version.version_id.hex()));
     if let Ok(meta) = fs::symlink_metadata(&partial) {
         if meta.file_type().is_symlink() || !meta.is_file() {
             return Err(fail(
@@ -999,6 +1200,7 @@ fn write_file(
     file.set_len(offset).map_err(io_fail)?;
     file.seek(SeekFrom::Start(offset)).map_err(io_fail)?;
     let mut written = offset;
+    watch.part(written);
     // Segments are read ahead where the source gains by it. Each has up to
     // 32 MiB, so only few are in memory.
     let ahead = o.archive.sources.iter().map(|s| s.parallel()).max();
@@ -1013,6 +1215,10 @@ fn write_file(
     std::thread::scope(|scope| -> Result<(), Failure> {
         let mut reads = std::collections::VecDeque::new();
         loop {
+            if watch.stopped() {
+                // What is written stays for the next run.
+                return Err(fail(Outcome::IncompleteRestore, "stopped"));
+            }
             while reads.len() < ahead {
                 let Some((i, (seg, s))) = segments.next() else {
                     break;
@@ -1042,6 +1248,7 @@ fn write_file(
             file.sync_data().map_err(io_fail)?;
             whole.update(&plain);
             written += plain.len() as u64;
+            watch.part(written);
             journal
                 .append(&format!("seg {key} {i} {written}"))
                 .map_err(io_fail)?;
@@ -1065,7 +1272,6 @@ fn write_file(
         let _ = d.sync_all();
     }
     journal.mark_done(key, &rel.join("/")).map_err(io_fail)?;
-    let _ = node;
     Ok(secret.size)
 }
 
