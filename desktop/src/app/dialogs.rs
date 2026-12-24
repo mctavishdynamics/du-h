@@ -27,7 +27,12 @@ pub enum Modal {
     Versions { id: String, name: String, list: Vec<Value> },
     /// `problems` are the items of the same upload that cannot be sent.
     Clashes { list: Vec<Clash>, all: bool, problems: Vec<String> },
-    Purge { id: String, name: String },
+    /// `request` deletes what `title` and `about` name.
+    Purge { request: Value, title: String, about: String, done: String },
+    /// Some items of a move have a name that the folder has already.
+    Taken { ids: Vec<String>, from: Option<String>, to: String, taken: Vec<(String, String)> },
+    /// The name of an item of the trash is taken where it came from.
+    Back { id: String, name: String },
     /// `known` is the name of an enrolled device that asks to own the
     /// vault; `owner` is the choice to let it, where the request asks.
     Approve { request: String, asks: Vec<String>, known: Option<String>, owner: Option<bool> },

@@ -138,8 +138,8 @@ impl Drive {
 
     /// Enter in a form outside a dialog: on to the next empty field, or to
     /// the last one.
-    pub(super) fn next_field(&mut self, _: &Entity<TextInput>, after: &[Entity<TextInput>], window: &mut Window, cx: &mut Context<Self>) {
-        let Some(to) = after.iter().find(|f| f.read(cx).text().is_empty()).or(after.last()) else { return };
+    pub(super) fn next_field(&mut self, after: &[&Entity<TextInput>], window: &mut Window, cx: &mut Context<Self>) {
+        let Some(to) = after.iter().find(|f| f.read(cx).text().is_empty()).or(after.last()).copied() else { return };
         let to = to.read(cx).focus_handle_of();
         window.focus(&to, cx);
     }
@@ -387,6 +387,20 @@ impl Drive {
                             let what = json!({"id": id, "version": v["version"]});
                             d.child(icon_button(t, ("version-get", i), "download", format!("Download the version of revision {rev}"), cx.listener(move |this, _, _, cx| this.download_these(vec![what.clone()], cx))).tab_stop(false))
                         })
+                        .when(!current && v["purged"] != true && self.owner() && self.online, |d| {
+                            let size = v["size"].as_u64().map(ui::size).unwrap_or_default();
+                            let (request, title, about, done) = (
+                                Self::view_change("purgeItem", json!({"id": id, "version": v["version"]})),
+                                format!("Delete revision {rev} of {name} for good?"),
+                                format!("Only this old version goes, which has {size}. The current one and the others stay."),
+                                format!("The version of revision {rev} is deleted for good."),
+                            );
+                            d.child(icon_button(t, ("version-purge", i), "trash", format!("Delete the version of revision {rev} for good"), cx.listener(move |this, _, _, cx| {
+                                this.dialogs.dismiss();
+                                this.dialogs.show(Modal::Purge { request: request.clone(), title: title.clone(), about: about.clone(), done: done.clone() });
+                                cx.notify();
+                            })).tab_stop(false))
+                        })
                         .when(!current && v["purged"] != true && self.can_write(), |d| d.child(button(t, ("version", i), "Make current", Kind::Plain, !busy, cx.listener(move |this, _, _, cx| {
                             if let Some(o) = this.dialogs.open_mut() { o.on = i }
                             this.choose_row(cx)
@@ -413,14 +427,43 @@ impl Drive {
                     })))).into_any_element(),
                 ], buttons)
             }
-            Modal::Purge { id, name } => {
+            Modal::Purge { request, title, about, done } => {
+                let (request, done) = (request.clone(), done.clone());
+                (title.clone(), vec![
+                    p(about.clone()),
+                    dim("It cannot be undone. The storage is freed later, after a waiting period. Copies that someone already downloaded stay."),
+                ], vec![cancel("Keep", cx), button(t, "modal-ok", if busy { "Deleting…" } else { "Delete for good" }, Kind::Danger, !busy, cx.listener(move |this, _, _, cx| {
+                    this.change_in(request.clone(), done.clone(), cx)
+                })).into_any_element()])
+            }
+            Modal::Taken { ids, from, to, taken } => {
+                let (rest, all) = (ids.iter().filter(|i| !taken.iter().any(|t| t.0 == **i)).cloned().collect::<Vec<_>>(), ids.clone());
+                let both: Vec<String> = taken.iter().map(|x| x.0.clone()).collect();
+                let (from2, to2, from, to) = (from.clone(), to.clone(), from.clone(), to.clone());
+                let mut body: Vec<El> = taken.iter().take(8).map(|x| p(x.1.clone())).collect();
+                if taken.len() > 8 {
+                    body.push(dim(&format!("and {} more", taken.len() - 8)));
+                }
+                body.push(dim("Keep both puts a number behind the name of what you move. Nothing is replaced."));
+                let mut buttons = vec![cancel("Cancel", cx)];
+                if !rest.is_empty() {
+                    buttons.push(button(t, "skip", "Move the others", Kind::Plain, true, cx.listener(move |this, _, _, cx| {
+                        this.dialogs.dismiss();
+                        this.move_now(rest.clone(), from2.clone(), to2.clone(), Vec::new(), cx);
+                    })).into_any_element());
+                }
+                buttons.push(button(t, "both", "Keep both", Kind::Primary, true, cx.listener(move |this, _, _, cx| {
+                    this.dialogs.dismiss();
+                    this.move_now(all.clone(), from.clone(), to.clone(), both.clone(), cx);
+                })).into_any_element());
+                (if taken.len() == 1 { "The folder has this name already".into() } else { format!("The folder has {} of these names already", taken.len()) }, body, buttons)
+            }
+            Modal::Back { id, name } => {
                 let id = id.clone();
-                let done = format!("{name} is deleted for good.");
-                (format!("Delete {name} for good?"), vec![
-                    p("This deletes it with everything in it and every version. It cannot be undone.".into()),
-                    dim("The storage is freed later, after a waiting period. Copies that someone already downloaded stay."),
-                ], vec![cancel("Keep it", cx), button(t, "modal-ok", if busy { "Deleting…" } else { "Delete for good" }, Kind::Danger, !busy, cx.listener(move |this, _, _, cx| {
-                    this.change_in(Self::view_change("purgeItem", json!({"id": id})), done.clone(), cx)
+                (format!("There is another {name} now"), vec![
+                    p("It is where this one came from. Restored beside it, this one gets a number behind its name. Neither is replaced.".into()),
+                ], vec![cancel("Leave it in the trash", cx), button(t, "modal-ok", if busy { "Restoring…" } else { "Restore beside it" }, Kind::Primary, !busy, cx.listener(move |this, _, _, cx| {
+                    this.change_in(Self::view_change("untrashItem", json!({"id": id, "keepBoth": true})), "It is back, with a number behind its name.", cx)
                 })).into_any_element()])
             }
             Modal::Approve { asks, known, owner, .. } => {

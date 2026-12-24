@@ -115,7 +115,7 @@ impl Drive {
                         asking = Duration::ZERO;
                         this.load_pairings(cx);
                     }
-                    if this.view == View::Files && this.pictures.is_due(Instant::now()) {
+                    if this.view.lists() && this.pictures.is_due(Instant::now()) {
                         cx.notify();
                     }
                     // "5 min ago" is another time after a minute.
@@ -252,6 +252,7 @@ impl Drive {
         self.drawer = false;
         self.hovered = None;
         self.trash.clear();
+        self.trash_marked.clear();
         self.devices.clear();
         self.pairings.clear();
         self.coverage = Value::Null;
@@ -334,6 +335,7 @@ impl Drive {
         match self.view {
             View::Trash => self.read(Reading::Trash, Self::view_change("trashList", json!({})), cx, |this, r, _| {
                 this.was_read(View::Trash, &r);
+                this.trash_size = r.as_ref().ok().and_then(|v| v["size"].as_u64()).unwrap_or(0);
                 this.trash = r.ok().and_then(|v| v["items"].as_array().cloned()).unwrap_or_default();
             }),
             View::Devices => {
@@ -351,6 +353,19 @@ impl Drive {
                 })
             }
             View::Settings => self.load_recovery(cx),
+            View::Recent => self.read(Reading::Search, Self::view_change("recent", json!({})), cx, |this, r, cx| {
+                if this.view != View::Recent {
+                    return;
+                }
+                match r {
+                    Ok(v) => {
+                        this.search_failed.clear();
+                        this.list.matches(v);
+                        this.want_all(cx);
+                    }
+                    Err(e) => this.search_failed = ui::sentence(&e),
+                }
+            }),
             _ => {}
         }
     }
@@ -406,7 +421,7 @@ impl Drive {
         self.list.read(id, r.map_err(|e| ui::sentence(&e)));
         self.want_all(cx);
         // Matches are of the vault as it was; look again.
-        if self.list.found.is_some() {
+        if self.view != View::Recent && self.list.found.is_some() {
             self.run_search(cx);
         }
     }
@@ -474,6 +489,17 @@ impl Drive {
     fn show_page(&mut self, view: View, cx: &mut Context<Self>) {
         self.view = view;
         self.drawer = false;
+        self.trash_marked.clear();
+        self.trash_shown = trash::SHOWN;
+        if view == View::Recent {
+            self.fields.search.update(cx, |f, cx| f.clear(cx));
+            self.search_failed.clear();
+            self.list.matches(json!({"entries": [], "reading": true}));
+            self.scroll = UniformListScrollHandle::new();
+            self.refocus = true;
+        } else if self.fields.search.read(cx).text().trim().is_empty() {
+            self.list.leave_search();
+        }
         self.unread = matches!(view, View::Trash | View::Devices | View::Storage).then(|| "Reading…".to_string());
         if view == View::Settings {
             let name = text(&self.vault, "name").to_string();
@@ -513,7 +539,11 @@ impl Drive {
             return cx.notify();
         }
         self.searching = true;
-        self.read(Reading::Search, Self::view_change("search", json!({"query": q})), cx, move |this, r, cx| {
+        let mut what = json!({"query": q});
+        if self.only_here && self.may_narrow() {
+            what["under"] = json!(self.list.folder);
+        }
+        self.read(Reading::Search, Self::view_change("search", what), cx, move |this, r, cx| {
             // An answer to older text does not replace a newer one.
             if this.fields.search.read(cx).text() != q {
                 return;
@@ -523,10 +553,16 @@ impl Drive {
                 Ok(v) => {
                     this.search_failed.clear();
                     this.list.matches(v);
+                    this.want_all(cx);
                 }
                 Err(e) => this.search_failed = ui::sentence(&e),
             }
         });
+    }
+
+    /// The open folder is one below the top, so that a search can stay in it.
+    pub(super) fn may_narrow(&self) -> bool {
+        !self.list.folder.is_empty() && self.list.folder != text(&self.vault, "root")
     }
 
     pub(super) fn say(&mut self, what: impl Into<String>, cx: &mut Context<Self>) {

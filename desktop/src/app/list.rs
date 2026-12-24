@@ -51,6 +51,8 @@ pub struct List {
     /// Why it could not be read.
     pub failed: String,
     pub found: Option<Value>,
+    /// The order that a heading gave to the matches.
+    found_sort: Option<(By, bool)>,
     /// The uploads that have not ended well, of every folder.
     coming: Vec<Value>,
     /// What was typed to go to a name, and when.
@@ -77,6 +79,7 @@ impl Default for List {
             listing: Value::Null,
             failed: String::new(),
             found: None,
+            found_sort: None,
             coming: Vec::new(),
             typed: String::new(),
             typed_at: None,
@@ -162,6 +165,7 @@ impl List {
     }
 
     pub fn leave_search(&mut self) {
+        self.found_sort = None;
         if self.found.take().is_some() {
             self.selected.clear();
             self.arrange();
@@ -176,6 +180,11 @@ impl List {
 
     /// The rows that show: the folder or the matches, with the changes that
     /// are being saved, in the chosen order.
+    /// The order of what shows, if it has one of these.
+    pub fn order(&self) -> Option<(By, bool)> {
+        if self.found.is_some() { self.found_sort } else { Some(self.sort) }
+    }
+
     pub fn arrange(&mut self) {
         let at = self.rows.get(self.cursor).map(|e| text(e, "id").to_string());
         let source = self.found.as_ref().unwrap_or(&self.listing);
@@ -201,8 +210,8 @@ impl List {
                 }
             }
         }
-        if self.found.is_none() {
-            let (by, down) = self.sort;
+        // Matches come in an order of their own until a heading sorts them.
+        if let Some((by, down)) = self.order() {
             let fact = |e: &Value| {
                 let f = self.facts.get(&key(e));
                 f.and_then(|f| f[if by == By::Size { "size" } else { "mtimeMs" }].as_i64()).unwrap_or(-1)
@@ -215,7 +224,7 @@ impl List {
                 rows.reverse();
             }
             rows.sort_by_key(|e| !is_folder(e));
-            if self.ready() {
+            if self.ready() && self.found.is_none() {
                 let folder = self.folder_path();
                 let at = rows.iter().take_while(|e| is_folder(e)).count();
                 let coming = self.coming.iter().filter(|j| text(j, "dest") == folder).map(|j| {
@@ -234,8 +243,13 @@ impl List {
     }
 
     pub fn sort_by(&mut self, by: By) {
-        let (was, down) = self.sort;
-        self.sort = (by, if was == by { !down } else { by != By::Name });
+        let first = (by, by != By::Name);
+        let next = |now: (By, bool)| if now.0 == by { (by, !now.1) } else { first };
+        if self.found.is_some() {
+            self.found_sort = Some(self.found_sort.map_or(first, next));
+        } else {
+            self.sort = next(self.sort);
+        }
         self.arrange();
     }
 

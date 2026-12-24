@@ -341,7 +341,7 @@ impl TextInput {
         }
     }
 
-    fn from_shown(&self, at: usize) -> usize {
+    fn place_of(&self, at: usize) -> usize {
         if self.dots() {
             let n = at / "•".len();
             self.content
@@ -514,7 +514,7 @@ impl TextInput {
         if position.y > bounds.bottom() {
             return self.content.len();
         }
-        self.from_shown(line.closest_index_for_x(position.x - bounds.left() + self.scroll))
+        self.place_of(line.closest_index_for_x(position.x - bounds.left() + self.scroll))
     }
 
     fn select_to(&mut self, offset: usize, window: &Window, cx: &mut Context<Self>) {
@@ -771,7 +771,7 @@ impl EntityInputHandler for TextInput {
         if last_layout.text != self.shown() {
             return None;
         }
-        let utf8_index = self.from_shown(last_layout.closest_index_for_x(line_point.x + self.scroll));
+        let utf8_index = self.place_of(last_layout.closest_index_for_x(line_point.x + self.scroll));
         Some(self.offset_to_utf16(utf8_index))
     }
 }

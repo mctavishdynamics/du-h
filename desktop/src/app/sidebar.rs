@@ -48,6 +48,7 @@ impl Drive {
             })
             .child(self.tree(t, cx))
             .child(div().h(px(12.)).flex_none())
+            .child(item("nav-recent", "recent", "Recent", View::Recent, String::new(), cx))
             .child(item("nav-transfers", "transfers", "Transfers", View::Transfers, count, cx))
             .child(item("nav-trash", "trash", "Trash", View::Trash, String::new(), cx))
             .child(div().flex_1().min_h(px(12.)))

@@ -67,11 +67,20 @@ type Reply = Result<Value, String>;
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum View {
     Files,
+    /// The newest files of the whole vault, in the same list.
+    Recent,
     Transfers,
     Trash,
     Devices,
     Storage,
     Settings,
+}
+
+impl View {
+    /// It shows the list of files.
+    fn lists(self) -> bool {
+        matches!(self, View::Files | View::Recent)
+    }
 }
 
 /// What the daemon said last.
@@ -92,6 +101,7 @@ enum Setup {
     Waiting { code: String },
 }
 
+#[derive(Clone)]
 struct Fields {
     unlock: Entity<TextInput>,
     search: Entity<TextInput>,
@@ -230,6 +240,13 @@ pub struct Drive {
     rejoin: bool,
     /// Grid, order and panel as the last frame had them.
     shape: (bool, (By, bool), bool),
+    /// What the whole trash holds, in bytes.
+    trash_size: u64,
+    /// The items of the trash that are ticked.
+    trash_marked: HashSet<String>,
+    trash_shown: usize,
+    /// The search looks only below the open folder.
+    only_here: bool,
     /// How often the window changed its shape.
     moved: usize,
     #[cfg(test)]
@@ -307,8 +324,8 @@ impl Drive {
         };
         for (f, submit) in [
             (&fields.unlock, Self::unlock as fn(&mut Self, &mut Window, &mut Context<Self>)),
-            (&fields.device, |this, window, cx| this.next_field(&this.fields.device.clone(), &[this.fields.pass.clone(), this.fields.again.clone()], window, cx)),
-            (&fields.pass, |this, window, cx| this.next_field(&this.fields.pass.clone(), &[this.fields.again.clone()], window, cx)),
+            (&fields.device, |this, window, cx| { let f = this.fields.clone(); this.next_field(&[&f.pass, &f.again], window, cx) }),
+            (&fields.pass, |this, window, cx| { let f = this.fields.clone(); this.next_field(&[&f.again], window, cx) }),
             (&fields.again, |this, window, cx| this.enroll(this.setup == Setup::Create, window, cx)),
             (&fields.service, |this, _, cx| {
                 let service = this.fields.service.read(cx).text().trim().to_string();
@@ -332,7 +349,7 @@ impl Drive {
             (&fields.end, |this, window, cx| this.enter(&this.fields.end.clone(), window, cx)),
             (&fields.confirm, |this, window, cx| this.enter(&this.fields.confirm.clone(), window, cx)),
             (&fields.vault, |this, window, cx| if this.phase == Phase::NoVault {
-                this.next_field(&this.fields.vault.clone(), &[this.fields.device.clone(), this.fields.pass.clone()], window, cx)
+                { let f = this.fields.clone(); this.next_field(&[&f.device, &f.pass], window, cx) }
             } else {
                 this.name_vault(cx)
             }),
@@ -398,6 +415,10 @@ impl Drive {
             plans: Value::Null,
             unread: None,
             view: View::Files,
+            only_here: false,
+            trash_size: 0,
+            trash_marked: HashSet::new(),
+            trash_shown: trash::SHOWN,
             list,
             place: None,
             trail: Trail::default(),
@@ -578,7 +599,7 @@ impl Drive {
 
     /// What has the focus when nothing else asks for it.
     fn home(&self) -> FocusHandle {
-        if self.phase == Phase::Open && self.view == View::Files { self.list_focus.clone() } else { self.root.clone() }
+        if self.phase == Phase::Open && self.view.lists() { self.list_focus.clone() } else { self.root.clone() }
     }
 
     /// Takes pictures that went out of every cache, with their decoded form.
@@ -606,6 +627,18 @@ impl Drive {
         div().flex().flex_col().gap(px(4.)).child(div().text_color(t.text_2).child(label.to_string())).child(f.clone()).into_any_element()
     }
 
+    /// A computer that waits for its approval shows on every page of an
+    /// owner, and leads to the page that answers it.
+    fn asks_banner(&self, t: Theme, cx: &mut Context<Self>) -> Option<El> {
+        if self.pairings.is_empty() || !self.owner() || self.view == View::Devices {
+            return None;
+        }
+        let words = if self.pairings.len() == 1 { "A device asks for your approval." } else { "Several devices ask for your approval." };
+        Some(div().id("asks").role(Role::Status).aria_label(words).flex().items_center().gap(px(10.)).px(px(16.)).py(px(8.)).bg(t.pending.opacity(0.12)).border_b_1().border_color(t.border)
+            .child(icon("devices", t.pending)).child(div().flex_1().min_w(px(0.)).child(words))
+            .child(button(t, "see-devices", "Look at it", Kind::Plain, true, cx.listener(|this, _, _, cx| this.go(View::Devices, cx)))).into_any_element())
+    }
+
     fn banner(&self, t: Theme, cx: &mut Context<Self>) -> Option<El> {
         let failing = self.access.iter().find(|a| a["lastCheck"]["passed"] == false);
         let ended = self.status["sessionRefused"] == true || (!self.online && self.status["account"]["signedIn"] != true);
@@ -620,10 +653,9 @@ impl Drive {
             (t.pending, "The account session ended. Transfers wait until you sign in; the vault stays unlocked.".to_string())
         } else if !self.online {
             (t.pending, "The service is unreachable. Transfers wait and go on by themselves.".to_string())
-        } else if let Some(a) = failing {
-            (t.failure, format!("The check of {} failed. See Storage and copies.", text(a, "source")))
         } else {
-            return None;
+            let a = failing?;
+            (t.failure, format!("The check of {} failed. See Storage and copies.", text(a, "source")))
         };
         Some(div().id("banner").role(Role::Alert).aria_label(words.clone()).flex().items_center().gap(px(10.)).px(px(16.)).py(px(8.)).bg(color.opacity(0.12)).border_b_1().border_color(t.border).child(icon("warn", color)).child(div().flex_1().child(words))
             .when(!self.lock_failed.is_empty(), |d| d.child(icon_button(t, "lock-failed", "close", "Close", cx.listener(|this, _, _, cx| {
@@ -656,7 +688,7 @@ impl Render for Drive {
         self.settle_focus(window, cx);
         let body: El = if open {
             let view = match self.view {
-                View::Files => {
+                View::Files | View::Recent => {
                     let files = self.files(t, window, cx);
                     div().flex_1().min_w(px(0.)).h_full().flex().flex_col()
                         .child(self.toolbar(t, cx))
@@ -670,7 +702,7 @@ impl Render for Drive {
                 View::Settings => self.settings_page(t, cx),
             };
             div().size_full().flex().when(!self.slim(), |d| d.child(self.sidebar(t, cx)))
-                .child(div().flex_1().min_w(px(0.)).h_full().flex().flex_col().children(self.banner(t, cx)).child(view))
+                .child(div().flex_1().min_w(px(0.)).h_full().flex().flex_col().children(self.banner(t, cx)).children(self.asks_banner(t, cx)).child(view))
                 .when(self.drawer, |d| d.child(
                     div().id("drawer-room").occlude().absolute().inset_0().bg(gpui::black().opacity(0.3))
                         .on_mouse_down(gpui::MouseButton::Left, cx.listener(|this, _, _, cx| {

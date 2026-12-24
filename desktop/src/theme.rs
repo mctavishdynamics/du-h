@@ -38,7 +38,7 @@ impl Theme {
                 surface: c(0x1e1e1c),
                 sunken: c(0x121211),
                 border: c(0x34342f),
-                text: c(0xececE8),
+                text: c(0xecece8),
                 text_2: c(0xa3a39b),
                 accent: c(0x7a9bf0),
                 on_accent: c(0x121211),

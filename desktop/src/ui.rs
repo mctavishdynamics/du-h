@@ -19,6 +19,7 @@ pub fn icon_path(name: &str) -> Option<&'static str> {
         "grid" => "M2.5 2.5h4.5V7H2.5zM9 2.5h4.5V7H9zM2.5 9h4.5v4.5H2.5zM9 9h4.5v4.5H9z",
         "plus" => "M8 3v10M3 8h10",
         "trash" => "M2.5 4h11M6 4V2.5h4V4M4 4l.7 9.5h6.6L12 4M6.5 6.5V11M9.5 6.5V11",
+        "recent" => "M8 14A6 6 0 1 0 8 2a6 6 0 0 0 0 12M8 4.500V8l2.500 1.500",
         "transfers" => "M5 13V3M2.5 5.5 5 3l2.5 2.5M11 3v10M8.5 10.5 11 13l2.5-2.5",
         "devices" => "M2 3h9v7H2zM4 12.5h4M12 6h2.5v7.5H11V11",
         "settings" => "M8 10.2A2.2 2.2 0 1 0 8 5.8a2.200 2.200 0 0 0 0 4.4M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2M3.4 3.4l1.400 1.400M11.200 11.200l1.400 1.400M12.600 3.400l-1.400 1.400M4.800 11.200l-1.400 1.400",
@@ -152,6 +153,7 @@ pub fn unless(d: Stateful<gpui::Div>, enabled: bool, why: &'static str) -> State
 }
 
 /// A choice that is on or off.
+/// A box to tick with its words beside it.
 pub fn check(
     t: Theme,
     id: &'static str,
@@ -159,7 +161,19 @@ pub fn check(
     on: bool,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<gpui::Div> {
-    map::spot(div().id(id), id, label)
+    tick(t, id, label, on, on_click).child(label)
+}
+
+/// The box alone; only assistive technology reads the label.
+pub fn tick(
+    t: Theme,
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    on: bool,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<gpui::Div> {
+    let (id, label) = (id.into(), label.into());
+    map::spot(div().id(id.clone()), id, label.clone())
         .role(Role::CheckBox)
         .aria_label(label)
         .aria_toggled(if on { gpui::accesskit::Toggled::True } else { gpui::accesskit::Toggled::False })
@@ -186,7 +200,6 @@ pub fn check(
                 .border_color(if on { t.accent } else { t.text_2 })
                 .when(on, |d| d.bg(t.accent).child(icon("check", t.on_accent))),
         )
-        .child(label)
 }
 
 // -- evidence -------------------------------------------------------------------------
@@ -309,16 +322,20 @@ pub fn time(seconds: i64) -> String {
     }
 }
 
-pub fn when(seconds: i64) -> String {
+/// How long ago it was, or how soon it is.
+pub fn ago(seconds: i64) -> String {
     let d = chrono::Local::now().timestamp() - seconds;
-    let ago = match d {
+    match d {
         i64::MIN..=-60 => format!("in {} min", -d / 60),
         -59..60 => "just now".into(),
         60..3600 => format!("{} min ago", d / 60),
         3600..86400 => format!("{} h ago", d / 3600),
         _ => format!("{} ago", plural((d / 86400) as usize, "day")),
-    };
-    format!("{} ({ago})", time(seconds))
+    }
+}
+
+pub fn when(seconds: i64) -> String {
+    format!("{} ({})", time(seconds), ago(seconds))
 }
 
 pub fn plural(n: usize, one: &str) -> String {

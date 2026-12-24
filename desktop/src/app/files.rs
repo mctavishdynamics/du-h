@@ -100,7 +100,7 @@ impl Drive {
 
     /// Sorting by size or time needs those of every file.
     pub(super) fn want_all(&mut self, cx: &mut Context<Self>) {
-        if self.list.sort.0 != By::Name && self.list.found.is_none() {
+        if self.list.order().is_some_and(|o| o.0 != By::Name) {
             self.want_facts(self.list.rows.clone(), cx);
         }
     }
@@ -132,7 +132,7 @@ impl Drive {
                 for e in &rows {
                     this.list.facts.insert(key(e), v[text(e, "id")].clone());
                 }
-                if this.list.sort.0 != By::Name {
+                if this.list.order().is_some_and(|o| o.0 != By::Name) {
                     this.list.arrange();
                 }
             }
@@ -363,6 +363,7 @@ impl Drive {
     pub(super) fn toolbar(&self, t: Theme, cx: &mut Context<Self>) -> El {
         let write = self.can_add();
         let picked = self.list.picked();
+        let recent = self.view == View::Recent;
         let mut crumbs = vec![(self.title(), text(&self.vault, "root").to_string())];
         if self.list.ready() {
             crumbs.extend(self.list.listing["path"].as_array().into_iter().flatten().map(|c| (text(c, "name").into(), text(c, "id").into())));
@@ -403,7 +404,8 @@ impl Drive {
         }
         bar(t).pl(px(8.)).gap(px(4.))
             .child(self.ways(t, cx))
-            .child(path)
+            .when(recent, |d| d.child(div().flex_1().min_w(px(0.)).pl(px(5.)).child(heading("Recent", 15.))))
+            .when(!recent, |d| d.child(path))
             .when(!picked.is_empty(), |d| {
                 let label = if picked.len() == 1 { "Actions".to_string() } else { format!("{} selected", picked.len()) };
                 let spoken = format!("Actions for {}", ui::plural(picked.len(), "selected item"));
@@ -435,7 +437,10 @@ impl Drive {
                 div().p(px(12.)).flex().flex_col().gap(px(20.)).children((0..8).map(|_| div().h(px(10.)).w(px(260.)).rounded(px(4.)).bg(t.press()))).into_any_element()
             }
         } else if n == 0 {
-            if self.list.found.is_some() {
+            if self.view == View::Recent {
+                let reading = self.list.found.as_ref().is_some_and(|f| f["reading"] == true);
+                if reading { empty(t, "", "") } else { empty(t, "No files yet", "The newest files of the vault show here, from every device.") }
+            } else if self.list.found.is_some() {
                 empty(t, "No name matches", "The search looks at names in the whole vault, not inside files.")
             } else {
                 empty(t, "This folder is empty", "Drop files here, or use Upload. They are encrypted on this computer before they are sent.")
@@ -473,13 +478,22 @@ impl Drive {
             .h_full()
             .flex()
             .flex_col()
-            .when(self.list.found.is_some() || !self.search_failed.is_empty(), |d| {
+            .when(self.view == View::Recent && !self.search_failed.is_empty(), |d| {
+                d.child(bar(t).child(div().flex_1().min_w(px(0.)).truncate().text_color(t.failure).child(self.search_failed.clone()))
+                    .child(button(t, "recent-again", "Try again", Kind::Plain, true, cx.listener(|this, _, _, cx| this.load_page(cx)))))
+            })
+            .when(self.view == View::Files && (self.list.found.is_some() || !self.search_failed.is_empty()), |d| {
                 let coverage = self.list.found.as_ref().map(|f| &f["coverage"]);
                 let failed = !self.search_failed.is_empty();
                 let words = if failed { format!("The search failed: {}", self.search_failed) } else {
-                    format!("{} on this device. Clear the search to add files.", matches(n, self.list.found.as_ref().and_then(|f| f["found"].as_u64())))
+                    format!("{} on this device. Clear the search to add files.", matches(n, self.list.found.as_ref().and_then(|f| f["total"].as_u64())))
                 };
-                d.child(bar(t).child(div().id("matches").role(Role::Status).aria_label(words.clone()).flex_1().min_w(px(0.)).truncate().text_color(if failed { t.failure } else { t.text_2 }).child(words))
+                d.child(bar(t).child(map::spot(div().id("matches"), "matches", words.clone()).role(Role::Status).aria_label(words.clone()).flex_1().min_w(px(0.)).truncate().text_color(if failed { t.failure } else { t.text_2 }).child(words))
+                    .when(self.may_narrow(), |d| d.child(ui::check(t, "only-here", "Only in this folder", self.only_here, cx.listener(|this, _, _, cx| {
+                        this.only_here = !this.only_here;
+                        this.run_search(cx);
+                        cx.notify();
+                    })).flex_none()))
                     .when(coverage.is_some_and(|c| c["indexed"] != c["total"]), |d| d.child("Some items are not indexed yet"))
                     .when(failed, |d| d.child(button(t, "search-again", "Try again", Kind::Plain, true, cx.listener(|this, _, _, cx| { this.run_search(cx); cx.notify() }))))
                     .child(button(t, "clear", "Clear search", Kind::Plain, true, cx.listener(|this, _, w, cx| this.cancel(&Cancel, w, cx)))))
@@ -545,7 +559,13 @@ impl Drive {
                     .when(e["saving"] == true, |d| d.child(div().text_color(t.text_2).text_size(px(12.)).child("Saving")))
                     .when(self.list.found.is_some(), |d| {
                         let p = text(e, "path");
-                        d.child(div().truncate().text_color(t.text_2).text_size(px(12.)).child(p.strip_suffix(text(e, "name")).unwrap_or(p).to_string()))
+                        let folder = p.strip_suffix(text(e, "name")).unwrap_or(p);
+                        // A recent file also says when it came and from where.
+                        let words = match e["at"].as_i64() {
+                            Some(at) => format!("{folder}, {}{}", ui::ago(at), e["device"].as_str().map(|d| format!(" from {d}")).unwrap_or_default()),
+                            None => folder.to_string(),
+                        };
+                        d.child(div().min_w(px(0.)).flex_shrink(3.).truncate().text_color(t.text_2).text_size(px(12.)).child(words))
                     })
                     .when(e["similar"] == true, |d| d.child(div().px(px(5.)).rounded(px(4.)).border_1().border_color(t.pending).text_color(t.pending).text_size(px(11.)).child("similar names"))),
             )
@@ -731,7 +751,9 @@ impl Drive {
 
     /// How the files are sorted, for the button that changes it.
     fn sort_words(&self) -> String {
-        let (by, down) = self.list.sort;
+        let Some((by, down)) = self.list.order() else {
+            return if self.view == View::Recent { "The newest first".into() } else { "The best matches first".into() };
+        };
         format!("Sorted by {}, {}", by_words(by).to_lowercase(), match (by, down) {
             (By::Name, false) => "from A to Z", (By::Name, true) => "from Z to A",
             (By::Size, false) => "small ones first", (By::Size, true) => "large ones first",
@@ -741,8 +763,7 @@ impl Drive {
 
     /// A heading that sorts by its column.
     pub(super) fn sorter(&self, t: Theme, id: &'static str, label: &'static str, by: By, cx: &mut Context<Self>) -> El {
-        let (now, down) = self.list.sort;
-        let arrow = if now != by || self.list.found.is_some() { "" } else if down { " ↓" } else { " ↑" };
+        let arrow = match self.list.order() { Some((now, down)) if now == by => if down { " ↓" } else { " ↑" }, _ => "" };
         map::spot(div().id(id), id, format!("Sort by {label}")).role(Role::Button).aria_label(format!("Sort by {label}")).cursor_pointer().text_color(t.text_2).text_size(px(12.))
             .hover(move |s| s.text_color(t.text))
             .on_click(cx.listener(move |this, _, _, cx| this.sort_by(by, cx)))

@@ -215,7 +215,6 @@ fn the_window_unlocks_browses_and_changes_the_vault() {
     v.picture("07-tree");
     v.press("fold-0");
     v.wait_gone("folder-1");
-    let head = d.cli(&["status"]).1["head"].as_u64();
     for name in ["transfers", "trash", "storage", "devices", "settings"] {
         v.press(&format!("nav-{name}"));
         std::thread::sleep(Duration::from_millis(800));
@@ -266,6 +265,75 @@ fn the_window_unlocks_browses_and_changes_the_vault() {
             assert!(!found, "the secret is in {}", log.display());
         }
     }
+    v.press("nav-settings");
+
+    let paths = drive_daemon::paths::Paths {
+        state: home.join("state"),
+        runtime: home.join("run"),
+    };
+    let view = |view: &str, params: serde_json::Value| {
+        let ask = serde_json::json!({"op": "view", "view": view, "params": params});
+        drive_daemon::ipc::call(&paths, ask).unwrap()
+    };
+    // A move whose name is taken asks, and keeps both.
+    ok(&["upload", &s(&late), "/", "--wait"]);
+    let twin = files.join("twin");
+    fs::create_dir_all(&twin).unwrap();
+    fs::write(twin.join("late.png"), b"another").unwrap();
+    ok(&["upload", &s(&twin.join("late.png")), "/Holiday", "--wait"]);
+    v.press("root");
+    std::thread::sleep(Duration::from_secs(6));
+    v.right_press("late.png");
+    v.press("Move to a folder");
+    v.write("Holi");
+    v.keys(&["Return"]);
+    v.wait_for("both");
+    v.picture("08-taken");
+    v.press("both");
+    let lates = |path: &str| names(path).iter().filter(|n| n.starts_with("late")).count();
+    until("both in the folder", || {
+        lates("/Holiday") == 2 && lates("/") == 0
+    });
+
+    // What comes back from the trash beside its namesake gets a number.
+    ok(&["upload", &s(&late), "/", "--wait"]);
+    v.press("nav-trash");
+    v.press("restore-0");
+    v.wait_for("modal-ok");
+    v.picture("08-back");
+    v.press("modal-ok");
+    until("both at the top", || lates("/") == 2);
+    v.wait_gone("modal-ok");
+    v.press("empty-trash");
+    v.picture("08-empty-trash");
+    v.press("modal-ok");
+    v.wait_gone("purge-0");
+    until("the empty trash", || {
+        let r = view("trashList", serde_json::json!({}));
+        r["items"].as_array().is_some_and(|i| i.is_empty())
+    });
+
+    // One old version goes for good, and the current one stays.
+    let note = files.join("notes.txt");
+    ok(&["upload", &s(&note), "/", "--wait"]);
+    fs::write(&note, b"other notes\n").unwrap();
+    ok(&["upload", &s(&note), "/", "--wait"]);
+    let root = view("folder", serde_json::json!({}));
+    let entries = root["entries"].as_array().unwrap();
+    let id = entries.iter().find(|e| e["name"] == "notes.txt").unwrap()["id"].clone();
+    v.press("root");
+    v.wait_for("notes.txt");
+    v.right_press("notes.txt");
+    v.press("Version history");
+    v.press("version-purge-1");
+    v.picture("08-old-version");
+    v.press("modal-ok");
+    until("the old version gone", || {
+        let r = view("versions", serde_json::json!({ "id": id }));
+        r["versions"]
+            .as_array()
+            .is_some_and(|x| x.len() == 2 && x[0]["purged"] == false && x[1]["purged"] == true)
+    });
     v.press("nav-settings");
 
     // Another server: the vault is set aside, and comes back locked.

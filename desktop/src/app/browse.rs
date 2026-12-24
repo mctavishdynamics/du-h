@@ -73,8 +73,34 @@ impl Drive {
 
     /// Moves to a folder. The message takes it back when all came from
     /// one folder, which `from` names.
+    ///
+    /// Names that the folder has already are asked about first.
     pub(super) fn move_to(&mut self, ids: Vec<String>, from: Option<String>, to: String, cx: &mut Context<Self>) {
-        let request = Self::view_change("moveItem", json!({"ids": ids, "folder": to}));
+        let named: Vec<(String, String)> = self.list.rows.iter().filter(|e| ids.iter().any(|i| i == text(e, "id"))).map(|e| (text(e, "id").into(), text(e, "name").into())).collect();
+        let names: Vec<&String> = named.iter().map(|x| &x.1).collect();
+        self.ask(Self::view_change("preflight", json!({"id": to, "names": names})), cx, move |this, r, cx| {
+            let states = r.ok().and_then(|v| v["names"].as_array().cloned()).unwrap_or_default();
+            let taken: Vec<(String, String)> = named.into_iter().zip(states).filter(|(_, s)| matches!(text(s, "state"), "identical" | "similar" | "duplicate")).map(|x| x.0).collect();
+            if taken.is_empty() {
+                this.move_now(ids, from, to, Vec::new(), cx);
+            } else {
+                this.dialogs.show(Modal::Taken { ids, from, to, taken });
+            }
+        });
+    }
+
+    /// Moves in one revision; those in `both` go in beside their namesakes.
+    pub(super) fn move_now(&mut self, ids: Vec<String>, from: Option<String>, to: String, both: Vec<String>, cx: &mut Context<Self>) {
+        if ids.is_empty() {
+            return;
+        }
+        // A new name would not go away with the way back.
+        let from = from.filter(|_| both.is_empty());
+        let mut what = json!({"ids": ids, "folder": to});
+        if !both.is_empty() {
+            what["keepBoth"] = json!(both);
+        }
+        let request = Self::view_change("moveItem", what);
         let undo = from.map(|f| Self::view_change("moveItem", json!({"ids": ids, "folder": f})));
         let done = format!("Moved {}.", ui::plural(ids.len(), "item"));
         self.edit(Change::Hide { ids, to: Some(to) }, request, done, undo, cx);
@@ -146,9 +172,9 @@ impl Drive {
     /// The orders of the files. The present one has an arrow and turns
     /// round when it is chosen again.
     pub(super) fn open_sort(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        let (now, down) = self.list.sort;
+        let now = self.list.order();
         let items = [By::Name, By::Time, By::Size].map(|by| {
-            let arrow = if by != now { "" } else if down { " ↓" } else { " ↑" };
+            let arrow = match now { Some((now, down)) if now == by => if down { " ↓" } else { " ↑" }, _ => "" };
             (Act::Sort(by), format!("{}{arrow}", files::by_words(by)).into())
         });
         self.open_menu(at, items.to_vec(), window, cx);

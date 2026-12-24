@@ -239,7 +239,7 @@ fn the_end_of_a_download_leads_to_the_files(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("shift-down");
     drive.update(cx, |d, cx| d.download(cx));
     cx.simulate_path_prompt_response(|_| Some(vec!["/home/me/Down loads".into()]));
-    until("the start", &drive, cx, |d| d.batches.first().is_some() && asks(&fake, "download").len() == 2);
+    until("the start", &drive, cx, |d| !d.batches.is_empty() && asks(&fake, "download").len() == 2);
     jobs.lock().unwrap().push(job(1, "a.txt", "download", "complete"));
     pause(cx, 1200);
     drive.read_with(cx, |d, _| assert!(!says(d, "files are in")));
@@ -681,4 +681,173 @@ fn a_hidden_field_shows_its_text_and_the_caps_lock(cx: &mut TestAppContext) {
     // It hides again with the end of the entry.
     drive.update(cx, |d, cx| d.fields.unlock.update(cx, |f, cx| f.clear(cx)));
     drive.read_with(cx, |d, cx| assert!(!d.fields.unlock.read(cx).is_revealed()));
+}
+
+/// What the views were asked with, by the name of the view.
+fn views(fake: &Fake, view: &str) -> Vec<Value> {
+    asks(fake, "view").into_iter().filter(|r| r["view"] == view).map(|r| r["params"].clone()).collect()
+}
+
+#[gpui::test]
+fn the_newest_files_have_a_list_of_their_own(cx: &mut TestAppContext) {
+    let fake = Fake::start(|r| match text(r, "view") {
+        "recent" => {
+            let of = |n: &str| json!({"id": n, "name": n, "kind": "file", "version": n, "revision": 1, "path": format!("/dir/{n}"), "parent": "dir", "at": 1, "device": "Laptop"});
+            Ok(json!({"entries": [of("new.txt"), of("a.txt")]}))
+        }
+        "search" => Ok(json!({"total": 1340, "entries": [file("z.txt"), file("m.txt")], "coverage": {"indexed": 1, "total": 1}})),
+        _ => vault(r),
+    });
+    let (drive, cx) = fake.open(cx);
+    opened(&drive, cx);
+    press("nav-recent", cx);
+    until("the newest", &drive, cx, |d| rows(d) == ["new.txt", "a.txt"]);
+    // They keep the order in which they came until a heading sorts them.
+    press("by-name", cx);
+    drive.read_with(cx, |d, _| assert_eq!(rows(d), ["a.txt", "new.txt"]));
+    // Nothing is added there, and a new revision reads the list again.
+    drive.read_with(cx, |d, _| assert!(!d.can_add()));
+    let before = views(&fake, "recent").len();
+    drive.update(cx, |d, cx| d.load(cx));
+    until("another reading", &drive, cx, |d| views(&fake, "recent").len() > before && d.list.rows.len() == 2);
+    // The folder is as it was, and its search stays in it when asked to.
+    press("folder-0", cx);
+    until("the folder", &drive, cx, |d| rows(d) == ["inner.txt"]);
+    cx.simulate_keystrokes("ctrl-f");
+    cx.simulate_input("txt");
+    until("the matches", &drive, cx, |d| rows(d) == ["z.txt", "m.txt"]);
+    assert_eq!(spot("matches", cx).label, "The first 2 of 1340 matches on this device. Clear the search to add files.");
+    press("only-here", cx);
+    until("the narrow search", &drive, cx, |_| views(&fake, "search").iter().any(|p| p["under"] == "dir"));
+    press("by-name", cx);
+    drive.read_with(cx, |d, _| assert_eq!(rows(d), ["m.txt", "z.txt"]));
+}
+
+#[gpui::test]
+fn the_trash_empties_with_one_confirmation(cx: &mut TestAppContext) {
+    let fake = Fake::start(|r| match text(r, "view") {
+        "trashList" => Ok(json!({"size": 7000, "items": [{"id": "x", "name": "x.txt", "kind": "file", "from": "/", "at": 1, "trashed": 11, "size": 3000, "daysLeft": 9}, {"id": "y", "name": "y.txt", "kind": "file", "from": "/", "at": 1, "trashed": 12, "size": 4000, "daysLeft": 9}]})),
+        "untrashItem" if r["params"]["keepBoth"] != true => Err("a sibling named x.txt already exists".into()),
+        _ => vault(r),
+    });
+    let (drive, cx) = fake.open(cx);
+    opened(&drive, cx);
+    press("nav-trash", cx);
+    until("the trash", &drive, cx, |d| d.trash.len() == 2);
+    // A name that is taken is a question and no failure.
+    press("restore-0", cx);
+    until("the question", &drive, cx, |d| d.dialogs.is_open());
+    press("modal-ok", cx);
+    until("the return", &drive, cx, |d| !d.dialogs.is_open());
+    assert_eq!(views(&fake, "untrashItem")[1], json!({"id": "x", "keepBoth": true}));
+    press("empty-trash", cx);
+    // Enter does not delete.
+    cx.simulate_keystrokes("enter");
+    pause(cx, 50);
+    assert!(views(&fake, "purgeItem").is_empty());
+    press("modal-ok", cx);
+    until("the end", &drive, cx, |d| !d.dialogs.is_open());
+    assert_eq!(views(&fake, "purgeItem"), [json!({"ids": ["x", "y"], "trashed": [11, 12]})]);
+    until("the page again", &drive, cx, |d| d.trash.len() == 2);
+    press("purge-1", cx);
+    press("modal-ok", cx);
+    until("one more", &drive, cx, |d| !d.dialogs.is_open());
+    assert_eq!(views(&fake, "purgeItem")[1], json!({"id": "y", "trashed": 12}));
+}
+
+#[gpui::test]
+fn one_old_version_goes_alone(cx: &mut TestAppContext) {
+    let fake = Fake::start(vault);
+    let (drive, cx) = fake.open(cx);
+    opened(&drive, cx);
+    press("row-1", cx);
+    drive.update_in(cx, |d, window, cx| d.act(browse::Act::Versions, window, cx));
+    until("the versions", &drive, cx, |d| d.dialogs.is_open());
+    // The current one cannot go.
+    assert!(spots("version-purge-0", cx).is_empty());
+    press("version-purge-1", cx);
+    press("modal-ok", cx);
+    until("the end", &drive, cx, |_| views(&fake, "purgeItem").len() == 1);
+    assert_eq!(views(&fake, "purgeItem")[0], json!({"id": "a.txt", "version": "1"}));
+}
+
+#[gpui::test]
+fn a_move_asks_about_a_taken_name(cx: &mut TestAppContext) {
+    let fake = Fake::start(|r| match text(r, "view") {
+        "preflight" => Ok(json!({"names": r["params"]["names"].as_array().unwrap().iter().map(|n| json!({"name": n, "state": if n == "a.txt" { "identical" } else { "ok" }})).collect::<Vec<_>>()})),
+        _ => vault(r),
+    });
+    let (drive, cx) = fake.open(cx);
+    opened(&drive, cx);
+    let go = |cx: &mut VisualTestContext| {
+        drive.update(cx, |d, cx| d.move_to(vec!["a.txt".into(), "b.txt".into()], Some("top".into()), "dir".into(), cx));
+        until("the question", &drive, cx, |d| d.dialogs.is_open());
+    };
+    go(cx);
+    assert!(views(&fake, "moveItem").is_empty());
+    press("skip", cx);
+    until("the others", &drive, cx, |_| views(&fake, "moveItem").len() == 1);
+    assert_eq!(views(&fake, "moveItem")[0], json!({"ids": ["b.txt"], "folder": "dir"}));
+    until("the files", &drive, cx, |d| d.list.rows.len() == 3);
+    go(cx);
+    press("both", cx);
+    until("both", &drive, cx, |_| views(&fake, "moveItem").len() == 2);
+    assert_eq!(views(&fake, "moveItem")[1], json!({"ids": ["a.txt", "b.txt"], "folder": "dir", "keepBoth": ["a.txt"]}));
+}
+
+#[gpui::test]
+fn a_waiting_device_shows_on_every_page(cx: &mut TestAppContext) {
+    let fake = Fake::start(|r| match text(r, "op") {
+        "pairings" => Ok(json!({"pairings": [{"request": "r1", "platform": "linux", "capabilities": "read", "expiresAt": 1}]})),
+        _ => vault(r),
+    });
+    let (drive, cx) = fake.open(cx);
+    opened(&drive, cx);
+    until("the request", &drive, cx, |d| !d.pairings.is_empty());
+    press("see-devices", cx);
+    drive.read_with(cx, |d, _| assert!(d.view == View::Devices));
+    assert!(spots("see-devices", cx).is_empty());
+}
+
+#[gpui::test]
+fn some_items_of_the_trash_go_together(cx: &mut TestAppContext) {
+    let items: Vec<Value> = (0..250).map(|i| json!({"id": format!("i{i}"), "name": format!("n{i}"), "kind": "file", "from": "/", "at": 1, "trashed": i, "size": 1000, "daysLeft": 9})).collect();
+    let fake = Fake::start(move |r| match text(r, "view") {
+        "trashList" => Ok(json!({"size": 250_000, "items": items})),
+        _ => vault(r),
+    });
+    let (drive, cx) = fake.open(cx);
+    opened(&drive, cx);
+    press("nav-trash", cx);
+    until("the trash", &drive, cx, |d| d.trash.len() == 250);
+    // A long trash comes in parts.
+    let end = |cx: &mut VisualTestContext| {
+        cx.simulate_event(gpui::ScrollEvent { position: gpui::point(px(700.), px(400.)), delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-100_000.))), ..Default::default() });
+        cx.run_until_parked();
+    };
+    end(cx);
+    assert!(!spots("mark-99", cx).is_empty() && spots("mark-100", cx).is_empty());
+    assert_eq!(spot("trash-more", cx).label, "Show more of 250 items");
+    press("trash-more", cx);
+    end(cx);
+    assert!(!spots("mark-199", cx).is_empty() && spots("mark-200", cx).is_empty());
+    press("nav-devices", cx);
+    press("nav-trash", cx);
+    until("the trash again", &drive, cx, |d| d.trash.len() == 250);
+    cx.simulate_event(gpui::ScrollEvent { position: gpui::point(px(700.), px(400.)), delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(100_000.))), ..Default::default() });
+    drive.update(cx, |d, cx| {
+        d.trash_marked = ["i1".to_string(), "i3".to_string()].into();
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(spots("empty-trash", cx).is_empty());
+    press("mark-0", cx);
+    press("mark-3", cx);
+    press("restore-marked", cx);
+    until("the return", &drive, cx, |_| views(&fake, "untrashItem").len() == 1);
+    assert_eq!(views(&fake, "untrashItem")[0], json!({"ids": ["i0", "i1"], "keepBoth": true}));
+    press("purge-marked", cx);
+    press("modal-ok", cx);
+    until("the end", &drive, cx, |_| views(&fake, "purgeItem").len() == 1);
+    assert_eq!(views(&fake, "purgeItem")[0], json!({"ids": ["i0", "i1"], "trashed": [0, 1]}));
 }
