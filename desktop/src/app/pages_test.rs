@@ -1173,3 +1173,220 @@ fn a_removed_computer_says_so(cx: &mut TestAppContext) {
     press("denied", cx);
     drive.read_with(cx, |d, _| assert!(matches!(d.dialogs.open().unwrap().modal, Modal::Leave { to: None })));
 }
+
+/// A daemon without a vault that restores from a kit: a step for each
+/// request, as the real one does.
+fn restorer(vault: bool) -> impl Fn(&Value) -> Reply + Send + Sync {
+    let now = std::sync::Mutex::new(json!({"state": "", "import": ""}));
+    move |r| {
+        let mut s = now.lock().unwrap();
+        let holds = json!({"vault": "abcdef0123456789", "revision": 9, "at": 1, "freshness": "latest visible verified revision 9", "folders": 2, "files": 3, "versions": 5, "bytes": 5000, "trashLeft": 1});
+        match text(r, "op") {
+            "restore-recovered" if text(r, "passphrase") != "of the kit" => return Err("the kit is protected; give its passphrase".into()),
+            "restore-recovered" => {
+                *s = json!({"state": "needsBranch", "import": "", "kit": r["kit"], "sources": r["sources"]});
+            }
+            "restore-resume" if r["check"] == true => {
+                s["state"] = json!("checked");
+                for k in ["destination", "currentOnly", "includeTrash"] {
+                    if !r[k].is_null() {
+                        s[k] = r[k].clone();
+                    }
+                }
+                s["free"] = if text(&s, "destination") == "/full" { json!(100) } else { json!(900_000) };
+            }
+            "restore-resume" => {
+                s["state"] = json!("incomplete");
+                s["done"] = json!(true);
+            }
+            "restore-cancel" => s["state"] = json!("canceled"),
+            "import-recovered" => s["import"] = json!("checked"),
+            "import-resume" => s["import"] = json!("complete"),
+            "restore-status" if text(&s, "state").is_empty() => return Err("nothing was restored on this computer".into()),
+            "restore-status" => {
+                let mut v = s.clone();
+                let ended = v["done"] == true;
+                let from = r["from"].as_u64().unwrap_or(0) as usize;
+                let names: Vec<String> = if ended { (0..450).map(|n| format!("/Lost/{n}.txt")).collect() } else { Vec::new() };
+                for (k, x) in [
+                    ("holds", holds), ("files", json!(5)), ("bytes", json!(5000)), ("filesDone", json!(if ended { 4 } else { 0 })), ("bytesDone", json!(if ended { 4000 } else { 0 })),
+                    ("branches", json!([{"branch": "aaaabbbbccccdddd", "revision": 9, "at": 5, "from": 7}, {"branch": "eeeeffff00001111", "revision": 8, "at": 6, "from": 7}])),
+                    ("problems", if ended && from == 0 { json!([{"outcome": "missingObjects", "code": 20, "reason": "an object of /Lost/0.txt is in no source"}]) } else { json!([]) }),
+                    ("problemCount", json!(usize::from(ended))), ("notRestoredCount", json!(names.len())),
+                    ("notRestored", json!(names.iter().skip(from).take(200).collect::<Vec<_>>())),
+                ] {
+                    v[k] = x;
+                }
+                return Ok(v);
+            }
+            "import-status" if text(&s, "import").is_empty() => return Err("nothing was imported on this computer".into()),
+            "import-status" => return Ok(json!({"state": s["import"], "holds": holds, "versions": 5, "versionsDone": 3, "bytes": 5000, "bytesDone": 3000, "problemCount": 2, "problems": [
+                {"path": "/old.txt", "revision": 2, "current": false, "reason": "an object is missing"},
+                {"path": "/now.txt", "revision": 4, "current": true, "reason": "an object is damaged; an earlier state is the current one"}]})),
+            "status" if !vault => return Ok(json!({"vault": null, "account": {}, "restore": s["state"].as_str().filter(|x| !x.is_empty()), "import": s["import"].as_str().filter(|x| !x.is_empty())})),
+            _ => return super::tests::vault(r),
+        }
+        Ok(json!({}))
+    }
+}
+
+#[gpui::test]
+fn files_come_back_from_a_kit_without_a_vault(cx: &mut TestAppContext) {
+    let fake = Fake::start(restorer(false));
+    let (drive, cx) = fake.open(cx);
+    cx.simulate_resize(size(px(1100.), px(3000.)));
+    until("the first page", &drive, cx, |d| d.phase == Phase::NoVault);
+    press("old", cx);
+    // The kit has the keyboard, and Enter leads through the questions.
+    cx.simulate_input("/safe/kit.txt");
+    cx.simulate_keystrokes("enter");
+    cx.simulate_input("/mnt/copy");
+    cx.simulate_keystrokes("enter");
+    until("the question", &drive, cx, |_| fake.count(|r| r["op"] == "restore-recovered") == 1);
+    let asked = asks(&fake, "restore-recovered");
+    assert_eq!((&asked[0]["check"], &asked[0]["sources"]), (&json!(true), &json!([{"source": "/mnt/copy"}])));
+    until("the words", &drive, cx, |_| map::all().iter().any(|s| s.id == "old-error"));
+    assert!(spot("old-error", cx).label.contains("passphrase"));
+    press("Passphrase of the kit", cx);
+    cx.simulate_input("of the kit");
+    cx.simulate_keystrokes("enter");
+    // The history splits: the person picks the end, and only looks at it.
+    until("the ends", &drive, cx, |_| map::all().iter().any(|s| s.id == "branch-1"));
+    press("branch-1", cx);
+    until("the look", &drive, cx, |_| map::all().iter().any(|s| s.id == "restore-here"));
+    let look = asks(&fake, "restore-resume").remove(0);
+    assert_eq!((&look["branch"], &look["check"]), (&json!("eeeeffff00001111"), &json!(true)));
+    // A folder without the room is said before anything is written.
+    press("Folder to restore into", cx);
+    cx.simulate_input("/full");
+    assert_eq!(spot("restore-here", cx).label, "Look at this folder");
+    cx.simulate_keystrokes("enter");
+    until("the room", &drive, cx, |_| map::all().iter().any(|s| s.id == "old-free"));
+    assert!(spot("old-free", cx).label.contains("Choose another disk"));
+    assert!(!spots("restore-anyway", cx).is_empty());
+    press("restore-here", cx);
+    pause(cx, 300);
+    assert!(asks(&fake, "restore-resume").iter().all(|r| r["check"] == true));
+    press("Folder to restore into", cx);
+    cx.simulate_keystrokes("ctrl-a");
+    cx.simulate_input("/new");
+    cx.simulate_keystrokes("enter");
+    until("the other folder", &drive, cx, |_| map::all().iter().any(|s| s.label == "Restore here") && map::all().iter().any(|s| s.id == "old-free" && !s.label.contains("another")));
+    press("old-versions", cx);
+    until("the choice", &drive, cx, |_| asks(&fake, "restore-resume").last().is_some_and(|r| r["currentOnly"] == true));
+    pause(cx, 500);
+    press("restore-here", cx);
+    until("the end", &drive, cx, |_| map::all().iter().any(|s| s.label == "Not everything was restored"));
+    // What is missing has its name, all of it can be copied, and what was
+    // written is said too.
+    assert_eq!(spot("copy-names-0", cx).label, "/Lost/0.txt");
+    press("copy-names", cx);
+    assert_eq!(clipboard(cx).lines().count(), 450);
+    press("old-back", cx);
+    assert!(!spots("sign-in", cx).is_empty());
+}
+
+#[gpui::test]
+fn an_old_vault_names_first_what_the_new_one_lacks(cx: &mut TestAppContext) {
+    let fake = Fake::start(restorer(false));
+    let (drive, cx) = fake.open(cx);
+    cx.simulate_resize(size(px(1100.), px(3000.)));
+    until("the first page", &drive, cx, |d| d.phase == Phase::NoVault);
+    press("old", cx);
+    for (f, words) in [("Recovery kit", "/kit"), ("Storage of the vault", "/copy")] {
+        press(f, cx);
+        cx.simulate_input(words);
+    }
+    press("look", cx);
+    until("the question", &drive, cx, |_| map::all().iter().any(|s| s.id == "old-error"));
+    press("Passphrase of the kit", cx);
+    cx.simulate_input("of the kit");
+    press("look", cx);
+    until("the ends", &drive, cx, |_| map::all().iter().any(|s| s.id == "branch-0"));
+    press("branch-0", cx);
+    until("the look", &drive, cx, |_| map::all().iter().any(|s| s.id == "bring"));
+    press("bring", cx);
+    until("the import", &drive, cx, |_| map::all().iter().any(|s| s.id == "old-go"));
+    // The same kit, storage and end; the restore was given up for it.
+    let asked = asks(&fake, "import-recovered").remove(0);
+    assert_eq!((&asked["check"], &asked["branch"], &asked["passphrase"]), (&json!(true), &json!("aaaabbbbccccdddd"), &json!("of the kit")));
+    assert_eq!(asks(&fake, "restore-cancel").len(), 1);
+    drive.update(cx, |d, _| d.old.watch_import());
+    press("old-go", cx);
+    until("the end", &drive, cx, |_| map::all().iter().any(|s| s.id == "copy-now-0"));
+    let (now, before) = (spot("copy-now-0", cx), spot("copy-before-0", cx));
+    assert!(now.label.starts_with("/now.txt") && before.label.starts_with("/old.txt"));
+    assert!(now.at.origin.y < before.at.origin.y);
+}
+
+#[gpui::test]
+fn a_rule_for_earlier_versions_shows_what_goes_first(cx: &mut TestAppContext) {
+    let rule = Arc::new(std::sync::Mutex::new((json!({"keep": "all", "id": null}), false)));
+    let held = rule.clone();
+    let fake = Fake::start(move |r| {
+        let mut held = held.lock().unwrap();
+        let answer = |rule: &Value, waits: bool, n: usize| Ok(json!({"rule": rule, "waits": waits, "staysDays": 30, "versions": n, "files": 1, "bytes": 2048, "list": [{"path": "/plan.txt", "bytes": 2048, "versions": vec![1; n]}]}));
+        match text(r, "op") {
+            "version-limit" if r["keep"].is_null() => answer(&held.0, held.1, 3),
+            "version-limit" => answer(&json!({"keep": r["keep"], "n": r["n"], "id": null}), false, 2),
+            // Another version came between the look and the button.
+            "set-version-limit" => {
+                *held = (json!({"keep": r["keep"], "n": r["n"], "id": "ab"}), true);
+                answer(&held.0, true, 3)
+            }
+            "confirm-version-limit" => {
+                held.1 = false;
+                Ok(json!({"purged": 3}))
+            }
+            _ => vault(r),
+        }
+    });
+    let (drive, cx) = fake.open(cx);
+    cx.simulate_resize(size(px(1100.), px(1600.)));
+    opened(&drive, cx);
+    press("nav-settings", cx);
+    until("the rule", &drive, cx, |d| !d.limit.is_null());
+    press("version-limit", cx);
+    until("the dialog", &drive, cx, |d| d.dialogs.is_open());
+    press("keep-last", cx);
+    cx.simulate_input("0");
+    cx.simulate_keystrokes("enter");
+    drive.read_with(cx, |d, _| assert!(error(d).contains("number")));
+    cx.simulate_keystrokes("ctrl-a");
+    cx.simulate_input("5");
+    cx.simulate_keystrokes("enter");
+    until("the list", &drive, cx, |_| map::all().iter().any(|s| s.id == "gone-0"));
+    assert!(spot("gone-0", cx).label.starts_with("/plan.txt: 2 versions"));
+    // So far nothing changed, and Enter deletes nothing.
+    cx.simulate_keystrokes("enter");
+    assert!(asks(&fake, "set-version-limit").is_empty());
+    assert_eq!(spot("modal-ok", cx).label, "Delete 2 versions for good");
+    press("modal-ok", cx);
+    until("the new list", &drive, cx, |d| error(d).contains("changed meanwhile"));
+    assert!(asks(&fake, "confirm-version-limit").is_empty());
+    assert_eq!(spot("modal-ok", cx).label, "Delete 3 versions for good");
+    // Left alone, the rule waits, and the page of the storage says so.
+    cx.simulate_keystrokes("escape");
+    press("nav-storage", cx);
+    until("the notice", &drive, cx, |_| map::all().iter().any(|s| s.id == "limit-waits"));
+    press("limit-waits", cx);
+    until("the list again", &drive, cx, |d| d.dialogs.is_open());
+    press("modal-ok", cx);
+    until("the end", &drive, cx, |d| !d.dialogs.is_open());
+    assert_eq!(asks(&fake, "confirm-version-limit")[0]["id"], "ab");
+    until("no notice", &drive, cx, |_| map::all().iter().all(|s| s.id != "limit-waits"));
+}
+
+#[gpui::test]
+fn an_imported_version_has_its_first_time(cx: &mut TestAppContext) {
+    let fake = Fake::start(|r| match text(r, "view") {
+        "versions" => Ok(json!({"versions": [{"version": "a", "revision": 7, "at": 2_000_000_000, "current": true, "device": "Desk", "size": 5, "imported": {"at": 1_000_000_000, "revision": 3}}]})),
+        _ => vault(r),
+    });
+    let (drive, cx) = fake.open(cx);
+    opened(&drive, cx);
+    drive.update(cx, |d, cx| d.show_versions(&file("a.txt"), cx));
+    until("the versions", &drive, cx, |d| d.dialogs.is_open());
+    let label = spot("version-row-0", cx).label;
+    assert!(label.contains("2001") && label.contains("Imported, revision 3 there and 7 here"), "{label}");
+}

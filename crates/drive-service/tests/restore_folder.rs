@@ -161,8 +161,27 @@ fn a_restore_of_the_daemon_is_that_of_the_reader() {
             assert!(!by_reader.exists());
             assert_eq!(problems(&r), reasons);
             assert_eq!(r["branches"].as_array().unwrap().len(), 2, "{r}");
-            // With a branch both restore the same.
+            // With a branch both restore the same. A look at it comes first.
             let branch = fork(&r);
+            let look = |more: Value| {
+                let mut req = json!({"op": "restore-resume", "check": true});
+                for (k, v) in more.as_object().unwrap() {
+                    req[k] = v.clone();
+                }
+                desk.call(req).unwrap();
+                until(&desk, "checked")
+            };
+            let all = look(json!({"branch": branch}));
+            assert!(all["files"].as_u64().unwrap() > 0, "{all}");
+            assert_eq!(all["currentOnly"], false);
+            let source = all["sources"][0]["source"].as_str().unwrap();
+            assert!(source.ends_with("history-fork/store"), "{all}");
+            let now = look(json!({"currentOnly": true}));
+            assert!(now["files"].as_u64() <= all["files"].as_u64(), "{now}");
+            assert_eq!(now["currentOnly"], true);
+            let again = look(json!({"currentOnly": false}));
+            assert_eq!(again["files"], all["files"], "{again}");
+            assert!(!by_daemon.exists());
             let more = ["--branch".to_string(), branch];
             let (want, reasons, _) = program(&[case.clone(), more.to_vec()].concat(), &by_reader);
             let (code, r) = drive(&desk, "resume", &[&more[..], &["--wait".into()]].concat());

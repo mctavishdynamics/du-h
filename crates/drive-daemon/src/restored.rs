@@ -137,7 +137,11 @@ impl Restore {
     fn stop(&mut self) {
         if let Some(run) = self.run.take() {
             run.stop.store(true, Ordering::SeqCst);
-            self.done = run.amounts();
+            let now = run.amounts();
+            // One that only looked, or never began to write, counted nothing.
+            if now.1 != Amount::default() {
+                self.done = now;
+            }
         }
     }
 }
@@ -352,6 +356,8 @@ impl Daemon {
             "state": r.kept.state, "reason": r.kept.reason, "active": r.active(),
             "kit": q.place.kit.display().to_string(), "kitProtected": q.place.protected,
             "destination": q.destination.as_ref().map(|d| d.display().to_string()),
+            "sources": q.place.shown(),
+            "currentOnly": q.current_only, "includeTrash": q.include_trash,
             "free": r.free,
             "holds": r.holds, "branches": r.branches,
             "files": all.0, "filesDone": done.0, "bytes": all.1, "bytesDone": done.1,
@@ -388,7 +394,8 @@ impl Daemon {
 
     /// Goes on after a pause, a look, a question or an incomplete outcome.
     /// The request can name what was missing: a destination, a branch, other
-    /// sources or the passphrase.
+    /// sources or the passphrase. With `check` it only looks again, which is
+    /// possible until files are written.
     pub fn restore_resume(
         &self,
         req: &Value,
@@ -418,7 +425,24 @@ impl Daemon {
             q.destination = Some(d);
         }
         q.ignore_space |= req["ignoreSpace"] == true;
+        let check = req["check"] == true;
+        for (key, choice) in [
+            ("currentOnly", &mut q.current_only),
+            ("includeTrash", &mut q.include_trash),
+        ] {
+            match req[key].as_bool() {
+                Some(on) if on != *choice && q.began => {
+                    return Err("the restore began with another choice; cancel it first".into())
+                }
+                Some(on) => *choice = on,
+                None => {}
+            }
+        }
+        if check && q.began {
+            return Err("files are written already; a look is not possible any more".into());
+        }
         match &q.destination {
+            None if check => {}
             None => return Err("name the folder to restore into".into()),
             Some(d) if !q.began => may_begin(d, &q.place)?,
             Some(_) => {}
@@ -433,7 +457,7 @@ impl Daemon {
             if r.kept.state != state {
                 return Err("the restore went on meanwhile; look at its state".into());
             }
-            q.check = false;
+            q.check = check;
             q.began = r.kept.request.as_ref().is_some_and(|q| q.began);
             r.kept.request = Some(q);
             r.passphrase = given;

@@ -108,7 +108,7 @@ impl Drive {
                         this.running.remove("plan");
                         match r {
                             Ok(v) if v["preview"] != true => this.fail("this computer runs an older daemon; restart it first", cx),
-                            Ok(v) if v["expiring"].as_array().is_none_or(Vec::is_empty) && v["objects"].as_u64().unwrap_or(0) == 0 => this.say("Nothing to free.", cx),
+                            Ok(v) if v["expiring"].as_array().is_none_or(Vec::is_empty) && v["objects"].as_u64().unwrap_or(0) == 0 && v["versions"].as_u64().unwrap_or(0) == 0 => this.say("Nothing to free.", cx),
                             Ok(v) => this.dialogs.show(Modal::Cleanup(v)),
                             Err(e) => this.fail(&e, cx),
                         }
@@ -116,6 +116,10 @@ impl Drive {
                     });
                 }))).into_any_element());
             body.push(div().text_color(t.text_2).child("What you delete for good leaves the storage with a cleanup, after a waiting period. What was in the trash for 30 days goes with it.").into_any_element());
+            if self.limit["waits"] == true || self.limit.is_null() && self.plans["automatic"]["limitWaits"] == true {
+                body.push(notice(t, "A rule for earlier versions waits for you", "It deletes nothing before you looked at what would go and confirmed it.", vec![
+                    button(t, "limit-waits", "Look at it", Kind::Plain, self.online && !self.runs("limit"), cx.listener(|this, _, _, cx| this.ask_limit(cx))).into_any_element()]));
+            }
             if let Some(at) = self.plans["automatic"]["at"].as_i64() {
                 body.push(div().text_color(t.text_2).child(format!("This computer looks once a day by itself, last {}.", ui::when(at))).into_any_element());
             }

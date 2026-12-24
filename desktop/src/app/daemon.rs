@@ -110,6 +110,9 @@ impl Drive {
                         return every;
                     }
                     this.absorb(status, jobs, window, cx);
+                    if matches!(this.phase, Phase::NoVault | Phase::Locked | Phase::Open) {
+                        this.follow_old(cx);
+                    }
                     if this.phase != Phase::Open {
                         return every;
                     }
@@ -295,6 +298,8 @@ impl Drive {
         self.unpictured.clear();
         self.checked.clear();
         self.recovery = Value::Null;
+        self.limit = Value::Null;
+        self.old = Default::default();
         self.history = Value::Null;
         self.history_failed.clear();
         self.running.clear();
@@ -396,6 +401,7 @@ impl Drive {
             }
             View::Storage => {
                 self.load_evidence(cx);
+                self.load_limit(cx);
                 self.read(Reading::Plans, json!({"op": "gc-list"}), cx, |this, r, _| {
                     this.was_read(View::Storage, &r);
                     this.plans = r.unwrap_or(Value::Null);
@@ -403,6 +409,7 @@ impl Drive {
             }
             View::Settings => {
                 self.load_recovery(cx);
+                self.load_limit(cx);
                 self.ask_service(cx);
             }
             View::Recent => self.read(Reading::Search, Self::view_change("recent", json!({})), cx, |this, r, cx| {
@@ -540,6 +547,7 @@ impl Drive {
 
     fn show_page(&mut self, view: View, cx: &mut Context<Self>) {
         self.view = view;
+        self.old.open = false;
         self.drawer = false;
         self.trash_marked.clear();
         self.trash_shown = trash::SHOWN;

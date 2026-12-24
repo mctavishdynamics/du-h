@@ -3,6 +3,8 @@ from ../deployment/DeploymentProfiles import DeploymentProfiles
 from ../keys/LockAndUnlock import LockAndUnlock
 from ../keys/RecoveryKeyRotation import RecoveryKeyRotation
 from ../publication/FreshnessWitness import FreshnessWitness
+from ../recovery/RecoveredImport import RecoveredImport
+from ../recovery/RecoveredRestore import RecoveredRestore
 from ../storage/VersionLimit import VersionLimit
 from ./Surface import Surface
 
@@ -12,7 +14,11 @@ export anchor SettingsView extends Surface:
         previews and independent access.
     entry: Opened from the sidebar.
     sections:
-        vault: The name of the vault, for an owner device.
+        vault:
+            The name of the vault, for an owner device. On the desktop also the
+            @{VersionLimit}: a dialog asks for the rule, then shows what would go
+            with its count, its size and its names, and sets and confirms it with
+            one button. A look alone changes nothing.
         recovery:
             Kit status, epochs and coverage of @{RecoveryKeyRotation}, export a
             new kit, test a kit offline, renew the storage locations of a saved
@@ -22,7 +28,8 @@ export anchor SettingsView extends Surface:
             somebody is replaced in steps that each say what comes next: the new
             file is saved, opened again from there, and then covers the history,
             with the count of keys that are left. The owner can give it up until
-            the saved file was opened.
+            the saved file was opened. On the desktop every device finds here the
+            page that restores another vault from its kit, as in the first launch.
         unlock:
             The policy of @{LockAndUnlock}. A new passphrase is typed twice, after
             the present one, in its own dialog.
@@ -46,6 +53,19 @@ export anchor SettingsView extends Surface:
             the desktop also the list of keys. Identifiers and addresses can be
             copied. The freshness of @{FreshnessWitness} only when a witness is
             pinned.
+        oldVault:
+            The desktop page for an old vault, from here, from the first launch
+            and from the locked page. It asks for the kit and one or more copies
+            of the storage, and first only looks. It then says what is there, how
+            fresh it is and what the reader found out, and lets the person choose
+            an end when the history splits. From there it leads to a
+            @{RecoveredRestore} into a folder, with the free space before it
+            begins, or to a @{RecoveredImport} into a new vault. It shows the
+            progress with a pause, and at the end the outcome in the words of the
+            reader with each file that was not restored, also when others were.
+            Versions that are missing and were the current ones come first. The
+            page can be closed meanwhile, and a bar over the new vault says how
+            far the import is.
     placement:
         - The sections form one column with a heading each, in the order above.
             The standing of recovery opens the view for an owner device.

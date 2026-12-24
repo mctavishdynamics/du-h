@@ -25,12 +25,15 @@ impl Drive {
             body.push(div().text_color(t.text_2).child("The owner device keeps the recovery kit and the name of this vault.").into_any_element());
         }
         body.push(div().text_color(t.text_2).child(independent).into_any_element());
+        body.push(line(t).child(two(t, "Restore from a kit".into(), "Another vault, from its kit and its storage: into a folder, or into this vault while it is empty.".into()))
+            .child(button(t, "old", "Open", Kind::Plain, true, cx.listener(|this, _, w, cx| this.open_old(w, cx)))).into_any_element());
         if self.owner() {
             body.push(section("Vault").into_any_element());
             body.push(row().items_end()
                 .child(div().w(em(320.)).child(self.field(t, "Name of the vault", &self.fields.vault)))
                 .child(button(t, "name-vault", "Save", Kind::Plain, self.online && !self.runs("name-vault"), cx.listener(|this, _, _, cx| this.name_vault(cx))))
                 .into_any_element());
+            body.push(self.limit_line(t, cx));
             body.push(line(t).child(two(t, "Another device warns about the history".into(), "A device that saw more of the history than the service has now cannot go on by itself. Decide here which end the vault keeps.".into()))
                 .child(button(t, "lost-end", "Decide", Kind::Plain, self.online, cx.listener(|this, _, _, cx| {
                     this.fields.end.update(cx, |f, cx| f.clear(cx));

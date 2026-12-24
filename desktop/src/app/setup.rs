@@ -554,6 +554,10 @@ impl Drive {
 
     pub(super) fn gate(&mut self, t: Theme, cx: &mut Context<Self>) -> El {
         let line = |s: &str| div().text_color(t.text_2).child(s.to_string()).into_any_element();
+        if self.old.open && matches!(self.phase, Phase::NoVault | Phase::Locked) {
+            let body = self.old_body(t, cx);
+            return self.card(t, "Files from a recovery kit", body);
+        }
         match self.phase.clone() {
             Phase::Asking => state(t, if self.moving.is_some() { "Setting this computer up again." } else { "" }).size_full().into_any_element(),
             Phase::NoDaemon(why) => self.no_daemon(t, &why, cx),
@@ -600,6 +604,7 @@ impl Drive {
                             w.focus(&f, cx);
                             cx.notify();
                         })).px(em(0.))).into_any_element(),
+                        self.old_line(t, cx),
                     ], self.kept(t, cx)].into_iter().flatten().collect())
                 }
                 Setup::Waiting { code } => self.card(t, "Join your vault", vec![
@@ -681,6 +686,7 @@ impl Drive {
                 .into_any_element(),
             line("The operator of the service sees your account, addresses, times and sizes. It never sees names, content, previews or keys."),
             line("The protocol has not had its external review. Keep another copy of files you cannot replace."),
+            self.old_line(t, cx),
         ], self.kept(t, cx)].into_iter().flatten().collect())
     }
 

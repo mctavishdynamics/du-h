@@ -3,6 +3,7 @@ from ../keys/DevicePairing import DevicePairing
 from ../keys/RecoveryKit import RecoveryKit
 from ../keys/VaultCreation import VaultCreation
 from ../trust/ObservableMetadata import ObservableMetadata
+from ./SettingsView import SettingsView
 from ./Surface import Surface
 
 export anchor FirstLaunch extends Surface:
@@ -41,7 +42,9 @@ export anchor FirstLaunch extends Surface:
         - Somebody who has only the kit finds a page for that in the setup and
             where the passphrase is forgotten. It checks the chosen kit in the
             browser, names its vault and shows the exact command of the recovery
-            reader and its download. It sends nothing of the kit.
+            reader and its download. It sends nothing of the kit. On the desktop
+            that page restores the files itself or brings the vault into a new
+            one, before any sign-in, as @{SettingsView} describes.
     behaviour:
         - The owner can leave after the vault exists; the recovery marker then
             stays until the kit is verified.

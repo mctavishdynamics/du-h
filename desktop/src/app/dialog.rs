@@ -121,6 +121,7 @@ impl Drive {
             }
             Some(Modal::AddAccess) => vec![(&f.source, true)],
             Some(Modal::Passphrase) => vec![(&f.present, true), (&f.fresh, true), (&f.repeat, true)],
+            Some(Modal::VersionLimit { keep, shown: None }) if keep != "all" => vec![(&f.limit, true)],
             Some(Modal::Limits) => vec![(&f.send, false), (&f.receive, false)],
             // A passphrase for the kit is a choice, but then it is repeated.
             Some(Modal::NewKit) => vec![(&f.fresh, false), (&f.repeat, !f.fresh.read(cx).text().is_empty())],
@@ -169,6 +170,7 @@ impl Drive {
             Modal::AddAccess => self.add_source(cx),
             Modal::Passphrase => self.change_passphrase(window, cx),
             Modal::Limits => self.set_limits(cx),
+            Modal::VersionLimit { .. } => self.look_at_limit(cx),
             Modal::NewKit => self.make_kit(window, cx),
             Modal::KitPass { .. } => self.kit_with_passphrase(cx),
             _ => {}
@@ -391,7 +393,11 @@ impl Drive {
                 list.iter().enumerate().map(|(i, v)| {
                     let rev = v["revision"].as_u64().unwrap_or(0);
                     let (at, current) = (ui::when(v["at"].as_i64().unwrap_or(0)), v["current"] == true);
-                    let more = format!("Revision {rev} from {}{}", text(v, "device"),
+                    // An imported version has the time that it had in the old vault.
+                    let first = &v["imported"];
+                    let at = first["at"].as_i64().map_or(at, ui::when);
+                    let from = if first.is_null() { format!("Revision {rev}") } else { format!("Imported, revision {} there and {rev} here,", first["revision"]) };
+                    let more = format!("{from} from {}{}", text(v, "device"),
                         if v["purged"] == true { ", deleted for good".into() } else { v["size"].as_u64().map(|n| format!(", {}", ui::size(n))).unwrap_or_default() });
                     option(t, ("version-row", i), format!("{at}. {more}{}", if current { ", current" } else { "" }), on == i, focused)
                         .min_h(em(48.)).px(em(8.)).py(em(5.))
@@ -463,6 +469,13 @@ impl Drive {
                     if gone.len() > 8 {
                         body.push(dim(&format!("and {} more", gone.len() - 8)));
                     }
+                }
+                let old = what["versions"].as_u64().unwrap_or(0) as usize;
+                if old > 0 {
+                    body.push(p(format!("{} beyond your rule {} for good now too.", ui::plural(old, "earlier version"), if old == 1 { "goes" } else { "go" })));
+                }
+                if what["limitWaits"] == true {
+                    body.push(p("The rule for earlier versions waits for you and takes nothing yet. It is under Settings.".into()));
                 }
                 body.push(p(format!("The service deletes {} that only deleted files use, at every place, after a waiting period. Until it ends you can cancel the plan here. Files that you still have are not touched.", ui::plural(what["objects"].as_u64().unwrap_or(0) as usize, "stored part"))));
                 let title = format!("Free {}?", ui::size(what["bytes"].as_u64().unwrap_or(0)));
@@ -583,9 +596,13 @@ impl Drive {
             Modal::Forgot => ("The passphrase is forgotten".into(), vec![
                 p("Nobody can reset it, not the operator and not support. Your files are not lost while one of these is left:".into()),
                 p("Another device that opens the vault. Set this one aside and join again; an owner device approves it.".into()),
-                p("The recovery kit. With it the recovery reader restores every file, also without the service.".into()),
+                p("The recovery kit. With it this computer brings every file back, also without the service.".into()),
                 dim("Setting the vault aside deletes nothing, here or on the server. If you remember the passphrase, you can go back to it."),
-            ], vec![cancel("Try again", cx), button(t, "modal-ok", if busy { "Setting aside…" } else { "Set it aside and join again" }, Kind::Primary, !busy, cx.listener(|this, _, _, cx| {
+            ], vec![cancel("Try again", cx), button(t, "forgot-kit", "Use the kit", Kind::Plain, !busy, cx.listener(|this, _, w, cx| {
+                this.dialogs.dismiss();
+                this.dialog_before = None;
+                this.open_old(w, cx);
+            })).into_any_element(), button(t, "modal-ok", if busy { "Setting aside…" } else { "Set it aside and join again" }, Kind::Primary, !busy, cx.listener(|this, _, _, cx| {
                 this.rejoin = true;
                 this.switch(Value::Null, cx)
             })).into_any_element()]),
@@ -594,6 +611,7 @@ impl Drive {
                 self.field(t, "Most to receive, in MB per second", &self.fields.receive),
                 dim("An empty field is no limit."),
             ], vec![cancel("Cancel", cx), ok("Set", cx)]),
+            Modal::VersionLimit { keep, shown } => self.limit_dialog(t, keep, shown.as_ref(), busy, cx),
             Modal::Keys => ("Keys".into(), {
                 // Two columns, so that all show at once; one where there is no room.
                 let all = keys::all();

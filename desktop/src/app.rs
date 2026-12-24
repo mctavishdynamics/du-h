@@ -35,6 +35,8 @@ mod dialog;
 mod drag;
 mod files;
 mod kit;
+mod limit;
+mod old;
 mod parts;
 mod settings;
 mod saved;
@@ -129,17 +131,29 @@ struct Fields {
     confirm: Entity<TextInput>,
     kit_pass: Entity<TextInput>,
     kit_again: Entity<TextInput>,
+    /// How many earlier versions, or for how many days.
+    limit: Entity<TextInput>,
+    // The page of an old vault.
+    old_kit: Entity<TextInput>,
+    old_pass: Entity<TextInput>,
+    old_source: Entity<TextInput>,
+    old_endpoint: Entity<TextInput>,
+    old_region: Entity<TextInput>,
+    old_access: Entity<TextInput>,
+    old_secret: Entity<TextInput>,
+    old_to: Entity<TextInput>,
 }
 
 impl Fields {
     /// Every field, so that a lock leaves no text behind.
-    fn all(&self) -> [&Entity<TextInput>; 26] {
+    fn all(&self) -> [&Entity<TextInput>; 35] {
         let f = self;
         [
             &f.unlock, &f.search, &f.name, &f.code, &f.label, &f.service, &f.device, &f.pass, &f.again, &f.source,
             &f.vault, &f.send, &f.receive, &f.filter, &f.present, &f.fresh, &f.repeat, &f.kit, &f.endpoint,
             &f.region, &f.access, &f.secret, &f.end, &f.confirm,
-            &f.kit_pass, &f.kit_again,
+            &f.kit_pass, &f.kit_again, &f.limit,
+            &f.old_kit, &f.old_pass, &f.old_source, &f.old_endpoint, &f.old_region, &f.old_access, &f.old_secret, &f.old_to,
         ]
     }
 
@@ -253,6 +267,10 @@ pub struct Drive {
     /// The recovery key that is being replaced, and where its kit is.
     recovery: Value,
     new_kit: Option<PathBuf>,
+    /// The rule for earlier versions.
+    limit: Value,
+    /// An old vault that is restored or comes into this one.
+    old: old::Old,
     /// What the owner has to decide about the history.
     history: Value,
     history_failed: String,
@@ -348,6 +366,15 @@ impl Drive {
             confirm: field("Words that confirm it", "", false, cx),
             kit_pass: field("Kit passphrase", "", true, cx),
             kit_again: field("Repeat the kit passphrase", "", true, cx),
+            limit: field("How many", "", false, cx),
+            old_kit: field("Recovery kit", "The file that was saved", false, cx),
+            old_pass: field("Passphrase of the kit", "", true, cx),
+            old_source: field("Storage of the vault", "/mnt/copy", false, cx),
+            old_endpoint: field("Address of the storage", "https://s3.example.com", false, cx),
+            old_region: field("Region", "Only if the storage needs one", false, cx),
+            old_access: field("Access key", "", false, cx),
+            old_secret: field("Secret key", "", true, cx),
+            old_to: field("Folder to restore into", "", false, cx),
         };
         for (f, submit) in [
             (&fields.unlock, Self::unlock as fn(&mut Self, &mut Window, &mut Context<Self>)),
@@ -378,6 +405,15 @@ impl Drive {
             (&fields.secret, |this, window, cx| this.enter(&this.fields.secret.clone(), window, cx)),
             (&fields.end, |this, window, cx| this.enter(&this.fields.end.clone(), window, cx)),
             (&fields.confirm, |this, window, cx| this.enter(&this.fields.confirm.clone(), window, cx)),
+            (&fields.limit, |this, window, cx| this.enter(&this.fields.limit.clone(), window, cx)),
+            (&fields.old_kit, |this, window, cx| this.old_enter(&this.fields.old_kit.clone(), window, cx)),
+            (&fields.old_pass, |this, window, cx| this.old_enter(&this.fields.old_pass.clone(), window, cx)),
+            (&fields.old_source, |this, window, cx| this.old_enter(&this.fields.old_source.clone(), window, cx)),
+            (&fields.old_endpoint, |this, window, cx| this.old_enter(&this.fields.old_endpoint.clone(), window, cx)),
+            (&fields.old_region, |this, window, cx| this.old_enter(&this.fields.old_region.clone(), window, cx)),
+            (&fields.old_access, |this, window, cx| this.old_enter(&this.fields.old_access.clone(), window, cx)),
+            (&fields.old_secret, |this, window, cx| this.old_enter(&this.fields.old_secret.clone(), window, cx)),
+            (&fields.old_to, |this, window, cx| this.old_enter(&this.fields.old_to.clone(), window, cx)),
             (&fields.vault, |this, window, cx| if this.phase == Phase::NoVault {
                 { let f = this.fields.clone(); this.next_field(&[&f.device, &f.pass], window, cx) }
             } else {
@@ -406,7 +442,9 @@ impl Drive {
         })
         .detach();
         // The fields of a bucket show as soon as one is named.
-        cx.observe(&fields.source, |_, _, cx| cx.notify()).detach();
+        for f in [&fields.source, &fields.old_source, &fields.old_to] {
+            cx.observe(f, |_, _, cx| cx.notify()).detach();
+        }
         cx.observe_window_appearance(window, |_, _, cx| cx.notify()).detach();
         let here = cx.weak_entity();
         cx.on_text_scale_factor_change(move |cx| { here.update(cx, |_, cx| cx.notify()).ok(); }).detach();
@@ -483,6 +521,8 @@ impl Drive {
             jobs_seen: String::new(),
             recovery: Value::Null,
             new_kit: None,
+            limit: Value::Null,
+            old: Default::default(),
             history: Value::Null,
             history_failed: String::new(),
             join_ends: 0,
@@ -765,10 +805,14 @@ impl Render for Drive {
                 View::Trash => self.trash_page(t, cx),
                 View::Devices => self.devices_page(t, cx),
                 View::Storage => self.storage_page(t, cx),
+                View::Settings if self.old.open => {
+                    let body = self.old_body(t, cx);
+                    self.page(t, "Files from a recovery kit", vec![], body, cx)
+                }
                 View::Settings => self.settings_page(t, cx),
             };
             div().size_full().flex().when(!self.slim(), |d| d.child(self.sidebar(t, cx)))
-                .child(div().flex_1().min_w(em(0.)).h_full().flex().flex_col().children(self.banner(t, cx)).children(self.asks_banner(t, cx)).children(self.gather_bar(t, cx)).child(view))
+                .child(div().flex_1().min_w(em(0.)).h_full().flex().flex_col().children(self.banner(t, cx)).children(self.asks_banner(t, cx)).children(self.gather_bar(t, cx)).children(self.import_bar(t, cx)).child(view))
                 .when(self.drawer, |d| d.child(
                     div().id("drawer-room").occlude().absolute().inset_0().bg(gpui::black().opacity(0.3))
                         .on_mouse_down(gpui::MouseButton::Left, cx.listener(|this, _, _, cx| {
