@@ -34,6 +34,10 @@ pub(crate) struct Era {
 }
 
 impl Era {
+    pub(crate) fn is(&self, other: &Era) -> bool {
+        self.number == other.number
+    }
+
     pub(crate) fn new(number: u64, line: Arc<Line>) -> Self {
         let stop = Arc::new(AtomicBool::new(false));
         let meter = Arc::new(Interactive {

@@ -107,6 +107,11 @@ impl Paths {
     pub fn held(&self) -> PathBuf {
         self.runtime.join("locked")
     }
+    /// Is there while the vault locks with the screen. It is about this
+    /// computer and stays when a vault is set aside.
+    pub fn screen_lock(&self) -> PathBuf {
+        self.state.join("screen-lock")
+    }
     /// Readable copies for the programs that open them, until the next lock.
     pub fn opened(&self) -> PathBuf {
         self.state.join("opened")

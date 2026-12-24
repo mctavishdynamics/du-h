@@ -242,6 +242,8 @@ pub struct Daemon {
     pub(crate) imported: Mutex<drive_remote::imported::Labels>,
     /// The restore of an old vault into a folder.
     pub(crate) restore: Mutex<crate::restored::Restore>,
+    /// What tells of the screen lock; see `screen`.
+    pub(crate) screen: crate::screen::Screen,
     /// The recovery drill that runs.
     pub(crate) drill: Mutex<crate::drill::Running>,
     /// The vault is being set aside: no request changes anything now.
@@ -340,6 +342,7 @@ impl Daemon {
             imported: Mutex::default(),
             restore: Mutex::default(),
             drill: Mutex::default(),
+            screen: Default::default(),
         }))
     }
 
@@ -577,8 +580,11 @@ impl Daemon {
 
     fn unlock_with(&self, era: Era, with: Opener) -> Result<Value, String> {
         let unlocked = Unlocked::open(&self.paths.keystore(), with)?;
-        let _ = fs::remove_file(self.paths.held());
         self.admit(&era, unlocked)?;
+        // A lock since then has a mark of its own.
+        if self.era().is(&era) {
+            let _ = fs::remove_file(self.paths.held());
+        }
         {
             let mut j = self.journal.lock().expect("journal");
             for id in j.in_states(&["locked"])? {
@@ -597,6 +603,11 @@ impl Daemon {
     /// Lock evicts the keys and the decrypted catalog; work that needs
     /// them waits in the locked state. It never waits for the network.
     pub fn lock(&self) -> Result<Value, String> {
+        self.lock_as(b"")
+    }
+
+    /// The same, with a word for who asked; see `screen`.
+    pub(crate) fn lock_as(&self, by: &[u8]) -> Result<Value, String> {
         self.evict();
         self.stop_playing();
         let waiting = {
@@ -611,7 +622,7 @@ impl Daemon {
         };
         // The copies for other programs are decrypted files of this client.
         let _ = fs::remove_dir_all(self.paths.opened());
-        write_private(&self.paths.held(), b"")?;
+        write_private(&self.paths.held(), by)?;
         self.scratch_empties();
         Ok(json!({ "locked": true, "waiting": waiting }))
     }
@@ -694,6 +705,13 @@ impl Daemon {
 
     /// Unlocks with the keyring, which may ask the person to open it.
     pub fn unlock_with_keyring(&self) -> Result<Value, String> {
+        if self.behind_screen() {
+            return Err(
+                "the screen is locked, and the vault locks with it: open the screen, or type the \
+                 passphrase"
+                    .into(),
+            );
+        }
         let era = self.era();
         self.unlock_with(era, crate::keyring::opener(&self.paths.keyring(), true)?)
     }
@@ -2190,6 +2208,7 @@ impl Daemon {
             "sessionRefused": self.refused.lock().expect("refused").is_some(),
             "kept": crate::kept::list(&self.paths),
             "keyring": self.keyring_status(),
+            "screenLock": self.screen_status(),
             // The state of an import from an old vault, if there was one.
             "import": self.import_state(),
             // And of a restore into a folder.

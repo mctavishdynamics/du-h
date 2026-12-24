@@ -66,6 +66,13 @@ drive approve REQUEST --code CODE --label laptop --capabilities owner
 A computer that is not yours joins with **Only until I close this tab**. Remove it in **Devices**
 afterwards.
 
+## Lock the vault with the screen
+
+In the desktop app, turn on **Settings, Lock the vault when the screen of this computer locks**, or
+run `drive screen-lock on`. It is off at first. While the screen is locked the transfers wait. When you
+open the screen, the vault asks for the passphrase, or the keyring of your session unlocks it when you
+turned that on. A vault that you locked by hand stays locked.
+
 ## Move your files in
 
 In the browser and in the desktop app, drag files and folders into the list. For a whole disk or

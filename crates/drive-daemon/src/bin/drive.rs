@@ -173,6 +173,13 @@ enum Command {
         #[arg(value_parser = ["on", "off"])]
         state: String,
     },
+    /// Lock the vault whenever the screen of this computer locks, or stop
+    /// that. When the screen opens again, only the keyring, if you let it,
+    /// unlocks the vault by itself; see `drive keyring`.
+    ScreenLock {
+        #[arg(value_parser = ["on", "off"])]
+        state: String,
+    },
     /// Lock the device keys.
     Lock,
     /// Queue the upload of files, and of folders with all that they hold,
@@ -1073,7 +1080,10 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             let s = d.clone();
             std::thread::spawn(move || s.run_scheduler());
             let k = d.clone();
-            std::thread::spawn(move || k.follow_keyring());
+            std::thread::spawn(move || {
+                k.follow_screen();
+                k.follow_keyring()
+            });
             ipc::serve(d)?;
             Ok(ExitCode::SUCCESS)
         }
@@ -1229,6 +1239,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             tell(request)
         }
         Command::Keyring { state } => tell(json!({"op": "keyring", "on": state == "on"})),
+        Command::ScreenLock { state } => tell(json!({"op": "screen-lock", "on": state == "on"})),
         Command::Lock => tell(json!({"op": "lock"})),
         Command::Upload {
             items,

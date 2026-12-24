@@ -179,6 +179,7 @@ fn handle(daemon: &Arc<Daemon>, req: &Value, token: &str) -> Value {
             "unlock" => daemon.unlock(SecretString::from(text(req, "passphrase")?.to_string())),
             "unlock-keyring" => daemon.unlock_with_keyring(),
             "keyring" => daemon.set_keyring(req["on"] == true),
+            "screen-lock" => daemon.set_screen_lock(req["on"] == true),
             "lock" => daemon.lock(),
             "coverage" => daemon.coverage(),
             "sign-in" => daemon.sign_in(text(req, "service")?),

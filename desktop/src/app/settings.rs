@@ -71,6 +71,21 @@ impl Drive {
             } else {
                 div().text_color(t.text_2).child("This session has no keyring, so the passphrase unlocks this computer.").into_any_element()
             },
+            {
+                let (s, on) = (&self.status["screenLock"], self.status["screenLock"]["on"] == true);
+                div().flex().flex_col().gap(em(4.)).child(ui::check(t, "screen-lock", "Lock the vault when the screen of this computer locks", on, cx.listener(move |this, _, _, cx| {
+                    let done = if on { "The screen does not lock the vault any more." } else { "From now on the vault locks with the screen." };
+                    this.change("screen-lock", json!({"op": "screen-lock", "on": !on}), done, cx)
+                }))).child(if on && s["state"] == "none" {
+                    notice(t, "The vault does not lock with the screen now", "Nothing in this session tells when its screen locks. Lock the vault by hand.", vec![])
+                } else {
+                    div().text_color(t.text_2).child(if self.status["keyring"]["on"] == true {
+                        "The transfers wait meanwhile. When you open the screen, the keyring unlocks the vault again, unless you locked it by hand."
+                    } else {
+                        "The transfers wait meanwhile. After that you type the passphrase."
+                    }).into_any_element()
+                }).into_any_element()
+            },
             section("This window").into_any_element(),
             line(t).child(two(t, "Speed limits".into(), self.limit_words()))
                 .child(button(t, "limits", "Change", Kind::Plain, true, cx.listener(|this, _, _, cx| this.ask_limits(cx)))).into_any_element(),

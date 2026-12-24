@@ -890,6 +890,10 @@ fn sentence(op: &str, v: &Value) -> Option<String> {
         },
         "change-passphrase" => keyring("The unlock passphrase is changed.".into()),
         "keyring" if v["keyring"] == true => "The keyring unlocks this device from now on.".into(),
+        "screen-lock" if v["screenLock"] == true => {
+            "The vault locks with the screen from now on.".into()
+        }
+        "screen-lock" => "The vault does not lock with the screen any more.".into(),
         "keyring" => "The keyring does not unlock this device any more.".into(),
         "tree" | "restoreItemVersion" | "restore-version" => {
             format!("Done, as revision {} of the vault.", cell(&v["revision"]))
@@ -1278,6 +1282,16 @@ fn status(v: &Value) -> String {
                 );
             }
         }
+    }
+    if v["drill"]["last"]["passed"] == false {
+        say("WARNING: the last recovery drill failed: see `drive drill`.".into());
+    }
+    if v["screenLock"]["on"] == true && v["screenLock"]["state"] == "none" {
+        say(
+            "WARNING: the vault should lock with the screen, and nothing in this session tells \
+             when that locks."
+                .into(),
+        );
     }
     if v["sessionRefused"] == true {
         say("The account session ended: sign in again.".into());

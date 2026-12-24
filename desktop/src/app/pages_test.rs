@@ -1586,6 +1586,37 @@ fn a_recovery_drill_says_what_it_proved_and_why_it_failed(cx: &mut TestAppContex
 }
 
 #[gpui::test]
+fn the_screen_locks_the_vault_when_asked_and_says_when_it_cannot(cx: &mut TestAppContext) {
+    let lock = Arc::new(std::sync::Mutex::new(json!({"on": false, "state": null})));
+    let now = lock.clone();
+    let fake = Fake::start(move |r| match text(r, "op") {
+        "screen-lock" => {
+            *now.lock().unwrap() = json!({"on": r["on"], "state": "open"});
+            Ok(json!({"screenLock": r["on"]}))
+        }
+        "status" => {
+            let mut s = vault(r)?;
+            s["screenLock"] = now.lock().unwrap().clone();
+            Ok(s)
+        }
+        _ => vault(r),
+    });
+    let (drive, cx) = fake.open(cx);
+    opened(&drive, cx);
+    press("nav-settings", cx);
+    press("screen-lock", cx);
+    until("the option", &drive, cx, |d| d.status["screenLock"]["on"] == true);
+    assert_eq!(asks(&fake, "screen-lock")[0]["on"], true);
+    let warned = |cx: &mut VisualTestContext| !spots("The vault does not lock with the screen now", cx).is_empty();
+    assert!(!warned(cx));
+    lock.lock().unwrap()["state"] = json!("none");
+    until("the loss", &drive, cx, |d| d.status["screenLock"]["state"] == "none");
+    assert!(warned(cx));
+    press("screen-lock", cx);
+    until("the option", &drive, cx, |d| d.status["screenLock"]["on"] == false);
+}
+
+#[gpui::test]
 fn joining_says_once_what_nobody_could_check(cx: &mut TestAppContext) {
     let joined = Arc::new(AtomicU32::new(0));
     let now = joined.clone();

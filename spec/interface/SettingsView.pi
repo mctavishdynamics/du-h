@@ -34,7 +34,8 @@ export anchor SettingsView extends Surface:
             the saved file was opened. When another owner device replaced the
             key meanwhile, the view says which file to delete and forgets it.
         unlock:
-            The policy of @{LockAndUnlock}. A new passphrase is typed twice, after
+            The policy of @{LockAndUnlock}, on the desktop with the screen lock.
+            A new passphrase is typed twice, after
             the present one, in its own dialog.
         transfers:
             Bandwidth limit, worker count within bounds. The present limits are
