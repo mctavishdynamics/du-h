@@ -188,14 +188,14 @@ impl Daemon {
     }
 
     pub fn gc_list(&self) -> Result<Value, String> {
-        self.owner_session(|s, remote| {
+        self.reading(|s, remote| {
             let p = remote.plans(s.state.vault()).map_err(|e| e.message)?;
             Ok(json!({ "plans": p.plans, "halted": p.halted }))
         })
     }
 
     pub fn gc_cancel(&self, plan: &str) -> Result<Value, String> {
-        self.owner_session(|s, remote| {
+        self.reading(|s, remote| {
             let p = remote
                 .cancel_plan(s.state.vault(), plan)
                 .map_err(|e| e.message)?;

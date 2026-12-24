@@ -369,8 +369,7 @@ impl Daemon {
     }
 
     fn with_session<T>(&self, f: impl FnOnce(&Session) -> Result<T, String>) -> Result<T, String> {
-        let session = self.session_ref().lock().expect("session");
-        f(session.as_ref().ok_or("the device is locked")?)
+        f(&*self.last()?)
     }
 
     /// After an upload: the uploading client makes the stills when it can,
@@ -382,7 +381,7 @@ impl Daemon {
         manifest: &Digest,
         meta: &Meta,
     ) -> Result<(), String> {
-        let found = self.owner_session(|s, _| {
+        let found = self.reading(|s, _| {
             let Some((name, v)) = s.catalog.nodes.values().find_map(|n| {
                 n.versions
                     .iter()
@@ -415,7 +414,7 @@ impl Daemon {
             .map_err(|e: String| eprintln!("previews of {}: {e}", meta.name))
             .ok();
         }
-        self.owner_session(|s, remote| {
+        self.reading(|s, remote| {
             match &made {
                 Some(made) => {
                     let job_key = media_job(&v, r).key();
@@ -462,7 +461,7 @@ impl Daemon {
             return Err("this computer makes no copies: bubblewrap or FFmpeg is missing".into());
         }
         // Asked for one by one, so that the session stays free between them.
-        let videos = self.owner_session(|s, _| {
+        let videos = self.reading(|s, _| {
             if !has_caps(s, caps::READ | caps::DERIVE | caps::CONTRIBUTE) {
                 return Err("this device may not make copies in this vault".into());
             }
@@ -483,9 +482,8 @@ impl Daemon {
         })?;
         let (mut done, mut failed) = (0, 0);
         for (v, r) in &videos {
-            let job = self.owner_session(|s, remote| {
-                remote.request_derivatives(s, v, *r).map_err(|e| e.message)
-            })?;
+            let job = self
+                .reading(|s, remote| remote.request_derivatives(s, v, *r).map_err(|e| e.message))?;
             match job.state.as_str() {
                 "done" => done += 1,
                 "failed" => failed += 1,
@@ -527,7 +525,7 @@ impl Daemon {
             }
         }
         let every = self.worker.load(Ordering::Relaxed);
-        if !media_enabled() || self.session_ref().lock().expect("session").is_none() {
+        if !media_enabled() || !self.has_session() {
             return;
         }
         {
@@ -621,7 +619,7 @@ impl Daemon {
 
     /// Claims the first offered job that this device may do.
     fn take_job(&self, every: bool) -> Result<Option<Taken>, String> {
-        self.owner_session(|s, remote| {
+        self.reading(|s, remote| {
             if !has_caps(s, caps::READ | caps::DERIVE) {
                 if every {
                     eprintln!("worker: this device holds no read and derive grant");
@@ -866,10 +864,7 @@ impl Daemon {
     /// the answer and never on disk.
     pub fn preview_data(&self, path: &str, role: &str) -> Result<Value, String> {
         let (id, vault, v) = {
-            let session = self.session_ref().lock().expect("session");
-            let s = session
-                .as_ref()
-                .ok_or("the service is not reachable; try again")?;
+            let s = self.last()?;
             let id = s.resolve(path).map_err(|e| e.message)?;
             let v = s.catalog.nodes[&id]
                 .current_version()
@@ -883,8 +878,7 @@ impl Daemon {
             .device_remote()?
             .sidecars(vault, v.version_id, Some(role))
             .map_err(|e| e.message)?;
-        let session = self.session_ref().lock().expect("session");
-        let s = session.as_ref().ok_or("the device is locked")?;
+        let s = self.last()?;
         Ok(match s.best_sidecar(&records, &v, role) {
             Some((o, c)) => json!({
                 "state": "ready", "id": id.hex(), "version": v.version_id.hex(), "role": role,
@@ -903,7 +897,15 @@ impl Daemon {
         if let Some(data) = r["data"].take().as_str() {
             let bytes = drive_protocol::b64::decode(data)?;
             r["bytes"] = json!(bytes.len());
-            crate::paths::write_private(out, &bytes)?;
+            if out.exists() {
+                return Err(format!(
+                    "{} exists; nothing is written over a file",
+                    out.display()
+                ));
+            }
+            private_file(out)
+                .and_then(|mut f| f.write_all(&bytes).map_err(|e| e.to_string()))
+                .map_err(|e| format!("{}: {e}", out.display()))?;
         }
         r.as_object_mut().expect("an answer").remove("data");
         Ok(r)

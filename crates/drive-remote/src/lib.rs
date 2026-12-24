@@ -311,6 +311,16 @@ impl RemoteStore {
         self.send(method, path, &bytes)
     }
 
+    /// How often a request goes that failed like this. A change of another
+    /// device that is being published ends soon: a store that gives up early
+    /// on a bad network still waits for that.
+    fn attempts(&self, e: &Failure) -> u32 {
+        match e.code() {
+            Some("reservationBusy") => self.backoff.attempts.max(8),
+            _ => self.backoff.attempts,
+        }
+    }
+
     /// Repeats a request that is safe to repeat while it fails in a way
     /// that retrying helps.
     fn retrying<T>(
@@ -320,7 +330,7 @@ impl RemoteStore {
         let mut attempt = 0;
         loop {
             match f() {
-                Err(e) if e.retryable() && attempt + 1 < self.backoff.attempts => {
+                Err(e) if e.retryable() && attempt + 1 < self.attempts(&e) => {
                     let retry_after = match &e {
                         Failure::Problem(p) => p.retry_after,
                         Failure::Transport(_) => None,
@@ -1302,7 +1312,11 @@ impl RemoteStore {
                             }
                         }
                     }
-                    self.http.sleep(self.backoff.delay(tries, None));
+                    let retry_after = match &e {
+                        Failure::Problem(p) => p.retry_after,
+                        Failure::Transport(_) => None,
+                    };
+                    self.http.sleep(self.backoff.delay(tries, retry_after));
                     tries += 1;
                 }
                 Err(e) => return Err(e.into_error()),
@@ -1489,5 +1503,65 @@ impl RemoteStore {
                 signature: sig.to_vec(),
             },
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A service that is overloaded once, and a clock that only counts.
+    #[derive(Default)]
+    struct Busy {
+        asked: Mutex<u32>,
+        slept: Mutex<Duration>,
+    }
+
+    impl Http for Busy {
+        fn send(&self, r: &http::Request) -> std::result::Result<http::Response, String> {
+            let mut asked = self.asked.lock().unwrap();
+            *asked += 1;
+            if *asked == 1 {
+                let body = serde_json::to_vec(&wire::ProblemBody {
+                    title: "too much at once".into(),
+                    status: 503,
+                    code: "overloaded".into(),
+                    retry_after: Some(7),
+                    extra: Default::default(),
+                });
+                return Ok(http::Response {
+                    status: 503,
+                    body: body.unwrap(),
+                });
+            }
+            let receipt = wire::Receipt {
+                segment_index: 0,
+                attempt_id: String::new(),
+                object_id: Id::ZERO.hex(),
+                length: r.body.len() as u64,
+                digest: Digest::of(r.body).hex(),
+                target_id: String::new(),
+            };
+            Ok(http::Response {
+                status: 200,
+                body: serde_json::to_vec(&receipt).unwrap(),
+            })
+        }
+        fn now(&self) -> f64 {
+            0.
+        }
+        fn sleep(&self, time: Duration) {
+            *self.slept.lock().unwrap() += time;
+        }
+    }
+
+    #[test]
+    fn a_segment_waits_as_long_as_the_service_asks() {
+        let http = Arc::new(Busy::default());
+        let store = RemoteStore::with_http("http://127.0.0.1", "", http.clone());
+        store
+            .put_segment(Id::ZERO, 0, Id::ZERO, Id::ZERO, b"sealed")
+            .unwrap();
+        assert!(*http.slept.lock().unwrap() >= Duration::from_secs(7));
     }
 }

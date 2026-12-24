@@ -16,6 +16,8 @@ export anchor UploadContract:
             The @{TransferJournal} records the @{TransferJob} with its operation
             identifier, source path and identity, size, destination
             precondition, segment geometry, key references and priority. The
+            destination is recorded by its folder identifier, so that a folder
+            that is renamed or moved meanwhile still receives the file. The
             client reserves the destination and starts an @{UploadSession}.
         read:
             The client reads the source once, in order, and computes the
@@ -33,7 +35,8 @@ export anchor UploadContract:
             and checks the source through @{SourceConsistency}. Confirmed
             segments are never sent again.
         publish:
-            The client checks coverage, lengths and order, writes the
+            The client checks that the destination exists and takes the name,
+            then coverage, lengths and order, writes the
             @{VersionManifest} with the final digest and envelopes, and follows
             @{Publication}.
     staging:
@@ -48,9 +51,13 @@ export anchor UploadContract:
             retired and a new attempt gets a new object key and a fresh
             encryption operation. A late reply of the retired attempt never
             replaces a winner.
+        - When the account session ends during a transfer, the client renews it
+            and goes on. Without a new one the job waits, says that the person
+            must sign in again, and goes on by itself after the sign-in.
     cancellation:
         - Before the signature, cancel fences the session and releases its
-            reservation after outstanding writes settle.
+            reservation after outstanding writes settle. The cancel is answered
+            at once, and the service hears of it as soon as it is reachable.
         - After the signature was sent, the client first learns whether the
             commit was accepted. If it was, the version exists and the client
             offers to move it to trash; it never reports a cancellation.

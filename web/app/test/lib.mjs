@@ -53,6 +53,8 @@ export async function browser(name, prefs = {}) {
   });
   const p = (await b.pages())[0] ?? (await b.newPage());
   p.on("console", (m) => {
+    // A font that was still on its way when the page changed (NS_BINDING_ABORTED).
+    if (/downloadable font: download failed.*status=2152398850/.test(m.text())) return;
     if (m.type() === "error" || /Content-Security-Policy/i.test(m.text())) problems.push(`${name}: ${m.text()}`);
   });
   // Firefox writes this when it gives up a video that it cannot decode,

@@ -13,7 +13,10 @@ export anchor DaemonIpc:
         - Status, lock, unlock and the evidence of a vault.
         - Browse decrypted folders, search the local index and read previews.
         - Queue uploads and downloads, pause, resume, cancel, set priority and
-            bandwidth limits, pause all.
+            bandwidth limits, pause all, and take ended jobs off the list.
+        - Start an upload again whose source changed, as a new job.
+        - Download one version, open a private copy of a file with its program,
+            and check every byte of a file without keeping it.
         - Subscribe to job and state events.
         - Device, recovery and settings actions that an owner device performs.
     rules:
@@ -21,6 +24,15 @@ export anchor DaemonIpc:
             different versions agree on one or show that an update is needed.
         - The daemon answers every request from its journal state; a closed GUI
             loses nothing.
+        - The list of jobs holds every job that has not ended and the last ones
+            that ended; older ones are asked for in pages. A client that names
+            the state that it has seen gets a short answer when nothing changed.
+        - Only one daemon runs for a state folder. A second one ends before it
+            touches anything.
+        - A daemon with a broken state ends itself, so that the next one goes on
+            from the journal. It never stays without answers.
+        - The private copies of opened files are readable by the user only. They
+            are removed on lock and at the start.
         - Plaintext crosses the socket only to processes of the same user. A
             preview crosses it in memory and is never written to disk for a
             window.

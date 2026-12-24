@@ -18,6 +18,7 @@ const STAYS: &[&str] = &[
     "kept",
     "switch.json",
     "daemon.token",
+    "daemon.lock",
     "limits.json",
     "window.json",
 ];

@@ -92,7 +92,7 @@ impl Daemon {
     /// device locks or `stop_playing` is called: its streaming copy when
     /// there is one, unless the caller wants the original.
     pub fn play(self: &Arc<Self>, path: &str, original: bool) -> Result<Value, String> {
-        let (version, name, size, hint) = self.owner_session(|s, _| {
+        let (vault, version, name, size, hint) = self.reading(|s, _| {
             let id = s.resolve(path).map_err(|e| e.message)?;
             let n = &s.catalog.nodes[&id];
             let v = n
@@ -100,26 +100,14 @@ impl Daemon {
                 .cloned()
                 .ok_or("the file has no current version")?;
             let (_, hint, size) = s.version_facts(&v).map_err(|e| e.message)?;
-            Ok((v, n.name_text(), size, hint))
+            Ok((s.state.vault(), v, n.name_text(), size, hint))
         })?;
         // Without an answer about the copy the original plays.
-        let vault = self
-            .session_ref()
-            .lock()
-            .expect("session")
-            .as_ref()
-            .map(|s| s.state.vault())
-            .ok_or("the device is locked")?;
         let records = self
             .device_remote()?
             .sidecars(vault, version.version_id, Some(drive_client::media::PROXY))
             .unwrap_or_default();
-        let copy = self
-            .session_ref()
-            .lock()
-            .expect("session")
-            .as_ref()
-            .and_then(|s| s.proxy(&records, &version));
+        let copy = self.last()?.proxy(&records, &version);
         let state = match &copy {
             Some((i, _)) if !i.pieces.is_empty() => "ready",
             Some(_) => "not-needed",
@@ -149,11 +137,16 @@ impl Daemon {
         let stop = Arc::new(AtomicBool::new(false));
         let url = format!("http://127.0.0.1:{port}/{token}");
         facts["url"] = json!(url);
-        *self.player.lock().expect("player") = Some(Player {
-            token: token.clone(),
-            stop: stop.clone(),
-            url: url.clone(),
-        });
+        {
+            // In this order a lock that comes now still stops it.
+            let mut player = self.player.lock().expect("player");
+            self.last()?;
+            *player = Some(Player {
+                token: token.clone(),
+                stop: stop.clone(),
+                url: url.clone(),
+            });
+        }
         let me = self.clone();
         std::thread::spawn(move || {
             while !stop.load(Ordering::Relaxed) {
@@ -318,22 +311,14 @@ impl Daemon {
         let piece = match held {
             Some(p) => p,
             None => {
-                let vault = {
-                    let session = self.session_ref().lock().expect("session");
-                    session
-                        .as_ref()
-                        .ok_or("the device is locked")?
-                        .state
-                        .vault()
-                };
+                let vault = self.last()?.state.vault();
                 // The request runs without the session, so that playback
                 // never holds up browsing.
                 let record = self
                     .device_remote()?
                     .sidecar(vault, &index.pieces[at].0)
                     .map_err(|e| e.message)?;
-                let session = self.session_ref().lock().expect("session");
-                let s = session.as_ref().ok_or("the device is locked")?;
+                let s = self.last()?;
                 let p = Arc::new(
                     s.open_piece(&record, version, index, at)
                         .map_err(|e| e.message)?,
@@ -359,9 +344,7 @@ impl Daemon {
         offset: u64,
         len: u64,
     ) -> Result<Vec<u8>, String> {
-        let session = self.session_ref();
-        let session = session.lock().expect("session");
-        let s = session.as_ref().ok_or("the device is locked")?;
+        let s = self.last()?;
         let m = s
             .archive
             .manifest(&version.manifest_digest, &s.history, version.revision)

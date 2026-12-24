@@ -38,6 +38,8 @@ fn wait_preview(
 ) -> serde_json::Value {
     let deadline = Instant::now() + Duration::from_secs(60);
     loop {
+        // An existing file is never written over.
+        let _ = fs::remove_file(out);
         let (code, r) = d.cli(&["preview", path, "--role", role, "--out", &s(out)]);
         assert_eq!(code, 0, "{r}");
         if r["state"] == want {
@@ -194,6 +196,7 @@ fn derivatives_with_the_worker_absent_slow_present_and_revoked() {
 
     // Revoking the worker that made it: its derivatives are never shown
     // again, and a new upload still completes.
+    let _ = fs::remove_file(&poster);
     let (_, r) = owner.cli(&[
         "preview",
         "/clip.mp4",
@@ -303,6 +306,22 @@ fn the_uploading_client_makes_its_own_previews() {
     let r = wait_preview(&d, "/tall.png", "preview", &preview, "ready");
     assert_eq!(r["height"].as_u64(), Some(1600), "{r}");
     assert_eq!(r["width"].as_u64(), Some(400), "{r}");
+    // A picture that is there stays, and so does a file beside it.
+    let (mine, beside) = (w.dir.path().join("pic.jpg"), w.dir.path().join("pic.tmp"));
+    fs::write(&mine, "mine").unwrap();
+    fs::write(&beside, "beside").unwrap();
+    let (code, r) = d.cli(&[
+        "preview",
+        "/tall.png",
+        "--role",
+        "preview",
+        "--out",
+        &s(&mine),
+    ]);
+    assert_ne!(code, 0, "{r}");
+    assert!(r["error"].as_str().unwrap().contains("exists"), "{r}");
+    assert_eq!(fs::read(&mine).unwrap(), b"mine");
+    assert_eq!(fs::read(&beside).unwrap(), b"beside");
     // No plaintext and no derivative in the clear reached storage.
     let stored = every_stored_byte(&w.target);
     assert!(!contains(&stored, &fs::read(&preview).unwrap()[..64]));

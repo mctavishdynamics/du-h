@@ -13,6 +13,7 @@ use drive_archive::model::{
     caps, AuthorityChange, Bootstrap, CatalogKeyEnvelope, Continuation, Envelope, Grant, OpKind,
     Operation, RecipientKind, Revision, RevisionBody, SignedAuthority, StorageRoot, FLAG_SYSTEM,
 };
+use drive_archive::source::Source;
 use drive_archive::{crypto, names, ArchiveError, Digest, Id, FORMAT_VERSION};
 
 use crate::epochs::{self, DeviceKeys, GrantEnvelope};
@@ -284,16 +285,39 @@ impl Session {
         Self::open_after(store, state, clock, None, &mode)
     }
 
-    /// Opens as [`Session::open`] does. What the session `before` verified
-    /// and replayed is not done again; every rule is still checked.
+    /// Opens as [`Session::open`] does, on records that were read from the
+    /// store before, so that nothing decrypted waits for a network. What the
+    /// session `before` verified and replayed is not done again; every rule
+    /// is still checked.
+    pub fn open_on(
+        store: Arc<dyn Store>,
+        source: Box<dyn Source>,
+        state: DeviceState,
+        clock: Clock,
+        before: Option<&Session>,
+    ) -> Result<Self> {
+        Self::open_in(store, source, state, clock, before, &Mode::default())
+    }
+
     pub(crate) fn open_after(
         store: Arc<dyn Store>,
-        mut state: DeviceState,
+        state: DeviceState,
         clock: Clock,
         before: Option<&Session>,
         mode: &Mode,
     ) -> Result<Self> {
         let source = store.source()?;
+        Self::open_in(store, source, state, clock, before, mode)
+    }
+
+    fn open_in(
+        store: Arc<dyn Store>,
+        source: Box<dyn Source>,
+        mut state: DeviceState,
+        clock: Clock,
+        before: Option<&Session>,
+        mode: &Mode,
+    ) -> Result<Self> {
         let trust_anchor: [u8; 32] = hex::decode(&state.trust_anchor)
             .ok()
             .and_then(|b| b.try_into().ok())
@@ -397,6 +421,9 @@ impl Session {
             segment_bytes: crypto::MAX_SEGMENT_PLAINTEXT,
             window_bytes: 1024 * 1024,
         };
+        if let Some(b) = before {
+            (session.segment_bytes, session.window_bytes) = (b.segment_bytes, b.window_bytes);
+        }
         // Neither a chosen branch nor a history that stops is a head that
         // this device verified as the present one.
         if mode.at.is_none() && session.stopped.is_none() {
@@ -886,8 +913,7 @@ impl Session {
     pub fn reload(&mut self) -> Result<()> {
         // On failure the session keeps the state it had, so that a caller
         // never saves a lost state.
-        let (segment_bytes, window_bytes) = (self.segment_bytes, self.window_bytes);
-        let reopened = Session::open_after(
+        *self = Session::open_after(
             self.store.clone(),
             self.state.clone(),
             self.clock,
@@ -897,9 +923,6 @@ impl Session {
                 read_only: self.stopped.is_some(),
             },
         )?;
-        *self = reopened;
-        self.segment_bytes = segment_bytes;
-        self.window_bytes = window_bytes;
         Ok(())
     }
 
