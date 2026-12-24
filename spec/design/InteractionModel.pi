@@ -37,7 +37,7 @@ export anchor InteractionModel:
         - What leaves the first view is reached through one visible, labelled
             control, and lies at most one level below it. There is no third
             level, and no path that only hover or a shortcut reaches.
-        - A list row holds one line, and a tile its thumbnail and one line: what
+        - A list row holds one line, and a tile its thumbnail, its name and its marks: what
             identifies the item, the compact evidence strip and the few facts
             that its surface names. The details of one item, such as evidence
             times, versions and full errors, live in the PreviewPanel or the
@@ -98,6 +98,9 @@ export anchor InteractionModel:
             pixels high.
         - One tap opens an item. Each row has a visible control for its actions,
             because a finger has no secondary button and no hover.
+        - Select in the actions of an item starts a selection. Then a tap adds or
+            removes an item, a check mark shows on each selected one, and a bar
+            shows the count, the actions and Done. Back ends it.
         - The sidebar over the content closes on a tap beside it, on Escape and
             after a choice.
     standing:
@@ -116,6 +119,9 @@ export anchor InteractionModel:
         - What is under way disables only the control that started it.
         - An error shows beside the field or the button that caused it, never
             only in a message that goes away.
+        - A message about an error stays until it is closed. Others go by
+            themselves, and wait while the pointer or the focus is on them. Up to
+            three show at once, so that each keeps its Undo.
     navigation:
         - In a browser, Back and Forward move between the surfaces and folders
             that were open, and close a preview that covers the list. Leaving the

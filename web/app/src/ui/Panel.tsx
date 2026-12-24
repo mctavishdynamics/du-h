@@ -6,7 +6,8 @@ import type { CoreError } from "../core/client";
 import * as streams from "../core/streams";
 import { Dialog, evidence, Glyph, IconButton, Loaded, State, Strip } from "./parts";
 import { Picture } from "./Files";
-import { attempt, change, checked, core, download, epoch, facts, key, note, offline, say, setChecked, vault, wantFacts } from "./store";
+import { isPdf, isText, PdfView, TextView } from "./Read";
+import { attempt, change, checked, core, download, downloadItems, epoch, facts, fail, key, note, offline, say, setChecked, vault, wantFacts } from "./store";
 import { plain, size, when } from "./format";
 
 const PLAYS = /\.(mp4|m4v|mov|webm|mkv|mp3|m4a|flac|ogg|opus|wav)$/i;
@@ -72,6 +73,8 @@ export function Panel(p: {
   count: number;
   writable: boolean;
   onClose: () => void;
+  /** Shows the picture over the whole window. */
+  onView: () => void;
   onVersions: () => void;
   onRename: () => void;
   onMove: () => void;
@@ -95,16 +98,17 @@ export function Panel(p: {
     try {
       const r = await core.verify(e.id, e.version!);
       setChecked(key(e), { at: r.at, ok: r.matches });
-      say(r.matches ? `${e.name} matches the digest of its source.` : `${e.name} does not match the digest of its source.`);
+      if (r.matches) say(`${e.name} matches the digest of its source.`);
+      else fail(`${e.name} does not match the digest of its source.`);
     } catch (x) {
       // Only what the storage holds counts against the file. A lost
       // connection or a lock says nothing about it.
       if ((x as CoreError).kind === "integrity") {
         setChecked(key(e), { at: Date.now(), ok: false });
-        say(`${e.name} is damaged. ${plain(x)}.`);
+        fail(`${e.name} is damaged. ${plain(x)}.`);
       } else if ((x as CoreError).kind !== "locked") {
         note(x);
-        say(`The check could not finish: ${plain(x)}. Nothing is known against the file.`);
+        fail(`The check could not finish: ${plain(x)}. Nothing is known against the file.`);
       }
     }
     setVerifying(false);
@@ -112,7 +116,7 @@ export function Panel(p: {
   return (
     <aside class="panel" aria-label="Preview" onKeyDown={(e) => e.key === "Escape" && p.onClose()}>
       <header>
-        <h3 class="cut grow">{p.entry?.name ?? "Preview"}</h3>
+        <h3 class="grow whole" title={p.entry?.name}>{p.entry?.name ?? "Preview"}</h3>
         <Show when={p.entry?.kind === "file"}>
           <Strip flags={evidence(p.entry!)} full />
         </Show>
@@ -121,13 +125,24 @@ export function Panel(p: {
       <Show when={p.entry} fallback={<State><p>{p.count ? `${p.count} items selected.` : "Select an item to see it here."}</p></State>}>
         {(e) => (
           <div class="scroll">
-            <Show when={e().kind === "file"} fallback={<p class="dim">A folder. Press Enter to open it.</p>}>
-              <div class="show">
+            <Show when={e().kind === "file"} fallback={
+              <>
+                <p class="dim">A folder. Press Enter to open it.</p>
+                <div class="actions"><button class="btn" onClick={() => void downloadItems([e()])}>Download as ZIP</button></div>
+              </>
+            }>
+              <div class="show" classList={{ reads: isPdf(e().name) || isText(e().name) }}>
+                <Show when={!isPdf(e().name)} fallback={<PdfView entry={e()} />}>
+                <Show when={!isText(e().name)} fallback={<TextView entry={e()} />}>
                 <Show when={playing()} fallback={
                   <Show when={e().media || PLAYS.test(e().name)} fallback={<p class="dim">This kind of file has no preview.</p>}>
                     {/* The picture stays, though out of sight: it asks again. */}
                     <div class="held" hidden={!["ready", ""].includes(state())}>
-                      <Picture entry={e()} role={e().media === "video-poster" ? "poster" : "preview"} again={again()} onState={setState} />
+                      <Show when={e().media === "image-previews"} fallback={<Picture entry={e()} role="poster" again={again()} onState={setState} />}>
+                        <button class="larger" aria-label="Show the picture larger" title="Show the picture larger" onClick={p.onView}>
+                          <Picture entry={e()} role="preview" again={again()} onState={setState} />
+                        </button>
+                      </Show>
                     </div>
                     <Show when={state() === "failed" || (state() === "pending" && e().media)}>
                       <p class="dim">
@@ -139,6 +154,8 @@ export function Panel(p: {
                   </Show>
                 }>
                   <Player entry={e()} />
+                </Show>
+                </Show>
                 </Show>
               </div>
               <div class="actions">
@@ -195,6 +212,7 @@ interface Version {
 export function Versions(p: { entry: Entry; onClose: () => void }) {
   const [list, { refetch }] = createResource(epoch, async () => (await core.call("versions", { id: p.entry.id })).versions as Version[]);
   const [busy, setBusy] = createSignal("");
+  const [purge, setPurge] = createSignal<Version | null>(null);
   const restore = async (v: Version) => {
     setBusy(v.version);
     await attempt(async () => {
@@ -204,6 +222,26 @@ export function Versions(p: { entry: Entry; onClose: () => void }) {
     setBusy("");
   };
   return (
+    <Show when={!purge()} fallback={
+      <Dialog title="Delete this version for good?" alert onClose={() => setPurge(null)} footer={
+        <>
+          <button class="btn" onClick={() => setPurge(null)}>Keep it</button>
+          <button class="btn danger" disabled={!!busy()} onClick={async () => {
+            const v = purge()!;
+            setBusy(v.version);
+            await attempt(async () => {
+              await change("purgeItem", { id: p.entry.id, version: v.version });
+              say(`The version of revision ${v.revision} was deleted for good.`);
+            });
+            setBusy("");
+            setPurge(null);
+          }}>{busy() ? "Deleting…" : "Delete for good"}</button>
+        </>
+      }>
+        <p>This removes the version of {p.entry.name} from {when(purge()!.at * 1000)}{purge()!.size === null ? "" : `, ${size(purge()!.size!)}`}. The other versions stay. It cannot be undone.</p>
+        <p class="dim">The storage is freed later, by a cleanup and after a waiting period. Independent backups keep their copies until their own time ends, and copies that someone already downloaded stay.</p>
+      </Dialog>
+    }>
     <Dialog title={`Versions of ${p.entry.name}`} onClose={p.onClose} wide footer={<button class="btn" onClick={p.onClose}>Close</button>}>
       <Loaded of={list} retry={() => void refetch()}>
         <ul class="table">
@@ -222,6 +260,9 @@ export function Versions(p: { entry: Entry; onClose: () => void }) {
                   <Show when={!v.current && vault()?.contribute}>
                     <button class="btn" disabled={!!busy() || offline()} onClick={() => void restore(v)}>{busy() === v.version ? "Restoring" : "Make current"}</button>
                   </Show>
+                  <Show when={!v.current && vault()?.owner}>
+                    <button class="btn danger" disabled={!!busy() || offline()} aria-label={`Delete the version of revision ${v.revision} for good`} onClick={() => setPurge(v)}>Delete</button>
+                  </Show>
                 </Show>
               </li>
             )}
@@ -231,5 +272,6 @@ export function Versions(p: { entry: Entry; onClose: () => void }) {
         <p class="small dim">Making an older version current adds a revision. No version is lost.</p>
       </Loaded>
     </Dialog>
+    </Show>
   );
 }

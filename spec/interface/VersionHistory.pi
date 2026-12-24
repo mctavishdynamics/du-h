@@ -14,6 +14,8 @@ export anchor VersionHistory extends Surface:
         - Restore makes the version current through a new revision; the text
             says that history is kept.
         - Download a version to a chosen destination, also the current one.
+        - Delete one old version for good, on an owner device, with the size that
+            it frees and the words of a purge. The current version cannot go.
     states:
         empty: Only the current version exists.
         partial: Older versions purged show as deleted for good.

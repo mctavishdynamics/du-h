@@ -14,13 +14,16 @@ An unlocked vault is open.
 
 ## Layout
 
-- A sidebar with vaults, the folder tree, transfers and trash at the top, and storage, devices, settings and lock at its foot, which an owner opens rarely; a recovery marker sits on a vault until its kit is verified.
+- A sidebar with vaults, the folder tree, recent files, transfers and trash at the top, and storage, devices, settings and lock at its foot, which an owner opens rarely; a recovery marker sits on a vault until its kit is verified.
 - Back and Forward lead through folders, searches and surfaces to the row that was selected, with buttons before the path, Alt with an arrow key and the side buttons of the mouse. A lock clears the way.
 - The path always shows the vault and the open folder; what is between them folds into a menu when it is long.
-- A top bar with breadcrumbs, then upload, new folder and search. The view toggle and the filter, used less often, sit at its right end as quieter icon buttons with labels for assistive technology and tooltips.
+- A top bar with breadcrumbs, then upload, new folder and search. The view toggle, used less often, sits at its right end as a quieter icon button with a label for assistive technology and a tooltip.
 - The content area in grid or list; the [PreviewPanel](./PreviewPanel.md#preview-panel) opens at the side.
-- The columns of the list sort by name, size and modified time, up or down. Folders come first. A small picture takes the same place as an icon, so that names start on one line.
-- The list shows name, evidence strip, size, modified time and transfer state. The grid shows thumbnails with the name and a compact evidence strip below.
+- The columns of the list sort by name, size and modified time, up or down. Folders come first. The client remembers the order, and while the vault is open the scroll position and the focused item of each folder. A small picture takes the same place as an icon, so that names start on one line.
+- The list shows name, evidence strip, size, modified time and transfer state. The grid shows thumbnails with the name below, and the compact evidence strip on a line of its own under the name.
+- A long name is cut in its middle, so that its end and its extension show; its whole text is in a tooltip and in the preview panel.
+- The open folder has its whole name in the breadcrumbs, then its parent. The folders between the top and the parent are in a menu; a narrow window shows the menu and the open folder only.
+- Widths follow the text size. When a name would have less than 12 times the text size, the modified time leaves the list.
 
 ## Behaviour
 
@@ -30,6 +33,9 @@ An unlocked vault is open.
 - so: they are not one folder.
 - An action reaches only selected items that are in view. Another query or folder clears the selection.
 - A moved item goes back with Undo in the message when all came from one folder.
+- The folders of a drop are made in one signed revision.
+- A file on its way shows in its folder from the start, dimmed, with its state or reason and how much has arrived. It cannot be selected.
+- A folder, or more than one item, downloads as one ZIP file without compression, with its empty folders and times. Every file is compared with its whole-file digest while the archive is sent, and one that differs breaks the download off.
 - Dragging items onto a folder moves them as [CatalogMutation](../catalog/CatalogMutation.md#catalog-mutation) describes; a move to another scope or storage placement asks for confirmation.
 - Name collisions open the [CollisionDialog](./CollisionDialog.md#collision-dialog).
 - Rename edits the name in place; invalid names explain the rule.

@@ -28,7 +28,7 @@ fn run(script: &str, relayed: bool) {
         "{url}".into()
     };
     let web = format!(
-        "[web]\nroot = \"{}\"\npublic_url = \"{page}\"\nclient_id = \"drive-web\"\nclient_secret = \"web secret\"\n",
+        "pairing_seconds = 120\n\n[web]\nroot = \"{}\"\npublic_url = \"{page}\"\nclient_id = \"drive-web\"\nclient_secret = \"web secret\"\n",
         dist.canonicalize().unwrap().display()
     );
     let Some(w) = World::configured("", &format!("\n{web}")) else {
@@ -78,4 +78,29 @@ fn what_an_earlier_version_kept_still_works() {
 #[test]
 fn many_small_files_leave_the_page_free() {
     run("many.mjs", false);
+}
+
+#[test]
+fn the_file_view_shows_names_places_and_what_files_say() {
+    run("browse.mjs", false);
+}
+
+#[test]
+fn many_items_change_together_and_the_storage_is_freed() {
+    run("change.mjs", false);
+}
+
+#[test]
+fn a_finger_selects_several_items() {
+    run("touch.mjs", false);
+}
+
+#[test]
+fn a_folder_downloads_as_one_checked_archive() {
+    run("take.mjs", false);
+}
+
+#[test]
+fn an_open_vault_outlives_its_session_and_locks_when_left() {
+    run("session.mjs", true);
 }

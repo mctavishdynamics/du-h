@@ -16,6 +16,8 @@ export anchor DevicesView extends Surface:
         - Pending pairing requests with their fingerprint.
         - While the vault has only one owner device, that fact as the standing of
             the surface, with the way to a second one. The sidebar says it too.
+        - On an owner device every surface says that a request waits, in the
+            sidebar and in a banner that leads here.
     actions:
         - Approve or reject a pairing; lock this device, sign out, remove a
             device or worker with the effects of @{Revocation} stated first.

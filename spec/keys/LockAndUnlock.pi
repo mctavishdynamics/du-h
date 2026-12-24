@@ -63,6 +63,11 @@ export anchor LockAndUnlock:
             it. So every client shows a lasting notice while a vault has one
             owner device, a stronger one when that is a browser, which leads to
             the pairing of a second.
+        - A browser locks by itself after a time without input: 15 minutes, 1
+            hour, 8 hours or never, chosen for that browser, 1 hour at first. It
+            waits for transfers that run and locks when they end.
+        - When the account session ends, the vault stays open. The person signs in
+            again in a new tab, and the open page goes on with its transfers.
     lockEffects:
         - Lock and status answer at once, also while the service is away or
             slow. A request that runs at that moment ends, and what it still

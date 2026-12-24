@@ -18,6 +18,14 @@ One item is selected and the panel is open.
 - The full evidence strip in its header, beside the name.
 - Each evidence flag with its time, replica and covered revision.
 - Size, modified time, current version and number of retained versions, and any transfer in progress with its reason.
+- The first MiB of a text file, as plain text and never as a page. It says when it shows only the beginning, and when a file with the name of a text is none.
+- The pages of a PDF, drawn by a reader that comes with the client and opens the verified parts as it needs them. It runs no script of the document, follows no link and loads nothing from elsewhere.
+- The whole name, on as many lines as it needs, up to eight.
+
+## Viewer
+
+- A click on the picture, or Space while the panel is open, shows it over the whole window. The arrow keys and two buttons go to the previous and the next picture of the list; Escape and Back close it.
+- It shows the large preview, never the original, and loads the neighbours ahead.
 
 ## Actions
 
