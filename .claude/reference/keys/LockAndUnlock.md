@@ -8,6 +8,8 @@ How a device keeps its private keys protected, unlocks them, and what a lock rem
 
 - Private keys of [KeyRoles](./KeyRoles.md#key-roles) are kept in a file sealed for a random key, and that key is sealed in the same file with a key derived from a local unlock passphrase. The slow derivation runs only at the creation, at an unlock and at a change of the passphrase. The passphrase always unlocks.
 - The owner can change the unlock passphrase after typing the present one. The change makes a new random key, so that an older copy of the file with the former passphrase does not open the new one.
+- Nobody can replace a forgotten unlock passphrase. The locked window says so, names the two ways on, another device or the recovery kit, and offers to set the vault aside and join again, with nothing deleted.
+- A passphrase shows while it is typed only after the person asked for it, until the field is left or used. A field for one says when Caps Lock is on.
 - The file is written only when something in it changed. Reading the vault or asking for the status never writes it.
 - The platform keystore can unlock instead of the person. On Linux this is the Secret Service of the desktop session. It holds a random key, and a second file holds the key of the first file sealed for that key. Neither the files nor the keystore entry open the keys alone, and the passphrase itself is kept nowhere.
 - The owner turns this on or off at any time while the device is unlocked. The setup in the window offers it, turned on, when the session has a keystore. A command line turns it on only when asked.

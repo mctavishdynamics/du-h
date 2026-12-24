@@ -43,7 +43,7 @@ impl Computer {
             (
                 "xdg-open",
                 format!(
-                    "echo \"$1\" >> {}/opened; exec curl -sfL -o /dev/null \"$1\"",
+                    "echo \"$1\" >> {0}/opened; case \"$1\" in /*) cp \"$1\" {0}/shown;; *) exec curl -sfL -o /dev/null \"$1\";; esac",
                     home.display()
                 ),
             ),
@@ -119,10 +119,10 @@ impl Computer {
             self.cli(&["status"])["account"]["signedIn"] == true
         });
         std::thread::sleep(Duration::from_millis(1500));
-        // Past the button and the name, which is filled in already.
-        v.keys(&["Tab", "Tab", "Tab"]);
+        // The names are filled in already.
+        v.press("Unlock passphrase");
         v.write(passphrase);
-        v.keys(&["Tab"]);
+        v.keys(&["Return"]);
         v.write(passphrase);
         v.picture("22-form");
         v.keys(&["Return"]);
@@ -186,13 +186,15 @@ fn a_new_computer_sets_up_and_moves_files_through_the_window() {
     a.v.keys(&["Escape"]);
     std::thread::sleep(Duration::from_millis(500));
     a.v.picture("24-empty");
+    // The vault has the name that the form suggested.
+    a.v.wait_for("My files");
 
     // Two files through the dialog, then a folder.
     let files = dir("files");
     let one = put(files.join("letter ä.txt"), "a letter");
     let two = put(files.join("list.txt"), "a list");
     portal.pick(&[&one, &two]);
-    a.v.click(846, 42);
+    a.v.press("upload");
     a.v.keys(&["Return"]);
     let q = portal.asked(&mut seen);
     assert!(q.multiple && !q.folders && !q.save);
@@ -226,16 +228,80 @@ fn a_new_computer_sets_up_and_moves_files_through_the_window() {
     // The folder comes back through the dialog.
     let inbox = dir("in");
     portal.pick(&[&inbox]);
-    a.v.click(600, 400);
+    a.v.press("row-0");
     a.v.keys(&["Home"]);
     std::thread::sleep(Duration::from_millis(500));
     a.v.picture("26-picked");
-    a.v.keys(&["shift+F10", "Down", "Return"]);
+    a.v.keys(&["shift+F10"]);
+    a.v.press("Download");
     let q = portal.asked(&mut seen);
     assert!(q.folders);
     until("the download", || {
         fs::read(inbox.join("Trip/Day 1/plan.txt")).is_ok_and(|b| b == b"walk")
     });
+    // The message leads there, and the file manager is told which file.
+    a.v.press("toast-show");
+    until("the file manager", || !portal.shown().is_empty());
+    let shown = portal.shown().remove(0);
+    assert!(
+        shown.ends_with("/Trip/Day%201/plan.txt") || shown.ends_with("/in/plan.txt"),
+        "{shown}"
+    );
+
+    // A double click opens a copy that nobody can take for the file, and
+    // the lock removes it.
+    a.v.press_twice("letter ä.txt");
+    until("the copy", || {
+        fs::read(a.home.join("shown")).is_ok_and(|b| b == b"a letter")
+    });
+    let copy = fs::read_to_string(a.home.join("opened")).unwrap();
+    let copy = PathBuf::from(copy.lines().last().unwrap());
+    assert!(copy.exists() && copy.ends_with("letter ä.txt"));
+
+    // A new passphrase: the old one opens nothing any more.
+    a.v.press("nav-settings");
+    a.v.press("passphrase");
+    for words in [
+        "first passphrase",
+        "a later passphrase",
+        "a later passphrase",
+    ] {
+        a.v.write(words);
+        a.v.keys(&["Return"]);
+    }
+    a.v.wait_gone("modal-ok");
+    let locked = || a.cli(&["status"])["locked"] == true;
+    a.v.keys(&["ctrl+l"]);
+    until("the lock", locked);
+    assert!(!copy.exists(), "a decrypted copy outlived the lock");
+    a.v.wait_for("Unlock passphrase");
+    a.v.write("first passphrase");
+    a.v.keys(&["Return"]);
+    std::thread::sleep(Duration::from_secs(3));
+    assert!(locked());
+    a.v.keys(&["ctrl+a"]);
+    a.v.write("a later passphrase");
+    a.v.keys(&["Return"]);
+    until("the unlock", || !locked());
+    a.v.wait_for("row-0");
+
+    // The daemon that the button started leads a session of its own, so
+    // nothing that ends the window or its group reaches it.
+    let pid = fs::read_to_string(a.home.join("pid")).unwrap();
+    let stat = fs::read_to_string(format!("/proc/{}/stat", pid.trim())).unwrap();
+    let after = stat.rsplit_once(") ").unwrap().1;
+    let ids: Vec<&str> = after.split(' ').skip(2).take(2).collect();
+    assert_eq!(ids, [pid.trim(); 2], "group and session of the daemon");
+
+    // A second start brings this window forward and ends.
+    let again = Command::new(&bin)
+        .env("DISPLAY", &a.v.display)
+        .env("DRIVE_HOME", &a.home)
+        .env("VK_ICD_FILENAMES", "/usr/share/vulkan/icd.d/lvp_icd.json")
+        .env_remove("WAYLAND_DISPLAY")
+        .status()
+        .unwrap();
+    assert!(again.success());
 
     // A second computer joins with its code, typed on the first.
     let b = Computer::new(&w, "second", &bin, &tool, &bus);
@@ -245,26 +311,53 @@ fn a_new_computer_sets_up_and_moves_files_through_the_window() {
             .as_array()
             .is_some_and(|p| p.len() == 1)
     });
-    until("the code", || b.cli(&["status"])["pairingCode"].is_string());
-    std::thread::sleep(Duration::from_secs(1));
+    // Cancel takes the request back, so that nobody approves it later.
+    b.v.press("back");
+    until("no request", || {
+        a.cli(&["pairings"])["pairings"]
+            .as_array()
+            .is_some_and(|p| p.is_empty())
+    });
+    b.v.press("Join an existing vault");
+    b.v.picture("26-again");
+    b.v.press("Unlock passphrase");
+    b.v.write("second passphrase");
+    b.v.keys(&["Return"]);
+    b.v.write("second passphrase");
+    b.v.keys(&["Return"]);
+    until("the second request", || {
+        a.cli(&["pairings"])["pairings"]
+            .as_array()
+            .is_some_and(|p| p.len() == 1)
+    });
+    // The state leaves the code out while the daemon asks the service.
+    let mut code = String::new();
+    until("the code", || {
+        code = b.cli(&["status"])["pairingCode"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        !code.is_empty()
+    });
+    b.v.wait_for("copy-code");
     b.v.picture("27-code");
-    let code = b.cli(&["status"])["pairingCode"]
-        .as_str()
-        .unwrap()
-        .to_string();
-    a.v.click(100, 699);
-    std::thread::sleep(Duration::from_secs(1));
+    a.v.press("nav-devices");
+    a.v.wait_for("approve-0");
     a.v.picture("28-asks");
-    a.v.click(1038, 138);
+    a.v.press("approve-0");
     a.v.write(&code);
     a.v.keys(&["Tab"]);
     a.v.write("second computer");
     a.v.picture("29-typed");
-    a.v.keys(&["Tab", "Tab", "Return"]);
+    a.v.keys(&["Return"]);
     until("the second computer", || {
         b.cli(&["status"])["head"].is_number()
     });
     until("its files", || b.names("/Trip/Day 1") == ["plan.txt"]);
     std::thread::sleep(Duration::from_secs(2));
     b.v.picture("30-joined");
+
+    // The daemon that the button started outlives the group of the window.
+    a.v.end_group();
+    assert!(a.cli(&["status"])["head"].is_number());
 }

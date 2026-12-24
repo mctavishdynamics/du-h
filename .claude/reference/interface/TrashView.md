@@ -21,6 +21,7 @@ Opened from the sidebar.
 
 - Restore, and delete for good, which purges, with explicit confirmation. A purge takes the item only as the confirmation showed it. When it was restored meanwhile, also on another device, nothing is purged and the view says so.
 - Both for several selected items, and Empty trash, each as one signed revision with one confirmation that says count and size.
+- A cleanup that the owner starts first lists what it purges and how much storage it frees, and changes nothing before the confirmation.
 - The command line purges what is in the trash. An item in use needs a flag of its own, and the answer names what was purged.
 
 ## States

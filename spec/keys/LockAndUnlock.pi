@@ -14,6 +14,13 @@ export anchor LockAndUnlock:
         - The owner can change the unlock passphrase after typing the present
             one. The change makes a new random key, so that an older copy of the
             file with the former passphrase does not open the new one.
+        - Nobody can replace a forgotten unlock passphrase. The locked window
+            says so, names the two ways on, another device or the recovery kit,
+            and offers to set the vault aside and join again, with nothing
+            deleted.
+        - A passphrase shows while it is typed only after the person asked for
+            it, until the field is left or used. A field for one says when Caps
+            Lock is on.
         - The file is written only when something in it changed. Reading the
             vault or asking for the status never writes it.
         - The platform keystore can unlock instead of the person. On Linux this

@@ -13,13 +13,13 @@ use super::*;
 type Answer = dyn Fn(&Value) -> Reply + Send + Sync;
 
 /// A daemon in a folder of its own, and what it was asked.
-struct Fake {
-    paths: Paths,
-    asked: Arc<Mutex<Vec<Value>>>,
+pub(super) struct Fake {
+    pub paths: Paths,
+    pub asked: Arc<Mutex<Vec<Value>>>,
 }
 
 impl Fake {
-    fn start(answer: impl Fn(&Value) -> Reply + Send + Sync + 'static) -> Self {
+    pub fn start(answer: impl Fn(&Value) -> Reply + Send + Sync + 'static) -> Self {
         static NEXT: AtomicU32 = AtomicU32::new(0);
         let home = std::env::temp_dir().join(format!("drive-window-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::SeqCst)));
         let paths = Paths { state: home.join("state"), runtime: home.join("run") };
@@ -42,7 +42,7 @@ impl Fake {
                             v["ok"] = json!(true);
                             v
                         }
-                        Err(e) => json!({"ok": false, "error": e}),
+                        Err(e) => json!({"ok": false, "code": if e.contains("kit is protected") { json!("kitProtected") } else { Value::Null }, "error": e}),
                     };
                     writeln!(&stream, "{reply}").ok();
                 });
@@ -51,15 +51,15 @@ impl Fake {
         Self { paths, asked }
     }
 
-    fn count(&self, which: impl Fn(&Value) -> bool) -> usize {
+    pub fn count(&self, which: impl Fn(&Value) -> bool) -> usize {
         self.asked.lock().unwrap().iter().filter(|r| which(r)).count()
     }
 
-    fn open<'a>(&self, cx: &'a mut TestAppContext) -> (Entity<Drive>, &'a mut VisualTestContext) {
+    pub fn open<'a>(&self, cx: &'a mut TestAppContext) -> (Entity<Drive>, &'a mut VisualTestContext) {
         cx.executor().allow_parking();
         cx.update(|cx| {
             crate::input::bind(cx);
-            bind(cx);
+            keys::bind(cx);
         });
         let paths = Paths { state: self.paths.state.clone(), runtime: self.paths.runtime.clone() };
         cx.add_window_view(move |window, cx| Drive::at(paths, window, cx))
@@ -73,7 +73,7 @@ impl Drop for Fake {
 }
 
 /// Lets time go by until `done`, or fails after ten seconds.
-fn until(what: &str, drive: &Entity<Drive>, cx: &mut VisualTestContext, mut done: impl FnMut(&Drive) -> bool) {
+pub(super) fn until(what: &str, drive: &Entity<Drive>, cx: &mut VisualTestContext, mut done: impl FnMut(&Drive) -> bool) {
     let start = Instant::now();
     loop {
         cx.run_until_parked();
@@ -86,7 +86,7 @@ fn until(what: &str, drive: &Entity<Drive>, cx: &mut VisualTestContext, mut done
     }
 }
 
-fn pause(cx: &mut VisualTestContext, ms: u64) {
+pub(super) fn pause(cx: &mut VisualTestContext, ms: u64) {
     for _ in 0..ms / 10 {
         std::thread::sleep(Duration::from_millis(10));
         cx.executor().advance_clock(Duration::from_millis(10));
@@ -94,12 +94,12 @@ fn pause(cx: &mut VisualTestContext, ms: u64) {
     }
 }
 
-fn file(name: &str) -> Value {
+pub(super) fn file(name: &str) -> Value {
     json!({"id": name, "name": name, "kind": "file", "version": "v", "revision": 1})
 }
 
 /// A vault with two files and a folder.
-fn vault(r: &Value) -> Reply {
+pub(super) fn vault(r: &Value) -> Reply {
     let id = text(&r["params"], "id");
     Ok(match (text(r, "op"), text(r, "view")) {
         ("status", _) => json!({"vault": "v", "locked": false, "online": true, "head": 1}),
@@ -114,7 +114,27 @@ fn vault(r: &Value) -> Reply {
     })
 }
 
-fn slow(what: &'static str, ms: u64) -> impl Fn(&Value) -> Reply + Send + Sync {
+/// Presses a control by its identifier, or by the name that a screen reader
+/// says.
+pub(super) fn press(name: &str, cx: &mut VisualTestContext) {
+    let at = spot(name, cx).at.center();
+    cx.simulate_click(at, gpui::Modifiers::default());
+    cx.run_until_parked();
+}
+
+pub(super) fn spots(name: &str, cx: &mut VisualTestContext) -> Vec<map::Spot> {
+    cx.run_until_parked();
+    let all = map::all();
+    let by_id: Vec<map::Spot> = all.iter().filter(|s| s.id == name).cloned().collect();
+    if by_id.is_empty() { all.into_iter().filter(|s| s.label == name).collect() } else { by_id }
+}
+
+pub(super) fn spot(name: &str, cx: &mut VisualTestContext) -> map::Spot {
+    let all: Vec<String> = map::all().iter().map(|s| format!("{} ({})", s.id, s.label)).collect();
+    spots(name, cx).first().cloned().unwrap_or_else(|| panic!("no {name} in {all:?}"))
+}
+
+pub(super) fn slow(what: &'static str, ms: u64) -> impl Fn(&Value) -> Reply + Send + Sync {
     move |r| {
         if text(r, "op") == what || text(r, "view") == what {
             std::thread::sleep(Duration::from_millis(ms));
@@ -123,11 +143,11 @@ fn slow(what: &'static str, ms: u64) -> impl Fn(&Value) -> Reply + Send + Sync {
     }
 }
 
-fn rows(d: &Drive) -> Vec<&str> {
+pub(super) fn rows(d: &Drive) -> Vec<&str> {
     d.list.rows.iter().map(|e| text(e, "name")).collect()
 }
 
-fn opened(drive: &Entity<Drive>, cx: &mut VisualTestContext) {
+pub(super) fn opened(drive: &Entity<Drive>, cx: &mut VisualTestContext) {
     until("the files", drive, cx, |d| d.list.rows.len() == 3 && d.can_write() && !d.folders.path("dir").is_empty());
     cx.run_until_parked();
 }
@@ -174,7 +194,7 @@ fn a_finished_change_leaves_an_open_dialog_alone(cx: &mut TestAppContext) {
     let (drive, cx) = fake.open(cx);
     opened(&drive, cx);
     drive.update(cx, |d, cx| {
-        d.change(Drive::view_change("untrashItem", json!({"id": "x"})), "x is back.", cx);
+        d.change("x", Drive::view_change("untrashItem", json!({"id": "x"})), "x is back.", cx);
         d.ask_name(Modal::NewFolder, cx);
     });
     cx.run_until_parked();

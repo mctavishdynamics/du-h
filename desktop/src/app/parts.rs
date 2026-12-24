@@ -31,7 +31,8 @@ pub(super) fn section(s: &str) -> gpui::Div {
 }
 
 pub(super) fn heading(s: &str, px_size: f32) -> impl IntoElement + use<> {
-    div().id(SharedString::from(format!("h-{s}"))).role(Role::Heading).aria_label(s.to_string()).text_size(px(px_size)).font_weight(FontWeight::SEMIBOLD).child(s.to_string())
+    let id = SharedString::from(format!("h-{s}"));
+    map::spot(div().id(id.clone()), id, s.to_string()).role(Role::Heading).aria_label(s.to_string()).text_size(px(px_size)).font_weight(FontWeight::SEMIBOLD).child(s.to_string())
 }
 
 /// Why nothing is here, and what fills it.
@@ -45,13 +46,24 @@ pub(super) fn empty(t: Theme, title: &str, words: &str) -> gpui::Div {
 /// its flag.
 pub(super) fn standing(t: Theme, flag: usize, mark: Mark, title: String, words: String, actions: Vec<El>) -> El {
     let tone = match mark { Mark::Failed => Some(t.failure), Mark::Pending => Some(t.pending), _ => None };
-    div().p(px(16.)).flex().items_center().gap(px(14.)).rounded(px(6.)).border_1()
+    div().p(px(16.)).flex().flex_wrap().items_center().gap(px(14.)).rounded(px(6.)).border_1()
         .border_color(tone.map_or(t.border, |c| c.opacity(0.4)))
         .bg(tone.map_or(t.surface, |c| c.opacity(0.07)))
         .child(div().h_full().flex_none().child(ui::glyph(t, flag, mark, true, 20.)))
-        .child(div().flex_1().min_w(px(0.)).flex().flex_col().gap(px(2.))
+        .child(div().flex_1().min_w(px(240.)).flex().flex_col().gap(px(2.))
             .child(div().when_some(tone, |d, c| d.text_color(c)).child(heading(&title, 15.)))
             .child(div().text_color(t.text_2).child(words)))
+        .children(actions)
+        .into_any_element()
+}
+
+/// A lasting fact that needs the owner and belongs to none of the marks.
+pub(super) fn notice(t: Theme, title: &str, words: &str, actions: Vec<El>) -> El {
+    div().p(px(16.)).flex().flex_wrap().items_center().gap(px(14.)).rounded(px(6.)).border_1().border_color(t.pending.opacity(0.4)).bg(t.pending.opacity(0.07))
+        .child(div().h_full().flex_none().child(icon("warn", t.pending)))
+        .child(div().flex_1().min_w(px(240.)).flex().flex_col().gap(px(2.))
+            .child(div().text_color(t.pending).child(heading(title, 15.)))
+            .child(div().text_color(t.text_2).child(words.to_string())))
         .children(actions)
         .into_any_element()
 }
@@ -67,7 +79,8 @@ pub(super) fn facts(t: Theme, list: Vec<(&'static str, String)>) -> gpui::Div {
 }
 
 pub(super) fn nav(t: Theme, id: impl Into<gpui::ElementId>, label: String, on: bool) -> gpui::Stateful<gpui::Div> {
-    div().id(id).role(Role::Button).aria_label(label).tab_index(0).flex().flex_none().items_center().gap(px(8.)).h(px(28.)).px(px(8.)).rounded(px(6.)).border_1().border_color(gpui::transparent_black()).cursor_pointer()
+    let id = id.into();
+    map::spot(div().id(id.clone()), id, label.clone()).role(Role::Button).aria_label(label).tab_index(0).flex().flex_none().items_center().gap(px(8.)).h(px(28.)).px(px(8.)).rounded(px(6.)).border_1().border_color(gpui::transparent_black()).cursor_pointer()
         .when(on, |d| d.bg(t.selected()))
         .when(!on, |d| d.hover(move |s| s.bg(t.hover())))
         .focus_visible(move |s| s.border_color(t.accent))
@@ -75,7 +88,8 @@ pub(super) fn nav(t: Theme, id: impl Into<gpui::ElementId>, label: String, on: b
 
 /// A row of a list in which the arrow keys move and the list has the focus.
 pub(super) fn option(t: Theme, id: impl Into<gpui::ElementId>, label: String, on: bool, focused: bool) -> gpui::Stateful<gpui::Div> {
-    div().id(id).role(Role::ListBoxOption).aria_label(label).aria_selected(on).flex().items_center().gap(px(8.)).rounded(px(6.)).border_1()
+    let id = id.into();
+    map::spot(div().id(id.clone()), id, label.clone()).role(Role::ListBoxOption).aria_label(label).aria_selected(on).flex().items_center().gap(px(8.)).rounded(px(6.)).border_1()
         .border_color(if on && focused { t.accent } else { gpui::transparent_black() })
         .when(on, |d| d.bg(t.selected()).aria_active_descendant())
 }

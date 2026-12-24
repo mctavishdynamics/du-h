@@ -11,6 +11,30 @@ pub struct Screen {
     window: Child,
     more: Vec<Child>,
     tool: String,
+    size: (u32, u32),
+    /// Where the controls of the window on top are, as it says itself.
+    map: PathBuf,
+}
+
+/// A control that the window shows: its middle on the screen.
+#[derive(Clone, Debug)]
+pub struct Control {
+    pub label: String,
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+}
+
+/// The size of the screen, and of the window that fills it: DESK_SIZE, as
+/// in 1500x900. The tests press controls by name, so that any size will do.
+fn screen_size() -> (u32, u32) {
+    std::env::var("DESK_SIZE")
+        .ok()
+        .and_then(|s| {
+            let (w, h) = s.split_once('x')?;
+            Some((w.parse().ok()?, h.parse().ok()?))
+        })
+        .unwrap_or((1280, 800))
 }
 
 impl Drop for Screen {
@@ -35,19 +59,24 @@ impl Screen {
             let n = NEXT.fetch_add(1, Ordering::SeqCst);
             format!(":{}", 200 + (std::process::id() * 4 + n) % 7000)
         };
+        let size = screen_size();
+        let (w, h) = size;
+        let map = home.join("window.map");
+        let _ = fs::remove_file(&map);
         let x = Command::new("Xvfb")
-            .args([&display, "-screen", "0", "1280x800x24"])
+            .args([&display, "-screen", "0", &format!("{w}x{h}x24")])
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
             .unwrap();
         std::thread::sleep(Duration::from_secs(1));
         let log = fs::File::create(home.join("window.log")).unwrap();
-        let window = Command::new(bin)
+        let window = std::os::unix::process::CommandExt::process_group(&mut Command::new(bin), 0)
             .env("DISPLAY", &display)
             .env_remove("WAYLAND_DISPLAY")
             .env("VK_ICD_FILENAMES", "/usr/share/vulkan/icd.d/lvp_icd.json")
             .env("DRIVE_HOME", home)
+            .env("DRIVE_UI_MAP", &map)
             .envs(envs.iter().copied())
             .stdout(Stdio::null())
             .stderr(log)
@@ -59,8 +88,10 @@ impl Screen {
             window,
             more: Vec::new(),
             tool: tool.into(),
+            size,
+            map,
         };
-        std::thread::sleep(Duration::from_secs(4));
+        s.until_drawn();
         s
     }
 
@@ -69,18 +100,123 @@ impl Screen {
     #[allow(dead_code)]
     pub fn above(&mut self, bin: &str, home: &Path) {
         let log = fs::File::create(home.join("window.log")).unwrap();
+        self.map = home.join("window.map");
+        let _ = fs::remove_file(&self.map);
         self.more.push(
             Command::new(bin)
                 .env("DISPLAY", &self.display)
                 .env_remove("WAYLAND_DISPLAY")
                 .env("VK_ICD_FILENAMES", "/usr/share/vulkan/icd.d/lvp_icd.json")
                 .env("DRIVE_HOME", home)
+                .env("DRIVE_UI_MAP", &self.map)
                 .stdout(Stdio::null())
                 .stderr(log)
                 .spawn()
                 .unwrap(),
         );
-        std::thread::sleep(Duration::from_secs(4));
+        self.until_drawn();
+    }
+
+    /// Ends the window with everything in its process group, as a terminal
+    /// or a session that closes does.
+    #[allow(dead_code)]
+    pub fn end_group(&self) {
+        let group = format!("-{}", self.window.id());
+        let st = Command::new("kill").args(["-KILL", "--", &group]).status();
+        assert!(st.unwrap().success());
+        std::thread::sleep(Duration::from_secs(1));
+    }
+
+    fn until_drawn(&self) {
+        until("the window", || self.map.exists());
+        std::thread::sleep(Duration::from_secs(2));
+    }
+
+    /// The control with this identifier or name, or the one whose name
+    /// holds these words. The last one drawn is the topmost.
+    pub fn find(&self, name: &str) -> Option<Control> {
+        let map: serde_json::Value = serde_json::from_slice(&fs::read(&self.map).ok()?).ok()?;
+        let list = map["controls"].as_array()?;
+        let text = |c: &serde_json::Value, k: &str| c[k].as_str().unwrap_or("").to_string();
+        let c = list
+            .iter()
+            .rev()
+            .find(|c| text(c, "id") == name)
+            .or_else(|| list.iter().rev().find(|c| text(c, "label") == name))
+            .or_else(|| list.iter().rev().find(|c| text(c, "label").contains(name)))?;
+        let n = |k: &str| c[k].as_f64().unwrap_or(0.);
+        let of = |k: &str| map[k].as_f64().unwrap_or(0.);
+        Some(Control {
+            label: text(c, "label"),
+            x: (of("left") + n("x") + n("w") / 2.) as i32,
+            y: (of("top") + n("y") + n("h") / 2.) as i32,
+            width: n("w") as i32,
+        })
+    }
+
+    /// Waits until a control shows and stays where it is.
+    pub fn wait_for(&self, name: &str) -> Control {
+        let end = Instant::now() + Duration::from_secs(20);
+        let mut last: Option<Control> = None;
+        loop {
+            let now = self.find(name);
+            if let (Some(a), Some(b)) = (&last, &now) {
+                if (a.x, a.y) == (b.x, b.y) {
+                    return b.clone();
+                }
+            }
+            last = now;
+            assert!(
+                Instant::now() < end,
+                "no control {name:?} in {}",
+                fs::read_to_string(&self.map).unwrap_or_default()
+            );
+            std::thread::sleep(Duration::from_millis(120));
+        }
+    }
+
+    /// Waits until a control is gone.
+    #[allow(dead_code)]
+    pub fn wait_gone(&self, name: &str) {
+        until(&format!("the end of {name}"), || self.find(name).is_none());
+    }
+
+    pub fn press(&self, name: &str) {
+        let c = self.wait_for(name);
+        self.act(&[
+            "mousemove",
+            &c.x.to_string(),
+            &c.y.to_string(),
+            "click",
+            "1",
+        ]);
+    }
+
+    #[allow(dead_code)]
+    pub fn press_twice(&self, name: &str) {
+        let c = self.wait_for(name);
+        self.act(&["mousemove", &c.x.to_string(), &c.y.to_string()]);
+        self.act(&["click", "--repeat", "2", "--delay", "80", "1"]);
+    }
+
+    /// The middle button, which pastes what was selected last.
+    #[allow(dead_code)]
+    pub fn middle_press(&self, name: &str) {
+        let c = self.wait_for(name);
+        self.act(&["mousemove", &c.x.to_string(), &c.y.to_string()]);
+        self.act(&["click", "2"]);
+    }
+
+    #[allow(dead_code)]
+    pub fn right_press(&self, name: &str) {
+        let c = self.wait_for(name);
+        self.act(&[
+            "mousemove",
+            &c.x.to_string(),
+            &c.y.to_string(),
+            "click",
+            "3",
+        ]);
     }
 
     pub fn act(&self, args: &[&str]) {
@@ -103,15 +239,6 @@ impl Screen {
         self.act(&["type", "--delay", "15", text]);
     }
 
-    pub fn click(&self, x: i32, y: i32) {
-        self.act(&["mousemove", &x.to_string(), &y.to_string(), "click", "1"]);
-    }
-
-    #[allow(dead_code)]
-    pub fn right_click(&self, x: i32, y: i32) {
-        self.act(&["mousemove", &x.to_string(), &y.to_string(), "click", "3"]);
-    }
-
     /// Turns the wheel down over a point.
     #[allow(dead_code)]
     pub fn wheel(&self, x: i32, y: i32, turns: u32) {
@@ -130,7 +257,7 @@ impl Screen {
     pub fn resize(&self, w: u32, h: u32) {
         let (w, h) = (w.to_string(), h.to_string());
         self.act(&["search", "--name", "^Drive$", "windowsize", &w, &h]);
-        std::thread::sleep(Duration::from_millis(500));
+        std::thread::sleep(Duration::from_secs(1));
     }
 
     /// Whether a part of the screen shows strong colours, as a photo does
@@ -161,7 +288,7 @@ impl Screen {
                 "-f",
                 "x11grab",
                 "-video_size",
-                "1280x800",
+                &format!("{}x{}", self.size.0, self.size.1),
                 "-i",
             ])
             .arg(&self.display)

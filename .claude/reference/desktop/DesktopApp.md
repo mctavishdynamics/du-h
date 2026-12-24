@@ -29,7 +29,7 @@ otherPlatforms: Open; chosen later from the desktop platform matrix.
 - Keys use the Secret Service of the session; transfers keep running with the window closed.
 - The daemon tells the desktop session when a transfer needs the person or failed, and when a batch that took more than a minute is
 - complete: one notice for a batch and state. A click opens the
-- transfers. A notice names no file while the device is locked.
+- transfers, in the window that runs already if there is one, and after the unlock when it is locked. A notice names no file while the device is locked.
 - Follows the system light or dark preference and text scale, and exposes accessibility through the platform's accessibility interface.
 - File dialogs use the desktop portal.
 
@@ -39,6 +39,10 @@ otherPlatforms: Open; chosen later from the desktop platform matrix.
 - An open dialog or menu takes every key. Tab stays inside it, no key changes what is behind it, and the focus returns to where it was when it closes. One dialog shows at a time, and what needs attention meanwhile is asked afterwards.
 - An answer reaches only the dialog or the page that asked. After a lock no earlier answer counts, and an older reading never replaces a newer one.
 - Lock empties the window at once: names, text in fields, messages and pictures with their decoded form. A lock that failed is said.
+- While the history of the vault needs a decision of the owner, the window shows that decision and nothing of the vault. It names both ends with their revisions, devices, times and names, and the owner types the words that confirm it. A device that owns nothing shows the numbers to give to an owner device.
+- The daemon that the window starts belongs to the session and not to the
+- window: whatever ends the window leaves it running.
+- One window runs for a user. A second start brings it to the front. It keeps its size, its view and its order for the next start, and none of the names in it.
 - A daemon that is silent for up to five seconds, as during an update, takes nothing away. After a longer silence or a lock the window returns to the folder that was open.
 - The window keeps at most 256 small and 8 large pictures. It asks for four at a time, only for those in view, and again later for one that was not ready.
 - Explicit uploads and downloads only. Two-way synchronization and mounts are deferred.

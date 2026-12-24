@@ -6,6 +6,7 @@ use gpui::{
 };
 use serde_json::Value;
 
+use crate::map;
 use crate::theme::Theme;
 
 pub fn icon_path(name: &str) -> Option<&'static str> {
@@ -18,6 +19,7 @@ pub fn icon_path(name: &str) -> Option<&'static str> {
         "grid" => "M2.5 2.5h4.5V7H2.5zM9 2.5h4.5V7H9zM2.5 9h4.5v4.5H2.5zM9 9h4.5v4.5H9z",
         "plus" => "M8 3v10M3 8h10",
         "trash" => "M2.5 4h11M6 4V2.5h4V4M4 4l.7 9.5h6.6L12 4M6.5 6.5V11M9.5 6.5V11",
+        "recent" => "M8 14A6 6 0 1 0 8 2a6 6 0 0 0 0 12M8 4.500V8l2.500 1.500",
         "transfers" => "M5 13V3M2.5 5.5 5 3l2.5 2.5M11 3v10M8.5 10.5 11 13l2.5-2.5",
         "devices" => "M2 3h9v7H2zM4 12.5h4M12 6h2.5v7.5H11V11",
         "settings" => "M8 10.2A2.2 2.2 0 1 0 8 5.8a2.200 2.200 0 0 0 0 4.4M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2M3.4 3.4l1.400 1.400M11.200 11.200l1.400 1.400M12.600 3.400l-1.400 1.400M4.800 11.200l-1.400 1.400",
@@ -31,6 +33,12 @@ pub fn icon_path(name: &str) -> Option<&'static str> {
         "close" => "M3.500 3.500l9 9M12.500 3.500l-9 9",
         "pause" => "M5.500 3v10M10.500 3v10",
         "play" => "M5 3l7.500 5L5 13z",
+        "eye" => "M1.5 8s2.4-4.500 6.500-4.500S14.500 8 14.500 8s-2.400 4.500-6.500 4.500S1.500 8 1.500 8M8 10a2 2 0 1 0 0-4 2 2 0 0 0 0 4",
+        "eye-off" => "M1.5 8s2.4-4.500 6.500-4.500S14.500 8 14.500 8s-2.400 4.500-6.500 4.500S1.500 8 1.500 8M2.500 13.500 13.500 2.500",
+        "menu" => "M2.500 4h11M2.500 8h11M2.500 12h11",
+        "sort" => "M2.500 4h11M2.500 8h7M2.500 12h3.500",
+        "copy" => "M5.500 5.500h8v8h-8zM10.500 5.500v-3h-8v8h3",
+        "open" => "M9 2.500h4.500V7M13.500 2.500 7.500 8.500M11.500 9.500v3c0 .6-.4 1-1 1h-7c-.6 0-1-.4-1-1v-7c0-.6.4-1 1-1h3",
         "warn" => "M8 2 14.500 13.500h-13zM8 6.500V10M8 11.900v.1",
         _ => return None,
     })
@@ -91,8 +99,8 @@ pub fn frame(
         Kind::Plain => (t.surface, t.border, t.text),
         Kind::Quiet => (gpui::transparent_black(), gpui::transparent_black(), t.text),
     };
-    div()
-        .id(id)
+    let id = id.into();
+    map::spot(div().id(id.clone()), id, label.clone())
         .role(Role::Button)
         .aria_label(label)
         .flex()
@@ -145,6 +153,7 @@ pub fn unless(d: Stateful<gpui::Div>, enabled: bool, why: &'static str) -> State
 }
 
 /// A choice that is on or off.
+/// A box to tick with its words beside it.
 pub fn check(
     t: Theme,
     id: &'static str,
@@ -152,8 +161,19 @@ pub fn check(
     on: bool,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<gpui::Div> {
-    div()
-        .id(id)
+    tick(t, id, label, on, on_click).child(label)
+}
+
+/// The box alone; only assistive technology reads the label.
+pub fn tick(
+    t: Theme,
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    on: bool,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<gpui::Div> {
+    let (id, label) = (id.into(), label.into());
+    map::spot(div().id(id.clone()), id, label.clone())
         .role(Role::CheckBox)
         .aria_label(label)
         .aria_toggled(if on { gpui::accesskit::Toggled::True } else { gpui::accesskit::Toggled::False })
@@ -180,7 +200,6 @@ pub fn check(
                 .border_color(if on { t.accent } else { t.text_2 })
                 .when(on, |d| d.bg(t.accent).child(icon("check", t.on_accent))),
         )
-        .child(label)
 }
 
 // -- evidence -------------------------------------------------------------------------
@@ -303,16 +322,20 @@ pub fn time(seconds: i64) -> String {
     }
 }
 
-pub fn when(seconds: i64) -> String {
+/// How long ago it was, or how soon it is.
+pub fn ago(seconds: i64) -> String {
     let d = chrono::Local::now().timestamp() - seconds;
-    let ago = match d {
+    match d {
         i64::MIN..=-60 => format!("in {} min", -d / 60),
         -59..60 => "just now".into(),
         60..3600 => format!("{} min ago", d / 60),
         3600..86400 => format!("{} h ago", d / 3600),
-        _ => format!("{} days ago", d / 86400),
-    };
-    format!("{} ({ago})", time(seconds))
+        _ => format!("{} ago", plural((d / 86400) as usize, "day")),
+    }
+}
+
+pub fn when(seconds: i64) -> String {
+    format!("{} ({})", time(seconds), ago(seconds))
 }
 
 pub fn plural(n: usize, one: &str) -> String {

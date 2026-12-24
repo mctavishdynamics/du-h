@@ -130,6 +130,12 @@ impl<T: Clone> Pictures<T> {
         }
     }
 
+    /// Whether something in view is to be asked for again, which the next
+    /// frame does.
+    pub fn is_due(&self, now: Instant) -> bool {
+        self.seen.iter().any(|id| matches!(self.items.get(id), Some(Item { state: State::Later { next, .. }, .. }) if *next <= now))
+    }
+
     pub fn get(&self, id: &str) -> Option<&T> {
         match &self.items.get(id)?.state {
             State::Ready(p) => Some(p),
@@ -187,6 +193,18 @@ mod tests {
         assert_eq!(p.get("0"), None);
         p.forget();
         assert_eq!((p.len(), p.take_gone().len()), (0, 264));
+    }
+
+    #[test]
+    fn what_was_not_ready_wakes_the_window_while_it_is_in_view() {
+        let (mut p, now) = (Pictures::<()>::new(), Instant::now());
+        p.frame();
+        p.want(job(1), now);
+        p.next();
+        p.answer("1", None, now);
+        assert!(!p.is_due(now + FIRST_WAIT / 2) && p.is_due(now + FIRST_WAIT));
+        p.frame();
+        assert!(!p.is_due(now + FIRST_WAIT));
     }
 
     #[test]

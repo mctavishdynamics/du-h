@@ -72,9 +72,16 @@ export async function browser(name, prefs = {}) {
 /** Waits for an element by role and name, as assistive technology sees it. */
 export const button = (p, name) => p.waitForSelector(`::-p-xpath(//button[normalize-space()=${JSON.stringify(name)} or @aria-label=${JSON.stringify(name)}])`, { visible: true });
 export const press = async (p, name) => {
-  const b = await button(p, name);
-  await p.waitForFunction((x) => !x.disabled, {}, b);
-  await b.click();
+  for (let tries = 3; ; tries--) {
+    const b = await button(p, name);
+    try {
+      await p.waitForFunction((x) => !x.disabled, {}, b);
+      return await b.click();
+    } catch (e) {
+      // The page drew the button anew in between.
+      if (tries === 1 || !/detached/.test(e.message)) throw e;
+    }
+  }
 };
 /** A question that was answered covers the page until it has gone. */
 const uncovered = (p) => p.waitForFunction(() => !document.querySelector(".dialog") && getComputedStyle(document.body).pointerEvents !== "none");
@@ -119,13 +126,20 @@ export async function menu(p, name, item) {
 /** Chooses an item of the menu that is open; closed ones have it, too. */
 export async function choice(p, item) {
   await until(`the item ${item}`, () => offered(p, item));
-  const at = await p.evaluate((t) => {
+  // The menu moves while it opens, so its place counts once it is still.
+  const place = () => p.evaluate((t) => {
     for (const e of document.querySelectorAll('[role="menuitem"]')) {
       const r = e.getBoundingClientRect();
       const [x, y] = [r.x + r.width / 2, r.y + r.height / 2];
       if (e.innerText.trim() === t && r.width > 0 && e.contains(document.elementFromPoint(x, y))) return [x, y];
     }
   }, item);
+  let at;
+  await until(`${item} stands still`, async () => {
+    const before = at;
+    at = await place();
+    return at && before?.join() === at.join();
+  });
   await p.mouse.click(...at);
 }
 /** Whether a person sees an item of a menu: it is on top, in the window. */
@@ -256,6 +270,8 @@ export async function steps(name, prefs, run) {
   } finally {
     await one.b.close().catch(() => {});
   }
+  // A connection of the relay that nobody ended would keep the program here.
+  process.exit();
 }
 
 /** The top folder of the vault. */

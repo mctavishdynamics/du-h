@@ -3,6 +3,33 @@
 use super::*;
 
 impl Drive {
+    /// Checks one read path or all of them. It may take minutes and holds
+    /// up nothing else.
+    pub(super) fn check_access(&mut self, name: Option<String>, cx: &mut Context<Self>) {
+        self.running.insert("access".into());
+        let mut request = json!({"op": "access-check"});
+        if let Some(name) = &name {
+            request["name"] = json!(name);
+        }
+        let one = name.is_some();
+        self.ask(request, cx, move |this, r, cx| {
+            this.running.remove("access");
+            match r {
+                Ok(v) => {
+                    let bad = v["checks"].as_array().is_some_and(|c| c.iter().any(|c| c["lastCheck"]["passed"] != true));
+                    this.say(match (bad, one) {
+                        (true, _) => "A check failed. The details are below.",
+                        (_, true) => "The read path is added and passed its check.",
+                        _ => "Every read path passed.",
+                    }, cx);
+                }
+                Err(e) => this.fail(&e, cx),
+            }
+            this.load_evidence(cx);
+        });
+        cx.notify();
+    }
+
     pub(super) fn storage_page(&self, t: Theme, cx: &mut Context<Self>) -> El {
         let targets = self.coverage["targets"].as_array().cloned().unwrap_or_default();
         let mut body: Vec<El> = Vec::new();
@@ -37,23 +64,12 @@ impl Drive {
             body.push(line(t).child(two(t, format!("{} ({role})", text(x, "targetId")), note).when(bad, |d| d.text_color(t.failure))).into_any_element());
         }
         body.push(row().pt(px(18.)).child(div().flex_1().child(heading("Your own read paths", 13.)))
-            .child(button(t, "check", if self.busy { "Checking…" } else { "Check now" }, Kind::Plain, !self.busy && !self.access.is_empty(), cx.listener(|this, _, _, cx| {
-                this.busy = true;
-                this.ask(json!({"op": "access-check"}), cx, |this, r, cx| {
-                    this.busy = false;
-                    match r {
-                        Ok(v) => {
-                            let bad = v["checks"].as_array().is_some_and(|c| c.iter().any(|c| c["lastCheck"]["passed"] != true));
-                            this.say(if bad { "A check failed. The details are below." } else { "Every read path passed." }, cx);
-                        }
-                        Err(e) => this.fail(&e, cx),
-                    }
-                    this.load_evidence(cx);
-                });
-                cx.notify();
-            })))
+            .child(button(t, "check", if self.runs("access") { "Checking…" } else { "Check now" }, Kind::Plain, !self.runs("access") && !self.access.is_empty(), cx.listener(|this, _, _, cx| this.check_access(None, cx))))
             .child(button(t, "add-access", "Add", Kind::Plain, true, cx.listener(|this, _, _, cx| {
-                this.fields.source.update(cx, |f, cx| f.clear(cx));
+                let f = &this.fields;
+                for f in [&f.source, &f.endpoint, &f.region] {
+                    f.update(cx, |f, cx| f.clear(cx));
+                }
                 this.dialogs.show(Modal::AddAccess);
                 cx.notify();
             }))).into_any_element());
@@ -67,22 +83,30 @@ impl Drive {
                 (format!("Failed {}: {}", ui::when(c["at"].as_i64().unwrap_or(0)), c["problem"].as_str().unwrap_or("an object is missing or damaged")), true)
             };
             body.push(line(t).child(two(t, text(a, "source").to_string(), note).when(bad, |d| d.text_color(t.failure)))
-                .child(button(t, ("drop-access", i), "Remove", Kind::Plain, true, cx.listener(move |this, _, _, cx| this.change(json!({"op": "access-remove", "name": name}), "Removed.", cx))))
+                .child(button(t, ("drop-access", i), "Remove", Kind::Plain, true, cx.listener(move |this, _, _, cx| this.change(format!("drop-{name}"), json!({"op": "access-remove", "name": name}), "Removed.", cx))))
                 .into_any_element());
         }
         if self.owner() {
             body.push(row().pt(px(18.)).child(div().flex_1().child(heading("Deletion plans", 13.)))
-                .child(button(t, "plan", "Plan a cleanup", Kind::Plain, self.online && !self.busy, cx.listener(|this, _, _, cx| {
-                    this.ask(json!({"op": "gc-plan", "expireTrash": true}), cx, |this, r, cx| {
+                .child(button(t, "plan", "Plan a cleanup", Kind::Plain, self.online && !self.runs("plan"), cx.listener(|this, _, _, cx| {
+                    this.running.insert("plan".into());
+                    cx.notify();
+                    // First what it would delete, which changes nothing.
+                    this.ask(json!({"op": "gc-plan", "expireTrash": true, "preview": true}), cx, |this, r, cx| {
+                        this.running.remove("plan");
                         match r {
-                            Ok(v) if v["plan"].is_null() => this.say("Nothing to delete.", cx),
-                            Ok(_) => this.say("The plan is signed. It runs after the waiting period.", cx),
+                            Ok(v) if v["preview"] != true => this.fail("this computer runs an older daemon; restart it first", cx),
+                            Ok(v) if v["expiring"].as_array().is_none_or(Vec::is_empty) && v["objects"].as_u64().unwrap_or(0) == 0 => this.say("Nothing to delete.", cx),
+                            Ok(v) => this.dialogs.show(Modal::Cleanup(v)),
                             Err(e) => this.fail(&e, cx),
                         }
-                        this.load_page(cx);
+                        cx.notify();
                     });
                 }))).into_any_element());
-            body.push(div().text_color(t.text_2).child("A cleanup purges what was in the trash for 30 days, and deletes the data of purged files after a waiting period.").into_any_element());
+            body.push(div().text_color(t.text_2).child("A cleanup deletes what was in the trash for 30 days for good, and frees its storage after a waiting period.").into_any_element());
+            if let Some(at) = self.plans["automatic"]["at"].as_i64() {
+                body.push(div().text_color(t.text_2).child(format!("This computer looks once a day by itself, last {}.", ui::when(at))).into_any_element());
+            }
             if let Some(why) = &self.unread {
                 body.push(div().child(why.clone()).into_any_element());
             } else if self.plans["plans"].as_array().is_none_or(|p| p.is_empty()) {
@@ -97,7 +121,7 @@ impl Drive {
                 let id = text(p, "planId").to_string();
                 body.push(line(t).child(two(t, format!("{}, {} ({s})", ui::plural(n, "object"), ui::size(p["report"]["bytes"].as_u64().unwrap_or(0))),
                     if s == "pending" { format!("Runs {}", ui::when(p["executeAfter"].as_i64().unwrap_or(0))) } else { text(p, "reason").into() }))
-                    .when(matches!(s, "pending" | "stale"), |d| d.child(button(t, ("plan", i), "Cancel", Kind::Plain, true, cx.listener(move |this, _, _, cx| this.change(json!({"op": "gc-cancel", "plan": id}), "The plan was canceled.", cx)))))
+                    .when(matches!(s, "pending" | "stale"), |d| d.child(button(t, ("plan", i), "Cancel", Kind::Plain, true, cx.listener(move |this, _, _, cx| this.change(format!("cancel-{id}"), json!({"op": "gc-cancel", "plan": id}), "The plan was canceled.", cx)))))
                     .into_any_element());
             }
         }
@@ -121,7 +145,7 @@ fn copies(all: &[Value]) -> (Mark, String, String) {
         return (Mark::Pending, "There is only one copy".into(), "If this storage is lost, the files are lost with it. Add a second storage target in the configuration of the service.".into());
     }
     if let Some(x) = all.iter().find(|x| lag(x) > 0) {
-        return (Mark::Pending, format!("{} is catching up", text(x, "targetId")), format!("{} are still to be copied.", ui::plural(lag(x) as usize, "revision")));
+        return (Mark::Pending, format!("{} is catching up", text(x, "targetId")), format!("{} still to be copied.", ui::plural(lag(x) as usize, "revision")));
     }
     (Mark::Filled, format!("{} places hold the whole vault", all.len()), "This is what the service says. Your own read paths below check it without the service.".into())
 }

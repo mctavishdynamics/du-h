@@ -46,7 +46,9 @@
   "area": "web"
  },
  "F1-10": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "desktop half: desktop_app empties the trash of a real vault; unit tests on one request for all or for the ticked ones",
+  "commit": "639c9fc",
   "area": "web"
  },
  "F1-11": {
@@ -122,7 +124,7 @@
  },
  "F1-26": {
   "is": "open",
-  "area": "desktop"
+  "area": "daemon"
  },
  "F1-27": {
   "is": "same",
@@ -146,12 +148,15 @@
   "area": "daemon"
  },
  "F1-31": {
-  "is": "open",
-  "why": "F8-41 closed with a command to copy; the fields in the window that this item asks for do not exist",
+  "is": "fixed",
+  "proof": "desktop_app: an S3 path against s3s-fs shows Passed, and the secret is in no log file; key fields in the dialog",
+  "commit": "f77c368",
   "area": "desktop"
  },
  "F1-32": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "desktop half: desktop_app deletes one of two versions; the current one has no such button",
+  "commit": "639c9fc",
   "area": "web"
  },
  "F1-33": {
@@ -169,7 +174,9 @@
   "area": "web"
  },
  "F1-36": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "desktop half: desktop_app opens Recent on a real vault; unit test on order and sorting of matches",
+  "commit": "f1656c1",
   "area": "web"
  },
  "F1-37": {
@@ -673,7 +680,7 @@
  },
  "F4-15": {
   "is": "open",
-  "area": "keys"
+  "area": "daemon"
  },
  "F4-16": {
   "is": "fixed",
@@ -1649,7 +1656,9 @@
   "area": "web"
  },
  "F7-61": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "the window says \"Delete for good\"; seen in pictures of the trash, the dialogs and the versions",
+  "commit": "f77c368",
   "area": "desktop"
  },
  "F7-62": {
@@ -1755,11 +1764,15 @@
   "area": "desktop"
  },
  "F8-11": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "desktop_setup: a read-only copy opens with the same content and is gone after the lock",
+  "commit": "f77c368",
   "area": "desktop"
  },
  "F8-12": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "desktop_setup sees FileManager1.ShowItems with the right path",
+  "commit": "f77c368",
   "area": "desktop"
  },
  "F8-13": {
@@ -1775,7 +1788,9 @@
   "area": "desktop"
  },
  "F8-15": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "pictures at 560, 760, 900, 1180 and 1500 px, light and dark; desktop_setup works at 560x400",
+  "commit": "f77c368",
   "area": "desktop"
  },
  "F8-16": {
@@ -1795,7 +1810,9 @@
   "area": "desktop"
  },
  "F8-19": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "unit tests of input.rs: words, undo and redo, selection",
+  "commit": "f77c368",
   "area": "desktop"
  },
  "F8-20": {
@@ -1805,11 +1822,15 @@
   "area": "desktop"
  },
  "F8-21": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "desktop_app pastes a selection with the middle button",
+  "commit": "f77c368",
   "area": "desktop"
  },
  "F8-22": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "desktop unit test every_key_of_the_list_works",
+  "commit": "f77c368",
   "area": "desktop"
  },
  "F8-23": {
@@ -1821,7 +1842,9 @@
   "area": "desktop"
  },
  "F8-25": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "desktop unit test the_grid_is_sorted_and_stays_so; picture",
+  "commit": "f77c368",
   "area": "desktop"
  },
  "F8-26": {
@@ -1837,7 +1860,9 @@
   "area": "desktop"
  },
  "F8-28": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "desktop unit test every_key_of_the_list_works",
+  "commit": "f77c368",
   "area": "desktop"
  },
  "F8-29": {
@@ -1847,7 +1872,9 @@
   "area": "desktop"
  },
  "F8-30": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "desktop unit test a_file_is_dragged_onto_a_folder",
+  "commit": "f77c368",
   "area": "desktop"
  },
  "F8-31": {
@@ -1861,7 +1888,9 @@
   "area": "desktop"
  },
  "F8-33": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "desktop unit test moving_takes_a_choice_and_a_button",
+  "commit": "f77c368",
   "area": "desktop"
  },
  "F8-34": {
@@ -1871,7 +1900,9 @@
   "area": "desktop"
  },
  "F8-35": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "desktop unit test with a slow check: another action, a folder and a new folder work meanwhile",
+  "commit": "f77c368",
   "area": "desktop"
  },
  "F8-36": {
@@ -1884,15 +1915,21 @@
   "area": "daemon"
  },
  "F8-38": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "desktop unit test many_transfers_build_only_the_rows_in_view; measured by hand with 5000 jobs: 14 MB more",
+  "commit": "f77c368",
   "area": "desktop"
  },
  "F8-39": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "desktop unit test ended_transfers_go_off_the_list",
+  "commit": "f77c368",
   "area": "desktop"
  },
  "F8-40": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "one dialog for the limits; pictures",
+  "commit": "f77c368",
   "area": "desktop"
  },
  "F8-41": {
@@ -1902,11 +1939,15 @@
   "area": "desktop"
  },
  "F8-42": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "desktop_app and desktop_setup end rename, approval and bucket dialogs with Enter",
+  "commit": "f77c368",
   "area": "desktop"
  },
  "F8-43": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "desktop unit test a_protected_kit_asks_for_its_passphrase, by the refusal code kitProtected",
+  "commit": "f1656c1",
   "area": "desktop"
  },
  "F8-44": {
@@ -1914,15 +1955,21 @@
   "area": "desktop"
  },
  "F8-45": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "desktop_setup changes the passphrase and unlocks with it",
+  "commit": "f77c368",
   "area": "desktop"
  },
  "F8-46": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "desktop unit test a_forgotten_passphrase_has_a_way_on",
+  "commit": "f77c368",
   "area": "desktop"
  },
  "F8-47": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "pictures of the shown passphrase; unit test",
+  "commit": "f77c368",
   "area": "desktop"
  },
  "F8-48": {
@@ -1944,7 +1991,9 @@
   "area": "desktop"
  },
  "F8-51": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "desktop unit test with a slow daemon: the path names the folder at once",
+  "commit": "f77c368",
   "area": "desktop"
  },
  "F8-52": {
@@ -1970,7 +2019,9 @@
   "area": "desktop"
  },
  "F8-56": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "desktop_setup kills the process group of the window; drive status still answers",
+  "commit": "6b4b806",
   "area": "desktop"
  },
  "F8-57": {
@@ -1978,7 +2029,9 @@
   "area": "desktop"
  },
  "F8-58": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "desktop_setup names the new vault",
+  "commit": "f77c368",
   "area": "desktop"
  },
  "F8-59": {
@@ -1988,7 +2041,9 @@
   "area": "desktop"
  },
  "F8-60": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "desktop_setup: after Cancel the owner has no request, and joining again works; joining_outlives_the_network_and_ends_with_cancel",
+  "commit": "f1656c1",
   "area": "desktop"
  },
  "F8-61": {
@@ -1998,15 +2053,21 @@
   "area": "desktop"
  },
  "F8-62": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "desktop unit test fills the mark after Verify now and reads it from the entry in a new window; the daemon keeps it (7ca6278)",
+  "commit": "f1656c1",
   "area": "desktop"
  },
  "F8-63": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "desktop unit test an_older_version_downloads",
+  "commit": "f77c368",
   "area": "desktop"
  },
  "F8-64": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "browser_core counts 1200 matches as total; desktop unit test the_newest_files_have_a_list_of_their_own reads \"The first 2 of 1340 matches\"",
+  "commit": "639c9fc",
   "area": "desktop"
  },
  "F8-65": {
@@ -2022,7 +2083,9 @@
   "area": "desktop"
  },
  "F8-67": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "desktop unit test an_idle_window_draws_nothing: no frame in 35 s of the clock of the window",
+  "commit": "f77c368",
   "area": "desktop"
  },
  "F8-68": {
@@ -2032,19 +2095,27 @@
   "area": "desktop"
  },
  "F8-69": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "desktop unit test a_folder_that_cannot_be_read_says_why_and_shows_later",
+  "commit": "f77c368",
   "area": "desktop"
  },
  "F8-70": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "desktop unit test what_is_uploaded_here_shows_in_the_folder",
+  "commit": "f77c368",
   "area": "desktop"
  },
  "F8-71": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "unit tests of saved.rs; desktop_setup starts the window twice",
+  "commit": "f77c368",
   "area": "desktop"
  },
  "F8-72": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "unit test: the list of keys is made from the bindings",
+  "commit": "f77c368",
   "area": "desktop"
  },
  "F8-73": {
@@ -2054,7 +2125,9 @@
   "area": "desktop"
  },
  "F8-74": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "xtask what_is_installed_is_removed_and_the_state_stays with the real install step, and uninstall.rs with a fake systemctl",
+  "commit": "6b4b806",
   "area": "desktop"
  },
  "F8-75": {
@@ -2244,7 +2317,9 @@
   "area": "ops"
  },
  "F9-32": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "no test clicks at numbers; desktop_app and desktop_setup pass at 1280x800 and 1500x900",
+  "commit": "f77c368",
   "area": "desktop"
  },
  "F9-33": {

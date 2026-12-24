@@ -4,12 +4,14 @@
 
 mod app;
 mod input;
+mod keys;
+mod map;
 mod theme;
 mod ui;
 
 use std::borrow::Cow;
 
-use gpui::{App, Bounds, WindowBounds, WindowOptions, prelude::*, px, size};
+use gpui::{App, Bounds, WindowBounds, WindowOptions, point, prelude::*, px, size};
 
 /// The icons as assets, drawn from the same paths as in the web client.
 struct Icons;
@@ -30,9 +32,18 @@ impl gpui::AssetSource for Icons {
 }
 
 fn main() {
+    let paths = app::paths();
+    // `--page transfers` is what a click on a notice of the daemon says.
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let page = match &args[..] { [flag, page] if flag == "--page" => page.clone(), _ => String::new() };
+    let app::Start::First(mut asked) = app::start(&paths.runtime, &page) else {
+        // The window that runs already comes to the front.
+        return;
+    };
+    let kept = app::read(&paths.state);
     gpui_platform::application()
         .with_assets(Icons)
-        .run(|cx: &mut App| {
+        .run(move |cx: &mut App| {
             cx.text_system()
                 .add_fonts(vec![
                     Cow::Borrowed(include_bytes!("../assets/Inter-Regular.ttf")),
@@ -41,10 +52,13 @@ fn main() {
                 ])
                 .expect("the bundled fonts");
             input::bind(cx);
-            app::bind(cx);
-            let bounds = Bounds::centered(None, size(px(1180.), px(760.)), cx);
+            keys::bind(cx);
+            // Where it was, while a screen still shows that place.
+            let bounds = kept.bounds.map(|[x, y, w, h]| Bounds::new(point(px(x), px(y)), size(px(w), px(h))))
+                .filter(|b| cx.displays().iter().any(|d| d.bounds().contains(&b.center())))
+                .unwrap_or_else(|| Bounds::centered(None, size(px(1180.), px(760.)), cx));
             let options = WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                window_bounds: Some(if kept.maximized { WindowBounds::Maximized(bounds) } else { WindowBounds::Windowed(bounds) }),
                 window_min_size: Some(size(px(560.), px(400.))),
                 titlebar: Some(gpui::TitlebarOptions {
                     title: Some("Drive".into()),
@@ -56,9 +70,19 @@ fn main() {
             let opening =
                 cx.open_window(options, |window, cx| cx.new(|cx| app::Drive::new(window, cx)));
             cx.spawn(async move |cx| {
-                if let Err(e) = opening.await {
-                    eprintln!("the window did not open: {e}");
-                    cx.update(|cx| cx.quit());
+                let window = match opening.await {
+                    Ok(w) => w,
+                    Err(e) => {
+                        eprintln!("the window did not open: {e}");
+                        return cx.update(|cx| cx.quit());
+                    }
+                };
+                let _ = window.update(cx, |drive, _, cx| drive.open_page(&page, cx));
+                while let Ok(page) = asked.recv().await {
+                    let _ = window.update(cx, |drive, window, cx| {
+                        window.activate_window();
+                        drive.open_page(&page, cx);
+                    });
                 }
             })
             .detach();

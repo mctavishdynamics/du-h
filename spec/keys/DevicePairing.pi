@@ -60,6 +60,10 @@ export anchor DevicePairing:
         - The owner device refuses a request whose keys do not produce the
             fingerprint that the owner confirmed, and shows a pairing failed
             message that says the codes did not match.
+        - Giving up on the new device drops its keys, so that no later approval
+            brings anything to it, and withdraws the request. A service that does
+            not answer for a while does not end the waiting: the device asks
+            again until the request expires, and says how long that is.
         - The new device refuses a grant whose device keys differ from its own,
             whose chain does not reach the trust anchor in its fingerprint, or
             for whose scope it does not have the keys of the current epoch, and

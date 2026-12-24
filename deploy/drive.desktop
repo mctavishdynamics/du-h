@@ -7,3 +7,5 @@ Icon=drive
 Terminal=false
 Categories=Network;FileTransfer;
 StartupWMClass=drive
+Keywords=files;vault;backup;encrypted;upload;
+SingleMainWindow=true

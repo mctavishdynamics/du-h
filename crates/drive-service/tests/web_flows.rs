@@ -6,6 +6,7 @@ mod common;
 
 use std::path::Path;
 use std::process::Command;
+use std::sync::{Condvar, Mutex};
 use std::time::Duration;
 
 use common::*;
@@ -14,6 +15,28 @@ use common::*;
 /// relay in the script, which can hold, slow down and refuse requests.
 fn run(script: &str, relayed: bool) {
     run_with(script, relayed, "", |_| {});
+}
+
+/// So many browsers run at once: more only make each of them slow, and then
+/// the steps wait in vain.
+const BROWSERS: usize = 6;
+
+struct Turn;
+
+static RUNNING: (Mutex<usize>, Condvar) = (Mutex::new(0), Condvar::new());
+
+fn turn() -> Turn {
+    let free = RUNNING.0.lock().unwrap();
+    let mut running = RUNNING.1.wait_while(free, |n| *n >= BROWSERS).unwrap();
+    *running += 1;
+    Turn
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        *RUNNING.0.lock().unwrap() -= 1;
+        RUNNING.1.notify_one();
+    }
 }
 
 /// Runs a script on a service with these limits. While it waits for the file
@@ -42,6 +65,7 @@ fn run_with(script: &str, relayed: bool, limits: &str, mut help: impl FnMut(&mut
         skip("DRIVE_TEST_DATABASE_URL is not set");
         return;
     };
+    let _turn = turn();
     let mut child = Command::new("node")
         .arg(app.join("test").join(script))
         .arg(page.replace("{url}", &w.service.url))
