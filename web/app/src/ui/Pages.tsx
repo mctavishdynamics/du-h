@@ -9,7 +9,7 @@ import { Recovery } from "./Recovery";
 import { FolderPicker } from "./Files";
 import { Dialog, FileButton, FilesButton, Icon, IconButton, Loaded, Secret, Setting, Skeleton, Standing, State, type Mark } from "./parts";
 import {
-  active, attempt, cachedPreviews, change, clearFinished, clearPreviews, close, decide, prepareKeys, resolve, temporary, core, coverage, asks, coverageError, dismiss, epoch, forget, forgetDevice, forgotten, interrupted, jobs,
+  active, attempt, cachedPreviews, change, clearFinished, clearPreviews, close, decide, prepareKeys, resolve, serviceBuild, temporary, core, coverage, asks, coverageError, dismiss, epoch, forget, forgetDevice, forgotten, interrupted, jobs,
   keepDevice, kitKept, limit, limitUploads, loadAsks, loadCoverage, lockAfter, lockAfterMinutes, go, offline, openFolder, persistent, resumeSaved, say, setEpoch, setPhase, signOut, vault,
   type Ask, type Head, type Interrupted, type DatabaseBackup, type Target,
 } from "./store";
@@ -770,19 +770,13 @@ export function Settings(p: { onMenu: () => void }) {
   const [removing, setRemoving] = createSignal(false);
   const [warned, setWarned] = createSignal(false);
   const [cached, { refetch: again }] = createResource(cachedPreviews);
-  const [service] = createResource(async () => {
-    try {
-      return ((await (await fetch("/v1/protocol")).json()) as { service?: string }).service ?? "";
-    } catch {
-      return "";
-    }
-  });
+  const [service] = createResource(() => serviceBuild().catch(() => ""));
   /** The builds of the page and of the service, where they are known. */
   const versions = () => {
-    const short = (c: string) => (/^[0-9a-f]{12,}$/.test(c) ? c.slice(0, 12) : c === "unknown" ? "" : c);
+    const short = (c: string) => (/^[0-9a-f]{12,}$/.test(c) ? c.slice(0, 12) : c === "unknown" ? "without a build name" : c);
     const [page, there] = [short(import.meta.env.DRIVE_COMMIT ?? ""), short(service.latest ?? "")];
     if (page && page === there) return page;
-    return [page && `page ${page}`, there && `service ${there}`].filter(Boolean).join(", ") + (page && there ? ". Reload the page to get the present one." : "");
+    return [page && `page ${page}`, there && `service ${there}`].filter(Boolean).join(", ") + (page && there && service.latest !== "unknown" ? ". Reload the page to get the present one." : "");
   };
   return (
     <Page title="Settings" onMenu={p.onMenu}>

@@ -79,6 +79,7 @@ fn run_with(script: &str, relayed: bool, limits: &str, mut help: impl FnMut(&mut
         .arg(w.dir.path())
         .env("SERVICE", &w.service.url)
         .env("TARGET", &w.target)
+        .env("SERVICE_COMMIT", drive_service::COMMIT)
         .spawn()
         .unwrap();
     let asked = w.dir.path().join("asked");

@@ -179,6 +179,11 @@ function cannotStart(e: unknown) {
 }
 
 let csrf = "";
+/** The build of the service. It names it only to a session with its proof. */
+export async function serviceBuild(): Promise<string> {
+  const r = await fetch("/v1/protocol", { headers: { "drive-csrf": csrf } });
+  return ((await r.json()) as { service?: string }).service ?? "";
+}
 async function connect(): Promise<boolean> {
   const proof = await auth.session();
   if (!proof) return false;
