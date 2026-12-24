@@ -45,6 +45,19 @@ pub fn status_text(status: RecoveryStatus) -> &'static str {
     }
 }
 
+/// The standing of the recovery kit as this device knows it. A device that
+/// joined saw no kit, and the first one may have saved none: the kit works
+/// only when some device restored the test file of the vault with it.
+fn recovery(s: &Session) -> RecoveryStatus {
+    let tested = || s.catalog.lookup(&Session::probe_path()).is_some();
+    match s.state.status {
+        RecoveryStatus::RecoveryReady if s.keys.owner.is_some() && !tested() => {
+            RecoveryStatus::KitExported
+        }
+        known => known,
+    }
+}
+
 /// What the views keep in memory: opened manifests and the search index.
 /// A lock drops it.
 #[derive(Default)]
@@ -88,7 +101,7 @@ impl Views {
                     "contribute": has_caps(s, caps::CONTRIBUTE),
                     "derive": has_caps(s, caps::DERIVE),
                     "recoveryEpoch": s.state.recovery_epoch,
-                    "recovery": status_text(s.state.status),
+                    "recovery": status_text(recovery(s)),
                     "root": s.state.root().hex(),
                     "name": vault_name(s).map(|n| n.name_text()),
                     "witnesses": h.state.witness_keys.len(),

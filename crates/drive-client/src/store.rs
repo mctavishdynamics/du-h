@@ -294,6 +294,14 @@ pub fn pending(operation: Id) -> ArchiveError {
     ))
 }
 
+/// The error of a change that was not made, because an earlier one is still
+/// pending. It can be made once that one is saved.
+pub fn behind_pending() -> ArchiveError {
+    ArchiveError::access(format!(
+        "{PENDING}the service still stores an earlier change, and this one was not made; try it again when that is saved"
+    ))
+}
+
 pub fn is_pending(e: &ArchiveError) -> bool {
     e.message.contains(PENDING)
 }

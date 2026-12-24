@@ -73,6 +73,9 @@ impl Connection {
             cap: Duration::from_secs(1),
             attempts: 3,
         };
+        // The worker of the page does nothing else while it waits. After
+        // this the change is pending, and the page asks with `saving`.
+        r.patience = Duration::from_secs(10);
         r
     }
 
@@ -814,13 +817,14 @@ pub fn dispatch(
             }] })
         }
         "devices" => {
-            let list = svc.remote.devices(vault)?;
+            let list = drive_remote::one_per_device(svc.remote.devices(vault)?);
             let labels = labels(s);
             json!({ "devices": list.iter().map(|d| json!({
                 "device": d.device_id,
                 "label": Id::parse_hex(&d.device_id).ok().and_then(|i| labels.get(&i).cloned()),
                 "state": d.state, "capabilities": caps::names(d.capabilities),
                 "lastSeen": d.last_seen, "thisDevice": d.device_id == s.state.device_id,
+                "lacksKeys": d.lacks_keys,
             })).collect::<Vec<_>>() })
         }
         "pairings" => pairings(&svc.remote.list_pairings(vault)?),
@@ -873,7 +877,7 @@ pub fn dispatch(
         }
         "sendKeys" => json!({ "sent": s.send_keys()? }),
         // New keys for the change that comes next: revokeDevice or
-        // recoveryKeyFinish. The page keeps the answer of sealHead before it
+        // finishRecoveryKey. The page keeps the answer of sealHead before it
         // starts that change, so that a lost answer loses no keys.
         "prepareKeys" => {
             s.reload()?;

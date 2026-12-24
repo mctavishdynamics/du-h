@@ -1303,7 +1303,18 @@ impl Session {
         op.version_id = Some(staged.version_id);
         op.manifest_digest = Some(staged.manifest_digest);
         op.flags = FLAG_SYSTEM;
-        self.commit(vec![op], &[staged])?;
+        let mut attempt = 0;
+        // Another device may have changed the vault since this one looked.
+        while let Err(e) = self.commit(vec![op.clone()], std::slice::from_ref(&staged)) {
+            attempt += 1;
+            if attempt > 3 || !e.message.contains("staleHead") {
+                return Err(e);
+            }
+            self.reload()?;
+            if self.catalog.lookup(&Self::probe_path()).is_some() {
+                return Ok(());
+            }
+        }
         self.state.probe_node = Some(id.hex());
         Ok(())
     }

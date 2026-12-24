@@ -8,7 +8,7 @@ import { Asks } from "./intake";
 import { Icon, IconButton } from "./parts";
 import {
   active, announced, asks, attempt, close, core, coverage, decide, epoch, expired, folderId, gathering, go, interrupted, jobs, leave, limit, lock, offline, openFolder, messages, phase, refresh,
-  refreshedAt, security, say, signInAgain, slow, start, temporary, title, unsay, vault, view, type Message, type View,
+  refreshedAt, security, signInAgain, slow, start, storing, temporary, title, unsay, vault, view, type Message, type View,
 } from "./store";
 import { plural, size, time } from "./format";
 
@@ -144,7 +144,7 @@ function Banners() {
             <b>Security warning.</b> {security().replace(/^security warning: /, "")}. Do not trust this service until you
             know why; your verified history stays as it was.
           </div>
-          <button class="btn" onClick={() => void attempt(async () => { if (!(await decide())) { await refresh(); say("The history is whole again."); } })}>Show it</button>
+          <button class="btn" onClick={() => void attempt(async () => { if (!(await decide())) await refresh(); })}>Show it</button>
         </div>
       </Show>
       <Show when={expired()}>
@@ -170,6 +170,12 @@ function Banners() {
           <button class="btn" onClick={() => void refresh()}>
             Try now
           </button>
+        </div>
+      </Show>
+      <Show when={storing() && !offline() && !expired()}>
+        <div class="banner" role="status">
+          <Icon name="warn" />
+          <span class="grow">The service has your last change and is still storing it. You can look at everything; the next change waits.</span>
         </div>
       </Show>
       <Show when={slow() && !offline() && !expired()}>

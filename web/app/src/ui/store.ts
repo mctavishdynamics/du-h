@@ -1,6 +1,6 @@
 // The state that surfaces share, and the actions on it.
 
-import { batch, createMemo, createRoot, createSignal } from "solid-js";
+import { batch, createMemo, createRoot, createSignal, onCleanup } from "solid-js";
 import { createStore, produce, reconcile } from "solid-js/store";
 import * as auth from "../core/auth";
 import { Core, CoreError } from "../core/client";
@@ -62,6 +62,8 @@ export interface Interrupted {
   mtimeMs: number;
   /** The receipts so far; without them the upload starts anew. */
   data?: Uint8Array;
+  /** The browser cannot read what it wrote down, so nothing names the file. */
+  unreadable?: boolean;
 }
 export const [interrupted, setInterrupted] = createSignal<Interrupted[]>([]);
 /** The service lets a request wait. */
@@ -338,8 +340,8 @@ function keepStorage() {
 export async function keepDevice(passphrase: string) {
   const v = (await core.call("vault")) as Vault;
   const { state } = await core.call("sealState", { passphrase });
-  const mark = (await core.callWith("sealHead")).data;
-  await device.put({ vaultId: v.vaultId, label: v.label, state, mark, ...(await untested()) });
+  const mark = await core.callWith("sealHead");
+  await device.put({ vaultId: v.vaultId, label: v.label, state, mark: mark.data, head: mark.ok.head, ...(await untested()) });
   keepStorage();
 }
 
@@ -347,22 +349,75 @@ export async function keepDevice(passphrase: string) {
  *  recovery status with it. */
 export async function keepMark() {
   if (temporary()) return;
-  const mark = (await core.callWith("sealHead")).data;
+  const { ok, data } = await core.callWith("sealHead");
   // The sealed state stays as it is: the passphrase may change meanwhile.
-  await device.update({ mark, ...(await untested()) });
+  await device.raise(ok.head, { mark: data, ...(await untested()) });
+}
+
+/** The same where the change is made already: what this browser could not
+ *  write down is said, and undoes nothing. */
+async function keepMarkOrSay() {
+  const mine = core;
+  try {
+    await keepMark();
+  } catch (e) {
+    if (mine !== core || (e as CoreError).kind === "locked") return;
+    note(e);
+    fail(`This browser could not write down the newest state of the vault: ${plain(e)}. Your change is saved. Make room in the browser, or the vault may open here with a warning.`);
+  }
 }
 
 /** Makes the keys that the next change needs and keeps them first, so that a
  *  change whose answer is lost loses no keys. */
 export async function prepareKeys() {
-  try {
-    await core.call("prepareKeys");
-  } catch (e) {
-    // An earlier core makes them within the change.
-    if (/unknown op/.test((e as Error).message)) return;
-    throw e;
-  }
+  await made(() => core.call("prepareKeys"), true);
   await keepMark();
+}
+
+// -- a change that the service has and the recovery storage does not yet ------------
+
+/** The service still stores the last change; the next one waits for it. */
+export const [storing, setStoring] = createSignal(false);
+let stored: Promise<void> | undefined;
+/** Until the last change is in the recovery storage. A lock ends the wait. */
+export function untilStored(): Promise<void> {
+  const mine = core;
+  return (stored ??= (async () => {
+    setStoring(true);
+    try {
+      for (;;) {
+        if (mine !== core) throw new CoreError("locked", "the vault was locked");
+        try {
+          if (!(await mine.call("saving")).pending) return;
+        } catch (e) {
+          if ((e as CoreError).kind !== "network") throw e;
+        }
+        await new Promise((r) => setTimeout(r, 1500));
+      }
+    } finally {
+      setStoring(false);
+      stored = undefined;
+    }
+  })());
+}
+
+/** Makes a change, and answers once it is saved. A change that the service
+ *  took and still stores is waited for and not made twice; its answer is
+ *  then unknown. One that waited for an earlier change is made after it.
+ *  With `again` the work may simply run once more. */
+export async function made<T>(work: () => Promise<T>, again = false): Promise<T | undefined> {
+  for (let tries = 0; ; tries++) {
+    try {
+      return await work();
+    } catch (e) {
+      const m = (e as Error).message ?? "";
+      const waited = /this one was not made|reservationBusy/.test(m);
+      if (tries > 9 || (!waited && !/Saving recovery record/.test(m))) throw e;
+      await untilStored();
+      await core.call("refresh");
+      if (!waited && !again) return undefined;
+    }
+  }
 }
 
 export async function unlock(passphrase: string) {
@@ -388,7 +443,7 @@ export interface Head { revision: number; digest: string }
 export interface Way {
   keep: Head;
   hasLast?: boolean;
-  revisions?: { revision: number; device: string; createdAt: number; names: string[] }[];
+  revisions?: { revision: number; device: string; label?: string | null; createdAt: number; names: string[] }[];
   abandon: Head[];
   removes?: { device: string; owner: boolean; label: string | null }[];
   refused?: string | null;
@@ -456,13 +511,10 @@ export async function resolve(keep: Head, confirm: string, lost?: Head) {
     if (temporary() || !m) return;
     mark = m;
     // The kit stays as it is: the core of a decision does not hold it.
-    await device.update({ mark: m });
+    await device.update({ mark: m, head: keep.revision });
   };
-  try {
-    await store((await core.callWith("prepareDecision", params, mark)).data);
-  } catch (e) {
-    if (!/unknown op/.test((e as Error).message)) throw e;
-  }
+  // The new keys that the decision may need are kept before it is made.
+  await store((await core.callWith("prepareDecision", params, mark)).data);
   await core.callWith("resolveHistory", { ...params, confirm, ...(lost ? { lost } : {}) }, decider === undefined ? undefined : mark);
   await store((await core.callWith("sealHead")).data);
   const done = `The vault goes on from revision ${keep.revision}.`;
@@ -489,8 +541,7 @@ export async function enter() {
   history.replaceState(here(), "");
   keepStorage();
   await loadInterrupted(v.vaultId).catch(() => {});
-  await Promise.all([loadFolder(), loadCoverage()]);
-  await keepMark().catch(() => {});
+  await Promise.all([keepMarkOrSay(), loadFolder(), loadCoverage()]);
   void loadAsks();
   void cleanDaily();
   // Another device may wait for keys that it did not get.
@@ -520,7 +571,8 @@ export async function loadAsks() {
  *  days, and what was deleted for good. */
 async function cleanDaily() {
   const v = vault();
-  if (!v?.owner || offline() || phase() !== "open") return;
+  // A history that cannot be trusted takes no change.
+  if (!v?.owner || offline() || security() || phase() !== "open") return;
   const at = `cleanup-${v.vaultId}`;
   if (Date.now() - (Number(localStorage.getItem(at)) || 0) < 86_400_000) return;
   localStorage.setItem(at, String(Date.now()));
@@ -563,6 +615,7 @@ export async function lock() {
     setSecurity("");
     setDecision(null);
     setTemporary(false);
+    setStoring(false);
     setPhase("loading");
   });
   decider = undefined;
@@ -736,8 +789,10 @@ export async function refresh() {
       setOffline(false);
       setRefreshedAt(Date.now());
     });
-    // The vault as it was before a revision that nobody can trust.
-    if (r.warning) setSecurity(r.warning);
+    // The vault as it was before a revision that nobody can trust. An answer
+    // without a warning goes on from everything that this browser verified.
+    if (security() && !r.warning) fail("The history of the vault was not whole for a while and is again. If that repeats, ask the operator of the service.");
+    setSecurity(r.warning ?? "");
     if (r.changed) await changed();
     void loadAsks();
   } catch (e) {
@@ -789,16 +844,17 @@ export async function changed() {
   setEpoch((n) => n + 1);
   // The mark waits for nothing: a page that closes now must know this head.
   await Promise.all([
-    keepMark().catch(() => {}),
+    keepMarkOrSay(),
     loadFolder(),
     loadCoverage(),
     core.call("vault").then((v) => setVault(v)),
   ]);
 }
 
-/** One signed change, then the new state. */
-export async function change(op: string, params: Record<string, unknown>) {
-  const r = await core.call(op, params);
+/** One signed change, then the new state. The answer is missing when the
+ *  service took a while to store the change. */
+export async function change(op: string, params: Record<string, unknown>, again = false) {
+  const r = await made(() => core.call(op, params), again);
   await changed();
   return r;
 }
@@ -810,13 +866,15 @@ export async function edit(map: Edit["map"], work: () => Promise<unknown>): Prom
   setEdits((l) => [...l, mine]);
   let ok = true;
   try {
-    await work();
+    await made(work);
     // Saved means that this browser would also notice if it got lost.
-    if (vault()) await keepMark().catch(note);
+    if (vault()) await keepMarkOrSay();
   } catch (e) {
     ok = false;
-    note(e);
-    fail(plain(e));
+    if (vault()) {
+      note(e);
+      fail(plain(e));
+    }
   }
   if (vault()) {
     void loadFolder();
@@ -878,15 +936,41 @@ function ended(before: Job["state"] | undefined, j: Job) {
   }, 5000);
 }
 
+/** Uploads that are in the vault and not in the mark of this browser yet.
+ *  Those that end together share one writing. */
+let landed: Job[] = [];
+async function land(job: Job) {
+  landed.push(job);
+  if (landed.length > 1) return;
+  const mine = core;
+  // Messages that are here already join.
+  await new Promise((r) => setTimeout(r));
+  while (landed.length && mine === core) {
+    const some = landed.slice();
+    await keepMarkOrSay();
+    if (mine !== core) break;
+    batch(() => some.forEach(showJob));
+    landed = landed.slice(some.length);
+  }
+  if (mine === core) landed = [];
+}
+
+function showJob(job: Job) {
+  const before = jobs[job.id]?.state;
+  setJobs(job.id, reconcile(job));
+  ended(before, job);
+  if (job.state === "blocked" && job.reason === SESSION_OVER) setExpired(true);
+  if (["complete", "canceled"].includes(job.state)) files.delete(job.id);
+}
+
 function wire(c: Core) {
   core = c;
+  landed = [];
   c.listen((m) => {
     if (m.t === "job") {
-      const before = jobs[m.job.id]?.state;
-      setJobs(m.job.id, reconcile(m.job));
-      ended(before, m.job);
-      if (m.job.state === "blocked" && m.job.reason === SESSION_OVER) setExpired(true);
-      if (["complete", "canceled"].includes(m.job.state)) files.delete(m.job.id);
+      // Complete means that this browser would also notice if it got lost.
+      if (m.job.state === "complete" && m.job.direction === "upload") void land(m.job);
+      else showJob(m.job);
     } else if (m.t === "saved") {
       if (m.data) void savedUploads.progress(m.job, m.data).catch(() => {});
       else forget([m.job]);
@@ -980,7 +1064,7 @@ async function loadInterrupted(vaultId: string) {
       const n = notes[i];
       if (n) return [{ ...n, job: u.job, data: u.data }];
       // An earlier version kept the receipts with size and time only.
-      if (!u.data) return [];
+      if (u.note || !u.data) return [{ job: u.job, folder: "", path: [], collision: "ask", size: 0, mtimeMs: 0, unreadable: true }];
       return [{ job: u.job, folder: "", path: [], collision: "ask", size: u.size ?? 0, mtimeMs: u.mtimeMs ?? 0, data: u.data }];
     }),
   );
@@ -988,7 +1072,7 @@ async function loadInterrupted(vaultId: string) {
 
 /** Whether a chosen file is the one that was interrupted. */
 const matches = (u: Interrupted, f: File) =>
-  u.size === f.size && u.mtimeMs === f.lastModified && (!u.name || u.name === f.name);
+  !u.unreadable && u.size === f.size && u.mtimeMs === f.lastModified && (!u.name || u.name === f.name);
 
 /** Continues interrupted uploads with the files that the owner chose
  *  again. The answer is how many of the files belong to none of them. */
@@ -1109,6 +1193,22 @@ addEventListener("offline", () => setOffline(true));
 document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "visible") void refresh();
 });
+/** Keys that are nowhere else than in this page, such as those of a vault
+ *  that is being made: closing the tab now would lose them. */
+let holding = 0;
+export async function hold<T>(work: () => Promise<T>): Promise<T> {
+  holding++;
+  try {
+    return await work();
+  } finally {
+    holding--;
+  }
+}
+/** The same for as long as a step of the setup shows. */
+export function holdHere() {
+  holding++;
+  onCleanup(() => holding--);
+}
 addEventListener("beforeunload", (e) => {
-  if (phase() === "open" && unfinished()) e.preventDefault();
+  if (holding || (phase() === "open" && unfinished())) e.preventDefault();
 });

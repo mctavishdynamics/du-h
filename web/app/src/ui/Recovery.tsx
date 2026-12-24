@@ -2,13 +2,13 @@
 // storage locations, and a new kit with a new key.
 
 import { createMemo, createResource, createSignal, onCleanup, Show, type JSX } from "solid-js";
-import { change, core, coverage, epoch, keepMark, kitKept, loadCoverage, offline, prepareKeys, say, setPhase, vault } from "./store";
+import { change, core, coverage, epoch, keepMark, kitKept, loadCoverage, made, offline, prepareKeys, say, setPhase, vault } from "./store";
 import { KitFile } from "./Kit";
 import { NO_READER, ReaderLink, readerOffered } from "./KitOnly";
 import { Dialog, Secret, Setting, Standing, type Mark } from "./parts";
 import { plain, save } from "./format";
 
-interface Rotation { newest: number; covered: number; outstanding: number; step: "none" | "test" | "cover"; needsKit: boolean }
+interface Rotation { newest: number; covered: number; outstanding: number; step: "none" | "test" | "cover" | "replaced"; needsKit: boolean }
 
 /** Where the files are, for the readable part of a kit. */
 async function locations(): Promise<string[]> {
@@ -80,9 +80,9 @@ export function Recovery() {
 
   const test = async (kit: string, passphrase?: string) => {
     setNote("");
-    await core.call("verifyKit", { kit, ...(passphrase ? { passphrase } : {}) });
-    setNote("The kit works.");
+    await made(() => core.call("verifyKit", { kit, ...(passphrase ? { passphrase } : {}) }), true);
     await change("refresh", {});
+    setNote("The kit works.");
   };
   const renew = async (kit: string, passphrase?: string) => {
     setNote("");
@@ -98,14 +98,14 @@ export function Recovery() {
     setCovering({ covered: rotation.latest?.covered ?? 0, outstanding: rotation.latest?.outstanding ?? 0 });
     try {
       for (let left = 1; left && open; ) {
-        const c = await core.call<{ covered: number; outstanding: number }>("continueRecoveryKey", { limit: 50 });
+        const c = (await made(() => core.call<{ covered: number; outstanding: number }>("continueRecoveryKey", { limit: 50 }), true))!;
         await keepMark();
         setCovering(c);
         left = c.outstanding;
       }
       if (!open) return;
       await prepareKeys();
-      await core.call("finishRecoveryKey", { ...(kit ? { kit } : {}), ...(passphrase ? { passphrase } : {}) });
+      await made(() => core.call("finishRecoveryKey", { ...(kit ? { kit } : {}), ...(passphrase ? { passphrase } : {}) }), true);
       await change("refresh", {});
       setNote("The new kit opens everything, and the old one nothing that comes from now on. Keep two copies of the new one.");
     } finally {
@@ -118,7 +118,9 @@ export function Recovery() {
     try {
       await work();
     } catch (e) {
-      setError(plain(e));
+      // That another kit counts by now is said above the buttons.
+      await refetch();
+      if (step() !== "replaced") setError(plain(e));
     }
   };
   const openNew = async (kit: string, passphrase?: string) => {
@@ -134,6 +136,12 @@ export function Recovery() {
     await refetch();
     say("The vault keeps its present kit. The new file opens nothing; delete it.");
   });
+  const forgetOurs = () => goOn(async () => {
+    await core.call("cancelRecoveryKey");
+    await keepMark();
+    await refetch();
+    say("Delete the kit file that was made here. It opens nothing.");
+  });
 
   /** What the section leads with. Its buttons are drawn anew only when this
    *  changes, so that no reading takes them away under the pointer. */
@@ -142,6 +150,11 @@ export function Recovery() {
   const words = createMemo((): { mark: Mark; title: JSX.Element; text: JSX.Element; actions: JSX.Element } => {
     const now = lead();
     const had = now.startsWith("saved");
+    if (now === "replaced") return {
+      mark: "pending", title: "Another owner device made a newer kit",
+      text: "That kit counts now. The one that was made here opens nothing, so delete its file.",
+      actions: <button class="btn primary" onClick={() => void forgetOurs()}>Forget the one made here</button>,
+    };
     if (now === "test") return {
       mark: "pending", title: "The new kit was not opened yet",
       text: "Choose the file that was saved, from the place where you keep it. Until then the present kit stays the one that counts.",

@@ -27,6 +27,8 @@ export anchor DevicesView extends Surface:
             asked for it, with what an owner can do. A device that is enrolled
             already asks for it here, shows its code and waits; the owner device
             names it by its label.
+        - Send the keys again to every device, for one that says that it lacks
+            them.
     states:
         empty: Only this device; the action to add one.
         denied: Not an owner device; shows its own grant only.

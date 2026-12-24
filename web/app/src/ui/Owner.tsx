@@ -104,9 +104,9 @@ export function Approve(p: { ask: Ask; known?: string; onClose: () => void }) {
         try {
           await core.call("approvePairing", { request: p.ask.request, code: code(), label: label().trim(), owner: owner() });
           void loadAsks();
+          await change("refresh", {}).catch(() => {});
           say(`${label().trim()} ${owner() ? "owns this vault now, too." : "may now open this vault."}`);
           p.onClose();
-          await change("refresh", {}).catch(() => {});
         } catch (x) {
           setError(plain(x));
         }

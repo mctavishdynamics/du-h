@@ -21,7 +21,8 @@ export anchor SettingsView extends Surface:
             somebody is replaced in steps that each say what comes next: the new
             file is saved, opened again from there, and then covers the history,
             with the count of keys that are left. The owner can give it up until
-            the saved file was opened.
+            the saved file was opened. When another owner device replaced the
+            key meanwhile, the view says which file to delete and forgets it.
         unlock:
             The policy of @{LockAndUnlock}. A new passphrase is typed twice, after
             the present one, in its own dialog.

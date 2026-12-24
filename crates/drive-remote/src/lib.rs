@@ -17,7 +17,7 @@ use drive_archive::model::{caps, Manifest, Revision};
 use drive_archive::source::Source;
 use drive_archive::{layout, ArchiveError, Digest, Id};
 use drive_client::media::Recipe;
-use drive_client::store::pending;
+use drive_client::store::{behind_pending, is_pending, pending};
 use drive_client::{GrantEnvelope, Reservation, Session, Store, VersionUpload};
 use drive_protocol::job::{JobDetails, JobSpec};
 use drive_protocol::{self as wire, headers};
@@ -561,7 +561,10 @@ impl RemoteStore {
         versions: &[Id],
         abandoned: Option<(u64, Digest)>,
     ) -> Result<Reservation> {
-        self.settled()?;
+        self.settled().map_err(|e| match is_pending(&e) {
+            true => behind_pending(),
+            false => e,
+        })?;
         let operation = Id::random();
         let req = wire::Reserve {
             operation_id: operation.hex(),
@@ -1224,6 +1227,26 @@ pub fn deliver_approval(
         ))
     })?;
     Err(error)
+}
+
+/// One line for each device: a device that became an owner device later has
+/// a grant for each right. The rights that it has now count, and it is a
+/// removed one only when it has none.
+pub fn one_per_device(list: Vec<wire::DeviceInfo>) -> Vec<wire::DeviceInfo> {
+    let mut out: Vec<wire::DeviceInfo> = Vec::new();
+    for d in list {
+        let Some(have) = out.iter_mut().find(|x| x.device_id == d.device_id) else {
+            out.push(d);
+            continue;
+        };
+        if have.state == d.state {
+            have.capabilities |= d.capabilities;
+            have.lacks_keys |= d.lacks_keys;
+        } else if d.state == "current" {
+            *have = d;
+        }
+    }
+    out
 }
 
 /// Sends the keys of the vault again when the service lacks those of a

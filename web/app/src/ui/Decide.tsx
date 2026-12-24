@@ -8,12 +8,15 @@ import { Dialog } from "./parts";
 import { plain, plural, when } from "./format";
 
 const short = (h: Head) => `Revision ${h.revision} (${h.digest.slice(0, 12)})`;
+const who = (l: NonNullable<Way["removes"]>) => l.map((r) => `${r.label ?? r.device.slice(0, 8)}${r.owner ? ", an owner device" : ""}`).join("; ");
+/** Why a way is not open to an owner device; another device decides nothing. */
+const barred = (w: Way) => (w.refused && !/^only an owner device/.test(w.refused) ? w.refused : "");
 const TITLE = {
-  none: "", lost: "The history of this vault lost its end", fork: "The history of this vault splits", repair: "This history cannot be trusted",
+  none: "", lost: "The history of this vault lost its end", fork: "The history of this vault splits", repair: "A change in this vault is not valid",
 };
 
 /** The words that confirm what is given up. */
-export function Confirm(p: { keep: Head; confirm: string; abandon: Head[]; onClose: () => void; onDone: () => Promise<void> }) {
+export function Confirm(p: { keep: Head; confirm: string; abandon: Head[]; removes?: Way["removes"]; onClose: () => void; onDone: () => Promise<void> }) {
   const [typed, setTyped] = createSignal("");
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal("");
@@ -32,6 +35,7 @@ export function Confirm(p: { keep: Head; confirm: string; abandon: Head[]; onClo
         setBusy(false);
       }}>
         <p>The history that ends with revision {ends()} is given up. What was changed only there is no longer in the vault, on every device.</p>
+        <Show when={p.removes?.length}><p>These devices are removed from the vault with it: {who(p.removes!)}.</p></Show>
         <p class="dim">Its records are kept and the recovery reader still lists them. It cannot be taken back.</p>
         <label class="field"><span>Type <b>{p.confirm}</b> to confirm</span>
           <input class="input" autocomplete="off" spellcheck={false} value={typed()} onInput={(e) => setTyped(e.currentTarget.value)} />
@@ -82,10 +86,12 @@ export function Decide() {
         <p>After revision {d().forkPoint} two devices went on without each other, or somebody changed the service. Only one of these ends can be the history of the vault.</p>
       </Show>
       <Show when={d().kind === "repair"}>
-        <p>Revision {d().bad?.revision} is not one that a device of this vault may write{d().bad?.label ? `; ${d().bad!.label} wrote it` : ""}. The vault shows what was before it.</p>
-        <Show when={d().bad?.reason}><p class="small dim">{d().bad!.reason}</p></Show>
+        <p>{d().bad?.label ?? "A device"} wrote revision {d().bad?.revision}, and no device can apply it. The vault shows what was before it and takes no change until {d().owner ? "you go on from there" : "an owner device goes on from there"}.</p>
+        <Show when={d().bad?.reason}><p class="small dim">The reason: {d().bad!.reason}.</p></Show>
       </Show>
-      <p class="dim">Do not trust this service until you know why. Ask its operator, and keep every device that still has the files.</p>
+      <p class="dim">{d().kind === "repair"
+        ? "A damaged program or somebody with the keys of that device can write such a revision. Look at the device before you let it join again."
+        : "Do not trust this service until you know why. Ask its operator, and keep every device that still has the files."}</p>
       <Show when={d().kind === "fork"}>
         <For each={ways()}>
           {(w) => (
@@ -93,7 +99,7 @@ export function Decide() {
               <dl class="facts">
                 <dt>Ends with</dt><dd>{short(w.keep)}</dd>
                 <Show when={w.revisions?.at(-1)}>
-                  {(r) => <><dt>Written</dt><dd>{when(r().createdAt * 1000)}</dd><dt>By device</dt><dd class="mono">{r().device.slice(0, 8)}</dd></>}
+                  {(r) => <><dt>Written</dt><dd>{when(r().createdAt * 1000)}</dd><dt>By device</dt><dd>{r().label ?? r().device.slice(0, 8)}</dd></>}
                 </Show>
                 <Show when={w.revisions?.some((r) => r.names.length)}>
                   <dt>Names in it</dt><dd>{names(w)}</dd>
@@ -108,26 +114,28 @@ export function Decide() {
           )}
         </For>
       </Show>
-      <Show when={d().kind !== "fork" && ways().some((w) => w.removes?.length || w.refused)}>
+      <Show when={d().kind !== "fork" && ways().some((w) => w.removes?.length || barred(w))}>
         <dl class="facts"><For each={ways()}>{(w) => <Lost way={w} />}</For></dl>
       </Show>
       <Show when={!d().owner}>
-        <p>Only an owner device decides. Open Settings there, choose Another device warns, and paste what this browser verified last:</p>
-        <div class="command"><code>{line()}</code></div>
+        <Show when={d().kind === "lost"} fallback={<p>Only an owner device decides this. Open the vault there: it shows the same.</p>}>
+          <p>Only an owner device decides. Open Settings there, choose Decide beside Another device warns, and paste what this browser verified last:</p>
+          <div class="command"><code>{line()}</code></div>
+        </Show>
       </Show>
       <Failure text={error()} />
       <div class="actions">
-        <button class="btn primary" disabled={busy()} onClick={() => void again()}>{busy() ? "Looking…" : "Look again"}</button>
-        <Show when={!d().owner}>
+        <button class="btn" classList={{ primary: d().kind !== "repair" || !d().owner }} disabled={busy()} onClick={() => void again()}>{busy() ? "Looking…" : d().kind === "repair" ? "Back to the files" : "Look again"}</button>
+        <Show when={!d().owner && d().kind === "lost"}>
           <button class="btn" onClick={() => void navigator.clipboard.writeText(line()).then(() => setCopied(true), () => setError("This browser did not allow the copy. Select the line and copy it."))}>{copied() ? "Copied" : "Copy it"}</button>
         </Show>
         <Show when={d().owner && d().kind !== "fork"}>
-          <For each={ways()}>{(w) => <button class="btn" disabled={busy() || !!w.refused} onClick={() => setChosen(w)}>Go on from revision {w.keep.revision}…</button>}</For>
+          <For each={ways()}>{(w) => <button class="btn" classList={{ primary: d().kind === "repair" }} disabled={busy() || !!w.refused} onClick={() => setChosen(w)}>Go on from revision {w.keep.revision}…</button>}</For>
         </Show>
         <button class="btn quiet" onClick={() => (forgetDecision(), void lock())}>Lock</button>
       </div>
       <Show when={chosen()} keyed>
-        {(w) => <Confirm keep={w.keep} confirm={w.confirm} abandon={w.abandon} onClose={() => setChosen(null)} onDone={() => resolve(w.keep, w.confirm)} />}
+        {(w) => <Confirm keep={w.keep} confirm={w.confirm} abandon={w.abandon} removes={w.removes} onClose={() => setChosen(null)} onDone={() => resolve(w.keep, w.confirm)} />}
       </Show>
     </Card>
   );
@@ -138,9 +146,9 @@ function Lost(p: { way: Way }) {
   return (
     <>
       <Show when={p.way.removes?.length}>
-        <dt>Removes</dt><dd>{p.way.removes!.map((r) => `${r.label ?? r.device.slice(0, 8)}${r.owner ? ", an owner device" : ""}`).join("; ")}</dd>
+        <dt>Removes</dt><dd>{who(p.way.removes!)}</dd>
       </Show>
-      <Show when={p.way.refused}><dt>Not possible</dt><dd class="stalled">{p.way.refused}</dd></Show>
+      <Show when={barred(p.way)}>{(why) => <><dt>Not possible here</dt><dd class="stalled">{plain(why())}</dd></>}</Show>
     </>
   );
 }

@@ -117,8 +117,10 @@ export function FolderPicker(p: { title: string; button: string; exclude: string
   onMount(async () => {
     const { folders } = await core.call("folders");
     const out: any[] = [];
+    const inside = new Map<string | null, any[]>();
+    for (const f of folders) inside.set(f.parent, [...(inside.get(f.parent) ?? []), f]);
     const add = (parent: string | null, depth: number) => {
-      for (const f of folders.filter((x: any) => x.parent === parent)) {
+      for (const f of inside.get(parent) ?? []) {
         if (p.exclude.includes(f.id)) continue;
         out.push({ ...f, name: f.parent ? f.name : title(), depth });
         add(f.id, depth + 1);
@@ -426,9 +428,10 @@ export function Files(p: { onMenu: () => void; recent?: boolean }) {
     const saved = edit(without(ids), () => core.call("trashItem", { ids }));
     setSelected(new Set<string>());
     setPicking(false);
-    say(list.length === 1 ? `${list[0].name} is in the trash.` : `${list.length} items are in the trash.`, () =>
-      void saved.then((ok) => ok && attempt(() => change("untrashItem", { ids, keepBoth: true }))),
-    );
+    void saved.then((ok) => ok && vault() && say(
+      list.length === 1 ? `${list[0].name} is in the trash.` : `${list.length} items are in the trash.`,
+      () => void attempt(() => change("untrashItem", { ids, keepBoth: true })),
+    ));
   };
   const move = async (ids: string[], to: string) => {
     // A slip while clicking drags a folder onto itself.

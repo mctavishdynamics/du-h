@@ -11,6 +11,8 @@ export interface Device {
   /** Base64 of the state sealed with the passphrase. */
   state: string;
   mark?: Uint8Array;
+  /** The number of the revision in the mark, which the service knows too. */
+  head?: number;
   /** The recovery kit until it is tested, sealed with the device keys. */
   kit?: string;
 }
@@ -85,6 +87,10 @@ export const device = {
    *  as another change wrote them. */
   update: (fields: Partial<Device>) =>
     inOrder(() => change<Device>("device", "current", (d) => ({ ...d, ...fields }), false)),
+  /** The same with the mark of revision `head`. Another tab of this browser
+   *  may have written a later one, which stays. */
+  raise: (head: number, { mark, ...fields }: Partial<Device>) =>
+    inOrder(() => change<Device>("device", "current", (d) => ({ ...d, ...fields, ...((d.head ?? 0) > head ? {} : { mark, head }) }), false)),
   /** Deletes the device and everything that only it could read. */
   forget: () =>
     inOrder(async () => {
