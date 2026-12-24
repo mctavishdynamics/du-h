@@ -1,7 +1,7 @@
 //! The provisional previews of uploads that are not finished. Each belongs to
 //! one open upload session and lies in the database, never among the sidecars
 //! of versions. The database drops it in the moment in which the session is
-//! not open any more, whatever ended it (schema step 12).
+//! not open any more, whatever ended it (schema step 17).
 
 use axum::body::Bytes;
 use axum::extract::{OriginalUri, Path, State};
