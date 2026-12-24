@@ -505,12 +505,30 @@ impl Drive {
                 })).into_any_element());
                 (if taken.len() == 1 { "The folder has this name already".into() } else { format!("The folder has {} of these names already", taken.len()) }, body, buttons)
             }
-            Modal::Back { id, name } => {
-                let id = id.clone();
+            Modal::Back { ids, name, with, gone: true } => {
+                let (ids, name2, mut with) = (ids.clone(), name.clone(), with.clone());
+                with["folder"] = self.vault["root"].clone();
+                let (what, them) = if ids.len() == 1 { ("The folder that held it is no longer in the vault.", "it") } else { ("A folder that held one of them is no longer in the vault.", "all of them") };
+                (format!("{name} cannot go back where it was"), vec![
+                    p(format!("{what} You can restore {them} to the top of the vault and move {them} from there.")),
+                ], vec![cancel("Leave it in the trash", cx), button(t, "modal-ok", "Restore to the top of the vault", Kind::Primary, !busy, cx.listener(move |this, _, _, cx| {
+                    this.dialogs.dismiss();
+                    this.restore(ids.clone(), name2.clone(), with.clone(), cx)
+                })).into_any_element()])
+            }
+            Modal::Prove { kit, ring, .. } => ("Open the kit that you saved".into(), vec![
+                p(format!("The vault is made, and its recovery kit is at {}. Open that file now. This restores a test file with the kit alone, and proves that the copy is good.", kit.display())),
+                dim("Without the kit and without an enrolled device nobody can restore the files, not the operator and not support."),
+            ].into_iter().chain(ring.as_deref().map(dim)).collect(), vec![
+                cancel("Later", cx), button(t, "modal-ok", if busy { "Restoring a test file…" } else { "Open the kit" }, Kind::Primary, !busy, cx.listener(|this, _, _, cx| this.prove_kit(cx))).into_any_element()]),
+            Modal::Back { ids, name, with, .. } => {
+                let mut with = with.clone();
+                with["keepBoth"] = json!(true);
+                if let [id] = &ids[..] { with["id"] = json!(id) } else { with["ids"] = json!(ids) }
                 (format!("There is another {name} now"), vec![
-                    p("It is where this one came from. Restored beside it, this one gets a number behind its name. Neither is replaced.".into()),
+                    p("It is where this one would go. Restored beside it, this one gets a number behind its name. Neither is replaced.".into()),
                 ], vec![cancel("Leave it in the trash", cx), button(t, "modal-ok", if busy { "Restoring…" } else { "Restore beside it" }, Kind::Primary, !busy, cx.listener(move |this, _, _, cx| {
-                    this.change_in(Self::view_change("untrashItem", json!({"id": id, "keepBoth": true})), "It is back, with a number behind its name.", cx)
+                    this.change_in(Self::view_change("untrashItem", with.clone()), "It is back, with a number behind its name.", cx)
                 })).into_any_element()])
             }
             Modal::Approve { asks, known, owner, .. } => {

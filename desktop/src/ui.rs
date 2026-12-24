@@ -109,7 +109,7 @@ pub fn frame(
         Kind::Quiet => (gpui::transparent_black(), gpui::transparent_black(), t.text),
     };
     let id = id.into();
-    map::spot(div().id(id.clone()), id, label.clone())
+    map::spot_if(div().id(id.clone()), id, label.clone(), enabled)
         .role(Role::Button)
         .aria_label(label)
         .flex()
@@ -133,9 +133,15 @@ pub fn frame(
                 .hover(move |s| {
                     if kind == Kind::Primary { s.opacity(0.9) } else { s.bg(t.press()) }
                 })
-                .focus_visible(move |s| s.border_color(if kind == Kind::Primary { t.text } else { t.accent }))
+                .focus_visible(move |s| ring(s, if kind == Kind::Primary { t.text } else { t.accent }))
                 .on_click(on_click)
         })
+}
+
+/// Where the keyboard is: two pixels at the edge of a control, of which its
+/// border is the first. Inside, so that no list cuts it off.
+pub fn ring<S: Styled>(s: S, color: Hsla) -> S {
+    s.border_color(color).shadow(vec![gpui::BoxShadow::new(px(0.), px(0.), color).spread_radius(px(2.)).inset()])
 }
 
 /// A few words beside the pointer.
@@ -218,7 +224,7 @@ fn marked(
         .border_color(gpui::transparent_black())
         .tab_index(0)
         .cursor_pointer()
-        .focus_visible(move |s| s.border_color(t.accent))
+        .focus_visible(move |s| ring(s, t.accent))
         .on_click(on_click)
         .child(
             div()

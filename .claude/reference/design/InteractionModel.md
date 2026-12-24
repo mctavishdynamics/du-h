@@ -31,7 +31,7 @@ Simple means fewer decisions and less duplication on each screen. It does not me
 
 ## Evidence Strip
 
-- Every file row, tile, preview header and transfer row shows an evidence strip: six small marks in the order of [EvidenceStatus](../evidence/EvidenceStatus.md#evidence-status) flags, each filled, hollow, pending or failed, each with its own shape.
+- Every file row, tile and preview header shows an evidence strip: six small marks in the order of [EvidenceStatus](../evidence/EvidenceStatus.md#evidence-status) flags, each filled, hollow, pending or failed, each with its own shape.
 - The preview header shows the full strip, where each mark has its own evidence colour of [Theme](./Theme.md#theme).
 - Rows and tiles show the compact strip. It keeps the six marks in the same order and shapes, but draws filled and hollow marks in the secondary text colour, and only pending marks in the pending colour and failed or cleared marks in the failure colour. A healthy row is quiet, and the worst state of the item is visible at a glance.
 - The accessible name of a row starts with its worst evidence state, and screen readers read the flags as text.
@@ -48,6 +48,7 @@ A file with an active or stalled transfer shows its state of [TransferStates](..
 - A new folder, a rename, a move and a move to trash show at once, while the signed change is saved behind them. Until it is saved the item shows as being saved, and nothing says that it is committed.
 - What the device can check by itself, such as a taken name, is checked before the dialog closes.
 - A change that fails is taken back in view, with the reason. A window does not close silently while a change is being saved.
+- A change that succeeded shows a short message. Where the change can be taken back, the message carries Undo, as a move to trash can.
 - A list keeps its rows while it is read again.
 
 ## Context Menu
@@ -56,7 +57,7 @@ The secondary mouse button opens the actions of the selection where the pointer 
 
 ## Touch
 
-- On a narrow window or a coarse pointer every control is at least 44 pixels high.
+- In a browser, on a narrow window or a coarse pointer, every control is at least 44 pixels high. The desktop window keeps its row heights.
 - One tap opens an item. Each row has a visible control for its actions, because a finger has no secondary button and no hover.
 - Select in the actions of an item starts a selection. Then a tap adds or removes an item, a check mark shows on each selected one, and a bar shows the count, the actions and Done. Back ends it.
 - The sidebar over the content closes on a tap beside it, on Escape and after a choice.
@@ -98,7 +99,7 @@ failed: The error in plain words, its code in the details, and a retry where ret
 
 ## Keyboard
 
-- Every action is reachable by keyboard. Arrow keys move the focus, Shift extends a selection, Control or Command toggles an item, Enter opens, Space previews, F2 renames, Delete moves to trash, Control or Command F searches, and Escape closes the innermost panel or dialog.
+- Every action is reachable by keyboard. Arrow keys move the focus, Shift extends a selection, Control or Command toggles an item, Enter opens, Space previews, F2 renames, Delete moves to trash, Control or Command F searches, and Escape closes the innermost panel or dialog. Home and End move to the first and last item of a list, PageUp and PageDown move by a page, Control or Command A selects every item, and Backspace moves to the folder above.
 - Enter in a field of a dialog goes to the next field that still needs something, and in the last one presses the main button. A dialog that deletes or removes waits for its button.
 - The desktop also closes with Control Q or W, locks with Control L, reads again with F5, makes a folder with Control Shift N, uploads with Control U and lists every key with Control Slash. A menu shows the key of each action beside it.
 - Text fields move and delete by word and by line as the platform does. A hidden field has no words, so that its dots reveal none.

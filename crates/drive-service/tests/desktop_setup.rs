@@ -217,6 +217,15 @@ fn a_new_computer_sets_up_and_moves_files_through_the_window() {
     portal.asked(&mut seen);
     until("the vault", || !a.cli(&["status"])["vault"].is_null());
     assert!(fs::read_to_string(&kit).unwrap().len() > 100);
+    // The owner opens the saved kit again, before anything calls it good.
+    a.v.wait_for("Open the kit that you saved");
+    a.v.picture("22-prove");
+    assert_ne!(a.cli(&["status"])["recovery"], "recovery-ready");
+    portal.pick(&[&kit]);
+    a.v.press("modal-ok");
+    let q = portal.asked(&mut seen);
+    assert!(!q.save && !q.folders);
+    a.v.wait_for("The kit opens this vault. Storage was not read independently yet.");
     // The kit opens only with the passphrase that the form asked for.
     let kit_path = kit.display().to_string();
     let words = put(dir("safe").join("words"), "kit words\n");
@@ -225,7 +234,6 @@ fn a_new_computer_sets_up_and_moves_files_through_the_window() {
     let words = words.display().to_string();
     let proved = a.cli(&["test-kit", &kit_path, "--kit-passphrase-file", &words]);
     assert_eq!(proved["recovery"], "recovery-ready", "{proved}");
-    a.v.wait_for("The kit opens this vault. Storage was not read independently yet.");
     a.v.picture("23-ready");
     // The window offers the keyring, turned on.
     assert_eq!(a.cli(&["status"])["keyring"]["on"], ring.is_some());
@@ -561,6 +569,10 @@ fn a_kit_brings_everything_back_through_the_window() {
     v.keys(&["Return"]);
     assert!(portal.asked(&mut seen).save);
     until("the vault", || !a.cli(&["status"])["vault"].is_null());
+    portal.pick(&[&new_kit]);
+    v.press("modal-ok");
+    let q = portal.asked(&mut seen);
+    assert!(!q.save && !q.folders);
     until("the import", || import()["state"] == "complete");
     let r = import();
     assert_eq!(r["problemCount"], 0, "{r}");

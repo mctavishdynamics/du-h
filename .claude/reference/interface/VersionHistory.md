@@ -2,7 +2,7 @@
 
 ## Description
 
-The list of retained versions of one file, and the place to restore, download or compare one.
+The list of retained versions of one file, and the place to restore or download one.
 
 ## Entry
 
@@ -15,6 +15,7 @@ Opened from a file's preview panel or context menu.
 ## Shows
 
 - Each [FileVersion](../catalog/FileVersion.md#file-version) with its size, the device that wrote it, its revision and time, and its evidence strip; restored versions name the version they came from. A version of a [RecoveredImport](../recovery/RecoveredImport.md#recovered-import) says that it is imported and shows its original time.
+- The current version is marked. The list runs from the newest version to the oldest.
 
 ## Actions
 

@@ -33,7 +33,7 @@ fn a_second_unlock_of_the_daemon_asks_only_for_what_is_new() {
     let Some(w) = world() else { return };
     let mut desk = Desk::new(&w);
     let settings = desk.d.home.join("state/settings.json");
-    let (proxy, asked) = counting_proxy(&w.service.url);
+    let (proxy, asked) = counting(&w.service.url, &["/revisions?from=1&", "/records HTTP"]);
     let text = std::fs::read_to_string(&settings).unwrap();
     std::fs::write(&settings, text.replace(&w.service.url, &proxy)).unwrap();
     let mut s = desk.session(&w);
@@ -50,9 +50,10 @@ fn a_second_unlock_of_the_daemon_asks_only_for_what_is_new() {
     let whole = unlock(&mut desk, &asked);
     let old = std::fs::read(&cache).unwrap();
     assert!(!contains(&old, b"file 1.txt"));
-    // It asks for the head and for no record again.
+    // It reads neither the history nor a record again. What the background
+    // asks about the head at the same time does not count.
     let second = unlock(&mut desk, &asked);
-    assert!(second < whole, "{second} and {whole} requests");
+    assert!(whole > 0 && second == 0, "{second} and {whole} requests");
     let all = names(&desk);
     assert_eq!(all.len(), 40);
 

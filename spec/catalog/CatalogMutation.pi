@@ -1,4 +1,5 @@
 from ../names/NodeNames import NodeNames
+from ./CatalogReplay import CatalogReplay
 from ./Node import Node
 
 export anchor CatalogMutation:
@@ -9,6 +10,14 @@ export anchor CatalogMutation:
     operations:
         - Create a folder, add a file version, rename, move, move to trash,
             restore from trash, restore a version and purge.
+        - The format also has a change of a folder's placement policy. Readers
+            understand it, and no client makes it in v1.
+    capabilities:
+        - Creating a folder or a file, adding a version, renaming, moving,
+            moving to trash, restoring from trash and restoring a version need
+            the contribute capability.
+        - Creating the root, purging, setting a placement policy and adding a
+            storage root need the manage capability.
     rules:
         - A writer authenticates the latest head that it can see, applies the
             operation to decrypted state, checks the rules of @{NodeNames} and
@@ -16,7 +25,13 @@ export anchor CatalogMutation:
             identifier.
         - When the head moved, the writer fetches and verifies the new
             revisions, applies its operation again to the new state and
-            resubmits. It surfaces only real conflicts.
+            resubmits. It does this a small bounded number of times and then
+            reports that the head moved, and nothing was changed.
+        - When a change that carries a new version fails to commit, the writer
+            reloads and looks for the manifest digest of that version in the
+            verified catalog. A version with that digest means that the change
+            was published, and the writer reports the revision that committed it
+            instead of the failure.
         - When another device committed a new version of the same file since the
             version this writer started from, both are kept. The later version
             becomes a sibling named with the base name, a space, the words
@@ -38,6 +53,7 @@ export anchor CatalogMutation:
             see operations, and every reader stops at a revision whose signer
             lacked one, so an unauthorized operation is refused on the device
             and never published.
+        - A reader rebuilds the tree from the verified revisions as
+            @{CatalogReplay} states.
         - The service enforces only opaque preconditions: the predecessor
-            revision, the expected current version of a node and grants. It
-            cannot sort or compare names.
+            revision and grants. It cannot sort or compare names.

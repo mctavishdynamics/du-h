@@ -21,6 +21,41 @@ pub(super) fn moves(j: &Value) -> bool {
     matches!(text(j, "state"), "queued" | "preparing" | "transferring" | "waitingForNetwork" | "publishing")
 }
 
+/// It waits for the person or for the network, or it failed.
+pub(super) fn is_stuck(j: &Value) -> bool {
+    matches!(text(j, "state"), "blocked" | "failed" | "waitingForNetwork")
+}
+
+/// The state of a job in words.
+fn state_word(j: &Value) -> String {
+    match text(j, "state") {
+        "waitingForNetwork" => "Waiting for network".into(),
+        "blocked" => "Needs you".into(),
+        other => ui::sentence(other),
+    }
+}
+
+/// The state, with the reason when it is stalled.
+pub(super) fn state_words(j: &Value) -> String {
+    let reason = text(j, "reason");
+    if is_stuck(j) && !reason.is_empty() { format!("{}: {reason}", state_word(j)) } else { state_word(j) }
+}
+
+/// The path that an upload has in the vault.
+fn path_in_vault(j: &Value) -> String {
+    format!("{}/{}", text(j, "dest").trim_end_matches('/'), text(j, "name"))
+}
+
+/// The latest transfer of the file with this version at this path, unless
+/// it ended well: what a later one did replaces an earlier failure.
+pub(super) fn latest<'a>(jobs: &'a [Value], version: &str, path: &str) -> Option<&'a Value> {
+    let of = |j: &&Value| match text(j, "direction") {
+        "upload" => path_in_vault(j) == path,
+        _ => !version.is_empty() && text(j, "version") == version,
+    };
+    jobs.iter().filter(of).max_by_key(|j| j["job"].as_i64()).filter(|j| !matches!(text(j, "state"), "complete" | "canceled"))
+}
+
 /// Where a download is on this computer.
 fn file_of(j: &Value) -> PathBuf {
     j["file"].as_str().map_or_else(|| Path::new(text(j, "dest")).join(text(j, "name")), PathBuf::from)
@@ -262,6 +297,25 @@ impl Drive {
         }))
     }
 
+    /// Gives a waiting download another folder of this computer.
+    fn download_elsewhere(&mut self, id: i64, cx: &mut Context<Self>) {
+        let chosen = cx.prompt_for_paths(PathPromptOptions { files: false, directories: true, multiple: false, prompt: Some("Download here".into()) });
+        cx.spawn(async move |this, cx| {
+            let r = chosen.await;
+            this.update(cx, |this, cx| match r {
+                Ok(Ok(Some(dir))) => this.ask(json!({"op": "redirect", "job": id, "to": dir[0]}), cx, |this, r, cx| {
+                    if let Err(e) = r {
+                        this.fail(&e, cx)
+                    }
+                }),
+                Ok(Err(e)) => this.fail(&format!("the file dialog did not open: {e}"), cx),
+                _ => {}
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     fn prioritize(id: i64, to: i64, cx: &mut Context<Self>) -> Handler {
         Box::new(cx.listener(move |this, _, _, cx| {
             this.ask(json!({"op": "priority", "job": id, "priority": to}), cx, |this, r, cx| {
@@ -339,14 +393,18 @@ impl Drive {
         let (size, done) = (j["size"].as_u64().unwrap_or(0), j["confirmedBytes"].as_u64().unwrap_or(0));
         let part = if s == "complete" { 1. } else if size > 0 { (done as f32 / size as f32).min(1.) } else { 0. };
         let color = match s.as_str() { "failed" => t.failure, "blocked" | "waitingForNetwork" => t.pending, _ => t.text_2 };
-        let word = match s.as_str() {
-            "waitingForNetwork" => "Waiting for network".into(), "blocked" => "Needs you".into(), other => ui::sentence(other),
-        };
+        let word = state_word(j);
         let reason = text(j, "reason");
         let mut note = if reason.is_empty() { word } else { format!("{word}: {reason}") };
         let speed = j["bytesPerSecond"].as_u64().unwrap_or(0);
         if s == "transferring" && speed > 0 {
             note += &format!(", {} per second, {} left", ui::size(speed), ui::lasts(size.saturating_sub(done) / speed));
+        }
+        if let Some(at) = j["expiresAt"].as_i64() {
+            note += &format!(". Starts over unless it resumes by {}", ui::when(at));
+        }
+        if let Some(what) = j["incident"].as_str().filter(|w| !w.is_empty()) {
+            note += &format!(". {}", ui::sentence(what));
         }
         let first = j["priority"].as_i64().unwrap_or(0);
         if first != 0 && !is_ended(j) {
@@ -363,6 +421,10 @@ impl Drive {
         let name = j["name"].as_str().unwrap_or("Locked transfer").to_string();
         let wanted = name.clone();
         let (clash, homeless) = (upload && s == "blocked" && reason.starts_with("name collision"), upload && s == "blocked" && is_homeless(reason));
+        // A folder of the vault takes no version of a file.
+        let versions = !reason.ends_with(" is a folder");
+        let changed = upload && s == "blocked" && reason.starts_with("source changed");
+        let elsewhere = !upload && s == "blocked" && ["full disk", "name collision", "denied permission"].iter().any(|w| reason.starts_with(w));
         let op = |what: &'static str, cx: &mut Context<Self>| Self::job_op(what, id, cx);
         let n = id as usize;
         let open = !is_ended(j) && s != "publishing";
@@ -388,11 +450,15 @@ impl Drive {
                 })
                 .when(open && moves(j), |d| d.child(icon_button(t, ("pause", n), "pause", format!("Pause {name}"), op("pause", cx))))
                 .when(s == "paused", |d| d.child(icon_button(t, ("resume", n), "play", format!("Resume {name}"), op("resume", cx))))
+                .when(s == "waitingForNetwork", |d| d.child(icon_button(t, ("now", n), "play", format!("Try {name} now"), op("resume", cx))))
+                .when(clash && versions, |d| d
+                    .child(button(t, ("job-version", n), "New version", Kind::Plain, true, Self::redirect(id, json!({"newVersion": true}), cx))))
                 .when(clash, |d| d
-                    .child(button(t, ("job-version", n), "New version", Kind::Plain, true, Self::redirect(id, json!({"newVersion": true}), cx)))
                     .child(button(t, ("job-both", n), "Keep both", Kind::Plain, true, Self::redirect(id, json!({"keepBoth": true}), cx))))
                 .when(homeless, |d| d.child(button(t, ("job-place", n), "Choose a folder", Kind::Plain, self.can_write(), cx.listener(move |this, _, _, cx| this.show_place(id, wanted.clone(), cx)))))
-                .when(s == "blocked" && !clash && !homeless, |d| d.child(button(t, ("retry", n), "Try again", Kind::Plain, true, op("resume", cx))))
+                .when(elsewhere, |d| d.child(button(t, ("job-folder", n), "Another folder", Kind::Plain, true, cx.listener(move |this, _, _, cx| this.download_elsewhere(id, cx)))))
+                .when(changed, |d| d.child(button(t, ("job-changed", n), "Upload the changed file", Kind::Plain, true, op("restart", cx))))
+                .when(s == "blocked" && !clash && !homeless && !changed, |d| d.child(button(t, ("retry", n), "Try again", Kind::Plain, true, op("resume", cx))))
                 .when(s == "failed", |d| d.child(button(t, ("restart", n), "Try again", Kind::Plain, true, op("restart", cx))))
                 .when_some(arrived, |d, at| d.child(icon_button(t, ("show", n), "folder", format!("Show {name} in its folder"), cx.listener(move |this, _, _, cx| this.show_in_folder(at.clone(), cx)))))
                 .when(open, |d| d.child(icon_button(t, ("cancel", n), "close", format!("Cancel {name}"), op("cancel", cx))))

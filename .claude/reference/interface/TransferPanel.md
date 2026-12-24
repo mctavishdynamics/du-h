@@ -12,6 +12,8 @@ Opened from the sidebar, or automatically as a compact tray when a transfer star
 
 - A paused or canceled job gives its place to the next one at once.
 - A job that failed, or whose source changed, starts again as a new job.
+- On the desktop a download that is blocked by a full disk, a taken name or a denied permission can go into another folder, and a job that waits for the network can be tried at once.
+- On the desktop a paused upload says by when it must resume before it starts over, and a job with an incident says what happened, where the daemon reports them.
 - Locking or signing out by hand while a job is not finished asks first, with going on as the suggestion, and names the first of those jobs.
 - Files that need more than the free space of the vault are refused before anything is sent, with both figures.
 - An upload whose folder was deleted meanwhile keeps what was sent and offers another folder.

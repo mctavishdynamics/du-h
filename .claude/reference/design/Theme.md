@@ -28,16 +28,29 @@ dark:
   textSecondary: #A3A39B
   accent: #7A9BF0
 evidence:
-  pending: #B7791F
-  stored: #6B7280
-  committed: #2F5BD3
-  recoverable: #0F8B8D
-  verified: #2E7D32
-  backedUp: #4E6E2E
-  preview: #7C6BB0
+  light:
+    pending: #80510E
+    stored: #6B7280
+    committed: #2F5BD3
+    recoverable: #0B7577
+    verified: #2E7D32
+    backedUp: #4E6E2E
+    preview: #7C6BB0
+  dark:
+    pending: #E0A44A
+    stored: #A0A7B4
+    committed: #7A9BF0
+    recoverable: #3DBCBE
+    verified: #6CC070
+    backedUp: #9DC270
+    preview: #AB9BDC
 problem:
-  failure: #B71C1C
-  securityWarning: #8E24AA
+  light:
+    failure: #B71C1C
+    securityWarning: #8E24AA
+  dark:
+    failure: #F1807C
+    securityWarning: #D58BE6
 ```
 
 ## Type
@@ -71,13 +84,13 @@ focusRingPixels: 2
 
 ## Depth
 
-Flat surfaces separated by borders. Only menus, dialogs and the preview overlay cast a soft shadow.
+Flat surfaces separated by borders. Only what floats over the content casts a soft shadow, such as a menu, a dialog, the preview overlay, the message at the foot, the transfer tray and a drawer.
 
 ## Control States
 
 - Hover tints the surface by a few percent; pressed tints it more.
 - Focus shows a ring of the focus ring width in the accent colour, always visible for keyboard focus.
-- Disabled controls keep their layout at reduced contrast and say why in a tooltip.
+- Disabled controls keep their layout at reduced contrast and say why in a tooltip, unless the reason already stands on the screen.
 
 ## Motion
 
@@ -89,4 +102,4 @@ reducedMotion: All transitions become instant when the system asks for reduced m
 
 ## Contrast
 
-Text and evidence marks meet WCAG 2.2 AA contrast on their surfaces in both colour schemes, also on a selected row. Clients darken or lift the evidence and problem values where a surface needs it. Evidence is never shown by colour alone.
+Text and evidence marks meet WCAG 2.2 AA contrast on their surfaces in both colour schemes, also on a selected row. The light and dark values of evidence and problems meet it. Evidence is never shown by colour alone.

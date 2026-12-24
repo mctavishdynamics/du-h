@@ -41,6 +41,8 @@ CREATE TABLE IF NOT EXISTS jobs (
     commit_sent INTEGER NOT NULL DEFAULT 0,
     partial INTEGER NOT NULL DEFAULT 0,
     done INTEGER NOT NULL DEFAULT 0,
+    active_at INTEGER NOT NULL DEFAULT 0,
+    incident TEXT NOT NULL DEFAULT '',
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL
 );
@@ -131,6 +133,18 @@ pub struct Meta {
     /// another device changed that one meanwhile. Written before the commit.
     #[serde(default)]
     pub beside: Option<String>,
+    /// For an upload, the names of the same source folder that only look
+    /// like this one, or those that the person let stand beside it.
+    #[serde(default)]
+    pub alike: Vec<String>,
+    /// For a download, the name in the vault and why the file here has
+    /// another one.
+    #[serde(default)]
+    pub mapped: Option<(String, String)>,
+    /// For a download that got another folder on another file system: the
+    /// file with what came before, until its good ranges are copied.
+    #[serde(default)]
+    pub moved_from: Option<String>,
 }
 
 /// Stand for the names of a job in a reason: the paths and names themselves
@@ -256,6 +270,10 @@ pub struct Job {
     pub commit_sent: bool,
     /// The bytes that are safe: of an ended job, when it ended.
     pub done: u64,
+    /// When its upload session last heard of it, in Unix seconds.
+    pub active_at: u64,
+    /// What went wrong on the way and was repaired, or is waited for.
+    pub incident: String,
 }
 
 /// A download to queue: a version that is pinned and whose manifest was
@@ -395,6 +413,8 @@ impl Journal {
                  DELETE FROM segments WHERE job IN (SELECT id FROM jobs WHERE state IN \
                  ('complete', 'canceled', 'failed'));",
             ),
+            ("active_at", "UPDATE jobs SET active_at = updated_at;"),
+            ("incident", ""),
         ] {
             let known: bool = conn
                 .query_row(
@@ -403,10 +423,13 @@ impl Journal {
                     |r| r.get(0),
                 )
                 .map_err(sql)?;
+            let of = match column {
+                "incident" => "TEXT NOT NULL DEFAULT ''",
+                _ => "INTEGER NOT NULL DEFAULT 0",
+            };
             if !known {
                 conn.execute_batch(&format!(
-                    "BEGIN; ALTER TABLE jobs ADD COLUMN {column} INTEGER NOT NULL DEFAULT 0; \
-                     {fill} COMMIT;"
+                    "BEGIN; ALTER TABLE jobs ADD COLUMN {column} {of}; {fill} COMMIT;"
                 ))
                 .map_err(sql)?;
             }
@@ -654,13 +677,16 @@ impl Journal {
             priority: r.get(12)?,
             commit_sent: r.get(13)?,
             done: r.get::<_, i64>(14)? as u64,
+            active_at: r.get::<_, i64>(15)? as u64,
+            incident: r.get(16)?,
         })
     }
 
     const JOB_COLUMNS: &'static str = "id, operation_id, direction, state, reason, meta, size, \
         version_id, session_id, manifest_digest, revision, segments_sent, priority, commit_sent, \
         CASE WHEN state IN ('complete', 'canceled', 'failed') THEN done ELSE (SELECT \
-        coalesce(sum(plain_len), 0) FROM segments WHERE job = jobs.id AND confirmed = 1) END";
+        coalesce(sum(plain_len), 0) FROM segments WHERE job = jobs.id AND confirmed = 1) END, \
+        active_at, incident";
 
     pub fn job(&self, job: i64) -> Sql<Option<Job>> {
         self.conn
@@ -742,6 +768,33 @@ impl Journal {
             .map_err(sql)
     }
 
+    /// Forgets everything: the vault that it was about removed this device.
+    pub fn clear(&mut self) -> Sql<()> {
+        self.changes += 1;
+        self.checks.clear();
+        self.conn
+            .execute_batch(
+                "BEGIN; DELETE FROM segments; DELETE FROM jobs; DELETE FROM fences; \
+                 DELETE FROM checks; DELETE FROM previews_due; DELETE FROM batches; \
+                 DELETE FROM notes WHERE name <> 'veiled'; COMMIT;",
+            )
+            .map_err(sql)
+    }
+
+    /// Adds to what the list says went wrong with a job on the way.
+    pub fn add_incident(&mut self, job: i64, what: &str) -> Sql<()> {
+        self.changes += 1;
+        self.conn
+            .execute(
+                "UPDATE jobs SET incident = CASE incident WHEN '' THEN ?2 ELSE \
+                 incident || '; ' || ?2 END WHERE id = ?1 AND instr(incident, ?2) = 0 \
+                 AND length(incident) < 1000",
+                params![job, what],
+            )
+            .map_err(sql)?;
+        Ok(())
+    }
+
     /// The upload session of a canceled job, until the service ended it.
     pub fn add_fence(&mut self, session: Id, operation: Id) -> Sql<()> {
         self.conn
@@ -787,6 +840,11 @@ impl Journal {
             )
             .map_err(sql)?;
         Ok(())
+    }
+
+    /// Every download whose partial file may be there.
+    pub fn partials(&self) -> Sql<Vec<i64>> {
+        self.ids("SELECT id FROM jobs WHERE partial = 1")
     }
 
     /// The ended downloads whose partial file may still be there.
@@ -881,7 +939,8 @@ impl Journal {
         self.changes += 1;
         let tx = self.conn.transaction().map_err(sql)?;
         tx.execute(
-            "UPDATE jobs SET version_id = ?2, session_id = ?3, updated_at = ?4 WHERE id = ?1",
+            "UPDATE jobs SET version_id = ?2, session_id = ?3, updated_at = ?4, active_at = ?4 \
+             WHERE id = ?1",
             params![job, version.0.as_slice(), session.0.as_slice(), now()],
         )
         .map_err(sql)?;
@@ -962,6 +1021,12 @@ impl Journal {
         digest: &Digest,
     ) -> Sql<()> {
         self.changes += 1;
+        self.conn
+            .execute(
+                "UPDATE jobs SET active_at = ?2 WHERE id = ?1",
+                params![job, now()],
+            )
+            .map_err(sql)?;
         self.conn
             .execute(
                 "UPDATE segments SET confirmed = 1, cipher_len = ?4, cipher_digest = ?5 \
@@ -1056,22 +1121,17 @@ impl Journal {
     }
 
     /// Gives a job that waits for the person another place, and lets it go
-    /// on. The ranges of `again` are fetched anew.
-    pub fn redirect(&mut self, job: i64, sealed_meta: &[u8], again: bool) -> Sql<bool> {
+    /// on.
+    pub fn redirect(&mut self, job: i64, sealed_meta: &[u8]) -> Sql<bool> {
         self.changes += 1;
-        let tx = self.conn.transaction().map_err(sql)?;
-        let n = tx
+        let n = self
+            .conn
             .execute(
                 "UPDATE jobs SET meta = ?2, state = 'reconciling', reason = '', updated_at = ?3 \
                  WHERE id = ?1 AND state = 'blocked'",
                 params![job, sealed_meta, now()],
             )
             .map_err(sql)?;
-        if n > 0 && again {
-            tx.execute("UPDATE segments SET confirmed = 0 WHERE job = ?1", [job])
-                .map_err(sql)?;
-        }
-        tx.commit().map_err(sql)?;
         Ok(n > 0)
     }
 }
@@ -1121,6 +1181,9 @@ mod tests {
             assert_eq!(j.segments(1).unwrap().len(), 0);
             assert_eq!(j.segments(3).unwrap().len(), 3);
             assert_eq!(j.leftovers().unwrap(), [4]);
+            // The rest of an upload counts from its last change.
+            assert_eq!(jobs[1].active_at, 1);
+            assert!(jobs.iter().all(|j| j.incident.is_empty()));
         }
         // A job that ends now keeps its sum and no segments.
         let mut j = Journal::open(&file).unwrap();

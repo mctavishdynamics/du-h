@@ -12,7 +12,7 @@ What a browser cannot promise, and what the user sees when it fails.
 - Renewed permission may be needed to read a file again.
 - Codecs and containers vary; unsupported media uploads still complete and wait for a capable device.
 - Memory is limited; buffers and decoded media have strict budgets, and under pressure the client lowers concurrency and drops caches first.
-- A browser seals segments of 8 MiB, smaller than a desktop, because it holds several in memory at once. The size is an author default.
+- A browser seals segments of 8 MiB, smaller than a desktop, because it holds several in memory at once. One request to the service takes no more, so no part of the page can choose a larger size. The size is an author default.
 - Browser storage is never the only copy of a key by intent. The client asks the browser to keep its storage after setup and at each unlock. When the browser refuses, the settings say that it may delete its keys and lead to the devices.
 - A drop anywhere outside the file view is refused, so that the browser never leaves the vault for a dropped file.
 

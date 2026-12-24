@@ -444,6 +444,41 @@ fn two_devices_pair_through_the_cli() {
         .unwrap()
         .to_string();
 
+    // A third device stays.
+    let tablet = DaemonProc::spawn(&bin, &w.dir.path().join("tablet"), "");
+    let (code, asked) = tablet.cli(&[
+        "pair",
+        "--service",
+        &w.service.url,
+        "--token-file",
+        &s(&token),
+        "--passphrase-file",
+        &s(&pass),
+        "--label",
+        "tablet",
+    ]);
+    assert_eq!(code, 0, "{asked}");
+    let request = asked["request"].as_str().unwrap();
+    let shown = asked["fingerprint"].as_str().unwrap();
+    let approve = ["approve", request, "--code", shown, "--label", "tablet"];
+    assert_eq!(owner.cli(&approve).0, 0);
+    assert_eq!(tablet.cli(&["pair-wait", "--timeout", "30"]).0, 0);
+
+    // A download of the laptop rests with some of its bytes on the disk.
+    let big = w.dir.path().join("big.bin");
+    fs::write(&big, sample(4 << 20, "big")).unwrap();
+    assert_eq!(owner.cli(&["upload", &s(&big), "/", "--wait"]).0, 0);
+    laptop.cli(&["ls", "/"]);
+    assert_eq!(laptop.cli(&["limit", "--download", "500K"]).0, 0);
+    let half = w.dir.path().join("laptop-half");
+    fs::create_dir_all(&half).unwrap();
+    until("a queued download", || {
+        laptop.cli(&["download", "/big.bin", &s(&half)]).0 == 0
+    });
+    let left = |dir: &Path| fs::read_dir(dir).unwrap().count();
+    until("a partial file", || left(&half) == 1);
+    laptop.cli(&["pause"]);
+
     // After the revocation the laptop's next job is refused.
     assert_eq!(owner.cli(&["revoke", &laptop_id, "--yes"]).0, 0);
     let late = w.dir.path().join("late.txt");
@@ -459,6 +494,82 @@ fn two_devices_pair_through_the_cli() {
         b"written on the laptop"
     );
     assert!(!out.join("late.txt").exists());
+
+    // The laptop reads its own removal in the signed history. Its keys and
+    // jobs go; the file that it downloaded stays.
+    let state = w.dir.path().join("laptop/state");
+    until("the erasure", || {
+        !state.join("keystore.sealed").exists() && !state.join("settings.json").exists()
+    });
+    until("the end of the partial file", || left(&half) == 0);
+    let (_, status) = laptop.cli(&["status"]);
+    assert!(status["vault"].is_null(), "{status}");
+    assert_eq!(status["removed"], true);
+    let jobs = laptop.cli(&["jobs"]).1;
+    assert!(jobs["jobs"].as_array().unwrap().is_empty(), "{jobs}");
+    assert!(dl.join("shared.txt").exists());
+    assert_eq!(laptop.cli(&["unlock", "--passphrase-file", &s(&pass)]).0, 1);
+
+    // The tablet follows to the new keys, and both write on.
+    let after = w.dir.path().join("after.txt");
+    fs::write(&after, b"after the removal").unwrap();
+    assert_eq!(owner.cli(&["upload", &s(&after), "/", "--wait"]).0, 0);
+    // This reads the history again.
+    assert_eq!(tablet.cli(&["devices"]).0, 0);
+    let (code, got) = tablet.cli(&["download", "/after.txt", &s(&dl), "--wait"]);
+    assert_eq!(code, 0, "{got}");
+    assert_eq!(
+        fs::read(dl.join("after.txt")).unwrap(),
+        b"after the removal"
+    );
+    assert_eq!(tablet.cli(&["status"]).1["removed"], false);
+
+    // It can ask again, as a new device, and is one of the vault then.
+    let (code, asked) = laptop.cli(&[
+        "pair",
+        "--service",
+        &w.service.url,
+        "--token-file",
+        &s(&token),
+        "--passphrase-file",
+        &s(&pass),
+        "--label",
+        "laptop",
+    ]);
+    assert_eq!(code, 0, "{asked}");
+    let request = asked["request"].as_str().unwrap();
+    let shown = asked["fingerprint"].as_str().unwrap();
+    let approve = ["approve", request, "--code", shown, "--label", "laptop"];
+    assert_eq!(owner.cli(&approve).0, 0);
+    assert_eq!(laptop.cli(&["pair-wait", "--timeout", "30"]).0, 0);
+    let (_, status) = laptop.cli(&["status"]);
+    assert_eq!(status["removed"], false, "{status}");
+    assert!(status["vault"].is_string());
+}
+
+/// A service that refuses a device without a removal in the signed history
+/// is a refusal and nothing more: every key and job stays.
+#[test]
+fn the_word_of_the_service_erases_nothing() {
+    let Some(w) = World::new() else {
+        skip("DRIVE_TEST_DATABASE_URL is not set");
+        return;
+    };
+    let desk = Desk::new(&w);
+    let file = desk.file("a.txt", b"mine");
+    desk.ok(&["upload", &file, "/", "--wait"]);
+    // The history as the service tells it lacks nothing but an account.
+    w.sql("UPDATE vaults SET account = account || 'x'");
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while std::time::Instant::now() < end {
+        desk.d.cli(&["devices"]);
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+    let status = desk.ok(&["status"]);
+    assert!(status["vault"].is_string(), "{status}");
+    assert_eq!(status["removed"], false);
+    assert!(w.dir.path().join("device/state/keystore.sealed").exists());
+    assert_eq!(desk.ok(&["jobs"])["jobs"].as_array().unwrap().len(), 1);
 }
 
 /// A service that shows an older history is a security warning, never a

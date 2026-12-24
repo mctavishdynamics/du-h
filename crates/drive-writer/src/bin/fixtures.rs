@@ -20,7 +20,8 @@ use std::path::{Path, PathBuf};
 use drive_archive::crypto::{Identity, Recipient, SigningKey};
 use drive_archive::model::{
     caps, AuthorityChange, Bootstrap, CatalogKeyEnvelope, Continuation, Envelope, Grant,
-    KeyEnvelopeRecord, OpKind, Operation, RecipientKind, Revision, SignedAuthority,
+    KeyEnvelopeRecord, OpKind, Operation, RecipientKind, Revision, RevisionBody, SignedAuthority,
+    StorageRoot,
 };
 use drive_archive::record::{self, RecordType};
 use drive_archive::{encoding, layout, Digest, Id};
@@ -1559,6 +1560,7 @@ fn later_cases(out: &Path, cases: &mut Vec<Value>) -> Result<()> {
     checkpoint_cases(&mut l)?;
     tree_cases(&mut l)?;
     selection_cases(&mut l)?;
+    version_cases(&mut l)?;
     name_cases(&mut l)?;
     snapshot_start_cases(&mut l)?;
     same_outcome_cases(&mut l)?;
@@ -1566,6 +1568,10 @@ fn later_cases(out: &Path, cases: &mut Vec<Value>) -> Result<()> {
     body_cases(&mut l)?;
     honest_cases(&mut l)?;
     epoch_snapshot_cases(&mut l)?;
+    storage_root_cases(&mut l)?;
+    trash_cases(&mut l)?;
+    rotation_cases(&mut l)?;
+    operation_cases(&mut l)?;
     Ok(())
 }
 
@@ -2278,6 +2284,57 @@ fn selection_cases(l: &mut Later) -> Result<()> {
     Ok(())
 }
 
+/// One revision of a folder or of the whole vault, on the history archive.
+fn version_cases(l: &mut Later) -> Result<()> {
+    if !l.lacks("version-in-folder") {
+        return Ok(());
+    }
+    let all = l
+        .cases
+        .iter()
+        .find(|c| c["name"] == "history-restore-all")
+        .ok_or("history")?["expect"]["files"]
+        .clone();
+    let (kit, stores) = ("history/vault.kit", &["history/store"][..]);
+    let pick = |names: &[&str]| {
+        let map: BTreeMap<&str, &Value> = names.iter().map(|n| (*n, &all[*n])).collect();
+        json!(map)
+    };
+    l.push(
+        "version-in-folder",
+        "restore",
+        kit,
+        stores,
+        &["--path", "/Documents", "--version", "15"],
+        0,
+        "In a folder, only the files that the revision committed, each in that version.",
+    )["expect"]["files"] = pick(&["Documents/notes (rev 15).md", "restore-name-map.json"]);
+    l.push(
+        "version-in-vault-with-trash",
+        "restore",
+        kit,
+        stores,
+        &["--path", "/", "--version", "8", "--include-trash"],
+        0,
+        "One revision of the whole vault, whose file is in the trash.",
+    )["expect"]["files"] = pick(&[
+        "Restored trash/final report (rev 8).txt",
+        "restore-name-map.json",
+    ]);
+    let c = l.push(
+        "version-not-in-folder",
+        "restore",
+        kit,
+        stores,
+        &["--path", "/Photos", "--version", "8"],
+        2,
+        "Only a file in the trash has the version, and the trash is not included.",
+    );
+    c["expect"]["files"] = json!({});
+    c["expect"]["stdoutContains"] = json!("nothing in /Photos has a version from revision 8");
+    Ok(())
+}
+
 fn name_cases(l: &mut Later) -> Result<()> {
     const AT: i64 = 1_700_000_000;
     if l.lacks("names-reserved") {
@@ -2850,6 +2907,338 @@ fn epoch_snapshot_cases(l: &mut Later) -> Result<()> {
         let (kit, store) = (format!("{name}/vault.kit"), format!("{name}/store"));
         let c = l.push(name, "restore", &kit, &[&store], &["--from-snapshot", &from], 21, "The snapshot is of the access epoch before a removal, and was written after it. Its envelope holds the key of its own image, and the next epoch follows from it.");
         expect_files(c, &[("a.txt", b"a.txt"), ("after.txt", b"after.txt")]);
+    }
+    Ok(())
+}
+
+/// The document that `export-catalog` writes for the head of a session,
+/// without the freshness text.
+fn export_of(s: &mut Session) -> Result<Value> {
+    use base64::Engine;
+    s.reload()?;
+    let hidden = s.catalog.system_area();
+    let mut nodes = Vec::new();
+    for n in s.catalog.nodes.values() {
+        if Some(n.id) == s.catalog.root || hidden.contains(&n.id) {
+            continue;
+        }
+        let mut versions = Vec::new();
+        for v in &n.versions {
+            let m = s
+                .archive
+                .manifest(&v.manifest_digest, &s.history, v.revision)?;
+            let key = s.archive.version_key(m, &s.device_keyring())?;
+            let secret = m.manifest.open_secret(&key)?;
+            versions.push(json!({
+                "versionId": v.version_id.hex(),
+                "manifestDigest": v.manifest_digest.hex(),
+                "revision": v.revision,
+                "current": n.current_version().map(|c| c.version_id) == Some(v.version_id),
+                "purged": v.purged,
+                "size": secret.size,
+                "fileDigest": secret.file_digest.hex(),
+                "mtimeNs": secret.mtime_ns,
+            }));
+        }
+        nodes.push(json!({
+            "nodeId": n.id.hex(),
+            "kind": if n.versions.is_empty() { "folder" } else { "file" },
+            "parentId": n.parent.hex(),
+            "nameBase64": base64::engine::general_purpose::STANDARD.encode(&n.name),
+            "name": n.name_text(),
+            "path": s.catalog.display_path(n.id),
+            "mtimeNs": n.mtime_ns,
+            "trashed": n.trashed.as_ref().map(|t| json!({
+                "revision": t.revision, "originalParent": t.original_parent.hex() })),
+            "purged": n.purged,
+            "versions": versions,
+        }));
+    }
+    Ok(json!({
+        "format": "drive-catalog-export/1",
+        "vaultId": s.state.vault().hex(),
+        "revision": s.catalog.revision,
+        "headDigest": s.head().1.hex(),
+        "rootId": s.state.root().hex(),
+        "nodes": nodes,
+    }))
+}
+
+/// Adds a case that exports the catalog of the archive `archive`.
+fn push_export(l: &mut Later, name: &str, archive: &str, doc: Value, text: &str) {
+    let (kit, store) = (format!("{archive}/vault.kit"), format!("{archive}/store"));
+    let to = ["--output", "{output}/catalog.json"];
+    let c = l.push(name, "export-catalog", &kit, &[&store], &to, 0, text);
+    c["expect"]["json"] = json!({ "catalog.json": doc });
+}
+
+/// Who may say where the archive lives, and a foreign kit at a fork.
+fn storage_root_cases(l: &mut Later) -> Result<()> {
+    for (name, held, exit, text) in [
+        (
+            "storage-root-by-contributor",
+            caps::READ | caps::CONTRIBUTE,
+            21,
+            "A device without manage adds a storage root: the revision does not verify.",
+        ),
+        (
+            "storage-root-by-owner",
+            caps::ALL,
+            0,
+            "An owner device adds a storage root.",
+        ),
+    ] {
+        if !l.lacks(name) {
+            continue;
+        }
+        let (_, mut s) = l.vault(name)?;
+        let peer = enroll(&mut s, held)?;
+        let to = s.keys.catalog.recipient();
+        forge(&s, head_of(&s), &peer, |r| {
+            let body = RevisionBody {
+                operations: Vec::new(),
+                storage_roots: vec![StorageRoot {
+                    target_id: Id::random(),
+                    kind: "s3".into(),
+                    location_hint: "s3://elsewhere/drive".into(),
+                }],
+            };
+            r.body = drive_archive::crypto::seal(&body.encode(), &[&to]);
+        })?;
+        let (kit, store) = (format!("{name}/vault.kit"), format!("{name}/store"));
+        let c = l.push(name, "inspect", &kit, &[&store], &[], exit, text);
+        let hint = "s3://elsewhere/drive";
+        c["expect"][if exit == 0 {
+            "stdoutContains"
+        } else {
+            "stdoutExcludes"
+        }] = json!(hint);
+    }
+    let name = "kit-foreign-at-fork";
+    if l.lacks(name) {
+        let (dir, mut s) = l.vault(name)?;
+        let own = Peer {
+            id: s.state.device(),
+            key: SigningKey::from_seed(&s.keys.device.seed()),
+        };
+        let on = head_of(&s);
+        add_file(&mut s, "branch.txt")?;
+        forge(&s, on, &own, |_| {})?;
+        let path = dir.join("vault.kit");
+        let mut kit = match drive_archive::kit::Kit::parse(&fs::read_to_string(&path)?)? {
+            drive_archive::kit::KitFile::Open(k) => k,
+            _ => return Err("kit".into()),
+        };
+        kit.recovery_identity = Identity::generate();
+        write_kit(&dir, &kit)?;
+        let (kit, store) = (format!("{name}/vault.kit"), format!("{name}/store"));
+        let c = l.push(name, "inspect", &kit, &[&store], &[], 10, "A kit with another recovery key at a fork is the wrong key, before the fork is judged.");
+        c["expect"]["stdoutExcludes"] = json!("conflicting histories");
+    }
+    Ok(())
+}
+
+/// Hostile names and the system area in the trash, and one entry of the
+/// trash by its path.
+fn trash_cases(l: &mut Later) -> Result<()> {
+    let name = "hostile-trash";
+    if l.lacks(name) {
+        let (_, mut s) = l.vault(name)?;
+        let (root, system) = (s.state.root(), s.state.system());
+        let mut trashed = Vec::new();
+        for (parent, file) in [
+            (root, &b"ok.txt"[..]),
+            (system, b"hidden.txt"),
+            (root, b"../escape.txt"),
+            (root, b"../../escape.txt"),
+            (root, b"/tmp/drive-escape.txt"),
+            (root, b".."),
+            (root, b"a/b"),
+        ] {
+            let id = create_file(&mut s, parent, file, b"in the trash\n", 1_700_000_100)?;
+            trashed.push(op(OpKind::Trash, id, None));
+        }
+        s.commit(trashed, &[])?;
+        let (kit, store) = (format!("{name}/vault.kit"), format!("{name}/store"));
+        let c = l.push(name, "restore", &kit, &[&store], &["--include-trash"], 30, "Trashed entries with traversal, absolute forms and slashes are refused, and a trashed entry of the system area stays out. Nothing is written outside the output; the safe file is restored.");
+        expect_files(c, &[("Restored trash/ok.txt", b"in the trash\n")]);
+        c["expect"]["files"]["restore-name-map.json"] = Value::Null;
+        c["expect"]["outsideEmpty"] = json!(true);
+    }
+    if l.lacks("trash-path") {
+        let of = |name: &str| {
+            let c = l.cases.iter().find(|c| c["name"] == name);
+            c.map(|c| c["expect"]["files"].clone())
+                .ok_or(name.to_string())
+        };
+        let mut files = of("trash-with-path")?;
+        files
+            .as_object_mut()
+            .ok_or("files")?
+            .remove("Photos/large.bin");
+        let path = ["--path", "/Photos/final report.txt", "--include-trash"];
+        let (kit, stores) = ("history/vault.kit", &["history/store"][..]);
+        l.push(
+            "trash-path",
+            "restore",
+            kit,
+            stores,
+            &path,
+            0,
+            "One entry of the trash by its path. It lands in the folder of restored trash.",
+        )["expect"]["files"] = files;
+        let c = l.push("trash-path-alone", "restore", kit, stores, &path[..2], 2, "An entry of the trash by its path without the option for the trash: nothing is created, and the message names the option.");
+        c["expect"]["files"] = json!({});
+        c["expect"]["stdoutContains"] = json!("is in the trash; add --include-trash");
+    }
+    Ok(())
+}
+
+/// Two removed devices, so three access epochs that one kit opens.
+fn rotation_cases(l: &mut Later) -> Result<()> {
+    let (name, ended) = ("rotation", "epoch-ended");
+    if !l.lacks("rotation-restore-all") {
+        return Ok(());
+    }
+    let (dir, mut s) = l.vault(name)?;
+    let root = s.state.root();
+    add_file(&mut s, "one.txt")?;
+    for (theirs, ours) in [("two.txt", "three.txt"), ("four.txt", "five.txt")] {
+        // The device that is removed next adds a file itself.
+        let peer = enroll(&mut s, caps::READ | caps::CONTRIBUTE)?;
+        let staged = s.stage_bytes(theirs.as_bytes(), 1_700_000_000 * 1_000_000_000, "")?;
+        let mut o = op(OpKind::CreateFile, Id::random(), Some(root));
+        o.name = Some(theirs.as_bytes().to_vec());
+        o.version_id = Some(staged.version_id);
+        o.manifest_digest = Some(staged.manifest_digest);
+        let (number, digest) = s.head();
+        let staged = std::slice::from_ref(&staged);
+        let bytes = s.sign_revision(number, digest, vec![o], staged, None, &peer.key, peer.id);
+        s.store
+            .put(&layout::new_record_key(&s.state.vault()), &bytes)?;
+        s.reload()?;
+        s.revoke_device(peer.id)?;
+        add_file(&mut s, ours)?;
+    }
+    if s.state.access_epoch != 3 {
+        return Err("two removals make the third epoch".into());
+    }
+    s.store
+        .put(&layout::new_record_key(&s.state.vault()), &s.snapshot()?)?;
+    let doc = export_of(&mut s)?;
+    let (kit, store) = (format!("{name}/vault.kit"), format!("{name}/store"));
+    let c = l.push("rotation-restore-all", "restore", &kit, &[&store], &["--current-only"], 0, "Two devices were removed, each in the first revision of a new access epoch. The kit opens the files of all three epochs, also those of the removed devices.");
+    let files = ["one.txt", "two.txt", "three.txt", "four.txt", "five.txt"];
+    expect_files(c, &files.map(|f| (f, f.as_bytes())));
+    l.push(
+        "rotation-snapshot",
+        "inspect",
+        &kit,
+        &[&store],
+        &[],
+        0,
+        "A snapshot in the third access epoch matches the replay across the epochs.",
+    )["expect"]["stdoutContains"] = json!(format!(
+        "snapshot of revision {} matches the replay",
+        s.head().0
+    ));
+    push_export(
+        l,
+        "rotation-export",
+        name,
+        doc,
+        "The catalog export of a history with three access epochs.",
+    );
+
+    let to = dir.with_file_name(ended);
+    copy_dir(&dir.join("store"), &to.join("store"))?;
+    fs::copy(dir.join("vault.kit"), to.join("vault.kit"))?;
+    let own = Peer {
+        id: s.state.device(),
+        key: SigningKey::from_seed(&s.keys.device.seed()),
+    };
+    let s = session(&to.join("store"), s.state.clone())?;
+    forge(&s, head_of(&s), &own, |r| r.access_epoch = 2)?;
+    let (kit, store) = (format!("{ended}/vault.kit"), format!("{ended}/store"));
+    l.push(
+        ended,
+        "inspect",
+        &kit,
+        &[&store],
+        &[],
+        21,
+        "The newest revision names an access epoch that a later one ended: it does not verify.",
+    );
+    Ok(())
+}
+
+/// The tree after operations that are skipped, and of two versions that one
+/// revision commits.
+fn operation_cases(l: &mut Later) -> Result<()> {
+    let name = "tree-purged-folder";
+    if l.lacks(name) {
+        let (_, mut s) = l.vault(name)?;
+        let root = s.state.root();
+        create_file(&mut s, root, b"kept.txt", b"kept\n", 1_700_000_100)?;
+        let gone = folder(&mut s, root, b"Gone")?;
+        let orphan = create_file(&mut s, gone, b"orphan.txt", b"orphan\n", 1_700_000_200)?;
+        s.trash("/Gone/orphan.txt")?;
+        // The purge of the folder takes what is in it, so the other file has
+        // to be moved away before.
+        let away = folder(&mut s, root, b"Away")?;
+        let moved = create_file(&mut s, gone, b"moved.txt", b"moved\n", 1_700_000_300)?;
+        s.trash("/Gone/moved.txt")?;
+        commit_unchecked(&s, vec![op(OpKind::Move, moved, Some(away))], &[])?;
+        s.reload()?;
+        s.commit(vec![op(OpKind::Purge, gone, None)], &[])?;
+        commit_unchecked(
+            &s,
+            vec![
+                op(OpKind::RestoreFromTrash, moved, None),
+                op(OpKind::RestoreFromTrash, orphan, None),
+            ],
+            &[],
+        )?;
+        let doc = export_of(&mut s)?;
+        let skipped = s.catalog.anomalies.len();
+        if skipped != 2 {
+            return Err(format!("two broken operations: {:?}", s.catalog.anomalies).into());
+        }
+        let (kit, store) = (format!("{name}/vault.kit"), format!("{name}/store"));
+        let c = l.push(name, "restore", &kit, &[&store], &["--current-only"], 0, "Two files are restored from the trash into a folder that was purged. Both operations are skipped.");
+        expect_files(c, &[("kept.txt", b"kept\n")]);
+        c["expect"]["stdoutContains"] = json!("2 catalog operations break a rule and were skipped");
+        push_export(l, "tree-purged-folder-export", name, doc, "The catalog export with folders, versions, trash and purged entries after skipped operations.");
+    }
+    let name = "version-last-of-revision";
+    if l.lacks(name) {
+        let (_, mut s) = l.vault(name)?;
+        let root = s.state.root();
+        let file = create_file(&mut s, root, b"f.txt", b"one\n", 1_700_000_000)?;
+        let mut ops = Vec::new();
+        let mut staged = Vec::new();
+        for data in [&b"two\n"[..], b"three\n"] {
+            let v = s.stage_bytes(data, 1_700_000_000 * 1_000_000_000, "")?;
+            let mut o = op(OpKind::AddVersion, file, None);
+            o.version_id = Some(v.version_id);
+            o.manifest_digest = Some(v.manifest_digest);
+            ops.push(o);
+            staged.push(v);
+        }
+        s.commit(ops, &staged)?;
+        let number = s.head().0.to_string();
+        let (kit, store) = (format!("{name}/vault.kit"), format!("{name}/store"));
+        let extra = ["--path", "/f.txt", "--version", &number];
+        let c = l.push(
+            name,
+            "restore",
+            &kit,
+            &[&store],
+            &extra,
+            0,
+            "One revision commits two versions of a file. Its number selects the one that it left.",
+        );
+        expect_files(c, &[("f.txt", b"three\n")]);
     }
     Ok(())
 }

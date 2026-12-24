@@ -27,7 +27,7 @@ An unlocked vault is open.
 
 ## Behaviour
 
-- Content pages by stable cursor. Only the visible window plus a modest overscan of rows loads and decodes; a 5000-photo folder scrolls without reading originals, through [ImagePreviews](../media/ImagePreviews.md#image-previews).
+- A folder of the vault is read whole from the verified catalog. Only the visible window plus a modest overscan of rows is drawn and decoded; a 5000-photo folder scrolls without reading originals, through [ImagePreviews](../media/ImagePreviews.md#image-previews).
 - Dropping files or folders from the system starts an upload with preflight that lists unsupported names, inaccessible entries, links, quota, duplicate selections and collisions before anything is sent; relative paths and empty folders are kept. The files go to the folder that was open, or under the pointer, when they were dropped. While a file is dragged, a hint that stays in view names that folder, and a folder row under the pointer is marked. Until the first file is queued, a tray says what is being prepared, with a way to stop.
 - While search results show, nothing can be added, and the results say
 - so: they are not one folder.
@@ -45,10 +45,11 @@ An unlocked vault is open.
 - The order can be chosen in the grid as in the list, and is kept.
 - Letters typed in the list go to the next name that starts with them.
 - Name collisions open the [CollisionDialog](./CollisionDialog.md#collision-dialog).
-- Rename edits the name in place; invalid names explain the rule.
-- Downloads ask for a destination and a collision policy and show the space needed.
+- Rename opens a dialog with the name; invalid and taken names explain the rule.
+- On the desktop a download asks for a destination folder and never replaces a file there. In a browser it goes to the download list of the browser, as [DownloadContract](../transfer/DownloadContract.md#download-contract) describes.
+- On the desktop the row and the tile of a file say the state of its latest transfer, with the reason when it is stalled. One that ended well or was canceled says nothing, and a later transfer of the same file replaces an earlier failure.
 - Items with siblings of the same collision key show the similar names marker; conflict siblings show a conflict marker until they are renamed or deleted, with words for a screen reader, and the preview says what to do.
-- The layout adapts down to a single column. Below 900 pixels the preview is an overlay on the list. Below 760 pixels the sidebar opens from a button, and the new folder is in the menu of the upload. The list then leaves out the modified time first and the size next, so that a name always has at least 160 pixels.
+- The layout adapts down to a single column. Below 900 pixels, and on the desktop below 920, the preview is an overlay on the list. Below 760 pixels the sidebar opens from a button, and the new folder is in the menu of the upload. The list then leaves out the modified time first and the size next, so that a name always has at least 160 pixels.
 - A file that is on its way into the open folder shows there below the folders, with its state and the reason when it stopped, and without evidence.
 
 ## States

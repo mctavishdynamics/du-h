@@ -25,7 +25,7 @@ use drive_client::media::{outdated, proxy_for, recipe, recipe_for, ProxyIndex};
 use drive_client::pairing::{complete_pairing, fingerprint, PairingKeys, CODE_VERSION, PAIRABLE};
 use drive_client::state::{DeviceState, RecoveryStatus};
 use drive_client::view::{
-    commit_all, destination, has_caps, labels, node, numbered, siblings, version, Views,
+    alike, commit_all, destination, has_caps, labels, node, numbered, siblings, version, Views,
 };
 use drive_client::{seal_segment, Clock, Session, SourceHasher, StagedVersion, Store};
 use drive_protocol as wire;
@@ -113,7 +113,7 @@ pub fn open_kept(
     });
     let new = Cache::new(&state);
     let before = Cache::open(kept, store.clone(), state.clone(), clock);
-    let source = store.source()?;
+    let source = drive_client::session::read_source(store.as_ref(), &state)?;
     let session = before.as_ref().map(|o| &o.session);
     let state = session.map_or(state, |b| b.state.clone());
     let mut s = Session::open_on(store, source, state, clock, session)?;
@@ -509,12 +509,11 @@ pub fn dispatch(
         // Small texts that the page keeps beside the device, such as which
         // files wait for an upload. Only this device can read them.
         "sealNotes" => {
-            let to = s.keys.catalog.recipient();
             let sealed: Vec<String> = req["notes"]
                 .as_array()
                 .ok_or_else(|| ArchiveError::invalid("the request needs a list of notes"))?
                 .iter()
-                .map(|n| B64.encode(crypto::seal(n.to_string().as_bytes(), &[&to])))
+                .map(|n| B64.encode(seal_own(s, n.to_string().as_bytes())))
                 .collect();
             json!({ "sealed": sealed })
         }
@@ -522,7 +521,7 @@ pub fn dispatch(
         "openNotes" => {
             let open = |v: &Value| -> Option<Value> {
                 let sealed = B64.decode(v.as_str()?).ok()?;
-                let plain = s.open_with_catalog(&sealed, NOTE_LIMIT).ok()?;
+                let plain = open_own(s, &sealed, NOTE_LIMIT).ok()?;
                 serde_json::from_slice(&plain).ok()
             };
             let notes: Vec<Option<Value>> = req["sealed"]
@@ -639,17 +638,14 @@ pub fn dispatch(
             }
             slot.3 = true;
             let done = u.segments.iter().flatten().filter(|x| x.3).count();
-            *output = crypto::seal(
-                &Zeroizing::new(u.save().to_string().into_bytes()),
-                &[&s.keys.catalog.recipient()],
-            );
+            *output = seal_own(s, &Zeroizing::new(u.save().to_string().into_bytes()));
             json!({ "confirmed": done })
         }
         // An upload of an earlier page, from its saved state. The owner
         // chose the file again; its confirmed segments are read back first.
         "uploadResume" => {
             let saved = Zeroizing::new(
-                s.open_with_catalog(input, 64 << 20)
+                open_own(s, input, 64 << 20)
                     .map_err(|e| e.context("the saved upload"))?
                     .to_vec(),
             );
@@ -981,6 +977,21 @@ pub fn dispatch(
             svc.remote.put_record(vault, &s.checkpoint())?;
             json!({ "revision": snap.number })
         }
+        // The previews of what was purged go at once. When that fails, the
+        // next deletion plan does it.
+        "purgeItem" => {
+            let answer = svc.views.answer(s, op, req)?;
+            let gone: Vec<Id> = answer
+                .iter()
+                .flat_map(|a| a["purged"].as_array())
+                .flatten()
+                .filter_map(|v| Id::parse_hex(v.as_str()?).ok())
+                .collect();
+            if !gone.is_empty() {
+                let _ = svc.remote.drop_purged_now(s, &gone);
+            }
+            return Ok(answer);
+        }
         // How many versions the vault keeps: see `drive_remote::limit`.
         _ => match drive_remote::limit::answer(s, op, req)? {
             Some(v) => v,
@@ -1040,6 +1051,10 @@ struct Ready {
     name: String,
     mtime_ns: i64,
     policy: String,
+    /// Names of the same source folder that may stand beside this one.
+    alike: Vec<Vec<u8>>,
+    /// The version that the person agreed to follow with a new one.
+    expects: Option<String>,
     started: Option<u64>,
     node: Id,
 }
@@ -1103,6 +1118,8 @@ fn ready(svc: &mut Service, s: &Session, at: usize, req: &Value) -> Result<Ready
         name: u.name.clone(),
         mtime_ns: u.mtime_ns,
         policy,
+        alike: alike(req, &u.name),
+        expects: opt_text(req, "expects").map(str::to_string),
         started: u.started,
         node: Id::random(),
     };
@@ -1121,14 +1138,24 @@ type Siblings = Vec<(String, Vec<u8>, Id, NodeKind)>;
 fn place(s: &Session, u: &Ready, have: &mut Siblings) -> Result<Operation> {
     let key = names::collision_key(&u.name);
     let same = have.iter().find(|x| x.1 == u.name.as_bytes());
-    let alike = same.or_else(|| have.iter().find(|x| x.0 == key));
+    let alike = same.or_else(|| have.iter().find(|x| x.0 == key && !u.alike.contains(&x.1)));
     let mut name = u.name.clone();
     let keys = || have.iter().map(|x| x.0.clone()).collect();
     match (alike, u.policy.as_str()) {
         (None, _) => {}
-        (Some((_, _, id, NodeKind::File)), "newVersion") => {
+        (Some((_, exact, id, NodeKind::File)), "newVersion") => {
             let beside = u.started.and_then(|n| s.conflict_name(*id, n, &keys()));
             let Some(beside) = beside else {
+                // Changed between the choice and the start of the upload.
+                let now = s.catalog.node(*id).and_then(|n| n.current_version());
+                if (u.expects.as_ref())
+                    .is_some_and(|e| now.is_none_or(|v| v.version_id.hex() != *e))
+                {
+                    return Err(ArchiveError::invalid(format!(
+                        "name collision: {} has another version now",
+                        String::from_utf8_lossy(exact)
+                    )));
+                }
                 let mut op = Operation::new(OpKind::AddVersion, *id);
                 op.version_id = Some(u.staged.version_id);
                 op.manifest_digest = Some(u.staged.manifest_digest);
@@ -1307,6 +1334,19 @@ fn role(req: &Value) -> Result<&str> {
         return Err(ArchiveError::invalid("the preview role"));
     }
     Ok(role)
+}
+
+/// Seals what this device keeps for itself. The keys of the vault change and
+/// other devices have them; those of the device do neither.
+fn seal_own(s: &Session, plain: &[u8]) -> Vec<u8> {
+    crypto::seal(plain, &[&s.keys.device_unwrap.recipient()])
+}
+
+/// Opens what `seal_own` sealed. Earlier versions sealed it for the catalog
+/// key of the vault, of whatever epoch was the present one.
+fn open_own(s: &Session, sealed: &[u8], limit: usize) -> Result<Zeroizing<Vec<u8>>> {
+    crypto::open(sealed, &[&s.keys.device_unwrap], limit)
+        .or_else(|_| s.open_with_catalog(sealed, limit))
 }
 
 /// Authenticates a head mark: only the device knows its seed.

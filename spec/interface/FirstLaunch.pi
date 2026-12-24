@@ -26,8 +26,8 @@ export anchor FirstLaunch extends Surface:
             @{ObservableMetadata} in plain words, including that sizes, timing
             and network addresses are visible and names and content are not.
         - Create follows @{VaultCreation}. Join follows @{DevicePairing} and
-            shows the fingerprint large, in groups, with the instruction to
-            compare it on an owner device.
+            shows the fingerprint large, in groups, with the instruction to type
+            it on an owner device, and a control that copies it.
         - Recovery kit: explains in plain words that no operator or support can
             restore data without the kit or an enrolled device, exports the
             @{RecoveryKit}, asks to reopen it from where it was saved, and
@@ -48,6 +48,13 @@ export anchor FirstLaunch extends Surface:
     behaviour:
         - The owner can leave after the vault exists; the recovery marker then
             stays until the kit is verified.
+        - On the desktop the vault is not said to be ready before the owner
+            opened the saved kit again and it restored a test file. A kit that
+            does not pass says why in the same dialog, which stays for another
+            try. While the first revision is not in the storage yet, the client
+            says so and asks for the kit once it is.
+        - A computer that an owner device removed says so on its first page: its
+            keys and cached data are deleted, and downloaded files stay.
         - Each step can go back except key generation, which is shown as done.
         - A step that fails shows its error in place and keeps what was done.
     states:

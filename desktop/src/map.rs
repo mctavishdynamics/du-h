@@ -10,6 +10,12 @@ pub fn spot(d: Stateful<Div>, _: impl Into<ElementId>, _: impl Into<SharedString
     d
 }
 
+/// The same for one that may be off for now.
+#[cfg(not(debug_assertions))]
+pub fn spot_if(d: Stateful<Div>, _: impl Into<ElementId>, _: impl Into<SharedString>, _: bool) -> Stateful<Div> {
+    d
+}
+
 #[cfg(not(debug_assertions))]
 pub fn end() -> Option<Stateful<Div>> {
     None
@@ -32,6 +38,8 @@ mod on {
         pub id: String,
         pub label: String,
         pub at: Bounds<Pixels>,
+        /// It answers a press now.
+        pub on: bool,
     }
 
     thread_local! {
@@ -46,6 +54,10 @@ mod on {
     }
 
     pub fn spot(d: Stateful<Div>, id: impl Into<ElementId>, label: impl Into<SharedString>) -> Stateful<Div> {
+        spot_if(d, id, label, true)
+    }
+
+    pub fn spot_if(d: Stateful<Div>, id: impl Into<ElementId>, label: impl Into<SharedString>, on: bool) -> Stateful<Div> {
         if !cfg!(test) && file().is_none() {
             return d;
         }
@@ -55,7 +67,7 @@ mod on {
                 // Only the part in view: what is scrolled away is not there.
                 let at = bounds.intersect(&window.content_mask().bounds);
                 if at.size.width > gpui::px(1.) && at.size.height > gpui::px(1.) {
-                    SPOTS.with_borrow_mut(|s| s.0.push(Spot { id, label, at }));
+                    SPOTS.with_borrow_mut(|s| s.0.push(Spot { id, label, at, on }));
                 }
             },
             |_, _, _, _| (),
@@ -75,7 +87,7 @@ mod on {
                 let Some(path) = file() else { return };
                 // Without decorations of its own the content is all of it.
                 let whole = window.bounds();
-                let list: Vec<_> = s.1.iter().map(|x| json!({"id": x.id, "label": x.label,
+                let list: Vec<_> = s.1.iter().map(|x| json!({"id": x.id, "label": x.label, "on": x.on,
                     "x": f32::from(x.at.origin.x), "y": f32::from(x.at.origin.y),
                     "w": f32::from(x.at.size.width), "h": f32::from(x.at.size.height)})).collect();
                 let text = json!({"counted": COUNTED.get(), "left": f32::from(whole.origin.x), "top": f32::from(whole.origin.y), "width": f32::from(whole.size.width), "height": f32::from(whole.size.height), "controls": list}).to_string();

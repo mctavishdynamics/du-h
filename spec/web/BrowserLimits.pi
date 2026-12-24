@@ -20,7 +20,9 @@ export anchor BrowserLimits:
         - Memory is limited; buffers and decoded media have strict budgets, and
             under pressure the client lowers concurrency and drops caches first.
         - A browser seals segments of 8 MiB, smaller than a desktop, because it
-            holds several in memory at once. The size is an author default.
+            holds several in memory at once. One request to the service takes no
+            more, so no part of the page can choose a larger size. The size is
+            an author default.
         - Browser storage is never the only copy of a key by intent. The client
             asks the browser to keep its storage after setup and at each unlock.
             When the browser refuses, the settings say that it may delete its

@@ -8,6 +8,9 @@
 //! - an object that a revision after the plan's revision references, or
 //!   that a snapshot at or after it lists, makes the plan stale; a stale
 //!   plan halts all deletion of the vault until the owner cancels it;
+//! - a manifest of such a revision or snapshot that the database does not
+//!   know, or whose objects cannot be resolved, makes the plan stale too:
+//!   nobody knows what it needs;
 //! - a target that does not cover the plan's revision yet, or a revision
 //!   that is not visible yet, makes the plan wait.
 //!
@@ -21,7 +24,7 @@ use axum::body::Bytes as BodyBytes;
 use axum::extract::{OriginalUri, Path, State};
 use axum::http::{HeaderMap, Method, StatusCode};
 use axum::Json;
-use drive_archive::model::{caps, Revision, Snapshot};
+use drive_archive::model::{caps, Manifest, Revision, Snapshot};
 use drive_archive::{layout, Digest, Id};
 use drive_protocol as wire;
 use drive_protocol::plan::DeletionPlan;
@@ -38,33 +41,190 @@ fn e(x: impl std::fmt::Display) -> String {
     x.to_string()
 }
 
-/// The object identifiers that the manifests with these digests list, from
-/// the receipts that the relay stored, each with one manifest that lists it.
+/// The objects that the manifests with these digests list, each with one
+/// manifest that lists it. The inner error says why the objects of a
+/// manifest are not known for certain. `by` names the record that references
+/// each manifest.
 async fn objects_of(
     state: &AppState,
     vault: Id,
-    manifests: &BTreeSet<Digest>,
-) -> Res<BTreeMap<Id, Digest>> {
+    by: &BTreeMap<Digest, String>,
+) -> Res<std::result::Result<BTreeMap<Id, Digest>, String>> {
     let mut out = BTreeMap::new();
-    if manifests.is_empty() {
-        return Ok(out);
+    let all: Vec<&Digest> = by.keys().collect();
+    // Manifests can be large; a few at a time are in memory.
+    for some in all.chunks(50) {
+        let digests: Vec<Vec<u8>> = some.iter().map(|d| d.0.to_vec()).collect();
+        let rows = sqlx::query(
+            "SELECT m.digest, m.record_key, m.bytes, m.segments, \
+               ARRAY(SELECT object_id FROM receipts c WHERE c.session_id = m.session_id) \
+             FROM manifests m WHERE m.vault_id = $1 AND m.digest = ANY($2)",
+        )
+        .bind(vault.0.as_slice())
+        .bind(&digests)
+        .fetch_all(&state.db)
+        .await
+        .map_err(e)?;
+        let mut left: BTreeSet<Digest> = some.iter().map(|d| **d).collect();
+        for r in rows {
+            let digest = Digest::from_slice(&r.get::<Vec<u8>, _>(0)).map_err(|x| x.message)?;
+            left.remove(&digest);
+            let unsure = |what: &str| {
+                format!(
+                    "{} references manifest {}, {what}",
+                    by[&digest],
+                    digest.short()
+                )
+            };
+            let mut receipts = BTreeSet::new();
+            for o in r.get::<Vec<Vec<u8>>, _>(4) {
+                receipts.insert(Id::from_slice(&o).map_err(|x| x.message)?);
+            }
+            // The signed record says what it needs. The index of the
+            // database counts only where no target gives the record.
+            let listed = match listed(state, &digest, &r.get::<String, _>(1), r.get(2)).await {
+                Some(ids) => ids,
+                None => {
+                    let names: Vec<String> = serde_json::from_value(r.get(3)).unwrap_or_default();
+                    let ids: BTreeSet<Id> =
+                        names.iter().filter_map(|n| Id::parse_hex(n).ok()).collect();
+                    if ids.len() != names.len() || ids.len() != receipts.len() {
+                        return Ok(Err(unsure(
+                            "which no storage target gives and whose stored receipts are not complete",
+                        )));
+                    }
+                    ids
+                }
+            };
+            if !listed.is_subset(&receipts) {
+                return Ok(Err(unsure(
+                    "which lists an object without a stored receipt",
+                )));
+            }
+            for id in receipts {
+                out.entry(id).or_insert(digest);
+            }
+        }
+        if let Some(d) = left.first() {
+            return Ok(Err(unknown(&by[d], d)));
+        }
     }
-    let digests: Vec<Vec<u8>> = manifests.iter().map(|d| d.0.to_vec()).collect();
+    Ok(Ok(out))
+}
+
+fn unknown(by: &str, manifest: &Digest) -> String {
+    format!(
+        "{by} references manifest {}, which the database does not know",
+        manifest.short()
+    )
+}
+
+/// The objects that a signed manifest lists, from the copy in the database
+/// or from the first target that has its exact bytes.
+async fn listed(
+    state: &AppState,
+    digest: &Digest,
+    key: &str,
+    kept: Option<Vec<u8>>,
+) -> Option<BTreeSet<Id>> {
+    let bytes = match kept.filter(|b| Digest::of(b) == *digest) {
+        Some(b) => b.into(),
+        None => crate::transfer::read_whole(state, key, digest)
+            .await
+            .ok()??,
+    };
+    let m = Manifest::open(&bytes).ok()?.manifest;
+    Some(m.segments.iter().map(|s| s.object_id).collect())
+}
+
+/// The manifests that the revisions after `revision`, and the snapshots at
+/// or after it, reference, each with the first record that names it. The
+/// inner error names a record that does not open.
+async fn references(
+    state: &AppState,
+    vault: Id,
+    revision: i64,
+) -> Res<std::result::Result<BTreeMap<Digest, String>, String>> {
+    let mut out: BTreeMap<Digest, String> = BTreeMap::new();
     let rows = sqlx::query(
-        "SELECT c.object_id, m.digest FROM manifests m JOIN receipts c ON c.session_id = m.session_id \
-         WHERE m.vault_id = $1 AND m.digest = ANY($2)",
+        "SELECT 0, number, bytes FROM revisions WHERE vault_id = $1 AND number > $2 \
+         UNION ALL SELECT 1, number, bytes FROM extra_records \
+           WHERE vault_id = $1 AND kind = 'snapshot' AND number >= $2 ORDER BY 1, 2",
     )
     .bind(vault.0.as_slice())
-    .bind(&digests)
+    .bind(revision)
     .fetch_all(&state.db)
     .await
     .map_err(e)?;
     for r in rows {
-        let id = Id::from_slice(&r.get::<Vec<u8>, _>(0)).map_err(|x| x.message)?;
-        let d = Digest::from_slice(&r.get::<Vec<u8>, _>(1)).map_err(|x| x.message)?;
-        out.entry(id).or_insert(d);
+        let (kind, n): (i32, i64) = (r.get(0), r.get(1));
+        let bytes: Vec<u8> = r.get(2);
+        let (by, named) = if kind == 0 {
+            let named = Revision::open(&bytes).map(|o| o.revision.manifest_digests);
+            (format!("revision {n}"), named)
+        } else {
+            let named = Snapshot::open(&bytes).map(|o| o.snapshot.manifest_digests);
+            (format!("the snapshot of revision {n}"), named)
+        };
+        let Ok(named) = named else {
+            return Ok(Err(format!("{by} does not open")));
+        };
+        for d in named {
+            out.entry(d).or_insert_with(|| by.clone());
+        }
     }
-    Ok(out)
+    // What the owner gave up is shown to devices for a while. A manifest of
+    // it that no storage had when the service took it in helps no reader, so
+    // it keeps nothing.
+    let rows = sqlx::query(
+        "SELECT number, bytes FROM abandoned_revisions WHERE vault_id = $1 AND number > $2",
+    )
+    .bind(vault.0.as_slice())
+    .bind(revision)
+    .fetch_all(&state.db)
+    .await
+    .map_err(e)?;
+    let mut given_up: BTreeMap<Digest, String> = BTreeMap::new();
+    for r in rows {
+        let by = format!("the abandoned revision {}", r.get::<i64, _>(0));
+        let Ok(opened) = Revision::open(&r.get::<Vec<u8>, _>(1)) else {
+            return Ok(Err(format!("{by} does not open")));
+        };
+        for d in opened.revision.manifest_digests {
+            given_up.entry(d).or_insert_with(|| by.clone());
+        }
+    }
+    let known: Vec<Vec<u8>> =
+        sqlx::query_scalar("SELECT digest FROM manifests WHERE vault_id = $1 AND digest = ANY($2)")
+            .bind(vault.0.as_slice())
+            .bind(given_up.keys().map(|d| d.0.to_vec()).collect::<Vec<_>>())
+            .fetch_all(&state.db)
+            .await
+            .map_err(e)?;
+    let known: HashSet<Vec<u8>> = known.into_iter().collect();
+    for (d, by) in given_up {
+        if known.contains(d.0.as_slice()) {
+            out.entry(d).or_insert(by);
+        }
+    }
+    Ok(Ok(out))
+}
+
+/// The report of a plan of a vault whose references are not certain: it
+/// keeps everything.
+fn uncertain(plan: &DeletionPlan, why: String) -> wire::PlanReport {
+    let why = format!("{why}, so what it needs is not certain");
+    let keep = |l: &drive_protocol::plan::Locator| wire::LocatorEntry {
+        target_id: l.target_id.clone(),
+        key: l.key.clone(),
+        length: l.length,
+        reason: Some(why.clone()),
+    };
+    wire::PlanReport {
+        keep: plan.locators.iter().map(keep).collect(),
+        stale: Some(why),
+        ..Default::default()
+    }
 }
 
 /// What deleting the plan's locators would do now.
@@ -131,51 +291,17 @@ pub async fn validate(state: &AppState, plan: &DeletionPlan, dry: bool) -> Res<w
     }
     // What revisions after the plan, and snapshots at or after it, still
     // reference.
-    let mut later = BTreeSet::new();
-    let mut referenced_by: BTreeMap<Digest, String> = BTreeMap::new();
-    let rows = sqlx::query(
-        "SELECT number, bytes FROM revisions WHERE vault_id = $1 AND number > $2 \
-             UNION ALL SELECT number, bytes FROM abandoned_revisions \
-             WHERE vault_id = $1 AND number > $2",
-    )
-    .bind(vault.0.as_slice())
-    .bind(plan.number as i64)
-    .fetch_all(&state.db)
-    .await
-    .map_err(e)?;
-    for r in rows {
-        let n: i64 = r.get(0);
-        let opened = Revision::open(&r.get::<Vec<u8>, _>(1)).map_err(|x| x.message)?;
-        for d in opened.revision.manifest_digests {
-            later.insert(d);
-            referenced_by
-                .entry(d)
-                .or_insert_with(|| format!("revision {n}"));
-        }
-    }
-    let snaps = sqlx::query(
-        "SELECT number, bytes FROM extra_records WHERE vault_id = $1 AND kind = 'snapshot' AND number >= $2",
-    )
-    .bind(vault.0.as_slice())
-    .bind(plan.number as i64)
-    .fetch_all(&state.db)
-    .await
-    .map_err(e)?;
-    for r in snaps {
-        let n: i64 = r.get(0);
-        let s = Snapshot::open(&r.get::<Vec<u8>, _>(1)).map_err(|x| x.message)?;
-        for d in s.snapshot.manifest_digests {
-            later.insert(d);
-            referenced_by
-                .entry(d)
-                .or_insert_with(|| format!("the snapshot of revision {n}"));
-        }
-    }
-    let why_live: BTreeMap<Id, String> = objects_of(state, vault, &later)
-        .await?
-        .into_iter()
-        .map(|(id, d)| (id, referenced_by[&d].clone()))
-        .collect();
+    let later = match references(state, vault, plan.number as i64).await? {
+        Ok(l) => l,
+        Err(why) => return Ok(uncertain(plan, why)),
+    };
+    let why_live: BTreeMap<Id, String> = match objects_of(state, vault, &later).await? {
+        Ok(live) => live
+            .into_iter()
+            .map(|(id, d)| (id, later[&d].clone()))
+            .collect(),
+        Err(why) => return Ok(uncertain(plan, why)),
+    };
     let prefix = format!("{}{}/", layout::OBJECTS_PREFIX, vault.hex());
     let object_of = |key: &str| {
         key.strip_prefix(&prefix)
@@ -573,11 +699,13 @@ pub async fn run_plans(state: &AppState) -> Res<usize> {
 /// How many copies a plan deletes before it looks again.
 const BATCH: usize = 100;
 
-/// What can make a plan wrong: how many revisions and other signed records
-/// the vault has, and how many of its plans are stale.
+/// What can make a plan wrong: how many revisions, also abandoned ones, and
+/// other signed records the vault has, and how many of its plans are stale.
+/// A continuation that takes the place of the head adds to the first.
 async fn state_of(state: &AppState, vault: Id) -> Res<(i64, i64, i64)> {
     sqlx::query_as(
-        "SELECT (SELECT count(*) FROM revisions WHERE vault_id = $1), \
+        "SELECT (SELECT count(*) FROM revisions WHERE vault_id = $1) \
+             + (SELECT count(*) FROM abandoned_revisions WHERE vault_id = $1), \
            (SELECT count(*) FROM extra_records WHERE vault_id = $1), \
            (SELECT count(*) FROM deletion_plans WHERE vault_id = $1 AND state = 'stale')",
     )
@@ -710,12 +838,18 @@ pub async fn deleted_by_plan(state: &AppState, key: &str) -> Res<bool> {
     Ok(n > 0)
 }
 
-/// The digests of the manifests that the accepted revisions of a vault name.
+/// The digests of the manifests that the accepted revisions and snapshots of
+/// a vault name.
 #[derive(Default)]
 struct Named {
     upto: i64,
+    snapshots: i64,
+    /// Why it is not certain what the vault needs. Then nothing goes: an
+    /// upload that a revision names can look like one that nobody finished.
+    unsure: Option<String>,
     /// How many abandoned revisions were taken in. When there are more, the
-    /// numbers after the continuation belong to other revisions.
+    /// numbers after the continuation belong to other revisions. A manifest
+    /// that only they name can be unknown: no storage had it.
     abandoned: usize,
     digests: HashSet<Vec<u8>>,
 }
@@ -738,17 +872,61 @@ impl Named {
                 self.digests.extend(named.iter().map(|d| d.0.to_vec()));
             }
         }
-        let mut rows = sqlx::query(
-            "SELECT number, bytes FROM revisions WHERE vault_id = $1 AND number > $2 ORDER BY number",
+        let mut new: BTreeMap<Digest, String> = BTreeMap::new();
+        {
+            let mut rows = sqlx::query(
+                "SELECT number, bytes FROM revisions WHERE vault_id = $1 AND number > $2 ORDER BY number",
+            )
+            .bind(vault.0.as_slice())
+            .bind(self.upto)
+            .fetch(&mut *db);
+            while let Some(r) = rows.try_next().await.map_err(e)? {
+                let opened = Revision::open(&r.get::<Vec<u8>, _>(1)).map_err(|x| x.message)?;
+                self.upto = r.get(0);
+                for d in opened.revision.manifest_digests {
+                    new.entry(d)
+                        .or_insert_with(|| format!("revision {}", self.upto));
+                }
+            }
+        }
+        let snapshots: Vec<(i64, Vec<u8>)> = sqlx::query_as(
+            "SELECT number, bytes FROM extra_records WHERE vault_id = $1 AND kind = 'snapshot' \
+             AND (SELECT count(*) FROM extra_records WHERE vault_id = $1 AND kind = 'snapshot') <> $2",
         )
         .bind(vault.0.as_slice())
-        .bind(self.upto)
-        .fetch(db);
-        while let Some(r) = rows.try_next().await.map_err(e)? {
-            let opened = Revision::open(&r.get::<Vec<u8>, _>(1)).map_err(|x| x.message)?;
-            let named = opened.revision.manifest_digests;
-            self.digests.extend(named.iter().map(|d| d.0.to_vec()));
-            self.upto = r.get(0);
+        .bind(self.snapshots)
+        .fetch_all(&mut *db)
+        .await
+        .map_err(e)?;
+        if !snapshots.is_empty() {
+            self.snapshots = snapshots.len() as i64;
+        }
+        for (n, bytes) in snapshots {
+            let opened = Snapshot::open(&bytes).map_err(|x| x.message)?;
+            for d in opened.snapshot.manifest_digests {
+                new.entry(d)
+                    .or_insert_with(|| format!("the snapshot of revision {n}"));
+            }
+        }
+        if new.is_empty() {
+            return Ok(());
+        }
+        let digests: Vec<Vec<u8>> = new.keys().map(|d| d.0.to_vec()).collect();
+        let lost: Option<Vec<u8>> = sqlx::query_scalar(
+            "SELECT d FROM unnest($2::bytea[]) d WHERE NOT EXISTS (SELECT 1 FROM manifests m \
+               WHERE m.vault_id = $1 AND m.digest = d) LIMIT 1",
+        )
+        .bind(vault.0.as_slice())
+        .bind(&digests)
+        .fetch_optional(&mut *db)
+        .await
+        .map_err(e)?;
+        self.digests.extend(digests);
+        if let Some(d) = lost.filter(|_| self.unsure.is_none()) {
+            let d = Digest::from_slice(&d).map_err(|x| x.message)?;
+            let why = unknown(&new[&d], &d);
+            tracing::warn!("the unfinished uploads of vault {vault} stay: {why}");
+            self.unsure = Some(why);
         }
         Ok(())
     }
@@ -790,18 +968,37 @@ pub async fn clean_staging(state: &AppState) -> Res<usize> {
         }
     }
     // An attempt that lost, or that never ended, has no receipt.
-    sqlx::query(
-        "INSERT INTO staging_removed (object_id, vault_id, key, removed) \
-         SELECT a.object_id, s.vault_id, \
-           $2 || encode(s.vault_id, 'hex') || '/' || encode(a.object_id, 'hex'), false \
-         FROM segment_attempts a JOIN upload_sessions s ON s.session_id = a.session_id \
+    let losers = "FROM segment_attempts a JOIN upload_sessions s ON s.session_id = a.session_id \
          WHERE a.state <> 'won' AND (a.state = 'retired' OR s.state <> 'open') \
            AND s.last_activity < now() - make_interval(secs => $1) \
            AND NOT EXISTS (SELECT 1 FROM receipts c WHERE c.object_id = a.object_id) \
-         ON CONFLICT DO NOTHING",
-    )
+           AND NOT EXISTS (SELECT 1 FROM staging_removed r WHERE r.object_id = a.object_id)";
+    let vaults: Vec<Vec<u8>> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT DISTINCT s.vault_id {losers}"
+    )))
+    .bind(old)
+    .fetch_all(&state.db)
+    .await
+    .map_err(e)?;
+    let mut sure = Vec::new();
+    for v in vaults {
+        let vault = Id::from_slice(&v).map_err(|x| x.message)?;
+        let named = named.entry(vault).or_default();
+        let mut db = state.db.acquire().await.map_err(e)?;
+        named.read_on(&mut db, vault).await?;
+        if named.unsure.is_none() {
+            sure.push(v);
+        }
+    }
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "INSERT INTO staging_removed (object_id, vault_id, key, removed) \
+         SELECT a.object_id, s.vault_id, \
+           $2 || encode(s.vault_id, 'hex') || '/' || encode(a.object_id, 'hex'), false \
+         {losers} AND s.vault_id = ANY($3) ON CONFLICT DO NOTHING"
+    )))
     .bind(old)
     .bind(layout::OBJECTS_PREFIX)
+    .bind(&sure)
     .execute(&state.db)
     .await
     .map_err(e)?;
@@ -826,6 +1023,9 @@ async fn give_up(state: &AppState, vault: Id, session: &[u8], named: &mut Named)
         return Ok(false);
     }
     named.read_on(&mut tx, vault).await?;
+    if named.unsure.is_some() {
+        return Ok(false);
+    }
     let manifests: Vec<(Vec<u8>, bool)> =
         sqlx::query_as("SELECT digest, visible FROM manifests WHERE session_id = $1")
             .bind(session)

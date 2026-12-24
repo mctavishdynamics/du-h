@@ -612,7 +612,8 @@ fn a_new_kit_may_have_a_passphrase_and_waits_for_the_storage(cx: &mut TestAppCon
     let now = ready.clone();
     let answer = fresh(0, Arc::new(AtomicU32::new(1)));
     let fake = Fake::start(move |r| match text(r, "op") {
-        "test-kit" if now.load(Ordering::SeqCst) == 0 => Err("not stored yet".into()),
+        "coverage" => Ok(json!({"targets": [{"role": "primary", "covered": now.load(Ordering::SeqCst).min(1)}]})),
+        "test-kit" if r["path"] == "/other.txt" => Err("this kit opens another vault".into()),
         _ => answer(r),
     });
     let (drive, cx) = fake.open(cx);
@@ -636,8 +637,20 @@ fn a_new_kit_may_have_a_passphrase_and_waits_for_the_storage(cx: &mut TestAppCon
     drive.read_with(cx, |d, cx| assert!(d.fields.kit_pass.read(cx).text().is_empty() && !d.dialogs.is_open()));
     ready.store(1, Ordering::SeqCst);
     pause(cx, 5500);
+    // The window waits without a test of its own: only the one that the
+    // owner makes counts.
+    until("the question", &drive, cx, |d| matches!(d.dialogs.open().map(|o| &o.modal), Some(Modal::Prove { .. })));
+    assert!(!drive.read_with(cx, |d, _| format!("{:?}", d.dialogs.open()).contains("kit words")));
+    assert_eq!(fake.count(|r| text(r, "op") == "test-kit"), 0);
+    // Another file says why, and the question stays.
+    press("modal-ok", cx);
+    cx.simulate_path_prompt_response(|_| Some(vec!["/other.txt".into()]));
+    until("the refusal", &drive, cx, |d| d.dialogs.open().is_some_and(|o| o.error.contains("another vault") && !o.busy));
+    press("modal-ok", cx);
+    let from = kit.clone();
+    cx.simulate_path_prompt_response(move |_| Some(vec![from]));
     until("the proof", &drive, cx, |d| matches!(d.dialogs.open().map(|o| &o.modal), Some(Modal::Note { title, .. }) if title == "The vault is ready"));
-    assert!(fake.count(|r| text(r, "op") == "test-kit" && r["passphrase"] == "kit words") >= 1);
+    assert_eq!(fake.count(|r| text(r, "op") == "test-kit" && r["passphrase"] == "kit words" && r["path"] == json!(kit)), 1);
 }
 
 #[gpui::test]

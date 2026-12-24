@@ -30,6 +30,16 @@ fn a_small_window_keeps_the_names(cx: &mut TestAppContext) {
     cx.simulate_resize(size(px(1180.), px(760.)));
     opened(&drive, cx);
     assert!(!spots("nav-devices", cx).is_empty() && !spots("by-time", cx).is_empty());
+    // Beside the panel a name keeps its room; a little narrower, the panel
+    // lies over the list.
+    press("row-1", cx);
+    cx.simulate_keystrokes("space");
+    for (width, over) in [(920., false), (919., true)] {
+        cx.simulate_resize(size(px(width), px(760.)));
+        cx.run_until_parked();
+        drive.read_with(cx, |d, _| assert!(d.over() == over && (over || d.list_width() >= 160.)));
+    }
+    press("close-panel", cx);
     cx.simulate_resize(size(px(560.), px(400.)));
     cx.run_until_parked();
     // The list has the whole width, and what the name needs goes to it.
@@ -1628,4 +1638,124 @@ fn a_device_with_another_version_is_not_approved(cx: &mut TestAppContext) {
     press("reject-0", cx);
     until("the rejection", &drive, cx, |_| asks(&fake, "reject").len() == 1);
     assert_eq!(asks(&fake, "reject")[0]["request"], "r1");
+}
+
+#[gpui::test]
+fn what_cannot_go_back_asks_where_to(cx: &mut TestAppContext) {
+    let fake = Fake::start(|r| match text(r, "view") {
+        "trashList" => Ok(json!({"size": 7000, "items": [{"id": "x", "name": "x.txt", "kind": "file", "from": "/Gone", "at": 1, "trashed": 11, "size": 3000, "daysLeft": 9}]})),
+        "untrashItem" if r["params"]["folder"].is_null() => Err("folder gone: the folder that held x.txt is gone".into()),
+        "untrashItem" if r["params"]["keepBoth"] != true => Err("name collision: x.txt is in that folder already".into()),
+        _ => vault(r),
+    });
+    let (drive, cx) = fake.open(cx);
+    opened(&drive, cx);
+    press("nav-trash", cx);
+    until("the trash", &drive, cx, |d| d.trash.len() == 1);
+    press("restore-0", cx);
+    until("the question", &drive, cx, |d| d.dialogs.is_open());
+    assert_eq!(spot("modal-ok", cx).label, "Restore to the top of the vault");
+    press("modal-ok", cx);
+    // The name is taken there: the chosen folder stays chosen.
+    until("the next question", &drive, cx, |d| matches!(d.dialogs.open().map(|o| &o.modal), Some(Modal::Back { gone: false, .. })));
+    press("modal-ok", cx);
+    until("the return", &drive, cx, |d| !d.dialogs.is_open());
+    assert_eq!(views(&fake, "untrashItem"), [json!({"id": "x"}), json!({"id": "x", "folder": "top"}), json!({"id": "x", "folder": "top", "keepBoth": true})]);
+    // The same for those that are ticked.
+    until("the page", &drive, cx, |d| d.trash.len() == 1 && !d.runs("restore-x"));
+    press("mark-0", cx);
+    press("restore-marked", cx);
+    until("the question again", &drive, cx, |d| matches!(d.dialogs.open().map(|o| &o.modal), Some(Modal::Back { gone: true, .. })));
+    press("modal-ok", cx);
+    until("the end", &drive, cx, |_| views(&fake, "untrashItem").len() == 5);
+    assert_eq!(views(&fake, "untrashItem")[4], json!({"id": "x", "folder": "top", "keepBoth": true}));
+}
+
+#[gpui::test]
+fn the_latest_transfer_shows_in_the_row(cx: &mut TestAppContext) {
+    let mut failed = job(3, "a.txt", "download", "failed");
+    failed["version"] = json!("va");
+    failed["reason"] = json!("full disk");
+    let mut old = job(1, "new.jpg", "upload", "failed");
+    old["reason"] = json!("denied permission");
+    let jobs = Arc::new(std::sync::Mutex::new(vec![failed, old]));
+    let with = with_jobs(jobs.clone());
+    let fake = Fake::start(move |r| match text(r, "view") {
+        "folder" => {
+            let mut a = file("a.txt");
+            a["version"] = json!("va");
+            a["versions"] = json!(3);
+            Ok(json!({"id": "top", "path": [], "entries": [a, file("b.txt")]}))
+        }
+        _ => with(r),
+    });
+    let (drive, cx) = fake.open(cx);
+    cx.simulate_resize(size(px(1180.), px(760.)));
+    until("the rows", &drive, cx, |d| rows(d) == ["new.jpg", "a.txt", "b.txt"] && !d.jobs.is_empty());
+    assert_eq!(spot("moving-1", cx).label, "Failed: full disk");
+    assert!(spot("row-1", cx).label.contains("Failed: full disk"));
+    assert!(spot("row-0", cx).label.contains("denied permission"), "{}", spot("row-0", cx).label);
+    assert!(spots("moving-2", cx).is_empty());
+    // The panel says it too, with the count of versions.
+    press("row-1", cx);
+    cx.simulate_keystrokes("space");
+    assert_eq!(spot("side-transfer", cx).label, "Failed: full disk");
+    assert_eq!(spot("versions", cx).label, "3 versions");
+    // Later ones that ended well replace both failures.
+    let mut done = job(4, "a.txt", "download", "complete");
+    done["version"] = json!("va");
+    jobs.lock().unwrap().extend([done, job(5, "new.jpg", "upload", "complete")]);
+    until("the next jobs", &drive, cx, |d| d.jobs.len() == 4);
+    assert!(spots("moving-1", cx).is_empty() && spots("side-transfer", cx).is_empty());
+    cx.simulate_mouse_move(gpui::point(px(1.), px(1.)), None, Modifiers::default());
+    until("no old failure", &drive, cx, |d| rows(d) == ["a.txt", "b.txt"]);
+}
+
+#[gpui::test]
+fn a_stopped_transfer_offers_what_helps(cx: &mut TestAppContext) {
+    let because = |mut j: Value, why: &str| {
+        j["reason"] = json!(why);
+        j
+    };
+    let mut late = job(4, "d.jpg", "upload", "paused");
+    late["expiresAt"] = json!(2_000_000_000);
+    late["incident"] = json!("the service lost a part");
+    let jobs = Arc::new(std::sync::Mutex::new(vec![
+        because(job(1, "a.jpg", "upload", "blocked"), "source changed: its size, times or identity differ"),
+        because(job(2, "b.jpg", "download", "blocked"), "full disk: 3 bytes left"),
+        job(3, "c.jpg", "download", "waitingForNetwork"),
+        late,
+        because(job(5, "e", "upload", "blocked"), "name collision: e is a folder"),
+    ]));
+    let fake = Fake::start(with_jobs(jobs));
+    let (drive, cx) = fake.open(cx);
+    cx.simulate_resize(size(px(1180.), px(1200.)));
+    until("the jobs", &drive, cx, |d| d.can_write() && d.jobs.len() == 5);
+    press("nav-transfers", cx);
+    press("job-changed-1", cx);
+    until("the new job", &drive, cx, |_| asks(&fake, "restart").len() == 1);
+    assert_eq!(asks(&fake, "restart")[0]["job"], 1);
+    press("job-folder-2", cx);
+    cx.simulate_path_prompt_response(|_| Some(vec!["/tmp".into()]));
+    until("the other folder", &drive, cx, |_| asks(&fake, "redirect").len() == 1);
+    assert_eq!((&asks(&fake, "redirect")[0]["job"], &asks(&fake, "redirect")[0]["to"]), (&json!(2), &json!("/tmp")));
+    press("now-3", cx);
+    until("another try", &drive, cx, |_| asks(&fake, "resume").len() == 1);
+    let note = spot("note-4", cx).label;
+    assert!(note.starts_with("Paused. Starts over unless it resumes by ") && note.contains("2033") && note.ends_with(". The service lost a part"), "{note}");
+    // A folder takes no version of a file.
+    assert!(spots("job-version-5", cx).is_empty() && !spots("job-both-5", cx).is_empty());
+}
+
+#[gpui::test]
+fn a_computer_without_its_vault_says_who_removed_it(cx: &mut TestAppContext) {
+    for signed in [false, true] {
+        let fake = Fake::start(move |r| match text(r, "op") {
+            "status" => Ok(json!({"vault": null, "removed": true, "account": {"signedIn": signed, "service": "https://drive.example"}})),
+            _ => vault(r),
+        });
+        let (drive, cx) = fake.open(cx);
+        until("the setup", &drive, cx, |d| d.phase == Phase::NoVault);
+        assert!(spot("removed", cx).label.starts_with("An owner device removed this computer"));
+    }
 }

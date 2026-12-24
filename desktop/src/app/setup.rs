@@ -62,23 +62,6 @@ pub(super) fn uses_session() -> bool {
 /// The mark in `running` while the storage does not have the first revision.
 pub(super) const FIRST: &str = "first-revision";
 
-/// A vault that this window made, until its kit has proved itself.
-struct NewVault {
-    kit: PathBuf,
-    pass: Option<String>,
-    /// Why the keyring does not unlock this computer, though it was asked to.
-    ring: Option<String>,
-}
-
-impl NewVault {
-    fn test(&self) -> Value {
-        let mut request = json!({"op": "test-kit", "path": self.kit});
-        if let Some(p) = &self.pass {
-            request["passphrase"] = json!(p);
-        }
-        request
-    }
-}
 
 const UNIT: &str = "drive-daemon.service";
 
@@ -372,16 +355,17 @@ impl Drive {
                             });
                         }
                         let ring = v["keyringProblem"].as_str().map(|why| format!("The keyring does not unlock this computer: {why}. The passphrase does."));
-                        let new = NewVault { kit, pass: kit_pass, ring };
+                        let prove = Modal::Prove { kit, pass: dialogs::Quiet(kit_pass), ring };
+                        this.setup_busy = false;
+                        this.leave_setup(cx);
                         if v["pending"] == true {
-                            this.leave_setup(cx);
-                            this.setup_busy = false;
                             this.running.insert(FIRST.into());
-                            this.say("The vault is made, but its first revision is not in the storage yet. This window waits for it and then tests the kit.", cx);
-                            this.wait_for_first(new, cx);
+                            this.say("The vault is made, but its first revision is not in the storage yet. This window waits for it and then asks you to open the kit.", cx);
+                            this.wait_for_first(prove, cx);
                         } else {
-                            this.prove_kit(new, cx)
+                            this.dialogs.show(prove);
                         }
+                        this.load(cx);
                     }
                     Err(e) => {
                         this.setup_busy = false;
@@ -415,17 +399,21 @@ impl Drive {
     }
 
     /// The service has the new vault, but not yet in the storage. The kit
-    /// cannot prove itself before that, so this looks again until it is.
-    fn wait_for_first(&mut self, new: NewVault, cx: &mut Context<Self>) {
+    /// cannot prove itself before that, so this looks again until it is. It
+    /// asks for the state of the storage: a test of the kit here would count
+    /// as the one that the owner has to make.
+    fn wait_for_first(&mut self, prove: Modal, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(Duration::from_secs(5)).await;
                 // A lock ends the wait; the kit is then tested in the settings.
-                let Ok(Some(answer)) = this.update(cx, |t, _| t.runs(FIRST).then(|| t.call(new.test(), |r| r))) else { return };
-                if let Ok(r @ Ok(_)) = answer.await {
+                let Ok(Some(answer)) = this.update(cx, |t, _| t.runs(FIRST).then(|| t.call(json!({"op": "coverage"}), |r| r))) else { return };
+                if let Ok(Ok(v)) = answer.await
+                    && v["targets"].as_array().is_some_and(|l| l.iter().any(|x| x["role"] == "primary" && x["covered"].as_u64() > Some(0)))
+                {
                     this.update(cx, |this, cx| {
                         if this.running.remove(FIRST) {
-                            this.kit_proved(new, r, cx);
+                            this.dialogs.show(prove);
                         }
                         cx.notify();
                     })
@@ -437,29 +425,59 @@ impl Drive {
         .detach();
     }
 
-    /// Reopens the new kit from where it was saved: it must restore a
-    /// probe from storage by itself.
-    fn prove_kit(&mut self, new: NewVault, cx: &mut Context<Self>) {
-        self.leave_setup(cx);
-        self.ask_across(new.test(), cx, move |this, r, cx| {
-            this.setup_busy = false;
-            this.kit_proved(new, r, cx);
-        });
+    /// The owner opens the new kit again from where it was saved: it must
+    /// restore a probe from storage by itself. The dialog says why when it
+    /// does not, and stays for another try.
+    pub(super) fn prove_kit(&mut self, cx: &mut Context<Self>) {
+        let Some(number) = self.dialogs.number() else { return };
+        let chosen = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: false, prompt: Some("Open the kit".into()) });
+        cx.spawn(async move |this, cx| {
+            let r = chosen.await;
+            this.update(cx, |this, cx| {
+                let path = match r {
+                    Ok(Ok(Some(p))) => p[0].clone(),
+                    Ok(Err(e)) => return this.dialog_error(&format!("The file dialog did not open: {e}"), cx),
+                    _ => return,
+                };
+                let Some(dialogs::Open { number: n, modal: Modal::Prove { pass, ring, .. }, busy: false, .. }) = this.dialogs.open() else { return };
+                if *n != number {
+                    return;
+                }
+                let (pass, ring) = (pass.0.clone(), ring.clone());
+                let mut request = json!({"op": "test-kit", "path": path});
+                if let Some(p) = &pass {
+                    request["passphrase"] = json!(p);
+                }
+                this.dialogs.work(number);
+                this.ask(request, cx, move |this, r, cx| match r {
+                    Ok(v) => {
+                        this.dialogs.close(number);
+                        this.kit_proved(&path, pass.is_some(), ring, &v, cx);
+                    }
+                    Err(e) => {
+                        let why = if e == kit::PROTECTED { "This is another file: it has a passphrase, and the new kit has none.".into() } else { ui::sentence(&e) };
+                        if !this.dialogs.fail(number, why.clone()) {
+                            this.fail(&why, cx);
+                        }
+                    }
+                });
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
-    fn kit_proved(&mut self, new: NewVault, r: Reply, cx: &mut Context<Self>) {
-        let (title, proof) = match r {
-            Ok(v) => ("The vault is ready", format!("The saved file was opened again. {}", kit::kit_note(&v))),
-            Err(e) => ("The vault exists, but its kit did not pass", format!("{} Test it again under Settings before you rely on it.", ui::sentence(&e))),
-        };
-        let guard = if new.pass.is_some() {
+    fn kit_proved(&mut self, kit: &Path, protected: bool, ring: Option<String>, answer: &Value, cx: &mut Context<Self>) {
+        let proof = format!("The saved file was opened again. {}", kit::kit_note(answer));
+        let guard = if protected {
             "The kit opens only with its passphrase. Keep the two apart, and both apart from this computer. Without the kit and without an enrolled device nobody can restore the files, not the operator and not support."
         } else {
             "Whoever has this file can read your files. Keep it like a key, apart from this computer, with a second copy elsewhere. Without it and without an enrolled device nobody can restore the files, not the operator and not support."
         };
         self.dialogs.show(Modal::Note {
-            title: title.into(),
-            lines: [format!("The recovery kit is at {}.", new.kit.display()), proof, guard.into()].into_iter().chain(new.ring).collect(),
+            title: "The vault is ready".into(),
+            lines: [format!("The recovery kit is at {}.", kit.display()), proof, guard.into()].into_iter().chain(ring).collect(),
         });
         self.load(cx);
     }
@@ -609,6 +627,7 @@ impl Drive {
                         None => "Create a vault, or join the one you already have.",
                     };
                     self.card(t, "Set up this computer", [vec![
+                        self.removed_line(t),
                         map::spot(div().id("advice"), "advice", advice).text_color(t.text_2).child(advice).into_any_element(),
                         row()
                             .child(button(t, "create", "Create a new vault", kind(has == Some(0)), true, cx.listener(|this, _, w, cx| this.begin(Setup::Create, w, cx))))
@@ -672,7 +691,7 @@ impl Drive {
                             .child(self.field(t, "Kit passphrase, at least 8 characters", &f.kit_pass))
                             .child(self.field(t, "Repeat the kit passphrase", &f.kit_again))
                             .child(line("A forgotten kit passphrase makes the kit useless, so keep it apart from the kit.")).into_any_element()),
-                        Some(line(if create { "Next you choose where to save the recovery kit. The new vault is then restored once with the kit alone to prove that it works." } else { "This computer then shows a code for you to type on the owner device." })),
+                        Some(line(if create { "Next you choose where to save the recovery kit, and then open it again from there. That restores a test file with the kit alone, to prove that it works." } else { "This computer then shows a code for you to type on the owner device." })),
                         Some(row()
                             .child(button(t, "go", if self.setup_busy { "Working…" } else if create { "Save the kit and create" } else { "Show the code" }, Kind::Primary, !self.setup_busy, cx.listener(move |this, _, w, cx| this.enroll(create, w, cx))))
                             .child(button(t, "back", "Back", Kind::Plain, true, cx.listener(|this, _, _, cx| { this.leave_setup(cx); this.setup_error.clear(); cx.notify() })))
@@ -694,6 +713,7 @@ impl Drive {
             account["error"].as_str().map(ui::sentence).unwrap_or_else(|| "Signing in opens your browser. It identifies your account. It does not unlock your files.".into())
         };
         self.card(t, "Sign in", [vec![
+            self.removed_line(t),
             div().child("Private storage for your files. Only your own devices can read them; the server cannot.").into_any_element(),
             self.field(t, "Address of the service", &self.fields.service),
             line(&words),
@@ -705,6 +725,15 @@ impl Drive {
             line("The protocol has not had its external review. Keep another copy of files you cannot replace."),
             self.old_line(t, cx),
         ], self.kept(t, cx)].into_iter().flatten().collect())
+    }
+
+    /// Why this computer has no vault, when an owner device removed it.
+    fn removed_line(&self, t: Theme) -> El {
+        const REMOVED: &str = "An owner device removed this computer from its vault. Its keys and cached data were deleted here; files that you downloaded stay.";
+        if self.status["removed"] != true {
+            return div().into_any_element();
+        }
+        map::spot(div().id("removed"), "removed", REMOVED).role(Role::Alert).aria_label(REMOVED).text_color(t.failure).child(REMOVED).into_any_element()
     }
 
     /// The vaults set aside, each with a way back.

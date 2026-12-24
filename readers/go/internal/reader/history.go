@@ -265,6 +265,7 @@ type History struct {
 	Checkpoint []string
 	Fresh      bool
 	Start      *Revision // the snapshot that the history starts from, or nil
+	settled    *Authority
 }
 
 // VerifyHistory builds and verifies the revision tree (section 7).
@@ -406,6 +407,14 @@ func (a *Archive) VerifyHistory(branch string, start *Revision) *History {
 	case len(h.Verified) > 0:
 		a.Report.Add(Conflicting, "every branch head is abandoned by a continuation")
 	}
+	h.settled = initial
+	if h.Selected != nil {
+		h.settled = h.Selected.Auth
+	} else if r := commonRevision(h.Remaining, h.Heads); r != nil {
+		h.settled = r.Auth
+	} else if start != nil {
+		h.settled = start.Auth
+	}
 	if h.Selected != nil {
 		for r := h.Selected; r != nil; r = r.Parent {
 			h.Chain = append(h.Chain, r)
@@ -413,7 +422,6 @@ func (a *Archive) VerifyHistory(branch string, start *Revision) *History {
 		for i, j := 0, len(h.Chain)-1; i < j; i, j = i+1, j-1 {
 			h.Chain[i], h.Chain[j] = h.Chain[j], h.Chain[i]
 		}
-		a.checkKitPin(h.Selected.Auth)
 		a.readBodies(h)
 	}
 	return h
@@ -520,15 +528,44 @@ func branchMatches(hd *Revision, sel string) bool {
 	return false
 }
 
-func (a *Archive) checkKitPin(au *Authority) {
-	pin, ok := au.Pins[a.Kit.RecoveryEpoch]
-	if !ok {
-		a.Report.Add(WrongKey, "the kit opens recovery epoch %d, which the history never pins", a.Kit.RecoveryEpoch)
-		return
+// checkKit compares the recipient of the kit with the one that the history
+// pins for its recovery epoch. Without a selected head, the state that the
+// heads share decides: a foreign kit reads nothing, whatever the history is.
+func (a *Archive) checkKit(h *History) error {
+	epoch := a.Kit.RecoveryEpoch
+	pin, ok := h.settled.Pins[epoch]
+	switch {
+	case ok && pin == a.Kit.Identity.Recipient().String():
+		return nil
+	case ok:
+		return Fail(WrongKey, "the kit does not open recovery epoch %d: the history pins another recipient", epoch)
+	case h.Selected == nil && len(h.Remaining) > 1:
+		return Fail(WrongKey, "the kit opens recovery epoch %d, which the branches of the fork do not share (%s); name one with --branch", epoch, headList(h.Remaining))
 	}
-	if pin != a.Kit.Identity.Recipient().String() {
-		a.Report.Add(WrongKey, "the kit does not open recovery epoch %d: the history pins another recipient", a.Kit.RecoveryEpoch)
+	return Fail(WrongKey, "the kit opens recovery epoch %d, which the history never pins", epoch)
+}
+
+// commonRevision is the last revision that the chains of all heads hold, or
+// nil when there is none. It takes the first list that has heads.
+func commonRevision(lists ...[]*Revision) *Revision {
+	for _, heads := range lists {
+		if len(heads) == 0 {
+			continue
+		}
+		count := map[*Revision]int{}
+		for _, hd := range heads {
+			for r := hd; r != nil; r = r.Parent {
+				count[r]++
+			}
+		}
+		for r := heads[0]; r != nil; r = r.Parent {
+			if count[r] == len(heads) {
+				return r
+			}
+		}
+		return nil
 	}
+	return nil
 }
 
 // verifyRevision checks a candidate on a verified predecessor whose
@@ -626,6 +663,10 @@ func (a *Archive) readBody(r *Revision) error {
 		if op.HasMan && !inHeader[op.Manifest] {
 			return fmt.Errorf("operation %d names a manifest digest that header field 11 lacks", i)
 		}
+	}
+	// A storage root needs manage, as an operation needs its capability.
+	if len(roots) > 0 && caps&CapManage == 0 {
+		return errors.New("adds a storage root but its signer lacks manage")
 	}
 	r.Ops = ops
 	r.Roots = roots

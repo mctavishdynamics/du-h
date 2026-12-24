@@ -101,6 +101,8 @@ pub fn finish(paths: &Paths) -> Result<(), String> {
             &serde_json::to_vec(&s).expect("a switch serializes"),
         )?;
     }
+    // It was about the vault that was here before.
+    let _ = fs::remove_file(paths.removed());
     if let Some(name) = &s.back {
         let dir = folder(paths).join(name);
         if dir.exists() {

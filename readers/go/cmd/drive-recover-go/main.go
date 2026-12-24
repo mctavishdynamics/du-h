@@ -70,13 +70,13 @@ func run(args []string, stdout, stderr io.Writer) int {
 	fs.StringVar(&c.Checkpoint, "checkpoint", "", "")
 	fs.BoolVar(&c.IncludeSystem, "include-system", false, "")
 	var opt reader.RestoreOptions
-	var path string
+	var path, version string
 	var full bool
 	switch cmd {
 	case "restore":
 		fs.StringVar(&opt.Output, "output", "", "")
 		fs.StringVar(&opt.Path, "path", "", "")
-		fs.Uint64Var(&opt.Version, "version", 0, "")
+		fs.StringVar(&version, "version", "", "")
 		fs.BoolVar(&opt.CurrentOnly, "current-only", false, "")
 		fs.BoolVar(&opt.IncludeTrash, "include-trash", false, "")
 		fs.StringVar(&opt.Collision, "collision", "skip", "")
@@ -116,6 +116,13 @@ func run(args []string, stdout, stderr io.Writer) int {
 			return bad("--revision needs a revision number of 1 or more")
 		}
 		c.Revision = n
+	}
+	if version != "" {
+		n, err := strconv.ParseUint(version, 10, 64)
+		if err != nil || n == 0 {
+			return bad("--version needs the number of the revision that committed the version")
+		}
+		opt.Version = n
 	}
 	if fromSnapshot != "" {
 		n, err := strconv.ParseUint(fromSnapshot, 10, 64)

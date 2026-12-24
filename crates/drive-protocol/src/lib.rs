@@ -136,6 +136,10 @@ pub struct RevisionsPage {
     pub abandoned: Vec<RevisionEntry>,
     /// The starting number of the next page.
     pub next: Option<u64>,
+    /// The revision that removed the device that asks, when one did. The
+    /// history that the device can read ends there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revoked_at: Option<u64>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -729,6 +733,10 @@ pub struct Sidecars {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct DropDerivatives {
     pub versions: Vec<String>,
+    /// The keys of the jobs that may still wait for these versions. The
+    /// service cannot read which version a job is for.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub jobs: Vec<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

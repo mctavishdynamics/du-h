@@ -84,7 +84,7 @@ pub(super) fn facts_beside(t: Theme, names: f32, list: Vec<(&'static str, String
 }
 
 pub(super) fn nav(t: Theme, id: impl Into<gpui::ElementId>, label: String, on: bool) -> gpui::Stateful<gpui::Div> {
-    entry(t, id, label, on).role(Role::Button).tab_index(0).focus_visible(move |s| s.border_color(t.accent))
+    entry(t, id, label, on).role(Role::Button).tab_index(0).focus_visible(move |s| ui::ring(s, t.accent))
 }
 
 /// The look of a line in the sidebar.
@@ -99,6 +99,7 @@ pub(super) fn entry(t: Theme, id: impl Into<gpui::ElementId>, label: String, on:
 pub(super) fn option(t: Theme, id: impl Into<gpui::ElementId>, label: String, on: bool, focused: bool) -> gpui::Stateful<gpui::Div> {
     let id = id.into();
     map::spot(div().id(id.clone()), id, label.clone()).role(Role::ListBoxOption).aria_label(label).aria_selected(on).flex().items_center().gap(em(8.)).rounded(em(6.)).border_1()
-        .border_color(if on && focused { t.accent } else { gpui::transparent_black() })
+        .border_color(gpui::transparent_black())
         .when(on, |d| d.bg(t.selected()).aria_active_descendant())
+        .when(on && focused, |d| ui::ring(d, t.accent))
 }

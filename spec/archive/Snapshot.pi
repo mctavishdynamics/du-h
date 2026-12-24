@@ -1,3 +1,4 @@
+from ../publication/HistoryVerification import HistoryVerification
 from ./ArchiveRecord import ArchiveRecord
 
 export anchor Snapshot extends ArchiveRecord:
@@ -7,9 +8,12 @@ export anchor Snapshot extends ArchiveRecord:
         revision.
     recordType: snapshot
     binds:
-        The vault, the revision number and digest that it reproduces, the
-        authority state at that revision and the digests of the referenced
-        manifests, under an owner device signature.
+        The vault, the revision number and digest that it reproduces, the signer
+        device, the creation time, the scope and access epoch whose catalog key
+        encrypts the image, the authority state at that revision with the
+        authority entries of every revision up to it, the digests of the
+        referenced manifests and the encrypted image, under an owner device
+        signature.
     readableBy: Holders of the vault catalog key and the recovery recipient.
     rules:
         + {super.rules}
@@ -30,6 +34,26 @@ export anchor Snapshot extends ArchiveRecord:
             revisions after it, and always reports an incomplete history.
         - A snapshot carries its catalog key wrapped for the recovery recipient,
             so that it opens without the revision that introduced the key.
+        - A reader verifies a snapshot in this order and reports the first
+            failure. The snapshot is of the selected history at its revision
+            with that digest; its signer holds the manage capability over the
+            vault scope at its revision, at its creation time, under the grant
+            rules of @{HistoryVerification}; its authority entries are those of
+            the history; the history replays to its revision, and a key that the
+            reader holds opens the catalog of its scope and access epoch and the
+            image; the image equals the replay of the history byte for byte, and
+            the manifest digests are those of that image.
+        - A reader reports each snapshot with one of these outcomes: matches the
+            replay; is not applicable, for another vault or a revision that the
+            selected history does not have at that digest; does not verify, for
+            a signer without manage or authority entries that are not those of
+            the history; cannot be opened, for a history that does not replay to
+            its revision or a key or image that the reader cannot open; does not
+            match the replay, for an image or a manifest list that differs. The
+            report names the revision and the outcome in those words, followed
+            by the reason when the outcome is not a match.
+        - A reader reports the snapshots of the vault in ascending order of
+            revision number and then digest.
         - The image holds every node that is not purged, with its parent, name,
             flags, modification time, versions that are not purged, the current
             version, trash state and placement policy, in one canonical
@@ -38,3 +62,8 @@ export anchor Snapshot extends ArchiveRecord:
         - Snapshots carry the authority chain and revocation evidence, so that a
             later pruning of older revisions keeps signature checks and recovery
             working.
+        - The authority entries are those of every revision from the first to
+            the snapshot's revision, in history order, each with the number of
+            its revision.
+        - The manifest digests are those of the versions in the image, in
+            ascending order and without repeats.

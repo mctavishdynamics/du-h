@@ -192,6 +192,7 @@ async fn one_vault(state: &AppState, vault: Id) -> Res<u64> {
         let mut tx = state.db.begin().await.map_err(e)?;
         adopt_manifests(state, &mut tx, vault, opened, &found).await?;
         accept(&mut tx, vault, opened, bytes, key).await?;
+        after.fence_removed(&mut tx).await.map_err(e)?;
         tx.commit().await.map_err(e)?;
         index = after;
         adopted += 1;
@@ -200,8 +201,14 @@ async fn one_vault(state: &AppState, vault: Id) -> Res<u64> {
         hold = Some((
             "fork",
             format!(
-                "the history forks after revision {} into {} branches; the owner chooses one on an owner device",
-                index.accepted_number, next.heads
+                "the history forks after revision {} into {} branches, {}; the owner chooses one on an owner device",
+                next.beside.map_or(index.accepted_number, |n| n.min(index.accepted_number)),
+                next.heads.len(),
+                next.heads
+                    .iter()
+                    .map(|d| d.short().to_string())
+                    .collect::<Vec<_>>()
+                    .join(" and ")
             ),
         ));
     }
@@ -217,9 +224,14 @@ async fn one_vault(state: &AppState, vault: Id) -> Res<u64> {
 struct Next {
     /// The revisions that every remaining branch shares, in order.
     path: Vec<Digest>,
-    /// The revisions of the branches after them, when several remain.
+    /// The revisions of the branches after them, when several remain, and of
+    /// those that leave the accepted history before its head.
     branches: BTreeSet<Digest>,
-    heads: usize,
+    /// The last revision of each branch between which the owner chooses.
+    heads: Vec<Digest>,
+    /// The last accepted revision before the first branch that does not go
+    /// through the head of the database.
+    beside: Option<u64>,
     /// Whether any fork of this vault still waits for the owner.
     unresolved: bool,
     /// When the owner gave up the head of the database: the number from which
@@ -291,7 +303,7 @@ async fn follow(state: &AppState, index: &VaultIndex, found: &mut Found) -> Res<
         .collect();
     let mut next = Next {
         unresolved: history.unresolved_fork,
-        heads: ends.len(),
+        heads: ends.iter().filter_map(|p| p.last().copied()).collect(),
         ..Default::default()
     };
     if let Some(first) = ends.first() {
@@ -301,6 +313,23 @@ async fn follow(state: &AppState, index: &VaultIndex, found: &mut Found) -> Res<
         next.path = first[..shared].to_vec();
         for p in &ends {
             next.branches.extend(&p[shared..]);
+        }
+    }
+    let live = || history.branches.iter().filter(|b| !b.abandoned);
+    if live().count() > 1 {
+        for b in live() {
+            if after_head(&history, b.head_digest, index.accepted_digest).is_some() {
+                continue;
+            }
+            let path = after_head(&history, b.head_digest, index.bootstrap_digest)
+                .ok_or("a branch does not begin at the bootstrap")?;
+            let shared = path.iter().take_while(|d| accepted.contains(d)).count();
+            next.branches.extend(&path[shared..]);
+            let before = next.beside.map_or(shared as u64, |n| n.min(shared as u64));
+            next.beside = Some(before);
+        }
+        if next.beside.is_some() {
+            next.heads = live().map(|b| b.head_digest).collect();
         }
     }
     next.given_up = given_up(&history, &all, found);
@@ -536,7 +565,11 @@ async fn keep_hold(
         .await
         .map_err(e)?;
     for digest in branches {
-        let (opened, bytes, key) = &found.revisions[digest];
+        let Some((opened, bytes, key)) = found.revisions.get(digest) else {
+            // It was given up, and something else goes on from it.
+            again_forked(&mut tx, vault, digest).await?;
+            continue;
+        };
         if lacking(state, vault, opened, found).await?.is_none() {
             adopt_manifests(state, &mut tx, vault, opened, found).await?;
         }
@@ -565,6 +598,39 @@ async fn keep_hold(
     .await
     .map_err(e)?;
     tx.commit().await.map_err(e)
+}
+
+/// Puts an abandoned revision back among the branches between which the owner
+/// chooses.
+pub(crate) async fn again_forked(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    vault: Id,
+    digest: &Digest,
+) -> Res<()> {
+    let (number, key, bytes): (i64, String, Vec<u8>) = sqlx::query_as(
+        "SELECT number, record_key, bytes FROM abandoned_revisions \
+         WHERE vault_id = $1 AND digest = $2",
+    )
+    .bind(vault.0.as_slice())
+    .bind(digest.0.as_slice())
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(e)?;
+    let opened = Revision::open(&bytes).map_err(|x| x.message)?;
+    sqlx::query(
+        "INSERT INTO fork_revisions (vault_id, digest, number, predecessor, record_key, bytes) \
+         VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT DO NOTHING",
+    )
+    .bind(vault.0.as_slice())
+    .bind(digest.0.as_slice())
+    .bind(number)
+    .bind(opened.revision.predecessor.0.as_slice())
+    .bind(key)
+    .bind(bytes)
+    .execute(&mut **tx)
+    .await
+    .map_err(e)?;
+    Ok(())
 }
 
 /// Takes in a vault that only storage knows, for an account that the operator
@@ -930,9 +996,19 @@ async fn adopt_extra(state: &AppState, vault: Id, index: &VaultIndex, found: &Fo
                 .fetch_optional(&state.db)
                 .await
                 .map_err(e)?;
-        let owner = index
-            .device_keys(device, caps::MANAGE, crate::now())
-            .contains(&signer);
+        let owner = if kind == "envelope" {
+            // What it wraps is still needed after the owner device that
+            // signed it was replaced.
+            index.authority.grants.values().any(|g| {
+                g.grant.device_id == device
+                    && g.grant.device_signing_key == signer
+                    && g.grant.capabilities & caps::MANAGE != 0
+            })
+        } else {
+            index
+                .device_keys(device, caps::MANAGE, crate::now())
+                .contains(&signer)
+        };
         if of != vault || !owner || named.as_deref() != Some(revision.0.as_slice()) {
             continue;
         }

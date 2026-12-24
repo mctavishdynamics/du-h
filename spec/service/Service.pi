@@ -10,6 +10,7 @@ from ../publication/Publication import Publication
 from ../storage/GarbageCollection import GarbageCollection
 from ../storage/Replication import Replication
 from ../trust/AccessControl import AccessControl
+from ./ServiceSchema import ServiceSchema
 
 export anchor Service:
     description:
@@ -32,5 +33,10 @@ export anchor Service:
         - Relay of ciphertext and receipts through @{StorageAdapter}.
         - @{Replication} and execution of @{GarbageCollection} plans.
         - Background work in the same process at first.
+    lifecycle:
+        - A termination request ends the service cleanly. It takes no new
+            request, gives the requests in flight a few seconds to end, and
+            exits.
     operations:
-        - @{Installation}, @{Observability} and @{DatabaseOperations}.
+        - @{Installation}, @{Observability} and @{DatabaseOperations}, with the
+            tables of @{ServiceSchema}.

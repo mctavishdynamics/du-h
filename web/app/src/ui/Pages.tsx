@@ -243,24 +243,33 @@ export function Trash(p: { onMenu: () => void }) {
   const [more, setMore] = createSignal(1);
   const copies = () => coverage()?.targets.filter((t) => t.role !== "primary").length ?? 0;
   const what = (l: Trashed[]) => (l.length === 1 ? l[0].name : plural(l.length, "item"));
-  /** What waits for an answer, because a name is taken where it was. */
-  const [taken, setTaken] = createSignal<Trashed[] | null>(null);
-  const restore = (l: Trashed[], keepBoth = false) =>
+  /** A restore that waits for an answer: a folder is gone, or a name is taken. */
+  interface Choice { list: Trashed[]; gone: boolean; params: { folder?: string; onlyGone?: boolean; keepBoth?: boolean } }
+  const [choice, setChoice] = createSignal<Choice | null>(null);
+  const [placing, setPlacing] = createSignal<Choice | null>(null);
+  const restore = (l: Trashed[], params: Choice["params"] = {}) =>
     attempt(async () => {
       setBusy(true);
       try {
-        await change("untrashItem", { ids: l.map((t) => t.id), keepBoth }).catch((e) => {
-          if (keepBoth || !/name collision|sibling named/i.test(String(e))) throw e;
-          setTaken(l);
-        });
-        if (taken() && !keepBoth) return;
-        setTaken(null);
-        setPicked(new Set<string>());
-        say(`${what(l)} ${l.length === 1 ? "is" : "are"} back.`);
+        await change("untrashItem", { ids: l.map((t) => t.id), ...params });
+      } catch (e) {
+        const m = (e as Error).message ?? "";
+        const gone = /^folder gone:/.test(m);
+        if (!gone && (params.keepBoth || !/name collision|sibling named/i.test(m))) throw e;
+        return void setChoice({ list: l, gone, params });
       } finally {
         setBusy(false);
       }
+      setChoice(null);
+      setPicked(new Set<string>());
+      say(`${what(l)} ${l.length === 1 ? "is" : "are"} back.`);
     });
+  /** Into another folder goes only what has none of its own any more. */
+  const place = (c: Choice, folder: string) => {
+    setPlacing(null);
+    setChoice(null);
+    void restore(c.list, { ...c.params, folder, onlyGone: true });
+  };
   const flip = (id: string) => setPicked((s) => {
     const n = new Set(s);
     if (!n.delete(id)) n.add(id);
@@ -313,17 +322,32 @@ export function Trash(p: { onMenu: () => void }) {
           </section>
         </Show>
       </Loaded>
-      <Show when={taken()}>
-        {(l) => (
-          <Dialog title="This name is taken" onClose={() => setTaken(null)} footer={
-            <>
-              <button class="btn" onClick={() => setTaken(null)}>Leave in the trash</button>
-              <button class="btn primary" disabled={busy()} onClick={() => void restore(l(), true)}>Keep both</button>
-            </>
+      <Show when={choice()}>
+        {(c) => (
+          <Show when={c().gone} fallback={
+            <Dialog title="This name is taken" onClose={() => setChoice(null)} footer={
+              <>
+                <button class="btn" onClick={() => setChoice(null)}>Leave in the trash</button>
+                <button class="btn primary" disabled={busy()} onClick={() => void restore(c().list, { ...c().params, keepBoth: true })}>Keep both</button>
+              </>
+            }>
+              <p>Another item is now where {what(c().list)} {c().list.length === 1 ? "goes, with the same name" : "go, with the name of one of them"}. Keep both adds a number to the name of what comes back.</p>
+            </Dialog>
           }>
-            <p>Another item is now where {what(l())} {l().length === 1 ? "was, with the same name" : "were, with the name of one of them"}. Keep both adds a number to the name of what comes back.</p>
-          </Dialog>
+            <Dialog title="Its folder is gone" onClose={() => setChoice(null)} footer={
+              <>
+                <button class="btn" onClick={() => setChoice(null)}>Leave in the trash</button>
+                <button class="btn" disabled={busy()} onClick={() => { setPlacing(c()); setChoice(null); }}>Choose a folder</button>
+                <button class="btn primary" disabled={busy()} onClick={() => place(c(), vault()!.root)}>Restore to the top of the vault</button>
+              </>
+            }>
+              <p>{c().list.length === 1 ? `The folder that held ${what(c().list)} is no longer in the vault.` : `For some of the ${what(c().list)}, the folder that held them is no longer in the vault. The others go back to theirs.`}</p>
+            </Dialog>
+          </Show>
         )}
+      </Show>
+      <Show when={placing()}>
+        {(c) => <FolderPicker title={`Where to restore ${what(c().list)}?`} button="Restore here" exclude={[]} onClose={() => setPlacing(null)} onPick={(id) => place(c(), id)} />}
       </Show>
       <Show when={purge()}>
         {(q) => (

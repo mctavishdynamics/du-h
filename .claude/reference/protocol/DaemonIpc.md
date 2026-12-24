@@ -22,7 +22,7 @@ The local interface through which the desktop GUI and the CLI control the per-us
 - An upload from a window names its folder by identifier, so that it goes to the folder that was on screen, wherever the person is by then. The command line names a path.
 - Start, check, pause, resume and cancel a [RecoveredImport](../recovery/RecoveredImport.md#recovered-import), also while this computer has no vault, and its state.
 - Look, start, pause, resume and cancel a [RecoveredRestore](../recovery/RecoveredRestore.md#recovered-restore), also while this computer has no vault or is locked, and its state.
-- Subscribe to job and state events.
+- Read the state of the jobs and of the vault. A window asks for it at short intervals. A subscription to job and state events is specified and not built.
 - Device, recovery and settings actions that an owner device performs.
 
 ## Rules

@@ -2,9 +2,9 @@ from ../archive/FormatQualification import FormatQualification
 from ../archive/SparseReads import SparseReads
 from ../names/NodeNames import NodeNames
 from ../operations/RouteEvaluation import RouteEvaluation
-from ../transfer/DirectTransfers import DirectTransfers
 from ../publication/FreshnessWitness import FreshnessWitness
 from ../storage/RetentionDefaults import RetentionDefaults
+from ../transfer/DirectTransfers import DirectTransfers
 from ../transfer/TransferDefaults import TransferDefaults
 from ./BenchmarkProtocol import BenchmarkProtocol
 from ./FaultMatrix import FaultMatrix

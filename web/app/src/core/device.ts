@@ -7,6 +7,8 @@ const NAME = "drive";
 
 export interface Device {
   vaultId: string;
+  /** Which device it is; records of earlier versions do not say. */
+  deviceId?: string;
   label: string;
   /** Base64 of the state sealed with the passphrase. */
   state: string;

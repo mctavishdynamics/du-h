@@ -1,4 +1,5 @@
 from ./KeyRoles import KeyRoles
+from ./Revocation import Revocation
 
 export anchor LockAndUnlock:
     description:
@@ -28,6 +29,8 @@ export anchor LockAndUnlock:
             HistoryVerification states. It holds names, and no content and no
             keys. Nobody opens it without the device keys, and without it only
             the next unlock takes longer.
+        - The files that hold the keys are readable by the user of the computer
+            only, and the folders that hold them are closed to other users.
         - The platform keystore can unlock instead of the person. On Linux this
             is the Secret Service of the desktop session. It holds a random key,
             and a second file holds the key of the first file sealed for that
@@ -58,6 +61,8 @@ export anchor LockAndUnlock:
             encrypted for the device, so that a service that shows an older
             history after a reload is a rollback. The same record holds the keys
             that the device received since the state was sealed.
+        - The state of an unfinished upload is kept in the same way. Both stay
+            readable when the access epoch rotates.
         - Beside both, the browser keeps the part of the vault that it verified,
             as a native device does, and never a later state than the head that
             it kept. Of several tabs one writes it at a time, and a tab that
@@ -74,7 +79,8 @@ export anchor LockAndUnlock:
             closing its tab asks first.
         - The unlock passphrase never leaves the browser and is not the account
             password. A forgotten unlock passphrase means pairing that browser
-            again.
+            again. The page asks for the passphrase twice when it sets or
+            changes it, and refuses a new one shorter than 10 characters.
         - On a shared computer the owner can choose a session device, which
             keeps nothing after the tab closes and pairs again next time. It has
             no passphrase and writes neither keys, notes of uploads nor previews
@@ -92,8 +98,8 @@ export anchor LockAndUnlock:
         - A browser locks by itself after a time without input: 15 minutes, 1
             hour, 8 hours or never, chosen for that browser, 1 hour at first. It
             waits for transfers that run and locks when they end.
-        - When the account session ends, the vault stays open. The person signs in
-            again in a new tab, and the open page goes on with its transfers.
+        - When the account session ends, the vault stays open. The person signs
+            in again in a new tab, and the open page goes on with its transfers.
     lockEffects:
         - Lock and status answer at once, also while the service is away or
             slow. A request that runs at that moment ends, and what it still
@@ -101,14 +107,18 @@ export anchor LockAndUnlock:
         - Lock evicts decrypted keys, decoded previews, decrypted catalog pages
             and search indexes from memory, and deletes decrypted temporary
             files that the client created.
-        - Work that needs plaintext or keys pauses in the locked transfer state
-            and resumes after unlock. Ciphertext-only work, such as receipt
-            queries, continues.
-        - No key stays behind for a transfer: a locked device moves no content.
-            The question before a lock names the transfers that will wait.
+        - Every transfer and job pauses in the locked transfer state and resumes
+            after unlock. No key stays behind for a transfer: a locked device
+            moves no content. The question before a lock names the transfers
+            that will wait.
     distinctions:
         lock: Keys leave memory; the device stays enrolled and signed in.
         signOut: The account session ends; keys stay protected on the device.
         removeDevice:
-            The owner revokes the grant and the device deletes its keys and
-            caches.
+            An owner device revokes the grant in the list of devices. The
+            removed device then deletes its keys and caches as @{Revocation}
+            states.
+        forgetBrowser:
+            A browser deletes its own keys, saved uploads and cached previews.
+            Its grant stays until an owner device removes it, and the browser
+            says so.

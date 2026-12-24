@@ -24,6 +24,8 @@ pub struct Control {
     pub y: i32,
     pub width: i32,
     pub height: i32,
+    /// It answers a press now.
+    pub on: bool,
 }
 
 /// The size of the screen, and of the window that fills it: DESK_SIZE, as
@@ -185,6 +187,20 @@ impl Screen {
             y: (of("top") + n("y") + n("h") / 2.) as i32,
             width: n("w") as i32,
             height: n("h") as i32,
+            on: c["on"] != false,
+        })
+    }
+
+    /// Waits until a control shows, stays where it is and answers a press: a
+    /// button can be off while the window asks the daemon.
+    #[track_caller]
+    fn wait_on(&self, name: &str) -> Control {
+        until_ok(&format!("the control {name:?} to answer"), || {
+            let c = self.wait_for(name);
+            if c.on {
+                return Ok(c);
+            }
+            Err(fs::read_to_string(&self.map).unwrap_or_default())
         })
     }
 
@@ -236,7 +252,7 @@ impl Screen {
 
     #[track_caller]
     pub fn press(&self, name: &str) {
-        let c = self.wait_for(name);
+        let c = self.wait_on(name);
         self.act(&[
             "mousemove",
             &c.x.to_string(),
@@ -249,7 +265,7 @@ impl Screen {
     #[allow(dead_code)]
     #[track_caller]
     pub fn press_twice(&self, name: &str) {
-        let c = self.wait_for(name);
+        let c = self.wait_on(name);
         self.act(&["mousemove", &c.x.to_string(), &c.y.to_string()]);
         self.act(&["click", "--repeat", "2", "--delay", "80", "1"]);
     }
@@ -258,7 +274,7 @@ impl Screen {
     #[allow(dead_code)]
     #[track_caller]
     pub fn middle_press(&self, name: &str) {
-        let c = self.wait_for(name);
+        let c = self.wait_on(name);
         self.act(&["mousemove", &c.x.to_string(), &c.y.to_string()]);
         self.act(&["click", "2"]);
     }
@@ -266,7 +282,7 @@ impl Screen {
     #[allow(dead_code)]
     #[track_caller]
     pub fn right_press(&self, name: &str) {
-        let c = self.wait_for(name);
+        let c = self.wait_on(name);
         self.act(&[
             "mousemove",
             &c.x.to_string(),

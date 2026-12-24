@@ -20,6 +20,7 @@ An optional enrolled device that runs unattended on a machine the owner controls
 
 - It works on [ProcessingJobs](../media/ProcessingJobs.md#processing-jobs) while it is idle and unlocked.
 - The devices view lists it like a device, with what it may do, such as making previews, and its last-seen time, and removes it in the same way.
+- V1 has no pause, no drain and no display of the jobs, cache use or resource pressure of a worker.
 - Revocation follows [Revocation](../keys/Revocation.md#revocation); it also fences its stale results and asks it to clean its cache.
 
 ## Later

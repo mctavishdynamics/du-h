@@ -2,8 +2,8 @@ from ../storage/StorageTargets import StorageTargets
 
 export anchor ProviderContractTests:
     description:
-        The tests that produce the capability report of each target of
-        @{StorageTargets}, run in an isolated prefix.
+        The tests that qualify a provider for the targets of @{StorageTargets},
+        run in an isolated prefix and outside the running service.
     checks:
         - Credentials and endpoint style, streamed lengths, content checksums,
             range behaviour, pagination, read-after-write, visibility after a

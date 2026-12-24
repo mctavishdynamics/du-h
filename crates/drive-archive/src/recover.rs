@@ -35,6 +35,8 @@ pub fn finding_of(kind: ErrorKind) -> Finding {
         ErrorKind::Missing => Finding::MissingObjects,
         ErrorKind::Authentication | ErrorKind::Malformed => Finding::DamagedCiphertext,
         ErrorKind::Invalid => Finding::ConflictingHistories,
+        // The grants say so, with a history that verifies.
+        ErrorKind::Removed => Finding::InsufficientAccess,
     }
 }
 
@@ -236,11 +238,9 @@ pub fn open(kit: Kit, sources: Vec<Box<dyn Source>>, opts: &Options) -> Result<O
     }
 
     // The kit must open its recovery epoch: its recipient is the one that
-    // the history pins for that epoch.
-    let state = history
-        .head()
-        .map(|h| &h.state)
-        .unwrap_or(&history.nodes[0].state);
+    // the history pins for that epoch. At a fork, what the branches share
+    // decides, so that a foreign kit is called that before the fork is judged.
+    let state = history.settled_state();
     let kit_recipient = kit.recovery_identity.recipient().text();
     let epoch_pin = state.recovery_pins.get(&kit.recovery_epoch).cloned().or(
         if kit.recovery_epoch == archive.bootstrap.recovery_epoch {

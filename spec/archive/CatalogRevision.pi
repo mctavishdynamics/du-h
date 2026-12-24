@@ -1,4 +1,5 @@
 from ../keys/Grants import Grants
+from ../publication/FreshnessWitness import FreshnessWitness
 from ./ArchiveRecord import ArchiveRecord
 
 export anchor CatalogRevision extends ArchiveRecord:
@@ -8,11 +9,14 @@ export anchor CatalogRevision extends ArchiveRecord:
         portable commit that offline recovery trusts.
     recordType: revision
     binds:
-        The vault, the revision number, the digest of the predecessor revision,
-        the operation identifiers, the reservation identifier, the signer
-        device, the access and recovery epochs and the digests of every manifest
-        it references anew, including those that a restore from trash or a
-        version restore makes current again, under one device signature.
+        The vault, the revision identifier, the revision number, the digest of
+        the predecessor revision, the operation identifiers, the reservation
+        identifier, the signer device, the scope, the access and recovery
+        epochs, the digests of every manifest it references anew, including
+        those that a restore from trash or a version restore makes current
+        again, the authority entries, the catalog key envelopes, the
+        continuation when present, the creation time and the encrypted body,
+        under one device signature.
     readableBy:
         Its public header by the service and storage. Its encrypted body by
         holders of the scope catalog key and by the recovery recipient.
@@ -21,23 +25,34 @@ export anchor CatalogRevision extends ArchiveRecord:
             Node creations, names, parents, moves, trash, restores from trash
             and purge markers.
         versions:
-            Current and retained versions of each file, version restores and
-            conflict siblings.
+            Current and retained versions of each file, and version restores.
         authority:
             Grants and revocations of @{Grants}, successor owner keys, recovery
-            recipient pins, storage root records and witness keys.
-        replicas: References to replica inventories and signed location records.
+            recipient pins, witness keys and the witness policy of
+            @{FreshnessWitness}.
+        storageRoots:
+            Each storage root that the revision adds, with the identifier of its
+            target, its kind and a location hint without credentials. They lie
+            in the encrypted body, under the signature of the revision.
         continuation:
             When present, a declared continuation after a lost head, naming the
             lost head digest.
     rules:
         + {super.rules}
         - Revision n has exactly one predecessor, revision n minus one. The
-            first revision follows the bootstrap.
-        - A revision is valid only when its signer held a grant with the
-            capabilities for every change in it at that point of the history.
+            first revision has number one and follows the bootstrap; its
+            predecessor digest is the digest of the bootstrap record.
+        - A reader rejects a revision numbered zero.
+        - A revision is valid only when its signer held, at that point of the
+            history, a grant with the capabilities for every change in it. A
+            revision that adds a storage root needs the manage capability.
+            Without a capability that it needs, the revision is invalid as a
+            whole.
         - Authority changes are signed by an owner device. A worker or a viewer
             can never sign one.
+        - The first revision can name any access epoch. The epoch of each later
+            revision equals that of its predecessor or is one more. It never
+            goes down.
         - Two valid revisions with the same predecessor are a fork.
         - Only an owner device starts an access epoch or writes catalog key
             envelopes, and an epoch is always the one after the epoch of the
@@ -45,5 +60,5 @@ export anchor CatalogRevision extends ArchiveRecord:
             nobody has.
         - Whether a revision belongs to the history follows from its public
             header alone. When its body cannot be opened, or holds an operation
-            that its signer may not do, the catalog ends before it until an owner
-            device repairs the history.
+            that its signer may not do, the catalog ends before it until an
+            owner device repairs the history.

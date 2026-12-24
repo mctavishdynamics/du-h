@@ -22,6 +22,11 @@ pub struct Response {
 /// A failure means that no whole answer arrived; the outcome is unknown.
 pub trait Http: Send + Sync {
     fn send(&self, request: &Request) -> Result<Response, String>;
+    /// Refuses an address that this transport sends nothing to. The caller
+    /// asks before it puts the account session into a request.
+    fn allows(&self, _url: &str) -> Result<(), String> {
+        Ok(())
+    }
     /// Seconds since the Unix epoch, with a fraction.
     fn now(&self) -> f64;
     fn sleep(&self, time: Duration);
@@ -37,6 +42,39 @@ pub trait Meter: Send + Sync {
     fn stopped(&self) -> bool;
     /// The status of an answer, or none when no answer came.
     fn answered(&self, status: Option<u16>);
+}
+
+/// Refuses an address without TLS, unless it is this computer. The account
+/// session of a request would cross the network in the clear. The address is
+/// parsed as the transport parses it, so that both see the same host.
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+pub fn check_address(url: &str) -> Result<(), String> {
+    use std::net::{IpAddr, ToSocketAddrs};
+    let parsed = ureq::get(url)
+        .request_url()
+        .map_err(|e| format!("the address {url} is not a web address ({e}); use https://…"))?;
+    let host = parsed.host();
+    let bare = host.trim_start_matches('[').trim_end_matches(']');
+    let loopback = match bare.parse::<IpAddr>() {
+        Ok(ip) => ip.is_loopback(),
+        // Not every system keeps the names below `localhost` from its name
+        // server, so what such a name leads to counts.
+        Err(_) => {
+            host == "localhost"
+                || host.ends_with(".localhost")
+                    && (host, 0).to_socket_addrs().is_ok_and(|found| {
+                        let found: Vec<_> = found.collect();
+                        !found.is_empty() && found.iter().all(|a| a.ip().is_loopback())
+                    })
+        }
+    };
+    match parsed.scheme() {
+        "https" => Ok(()),
+        "http" if loopback => Ok(()),
+        scheme => Err(format!(
+            "the address {scheme}://{host} is not encrypted; use its https:// address"
+        )),
+    }
 }
 
 /// The bytes that pass a meter at once.
@@ -102,6 +140,7 @@ impl Default for Native {
 impl Http for Native {
     fn send(&self, r: &Request) -> Result<Response, String> {
         use std::io::Read;
+        check_address(r.url)?;
         let mut req = self.agent.request(r.method, r.url);
         for (k, v) in r.headers {
             req = req.set(k, v);
@@ -152,6 +191,10 @@ impl Http for Native {
         Ok(Response { status, body })
     }
 
+    fn allows(&self, url: &str) -> Result<(), String> {
+        check_address(url)
+    }
+
     fn now(&self) -> f64 {
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -169,6 +212,40 @@ impl Http for Native {
                 return;
             }
             std::thread::sleep(left.min(Duration::from_millis(50)));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::check_address;
+
+    #[test]
+    fn only_https_or_this_computer() {
+        for good in [
+            "https://drive.example",
+            "HTTPS://drive.example:8443/v1/head",
+            "http://127.0.0.1:8080",
+            "http://127.9.9.9/",
+            "http://[::1]:8080/v1",
+            "http://localhost:8088",
+            "http://LocalHost",
+        ] {
+            assert!(check_address(good).is_ok(), "{good}");
+        }
+        for bad in [
+            "http://drive.example",
+            "http://192.168.1.4:8080",
+            "http://localhost.example.org",
+            "http://127.0.0.1.example.org",
+            "http://localhost@drive.example",
+            "http://127.0.0.1:80@drive.example/",
+            "http://0.0.0.0:8080",
+            "ftp://localhost",
+            "drive.example",
+            "",
+        ] {
+            assert!(check_address(bad).is_err(), "{bad}");
         }
     }
 }

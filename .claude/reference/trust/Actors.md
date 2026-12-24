@@ -10,7 +10,7 @@ The person whose account holds the vault at the service. The account authenticat
 
 ## Vault Authority
 
-The owner signing authority of one vault. Its secret key exists only on owner devices. It signs device grants, revocations, storage roots, the recovery recipient and successor signing keys. In v1 the account owner is the only vault authority.
+The owner signing authority of one vault. Its secret key exists only on owner devices. It signs device grants, revocations, the recovery recipient and successor signing keys. A storage root is signed by the device that signs its revision, which must hold the manage capability. In v1 the account owner is the only vault authority.
 
 ## Owner Device
 

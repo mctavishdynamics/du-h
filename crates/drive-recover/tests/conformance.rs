@@ -59,6 +59,9 @@ fn run_case(case: &Value, s3: Option<&S3Server>) -> Result<(), String> {
     let output = work.join("output");
     let outside = work.join("outside");
     fs::create_dir_all(&outside).unwrap();
+    if case["command"] == "export-catalog" {
+        fs::create_dir_all(&output).unwrap();
+    }
     if let Some(setup) = case["setup"].as_array() {
         fs::create_dir_all(&output).unwrap();
         for step in setup {
@@ -113,7 +116,23 @@ fn run_case(case: &Value, s3: Option<&S3Server>) -> Result<(), String> {
             return Err(format!("output does not contain {text:?}\n{stdout}"));
         }
     }
+    if let Some(text) = expect["stdoutExcludes"].as_str() {
+        if stdout.contains(text) {
+            return Err(format!("output contains {text:?}\n{stdout}"));
+        }
+    }
     let written = files(&output);
+    // A JSON document, without its freshness field, which is text for people.
+    for (path, want) in expect["json"].as_object().into_iter().flatten() {
+        let bytes = written.get(path).ok_or(format!("no {path}\n{stdout}"))?;
+        let mut got: Value = serde_json::from_slice(bytes).map_err(|e| format!("{path}: {e}"))?;
+        if let Some(fields) = got.as_object_mut() {
+            fields.remove("freshness");
+        }
+        if got != *want {
+            return Err(format!("{path} is {got:#}, expected {want:#}"));
+        }
+    }
     if let Some(expected) = expect["files"].as_object() {
         let got: Vec<&String> = written.keys().collect();
         let want: Vec<&String> = expected.keys().collect();

@@ -17,6 +17,7 @@ from ./keys/RecoveryKeyRotation import RecoveryKeyRotation
 from ./keys/RecoveryKit import RecoveryKit
 from ./keys/Revocation import Revocation
 from ./keys/VaultCreation import VaultCreation
+from ./media/DerivativeRecipes import DerivativeRecipes
 from ./media/ImagePreviews import ImagePreviews
 from ./media/LocalSearch import LocalSearch
 from ./media/ProcessingJobs import ProcessingJobs
@@ -96,7 +97,7 @@ export anchor CoverageMap:
             @{EvidenceStatus}, @{RestoreNames}, @{RecoveredImport}, @{RecoveredRestore}.
         headlessClient: @{HeadlessClient}, @{ProcessingJobs}.
         mediaAndInterfaces:
-            @{ImagePreviews}, @{VideoPlayback}, @{LocalSearch}, @{DesktopApp},
+            @{ImagePreviews}, @{DerivativeRecipes}, @{VideoPlayback}, @{LocalSearch}, @{DesktopApp},
             @{WebApp}, @{BrowserLimits}, @{CatalogMutation}, @{Trash},
             @{NodeNames}.
         storageAndOperations:

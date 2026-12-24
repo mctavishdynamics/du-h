@@ -764,3 +764,118 @@ fn earlier_versions_go_by_the_rule_of_the_vault() {
         assert_eq!(texts, [b"text 4", b"text 5", b"text 6"]);
     }
 }
+
+/// A manifest that a later revision or a snapshot names, and whose objects
+/// cannot be resolved, halts all deletion of the vault and says why.
+#[test]
+fn a_reference_that_cannot_be_resolved_halts_all_deletion() {
+    let limits = "deletion_grace_seconds = 100000\nabandoned_staging_seconds = 1\nstaging_cleanup_seconds = 1\n";
+    let Some(w) = World::configured("", limits) else {
+        skip("DRIVE_TEST_DATABASE_URL is not set");
+        return;
+    };
+    let (mut s, _kit, vault) = new_vault(&w);
+    let dev = device_store(&w, &s);
+    add_file(&mut s, "gone.bin", &sample(300_000, "gone"));
+    add_file(&mut s, "kept.bin", &sample(200_000, "kept"));
+    purge_version(&mut s, "/gone.bin", 0);
+    // Signed before the revision that turns out to be unclear.
+    let dead = drive_daemon::maintenance::unreferenced(&s);
+    let (number, revision_digest) = s.head();
+    let submit = |s: &Session| {
+        let plan = DeletionPlan {
+            vault_id: vault,
+            plan_id: Id::random(),
+            number,
+            revision_digest,
+            signer_device: s.state.device(),
+            created_at: clock(),
+            reason: "purged versions".into(),
+            locators: dead
+                .iter()
+                .map(|(object, seg)| Locator {
+                    target_id: "local-1".into(),
+                    key: layout::object_key(&vault, object),
+                    length: seg.ciphertext_length,
+                    digest: seg.ciphertext_digest,
+                })
+                .collect(),
+        };
+        let (bytes, sig) = plan.sign(&s.keys.device);
+        dev.submit_plan(vault, &bytes, &sig).unwrap()
+    };
+    add_file(&mut s, "later.bin", &sample(100_000, "later"));
+    let digest_of = |s: &Session, path: &str| {
+        let node = &s.catalog.nodes[&s.resolve(path).unwrap()];
+        node.versions[0].manifest_digest.hex()
+    };
+    let (later, kept) = (digest_of(&s, "/later.bin"), digest_of(&s, "/kept.bin"));
+
+    // With everything known, the plan is good.
+    let good = submit(&s);
+    assert_eq!(good.state, "pending", "{good:?}");
+    assert_eq!(good.report.delete.len(), 1);
+    dev.cancel_plan(vault, &good.plan_id).unwrap();
+
+    // Each kind of damage halts the dry run, the list of plans says why, and
+    // canceling the plan ends the halt.
+    let halts = |s: &Session, why: &[&str]| {
+        let info = submit(s);
+        assert_eq!(info.state, "stale", "{info:?}");
+        assert!(info.report.delete.is_empty(), "{info:?}");
+        let halted = dev.plans(vault).unwrap().halted.expect("a halt");
+        for part in why {
+            let reason = info.report.stale.as_deref().unwrap();
+            assert!(reason.contains(part), "{reason}");
+            assert!(halted.contains(part), "{halted}");
+        }
+        dev.cancel_plan(vault, &info.plan_id).unwrap();
+        assert!(dev.plans(vault).unwrap().halted.is_none());
+    };
+    let named = format!("revision {} references manifest", s.head().0);
+    let forget = |digest: &str| {
+        w.sql("DROP TABLE IF EXISTS lost");
+        w.sql(&format!(
+            "CREATE TABLE lost AS SELECT * FROM manifests WHERE digest = '\\x{digest}'"
+        ));
+        w.sql(&format!(
+            "DELETE FROM manifests WHERE digest = '\\x{digest}'"
+        ));
+    };
+    let remember = || w.sql("INSERT INTO manifests SELECT * FROM lost");
+
+    // The database does not know the manifest of a later revision. The
+    // cleanup of staging deletes nothing either: the upload of the manifest
+    // looks like one that nobody finished.
+    forget(&later);
+    halts(&s, &[&named, "does not know"]);
+    w.sql("UPDATE upload_sessions SET state = 'expired', last_activity = now() - interval '1 day'");
+    w.service.rounds("staging", 2);
+    assert_eq!(object_files(&w.target, vault).len(), 3);
+    remember();
+
+    // The manifest lists an object that no receipt records.
+    w.sql(&format!(
+        "CREATE TABLE lost_receipts AS SELECT * FROM receipts WHERE session_id = \
+         (SELECT session_id FROM manifests WHERE digest = '\\x{later}')"
+    ));
+    w.sql("DELETE FROM receipts WHERE session_id IN (SELECT session_id FROM lost_receipts)");
+    halts(&s, &[&named, "without a stored receipt"]);
+    w.sql("INSERT INTO receipts SELECT * FROM lost_receipts");
+
+    // A snapshot names what no later revision does.
+    dev.put_record(vault, &s.snapshot().unwrap()).unwrap();
+    forget(&kept);
+    halts(&s, &["the snapshot of revision", "does not know"]);
+    remember();
+
+    // What breaks after a good dry run halts the execution.
+    let info = submit(&s);
+    assert_eq!(info.state, "pending", "{info:?}");
+    forget(&later);
+    w.sql("UPDATE deletion_plans SET execute_after = now() WHERE state = 'pending'");
+    let ran = wait_state(&dev, vault, &info.plan_id, "stale");
+    assert_eq!(ran.deleted, 0);
+    assert!(dev.plans(vault).unwrap().halted.unwrap().contains(&named));
+    assert_eq!(object_files(&w.target, vault).len(), 3);
+}

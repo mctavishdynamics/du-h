@@ -73,7 +73,9 @@ fn a_revoked_device_cannot_open_later_revisions() {
     let e = Session::open(Arc::new(store.clone()), lost_state, clock)
         .err()
         .unwrap();
-    assert!(e.message.contains("did not receive the keys"), "{e}");
+    // The signed grants say it, before any key is missed.
+    assert_eq!(e.kind, drive_archive::ErrorKind::Removed, "{e}");
+    assert!(e.message.contains("removed this device"), "{e}");
     assert!(!e.message.contains("after.txt"));
 
     // The other device goes on, from its running session and from its old
