@@ -63,7 +63,7 @@ impl Drive {
             let bad = lost > 0 || !x["failingSince"].is_null();
             body.push(line(t).child(two(t, format!("{} ({role})", text(x, "targetId")), note).when(bad, |d| d.text_color(t.failure))).into_any_element());
         }
-        body.push(row().pt(px(18.)).child(div().flex_1().child(heading("Your own read paths", 13.)))
+        body.push(row().pt(em(18.)).child(div().flex_1().child(heading("Your own read paths", 13.)))
             .child(button(t, "check", if self.runs("access") { "Checking…" } else { "Check now" }, Kind::Plain, !self.runs("access") && !self.access.is_empty(), cx.listener(|this, _, _, cx| this.check_access(None, cx))))
             .child(button(t, "add-access", "Add", Kind::Plain, true, cx.listener(|this, _, _, cx| {
                 let f = &this.fields;
@@ -87,7 +87,7 @@ impl Drive {
                 .into_any_element());
         }
         if self.owner() {
-            body.push(row().pt(px(18.)).child(div().flex_1().child(heading("Deletion plans", 13.)))
+            body.push(row().pt(em(18.)).child(div().flex_1().child(heading("Deletion plans", 13.)))
                 .child(button(t, "plan", "Plan a cleanup", Kind::Plain, self.online && !self.runs("plan"), cx.listener(|this, _, _, cx| {
                     this.running.insert("plan".into());
                     cx.notify();

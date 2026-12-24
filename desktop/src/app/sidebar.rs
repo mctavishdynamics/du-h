@@ -14,7 +14,7 @@ impl Drive {
                 .on_click(cx.listener(move |this, _, _, cx| this.go(view, cx)))
                 .child(icon(name, t.text))
                 .child(div().flex_1().child(label))
-                .child(div().text_color(t.text_2).text_size(px(12.)).child(note))
+                .child(div().text_color(t.text_2).text_size(em(12.)).child(note))
         };
         let waits = match self.pairings.len() {
             0 if self.one_owner() => "one owner".into(),
@@ -28,13 +28,13 @@ impl Drive {
             .id("sidebar")
             .role(Role::Navigation)
             .aria_label("Vault")
-            .w(px(240.))
+            .w(em(240.))
             .flex_none()
             .h_full()
-            .p(px(8.))
+            .p(em(8.))
             .flex()
             .flex_col()
-            .gap(px(1.))
+            .gap(em(1.))
             .bg(t.sunken)
             .border_r_1()
             .border_color(t.border)
@@ -47,11 +47,11 @@ impl Drive {
                     .child(icon("warn", t.pending)).child(words))
             })
             .child(self.tree(t, cx))
-            .child(div().h(px(12.)).flex_none())
+            .child(div().h(em(12.)).flex_none())
             .child(item("nav-recent", "recent", "Recent", View::Recent, String::new(), cx))
             .child(item("nav-transfers", "transfers", "Transfers", View::Transfers, count, cx))
             .child(item("nav-trash", "trash", "Trash", View::Trash, String::new(), cx))
-            .child(div().flex_1().min_h(px(12.)))
+            .child(div().flex_1().min_h(em(12.)))
             .child(item("nav-storage", "storage", "Storage and copies", View::Storage, String::new(), cx))
             .child(item("nav-devices", "devices", "Devices", View::Devices, waits, cx))
             .child(item("nav-settings", "settings", "Settings", View::Settings, String::new(), cx))
@@ -78,42 +78,110 @@ impl Drive {
         }
     }
 
-    /// The folders of the vault under its name, unfolded where the owner
-    /// asked for it.
-    pub(super) fn tree(&self, t: Theme, cx: &mut Context<Self>) -> El {
-        let root = text(&self.vault, "root");
-        let n = if root.is_empty() { 0 } else { self.folders.below(root, |id| self.unfolded.contains(id)).len() };
-        // Only the rows in view are built.
-        let list = uniform_list("tree", n, cx.processor(move |this, range: Range<usize>, _, cx| {
-            let rows = this.folders.below(text(&this.vault, "root"), |id| this.unfolded.contains(id));
-            range.filter_map(|i| rows.get(i).map(|(f, depth, kids)| this.branch(t, i, f, *depth, *kids, cx))).collect::<Vec<_>>()
-        }));
-        div().min_h(px(0.)).flex_shrink(1.).child(list.with_sizing_behavior(gpui::ListSizingBehavior::Infer).h_full()).into_any_element()
+    /// The folders of the tree that show, in their order, each with its
+    /// depth and whether it holds others.
+    fn branches(&self) -> Vec<(&Value, usize, bool)> {
+        match text(&self.vault, "root") {
+            "" => Vec::new(),
+            root => self.folders.below(root, |id| self.unfolded.contains(id)),
+        }
     }
 
-    fn branch(&self, t: Theme, i: usize, f: &Value, depth: usize, kids: bool, cx: &mut Context<Self>) -> El {
+    /// Where the arrow keys stand in the tree: where they were, or else on
+    /// the open folder, or on the first one.
+    fn branch_at(&self, rows: &[(&Value, usize, bool)]) -> usize {
+        let find = |id: &str| rows.iter().position(|r| text(r.0, "id") == id);
+        find(&self.tree_at).or_else(|| find(&self.list.folder)).unwrap_or(0)
+    }
+
+    fn fold(&mut self, id: &str, open: bool, cx: &mut Context<Self>) {
+        if open {
+            self.unfolded.insert(id.into());
+        } else {
+            self.unfolded.remove(id);
+        }
+        cx.notify();
+    }
+
+    fn tree_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let k = &e.keystroke;
+        if k.modifiers.modified() {
+            return;
+        }
+        let rows = self.branches();
+        let at = self.branch_at(&rows);
+        let Some((f, depth, kids)) = rows.get(at).copied() else { return };
+        let id = text(f, "id").to_string();
+        let open = self.unfolded.contains(&id);
+        let to = match k.key.as_str() {
+            "up" => at.saturating_sub(1),
+            "down" => (at + 1).min(rows.len() - 1),
+            "home" => 0,
+            "end" => rows.len() - 1,
+            // Out of an open folder it folds, else it goes to the one above.
+            "left" if kids && open => return self.fold(&id, false, cx),
+            "left" => rows[..at].iter().rposition(|r| r.1 < depth).unwrap_or(at),
+            "right" if kids && !open => return self.fold(&id, true, cx),
+            "right" if kids => at + 1,
+            "enter" | "space" => {
+                self.tree_at = id.clone();
+                self.open_folder(&id, window, cx);
+                // The keyboard stays here, so that the next folder is one key away.
+                return window.focus(&self.tree_focus.clone(), cx);
+            }
+            _ => return,
+        };
+        self.tree_at = text(rows[to].0, "id").into();
+        self.tree_scroll.scroll_to_item(to, ScrollStrategy::Nearest);
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    /// The folders of the vault under its name, unfolded where the owner
+    /// asked for it. One tab stop, in which the arrow keys move.
+    pub(super) fn tree(&self, t: Theme, cx: &mut Context<Self>) -> El {
+        let n = self.branches().len();
+        // Only the rows in view are built.
+        let list = uniform_list("tree", n, cx.processor(move |this, range: Range<usize>, window, cx| {
+            let rows = this.branches();
+            let at = this.branch_at(&rows);
+            let focused = this.tree_focus.is_focused(window);
+            range.filter_map(|i| rows.get(i).map(|(f, depth, kids)| this.branch(t, i, f, *depth, *kids, (i == at, focused), cx))).collect::<Vec<_>>()
+        })).track_scroll(&self.tree_scroll);
+        if n == 0 {
+            return div().into_any_element();
+        }
+        div().id("folders").role(Role::Tree).aria_label("Folders").track_focus(&self.tree_focus).on_key_down(cx.listener(Self::tree_key))
+            .min_h(em(0.)).flex_shrink(1.).child(list.with_sizing_behavior(gpui::ListSizingBehavior::Infer).h_full()).into_any_element()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn branch(&self, t: Theme, i: usize, f: &Value, depth: usize, kids: bool, (at, focused): (bool, bool), cx: &mut Context<Self>) -> El {
         let (id, name) = (text(f, "id").to_string(), text(f, "name").to_string());
         let (to, unfolded) = (id.clone(), self.unfolded.contains(&id));
         let on = self.view == View::Files && self.list.folder == id;
-        let base = self.takes(nav(t, ("folder", i), name.clone(), on), &id, t, cx);
+        let base = self.takes(entry(t, ("folder", i), name.clone(), on), &id, t, cx);
         let base = if kids && !unfolded { self.unfolds(base, id.clone(), cx) } else { base };
         base
+            .role(Role::TreeItem).aria_selected(on).aria_level(depth + 1)
+            .when(kids, |d| d.aria_expanded(unfolded))
+            .when(at, |d| d.aria_active_descendant())
+            .when(at && focused, |d| d.border_color(t.accent))
             .w_full()
-            .gap(px(4.))
-            .pl(px(8. + 14. * depth as f32))
-            .on_click(cx.listener(move |this, _, w, cx| this.open_folder(&to, w, cx)))
-            .child(div().id(("fold", i)).size(px(14.)).flex_none().flex().items_center().justify_center().when(kids, |d| {
-                map::spot(d, ("fold", i), format!("Folders in {name}")).role(Role::Button).aria_label(format!("Folders in {name}")).on_click(cx.listener(move |this, _, _, cx| {
+            .gap(em(4.))
+            .pl(em(8. + 14. * depth as f32))
+            .on_click(cx.listener(move |this, _, w, cx| {
+                this.tree_at = to.clone();
+                this.open_folder(&to, w, cx);
+            }))
+            .child(div().id(("fold", i)).size(em(14.)).flex_none().flex().items_center().justify_center().when(kids, |d| {
+                map::spot(d, ("fold", i), format!("Folders in {name}")).on_click(cx.listener(move |this, _, _, cx| {
                     cx.stop_propagation();
-                    if !this.unfolded.remove(&id) {
-                        this.unfolded.insert(id.clone());
-                    }
-                    cx.notify();
-                })).child(gpui::svg().path(if unfolded { "down" } else { "right" }).size(px(10.)).text_color(t.text_2))
+                    this.fold(&id, !unfolded, cx);
+                })).child(gpui::svg().path(if unfolded { "down" } else { "right" }).size(em(10.)).text_color(t.text_2))
             }))
             .child(icon("folder", t.text))
-            .child(div().ml(px(4.)).min_w(px(0.)).truncate().child(name))
+            .child(div().ml(em(4.)).min_w(em(0.)).truncate().child(name))
             .into_any_element()
     }
 }
-

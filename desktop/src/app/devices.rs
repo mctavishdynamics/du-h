@@ -91,7 +91,7 @@ impl Drive {
                 let r2 = request.clone();
                 let waits = !self.runs(&request);
                 body.push(line(t).flex_wrap()
-                    .child(two(t, title, format!("{wish}; the request ends {}", ui::when(a["expiresAt"].as_i64().unwrap_or(0)))).min_w(px(200.)))
+                    .child(two(t, title, format!("{wish}; the request ends {}", ui::when(a["expiresAt"].as_i64().unwrap_or(0)))).min_w(em(200.)))
                     .child(button(t, ("approve", i), "Enter its code", Kind::Primary, waits, cx.listener(move |this, _, _, cx| {
                         for f in [&this.fields.code, &this.fields.label] {
                             f.update(cx, |f, cx| f.set("", None, cx));
@@ -115,9 +115,9 @@ impl Drive {
             } else {
                 "If that device is lost, nobody can add or remove devices any more. Make this computer an owner too if it is yours alone."
             };
-            body.push(div().when(!self.pairings.is_empty(), |d| d.pt(px(18.))).child(notice(t, "Only one device owns this vault", words, actions)).into_any_element());
+            body.push(div().when(!self.pairings.is_empty(), |d| d.pt(em(18.))).child(notice(t, "Only one device owns this vault", words, actions)).into_any_element());
         }
-        body.push(if body.is_empty() { div() } else { div().pt(px(18.)) }.child(heading("Devices of this vault", 13.)).into_any_element());
+        body.push(if body.is_empty() { div() } else { div().pt(em(18.)) }.child(heading("Devices of this vault", 13.)).into_any_element());
         if let Some(why) = &self.unread {
             body.push(div().text_color(t.text_2).child(why.clone()).into_any_element());
         }

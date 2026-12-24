@@ -274,17 +274,17 @@ impl Drive {
             let row = rows.get(i).copied();
             this.update(cx, |this, cx| {
                 let inner = match row {
-                    Some(Err(g)) => div().when(i > 0, |d| d.pt(px(18.))).pb(px(6.)).child(heading(["Needs you", "In progress", "Finished"][g], 13.)).into_any_element(),
+                    Some(Err(g)) => div().when(i > 0, |d| d.pt(em(18.))).pb(em(6.)).child(heading(["Needs you", "In progress", "Finished"][g], 13.)).into_any_element(),
                     Some(Ok(n)) if n < this.jobs.len() => this.job_row(t, n, cx),
                     _ => div().into_any_element(),
                 };
-                div().px(px(16.)).child(div().max_w(px(860.)).child(inner)).into_any_element()
+                div().px(em(16.)).child(div().max_w(em(860.)).child(inner)).into_any_element()
             })
         });
-        div().flex_1().min_w(px(0.)).h_full().flex().flex_col()
+        div().flex_1().min_w(em(0.)).h_full().flex().flex_col()
             .child(self.page_bar(t, "Transfers", actions, cx))
-            .child(div().flex_1().min_h(px(0.)).pt(px(20.)).child(list.size_full()))
-            .when(live, |d| d.child(div().flex_none().px(px(16.)).py(px(8.)).text_color(t.text_2).text_size(px(12.)).child("Transfers go on when you close this window.")))
+            .child(div().flex_1().min_h(em(0.)).pt(em(20.)).child(list.size_full()))
+            .when(live, |d| d.child(div().flex_none().px(em(16.)).py(em(8.)).text_color(t.text_2).text_size(em(12.)).child("Transfers go on when you close this window.")))
             .into_any_element()
     }
 
@@ -319,22 +319,22 @@ impl Drive {
         let n = id as usize;
         let open = !is_ended(j) && s != "publishing";
         line(t)
-            .when(g == 2, |d| d.min_h(px(36.)).py(px(3.)))
+            .when(g == 2, |d| d.min_h(em(36.)).py(em(3.)))
             .child(icon(if upload { "upload" } else { "download" }, if g == 2 { t.text_2 } else { t.text }))
             .child(if g == 2 {
-                div().flex_1().min_w(px(0.)).flex().items_center().gap(px(10.))
-                    .child(div().min_w(px(60.)).flex_shrink(1.).truncate().child(name.clone()))
-                    .child(div().min_w(px(0.)).flex_shrink(4.).truncate().text_size(px(12.)).text_color(color).child(note))
+                div().flex_1().min_w(em(0.)).flex().items_center().gap(em(10.))
+                    .child(div().min_w(em(60.)).flex_shrink(1.).truncate().child(name.clone()))
+                    .child(div().min_w(em(0.)).flex_shrink(4.).truncate().text_size(em(12.)).text_color(color).child(note))
             } else {
-                div().flex_1().min_w(px(0.)).flex().flex_col().child(div().truncate().font_weight(FontWeight::SEMIBOLD).child(name.clone())).child(div().text_size(px(12.)).text_color(color).child(note))
+                div().flex_1().min_w(em(0.)).flex().flex_col().child(div().truncate().font_weight(FontWeight::SEMIBOLD).child(name.clone())).child(div().text_size(em(12.)).text_color(color).child(note))
             })
-            .when(g == 1 && !slim, |d| d.child(div().w(px(150.)).h(px(4.)).rounded(px(2.)).bg(t.press()).child(div().h_full().rounded(px(2.)).bg(t.accent).w(gpui::relative(part)))))
-            .when(!slim || g == 1, |d| d.child(div().flex_none().when(!slim, |d| d.w(px(130.))).flex().justify_end().text_color(t.text_2).child(if part > 0. && part < 1. { format!("{} of {}", ui::size(done), ui::size(size)) } else { ui::size(size) })))
-            .child(div().flex_none().when(!slim, |d| d.w(px(150.))).flex().items_center().justify_end().gap(px(4.))
+            .when(g == 1 && !slim, |d| d.child(div().w(em(150.)).h(em(4.)).rounded(em(2.)).bg(t.press()).child(div().h_full().rounded(em(2.)).bg(t.accent).w(gpui::relative(part)))))
+            .when(!slim || g == 1, |d| d.child(div().flex_none().when(!slim, |d| d.w(em(130.))).flex().justify_end().text_color(t.text_2).child(if part > 0. && part < 1. { format!("{} of {}", ui::size(done), ui::size(size)) } else { ui::size(size) })))
+            .child(div().flex_none().when(!slim, |d| d.w(em(150.))).flex().items_center().justify_end().gap(em(4.))
                 .when(open && self.jobs.len() > 1, |d| {
                     let set = |to: i64, cx: &mut Context<Self>| Self::prioritize(id, to, cx);
-                    d.when(first < 1, |d| d.child(button(t, ("first", n), "↑", Kind::Quiet, true, set(first + 1, cx)).aria_label(format!("{name} goes earlier")).px(px(6.))))
-                        .when(first > -1, |d| d.child(button(t, ("later", n), "↓", Kind::Quiet, true, set(first - 1, cx)).aria_label(format!("{name} goes later")).px(px(6.))))
+                    d.when(first < 1, |d| d.child(button(t, ("first", n), "↑", Kind::Quiet, true, set(first + 1, cx)).aria_label(format!("{name} goes earlier")).px(em(6.))))
+                        .when(first > -1, |d| d.child(button(t, ("later", n), "↓", Kind::Quiet, true, set(first - 1, cx)).aria_label(format!("{name} goes later")).px(em(6.))))
                 })
                 .when(open && moves(j), |d| d.child(icon_button(t, ("pause", n), "pause", format!("Pause {name}"), op("pause", cx))))
                 .when(s == "paused", |d| d.child(icon_button(t, ("resume", n), "play", format!("Resume {name}"), op("resume", cx))))

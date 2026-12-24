@@ -288,8 +288,8 @@ impl Drive {
         } else {
             let page = self.dialog_scroll.bounds().size.height;
             let by = match key {
-                "down" => px(40.),
-                "up" => px(-40.),
+                "down" => px(40. * self.scale),
+                "up" => px(-40. * self.scale),
                 "pagedown" => page * 0.9,
                 "pageup" => page * -0.9,
                 "end" => self.dialog_scroll.max_offset().y,
@@ -348,8 +348,8 @@ impl Drive {
                     let here = from.as_deref() == Some(text(f, "id"));
                     let name = text(f, "name").to_string();
                     option(t, ("to", i), if here { format!("{name}, they are here now") } else { name.clone() }, on == i, true)
-                        .h(px(28.)).px(px(8.)).cursor_pointer().hover(move |s| s.bg(t.hover()))
-                        .when(!filtered, |d| d.pl(px(8. + 14. * f["depth"].as_f64().unwrap_or(0.) as f32)))
+                        .h(em(28.)).px(em(8.)).cursor_pointer().hover(move |s| s.bg(t.hover()))
+                        .when(!filtered, |d| d.pl(em(8. + 14. * f["depth"].as_f64().unwrap_or(0.) as f32)))
                         .on_click(cx.listener(move |this, _, w, cx| {
                             if let Some(o) = this.dialogs.open_mut() { o.on = i }
                             // What is typed next still filters.
@@ -357,9 +357,9 @@ impl Drive {
                             w.focus(&to, cx);
                             cx.notify();
                         }))
-                        .child(icon("folder", if here { t.text_2 } else { t.text })).child(div().min_w(px(0.)).truncate().when(here, |d| d.text_color(t.text_2)).child(name))
-                        .when(here, |d| d.child(div().flex_none().text_size(px(12.)).text_color(t.text_2).child("here now")))
-                        .when(filtered, |d| d.child(div().min_w(px(0.)).truncate().text_size(px(12.)).text_color(t.text_2).child(text(f, "in").to_string())))
+                        .child(icon("folder", if here { t.text_2 } else { t.text })).child(div().min_w(em(0.)).truncate().when(here, |d| d.text_color(t.text_2)).child(name))
+                        .when(here, |d| d.child(div().flex_none().text_size(em(12.)).text_color(t.text_2).child("here now")))
+                        .when(filtered, |d| d.child(div().min_w(em(0.)).truncate().text_size(em(12.)).text_color(t.text_2).child(text(f, "in").to_string())))
                         .into_any_element()
                 }).collect();
                 if rows.is_empty() {
@@ -370,7 +370,7 @@ impl Drive {
                 head.push(self.fields.filter.clone().into_any_element());
                 (format!("Move {}", ui::plural(ids.len(), "item")), rows, vec![cancel("Cancel", cx),
                     ui::unless(ui::frame(t, "modal-ok", words.clone(), Kind::Primary, may, cx.listener(|this, _, w, cx| this.finish_dialog(w, cx))), may, "They are in this folder already.")
-                        .child(div().max_w(px(280.)).truncate().child(words)).into_any_element()])
+                        .child(div().max_w(em(280.)).truncate().child(words)).into_any_element()])
             }
             Modal::Versions { id, name, list } => (
                 format!("Versions of {name}"),
@@ -380,7 +380,7 @@ impl Drive {
                     let more = format!("Revision {rev} from {}{}", text(v, "device"),
                         if v["purged"] == true { ", deleted for good".into() } else { v["size"].as_u64().map(|n| format!(", {}", ui::size(n))).unwrap_or_default() });
                     option(t, ("version-row", i), format!("{at}. {more}{}", if current { ", current" } else { "" }), on == i, focused)
-                        .min_h(px(48.)).px(px(8.)).py(px(5.))
+                        .min_h(em(48.)).px(em(8.)).py(em(5.))
                         .child(two(t, at, more))
                         .when(current, |d| d.child(div().font_weight(FontWeight::SEMIBOLD).child("Current")))
                         .when(v["purged"] != true && self.online, |d| {
@@ -518,8 +518,8 @@ impl Drive {
             }
             Modal::AskOwner { code, expires, .. } => ("Make this computer an owner".into(), vec![
                 p("On a device that owns the vault, open Devices and enter this code there.".into()),
-                div().id("owner-code").role(Role::Label).aria_label(code.clone()).py(px(14.)).rounded(px(6.)).bg(t.sunken).flex().justify_center()
-                    .font_family("JetBrains Mono").text_size(px(18.)).child(code.clone()).into_any_element(),
+                div().id("owner-code").role(Role::Label).aria_label(code.clone()).py(em(14.)).rounded(em(6.)).bg(t.sunken).flex().justify_center()
+                    .font_family("JetBrains Mono").text_size(em(18.)).child(code.clone()).into_any_element(),
                 dim(&format!("The code proves that the service did not put another key in between, so copy it only from this screen. Waiting for the owner device; the request ends {}.", ui::when(*expires))),
             ], vec![cancel("Stop waiting", cx), copies("copy-owner-code", "Copy the code", code.clone(), "The code is copied.", cx)]),
             Modal::Revoke { device, label } => {
@@ -553,7 +553,7 @@ impl Drive {
                             this.fields.source.update(cx, |f, cx| f.set(&at, None, cx));
                             let to = this.fields.endpoint.read(cx).focus_handle_of();
                             w.focus(&to, cx);
-                        })).child(div().max_w(px(260.)).truncate().child(words)));
+                        })).child(div().max_w(em(260.)).truncate().child(words)));
                     }
                     body.push(choices.into_any_element());
                 }
@@ -581,7 +581,7 @@ impl Drive {
                 dim("An empty field is no limit."),
             ], vec![cancel("Cancel", cx), ok("Set", cx)]),
             Modal::Keys => ("Keys".into(), keys::all().into_iter().map(|(key, words)| {
-                div().flex().gap(px(12.)).py(px(3.)).child(div().w(px(150.)).flex_none().text_color(t.text_2).child(key)).child(div().flex_1().min_w(px(0.)).child(words)).into_any_element()
+                div().flex().gap(em(12.)).py(em(3.)).child(div().w(em(150.)).flex_none().text_color(t.text_2).child(key)).child(div().flex_1().min_w(em(0.)).child(words)).into_any_element()
             }).collect(), vec![cancel("Close", cx)]),
             Modal::NewKit => ("Replace the recovery kit".into(), vec![
                 p("Use this when the kit was lost, never saved, or seen by somebody. It makes a new recovery key and saves its kit in a new file.".into()),
@@ -631,20 +631,20 @@ impl Drive {
         };
         let error = open.error.clone();
         // The title and the buttons stay; what is between them scrolls.
-        let body = div().id("dialog-body").track_scroll(&self.dialog_scroll).min_h(px(0.)).overflow_y_scroll().flex().flex_col()
-            .when(!is_list, |d| d.gap(px(12.)))
+        let body = div().id("dialog-body").track_scroll(&self.dialog_scroll).min_h(em(0.)).overflow_y_scroll().flex().flex_col()
+            .when(!is_list, |d| d.gap(em(12.)))
             .when(is_list, |d| d.role(Role::ListBox).aria_label(title.clone()))
             .children(body.into_iter().map(|b| div().flex_none().child(b)));
         Some(
-            div().id("backdrop").occlude().absolute().inset_0().p(px(16.)).bg(gpui::black().opacity(0.4)).flex().items_center().justify_center()
+            div().id("backdrop").occlude().absolute().inset_0().p(em(16.)).bg(gpui::black().opacity(0.4)).flex().items_center().justify_center()
                 .child(
                     div().id("dialog").role(Role::Dialog).aria_label(title.clone()).track_focus(&self.dialog_focus).on_key_down(cx.listener(Self::dialog_key))
-                        .occlude().w(px(500.)).max_w_full().max_h_full().p(px(20.)).flex().flex_col().gap(px(12.)).rounded(px(10.)).border_1().border_color(t.border).bg(t.surface).shadow_lg()
+                        .occlude().w(em(500.)).max_w_full().max_h_full().p(em(20.)).flex().flex_col().gap(em(12.)).rounded(em(10.)).border_1().border_color(t.border).bg(t.surface).shadow_lg()
                         .child(div().flex_none().child(heading(&title, 15.)))
                         .children(head.into_iter().map(|h| div().flex_none().child(h)))
                         .child(body)
                         .when(!error.is_empty(), |d| d.child(div().id("modal-error").role(Role::Alert).aria_label(error.clone()).flex_none().text_color(t.failure).child(error.clone())))
-                        .child(div().flex_none().flex().flex_wrap().justify_end().gap(px(8.)).children(buttons)),
+                        .child(div().flex_none().flex().flex_wrap().justify_end().gap(em(8.)).children(buttons)),
                 )
                 .into_any_element(),
         )

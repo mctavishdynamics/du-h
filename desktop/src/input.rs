@@ -5,6 +5,7 @@
 
 use std::ops::Range;
 
+use crate::ui::em;
 use gpui::{
     App, Bounds, ClipboardItem, ContentMask, Context, CursorStyle, ElementId, ElementInputHandler, Entity,
     EntityInputHandler, EventEmitter, FocusHandle, Focusable, GlobalElementId, KeyBinding,
@@ -982,7 +983,7 @@ impl Render for TextInput {
                 window.focus(&this.focus_handle, cx);
                 cx.notify();
             }))
-            .tooltip(crate::ui::tip(words)).h(px(24.)).px(px(4.)).mr(px(-5.)).cursor_pointer()
+            .tooltip(crate::ui::tip(words)).h(em(24.)).px(em(4.)).mr(em(-5.)).cursor_pointer()
             // The caret stays where it is.
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(crate::ui::icon(name, t.text_2))
@@ -996,7 +997,7 @@ impl Render for TextInput {
             .aria_description(self.refused.clone())
             .flex()
             .flex_col()
-            .gap(px(4.))
+            .gap(em(4.))
             .w_full()
             .key_context("TextInput")
             .track_focus(&self.focus_handle(cx))
@@ -1032,17 +1033,17 @@ impl Render for TextInput {
             .child(
                 div()
                     .w_full()
-                    .h(px(30.))
-                    .px(px(9.))
-                    .py(px(5.))
-                    .rounded(px(6.))
+                    .h(em(30.))
+                    .px(em(9.))
+                    .py(em(5.))
+                    .rounded(em(6.))
                     .border_1()
                     .border_color(if !self.refused.is_empty() { t.failure } else if focused { t.accent } else { t.border })
                     .bg(t.surface)
                     .overflow_hidden()
-                    .line_height(px(19.))
-                    .flex().items_center().gap(px(4.))
-                    .child(div().flex_1().min_w(px(0.)).child(TextElement { input: cx.entity() }))
+                    .line_height(em(19.))
+                    .flex().items_center().gap(em(4.))
+                    .child(div().flex_1().min_w(em(0.)).child(TextElement { input: cx.entity() }))
                     .children(eye),
             )
             .when(caps, |d| d.child(crate::map::spot(div().id("caps"), "caps", "Caps Lock is on").role(Role::Status).aria_label("Caps Lock is on").text_color(t.pending).child("Caps Lock is on")))

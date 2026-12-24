@@ -957,3 +957,77 @@ fn a_taken_name_is_asked_about_with_both_sides(cx: &mut TestAppContext) {
     let second = &asks(&fake, "upload-tree")[1];
     assert_eq!((&second["sources"], &second["collision"], &second["destId"]), (&json!(["/tmp/a.txt", "/tmp/b.txt"]), &json!("keepBoth"), &json!("top")));
 }
+
+/// Two folders, one in the other.
+fn deep(r: &Value) -> Reply {
+    match (text(r, "view"), text(&r["params"], "id")) {
+        ("folders", _) => Ok(json!({"folders": [{"id": "top", "name": "", "parent": null}, {"id": "dir", "name": "dir", "parent": "top"}, {"id": "in", "name": "in", "parent": "dir"}]})),
+        ("folder", "in") => Ok(json!({"id": "in", "path": [{"id": "dir", "name": "dir"}, {"id": "in", "name": "in"}], "entries": [file("deep.txt")]})),
+        _ => vault(r),
+    }
+}
+
+#[gpui::test]
+fn the_keyboard_sorts_and_goes_down_the_tree(cx: &mut TestAppContext) {
+    let fake = Fake::start(deep);
+    let (drive, cx) = fake.open(cx);
+    opened(&drive, cx);
+    // Tab goes round; Enter sorts on the heading that has the focus.
+    let mut round = 0;
+    while drive.read_with(cx, |d, _| d.list.sort.0 != By::Size) {
+        round += 1;
+        assert!(round < 60, "no way to the heading");
+        cx.simulate_keystrokes("tab");
+        let on_heading = drive.update_in(cx, |d, window, _| !d.list_focus.is_focused(window) && !d.tree_focus.is_focused(window) && !d.root.is_focused(window));
+        // Only what is no button of another kind is pressed.
+        if on_heading && focused_name(cx).starts_with("Sort by Size") {
+            cx.simulate_keystrokes("enter");
+            cx.simulate_event(gpui::KeyUpEvent { keystroke: gpui::Keystroke::parse("enter").unwrap() });
+            cx.run_until_parked();
+        }
+    }
+    assert!(spot("by-size", cx).label.contains("now"), "{}", spot("by-size", cx).label);
+
+    round = 0;
+    while !drive.update_in(cx, |d, window, _| d.tree_focus.is_focused(window)) {
+        round += 1;
+        assert!(round < 60, "no way to the tree");
+        cx.simulate_keystrokes("tab");
+    }
+    assert!(spots("folder-1", cx).is_empty());
+    cx.simulate_keystrokes("right");
+    assert_eq!(focused_name(cx), "dir");
+    cx.simulate_keystrokes("right enter");
+    assert_eq!(focused_name(cx), "in");
+    until("the inner folder", &drive, cx, |d| rows(d) == ["deep.txt"]);
+    // Left goes to the folder above, and then folds it.
+    cx.simulate_keystrokes("left left");
+    assert!(spots("folder-1", cx).is_empty());
+}
+
+/// What a screen reader says of the control that has the keyboard, or of
+/// the line in it that the arrows stand on.
+fn focused_name(cx: &mut VisualTestContext) -> String {
+    cx.simulate_accessibility_activation();
+    cx.run_until_parked();
+    let tree: Value = serde_json::from_str(&cx.update(|window, _| window.debug_a11y_tree_json()).unwrap()).unwrap();
+    let id = tree["active_descendant_focus"].as_str().or(tree["gpui_focus"].as_str()).unwrap_or("");
+    text(&tree["nodes"][id]["aria"], "label").to_string()
+}
+
+#[gpui::test]
+fn everything_grows_with_the_text(cx: &mut TestAppContext) {
+    let fake = Fake::start(vault);
+    let (drive, cx) = fake.open(cx);
+    opened(&drive, cx);
+    let first = spot("row-1", cx).at;
+    cx.simulate_keystrokes("ctrl-+ ctrl-+ ctrl-+ ctrl-+ ctrl-+ ctrl-+ ctrl-+");
+    // The lines around a row stay thin.
+    let twice = spot("row-1", cx).at;
+    assert!(twice.size.height >= first.size.height * 2.);
+    drive.read_with(cx, |d, _| assert!(d.zoom == 200 && d.scale == 2. && d.toast == "Text at 200 %."));
+    pause(cx, 700);
+    assert_eq!(read(&fake.paths.state).shape.zoom, 200);
+    cx.simulate_keystrokes("ctrl-0");
+    assert_eq!(spot("row-1", cx).at, first);
+}

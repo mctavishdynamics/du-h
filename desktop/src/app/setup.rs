@@ -252,9 +252,9 @@ impl Drive {
         };
         if !self.start_failed.is_empty() {
             let why = self.start_failed.clone();
-            body.push(div().id("start-failed").role(Role::Alert).aria_label(format!("It did not start. {why}")).flex().flex_col().gap(px(6.))
+            body.push(div().id("start-failed").role(Role::Alert).aria_label(format!("It did not start. {why}")).flex().flex_col().gap(em(6.))
                 .child(div().text_color(t.failure).child("It did not start. This is what it said:"))
-                .child(div().p(px(10.)).rounded(px(6.)).bg(t.sunken).font_family("JetBrains Mono").text_size(px(12.)).child(why)).into_any_element());
+                .child(div().p(em(10.)).rounded(em(6.)).bg(t.sunken).font_family("JetBrains Mono").text_size(em(12.)).child(why)).into_any_element());
         }
         let again = other || hangs;
         let label = match (starting, again) { (true, _) => "Starting…", (_, true) => "Restart", _ => "Start it" };
@@ -529,19 +529,19 @@ impl Drive {
     pub(super) fn card(&self, t: Theme, title: &str, body: Vec<El>) -> El {
         // The margins centre the card while there is room; without it the
         // page scrolls.
-        div().id("gate").size_full().overflow_y_scroll().p(px(16.)).flex().flex_col().items_center()
-            .child(div().my_auto().flex_none().w_full().max_w(px(500.)).flex().flex_col().gap(px(14.))
-                .child(div().px(px(2.)).flex().items_center().gap(px(8.))
+        div().id("gate").size_full().overflow_y_scroll().p(em(16.)).flex().flex_col().items_center()
+            .child(div().my_auto().flex_none().w_full().max_w(em(500.)).flex().flex_col().gap(em(14.))
+                .child(div().px(em(2.)).flex().items_center().gap(em(8.))
                     .child(icon("vault", t.text))
                     .child(div().flex_1().font_weight(FontWeight::SEMIBOLD).child("Drive"))
                     .child(div().text_color(t.text_2).child(text(&self.status, "service").trim_start_matches("https://").to_string())))
                 .child(
                     div()
-                        .p(px(26.))
+                        .p(em(26.))
                         .flex()
                         .flex_col()
-                        .gap(px(14.))
-                        .rounded(px(10.))
+                        .gap(em(14.))
+                        .rounded(em(10.))
                         .border_1()
                         .border_color(t.border)
                         .bg(t.surface)
@@ -599,13 +599,13 @@ impl Drive {
                             let f = this.fields.service.read(cx).focus_handle_of();
                             w.focus(&f, cx);
                             cx.notify();
-                        })).px(px(0.))).into_any_element(),
+                        })).px(em(0.))).into_any_element(),
                     ], self.kept(t, cx)].into_iter().flatten().collect())
                 }
                 Setup::Waiting { code } => self.card(t, "Join your vault", vec![
                     line("On a device that owns the vault, open Devices and enter this code there."),
-                    div().id("code").role(Role::Label).aria_label(code.clone()).py(px(14.)).rounded(px(6.)).bg(t.sunken).flex().justify_center()
-                        .font_family("JetBrains Mono").text_size(px(20.)).child(code.clone()).into_any_element(),
+                    div().id("code").role(Role::Label).aria_label(code.clone()).py(em(14.)).rounded(em(6.)).bg(t.sunken).flex().justify_center()
+                        .font_family("JetBrains Mono").text_size(em(20.)).child(code.clone()).into_any_element(),
                     line("The code proves that the service did not put another key in between, so copy it only from this screen."),
                     line(&if !self.join_problem.is_empty() {
                         format!("{} It asks again by itself.", self.join_problem)
@@ -646,7 +646,7 @@ impl Drive {
                             }
                             cx.notify();
                         })))).into_any_element(),
-                        div().when(create && self.protect, |d| d.flex().flex_col().gap(px(14.))
+                        div().when(create && self.protect, |d| d.flex().flex_col().gap(em(14.))
                             .child(self.field(t, "Kit passphrase, at least 8 characters", &f.kit_pass))
                             .child(self.field(t, "Repeat the kit passphrase", &f.kit_again))
                             .child(line("A forgotten kit passphrase makes the kit useless, so keep it apart from the kit."))).into_any_element(),

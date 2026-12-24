@@ -28,7 +28,7 @@ impl Drive {
         if self.owner() {
             body.push(section("Vault").into_any_element());
             body.push(row().items_end()
-                .child(div().w(px(320.)).child(self.field(t, "Name of the vault", &self.fields.vault)))
+                .child(div().w(em(320.)).child(self.field(t, "Name of the vault", &self.fields.vault)))
                 .child(button(t, "name-vault", "Save", Kind::Plain, self.online && !self.runs("name-vault"), cx.listener(|this, _, _, cx| this.name_vault(cx))))
                 .into_any_element());
             body.push(line(t).child(two(t, "Another device warns about the history".into(), "A device that saw more of the history than the service has now cannot go on by itself. Decide here which end the vault keeps.".into()))

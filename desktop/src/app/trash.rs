@@ -97,7 +97,7 @@ impl Drive {
         }
         if self.trash.len() > self.trash_shown {
             let more = format!("Show more of {}", ui::plural(self.trash.len(), "item"));
-            body.push(div().flex().pt(px(8.)).child(button(t, "trash-more", more, Kind::Plain, true, cx.listener(|this, _, _, cx| {
+            body.push(div().flex().pt(em(8.)).child(button(t, "trash-more", more, Kind::Plain, true, cx.listener(|this, _, _, cx| {
                 this.trash_shown += SHOWN;
                 cx.notify();
             }))).into_any_element());

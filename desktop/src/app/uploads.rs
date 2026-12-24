@@ -165,8 +165,8 @@ impl Drive {
         let words = self.gather_words()?;
         let g = self.gathering.iter().find(|g| g.found.is_some())?;
         let watch = g.watch.clone();
-        Some(map::spot(div().id("gather"), "gather", words.clone()).role(Role::Status).aria_label(words.clone()).flex().items_center().gap(px(10.)).px(px(16.)).py(px(8.)).bg(t.surface).border_b_1().border_color(t.border)
-            .child(icon("upload", t.text_2)).child(div().flex_1().min_w(px(0.)).child(words))
+        Some(map::spot(div().id("gather"), "gather", words.clone()).role(Role::Status).aria_label(words.clone()).flex().items_center().gap(em(10.)).px(em(16.)).py(em(8.)).bg(t.surface).border_b_1().border_color(t.border)
+            .child(icon("upload", t.text_2)).child(div().flex_1().min_w(em(0.)).child(words))
             .child(button(t, "stop-gather", if g.stopping { "Stopping…" } else { "Stop" }, Kind::Plain, !g.stopping, cx.listener(move |this, _, _, cx| {
                 if let Some(g) = this.gathering.iter_mut().find(|g| g.watch == watch) {
                     g.stopping = true;

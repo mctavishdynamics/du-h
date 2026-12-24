@@ -87,7 +87,7 @@ impl Drive {
         };
         if let Some(first) = body.first_mut() {
             let words = std::mem::replace(first, div().into_any_element());
-            *first = div().flex().items_start().gap(px(10.)).child(div().flex_none().pt(px(2.)).child(icon("warn", tone))).child(div().flex_1().min_w(px(0.)).child(words)).into_any_element();
+            *first = div().flex().items_start().gap(em(10.)).child(div().flex_none().pt(em(2.)).child(icon("warn", tone))).child(div().flex_1().min_w(em(0.)).child(words)).into_any_element();
         }
         for (i, c) in h["choices"].as_array().into_iter().flatten().enumerate() {
             let keep = &c["keep"];
@@ -112,7 +112,7 @@ impl Drive {
             }
             let (keep, confirm) = (keep.clone(), text(c, "confirm").to_string());
             let fork = text(h, "kind") == "fork";
-            body.push(div().p(px(14.)).flex().flex_col().gap(px(10.)).rounded(px(6.)).border_1().border_color(t.border)
+            body.push(div().p(em(14.)).flex().flex_col().gap(em(10.)).rounded(em(6.)).border_1().border_color(t.border)
                 .child(facts(t, list))
                 .when(owner, |d| d.child(row().child(button(t, ("keep", i), if fork { "Keep this one…".to_string() } else { format!("Go on from revision {}…", keep["revision"]) }, Kind::Plain, true,
                     cx.listener(move |this, _, _, cx| this.ask_decision(keep.clone(), Value::Null, confirm.clone(), cx))))))
@@ -120,7 +120,7 @@ impl Drive {
         }
         if !h.is_null() && !owner {
             body.push(div().child("Only an owner device decides. Open Settings there, choose Another device warns, and paste what this computer verified last:").into_any_element());
-            body.push(row().child(div().id("last-head").role(Role::Label).aria_label(head_line(last)).flex_1().min_w(px(0.)).p(px(8.)).rounded(px(6.)).bg(t.sunken).font_family("JetBrains Mono").text_size(px(12.)).child(head_line(last)))
+            body.push(row().child(div().id("last-head").role(Role::Label).aria_label(head_line(last)).flex_1().min_w(em(0.)).p(em(8.)).rounded(em(6.)).bg(t.sunken).font_family("JetBrains Mono").text_size(em(12.)).child(head_line(last)))
                 .child(copy("copy-head", head_line(last), cx)).into_any_element());
         }
         body.push(row()
