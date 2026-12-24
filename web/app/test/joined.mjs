@@ -3,7 +3,7 @@
 //
 //   node test/joined.mjs <page url> <work folder>
 
-import { askToJoin, browser, button, choose, field, go, gone, home, kept, look, make, menu, newVault, PASS, pick, press, problems, relay, revision, row, see, shot, signIn, sleep, step, steps, unlock, until, url } from "./lib.mjs";
+import { askToJoin, browser, button, choose, field, go, gone, home, kept, look, make, menu, newFolder, newVault, PASS, pick, press, problems, relay, revision, row, see, shot, signIn, sleep, step, steps, unlock, until, url } from "./lib.mjs";
 
 const rules = relay(Number(new URL(url).port), process.env.SERVICE);
 const MARK = "WEB-PLAINTEXT";
@@ -151,6 +151,7 @@ await steps("joined", {}, async (p) => {
     // The word of the service alone, without the signed history, takes
     // nothing from a browser.
     await until("the state that the desk keeps", async () => (await kept(q)).records);
+    await newFolder(p, "Later");
     let refused = 0;
     rules.of = (r) =>
       r.method === "GET" && /\/revisions\?/.test(r.url) && !/from=1(&|$)/.test(r.url)
