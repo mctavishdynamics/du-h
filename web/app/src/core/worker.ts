@@ -411,7 +411,9 @@ async function readPages(rebuild: boolean) {
       const have = await c?.match(name).catch(() => undefined);
       const page = have ? new Uint8Array(await have.arrayBuffer()) : await exchange(signed, null);
       // The history after the page: it holds every version of the page.
-      if (!have) await refresh();
+      // The page hears of a change that this look found: its own next look
+      // finds the head already read.
+      if (!have && (await refresh()).changed) post({ t: "changed" });
       const r = core.callWith({ op: "fragmentsOpen" }, page).ok;
       more = r.more;
       changed ||= r.added > 0;

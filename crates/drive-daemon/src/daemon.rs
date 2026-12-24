@@ -384,6 +384,11 @@ impl Daemon {
             .any(|(s, _)| states.contains(&s.as_str()))
     }
 
+    /// Whether a job runs that has not been taken down as ended.
+    pub(crate) fn has_running(&self) -> bool {
+        !self.running.lock().expect("running").is_empty()
+    }
+
     pub(crate) fn fault(&self, name: &str) {
         self.faults.point(name);
     }

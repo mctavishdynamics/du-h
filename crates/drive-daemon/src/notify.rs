@@ -73,7 +73,9 @@ impl Daemon {
             "locked",
             "paused",
         ];
-        let active = self.in_states(STILL);
+        // A job that came to rest is noted a moment after its state shows it,
+        // and still belongs to this batch.
+        let active = self.in_states(STILL) || self.has_running();
         let refused = self.refused.lock().expect("refused").is_some();
         let mut notices = Vec::new();
         {

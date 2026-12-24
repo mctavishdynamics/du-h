@@ -261,6 +261,8 @@ fn one(doc: &Value, x: &Exchange) -> Result<Option<String>, String> {
             check(doc, schema, &json(&x.answer)?, &format!("{at} answer"))?;
         }
         None if x.kind.starts_with("application/octet-stream") => {}
+        // Nothing to say.
+        None if x.status == 204 && x.answer.is_empty() => {}
         None => return Err(format!("{at}: bytes as {}", x.kind)),
     }
     Ok(Some(format!("{} {path}", x.method)))

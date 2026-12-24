@@ -7,11 +7,11 @@ merged in `build-out`, and a test shows it. `partly` names what is missing. Noth
 
 | Id | Item | Area | State |
 | --- | --- | --- | --- |
-| S1 | Recovery drill that an owner starts from settings (desktop and command line) | safety | open |
-| S2 | Option to lock the vault with the screen lock, off by default | safety | open |
-| S3 | Choice of a deployment profile at vault creation, confirmation of a weaker guarantee | safety | open |
-| S4 | Evidence strip in the rows of the transfers (desktop and web) | safety | open |
-| S5 | Events of the daemon, and the device, recovery and settings actions of its interface | safety | open |
+| S1 | Recovery drill that an owner starts from settings (desktop and command line) | safety | done |
+| S2 | Option to lock the vault with the screen lock, off by default | safety | done on Linux; macOS and Windows come with P1 and P2 |
+| S3 | Choice of a deployment profile at vault creation, confirmation of a weaker guarantee | safety | done |
+| S4 | Evidence strip in the rows of the transfers (desktop and web) | safety | done |
+| S5 | Events of the daemon, and the device, recovery and settings actions of its interface | safety | done |
 | O1 | Metrics of `Observability.metrics` | service | done |
 | O2 | Count of bytes and objects of each target, its alert, and its change of routing | service | done |
 | O3 | State of a target: active, read-only, draining, retired | service | done (the main storage cannot be drained) |
@@ -19,15 +19,15 @@ merged in `build-out`, and a test shows it. `partly` names what is missing. Noth
 | O5 | Placement policy of a folder, set by a client and followed by new versions; whole or split versions | service | done (the top folder cannot have a policy in format 1) |
 | O6 | Separate quotas for permanent data, staging and caches on each server disk | service | done |
 | O7 | Machine-readable schema of each protocol version, clients tested against it | service | done |
-| W1 | Pause and drain of a worker | media | open |
-| W2 | Jobs, failures, cache use and resource pressure of a worker in the devices view | media | open |
-| W3 | Worker invitations with job types, resource budgets and an availability schedule (folder scopes: see D1) | media | open |
-| W4 | Container profile of the worker, apart from the service | media | open |
-| M1 | Search in fields extracted from content, with the indexing job and shared encrypted index fragments | media | open |
-| M2 | State of an index rebuild in the search view, rebuild started from settings | media | open |
-| V1 | Scrub sheet with the poster | media | open |
-| V2 | Provisional preview while the original uploads | media | open |
-| V3 | Lower-bandwidth proxy, hardware acceleration when available | media | open |
+| W1 | Pause and drain of a worker | media | done |
+| W2 | Jobs, failures, cache use and resource pressure of a worker in the devices view | media | done |
+| W3 | Worker invitations with job types, resource budgets and an availability schedule (folder scopes: see D1) | media | done; limits at the approval itself only on the command line, else right after it in Devices |
+| W4 | Container profile of the worker, apart from the service | media | done; previews in it need a system that lets a container make a sandbox (not Ubuntu 23.10 and later as shipped) |
+| M1 | Search in fields extracted from content, with the indexing job and shared encrypted index fragments | media | done |
+| M2 | State of an index rebuild in the search view, rebuild started from settings | media | done |
+| V1 | Scrub sheet with the poster | media | done |
+| V2 | Provisional preview while the original uploads | media | done |
+| V3 | Lower-bandwidth proxy, hardware acceleration when available | media | done; hardware encoding was tried on NVIDIA alone |
 | T1 | Team sharing: read, contribute and manage for named people | sharing | open |
 | H1 | Account lifecycle: invitation, suspension, closure, data export | hosting | open |
 | H2 | Owner console with an administrator role | hosting | open |

@@ -171,8 +171,7 @@ fn current() -> Value {
         post "/jobs/{job}/fail" (), Of<FailJob> => Of<JobInfo>, "Give a job back";
         post "/jobs/{job}/release" (), Of<LeaseRef> => Of<JobInfo>, "Let another device do a job";
         get "/vaults/{vault}/workers" (), Nothing => Of<Workers>, "The orders to headless workers and their reports";
-        put "/vaults/{vault}/workers/{device}/order" (), Of<SignedNote> => Nothing, "Store an order to a worker";
-        put "/vaults/{vault}/workers/{device}/report" (), Of<SignedNote> => Nothing, "Store the report of a worker";
+        put "/vaults/{vault}/workers/{device}/{kind}" (), Of<SignedNote> => Nothing, "Store the order to a worker or the report of one: the kind is order or report";
         get "/vaults/{vault}/fragments" FragmentQuery, Nothing => Of<Fragments>, "The fragments of the content index";
         get "/vaults/{vault}/sidecars" SidecarQuery, Nothing => Of<Sidecars>, "The derivatives of a version";
         post "/vaults/{vault}/sidecars" (), Of<PublishSidecars> => Of<Sidecars>, "Store derivatives";
