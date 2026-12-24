@@ -117,6 +117,8 @@ interface Running {
   sealed: boolean;
   /** Waits for its revision, or is in it. */
   gathered: boolean;
+  /** The service may have its revision, so nothing takes it back. */
+  accepted: boolean;
 }
 const jobs = new Map<string, Running>();
 
@@ -286,7 +288,7 @@ async function transfer(r: Running) {
 
 async function publish(r: Running) {
   check(r);
-  report(r, "publishing", "Saving recovery record");
+  if (!r.accepted) report(r, "publishing", "Saving recovery record");
   // Let the page paint before the core blocks.
   await pause(0);
   core.call({ op: "uploadManifest", upload: r.upload!, folder: r.folder || undefined });
@@ -345,6 +347,8 @@ function gatherReady() {
   gatherReady();
 }
 
+const STORING = /Saving recovery record/;
+
 /** The folder of an upload is in the trash or deleted for good. */
 const GONE = /missing destination|the item is no longer in the vault/;
 
@@ -375,6 +379,14 @@ async function runUpload(r: Running) {
         return;
       } catch (e) {
         if (e instanceof Paused) continue;
+        // The service has it and stores it as soon as it can. It is not
+        // sent again, and it is not complete before that.
+        if (STORING.test((e as Error).message)) {
+          r.accepted = true;
+          report(r, "publishing", "The service has the file and is still storing it.");
+          await pause(2000);
+          continue;
+        }
         if (!away(e) || r.wanted !== "run") throw e;
       }
       // The upload goes on by itself when the service is back.
@@ -426,6 +438,7 @@ export function add(m: { job: Job; file: File; folder: string; collision: Collis
     moved: 0,
     sealed: false,
     gathered: false,
+    accepted: false,
   };
   jobs.set(m.job.id, r);
   report(r, "queued", "");
@@ -434,7 +447,7 @@ export function add(m: { job: Job; file: File; folder: string; collision: Collis
 
 export function steer(m: { t: "pause" | "resume" | "cancel"; job: string; collision?: Collision; folder?: string }) {
   const r = jobs.get(m.job);
-  if (!r) return;
+  if (!r || (r.accepted && r.job.state === "publishing")) return;
   const stuck = r.job.state === "blocked" || r.job.state === "failed";
   r.wanted = m.t === "resume" ? "run" : m.t;
   if (m.collision) r.collision = m.collision;

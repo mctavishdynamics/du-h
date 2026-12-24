@@ -1,10 +1,9 @@
 //! Vault creation and the session of one device: the verified history and
 //! catalog that it sees, and the catalog changes that it signs.
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
-use drive_archive::archive::Archive;
+use drive_archive::archive::{self, Archive};
 use drive_archive::catalog::{Catalog, KeyRing, NodeKind};
 use drive_archive::crypto::{Identity, SigningKey};
 use drive_archive::history::{BranchSelector, History};
@@ -173,12 +172,11 @@ pub fn create_vault(store: &dyn Store, device_label: &str, clock: Clock) -> Resu
         recovery_epoch,
         recovery_recipient: recovery.recipient().text(),
         trust_anchor: hex::encode(owner.public()),
-        owner_seed: hex::encode(*owner.seed()),
-        device_seed: hex::encode(*device.seed()),
-        device_unwrap: age::secrecy::ExposeSecret::expose_secret(&device_unwrap.secret())
-            .to_string(),
-        scope_access: age::secrecy::ExposeSecret::expose_secret(&scope_access.secret()).to_string(),
-        catalog_key: age::secrecy::ExposeSecret::expose_secret(&catalog.secret()).to_string(),
+        owner_seed: hex::encode(*owner.seed()).into(),
+        device_seed: hex::encode(*device.seed()).into(),
+        device_unwrap: epochs::secret_text(&device_unwrap),
+        scope_access: epochs::secret_text(&scope_access),
+        catalog_key: epochs::secret_text(&catalog),
         earlier_epochs: Vec::new(),
         set_aside: Vec::new(),
         other_owner_seeds: Vec::new(),
@@ -191,6 +189,7 @@ pub fn create_vault(store: &dyn Store, device_label: &str, clock: Clock) -> Resu
         last_head_digest: revision_digest.hex(),
         last_verified_at: created_at,
         status: RecoveryStatus::Created,
+        read_independently: false,
         probe_node: None,
     };
     let kit = Kit {
@@ -224,14 +223,18 @@ pub struct StagedVersion {
 pub type SaveState = Arc<dyn Fn(&DeviceState) -> Result<()> + Send + Sync>;
 
 /// An open vault: the verified history and catalog that this device sees.
+/// A copy shares them, and gets its own only when it changes.
+#[derive(Clone)]
 pub struct Session {
     pub store: Arc<dyn Store>,
     pub clock: Clock,
     pub state: DeviceState,
-    pub keys: Keys,
-    pub archive: Archive,
-    pub history: History,
-    pub catalog: Catalog,
+    pub keys: Arc<Keys>,
+    pub archive: Arc<Archive>,
+    pub history: Arc<History>,
+    pub catalog: Arc<Catalog>,
+    /// Nothing that the history says this device has is missing.
+    complete: bool,
     /// The recovery recipients that new keys are wrapped for, by epoch.
     pub recovery: Vec<(u64, String)>,
     /// Why this session shows an older revision and takes no change.
@@ -264,6 +267,15 @@ pub(crate) struct Mode {
     /// Do that only when nobody can apply the revision, not when this
     /// device lacks the keys.
     pub only_invalid: bool,
+}
+
+/// Where the opening of a vault starts.
+enum Start<'a> {
+    Nothing,
+    /// What this session verified and replayed.
+    Session(&'a Session),
+    /// What this device kept of an earlier one.
+    Kept(Box<Catalog>),
 }
 
 /// What one revision carries.
@@ -344,14 +356,44 @@ impl Session {
         Self::open_in(store, source, state, clock, before, mode)
     }
 
+    /// The session that a device kept, before it asks the store for what is
+    /// new. Its last verified head is still the one of `state`, or a later
+    /// one of the kept history. An error means that what was kept is of no
+    /// use.
+    pub(crate) fn reopen(
+        store: Arc<dyn Store>,
+        archive: Archive,
+        catalog: Catalog,
+        state: DeviceState,
+        clock: Clock,
+    ) -> Result<Self> {
+        let (at, seen) = (state.last_verified_at, state.seen_heads.clone());
+        let start = Start::Kept(Box::new(catalog));
+        let mut s = Self::open_from(store, archive, state, clock, start, &Mode::default())?;
+        if !s.complete {
+            return Err(ArchiveError::invalid("the kept vault lacks keys"));
+        }
+        (s.state.last_verified_at, s.state.seen_heads) = (at, seen);
+        Ok(s)
+    }
+
     fn open_in(
         store: Arc<dyn Store>,
-        source: Box<dyn Source>,
-        mut state: DeviceState,
+        mut source: Box<dyn Source>,
+        state: DeviceState,
         clock: Clock,
         before: Option<&Session>,
         mode: &Mode,
     ) -> Result<Self> {
+        if let Some(b) = before.filter(|b| mode.at.is_none() && b.state == state) {
+            let mut next = b.clone();
+            next.store = store.clone();
+            next.clock = clock;
+            match next.advance(source) {
+                Ok(()) => return Ok(next),
+                Err(back) => source = back,
+            }
+        }
         let trust_anchor: [u8; 32] = hex::decode(&state.trust_anchor)
             .ok()
             .and_then(|b| b.try_into().ok())
@@ -360,9 +402,21 @@ impl Session {
             vec![source],
             state.vault(),
             &trust_anchor,
-            before.map(|b| &b.archive),
+            before.map(|b| &*b.archive),
         )
         .map_err(|f| f.error)?;
+        let start = before.map_or(Start::Nothing, Start::Session);
+        Self::open_from(store, archive, state, clock, start, mode)
+    }
+
+    fn open_from(
+        store: Arc<dyn Store>,
+        archive: Archive,
+        mut state: DeviceState,
+        clock: Clock,
+        start: Start,
+        mode: &Mode,
+    ) -> Result<Self> {
         let mut history = match &mode.at {
             None => archive.history(&BranchSelector::None),
             Some(d) => archive.history(&BranchSelector::None).ending_at(d),
@@ -400,18 +454,22 @@ impl Session {
                 drive_archive::kit::format_time(state.last_verified_at)
             )));
         }
-        if before.is_none() {
+        if !matches!(start, Start::Session(_)) {
             state.retire_next_keys();
         }
-        epochs::catch_up(store.as_ref(), &mut state, &archive, &history)?;
+        let complete = epochs::catch_up(store.as_ref(), &mut state, &archive, &history)?;
         let mut keys = state.keys()?;
         // The key of an earlier owner signs nothing any more.
         let owner_key = history.head().map(|h| h.state.owner_key);
         keys.owner = keys.owner.filter(|k| Some(k.public()) == owner_key);
         let keyring = keyring(&state, &keys);
-        let (catalog, stop) = match before {
-            Some(b) => archive.catalog_after(&history, &keyring, &b.catalog, &b.head().1),
-            None => archive.catalog(&history, &keyring, None),
+        let (catalog, stop) = match &start {
+            Start::Session(b) => archive.catalog_after(&history, &keyring, &b.catalog, &b.head().1),
+            Start::Kept(c) => {
+                let at = history.at(c.revision).map_or(Digest([0; 32]), |n| n.digest);
+                archive.catalog_after(&history, &keyring, c, &at)
+            }
+            Start::Nothing => archive.catalog(&history, &keyring, None),
         };
         let mut stopped = None;
         if let Some(stop) = stop {
@@ -459,17 +517,18 @@ impl Session {
             store,
             clock,
             state,
-            keys,
-            archive,
-            history,
-            catalog,
+            keys: Arc::new(keys),
+            archive: Arc::new(archive),
+            history: Arc::new(history),
+            catalog: Arc::new(catalog),
+            complete,
             recovery,
             stopped,
             save: None,
             segment_bytes: crypto::MAX_SEGMENT_PLAINTEXT,
             window_bytes: 1024 * 1024,
         };
-        if let Some(b) = before {
+        if let Start::Session(b) = start {
             (session.segment_bytes, session.window_bytes) = (b.segment_bytes, b.window_bytes);
             session.save = b.save.clone();
         }
@@ -481,6 +540,32 @@ impl Session {
         Ok(session)
     }
 
+    /// Goes on with what `source` got since this session read it, when that
+    /// only changes the catalog. The source comes back, and nothing changed,
+    /// when only a whole read can judge it.
+    fn advance(&mut self, source: Box<dyn Source>) -> std::result::Result<(), Box<dyn Source>> {
+        // The head is the last verified one, so everything that follows it
+        // is checked against that one.
+        let last = (self.state.last_head_number, self.state.head_digest());
+        if !self.complete || self.stopped.is_some() || self.head() != last {
+            return Err(source);
+        }
+        let key = (
+            self.state.scope(),
+            self.state.access_epoch,
+            &self.keys.catalog,
+        );
+        archive::advance(
+            &mut self.archive,
+            &mut self.history,
+            &mut self.catalog,
+            source,
+            key,
+        )?;
+        self.remember();
+        Ok(())
+    }
+
     fn remember_head(&mut self) {
         for (digest, _) in continuations(&self.archive, &self.history) {
             let digest = digest.hex();
@@ -488,6 +573,10 @@ impl Session {
                 self.state.continuations.push(digest);
             }
         }
+        self.remember();
+    }
+
+    fn remember(&mut self) {
         if let Some(head) = self.history.head() {
             self.state.grants = Some(resolve::known_grants(&head.state));
             let mark = SeenHead {
@@ -500,6 +589,28 @@ impl Session {
             self.state.last_head_digest = head.digest.hex();
             self.state.last_verified_at = (self.clock)();
         }
+    }
+
+    /// The store says that the head of this session is still the present one.
+    pub fn confirm_head(&mut self) {
+        let last = (self.state.last_head_number, self.state.head_digest());
+        if self.stopped.is_none() && self.head() == last {
+            self.remember();
+        }
+    }
+
+    /// A security warning when the history could not be checked for a day,
+    /// although the store answers other requests: it may keep newer changes
+    /// back.
+    pub fn unchecked(&self) -> Option<String> {
+        let since = self.state.last_verified_at;
+        let late = (self.clock)().saturating_sub(since) > 86_400;
+        (late && self.store.keeps_history_back(since)).then(|| {
+            format!(
+                "security warning: the history of this vault could not be checked since {}, although the service answers; newer changes may be missing",
+                drive_archive::kit::format_time(since)
+            )
+        })
     }
 
     pub fn head(&self) -> (u64, Digest) {
@@ -554,8 +665,7 @@ impl Session {
         allowed: &[Vec<u8>],
     ) -> Result<()> {
         let text = names::validate(name)?;
-        let key = names::collision_key(text);
-        for sibling in self.catalog.children(parent) {
+        for sibling in self.catalog.children_like(parent, text) {
             if Some(sibling.id) == ignore || sibling.purged || self.catalog.in_trash(sibling.id) {
                 continue;
             }
@@ -564,8 +674,7 @@ impl Session {
                     "a sibling named {text} already exists"
                 )));
             }
-            if names::collision_key(&sibling.name_text()) == key && !allowed.contains(&sibling.name)
-            {
+            if !allowed.contains(&sibling.name) {
                 return Err(ArchiveError::invalid(format!(
                     "name collision: {text} and {} look or fold alike; choose another name",
                     sibling.name_text()
@@ -1056,8 +1165,13 @@ impl Session {
     pub fn reload(&mut self) -> Result<()> {
         // On failure the session keeps the state it had, so that a caller
         // never saves a lost state.
-        *self = Session::open_after(
+        let source = match self.advance(self.store.source()?) {
+            Ok(()) => return Ok(()),
+            Err(source) => source,
+        };
+        *self = Session::open_in(
             self.store.clone(),
+            source,
             self.state.clone(),
             self.clock,
             Some(self),
@@ -1303,19 +1417,29 @@ impl Session {
         op.version_id = Some(staged.version_id);
         op.manifest_digest = Some(staged.manifest_digest);
         op.flags = FLAG_SYSTEM;
-        self.commit(vec![op], &[staged])?;
+        let mut attempt = 0;
+        // Another device may have changed the vault since this one looked.
+        while let Err(e) = self.commit(vec![op.clone()], std::slice::from_ref(&staged)) {
+            attempt += 1;
+            if attempt > 3 || !e.message.contains("staleHead") {
+                return Err(e);
+            }
+            self.reload()?;
+            if self.catalog.lookup(&Self::probe_path()).is_some() {
+                return Ok(());
+            }
+        }
         self.state.probe_node = Some(id.hex());
         Ok(())
     }
 
-    /// The live children of a folder, by name.
-    pub fn child_map(&self, parent: Id) -> HashMap<Vec<u8>, Id> {
+    /// The live child of a folder with exactly this name.
+    pub fn child(&self, parent: Id, name: &str) -> Option<Id> {
         self.catalog
-            .children(parent)
+            .children_like(parent, name)
             .into_iter()
-            .filter(|n| !n.purged && !self.catalog.in_trash(n.id))
-            .map(|n| (n.name.clone(), n.id))
-            .collect()
+            .rfind(|n| n.name == name.as_bytes() && !n.purged && !self.catalog.in_trash(n.id))
+            .map(|n| n.id)
     }
 }
 

@@ -622,6 +622,17 @@ fn the_window_gets_every_view_that_the_browser_has() {
     for (name, to) in [("a.txt", "/One"), ("a.txt", "/Two"), ("b.txt", "/Two")] {
         desk.ok(&["upload", &desk.file(name, b"12345"), to, "--wait"]);
     }
+    // Seventeen or more bytes for each of the three files count.
+    let space = desk.ok(&["storage"]);
+    assert!(
+        space["usage"]["usedBytes"].as_u64().unwrap() > 50,
+        "{space}"
+    );
+    assert!(
+        space["usage"]["quotaBytes"].as_u64().unwrap() > 0,
+        "{space}"
+    );
+    assert_eq!(space["databaseBackup"]["state"], "unknown", "{space}");
     let recent = view("recent", json!({}));
     assert_eq!(recent["entries"].as_array().unwrap().len(), 3);
     let a = recent["entries"][1].clone();

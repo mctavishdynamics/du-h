@@ -6,15 +6,21 @@ mod common;
 
 use std::path::Path;
 use std::process::Command;
-use std::sync::{Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 use common::*;
+use drive_archive::model::{caps, Bootstrap, OpKind, Operation, Revision};
+use drive_archive::Id;
+use drive_client::pairing::{complete_pairing, fingerprint, PairingKeys};
+use drive_client::Session;
+use drive_protocol as wire;
+use drive_remote::{RemoteStore, VaultStore};
 
 /// Runs a script. With `relayed`, the browser reaches the service through a
 /// relay in the script, which can hold, slow down and refuse requests.
 fn run(script: &str, relayed: bool) {
-    run_with(script, relayed, "", |_| {});
+    run_with(script, relayed, "", |_, _| {});
 }
 
 /// So many browsers run at once: more only make each of them slow, and then
@@ -40,8 +46,9 @@ impl Drop for Turn {
 }
 
 /// Runs a script on a service with these limits. While it waits for the file
-/// `asked` in its folder to go, `help` does what a page cannot do.
-fn run_with(script: &str, relayed: bool, limits: &str, mut help: impl FnMut(&mut World)) {
+/// `asked` in its folder to go, `help` does what a page cannot do; the file
+/// says what.
+fn run_with(script: &str, relayed: bool, limits: &str, mut help: impl FnMut(&mut World, &str)) {
     let app = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../web/app");
     let dist = app.join("dist");
     if !dist.join("index.html").exists() || !app.join("node_modules/puppeteer-core").exists() {
@@ -72,6 +79,7 @@ fn run_with(script: &str, relayed: bool, limits: &str, mut help: impl FnMut(&mut
         .arg(w.dir.path())
         .env("SERVICE", &w.service.url)
         .env("TARGET", &w.target)
+        .env("SERVICE_COMMIT", drive_service::COMMIT)
         .spawn()
         .unwrap();
     let asked = w.dir.path().join("asked");
@@ -79,8 +87,8 @@ fn run_with(script: &str, relayed: bool, limits: &str, mut help: impl FnMut(&mut
         if let Some(status) = child.try_wait().unwrap() {
             break status;
         }
-        if asked.exists() {
-            help(&mut w);
+        if let Ok(what) = std::fs::read_to_string(&asked) {
+            help(&mut w, &what);
             std::fs::remove_file(&asked).unwrap();
         }
         std::thread::sleep(Duration::from_millis(100));
@@ -144,7 +152,7 @@ fn an_open_vault_outlives_its_session_and_locks_when_left() {
 
 #[test]
 fn a_kit_is_replaced_and_what_does_not_fit_is_said_before() {
-    run_with("kit.mjs", true, "quota_bytes = 8000000\n", |_| {});
+    run_with("kit.mjs", true, "quota_bytes = 8000000\n", |_, _| {});
 }
 
 #[test]
@@ -154,27 +162,204 @@ fn a_second_owner_and_a_browser_that_keeps_nothing() {
 
 /// The newest revision is lost, in the database and in the storage, as after
 /// a restore from an old backup.
-#[test]
-fn a_lost_end_of_the_history_is_decided_by_its_owner() {
-    run_with("history.mjs", false, "", |w| {
-        w.service.stop();
-        w._rt.block_on(async {
-            let pool = sqlx::PgPool::connect(&w.db).await.unwrap();
-            sqlx::query("DELETE FROM reservations")
-                .execute(&pool)
-                .await
-                .unwrap();
-            let key: String = sqlx::query_scalar(
-                "DELETE FROM revisions WHERE number = (SELECT max(number) FROM revisions) \
-                 RETURNING record_key",
-            )
-            .fetch_one(&pool)
+fn lose_the_end(w: &mut World) {
+    w.service.stop();
+    w._rt.block_on(async {
+        let pool = sqlx::PgPool::connect(&w.db).await.unwrap();
+        sqlx::query("DELETE FROM reservations")
+            .execute(&pool)
             .await
             .unwrap();
-            std::fs::remove_file(w.target.join(key)).unwrap();
-        });
-        w.service.restart("");
-        w.service.wait_ready();
+        let key: String = sqlx::query_scalar(
+            "DELETE FROM revisions WHERE number = (SELECT max(number) FROM revisions) \
+             RETURNING record_key",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        std::fs::remove_file(w.target.join(key)).unwrap();
+    });
+    w.service.restart("");
+    w.service.wait_ready();
+}
+
+#[test]
+fn a_lost_end_of_the_history_is_decided_by_its_owner() {
+    run_with("history.mjs", false, "", |w, _| lose_the_end(w));
+}
+
+#[test]
+fn an_owner_decides_about_an_end_that_only_another_device_saw() {
+    run_with("warns.mjs", false, "", |w, _| lose_the_end(w));
+}
+
+/// A computer that joins the vault of the browser, with a program of its own.
+#[derive(Default)]
+struct Guest {
+    asked: Option<(PairingKeys, Id, [u8; 32])>,
+    session: Option<Session>,
+}
+
+impl Guest {
+    fn remote(w: &World, keys: &PairingKeys) -> RemoteStore {
+        w.store("owner")
+            .with_device(keys.device_id, &keys.signing.seed())
+    }
+
+    /// Asks to join, and leaves the code that it shows in the file `code`.
+    fn ask(&mut self, w: &World) {
+        let keys = PairingKeys::generate();
+        let created = Self::remote(w, &keys)
+            .create_pairing(&wire::CreatePairing {
+                vault_id: None,
+                device_id: keys.device_id.hex(),
+                signing_key: hex::encode(keys.signing.public()),
+                unwrap_recipient: keys.unwrap_recipient(),
+                platform: "linux".into(),
+                capabilities: caps::READ | caps::CONTRIBUTE,
+                code_version: drive_client::pairing::CODE_VERSION,
+            })
+            .unwrap();
+        let (bootstrap, _) = Bootstrap::open(&created.bootstrap).unwrap();
+        let request = Id::parse_hex(&created.request_id).unwrap();
+        let code = fingerprint(
+            &bootstrap.trust_anchor,
+            request,
+            keys.device_id,
+            &keys.signing.public(),
+            &keys.unwrap_recipient(),
+        );
+        std::fs::write(w.dir.path().join("code"), code).unwrap();
+        self.asked = Some((keys, request, bootstrap.trust_anchor));
+    }
+
+    /// Opens the vault once the owner approved the request.
+    fn join(&mut self, w: &World) {
+        let (keys, request, anchor) = self.asked.take().unwrap();
+        let info = Self::remote(w, &keys).get_pairing(request).unwrap();
+        let vault = Id::parse_hex(&query(w, "SELECT encode(vault_id, 'hex') FROM vaults")).unwrap();
+        let store = || {
+            Arc::new(VaultStore {
+                remote: Self::remote(w, &keys),
+                vault,
+            })
+        };
+        let state = complete_pairing(
+            store(),
+            &keys,
+            anchor,
+            vault,
+            Id::parse_hex(info.grant_id.as_deref().unwrap()).unwrap(),
+            &wire::b64::decode(info.envelope.as_deref().unwrap()).unwrap(),
+            "guest",
+            clock,
+        )
+        .unwrap();
+        self.session = Some(Session::open(store(), state, clock).unwrap());
+    }
+
+    fn session(&mut self) -> &mut Session {
+        self.session.as_mut().unwrap()
+    }
+
+    /// Signs a revision that no reader can apply: it deletes a folder for
+    /// good, which only an owner device may.
+    fn write_nonsense(&mut self) {
+        let s = self.session();
+        s.reload().unwrap();
+        let kept = s.catalog.lookup("/Kept").unwrap();
+        let (number, digest) = s.head();
+        let vault = s.state.vault();
+        let r = s.store.reserve(vault, number, digest, &[]).unwrap();
+        let (key, device) = (&s.keys.device, s.state.device());
+        let ops = vec![Operation::new(OpKind::Purge, kept)];
+        let made = s.sign_revision(number, digest, ops, &[], None, key, device);
+        let mut revision = Revision::open(&made).unwrap().revision;
+        revision.reservation_id = r.reservation_id;
+        revision.operation_ids = vec![r.operation_id];
+        s.store.publish(vault, &r, &revision.seal(key)).unwrap();
+    }
+}
+
+#[test]
+fn an_owner_goes_on_from_before_a_change_that_is_not_valid() {
+    let mut guest = Guest::default();
+    run_with("repair.mjs", false, "", |w, what| match what {
+        "ask" => guest.ask(w),
+        "join" => guest.join(w),
+        _ => guest.write_nonsense(),
+    });
+}
+
+#[test]
+fn a_limit_for_earlier_versions_deletes_only_what_was_shown() {
+    run("limit.mjs", false);
+}
+
+/// Copies every file of `from` that `to` does not have.
+fn add_files(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for e in std::fs::read_dir(from).unwrap().flatten() {
+        let there = to.join(e.file_name());
+        if e.path().is_dir() {
+            add_files(&e.path(), &there);
+        } else if !there.exists() {
+            std::fs::copy(e.path(), there).unwrap();
+        }
+    }
+}
+
+/// Two services go on from one backup, each for one device, and their
+/// storages come together again.
+#[test]
+fn an_owner_keeps_one_end_of_a_history_that_splits() {
+    let mut guest = Guest::default();
+    run_with("fork.mjs", false, "", |w, what| match what {
+        "ask" => guest.ask(w),
+        "join" => guest.join(w),
+        "backup" => {
+            guest.session().reload().unwrap();
+            w.service.stop();
+            w.back_up_database();
+            add_files(&w.target, &w.dir.path().join("base"));
+            w.service.restart("");
+        }
+        _ => {
+            w.service.stop();
+            w.restore_database();
+            w.back_up_database();
+            let first = w.dir.path().join("first");
+            std::fs::rename(&w.target, &first).unwrap();
+            add_files(&w.dir.path().join("base"), &w.target);
+            w.service.restart("");
+            guest.session().mkdir("/Made there").unwrap();
+            w.service.stop();
+            w.restore_database();
+            add_files(&first, &w.target);
+            w.service.restart("");
+        }
+    });
+}
+
+/// The recovery storage takes nothing until it is let go.
+#[test]
+fn what_is_not_stored_yet_is_not_called_saved() {
+    run_with("pending.mjs", false, "", |w, what| match what {
+        "hold" => {
+            w.sql(
+                "CREATE FUNCTION hold_exports() RETURNS trigger LANGUAGE plpgsql AS \
+                 $$ BEGIN NEW.lease_until := now() + interval '1 day'; RETURN NEW; END $$",
+            );
+            w.sql(
+                "CREATE TRIGGER hold_exports BEFORE INSERT ON export_jobs \
+                 FOR EACH ROW EXECUTE FUNCTION hold_exports()",
+            );
+        }
+        _ => {
+            w.sql("DROP TRIGGER hold_exports ON export_jobs");
+            w.sql("DROP FUNCTION hold_exports");
+            w.sql("UPDATE export_jobs SET lease_until = NULL");
+        }
     });
 }
 

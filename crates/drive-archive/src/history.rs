@@ -6,6 +6,7 @@
 //! continuations abandon all but one, or the caller selects one.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::Arc;
 
 use crate::error::{ArchiveError, ErrorKind};
 use crate::model::{caps, AuthorityChange, Bootstrap, Grant, OpenedRevision, SignedAuthority};
@@ -38,6 +39,9 @@ impl GrantState {
             && &self.grant.device_signing_key == key
     }
 }
+
+/// Revision records that verified on their own, by digest.
+pub type Revisions = HashMap<Digest, Arc<OpenedRevision>>;
 
 /// The authority of a vault at one point of its history.
 #[derive(Clone, Debug)]
@@ -201,8 +205,9 @@ pub struct TreeNode {
     pub number: u64,
     pub parent: Option<usize>,
     pub children: Vec<usize>,
-    /// The authority after this revision.
-    pub state: AuthorityState,
+    /// The authority after this revision. Revisions that do not change it
+    /// share one.
+    pub state: Arc<AuthorityState>,
     /// The capabilities of the signer of this revision.
     pub signer_caps: u64,
 }
@@ -283,7 +288,7 @@ impl History {
     /// would count against the branch that ends with `end`.
     pub fn may_abandon(
         &self,
-        revisions: &HashMap<Digest, OpenedRevision>,
+        revisions: &Revisions,
         device: (Id, [u8; 32]),
         time: u64,
         end: &Digest,
@@ -314,13 +319,13 @@ impl History {
     /// The authority at the selected head, or the initial authority.
     pub fn state_at(&self, number: u64) -> Option<&AuthorityState> {
         if number == 0 {
-            return self.nodes.first().map(|n| &n.state);
+            return self.nodes.first().map(|n| &*n.state);
         }
         self.chain
             .iter()
             .map(|&i| &self.nodes[i])
             .find(|n| n.number == number)
-            .map(|n| &n.state)
+            .map(|n| &*n.state)
     }
 
     /// Revision numbers that records name above the head but that are not
@@ -336,12 +341,95 @@ impl History {
     }
 }
 
+impl History {
+    /// The capabilities of the signer of each new revision, when these
+    /// follow the head one after another and change neither the authority nor
+    /// the epoch. None when only [`verify`] can judge them. `known` counts
+    /// the revisions that this history was verified from.
+    pub(crate) fn following(
+        &self,
+        bootstrap: &Bootstrap,
+        news: &[Arc<OpenedRevision>],
+        known: usize,
+    ) -> Option<Vec<u64>> {
+        // Every record that is known has its place in the tree, so none can
+        // follow a new one.
+        let whole = self.base == 0
+            && self.nodes.len() == known + 1
+            && self.rejected.is_empty()
+            && self.uncounted.is_empty()
+            && !self.unresolved_fork
+            && !self.has_gap();
+        let tip = &self.nodes[*self.chain.last().filter(|_| whole)?];
+        if !tip.children.is_empty() {
+            return None;
+        }
+        let state = &tip.state;
+        let (mut digest, mut number) = (tip.digest, tip.number);
+        let mut caps = Vec::with_capacity(news.len());
+        for r in news {
+            if r.revision.predecessor != digest
+                || r.revision.continuation.is_some()
+                || !r.revision.catalog_keys.is_empty()
+            {
+                return None;
+            }
+            match child_state(bootstrap, state, number, r) {
+                Ok((after, c)) if Arc::ptr_eq(&after, state) => caps.push(c),
+                _ => return None,
+            }
+            (digest, number) = (r.digest, r.revision.number);
+        }
+        Some(caps)
+    }
+
+    /// Takes over the revisions that [`History::following`] judged.
+    pub(crate) fn append(&mut self, news: &[Arc<OpenedRevision>], caps: Vec<u64>) {
+        let (Some(&tip), Some(last)) = (self.chain.last(), news.last()) else {
+            return;
+        };
+        let state = self.nodes[tip].state.clone();
+        let before = self.nodes[tip].digest;
+        let mut parent = tip;
+        for (r, signer_caps) in news.iter().zip(caps) {
+            let at = self.nodes.len();
+            self.nodes[parent].children.push(at);
+            self.nodes.push(TreeNode {
+                digest: r.digest,
+                number: r.revision.number,
+                parent: Some(parent),
+                children: Vec::new(),
+                state: state.clone(),
+                signer_caps,
+            });
+            self.chain.push(at);
+            parent = at;
+        }
+        let (number, digest) = (last.revision.number, last.digest);
+        for b in &mut self.branches {
+            if b.head_digest == before {
+                (b.head_number, b.head_digest) = (number, digest);
+            }
+        }
+        sort_branches(&mut self.branches);
+        self.highest_found = self.highest_found.max(number);
+    }
+}
+
+fn sort_branches(branches: &mut [Branch]) {
+    branches.sort_by(|a, b| {
+        b.head_number
+            .cmp(&a.head_number)
+            .then(a.head_digest.cmp(&b.head_digest))
+    });
+}
+
 /// Verifies the history of a vault. `revisions` are all revision records
 /// that were found and that decoded, keyed by digest.
 pub fn verify(
     bootstrap: &Bootstrap,
     bootstrap_digest: Digest,
-    revisions: &HashMap<Digest, OpenedRevision>,
+    revisions: &Revisions,
     selector: &BranchSelector,
 ) -> History {
     let root = TreeNode {
@@ -349,7 +437,7 @@ pub fn verify(
         number: 0,
         parent: None,
         children: Vec::new(),
-        state: AuthorityState::initial(bootstrap),
+        state: Arc::new(AuthorityState::initial(bootstrap)),
         signer_caps: 0,
     };
     verify_from(bootstrap, root, revisions, selector)
@@ -360,11 +448,11 @@ pub fn verify(
 pub fn verify_from(
     bootstrap: &Bootstrap,
     root: TreeNode,
-    revisions: &HashMap<Digest, OpenedRevision>,
+    revisions: &Revisions,
     selector: &BranchSelector,
 ) -> History {
     let base = root.number;
-    let mut by_predecessor: HashMap<Digest, Vec<&OpenedRevision>> = HashMap::new();
+    let mut by_predecessor: HashMap<Digest, Vec<&Arc<OpenedRevision>>> = HashMap::new();
     let mut highest_found = 0;
     for rev in revisions.values() {
         if rev.revision.vault_id != bootstrap.vault_id {
@@ -390,7 +478,7 @@ pub fn verify_from(
         };
         for cand in candidates {
             let rev = &cand.revision;
-            match check_child(bootstrap, &nodes[index].state, number, cand) {
+            match child_state(bootstrap, &nodes[index].state, number, cand) {
                 Ok((state, signer_caps)) => {
                     let child = nodes.len();
                     nodes.push(TreeNode {
@@ -451,11 +539,7 @@ pub fn verify_from(
             abandoned: abandoned_digests.contains(&(nodes[i].number, nodes[i].digest)),
         })
         .collect();
-    branches.sort_by(|a, b| {
-        b.head_number
-            .cmp(&a.head_number)
-            .then(a.head_digest.cmp(&b.head_digest))
-    });
+    sort_branches(&mut branches);
 
     let live: Vec<usize> = leaves
         .iter()
@@ -535,7 +619,7 @@ fn path(nodes: &[TreeNode], leaf: usize) -> Vec<usize> {
 /// its removal, neither itself nor through a device that it adds before.
 fn stands(
     nodes: &[TreeNode],
-    revisions: &HashMap<Digest, OpenedRevision>,
+    revisions: &Revisions,
     tip: usize,
     head: usize,
     device: (Id, [u8; 32]),
@@ -602,6 +686,20 @@ pub fn check_child(
     parent_number: u64,
     cand: &OpenedRevision,
 ) -> Result<(AuthorityState, u64), ArchiveError> {
+    let parent = Arc::new(parent_state.clone());
+    let (state, caps) = child_state(bootstrap, &parent, parent_number, cand)?;
+    drop(parent);
+    Ok((Arc::unwrap_or_clone(state), caps))
+}
+
+/// [`check_child`] for a parent whose authority is shared: a revision that
+/// changes nothing of it gets the same one.
+fn child_state(
+    bootstrap: &Bootstrap,
+    parent_state: &Arc<AuthorityState>,
+    parent_number: u64,
+    cand: &OpenedRevision,
+) -> Result<(Arc<AuthorityState>, u64), ArchiveError> {
     let rev = &cand.revision;
     if rev.number != parent_number + 1 {
         return Err(ArchiveError::invalid(format!(
@@ -616,7 +714,7 @@ pub fn check_child(
     }
     let mut state = parent_state.clone();
     if rev.number == 1 {
-        state.vault_scope = Some(rev.scope_id);
+        Arc::make_mut(&mut state).vault_scope = Some(rev.scope_id);
     }
     if Some(rev.scope_id) != state.vault_scope {
         return Err(ArchiveError::unsupported(format!(
@@ -624,9 +722,11 @@ pub fn check_child(
             rev.number
         )));
     }
-    state
-        .apply(cand)
-        .map_err(|reason| ArchiveError::invalid(format!("revision {}: {reason}", rev.number)))?;
+    if !rev.authority.is_empty() {
+        Arc::make_mut(&mut state).apply(cand).map_err(|reason| {
+            ArchiveError::invalid(format!("revision {}: {reason}", rev.number))
+        })?;
+    }
     if !state.recovery_pins.contains_key(&rev.recovery_epoch) {
         return Err(ArchiveError::invalid(format!(
             "revision {} names recovery epoch {}, which no signed record pins",
@@ -667,7 +767,9 @@ pub fn check_child(
             )));
         }
     }
-    state.access_epoch = Some(rev.access_epoch);
+    if state.access_epoch != Some(rev.access_epoch) {
+        Arc::make_mut(&mut state).access_epoch = Some(rev.access_epoch);
+    }
     // A reader takes the first catalog key that its keys open, so a false one
     // would close the catalog.
     if !rev.catalog_keys.is_empty() && signer_caps & caps::MANAGE == 0 {

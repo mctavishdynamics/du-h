@@ -1,0 +1,7 @@
+fixed F1-04 649a7c4 web: owners.mjs approves a second owner after the code and a choice, one line per device; window: unit test of the approve-owner box and Make this one an owner; command line: drive become-owner, approve asks before it gives owner rights
+fixed F1-07 649a7c4 web: kit.mjs replaces a lost kit, owners.mjs names and forgets a kit that another owner overtook; window: kit.rs with its replaced state; command line: daemon.rs runs drive recovery-key begin and finish
+fixed F1-18 2052aea web: Storage page and the refusal before sending (kit.mjs with a small quota); window: unit test the_space_and_the_backup_show; command line: drive storage, a command of its own because status answers without the service (command_line.rs, text.rs)
+fixed F1-25 d5533a1 kit.mjs reaches the kit page from setup and from unlock and finds the reader; no text of the web app or the window says that a kit opens a vault
+fixed F1-37 2052aea web_app.rs checks name, start page, scope, display, icons of 192 and 512 and an opaque maskable one, their types and sizes, the links and the content policy; no Chromium was run
+fixed F1-46 2052aea web: Storage page; window: unit test the_space_and_the_backup_show; command line: drive storage says good, late, off or not known (unit test the_space_and_the_backup)
+fixed F7-46 649a7c4 accepted answer: in this format a device cannot revoke itself; the dialog and the page afterwards name the device to remove on an owner device (owners.mjs)

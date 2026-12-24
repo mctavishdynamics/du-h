@@ -90,6 +90,11 @@ impl Paths {
     pub fn keystore(&self) -> PathBuf {
         self.state.join("keystore.sealed")
     }
+    /// What the last session verified, sealed for this device. It can be
+    /// deleted at any time: the next unlock then reads the whole vault.
+    pub fn vault_cache(&self) -> PathBuf {
+        self.state.join("vault.cache")
+    }
     pub fn settings(&self) -> PathBuf {
         self.state.join("settings.json")
     }

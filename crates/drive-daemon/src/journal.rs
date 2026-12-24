@@ -122,6 +122,11 @@ pub struct Meta {
     /// For an upload, what happens when the folder has the name already.
     #[serde(default)]
     pub collision: Collision,
+    /// For an upload, the head that this device knew when it was queued. A
+    /// version that another device made after it is a conflict. Older jobs
+    /// do not have it, and go on top.
+    #[serde(default)]
+    pub started: Option<u64>,
 }
 
 /// Stand for the names of a job in a reason: the paths and names themselves

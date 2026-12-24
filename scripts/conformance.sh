@@ -21,6 +21,7 @@ go=$!
   set -e
   web/build.sh -q
   node web/reader-conformance.mjs fixtures
+  node web/module-check.mjs fixtures/archives/browser-history/store/archive/bootstrap/*
 ) >"$tmp/browser" 2>&1 &
 browser=$!
 failed=0

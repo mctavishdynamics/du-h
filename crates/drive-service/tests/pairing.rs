@@ -14,7 +14,7 @@ use drive_archive::model::{
     caps, Bootstrap, Envelope, KeyEnvelopeRecord, OpKind, Operation, RecipientKind,
 };
 use drive_archive::{Digest, Id};
-use drive_client::pairing::{complete_pairing, fingerprint, PairingKeys, PAIRABLE};
+use drive_client::pairing::{complete_pairing, fingerprint, PairingKeys, CODE_VERSION, PAIRABLE};
 use drive_client::Session;
 use drive_protocol as wire;
 use drive_remote::{pairing_request, Failure, RemoteStore, VaultStore};
@@ -37,6 +37,7 @@ fn ask(
             unwrap_recipient: keys.unwrap_recipient(),
             platform: "linux".into(),
             capabilities,
+            code_version: CODE_VERSION,
         })
         .expect("a pairing request");
     let (bootstrap, _) = Bootstrap::open(&created.bootstrap).unwrap();
@@ -222,6 +223,22 @@ fn forged_substituted_and_stale_pairings_are_refused() {
     assert!(owner
         .approve_pairing(&real_presented, &substituted, "x", caps::READ)
         .is_err());
+
+    // A device whose app shows the older, cheaper code is told to update,
+    // whatever is typed, and before that the list says so.
+    w.sql("UPDATE pairings SET code_version = 1");
+    let old = pending(&owner_remote, vault, &real_req.request_id);
+    for code in [&real_code[..], "AAAAA AAAAA AAAAA AAAAA"] {
+        let e = owner.approve_pairing(&old, code, "x", caps::READ);
+        let e = e.unwrap_err().message;
+        assert!(e.contains("older version") && e.contains("update"), "{e}");
+    }
+    let list = owner_remote.list_pairings(vault).unwrap();
+    assert_eq!(
+        drive_remote::pairing_shown(&list[0], clock())["outdated"],
+        true
+    );
+    w.sql("UPDATE pairings SET code_version = 2");
 
     // Manage stays with owner devices.
     assert!(owner

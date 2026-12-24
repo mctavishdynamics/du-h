@@ -673,6 +673,7 @@ impl Daemon {
                         revision: 0,
                         folder: Some(f.folder.hex()),
                         collision: f.rule,
+                        started: Some(s.head().0),
                     };
                     (Journal::seal(&key, &meta), f.print.size)
                 })

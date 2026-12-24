@@ -9,14 +9,16 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use drive_archive::{ArchiveError, ErrorKind};
+use drive_client::cache::{Cache, Write};
 use drive_client::session::SaveState;
 use drive_client::state::DeviceState;
-use drive_client::Session;
+use drive_client::{Session, Store};
 use drive_remote::http::{Http, Native};
 use drive_remote::{RemoteStore, VaultStore};
 
 use crate::daemon::Daemon;
 use crate::keystore::Unlocked;
+use crate::paths::write_private;
 use crate::schedule::{Interactive, Line};
 
 /// The time from one lock to the next. A lock ends the exchanges of its era,
@@ -46,6 +48,19 @@ impl Era {
         }
     }
 }
+
+/// What this device keeps of the vault for its next unlock: nothing while it
+/// is locked, and no cache after a write that failed.
+#[derive(Default)]
+pub(crate) struct Kept {
+    cache: Option<Cache>,
+    /// The vault as the last session left it, until the service answered.
+    /// Nobody sees it before.
+    session: Option<Arc<Session>>,
+}
+
+/// In every message about a vault that a newer version changed.
+pub(crate) const UPDATE: &str = "update this app";
 
 pub(crate) const LOCKED: &str = "the device is locked";
 pub(crate) const NO_VAULT: &str =
@@ -212,6 +227,7 @@ impl Daemon {
                     .store(e.message.contains("grantDenied"), Ordering::SeqCst);
                 if e.message.contains("security warning")
                     || e.message.contains("history of this vault forks")
+                    || e.message.contains(UPDATE)
                 {
                     *self.warning.lock().expect("warning") = Some(e.message.clone());
                 }
@@ -220,24 +236,33 @@ impl Daemon {
         read
     }
 
+    fn store_in(&self, era: &Era, state: &DeviceState) -> Result<VaultStore, ArchiveError> {
+        Ok(VaultStore {
+            remote: self.remote_in(era).map_err(ArchiveError::invalid)?,
+            vault: state.vault(),
+        })
+    }
+
     fn read_once(&self, era: &Era) -> Result<Session, ArchiveError> {
         let known = self.session.lock().expect("session").clone();
-        let store = match known {
-            Some(s) => s.store.clone(),
-            None => {
-                let vault = self.device_state().map_err(ArchiveError::invalid)?.vault();
-                Arc::new(VaultStore {
-                    remote: self.remote_in(era).map_err(ArchiveError::invalid)?,
-                    vault,
-                })
-            }
+        // The first read after an unlock goes on from what the last session
+        // left. A lock ends the request that this waits for.
+        let first = known.is_none();
+        let (store, before) = match known {
+            Some(s) => (s.store.clone(), Some(s)),
+            None => match self.opened_from_cache(era)? {
+                Some(s) => (s.store.clone(), Some(s)),
+                None => {
+                    let state = self.device_state().map_err(ArchiveError::invalid)?;
+                    let store: Arc<dyn Store> = Arc::new(self.store_in(era, &state)?);
+                    (store, None)
+                }
+            },
         };
-        // Only sealed records and the request key wait here for the network.
         let source = store.source()?;
         if self.era().number != era.number {
             return Err(ArchiveError::invalid(LOCKED));
         }
-        let before = self.session.lock().expect("session").clone();
         let state = match &before {
             Some(s) => s.state.clone(),
             None => self.device_state().map_err(ArchiveError::invalid)?,
@@ -246,7 +271,7 @@ impl Daemon {
         let mut s = Session::open_on(store, source, state, clock, before.as_deref())?;
         s.segment_bytes = self.segment_bytes;
         s.save = Some(self.save_state());
-        if before.is_none() {
+        if first {
             // Another device may wait for its keys. The next unlock tries it
             // again when it fails.
             if let Ok(remote) = self.remote_in(era) {
@@ -256,6 +281,78 @@ impl Daemon {
             }
         }
         Ok(s)
+    }
+
+    /// The vault as the last session of this device left it, with the store
+    /// that knows its records.
+    fn opened_from_cache(&self, era: &Era) -> Result<Option<Arc<Session>>, ArchiveError> {
+        // Also while the service is away it is opened only once.
+        if let Some(s) = &self.kept.lock().expect("kept").session {
+            return Ok(Some(s.clone()));
+        }
+        let state = self.device_state().map_err(ArchiveError::invalid)?;
+        let store = Arc::new(self.store_in(era, &state)?);
+        let path = self.paths.vault_cache();
+        let new = Cache::new(&state);
+        let clock = drive_client::system_clock;
+        let opened = std::fs::read(&path).ok().and_then(|bytes| {
+            let o = Cache::open(&bytes, store, state, clock)?;
+            if o.length < bytes.len() {
+                let file = std::fs::OpenOptions::new().write(true).open(&path);
+                file.and_then(|f| f.set_len(o.length as u64)).ok()?;
+            }
+            Some(o)
+        });
+        let kept = match opened {
+            Some(o) => Kept {
+                cache: Some(o.cache),
+                session: Some(Arc::new(o.session)),
+            },
+            None => Kept {
+                cache: new,
+                session: None,
+            },
+        };
+        let session = kept.session.clone();
+        self.keep_vault(era, kept);
+        Ok(session)
+    }
+
+    /// Keeps these, unless the device was locked since `era`.
+    fn keep_vault(&self, era: &Era, new: Kept) {
+        let mut kept = self.kept.lock().expect("kept");
+        if self.era().number == era.number {
+            *kept = new;
+        }
+    }
+
+    /// Writes what this session verified for the next unlock. Without it
+    /// that one only takes longer, so a failure is no problem of the change.
+    /// The caller holds its turn; a lock meanwhile does not wait for this.
+    fn keep_session(&self, era: &Era, s: &Session) {
+        let Some(mut c) = std::mem::take(&mut *self.kept.lock().expect("kept")).cache else {
+            return;
+        };
+        let path = self.paths.vault_cache();
+        let done = match c.write(s) {
+            Write::Nothing => Ok(()),
+            Write::Whole(bytes) => write_private(&path, &bytes),
+            Write::More(bytes) => std::fs::OpenOptions::new()
+                .append(true)
+                .open(&path)
+                .and_then(|mut f| std::io::Write::write_all(&mut f, &bytes))
+                .map_err(|e| e.to_string()),
+        };
+        if let Err(e) = done {
+            eprintln!("the next unlock reads the whole vault again: {e}");
+            let _ = std::fs::remove_file(&path);
+            return;
+        }
+        let kept = Kept {
+            cache: Some(c),
+            session: None,
+        };
+        self.keep_vault(era, kept);
     }
 
     /// Saves the device state in the middle of a change: new keys of the
@@ -272,6 +369,8 @@ impl Daemon {
     /// Makes a session the present one and saves its head, unless the device
     /// was locked since `era`.
     fn install(&self, era: &Era, s: Session) -> Result<Arc<Session>, String> {
+        // Before the head is saved, so that the cache never ends before it.
+        self.keep_session(era, &s);
         let mut session = self.session.lock().expect("session");
         if self.era().number != era.number {
             return Err(LOCKED.into());
@@ -310,6 +409,7 @@ impl Daemon {
             *era = Era::new(era.number + 1, self.line());
         }
         *self.session.lock().expect("session") = None;
+        *self.kept.lock().expect("kept") = Kept::default();
         *self.keys.lock().expect("keys") = None;
         *self.search.lock().expect("search") = None;
         *self.views.lock().expect("views") = Default::default();

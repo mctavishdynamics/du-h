@@ -65,4 +65,4 @@ canceled: By the person.
 
 ## Interface
 
-- One import at a time, apart from the list of jobs. [DaemonIpc](../protocol/DaemonIpc.md#daemon-ipc) has the operations to start or only check, to ask for its state, to pause, resume and cancel. All answer with the state, what the old vault holds, the versions and bytes that are done of all, the speed, and the problems in pages.
+- One import at a time, apart from the list of jobs. [DaemonIpc](../protocol/DaemonIpc.md#daemon-ipc) has the operations to start or only check, to ask for its state, to pause, resume and cancel. All answer with the state, what the old vault holds, the versions and bytes that are done of all, the speed, and the problems in pages. They name the places of the storage, and never their credentials.

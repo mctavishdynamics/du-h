@@ -23,11 +23,11 @@ How a legitimate recovery of the service, a lost tail of history or a fork conti
 
 ## Fork
 
-The owner resolves a fork with a continuation on the branch it keeps, naming the abandoned branch head. Readers then follow the continued branch and report the abandoned one.
+The owner resolves a fork with a continuation on the branch it keeps, naming the abandoned branch head. The choice shows for each end when and by which device it was written and the names in it. Readers then follow the continued branch and report the abandoned one.
 
 ## Repair
 
-- A device that may only contribute can sign a revision that no reader can apply, and the service cannot see that. Every client then shows the vault before that revision, takes no change, and says as a security warning which device signed which revision.
+- A device that may only contribute can sign a revision that no reader can apply, and the service cannot see that. Every client then shows the vault before that revision, takes no change, and says as a security warning which device signed which revision. The files stay readable, and the way to the repair and back is open.
 - An owner device offers a repair: a continuation on the last good revision that abandons everything after it. The device that signed the revision is removed in the same revision, with new keys, unless it is the owner device itself.
 - The service accepts a continuation of an owner device on an earlier revision when it abandons the head that the service has. It keeps the abandoned revisions and their objects.
 

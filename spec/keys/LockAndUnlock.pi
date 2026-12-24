@@ -23,6 +23,11 @@ export anchor LockAndUnlock:
             Lock is on.
         - The file is written only when something in it changed. Reading the
             vault or asking for the status never writes it.
+        - Beside it the device keeps the part of the vault that it verified,
+            sealed with a key that comes from its own signing key, as
+            HistoryVerification states. It holds names, and no content and no
+            keys. Nobody opens it without the device keys, and without it only
+            the next unlock takes longer.
         - The platform keystore can unlock instead of the person. On Linux this
             is the Secret Service of the desktop session. It holds a random key,
             and a second file holds the key of the first file sealed for that
@@ -53,6 +58,13 @@ export anchor LockAndUnlock:
             encrypted for the device, so that a service that shows an older
             history after a reload is a rollback. The same record holds the keys
             that the device received since the state was sealed.
+        - A page says that a change is saved, or an upload complete, only after
+            the browser kept the head that holds it. Of two tabs, the one with
+            the older head never replaces the later one. When the browser cannot
+            keep it, the page says so.
+        - While a page holds the only copy of keys, such as those of a vault
+            that is being made or of a device that was approved a moment ago,
+            closing its tab asks first.
         - The unlock passphrase never leaves the browser and is not the account
             password. A forgotten unlock passphrase means pairing that browser
             again.

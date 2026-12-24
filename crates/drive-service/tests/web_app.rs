@@ -57,6 +57,35 @@ fn the_browser_client_works_end_to_end() {
     assert_eq!(r.header("content-type"), Some("application/manifest+json"));
     let manifest: serde_json::Value = serde_json::from_str(&r.into_string().unwrap()).unwrap();
     assert_eq!(manifest["display"], "standalone");
+    // What Chromium asks of an app that can be installed: a name, a start
+    // page in the scope of the app, plain icons of 192 and 512 pixels, and
+    // no other app that it prefers. The policy of the page lets it read the
+    // manifest, and the page links it.
+    for name in ["name", "short_name"] {
+        assert!(!manifest[name].as_str().unwrap().is_empty());
+    }
+    let place = |k: &str| manifest[k].as_str().unwrap();
+    assert!(place("start_url").starts_with(place("scope")));
+    assert_eq!(head(place("start_url")).0, "no-cache");
+    assert!(manifest["prefer_related_applications"].as_bool() != Some(true));
+    let has = |sizes: &str, purpose: &str| {
+        manifest["icons"].as_array().unwrap().iter().any(|i| {
+            i["type"] == "image/png"
+                && i["sizes"] == sizes
+                && i["purpose"].as_str().unwrap_or("any") == purpose
+        })
+    };
+    assert!(has("192x192", "any") && has("512x512", "any") && has("512x512", "maskable"));
+    let page = ureq::get(&w.service.url).call().unwrap();
+    let policy = page.header("content-security-policy").unwrap().to_string();
+    assert!(policy.contains("manifest-src 'self'"), "{policy}");
+    let html = page.into_string().unwrap();
+    for link in [
+        r#"rel="manifest" href="/manifest.webmanifest""#,
+        r#"rel="apple-touch-icon" href="/apple-touch-icon.png""#,
+    ] {
+        assert!(html.contains(link), "{link}");
+    }
     for icon in manifest["icons"].as_array().unwrap() {
         let of = |k: &str| icon[k].as_str().unwrap();
         let r = ureq::get(&format!("{}{}", w.service.url, of("src")))
@@ -68,6 +97,10 @@ fn the_browser_client_works_end_to_end() {
             std::io::Read::read_to_end(&mut r.into_reader(), &mut png).unwrap();
             let side = u32::from_be_bytes(png[16..20].try_into().unwrap());
             assert_eq!(of("sizes"), format!("{side}x{side}"));
+            // A phone cuts this one to its own form: nothing shows through.
+            if icon["purpose"] == "maskable" {
+                assert_eq!(png[25], 2, "the icon has no transparency");
+            }
         }
     }
     assert_eq!(head("/assets/gone.js").0, "no-cache");

@@ -64,6 +64,7 @@ fn a_change_that_is_not_in_the_recovery_storage_is_pending() {
     assert_eq!(s.head(), before, "nothing is shown as saved");
     let e = s.mkdir("/two").unwrap_err();
     assert!(is_pending(&e), "{e}");
+    assert!(e.message.contains("this one was not made"), "{e}");
     assert_eq!(revisions(), had + 1);
 
     start_exporter(&w);

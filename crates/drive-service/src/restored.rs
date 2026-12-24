@@ -235,7 +235,7 @@ async fn follow(state: &AppState, index: &VaultIndex, found: &mut Found) -> Res<
     if found.revisions.is_empty() {
         return Ok(Next::default());
     }
-    let mut all: HashMap<Digest, OpenedRevision> = HashMap::new();
+    let mut all = HashMap::new();
     let kept: Vec<(Vec<u8>, bool)> = sqlx::query_as(
         "SELECT bytes, true FROM revisions WHERE vault_id = $1 \
          UNION ALL SELECT bytes, false FROM abandoned_revisions WHERE vault_id = $1",
@@ -250,10 +250,10 @@ async fn follow(state: &AppState, index: &VaultIndex, found: &mut Found) -> Res<
         if is_accepted {
             accepted.insert(opened.digest);
         }
-        all.insert(opened.digest, opened);
+        all.insert(opened.digest, opened.into());
     }
     for (digest, (opened, _, _)) in &found.revisions {
-        all.insert(*digest, opened.clone());
+        all.insert(*digest, opened.clone().into());
     }
     let history = loop {
         let h = verify(
@@ -335,7 +335,7 @@ async fn follow(state: &AppState, index: &VaultIndex, found: &mut Found) -> Res<
 /// branch leaves them.
 fn given_up(
     history: &History,
-    all: &HashMap<Digest, OpenedRevision>,
+    all: &drive_archive::history::Revisions,
     found: &Found,
 ) -> Vec<(u64, Digest)> {
     let mut used = BTreeSet::new();
@@ -384,10 +384,10 @@ pub(crate) async fn counts(state: &AppState, vault: Id, new: &OpenedRevision) ->
     .fetch_all(&state.db)
     .await
     .map_err(e)?;
-    let mut all = HashMap::from([(new.digest, new.clone())]);
+    let mut all = HashMap::from([(new.digest, new.clone().into())]);
     for bytes in known {
         let opened = Revision::open(&bytes).map_err(|x| x.message)?;
-        all.insert(opened.digest, opened);
+        all.insert(opened.digest, opened.into());
     }
     let h = verify(
         &index.bootstrap,

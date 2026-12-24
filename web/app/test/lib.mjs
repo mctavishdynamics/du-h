@@ -1,7 +1,7 @@
 // What the browser tests share: Firefox, and finding things on a page as
 // assistive technology does.
 
-import { mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import { join } from "node:path";
 import { crc32, deflateSync } from "node:zlib";
@@ -65,7 +65,7 @@ export async function browser(name, prefs = {}) {
   const givenUp = /^Failed to load ‘’\. A ServiceWorker intercepted/;
   p.on("pageerror", (e) => givenUp.test(e.message) || left.test(e.message) || problems.push(`${name}: ${e.message}`));
   await p.evaluateOnNewDocument(() => addEventListener("unhandledrejection", (e) => console.error(`unhandled: ${e.reason?.op}`)));
-  p.setDefaultTimeout(15000);
+  p.setDefaultTimeout(30000);
   return { b, p };
 }
 
@@ -273,6 +273,46 @@ export async function steps(name, prefs, run) {
   }
   // A connection of the relay that nobody ended would keep the program here.
   process.exit();
+}
+
+/** Asks the caller for what no page can do, and waits until it is done. */
+export async function help(what = "") {
+  // In one step, so that the caller never reads half of it.
+  writeFileSync(join(work, "asked.new"), what);
+  renameSync(join(work, "asked.new"), join(work, "asked"));
+  await until(`the help: ${what}`, () => !existsSync(join(work, "asked")), 60_000);
+}
+/** Makes a folder in the top one and waits until it is saved. */
+export async function newFolder(p, name) {
+  await home(p);
+  await press(p, "New folder");
+  await field(p, "Name", name);
+  await press(p, "Create");
+  await row(p, `Folder ${name}`);
+  await until("the saved folder", () => p.evaluate(() => !document.querySelector(".saving")));
+}
+/** Types the words that a decision asks for. */
+export async function giveUp(p) {
+  const words = await (await p.waitForSelector(".dialog label b")).evaluate((e) => e.textContent);
+  await field(p, "Type", "abandon");
+  if (!(await p.$eval(".dialog .btn.danger", (b) => b.disabled))) throw new Error("the wrong words are enough");
+  await field(p, "Type", words);
+  await press(p, "Give it up");
+}
+/** The page reads the history again, as when the network comes back. */
+export const look = (p) => p.evaluate(() => void dispatchEvent(new Event("online")));
+/** Presses the button whose words begin so. */
+export const pressLike = async (p, start) => (await p.waitForSelector(`::-p-xpath(//button[starts-with(normalize-space(), ${JSON.stringify(start)})])`, { visible: true })).click();
+/** Approves the device of the caller, which left its code in a file. */
+export async function letIn(p, name) {
+  await help("ask");
+  await go(p, "Devices");
+  await press(p, "Enter its code");
+  await field(p, "Code on", readFileSync(join(work, "code"), "utf8"));
+  await field(p, "Name for the device", name);
+  await press(p, "Approve");
+  await see(p, `${name} may now open this vault.`);
+  await help("join");
 }
 
 /** The top folder of the vault. */

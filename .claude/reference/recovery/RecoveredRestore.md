@@ -19,6 +19,7 @@ How the desktop daemon restores a vault from its kit and its storage into a fold
 
 - A look comes first and writes nothing. It says what is there, how many files and bytes a restore would write, how much space is free at the destination, and what the reader found out.
 - It names each file whose manifest does not open, or of which an object is in no source. For that it lists the objects and does not read them: damage inside of an object shows in the restore, and the answer says so.
+- Until the restore begins, the look can be made again with a branch, a destination, or another choice about earlier versions and the trash.
 
 ## Interruption
 
@@ -47,4 +48,4 @@ canceled: By the person.
 
 ## Interface
 
-- One restore at a time. [DaemonIpc](../protocol/DaemonIpc.md#daemon-ipc) has the operations to look or start, to ask for the state, to pause, resume and cancel. The answer has the files and bytes that are done of all, the speed, the outcome with its reasons, and what was not restored, in pages.
+- One restore at a time. [DaemonIpc](../protocol/DaemonIpc.md#daemon-ipc) has the operations to look or start, to ask for the state, to pause, resume and cancel. The answer has the files and bytes that are done of all, the speed, the outcome with its reasons, and what was not restored, in pages. It names the places of the storage, and never their credentials, so that a client can ask for those again.

@@ -8,11 +8,14 @@
 
 use std::sync::Arc;
 
+use drive_archive::kit::{Kit, KitFile};
 use drive_archive::source::{LocalDir, Source};
 use drive_client::access::check_root;
 use drive_protocol as wire;
 use drive_recover::s3::{Addressing, S3Options, S3Source, StaticKeys};
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use zeroize::Zeroizing;
 
 use crate::daemon::Daemon;
 use crate::keystore::{AccessCheck, AccessPath};
@@ -65,6 +68,69 @@ pub fn open_source_for(
             LocalDir::open(&path.source).map_err(|e| e.message)?,
         ))
     }
+}
+
+/// What the reading process is told, through its input alone.
+#[derive(Serialize, Deserialize)]
+struct Alone {
+    path: AccessPath,
+    kit: String,
+    probe: Vec<u8>,
+}
+
+/// Runs the reader core in a process that has no keystore, no session and no
+/// address of the service.
+fn read_alone(path: &AccessPath, kit: &str, probe: &[u8]) -> Result<(), String> {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    let request = Zeroizing::new(
+        serde_json::to_vec(&Alone {
+            path: path.clone(),
+            kit: kit.into(),
+            probe: probe.into(),
+        })
+        .expect("JSON of a request"),
+    );
+    // The file of this program can have been replaced by an update.
+    let mut child = Command::new("/proc/self/exe");
+    child.arg("read-root").env_clear();
+    // Only for a root that takes its credentials from the usual files.
+    for (k, v) in std::env::vars_os() {
+        let name = k.to_string_lossy();
+        if name == "HOME" || name == "PATH" || name.starts_with("AWS_") {
+            child.env(k, v);
+        }
+    }
+    let mut child = child
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("the reader did not start: {e}"))?;
+    let sent = child.stdin.take().expect("a pipe").write_all(&request);
+    let out = child.wait_with_output().map_err(|e| e.to_string())?;
+    if out.status.success() {
+        return sent.map_err(|e| e.to_string());
+    }
+    let why = String::from_utf8_lossy(&out.stderr);
+    Err(why.lines().last().unwrap_or("the reader ended").to_string())
+}
+
+/// The other side of [`read_alone`]: reads the request from the input.
+pub fn read_root() -> Result<(), String> {
+    use std::io::Read;
+    let mut request = Zeroizing::new(Vec::new());
+    std::io::stdin()
+        .read_to_end(&mut request)
+        .map_err(|e| e.to_string())?;
+    let r: Alone = serde_json::from_slice(&request).map_err(|e| e.to_string())?;
+    let kit = match Kit::parse(&r.kit).map_err(|e| e.message)? {
+        KitFile::Open(k) => k,
+        KitFile::Protected(_) => return Err("the kit is protected".into()),
+    };
+    let source = open_source(&r.path)?;
+    let path = drive_client::Session::probe_path();
+    drive_client::recovery::round_trip(kit, vec![source], &path, &r.probe).map_err(|e| e.message)
 }
 
 /// The service's target that a root copies: named, or found by location.
@@ -169,6 +235,27 @@ impl Daemon {
             results.push(v);
         }
         Ok(json!({ "checks": results }))
+    }
+
+    /// Lets another process read each root that has a read path here, with
+    /// nothing but the kit. False when there is none. An error names the root
+    /// that does not restore the probe.
+    pub(crate) fn read_roots(&self, kit: &str, probe: &[u8]) -> Result<bool, String> {
+        let paths = self.read_keys(|k| Ok(k.contents.access_paths.clone()))?;
+        for (name, path) in &paths {
+            let mut attempt = 0;
+            while let Err(why) = read_alone(path, kit, probe) {
+                // A copy gets the newest records a moment later.
+                attempt += 1;
+                if attempt == 5 {
+                    return Err(format!(
+                        "the kit opens this vault through the service, but not the storage at {name}: {why}"
+                    ));
+                }
+                std::thread::sleep(std::time::Duration::from_secs(1));
+            }
+        }
+        Ok(!paths.is_empty())
     }
 
     fn check_one(&self, path: &AccessPath, now: u64) -> Result<AccessCheck, String> {

@@ -524,6 +524,7 @@ fn after(archive: &Archive, c: &Choice, fork: u64) -> Vec<Value> {
                 .map(|n| String::from_utf8_lossy(n).into_owned())
                 .collect();
             json!({ "revision": n.number, "device": r.signer_device.hex(),
+                    "label": label(c, r.signer_device),
                     "createdAt": r.created_at, "names": names })
         })
         .collect()

@@ -25,7 +25,7 @@ The client has no enrolled vault, or the owner adds one.
 - Independent access: for the deployment profiles of [DeploymentProfiles](../deployment/DeploymentProfiles.md#deployment-profiles) that have one, the owner gives the read path and the client runs the first check; otherwise the client explains the weaker guarantee and asks for confirmation.
 - The owner chooses the lock policy.
 - A browser that joins says how it wants to: kept in this browser, kept and asking to own the vault too, or only until the tab closes.
-- Somebody who has only the kit finds a page for that in the setup and where the passphrase is forgotten. It checks the chosen kit in the browser, names its vault and shows the exact command of the recovery reader and its download. It sends nothing of the kit.
+- Somebody who has only the kit finds a page for that in the setup and where the passphrase is forgotten. It checks the chosen kit in the browser, names its vault and shows the exact command of the recovery reader and its download. It sends nothing of the kit. On the desktop that page restores the files itself or brings the vault into a new one, before any sign-in, as [SettingsView](./SettingsView.md#settings-view) describes.
 
 ## Behaviour
 

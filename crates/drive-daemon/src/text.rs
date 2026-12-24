@@ -71,6 +71,73 @@ fn bytes(v: &Value) -> String {
     v.as_u64().map_or("-".into(), size)
 }
 
+/// The space, the places and the backup of the database, as the service
+/// states them now.
+fn storage(v: &Value) -> String {
+    let u = &v["usage"];
+    let n = |k: &str| u[k].as_u64().unwrap_or(0);
+    let mut out = if u.is_object() {
+        let (used, held, all) = (n("usedBytes"), n("reservedBytes"), n("quotaBytes"));
+        format!(
+            "{} of {} used, {} free{}\n",
+            size(used),
+            size(all),
+            size(all.saturating_sub(used + held)),
+            if held > 0 {
+                format!(", {} held for open uploads", size(held))
+            } else {
+                String::new()
+            }
+        )
+    } else {
+        "The service does not say how much space is used.\n".into()
+    };
+    out += &list(
+        &v["targets"],
+        "The service names no storage.",
+        &[
+            "STORAGE",
+            "ROLE",
+            "BEHIND",
+            "CHECKED BY A DEVICE",
+            "PROBLEM",
+        ],
+        |t| {
+            vec![
+                cell(&t["targetId"]),
+                cell(&t["role"]),
+                match t["lag"].as_u64() {
+                    Some(0) => "no".into(),
+                    lag => format!("{} revisions", lag.unwrap_or(0)),
+                },
+                if t["provisional"] == true {
+                    "no"
+                } else {
+                    "yes"
+                }
+                .into(),
+                cell(&t["lastError"]),
+            ]
+        },
+    );
+    let b = &v["databaseBackup"];
+    let tested = match b["testedAt"].as_u64() {
+        Some(t) => format!("last restore test {}", time(t)),
+        None => "never tested by a restore".into(),
+    };
+    out += "Database backup: ";
+    out += &match b["state"].as_str() {
+        Some("good") => format!("good on {}, {tested}", when(&b["at"])),
+        Some("late") => format!("nothing new since {}, {tested}", when(&b["at"])),
+        Some("off") => "off".into(),
+        _ => "not known; the service heard of none".into(),
+    };
+    if b["testProblem"].is_string() {
+        out += &format!("\nThe restore test failed: {}", cell(&b["testProblem"]));
+    }
+    out + "\nWithout it no file is lost, but a repair of the service takes longer.\n"
+}
+
 /// Columns of equal width; the last one is as long as it is.
 fn table(head: &[&str], rows: Vec<Vec<String>>) -> String {
     let mut all = vec![head.iter().map(|h| h.to_string()).collect::<Vec<_>>()];
@@ -393,6 +460,7 @@ fn rule(r: &Value) -> String {
 pub fn answer(op: &str, v: &Value) -> String {
     match op {
         "status" => status(v),
+        "coverage" => storage(v),
         "ls" => {
             away(v)
                 + &list(
@@ -1170,6 +1238,38 @@ mod tests {
         assert_eq!(time(0), "1970-01-01 00:00 UTC");
         assert_eq!(time(951_782_400), "2000-02-29 00:00 UTC");
         assert_eq!(time(1_798_761_599), "2026-12-31 23:59 UTC");
+    }
+
+    #[test]
+    fn the_space_and_the_backup() {
+        let mut v = json!({"head": 9, "targets": [{"targetId": "main", "role": "primary", "lag": 0,
+                "provisional": true, "lastError": null},
+                {"targetId": "second", "role": "replica", "lag": 3, "provisional": false, "lastError": BAD}],
+            "usage": {"usedBytes": 1400, "reservedBytes": 100, "quotaBytes": 9000},
+            "databaseBackup": {"state": "off", "at": null, "testedAt": null, "testProblem": null}});
+        let said = answer("coverage", &v);
+        assert!(
+            said.starts_with("1.4 kB of 9.0 kB used, 7.5 kB free, 100 B held"),
+            "{said}"
+        );
+        assert!(
+            said.contains("3 revisions") && said.contains(SAFE),
+            "{said}"
+        );
+        assert!(said.contains("Database backup: off\n"), "{said}");
+        v["databaseBackup"] = json!({"state": "good", "at": 951_782_400, "testedAt": 951_782_400, "testProblem": "no space"});
+        let said = answer("coverage", &v);
+        assert!(
+            said.contains("good on 2000-02-29 00:00 UTC, last restore test 2000"),
+            "{said}"
+        );
+        assert!(said.contains("The restore test failed: no space"), "{said}");
+        // The answer of an older service has neither.
+        let said = answer("coverage", &json!({"targets": []}));
+        assert!(
+            said.contains("does not say how much") && said.contains("not known"),
+            "{said}"
+        );
     }
 
     /// A name from another device that clears the screen and turns the text.

@@ -15,7 +15,9 @@
   "area": "keys"
  },
  "F1-04": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "web: owners.mjs approves a second owner after the code and a choice, one line per device; window: unit test of the approve-owner box and Make this one an owner; command line: drive become-owner, approve asks before it gives owner rights",
+  "commit": "649a7c4",
   "area": "web"
  },
  "F1-05": {
@@ -30,7 +32,9 @@
   "area": "keys"
  },
  "F1-07": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "web: kit.mjs replaces a lost kit, owners.mjs names and forgets a kit that another owner overtook; window: kit.rs with its replaced state; command line: daemon.rs runs drive recovery-key begin and finish",
+  "commit": "649a7c4",
   "area": "web"
  },
  "F1-08": {
@@ -90,7 +94,9 @@
   "area": "daemon"
  },
  "F1-18": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "web: Storage page and the refusal before sending (kit.mjs with a small quota); window: unit test the_space_and_the_backup_show; command line: drive storage, a command of its own because status answers without the service (command_line.rs, text.rs)",
+  "commit": "2052aea",
   "area": "web"
  },
  "F1-19": {
@@ -125,7 +131,9 @@
   "area": "readers"
  },
  "F1-25": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "kit.mjs reaches the kit page from setup and from unlock and finds the reader; no text of the web app or the window says that a kit opens a vault",
+  "commit": "d5533a1",
   "area": "web"
  },
  "F1-26": {
@@ -188,7 +196,9 @@
   "area": "web"
  },
  "F1-37": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "web_app.rs checks name, start page, scope, display, icons of 192 and 512 and an opaque maskable one, their types and sizes, the links and the content policy; no Chromium was run",
+  "commit": "2052aea",
   "area": "web"
  },
  "F1-38": {
@@ -212,7 +222,9 @@
   "area": "ops"
  },
  "F1-42": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "web/module-check.mjs on the shipped module; calls.rs; make-fixtures.sh gave 105 cases that the browser reader passes; by itself it took the module from 3,578,941 to 3,511,567 bytes, but the kept vault of the same commit brings it to 3,605,695",
+  "commit": "95cb8b0",
   "area": "keys"
  },
  "F1-43": {
@@ -229,7 +241,9 @@
   "area": "ops"
  },
  "F1-46": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "web: Storage page; window: unit test the_space_and_the_backup_show; command line: drive storage says good, late, off or not known (unit test the_space_and_the_backup)",
+  "commit": "2052aea",
   "area": "web"
  },
  "F1-47": {
@@ -679,11 +693,15 @@
   "area": "readers"
  },
  "F4-12": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "crates/drive-service/tests/unlock.rs: a changed byte and a higher format version through the daemon and the browser module",
+  "commit": "e9a764b",
   "area": "keys"
  },
  "F4-13": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "crates/drive-service/tests/pairing.rs (an older app is refused both ways, old rows have version 1), known answers from Python in drive-client, web/module-check.mjs compares the wasm build with Node",
+  "commit": "95cb8b0",
   "area": "keys"
  },
  "F4-14": {
@@ -719,11 +737,15 @@
   "area": "readers"
  },
  "F4-20": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "crates/drive-client/tests/cache.rs (10,000 revisions, under a tenth, no record asked again, changed and older caches discarded), tests/unlock.rs with the daemon",
+  "commit": "e9a764b",
   "area": "keys"
  },
  "F4-21": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "crates/drive-client/tests/steps.rs; 200 uploads at 5,000 revisions with the real daemon: 69.2 s before, 4.0 s after; peak memory 759 MB before, 273 MB after",
+  "commit": "e9a764b",
   "area": "keys"
  },
  "F4-22": {
@@ -767,7 +789,9 @@
   "area": "keys"
  },
  "F4-29": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "crates/drive-client/tests/history.rs a_reload_copies_no_private_key (five keys at the same address after a reload, a state with plain strings opens)",
+  "commit": "95cb8b0",
   "area": "keys"
  },
  "F4-30": {
@@ -775,7 +799,9 @@
   "area": "keys"
  },
  "F4-31": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "crates/drive-service/tests/unlock.rs a_history_that_is_kept_back_for_a_day_is_a_warning (moved clock, failing history, cleared by a refresh)",
+  "commit": "95cb8b0",
   "area": "keys"
  },
  "F5-01": {
@@ -1585,7 +1611,9 @@
   "area": "web"
  },
  "F7-46": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "accepted answer: in this format a device cannot revoke itself; the dialog and the page afterwards name the device to remove on an owner device (owners.mjs)",
+  "commit": "649a7c4",
   "area": "web"
  },
  "F7-47": {

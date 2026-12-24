@@ -8,7 +8,7 @@ How a new device joins a vault: it generates its own keys, and an existing owner
 
 - The new device signs in to the account and generates its device identity of [KeyRoles](./KeyRoles.md#key-roles) locally.
 - It posts a pairing request with its public keys, its platform and the scope and capabilities it asks for. The service returns a request identifier.
-- Both devices compute the pairing fingerprint from the device public keys, the request identifier and the vault trust anchor, and show it as 20 base32 characters in groups of five.
+- Both devices compute the pairing fingerprint from the device public keys, the request identifier and the vault trust anchor with scrypt at N 32768, r 8 and p 1, and show it as 20 base32 characters in groups of five. The request names the version of this computation, which is 2.
 - On an owner device the owner types the fingerprint that the new device shows. Approval is possible only when it matches the fingerprint the owner device computed. The owner then gives the device a recognisable label, chooses the scope and capabilities, and approves.
 - The owner device signs a grant of [Grants](./Grants.md#grants), wraps only the required scope access keys for the new device, and publishes the grant in a catalog revision.
 - The owner can choose that the device becomes an owner device, when the request asked for it, after a confirmation of its own. The grant then holds manage and every other capability, and the envelope holds the owner signing key too.
@@ -19,6 +19,7 @@ How a new device joins a vault: it generates its own keys, and an existing owner
 ```
 requestLifetimeMinutes: 10
 fingerprintCharacters: 20
+fingerprintVersion: 2
 ```
 
 ## Rules
@@ -27,6 +28,9 @@ fingerprintCharacters: 20
 - An enrolled device can ask to become an owner device. It posts a request with the keys that it has, and the owner types its fingerprint as for a new device.
 - A device gets the owner signing key only by that choice, which is never the default. A request that did not ask for it cannot be approved with it, and the new device uses the key only when it is the owner key of the verified history.
 - The envelope holds the scope access keys of every epoch, because the new device reads the whole retained history.
+- A hostile service can choose keys on both sides, so what it needs is two inputs with the same fingerprint and not one that matches a given one. That takes about 2^50 tries, and scrypt makes each try fill 32 MiB of memory. Version 1 was a fast hash, with which the same number of tries was within reach of a large attacker.
+- An owner device approves only a request with the present version of the fingerprint. It marks another one in the list and says on which device the app needs an update, whatever code is typed. A service that names a false version gains nothing by it. An owner device from before the versions computes the first fingerprint and says that the codes did not match. A new device stops when the service is too old to relay the version, and says that the service needs the update first.
+- An owner device also counts the lifetime by its own clock, from the moment it first saw the request. So a service cannot stretch the time in which it searches.
 - A pairing request expires after its lifetime and is consumed by one approval or one rejection. A second approval of the same request fails.
 - A new device that gives up withdraws its request and forgets its keys. A lost connection does not end the waiting before the request expires.
 - The owner device publishes no grant for a request that already ended. When the request ends after the grant was published and before the service took the approval, the owner device revokes the grant again and says that the request ended.

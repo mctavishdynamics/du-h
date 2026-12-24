@@ -1,0 +1,7 @@
+fixed F4-21 e9a764b crates/drive-client/tests/steps.rs; 200 uploads at 5,000 revisions with the real daemon: 69.2 s before, 4.0 s after; peak memory 759 MB before, 273 MB after
+fixed F4-20 e9a764b crates/drive-client/tests/cache.rs (10,000 revisions, under a tenth, no record asked again, changed and older caches discarded), tests/unlock.rs with the daemon
+fixed F4-12 e9a764b crates/drive-service/tests/unlock.rs: a changed byte and a higher format version through the daemon and the browser module
+fixed F4-13 95cb8b0 crates/drive-service/tests/pairing.rs (an older app is refused both ways, old rows have version 1), known answers from Python in drive-client, web/module-check.mjs compares the wasm build with Node
+fixed F4-29 95cb8b0 crates/drive-client/tests/history.rs a_reload_copies_no_private_key (five keys at the same address after a reload, a state with plain strings opens)
+fixed F4-31 95cb8b0 crates/drive-service/tests/unlock.rs a_history_that_is_kept_back_for_a_day_is_a_warning (moved clock, failing history, cleared by a refresh)
+fixed F1-42 95cb8b0 web/module-check.mjs on the shipped module; calls.rs; make-fixtures.sh gave 105 cases that the browser reader passes; by itself it took the module from 3,578,941 to 3,511,567 bytes, but the kept vault of the same commit brings it to 3,605,695

@@ -32,7 +32,8 @@ An unlocked vault is open.
 - While search results show, nothing can be added, and the results say
 - so: they are not one folder.
 - An action reaches only selected items that are in view. Another query or folder clears the selection.
-- A moved item goes back with Undo in the message when all came from one folder.
+- A moved item goes back with Undo in the message when all came from one folder. Ctrl+Z does the same while the message shows.
+- The menu key and Shift+F10 open the menu of the row that the keyboard is on.
 - The folders of a drop are made in one signed revision.
 - A file on its way shows in its folder from the start, dimmed, with its state or reason and how much has arrived. It cannot be selected.
 - A folder, or more than one item, downloads as one ZIP file without compression, with its empty folders and times. Every file is compared with its whole-file digest while the archive is sent, and one that differs breaks the download off.

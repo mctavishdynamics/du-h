@@ -57,6 +57,7 @@ body {
   font-feature-settings: "tnum";
   -webkit-font-smoothing: antialiased;
 }
+h1:focus { outline: none; }
 h1 { font-size: 1.54rem; font-weight: 600; margin: 0; letter-spacing: -0.015em; text-wrap: balance; }
 h2 { font-size: 1.154rem; font-weight: 600; margin: 0; }
 .bar h1 { font-size: 1.154rem; margin: 0; letter-spacing: 0; }
@@ -387,7 +388,8 @@ a:not(.btn) { color: var(--accent); }
 }
 @media (max-width: 760px) {
   .frame { grid-template-columns: minmax(0, 1fr); }
-  .sidebar { position: fixed; inset: 0 auto 0 0; width: 260px; z-index: 12; display: none; box-shadow: var(--shadow); }
+  /* Above a message: the last entries of the menu lie where messages show. */
+  .sidebar { position: fixed; inset: 0 auto 0 0; width: 260px; z-index: 41; display: none; box-shadow: var(--shadow); }
   .sidebar.open { display: flex; }
   .menubtn { display: inline-flex; }
   .shade { display: block; position: fixed; inset: 0; z-index: 11; background: rgb(0 0 0 / 38%); }

@@ -5,6 +5,8 @@
 //
 //   node web/browser-fixtures.mjs <fixtures-dir> [path/to/drive_web.wasm]
 //
+// The module is built with the feature `fixtures`; see make-fixtures.sh.
+//
 // Run it after drive-fixtures, which writes manifest.json anew.
 
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -19,7 +21,7 @@ if (!fixtures) {
   process.exit(2);
 }
 const wasmPath =
-  process.argv[3] ?? join(here, "../target/wasm/wasm32-unknown-unknown/release/drive_web.wasm");
+  process.argv[3] ?? join(here, "../target/wasm-fixtures/wasm32-unknown-unknown/release/drive_web.wasm");
 const drive = await load(readFileSync(wasmPath));
 const { call } = drive;
 

@@ -679,7 +679,7 @@ impl Daemon {
             let start = s.resolve(path).map_err(|e| e.message)?;
             let c = &s.catalog;
             let mut wanted = Vec::new();
-            let mut open = vec![&c.nodes[&start]];
+            let mut open = vec![&*c.nodes[&start]];
             while let Some(n) = open.pop() {
                 if n.trashed.is_some() || n.purged || n.is_system() {
                     continue;

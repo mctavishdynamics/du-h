@@ -34,6 +34,14 @@ export function when(ms: number | undefined): string {
   return ms ? `${time(ms)} (${ago(ms)})` : "never";
 }
 
+/** When a version was written. One that came from an old vault has its time
+ *  there, and says so. */
+export function written(v: { at: number; revision: number; device: string; imported?: { at: number; revision: number } }): { at: string; from: string } {
+  return v.imported
+    ? { at: when(v.imported.at * 1000), from: `Imported by ${v.device} ${time(v.at * 1000)}, revision ${v.imported.revision} of the old vault` }
+    : { at: when(v.at * 1000), from: `Revision ${v.revision} from ${v.device}` };
+}
+
 export function left(seconds: number): string {
   if (!isFinite(seconds) || seconds <= 0) return "";
   if (seconds < 90) return `${Math.ceil(seconds)} s left`;

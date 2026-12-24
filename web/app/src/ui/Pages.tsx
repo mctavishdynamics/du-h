@@ -9,10 +9,11 @@ import { Recovery } from "./Recovery";
 import { FolderPicker } from "./Files";
 import { Dialog, FileButton, FilesButton, Icon, IconButton, Loaded, Secret, Setting, Skeleton, Standing, State, type Mark } from "./parts";
 import {
-  active, attempt, cachedPreviews, change, clearFinished, clearPreviews, close, decide, prepareKeys, resolve, temporary, core, coverage, asks, coverageError, dismiss, epoch, forget, forgetDevice, forgotten, interrupted, jobs,
+  active, attempt, cachedPreviews, change, clearFinished, clearPreviews, close, decide, prepareKeys, resolve, serviceBuild, temporary, core, coverage, asks, coverageError, dismiss, epoch, forget, forgetDevice, forgotten, interrupted, jobs,
   keepDevice, kitKept, limit, limitUploads, loadAsks, loadCoverage, lockAfter, lockAfterMinutes, go, offline, openFolder, persistent, resumeSaved, say, setEpoch, setPhase, signOut, vault,
   type Ask, type Head, type Interrupted, type DatabaseBackup, type Target,
 } from "./store";
+import { LimitSetting, LimitWaits, type Limit } from "./Limit";
 import { left, plain, plural, size, when } from "./format";
 
 function Page(p: ParentProps<{ title: string; onMenu: () => void; actions?: any }>) {
@@ -112,6 +113,7 @@ function InterruptedList() {
   const [more, setMore] = createSignal(1);
   const by = (u: Interrupted) => [...u.path, u.name ?? ""].join("/");
   const list = createMemo(() => [...interrupted()].sort((a, b) => by(a).localeCompare(by(b), undefined, { numeric: true })));
+  const known = () => list().filter((u) => !u.unreadable);
   const resume = (files: File[], of?: Interrupted) => {
     const unknown = resumeSaved(files, of ? [of] : undefined);
     if (!unknown) return;
@@ -124,12 +126,12 @@ function InterruptedList() {
     <section class="section">
       <h2>Interrupted when this page closed</h2>
       <p class="dim">
-        {plural(list().length, "file")} {list().length === 1 ? "is" : "are"} not in the vault yet. Choose the same {list().length === 1 ? "file" : "files"} again;
-        parts that arrived are checked and not sent twice.
+        {plural(list().length, "file")} {list().length === 1 ? "is" : "are"} not in the vault yet.
+        {known().length ? ` Choose the same ${known().length === 1 ? "file" : "files"} again; parts that arrived are checked and not sent twice.` : ""}
       </p>
       <Show when={list().length > 1}>
         <div class="actions">
-          <FilesButton label="Choose the files" primary onFiles={(f) => resume(f)} />
+          <Show when={known().length}><FilesButton label="Choose the files" primary onFiles={(f) => resume(f)} /></Show>
           <Show when={list().some((u) => u.path.length)}><FilesButton label="Choose the folder" folder onFiles={(f) => resume(f)} /></Show>
           <button class="btn" onClick={() => forget(list().map((u) => u.job))}>Forget all</button>
         </div>
@@ -139,10 +141,10 @@ function InterruptedList() {
           {(u) => (
             <li class="line">
               <span class="grow">
-                <span class="lead file-name">{u.name ?? "A file whose name was not kept"}</span><br />
-                <span class="small dim">{where(u)}{size(u.size)}, from {when(u.mtimeMs)}</span>
+                <span class="lead file-name">{u.name ?? (u.unreadable ? "One more upload was interrupted" : "A file whose name was not kept")}</span><br />
+                <span class="small dim">{u.unreadable ? "This browser can no longer read which file it was. If something is missing in its folder, upload it again." : `${where(u)}${size(u.size)}, from ${when(u.mtimeMs)}`}</span>
               </span>
-              <Show when={list().length === 1}><FileButton label="Choose the file" primary onFile={(f) => resume([f], u)} /></Show>
+              <Show when={list().length === 1 && !u.unreadable}><FileButton label="Choose the file" primary onFile={(f) => resume([f], u)} /></Show>
               <button class="btn" aria-label={list().length === 1 ? undefined : `Forget ${u.name ?? "it"}`} onClick={() => forget([u.job])}>Forget it</button>
             </li>
           )}
@@ -348,7 +350,7 @@ export function Trash(p: { onMenu: () => void }) {
 
 // -- devices -----------------------------------------------------------------------------------
 
-interface DeviceRow { device: string; label: string | null; state: string; capabilities: string; lastSeen: number | null; thisDevice: boolean }
+interface DeviceRow { device: string; label: string | null; state: string; capabilities: string; lastSeen: number | null; thisDevice: boolean; lacksKeys?: boolean }
 
 export function Devices(p: { onMenu: () => void }) {
   const [rows, { refetch }] = createResource(epoch, async () => (await core.call("devices")).devices as DeviceRow[]);
@@ -358,6 +360,7 @@ export function Devices(p: { onMenu: () => void }) {
   const [approve, setApprove] = createSignal<Ask | null>(null);
   const [revoke, setRevoke] = createSignal<DeviceRow | null>(null);
   const [owning, setOwning] = createSignal(false);
+  const [sending, setSending] = createSignal(false);
   const [busy, setBusy] = createSignal(false);
   /** The name of a device that is in the vault already and asks for more. */
   const known = (a: Ask) => rows.latest?.find((d) => d.device === a.device && d.state === "current")?.label ?? undefined;
@@ -392,7 +395,7 @@ export function Devices(p: { onMenu: () => void }) {
             <For each={current()}>
               {(d) => (
                 <li class="line">
-                  <span class="grow"><span class="lead">{d.label ?? d.device.slice(0, 8)}</span>{d.thisDevice ? <span class="dim"> (this browser)</span> : ""}<br /><span class="small dim">{can(d.capabilities)}. Last seen {d.lastSeen ? when(d.lastSeen * 1000) : "never"}</span></span>
+                  <span class="grow"><span class="lead">{d.label ?? d.device.slice(0, 8)}</span>{d.thisDevice ? <span class="dim"> (this browser)</span> : ""}<br /><span class="small dim">{can(d.capabilities)}. Last seen {d.lastSeen ? when(d.lastSeen * 1000) : "never"}</span><Show when={d.lacksKeys}><br /><span class="small stalled">Lacks the newest keys. Send them again below.</span></Show></span>
                   <Show when={vault()?.owner && !d.thisDevice}><button class="btn danger" disabled={offline()} onClick={() => setRevoke(d)}>Remove</button></Show>
                   <Show when={!vault()?.owner && d.thisDevice && vault()!.ownerDevices > 1 && !temporary()}><button class="btn" disabled={offline()} onClick={() => setOwning(true)}>Make this one an owner</button></Show>
                 </li>
@@ -400,6 +403,17 @@ export function Devices(p: { onMenu: () => void }) {
             </For>
           </ul>
         </Loaded>
+        <Show when={vault()?.owner && current().length > 1}>
+          <ul class="table">
+            <Setting title="A device does not see new files" text="It may lack keys that the vault got since. This browser sends the present keys to every device again; the vault does not change.">
+              <button class="btn" disabled={offline() || sending()} onClick={() => void attempt(async () => {
+                setSending(true);
+                await core.call("sendKeys").finally(() => setSending(false));
+                say("The keys were sent. The other device has them when it looks at the vault next.");
+              })}>{sending() ? "Sending…" : "Send the keys again"}</button>
+            </Setting>
+          </ul>
+        </Show>
         <p class="dim">{vault()?.owner ? "To add a device, open the drive on it and choose to join an existing vault. Its request then appears here." : "An owner device adds and removes devices."}</p>
       </section>
       <Show when={gone().length}>
@@ -497,20 +511,28 @@ function Space(p: { usage: Usage }) {
   );
 }
 
+/** What a cleanup would delete now. */
+interface Outlook { expired: number; versions: number; objects: number; bytes: number }
+
 export function Storage(p: { onMenu: () => void }) {
   const [plans, { refetch }] = createResource(epoch, () => core.call("plans"));
   const open = (): any[] => (plans.error ? [] : (plans.latest?.plans ?? []).filter((x: any) => ["pending", "executing", "stale"].includes(x.state)));
   const [outlook, { refetch: again }] = createResource(
     () => vault()?.owner && epoch() + 1,
-    () => core.call<{ expired: number; objects: number; bytes: number }>("cleanupOutlook"),
+    () => core.call<Outlook>("cleanupOutlook"),
   );
-  const due = () => !!outlook.latest && outlook.latest.expired + outlook.latest.objects > 0;
+  const due = () => !!outlook.latest && outlook.latest.expired + outlook.latest.versions + outlook.latest.objects > 0;
   /** What the question was asked about: the figures change while it runs. */
-  const [asking, setAsking] = createSignal<{ expired: number; objects: number; bytes: number } | null>(null);
+  const [asking, setAsking] = createSignal<Outlook | null>(null);
   const [busy, setBusy] = createSignal(false);
+  const [limit] = createResource(
+    () => vault()?.owner && epoch() + 1,
+    () => core.call<Limit>("versionLimit").catch(() => null),
+  );
   void loadCoverage();
   return (
     <Page title="Storage and copies" onMenu={p.onMenu}>
+      <Show when={limit.latest?.waits}><LimitWaits limit={limit.latest!} /></Show>
       <Show when={coverage()} fallback={
         <Show when={coverageError()} fallback={<Skeleton />}>
           <div class="section"><p class="error" role="alert">{coverageError()}</p><div><button class="btn" onClick={() => void loadCoverage()}>Try again</button></div></div>
@@ -554,6 +576,7 @@ export function Storage(p: { onMenu: () => void }) {
           </>
         )}
       </Show>
+      <Show when={vault()?.owner && limit.latest}>{(l) => <LimitSetting limit={l()} />}</Show>
       <Show when={vault()?.owner}>
         <section class="section">
           <h2>Cleanup</h2>
@@ -563,7 +586,7 @@ export function Storage(p: { onMenu: () => void }) {
                 <span class="lead">{due() ? `${size(outlook.latest!.bytes)} can be freed` : "Nothing to free"}</span><br />
                 <span class="small dim">
                   {due()
-                    ? `${plural(outlook.latest!.objects, "stored part")} of deleted files${outlook.latest!.expired ? `, with ${plural(outlook.latest!.expired, "item")} that ${outlook.latest!.expired === 1 ? "was" : "were"} in the trash for 30 days` : ""}, at every place.`
+                    ? `${plural(outlook.latest!.objects, "stored part")} of deleted files${outlook.latest!.expired ? `, with ${plural(outlook.latest!.expired, "item")} that ${outlook.latest!.expired === 1 ? "was" : "were"} in the trash for 30 days` : ""}${outlook.latest!.versions ? `, with ${plural(outlook.latest!.versions, "earlier version")} beyond the limit` : ""}, at every place.`
                     : "What you delete for good leaves the storage with a cleanup. This browser also looks once a day."}
                 </span>
               </span>
@@ -605,7 +628,7 @@ export function Storage(p: { onMenu: () => void }) {
             <button class="btn danger" disabled={busy()} onClick={async () => {
               setBusy(true);
               await attempt(async () => {
-                const r = await change("planCleanup", {});
+                const r = await change("planCleanup", {}, true);
                 say(r.plans[0] ? `Planned. The storage is freed ${when(r.plans[0].executeAfter * 1000)}.` : "There was nothing left to free.");
               });
               setBusy(false);
@@ -616,6 +639,7 @@ export function Storage(p: { onMenu: () => void }) {
           <p>
             The service deletes {plural(q().objects, "stored part")} that only deleted files use, at every place, after a waiting period.
             <Show when={q().expired}> {plural(q().expired, "item")} past 30 days in the trash {q().expired === 1 ? "goes" : "go"} for good now.</Show>
+            <Show when={q().versions}> {plural(q().versions, "earlier version")} beyond your limit {q().versions === 1 ? "goes" : "go"} for good now.</Show>
           </p>
           <p class="dim">Until the waiting period ends you can cancel the plan here. Files that you still have are not touched.</p>
         </Dialog>
@@ -757,19 +781,13 @@ export function Settings(p: { onMenu: () => void }) {
   const [removing, setRemoving] = createSignal(false);
   const [warned, setWarned] = createSignal(false);
   const [cached, { refetch: again }] = createResource(cachedPreviews);
-  const [service] = createResource(async () => {
-    try {
-      return ((await (await fetch("/v1/protocol")).json()) as { service?: string }).service ?? "";
-    } catch {
-      return "";
-    }
-  });
+  const [service] = createResource(() => serviceBuild().catch(() => ""));
   /** The builds of the page and of the service, where they are known. */
   const versions = () => {
-    const short = (c: string) => (/^[0-9a-f]{12,}$/.test(c) ? c.slice(0, 12) : c === "unknown" ? "" : c);
+    const short = (c: string) => (/^[0-9a-f]{12,}$/.test(c) ? c.slice(0, 12) : c === "unknown" ? "without a build name" : c);
     const [page, there] = [short(import.meta.env.DRIVE_COMMIT ?? ""), short(service.latest ?? "")];
     if (page && page === there) return page;
-    return [page && `page ${page}`, there && `service ${there}`].filter(Boolean).join(", ") + (page && there ? ". Reload the page to get the present one." : "");
+    return [page && `page ${page}`, there && `service ${there}`].filter(Boolean).join(", ") + (page && there && service.latest !== "unknown" ? ". Reload the page to get the present one." : "");
   };
   return (
     <Page title="Settings" onMenu={p.onMenu}>

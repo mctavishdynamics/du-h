@@ -531,3 +531,40 @@ fn honest_decisions_from_before_still_count() {
         assert!(r.history.branches.iter().any(|b| b.abandoned));
     }
 }
+
+/// Where the keys of a state are in memory.
+fn keys_at(s: &DeviceState) -> [*const u8; 5] {
+    [
+        &s.owner_seed,
+        &s.device_seed,
+        &s.device_unwrap,
+        &s.scope_access,
+        &s.catalog_key,
+    ]
+    .map(|k| k.as_ptr())
+}
+
+#[test]
+fn a_reload_copies_no_private_key() {
+    let (store, mut a, _) = vault();
+    let mut b = open(&store, a.state.clone());
+    let before = keys_at(&a.state);
+    let root = b.state.root();
+    file(&mut b, root, "new.txt", b"new");
+    a.reload().unwrap();
+    assert_eq!(a.head(), b.head());
+    assert_eq!(keys_at(&a.state), before);
+    assert_eq!(keys_at(&b.state), before);
+
+    // A state sealed before the keys had their own type holds plain strings.
+    let json = serde_json::to_value(&a.state).unwrap();
+    assert!(json["deviceSeed"].is_string() || json["device_seed"].is_string());
+    let sealed = drive_archive::crypto::seal_passphrase(
+        &serde_json::to_vec(&json).unwrap(),
+        "unlock".to_string().into(),
+        Some(10),
+    );
+    let opened = DeviceState::unseal(&sealed, "unlock".to_string().into()).unwrap();
+    assert!(opened.owner_seed == a.state.owner_seed && opened.catalog_key == a.state.catalog_key);
+    assert_eq!(open(&store, opened).head(), a.head());
+}

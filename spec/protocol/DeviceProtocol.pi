@@ -9,11 +9,13 @@ export anchor DeviceProtocol:
     operations:
         createPairing:
             needs:
-                Device public keys, platform, requested scope and capabilities,
+                Device public keys, platform, requested scope and capabilities
+                and the version of the fingerprint, where none means 1,
                 signed with the new signing key. The vault is the one vault of
                 the account unless the request names it.
             returns:
-                Request identifier and expiry, as @{DevicePairing} limits, the
+                Request identifier, the version that the service relays, and
+                the expiry, as @{DevicePairing} limits, the
                 vault and its bootstrap, from which the new device reads the
                 trust anchor of its fingerprint.
         listPairings:

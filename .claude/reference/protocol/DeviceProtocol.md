@@ -9,8 +9,8 @@ The operations that relay pairing, deliver key envelopes and list devices, under
 ### Create Pairing
 
 ```
-needs: Device public keys, platform, requested scope and capabilities, signed with the new signing key. The vault is the one vault of the account unless the request names it.
-returns: Request identifier and expiry, as [DevicePairing](../keys/DevicePairing.md#device-pairing) limits, the vault and its bootstrap, from which the new device reads the trust anchor of its fingerprint.
+needs: Device public keys, platform, requested scope and capabilities and the version of the fingerprint, where none means 1, signed with the new signing key. The vault is the one vault of the account unless the request names it.
+returns: Request identifier, the version that the service relays, and the expiry, as [DevicePairing](../keys/DevicePairing.md#device-pairing) limits, the vault and its bootstrap, from which the new device reads the trust anchor of its fingerprint.
 ```
 
 ### List Pairings

@@ -4,12 +4,51 @@
 //! platform keystore is in use. Where the sealed bytes live is the
 //! platform's choice.
 
+use std::sync::Arc;
+
 use crate::view::TRASH_DAYS;
 use age::secrecy::SecretString;
 use drive_archive::crypto::{self, Identity, SigningKey};
 use drive_archive::{ArchiveError, Digest, Id};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
+
+/// The text of a private key. Copies share one place in memory, which is
+/// overwritten when the last of them goes. It is stored as a plain string,
+/// and `Debug` does not show it.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct Secret(Arc<Zeroizing<String>>);
+
+impl From<String> for Secret {
+    fn from(text: String) -> Self {
+        Self(Arc::new(Zeroizing::new(text)))
+    }
+}
+
+impl std::ops::Deref for Secret {
+    type Target = str;
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for Secret {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("Secret")
+    }
+}
+
+impl Serialize for Secret {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(self)
+    }
+}
+
+impl<'de> Deserialize<'de> for Secret {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        String::deserialize(d).map(Self::from)
+    }
+}
 
 /// The stages of vault creation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -27,18 +66,18 @@ pub enum RecoveryStatus {
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EpochKeys {
     pub access_epoch: u64,
-    pub scope_access: String,
-    pub catalog_key: String,
+    pub scope_access: Secret,
+    pub catalog_key: Secret,
 }
 
 /// Keys that a device makes, and saves, before the revision that needs them.
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct NextKeys {
     /// The number of the epoch that they are for.
     pub access_epoch: u64,
-    pub scope_access: String,
-    pub catalog_key: String,
-    pub owner_seed: String,
+    pub scope_access: Secret,
+    pub catalog_key: Secret,
+    pub owner_seed: Secret,
 }
 
 /// A grant of the history that this device verified. With these it knows a
@@ -56,12 +95,12 @@ pub struct KnownGrant {
 const SET_ASIDE: usize = 64;
 
 /// A replacement of the recovery key that has not finished.
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct RecoveryChange {
     /// The recovery epoch of the new key.
     pub epoch: u64,
     /// The new key. The device keeps it until the old one is retired.
-    pub identity: String,
+    pub identity: Secret,
     pub created_at: u64,
     /// The owner reopened the saved new kit.
     pub tested: bool,
@@ -106,7 +145,7 @@ impl DeviceState {
     }
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct DeviceState {
     pub vault_id: String,
     pub device_id: String,
@@ -121,11 +160,11 @@ pub struct DeviceState {
     pub trust_anchor: String,
     /// Secrets, hex or age text. They exist only in this encrypted file
     /// and in memory.
-    pub owner_seed: String,
-    pub device_seed: String,
-    pub device_unwrap: String,
-    pub scope_access: String,
-    pub catalog_key: String,
+    pub owner_seed: Secret,
+    pub device_seed: Secret,
+    pub device_unwrap: Secret,
+    pub scope_access: Secret,
+    pub catalog_key: Secret,
     /// The keys of the epochs before `access_epoch`, oldest first. A state
     /// of an older client has none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -137,7 +176,7 @@ pub struct DeviceState {
     pub set_aside: Vec<EpochKeys>,
     /// Owner signing keys other than `owner_seed`, for the same reason.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub other_owner_seeds: Vec<String>,
+    pub other_owner_seeds: Vec<Secret>,
     /// Keys for the next access epoch, made by [`crate::Session::prepare_keys`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_keys: Option<NextKeys>,
@@ -159,6 +198,10 @@ pub struct DeviceState {
     pub last_head_digest: String,
     pub last_verified_at: u64,
     pub status: RecoveryStatus,
+    /// The last test of the kit read a storage root by itself, and not only
+    /// through the service. States of before do not say.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub read_independently: bool,
     pub probe_node: Option<String>,
 }
 
@@ -233,7 +276,7 @@ impl DeviceState {
     }
 
     /// Keeps an owner signing key until a verified history names it.
-    pub fn keep_owner_seed(&mut self, seed: String) {
+    pub fn keep_owner_seed(&mut self, seed: Secret) {
         if seed != self.owner_seed && !self.other_owner_seeds.contains(&seed) {
             self.other_owner_seeds.push(seed);
         }
@@ -257,7 +300,7 @@ impl DeviceState {
     /// Makes the owner key with this public key the present one, when this
     /// device has it.
     pub(crate) fn settle_owner(&mut self, public: [u8; 32]) {
-        let is = |t: &String| seed(t).is_ok_and(|s| SigningKey::from_seed(&s).public() == public);
+        let is = |t: &Secret| seed(t).is_ok_and(|s| SigningKey::from_seed(&s).public() == public);
         if self.owner_seed.is_empty() || !is(&self.owner_seed) {
             if let Some(at) = self.other_owner_seeds.iter().position(is) {
                 let found = self.other_owner_seeds.remove(at);
@@ -290,6 +333,13 @@ impl DeviceState {
         Digest::parse_hex(&self.last_head_digest).expect("state holds a valid digest")
     }
 
+    /// The kit was reopened and restored the probe; `alone` when the reader
+    /// had nothing but the kit and read access to a storage root.
+    pub fn kit_opened(&mut self, alone: bool) {
+        self.status = RecoveryStatus::RecoveryReady;
+        self.read_independently = alone;
+    }
+
     /// The state sealed with the unlock passphrase.
     pub fn seal(&self, passphrase: SecretString, work_factor: Option<u8>) -> Vec<u8> {
         let json = Zeroizing::new(serde_json::to_vec(self).expect("state serializes"));
@@ -315,4 +365,19 @@ pub(crate) fn seed(text: &str) -> Result<[u8; 32], ArchiveError> {
     bytes[..]
         .try_into()
         .map_err(|_| ArchiveError::malformed("bad key seed length"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_secret_is_stored_as_a_plain_string_and_never_shown() {
+        // The form in which every state before kept its keys.
+        let s: Secret = serde_json::from_str("\"abc\"").unwrap();
+        assert_eq!(&*s, "abc");
+        assert_eq!(serde_json::to_string(&s).unwrap(), "\"abc\"");
+        assert_eq!(format!("{s:?}"), "Secret");
+        assert!(std::ptr::eq(s.as_ptr(), s.clone().as_ptr()));
+    }
 }

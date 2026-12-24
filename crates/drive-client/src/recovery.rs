@@ -66,6 +66,16 @@ pub fn read_version(r: &Opened, version: &VersionEntry) -> Result<Vec<u8>> {
     Ok(out)
 }
 
+/// What a test of the kit proved. A read through the service proves the kit
+/// and the service, and nothing about the storage without it.
+pub fn kit_text(alone: bool) -> &'static str {
+    if alone {
+        "Recovery is ready: the kit alone restored a test file from the storage."
+    } else {
+        "The kit opens this vault. Storage was not read independently yet."
+    }
+}
+
 /// The kit round trip: opens the vault with the kit alone and reads the
 /// current version at `path`, which must equal `expected`.
 pub fn round_trip(

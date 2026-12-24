@@ -117,8 +117,10 @@ export function FolderPicker(p: { title: string; button: string; exclude: string
   onMount(async () => {
     const { folders } = await core.call("folders");
     const out: any[] = [];
+    const inside = new Map<string | null, any[]>();
+    for (const f of folders) inside.set(f.parent, [...(inside.get(f.parent) ?? []), f]);
     const add = (parent: string | null, depth: number) => {
-      for (const f of folders.filter((x: any) => x.parent === parent)) {
+      for (const f of inside.get(parent) ?? []) {
         if (p.exclude.includes(f.id)) continue;
         out.push({ ...f, name: f.parent ? f.name : title(), depth });
         add(f.id, depth + 1);
@@ -407,7 +409,8 @@ export function Files(p: { onMenu: () => void; recent?: boolean }) {
       id: newId, name, kind: "folder", version: null, revision: 0, versions: 0, similar: false, media: null, saving: true,
     };
     void edit(
-      (rows, at) => (at !== parent || rows.some((r) => r.name === name) ? rows : [...rows, row]),
+      // A new reading may know the folder before the service has stored it.
+      (rows, at) => (at !== parent ? rows : [...rows.filter((r) => r.id !== newId), row]),
       () => core.call("newFolder", { id: parent, name, newId }),
     );
   };
@@ -426,9 +429,10 @@ export function Files(p: { onMenu: () => void; recent?: boolean }) {
     const saved = edit(without(ids), () => core.call("trashItem", { ids }));
     setSelected(new Set<string>());
     setPicking(false);
-    say(list.length === 1 ? `${list[0].name} is in the trash.` : `${list.length} items are in the trash.`, () =>
-      void saved.then((ok) => ok && attempt(() => change("untrashItem", { ids, keepBoth: true }))),
-    );
+    void saved.then((ok) => ok && vault() && say(
+      list.length === 1 ? `${list[0].name} is in the trash.` : `${list.length} items are in the trash.`,
+      () => void attempt(() => change("untrashItem", { ids, keepBoth: true })),
+    ));
   };
   const move = async (ids: string[], to: string) => {
     // A slip while clicking drags a folder onto itself.
@@ -851,6 +855,14 @@ export function Files(p: { onMenu: () => void; recent?: boolean }) {
                     aria-multiselectable="true"
                     aria-label={p.recent && !query().trim() ? "Recent files" : found() ? "Search results" : "Files"}
                     aria-activedescendant={`row-${focus()}`}
+                    onContextMenu={(x) => {
+                      // The menu key and Shift+F10 name the list, not the row.
+                      const at = x.target === list && x.button !== 2 && document.getElementById(`row-${focus()}`);
+                      if (!at) return;
+                      const { left, bottom } = at.getBoundingClientRect();
+                      common(entries()[focus()], focus()).onContextMenu(new MouseEvent("contextmenu", { clientX: left + 40, clientY: bottom }));
+                      x.preventDefault();
+                    }}
                   >
                     <For each={ids()}>
                       {(id) => {

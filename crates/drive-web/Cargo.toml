@@ -10,6 +10,11 @@ publish.workspace = true
 [lib]
 crate-type = ["cdylib", "rlib"]
 
+[features]
+# Operations for the scripts that write the browser fixtures. The web app does
+# not have them.
+fixtures = []
+
 [dependencies]
 drive-archive = { path = "../drive-archive" }
 drive-client = { path = "../drive-client" }
