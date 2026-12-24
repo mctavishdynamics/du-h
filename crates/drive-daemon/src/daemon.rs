@@ -75,6 +75,14 @@ impl From<ArchiveError> for Stop {
             _ if e.message.contains("quotaExceeded") => {
                 Stop::Blocked(format!("exceeded quota: {}", e.message))
             }
+            // The account is suspended or closes, or that of the owner of a
+            // shared folder does. A person resumes it when that ended.
+            _ if ["accountSuspended", "accountClosing", "ownerStorageClosed"]
+                .iter()
+                .any(|c| e.message.contains(c)) =>
+            {
+                Stop::Blocked(e.message)
+            }
             _ => Stop::Failed(e.message),
         }
     }
@@ -255,6 +263,8 @@ pub struct Daemon {
     pub(crate) screen: crate::screen::Screen,
     /// The recovery drill that runs.
     pub(crate) drill: Mutex<crate::drill::Running>,
+    /// The data export of the account.
+    pub(crate) export: Mutex<crate::hosting::Export>,
     /// The vault is being set aside: no request changes anything now.
     pub(crate) leaving: AtomicBool,
     /// The shared folders of this computer. Each has a daemon of its own
@@ -377,6 +387,7 @@ impl Daemon {
             imported: Mutex::default(),
             restore: Mutex::default(),
             drill: Mutex::default(),
+            export: Mutex::default(),
             screen: Default::default(),
         }))
     }

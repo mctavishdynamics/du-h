@@ -955,6 +955,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "tempfile",
  "zbus 6.8.0",
  "zeroize",
  "zruntime",

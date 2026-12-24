@@ -49,7 +49,8 @@ fn a_vault_is_made_only_with_consent_to_what_its_deployment_promises() {
     );
     for (id, why) in [
         ("selfHostedOwnerS3", "does not fit"),
-        ("hostedWithMirror", "no deployment"),
+        ("hostedWithMirror", "does not fit"),
+        ("ofTheMoon", "no deployment"),
     ] {
         let (code, r) = make(&d, &w, &["--profile", id, "--accept-dependence"]);
         assert!(
@@ -165,7 +166,8 @@ fn a_bucket_is_offered_only_where_the_service_uses_one() {
         .iter()
         .map(|c| c["fits"] == true)
         .collect();
-    assert_eq!(fits, [true, true], "{p}");
+    // Those of a provider are for a service with several accounts.
+    assert_eq!(fits, [true, true, false, false, false], "{p}");
     d.ok(&["profile", "selfHostedOwnerS3", "--accept-dependence"]);
     assert_eq!(d.ok(&["profile"])["differs"], false);
 }

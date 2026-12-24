@@ -11,6 +11,8 @@ use drive_daemon::paths::Paths;
 use drive_daemon::{daemon, ipc, text};
 use serde_json::{json, Value};
 
+#[path = "../account_cli.rs"]
+mod account_cli;
 #[path = "../share_cli.rs"]
 mod share_cli;
 
@@ -71,6 +73,14 @@ enum Command {
     },
     /// Show the state of the daemon, the vault and the jobs.
     Status,
+    /// The account at the service: its state, your own storage, an export of
+    /// everything that the service holds, and the closure.
+    Account {
+        #[command(subcommand)]
+        command: Option<account_cli::AccountCommand>,
+        #[command(flatten)]
+        at: account_cli::At,
+    },
     /// The shared folders: make one, invite people, join one, move files.
     #[command(subcommand)]
     Share(share_cli::ShareCommand),
@@ -161,7 +171,8 @@ enum Command {
     /// recovery depends on the service; or choose it.
     Profile {
         /// `selfHostedOwnerS3` for a bucket that you control, `localEncryptedStore` for the disk
-        /// of the server.
+        /// of the server. At a provider `hostedCustomerBucket`, `hostedWithMirror` or
+        /// `hostedProviderOnly`, as `drive account` shows.
         profile: Option<String>,
         #[arg(long, requires = "profile")]
         accept_dependence: bool,
@@ -1337,6 +1348,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             Ok(ExitCode::SUCCESS)
         }
         Command::Status => tell(json!({"op": "status", "vault": shared})),
+        Command::Account { command, at } => account_cli::run(&paths, command, at, cli.json),
         Command::Share(c) => share_cli::run(&paths, c, shared.as_deref(), cli.json),
         Command::Storage => tell(json!({"op": "coverage"})),
         Command::CreateVault {

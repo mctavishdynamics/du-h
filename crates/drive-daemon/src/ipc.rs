@@ -209,6 +209,9 @@ fn handle(daemon: &Arc<Daemon>, req: &Value, token: &str) -> Value {
         if let Some(r) = share_op(daemon, op, req) {
             return r;
         }
+        if let Some(r) = daemon.hosting_op(op, req) {
+            return r;
+        }
         // A request about a shared folder goes to the daemon of that vault.
         let folder;
         let daemon = match req["vault"].as_str() {
@@ -523,7 +526,7 @@ const OF_THE_COMPUTER: &[&str] = &[
 /// folder names it. The restore and the import of an old vault belong to the
 /// own one.
 pub fn about_one_vault(op: &str) -> bool {
-    let other = ["share-", "restore", "import"];
+    let other = ["share-", "account", "restore", "import"];
     !OF_THE_COMPUTER.contains(&op)
         && !matches!(op, "status" | "move-change")
         && !other.iter().any(|o| op.starts_with(o))
@@ -596,6 +599,7 @@ pub const SILENT: &str = "the drive on this computer does not answer";
 /// whole files, takes as long as it takes.
 fn patience(req: &Value) -> Option<Duration> {
     const READS: &[&str] = &[
+        "account",
         "access-list",
         "coverage",
         "devices",
@@ -619,8 +623,13 @@ fn patience(req: &Value) -> Option<Duration> {
         "versions",
     ];
     let seconds = match req["op"].as_str()? {
-        "status" | "jobs" | "upload-progress" | "import-status" | "restore-status"
-        | "drill-status" => 10,
+        "status"
+        | "jobs"
+        | "upload-progress"
+        | "import-status"
+        | "restore-status"
+        | "drill-status"
+        | "account-export-status" => 10,
         "view" if crate::daemon::VIEW_READS.contains(&req["view"].as_str()?) => 60,
         op if READS.contains(&op) => 60,
         _ => return None,

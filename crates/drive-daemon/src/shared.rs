@@ -509,13 +509,13 @@ impl Daemon {
 
     /// The service and the account session that a request names, or those
     /// that this computer uses.
-    fn account_at(&self, req: &Value) -> Result<Settings, String> {
+    pub(crate) fn account_at(&self, req: &Value) -> Result<Settings, String> {
         let used = self.used_service();
         let named = req["service"].as_str().map(|s| s.trim_end_matches('/'));
         let service = match (named, &used) {
             (Some(n), Some(u)) if u.trim_end_matches('/') != n => {
                 return Err(format!(
-                    "this computer uses {u}; a shared folder is at the same service"
+                    "this computer uses {u}, and one computer uses one service"
                 ))
             }
             (Some(n), _) => n.to_string(),

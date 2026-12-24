@@ -26,6 +26,7 @@ use serde::de::DeserializeOwned;
 use serde::Serialize;
 
 pub mod cleanup;
+pub mod hosting;
 pub mod http;
 pub mod imported;
 pub mod limit;
@@ -840,6 +841,14 @@ impl Store for RemoteStore {
     }
 
     fn locations(&self) -> Result<Vec<(String, String)>> {
+        let targets = self.storage()?.targets.into_iter();
+        Ok(targets.map(|t| (t.kind, t.location)).collect())
+    }
+}
+
+impl RemoteStore {
+    /// Where the service stores for this account, its own storage first.
+    pub(crate) fn storage(&self) -> Result<wire::Storage> {
         let silent = |e: Failure| {
             e.into_error()
                 .context("the service did not say where its storage is; try again")
@@ -865,10 +874,7 @@ impl Store for RemoteStore {
                 "the service names no storage; try again",
             ));
         }
-        Ok(s.targets
-            .into_iter()
-            .map(|t| (t.kind, t.location))
-            .collect())
+        Ok(s)
     }
 }
 

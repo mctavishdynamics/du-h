@@ -17,6 +17,7 @@ pub mod files;
 pub mod hardware;
 mod held;
 pub mod hooks;
+mod hosting;
 mod index;
 pub mod ipc;
 pub mod journal;
