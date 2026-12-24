@@ -88,6 +88,8 @@ place holds everything, and what to do when it does not.
 
 - **Add a second place.** The operator adds it to `service.toml`, as `deploy/README.md` says. The
   service then copies everything by itself and checks every place once a week.
+- **Know the provider.** The page says of each place whether its provider was tested, when, and
+  what it cannot do. The operator runs that test, as `deploy/README.md` says.
 - **Check it without the server.** Give a computer its own way to read the copy. Use an access key
   that can only read:
 
