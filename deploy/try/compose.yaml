@@ -11,6 +11,8 @@ services:
       - ./try/service.toml:/etc/drive/service.toml:ro
     depends_on:
       dex: { condition: service_started }
+  # A trial keeps nothing worth a backup, and one that is off is unhealthy.
+  backup: { profiles: [backup] }
   dex:
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
