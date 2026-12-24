@@ -46,6 +46,10 @@ fn binding_mismatch(message: impl Into<String>) -> Problem {
 /// The account of a request, when it may create vaults here.
 async fn creator(state: &AppState, headers: &HeaderMap) -> Result<Account> {
     let account = state.oidc.account(headers).await?;
+    if state.hosted.is_some() {
+        crate::accounts::must_have_storage(state, &account).await?;
+        return Ok(account);
+    }
     if state
         .oidc
         .owner_subject()
@@ -65,16 +69,32 @@ pub async fn get_storage(
     State(state): State<SharedState>,
     headers: HeaderMap,
 ) -> Result<Json<wire::Storage>> {
-    creator(&state, &headers).await?;
-    let targets = state
-        .targets
-        .iter()
-        .map(|t| wire::StorageLocation {
-            kind: if t.kind() == "s3" { "s3" } else { "local" }.into(),
-            location: t.hint(),
+    let account = creator(&state, &headers).await?;
+    // The storage of the customer comes first in the kit.
+    let own = match &state.hosted {
+        Some(_) => crate::customer::location(&state, &account.key).await?,
+        None => None,
+    };
+    let arrangement = state.hosted.as_ref().map(|_| {
+        let kind = own.as_ref().map(|(kind, _)| kind.as_str());
+        kind.unwrap_or("provider").to_string()
+    });
+    let mut targets: Vec<wire::StorageLocation> = own
+        .into_iter()
+        .map(|(_, location)| wire::StorageLocation {
+            kind: "s3".into(),
+            location,
         })
         .collect();
-    Ok(Json(wire::Storage { targets }))
+    let of_the_operator = state.targets.iter().map(|t| wire::StorageLocation {
+        kind: if t.kind() == "s3" { "s3" } else { "local" }.into(),
+        location: t.hint(),
+    });
+    targets.extend(of_the_operator);
+    Ok(Json(wire::Storage {
+        targets,
+        arrangement,
+    }))
 }
 
 pub async fn create_vault(
@@ -162,7 +182,8 @@ pub async fn create_vault(
 
     let key = layout::new_record_key(&vault);
     let mut tx = state.db.begin().await?;
-    if state.oidc.owner_subject().is_none() {
+    crate::accounts::for_new_vault(&state, &mut tx, &account).await?;
+    if state.oidc.owner_subject().is_none() && state.hosted.is_none() {
         // The first account that creates a vault owns the deployment.
         sqlx::query("SELECT pg_advisory_xact_lock(4242002)")
             .execute(&mut *tx)
@@ -233,6 +254,7 @@ async fn accept(
         drop(slot);
         fault::point("after-accept");
         state.export_notify.notify_one();
+        state.customer_notify.notify_waiters();
         Ok(())
     })
     .await
@@ -989,6 +1011,18 @@ pub async fn commit(
         named.extend(crate::export::digest_list(
             &r.opened.revision.manifest_digests,
         ));
+    }
+    // A suspended account changes everything but brings no new file.
+    let brings: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM unnest($2::bytea[]) d WHERE NOT EXISTS (SELECT 1 \
+           FROM manifests m WHERE m.vault_id = $1 AND m.digest = d AND m.visible))",
+    )
+    .bind(vault.0.as_slice())
+    .bind(&named)
+    .fetch_one(&state.db)
+    .await?;
+    if brings {
+        crate::accounts::may_store(&state, vault, &headers).await?;
     }
     let stored = stored(&state, vault, "digest", &named).await?;
     let missing: Vec<String> = named

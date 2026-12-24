@@ -3,10 +3,12 @@ from ../operations/Observability import Observability
 from ../protocol/JobProtocol import JobProtocol
 from ../protocol/ProtocolMessages import ProtocolMessages
 from ../publication/Publication import Publication
+from ../storage/CustomerStorage import CustomerStorage
 from ../storage/GarbageCollection import GarbageCollection
 from ../storage/Replication import Replication
 from ../transfer/UploadSession import UploadSession
 from ../trust/AccessControl import AccessControl
+from ../trust/AccountLifecycle import AccountLifecycle
 from ../trust/ObservableMetadata import ObservableMetadata
 
 export anchor ServiceSchema:
@@ -145,6 +147,24 @@ export anchor ServiceSchema:
             Facts about this database by name, such as the timeline of its last
             start, which the service compares after a restore, its primary
             target, the marks of the targets and the steps of the schema.
+        accounts:
+            Each account that owns or owned a vault or was invited, by its
+            issuer and subject, with an opaque identifier, its quota, since when
+            it is suspended, and since when, by whom and until when a closure
+            waits, as @{AccountLifecycle} describes. The invitations keep the
+            digest of their secret, their quota, their lifetime and the account
+            that used them.
+        administrators:
+            The accounts to which a command on the server gave the role, and the
+            audit record of what administrators and accounts changed.
+        customerTargets:
+            The storage of an account of @{CustomerStorage}: its place, its use,
+            its sealed credentials, whether it holds everything, since when it
+            fails and why. Its copies and its progress stand beside those of the
+            other targets.
+        closureKeys:
+            The keys of the objects of closed accounts that are still to be
+            deleted, with the time of the first deletion.
         backupState:
             What the backup containers say of themselves, for the alerts.
         backupTests:

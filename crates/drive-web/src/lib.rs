@@ -89,6 +89,29 @@ pub fn call_with(request: &str, input: &[u8], clock: Clock) -> (String, Vec<u8>)
     }
 }
 
+/// The operations on the account. The page names the vaults that it knows, for
+/// the words about what a closure takes away.
+fn account(remote: &drive_remote::RemoteStore, op: &str, req: &Value) -> Result<Value> {
+    let done = match op {
+        "accountAccept" => remote.accept_account(text(req, "code")?),
+        "accountClose" => {
+            let list = req["vaults"].as_array().into_iter().flatten();
+            remote.close_account(list.filter_map(|v| Some(v.as_str()?.into())).collect())
+        }
+        "accountReopen" => remote.reopen_account(),
+        // The text of the error could repeat what was typed.
+        "accountStorage" => match serde_json::from_value(req["storage"].clone()) {
+            Ok(to) => remote.set_account_storage(Some(&to)),
+            Err(_) => Err(ArchiveError::invalid("the request names no whole storage")),
+        },
+        "accountStorageRemove" => remote.set_account_storage(None),
+        _ => remote.account(),
+    }?;
+    Ok(drive_remote::hosting::shown(&done, |id| {
+        req["names"][id].as_str().map(str::to_string)
+    }))
+}
+
 /// The operations of a vault behind the service first, then those of a
 /// vault in memory.
 fn route(
@@ -125,6 +148,12 @@ fn route(
         m.connection = Some(c);
         return Ok(json!({}));
     }
+    // The code of an invitation of an account, for the console, which has no
+    // vault.
+    if op == "accountCode" {
+        let (code, digest) = drive_remote::hosting::new_code();
+        return Ok(json!({ "code": code, "secretDigest": digest.hex() }));
+    }
     if let Some(c) = &m.connection {
         match op {
             // What can be chosen for a vault that is still to be made.
@@ -132,6 +161,13 @@ fn route(
                 let kinds = connected::kinds(&c.remote())?;
                 return Ok(drive_remote::profile::offer(&kinds));
             }
+            // The account at the service, before there is a vault or after.
+            "account"
+            | "accountAccept"
+            | "accountClose"
+            | "accountReopen"
+            | "accountStorage"
+            | "accountStorageRemove" => return account(&c.remote(), op, req),
             "createVault" => {
                 // Refused before anything is made; the page keeps the choice
                 // in the vault once that is stored.

@@ -313,6 +313,39 @@ fn the_storage_of_the_owner_counts_shared_folders() {
     assert!(e.to_string().contains("quotaExceeded"), "{e}");
 }
 
+/// A person in the folder of an owner whose account is suspended reads on, adds
+/// nothing, and is not told why. Their own vault is none of it.
+#[test]
+fn the_people_of_a_suspended_owner_read_and_add_nothing() {
+    let Some(w) = World::new() else {
+        skip("DRIVE_TEST_DATABASE_URL is not set");
+        return;
+    };
+    let (mut owner, _, vault) = shared_vault(&w);
+    let (_, code) = invite(&w, &owner, "Anna", Role::Contribute);
+    w.store("anna").accept_invitation(&code).unwrap();
+    let anna = join(&w, &mut owner, "anna", Role::Contribute, "laptop");
+    let remote = store_of(&w, "anna", &anna);
+    w.sql("UPDATE accounts SET suspended_at = now()");
+    let refused = remote.start_upload(vault, Id::random(), &[1000]);
+    let said = format!("{:?}", refused.unwrap_err());
+    assert!(said.contains("ownerStorageClosed"), "{said}");
+    assert!(!said.to_lowercase().contains("suspend"), "{said}");
+    assert!(remote.head(vault).is_ok());
+    // The owner still removes a person, and invites nobody.
+    let i = owner.invite("Ben", Role::Read).unwrap();
+    let refused = store_of(&w, "owner", &owner).invite(vault, &i);
+    assert!(refused.unwrap_err().message.contains("accountSuspended"));
+    let there = people(&owner, &store_of(&w, "owner", &owner)).unwrap();
+    let member = there["people"][0]["member"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    let member = Id::parse_hex(&member).unwrap_or_else(|_| panic!("{there}"));
+    let remote = store_of(&w, "owner", &owner);
+    remove_person(&mut owner, &remote, member).unwrap();
+}
+
 /// The outcome of a forged pairing, for a shared folder.
 #[test]
 fn forged_pairings_and_replaced_roles_are_refused() {

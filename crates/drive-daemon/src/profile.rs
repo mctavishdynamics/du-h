@@ -17,9 +17,7 @@ pub struct Chosen<'a> {
 }
 
 pub(crate) fn kinds(remote: &RemoteStore) -> Result<Vec<String>, String> {
-    use drive_client::Store;
-    let places = remote.locations().map_err(|e| e.message)?;
-    Ok(places.into_iter().map(|(kind, _)| kind).collect())
+    remote.storage_kinds().map_err(|e| e.message)
 }
 
 impl Daemon {

@@ -1208,8 +1208,7 @@ fn beside(now: &[u8], asked: &str) -> Option<String> {
 
 /// The kinds of the storage of the service.
 pub fn kinds(remote: &RemoteStore) -> Result<Vec<String>> {
-    let places = remote.locations()?;
-    Ok(places.into_iter().map(|(kind, _)| kind).collect())
+    remote.storage_kinds()
 }
 
 fn trigger(req: &Value) -> Trigger {

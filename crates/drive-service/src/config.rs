@@ -30,7 +30,51 @@ pub struct Config {
     /// Numbers for a monitoring of the operator. Off without this table.
     #[serde(default)]
     pub metrics: Option<Metrics>,
+    /// Several accounts with storage of their own. Without this table the
+    /// deployment has one owner.
+    #[serde(default)]
+    pub accounts: Option<Accounts>,
 }
+
+/// A deployment for several accounts.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Accounts {
+    /// The subjects of the accounts that open the console. The role gives no
+    /// access to a vault.
+    #[serde(default)]
+    pub administrators: Vec<String>,
+    /// What an account may store when its invitation says nothing. Without
+    /// it, the quota of a vault.
+    #[serde(default)]
+    pub quota_bytes: Option<u64>,
+    /// How long the code of an invitation works.
+    #[serde(default = "default_invitation_days")]
+    pub invitation_days: u32,
+    /// How long a closure waits before anything is deleted.
+    #[serde(default = "default_closure_days")]
+    pub closure_days: u32,
+    /// Seals the credentials that customers give for storages of their own.
+    /// Without it no account can name one.
+    #[serde(default)]
+    pub storage_key: Option<Secret>,
+    /// The storages of customers may be at private addresses and at http
+    /// ones. Only for a network where every customer may reach what the
+    /// service reaches.
+    #[serde(default)]
+    pub private_storage: bool,
+}
+
+fn default_invitation_days() -> u32 {
+    7
+}
+
+fn default_closure_days() -> u32 {
+    30
+}
+
+/// How the name of the storage of a customer begins.
+pub const CUSTOMER_PREFIX: &str = "customer-";
 
 /// Where the numbers in the format of Prometheus are.
 #[derive(Clone, Debug, Deserialize)]
@@ -381,8 +425,23 @@ impl Config {
             }
         }
         config.check_placement()?;
+        if let Some(a) = &config.accounts {
+            // A closure that waits for nothing could not be taken back.
+            if a.closure_days == 0 || a.invitation_days == 0 {
+                return Err("[accounts] closure_days and invitation_days must be 1 or more".into());
+            }
+            let key = a.storage_key.as_ref().map(Secret::value).transpose()?;
+            if key.is_some_and(|k| k.len() < 32) {
+                return Err("[accounts] storage_key needs 32 characters or more".into());
+            }
+        }
         let mut ids: Vec<&str> = config.targets.iter().map(Target::id).collect();
         ids.sort();
+        if let Some(id) = ids.iter().find(|i| i.starts_with(CUSTOMER_PREFIX)) {
+            return Err(format!(
+                "target {id}: names that begin with {CUSTOMER_PREFIX} belong to the storages of customers"
+            ));
+        }
         if ids.windows(2).any(|w| w[0] == w[1]) {
             return Err("two storage targets share one identifier".into());
         }
@@ -446,6 +505,10 @@ mod tests {
         let config: Config = toml::from_str(&all).unwrap();
         assert_eq!(config.targets.len(), 2);
         assert!(config.alerts.unwrap().heartbeat_url.is_some());
+        assert!(shown.accounts.is_none());
+        let accounts = config.accounts.unwrap();
+        assert_eq!((accounts.invitation_days, accounts.closure_days), (7, 30));
+        assert!(accounts.storage_key.is_some() && !accounts.private_storage);
         assert_eq!(
             format!("{:?}", config.limits),
             format!("{:?}", Limits::default())

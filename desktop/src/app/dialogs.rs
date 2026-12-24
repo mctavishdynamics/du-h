@@ -54,6 +54,8 @@ pub enum Modal {
     /// The limits of a worker: which kinds of work it takes; the fields hold
     /// the rest.
     WorkerLimits { device: String, label: String, kinds: [bool; 3] },
+    /// The storage or the closure of the account.
+    Own(super::account::Own),
     AddAccess,
     AddSync,
     /// A new unlock passphrase.

@@ -243,6 +243,7 @@ export async function start() {
       setPhase("signin");
       return;
     }
+    if (auth.cameFrom() === "/console") return location.replace("/console");
   } catch (e) {
     return void cannotStart(e);
   }

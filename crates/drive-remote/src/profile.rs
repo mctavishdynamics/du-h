@@ -42,6 +42,29 @@ pub const PROFILES: &[Profile] = &[
                     keep a second copy elsewhere.",
         storage: "local",
     },
+    Profile {
+        id: "hostedCustomerBucket",
+        title: "A bucket of yours, written by the provider",
+        guarantee: "A change counts as saved when it is in your own bucket. With your read access \
+                    to it and the recovery kit you restore every saved file, also when the \
+                    provider is gone.",
+        storage: "hosted-bucket",
+    },
+    Profile {
+        id: "hostedWithMirror",
+        title: "The provider, with a mirror of yours",
+        guarantee: "The provider keeps the files and copies them, encrypted, to a storage of \
+                    yours. With that mirror and the recovery kit you restore what it holds. What \
+                    was not copied yet is lost with the provider.",
+        storage: "hosted-mirror",
+    },
+    Profile {
+        id: "hostedProviderOnly",
+        title: "The provider alone",
+        guarantee: "Only the provider has the files. When it is gone, you restore what you \
+                    exported before into a folder or a storage of your own, with the recovery kit.",
+        storage: "hosted-provider",
+    },
 ];
 
 /// What the owner agrees to before a vault depends on its service.
@@ -127,10 +150,19 @@ pub fn check(id: &str, agree: bool, kinds: &[String], independent: bool) -> Resu
     let p = by_id(id)
         .ok_or_else(|| ArchiveError::invalid(format!("there is no deployment profile {id}")))?;
     if !kinds.iter().any(|k| k == p.storage) {
+        let there: Vec<&str> = kinds
+            .iter()
+            .map(|k| match k.strip_prefix("hosted-") {
+                Some("bucket") => "a provider with a bucket of yours",
+                Some("mirror") => "a provider with a mirror of yours",
+                Some(_) => "a provider alone",
+                None => k.as_str(),
+            })
+            .collect();
         return Err(ArchiveError::invalid(format!(
             "{:?} does not fit: the service keeps the files in storage of the kind {}",
             p.title,
-            kinds.join(" and ")
+            there.join(" and ")
         )));
     }
     if !agree && !independent {
@@ -222,20 +254,51 @@ mod tests {
         let why = |r: Result<()>| r.unwrap_err().message;
         assert!(why(check("selfHostedOwnerS3", false, &s3, false)).starts_with(AGREE));
         assert!(why(check("selfHostedOwnerS3", true, &local, false)).contains("does not fit"));
-        // What nobody built yet cannot be chosen.
-        assert!(why(check("hostedWithMirror", true, &s3, false)).contains("no deployment"));
+        assert!(why(check("ofTheMoon", true, &s3, false)).contains("no deployment"));
+    }
+
+    /// At a provider only the arrangement fits that the account has, and none
+    /// of them is independent by its name.
+    #[test]
+    fn a_hosted_profile_fits_its_arrangement_alone() {
+        for (id, arrangement) in [
+            ("hostedCustomerBucket", "bucket"),
+            ("hostedWithMirror", "mirror"),
+            ("hostedProviderOnly", "provider"),
+        ] {
+            let now = vec![crate::hosting::kind_of(arrangement)];
+            let offer = offer(&now);
+            let fits: Vec<&Value> = (offer["choices"].as_array().unwrap().iter())
+                .filter(|c| c["fits"] == true)
+                .collect();
+            assert_eq!((fits.len(), &fits[0]["id"]), (1, &json!(id)));
+            assert_eq!(offer["suggested"], id);
+            let why = check(id, false, &now, false).unwrap_err().message;
+            assert!(why.starts_with(AGREE), "{why}");
+            let chosen = Choice {
+                id: Some(id.into()),
+                agreed: false,
+            };
+            let v = standing(&chosen, &now, false);
+            assert_eq!(
+                (&v["independent"], &v["waits"]),
+                (&json!(false), &json!(true))
+            );
+            let other = vec![crate::hosting::kind_of("other")];
+            assert_eq!(standing(&chosen, &other, true)["differs"], true);
+        }
     }
 
     #[test]
     fn a_choice_of_a_later_client_is_not_none() {
         let later = Choice {
-            id: Some("hostedWithMirror".into()),
+            id: Some("ofTheMoon".into()),
             agreed: true,
         };
         let v = standing(&later, &kinds(&["s3"]), false);
         assert_eq!(
             (&v["profile"], &v["waits"]),
-            (&json!("hostedWithMirror"), &json!(false))
+            (&json!("ofTheMoon"), &json!(false))
         );
         assert!(v["title"].is_null());
     }

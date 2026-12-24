@@ -2,6 +2,7 @@ from ../conventions/Conventions import Phases
 from ../interface/OwnerConsole import OwnerConsole
 from ../keys/Revocation import Revocation
 from ../sharing/TeamSharing import TeamSharing
+from ./AccountLifecycle import AccountLifecycle
 from ./CapabilityMatrix import CapabilityMatrix
 
 export anchor AccessControl:
@@ -18,9 +19,34 @@ export anchor AccessControl:
             role. Who runs the server works on the server itself. Where the
             configuration names no owner, the first account that creates a vault
             is the owner, and no other account can create one.
-        - In the managed-hosting phase, accounts gain a full lifecycle:
-            invitation, suspension, closure and data export, and an
-            administrator role opens the @{OwnerConsole}.
+        - In the managed-hosting phase, a deployment can take several accounts,
+            when its configuration says so. Each comes by an invitation and has
+            the lifecycle of @{AccountLifecycle}. An account without an
+            invitation creates nothing there and is refused with accountDenied.
+    administrators:
+        - In the managed-hosting phase, the administrator role opens the
+            @{OwnerConsole}. An account gets it from the configuration or from a
+            command on the server, and from nothing else: not by being the first
+            account, not from another administrator, and not from the identity
+            provider.
+        - The role gives no capability in a vault, no grant and no reading of a
+            catalog, a revision or an object. Every operation on a vault asks
+            for the same account, device and grant as before. An administrator
+            who has files needs an account with storage, as everybody does.
+        - The service looks the role up for each request of the console. One
+            that the command withdrew ends with the next request, also in a
+            session that is open. One from the configuration ends with the
+            restart that reads it.
+        - The command refuses to withdraw the last role that is left, unless the
+            operator says that this is meant. Whoever has the server can give
+            the role again.
+        - A request of the console from the browser carries the CSRF proof of
+            its session, as every request with the cookie does. The cookie never
+            comes with a request of another site.
+        - Each change by an administrator is written to the audit record in the
+            same transaction, with its time, the account that did it, what it
+            did and to which account or invitation. Nothing changes or deletes
+            an entry.
     tokens:
         - The service reads the addresses and the signing keys of the provider
             from its discovery document. An address of the keys that the
@@ -122,6 +148,10 @@ export anchor AccessControl:
             when the provider did not confirm.
         - A computer with a vault never takes the account session of another
             service.
+        - The account session alone, without a device, is enough to read and
+            change the account itself, to accept an invitation, and to take the
+            ciphertext of the own vaults as @{AccountLifecycle.dataExport}
+            states.
         - Sign-out ends the session on the service; removing a device revokes
             its grant as well.
         - The local interface of the desktop daemon is authenticated; no other
@@ -130,5 +160,5 @@ export anchor AccessControl:
             operator never yields keys, grants or device enrolment.
     level: The session lifetimes are author defaults.
     phases:
-        The account lifecycle and the administrator role belong to
-        {Phases.managedHosting}.
+        Several accounts, the account lifecycle and the administrator role
+        belong to {Phases.managedHosting}.

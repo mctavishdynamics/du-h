@@ -18,6 +18,17 @@
         ],
         "type": "object"
       },
+      "AcceptAccount": {
+        "properties": {
+          "secret": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "secret"
+        ],
+        "type": "object"
+      },
       "AcceptInvitation": {
         "properties": {
           "secret": {
@@ -34,6 +45,138 @@
         ],
         "type": "object"
       },
+      "AccountInfo": {
+        "description": "An account at the service.",
+        "properties": {
+          "administrator": {
+            "type": "boolean"
+          },
+          "closing": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Closing"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "hosted": {
+            "description": "The service takes several accounts.",
+            "type": "boolean"
+          },
+          "quotaBytes": {
+            "description": "Absent on a deployment of one owner, where each vault has a quota.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "state": {
+            "description": "`none` without storage of its own here, `active`, `suspended` or\n`closing`.",
+            "type": "string"
+          },
+          "storage": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/OwnStorage"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "storageOffered": {
+            "description": "The service keeps a storage that the account names.",
+            "type": "boolean"
+          },
+          "usedBytes": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "vaults": {
+            "items": {
+              "$ref": "#/components/schemas/AccountVault"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "hosted",
+          "state",
+          "administrator",
+          "storageOffered",
+          "usedBytes",
+          "vaults"
+        ],
+        "type": "object"
+      },
+      "AccountInvited": {
+        "properties": {
+          "expiresAt": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "invitationId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "invitationId",
+          "expiresAt"
+        ],
+        "type": "object"
+      },
+      "AccountVault": {
+        "properties": {
+          "head": {
+            "description": "The latest visible revision.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "independent": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/IndependentCopy"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The furthest copy that a device of the account confirmed through a way\nwithout the service."
+          },
+          "people": {
+            "description": "Other people who have access.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "shared": {
+            "type": "boolean"
+          },
+          "storedBytes": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "vaultId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "vaultId",
+          "shared",
+          "storedBytes",
+          "head",
+          "people"
+        ],
+        "type": "object"
+      },
       "CancelUpload": {
         "properties": {
           "operationId": {
@@ -43,6 +186,28 @@
         "required": [
           "operationId"
         ],
+        "type": "object"
+      },
+      "ChangeAccount": {
+        "description": "What an administrator changes, with what the change needs.",
+        "properties": {
+          "quotaBytes": {
+            "description": "For `quota`; none gives the quota of the configuration.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "vaults": {
+            "description": "For `close`: every vault that will be lost.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
         "type": "object"
       },
       "ClientConfig": {
@@ -77,6 +242,47 @@
           "issuer",
           "audience",
           "webSignIn"
+        ],
+        "type": "object"
+      },
+      "CloseAccount": {
+        "properties": {
+          "vaults": {
+            "description": "Every vault that will be lost.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "vaults"
+        ],
+        "type": "object"
+      },
+      "Closing": {
+        "properties": {
+          "after": {
+            "description": "When the vaults are given up.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "by": {
+            "description": "`account` or `administrator`.",
+            "type": "string"
+          },
+          "since": {
+            "description": "Unix seconds.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "since",
+          "after",
+          "by"
         ],
         "type": "object"
       },
@@ -604,6 +810,52 @@
         ],
         "type": "object"
       },
+      "ExportFile": {
+        "description": "One file of a recovery root.",
+        "properties": {
+          "digest": {
+            "type": "string"
+          },
+          "key": {
+            "type": "string"
+          },
+          "length": {
+            "description": "Known for objects.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "key",
+          "digest"
+        ],
+        "type": "object"
+      },
+      "ExportPage": {
+        "properties": {
+          "files": {
+            "items": {
+              "$ref": "#/components/schemas/ExportFile"
+            },
+            "type": "array"
+          },
+          "next": {
+            "description": "Where the next page begins; none after the last.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "files"
+        ],
+        "type": "object"
+      },
       "FailJob": {
         "properties": {
           "epoch": {
@@ -670,6 +922,54 @@
         },
         "required": [
           "pending"
+        ],
+        "type": "object"
+      },
+      "IndependentCopy": {
+        "properties": {
+          "at": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "number": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "own": {
+            "description": "The copy is at the storage of the account, which a closure leaves.",
+            "type": "boolean"
+          },
+          "targetId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "targetId",
+          "own",
+          "number",
+          "at"
+        ],
+        "type": "object"
+      },
+      "InviteAccount": {
+        "description": "The invitation of an account. The page that makes it keeps the secret.",
+        "properties": {
+          "quotaBytes": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "secretDigest": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "secretDigest"
         ],
         "type": "object"
       },
@@ -982,6 +1282,85 @@
         },
         "required": [
           "vaults"
+        ],
+        "type": "object"
+      },
+      "OwnStorage": {
+        "description": "The storage of an account as the service uses it. Never a credential.",
+        "properties": {
+          "answeredAt": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "bucket": {
+            "type": "string"
+          },
+          "endpoint": {
+            "type": "string"
+          },
+          "failingSince": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "kind": {
+            "description": "`bucket`: nothing counts as saved before it is there. `mirror`: it\nfollows.",
+            "type": "string"
+          },
+          "lag": {
+            "description": "Visible revisions that it does not cover yet, of all vaults.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "pendingBytes": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "pendingObjects": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "prefix": {
+            "type": "string"
+          },
+          "problem": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "region": {
+            "type": "string"
+          },
+          "targetId": {
+            "type": "string"
+          },
+          "whole": {
+            "description": "It held everything once. A bucket counts only from then on.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "targetId",
+          "kind",
+          "endpoint",
+          "region",
+          "bucket",
+          "prefix",
+          "whole",
+          "lag",
+          "pendingObjects",
+          "pendingBytes"
         ],
         "type": "object"
       },
@@ -1703,6 +2082,46 @@
         ],
         "type": "object"
       },
+      "SetStorage": {
+        "properties": {
+          "accessKey": {
+            "description": "Both, or none to keep those that are there.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "bucket": {
+            "type": "string"
+          },
+          "endpoint": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "prefix": {
+            "default": "",
+            "type": "string"
+          },
+          "region": {
+            "type": "string"
+          },
+          "secretKey": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "kind",
+          "endpoint",
+          "region",
+          "bucket"
+        ],
+        "type": "object"
+      },
       "SidecarBytes": {
         "properties": {
           "record": {
@@ -1801,6 +2220,13 @@
       },
       "Storage": {
         "properties": {
+          "arrangement": {
+            "description": "On a service with several accounts, what the account has beside the\nstorage of the operator: `bucket`, `mirror`, or `provider` for nothing.\nAbsent on a deployment of one owner.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "targets": {
             "items": {
               "$ref": "#/components/schemas/StorageLocation"
@@ -2072,7 +2498,7 @@
             "description": "What the tests of the provider found, where the operator ran them."
           },
           "role": {
-            "description": "`primary`, `root` (a recovery root of publication) or `replica`.",
+            "description": "`primary`, `root` (a recovery root of publication), `replica`, or\n`customer` for the storage that the account itself named.",
             "type": "string"
           },
           "space": {
@@ -2317,6 +2743,485 @@
   },
   "openapi": "3.1.0",
   "paths": {
+    "/v1/account": {
+      "get": {
+        "parameters": [],
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccountInfo"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "A refusal with its code."
+          }
+        },
+        "summary": "The account of the session"
+      }
+    },
+    "/v1/account/accept": {
+      "post": {
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AcceptAccount"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccountInfo"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "A refusal with its code."
+          }
+        },
+        "summary": "Accept the invitation of an account"
+      }
+    },
+    "/v1/account/close": {
+      "post": {
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CloseAccount"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccountInfo"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "A refusal with its code."
+          }
+        },
+        "summary": "Ask for the closure of the account"
+      }
+    },
+    "/v1/account/exports/{vault}": {
+      "get": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "vault",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "after",
+            "required": false,
+            "schema": {
+              "default": null,
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExportPage"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "A refusal with its code."
+          }
+        },
+        "summary": "The files of the recovery root of a vault"
+      }
+    },
+    "/v1/account/exports/{vault}/file": {
+      "get": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "vault",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "key",
+            "required": false,
+            "schema": {
+              "default": "",
+              "description": "Nobody is told what a request lacks before the sign-in.",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/octet-stream": {}
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "A refusal with its code."
+          }
+        },
+        "summary": "One of these files"
+      }
+    },
+    "/v1/account/records": {
+      "get": {
+        "parameters": [],
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {}
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "A refusal with its code."
+          }
+        },
+        "summary": "Everything that the service holds about the account"
+      }
+    },
+    "/v1/account/reopen": {
+      "post": {
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {}
+          },
+          "required": false
+        },
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccountInfo"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "A refusal with its code."
+          }
+        },
+        "summary": "Take a closure back"
+      }
+    },
+    "/v1/account/storage": {
+      "delete": {
+        "parameters": [],
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccountInfo"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "A refusal with its code."
+          }
+        },
+        "summary": "Forget the storage of the account"
+      },
+      "put": {
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetStorage"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccountInfo"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "A refusal with its code."
+          }
+        },
+        "summary": "Name a storage of the account"
+      }
+    },
+    "/v1/admin/accounts/{account}/{action}": {
+      "post": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "account",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "action",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChangeAccount"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {}
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "A refusal with its code."
+          }
+        },
+        "summary": "Change an account: suspend, resume, close, reopen or quota"
+      }
+    },
+    "/v1/admin/invitations": {
+      "post": {
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/InviteAccount"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccountInvited"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "A refusal with its code."
+          }
+        },
+        "summary": "Invite an account"
+      }
+    },
+    "/v1/admin/invitations/{invitation}/withdraw": {
+      "post": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "invitation",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {}
+          },
+          "required": false
+        },
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {}
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "A refusal with its code."
+          }
+        },
+        "summary": "Withdraw an invitation"
+      }
+    },
+    "/v1/admin/{section}": {
+      "get": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "section",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {}
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "A refusal with its code."
+          }
+        },
+        "summary": "One section of the console"
+      }
+    },
     "/v1/client-config": {
       "get": {
         "parameters": [],

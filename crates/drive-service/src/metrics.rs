@@ -29,6 +29,16 @@ pub struct Requests {
     failed: AtomicU64,
 }
 
+impl Requests {
+    pub(crate) fn shown(&self) -> serde_json::Value {
+        let n = |a: &AtomicU64| a.load(Ordering::Relaxed);
+        serde_json::json!({
+            "good": n(&self.good), "refused": n(&self.refused),
+            "throttled": n(&self.throttled), "failed": n(&self.failed),
+        })
+    }
+}
+
 pub(crate) async fn count(
     State(state): State<SharedState>,
     request: Request,

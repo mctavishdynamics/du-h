@@ -1,3 +1,4 @@
+from ../deployment/DeploymentProfiles import DeploymentProfiles
 from ../keys/Revocation import Revocation
 from ../keys/VaultCreation import VaultCreation
 from ../publication/HistoryContinuation import HistoryContinuation
@@ -30,7 +31,9 @@ export anchor CatalogProtocol:
             returns:
                 For each target its kind and one line of text: a folder on the
                 server, or the bucket and prefix with endpoint and region. Never
-                a credential.
+                a credential. On a deployment with several accounts also the
+                arrangement of the account, as @{DeploymentProfiles.hosted}
+                describes, with the storage of the customer first.
             errors: accountDenied, for an account that may not create vaults.
         getHead:
             returns:
@@ -169,6 +172,10 @@ export anchor CatalogProtocol:
             getRevisions, and getRecords for the bootstrap alone, so that it can
             prove its removal by the signed history, as @{Revocation} states.
             Everything else is refused.
+        - An account that is suspended or waits for its closure stores nothing
+            new. Uploads, jobs, invitations of people and a commit that brings a
+            new file are refused with accountSuspended or accountClosing, and
+            for a member with ownerStorageClosed; every other commit goes on.
         - A commit that revokes a device fences its open uploads in the same
             transaction.
         - A commit raises the access epoch by one at most, and only an owner

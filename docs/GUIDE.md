@@ -192,6 +192,68 @@ place holds everything, and what to do when it does not.
 A copy is not a backup against your own mistakes: a file that you delete for good goes from every
 place. Deleted files stay in the trash for 30 days first.
 
+## An account at the service of somebody else
+
+A service can take the accounts of several people. Its administrator then gives you a code. Sign in,
+and enter the code where the app asks for it, or run `drive account accept CODE`. It works once.
+Being in a shared folder of somebody else needs no such code.
+
+The administrator sees how much you store and never what: no name, no preview and no key. The page
+**Settings** and this command show the same to you:
+
+```sh
+drive account
+```
+
+**What is left when the service ends** depends on where your files are. The app says it before you
+create the vault, and in the settings:
+
+| Your choice | When the service is gone |
+| --- | --- |
+| A bucket of yours that counts | Everything that was shown as saved is in your bucket |
+| A mirror in a bucket of yours | Everything up to the revision that the app shows for it |
+| Only the storage of the provider | Nothing, but for what you took along |
+
+**Give it a storage of your own.** Make a bucket at another provider, with two identities: one for
+the service that can read, write and list but not delete, and one for you that can only read. In
+**Settings** choose **Add it**, or:
+
+```sh
+drive account storage set mirror s3://my-bucket/vault --endpoint https://s3.example.com --region eu-1 --profile for-the-service
+drive access add mine --source s3://my-bucket/vault --endpoint https://s3.example.com --region eu-1 --profile only-read
+drive access check
+drive refresh-kit vault.kit --out new.kit
+```
+
+With `bucket` in place of `mirror`, a change counts as saved only when it is in your bucket; while the
+bucket is away, changes wait. Only the check of the third command proves that you can do without the
+service. The new kit file names the bucket. The service never deletes in it: what you purge stays
+there, encrypted, until you delete it.
+
+**Take everything along.** With or without a bucket, this writes the encrypted files and the records
+of the account into a folder. Run it again with the same folder to bring it up to date:
+
+```sh
+drive account export /media/usb/drive-export
+```
+
+The recovery reader restores from that folder with your kit alone. The export also works after you
+lost every device, because it needs only the sign-in.
+
+**When the account is suspended** you still read, download and export everything, and remove a lost
+device. You store nothing new. Your shared folders stay readable for their members.
+
+**Close the account** in the settings, or with a command. It first says what is lost, for whom, and
+how far your own copy reaches. Then it waits, 30 days if the operator did not choose another time.
+Until that day you export, and take it back:
+
+```sh
+drive account close
+drive account reopen
+```
+
+What is in a bucket of yours stays there.
+
 ## Pictures, videos and search
 
 A computer with FFmpeg and bubblewrap makes the previews of your files. The service never does it, since it

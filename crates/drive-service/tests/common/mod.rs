@@ -1530,3 +1530,82 @@ pub fn join(w: &World, owner: &mut Session, capabilities: u64) -> Session {
     .unwrap();
     Session::open(store(), state, clock).unwrap()
 }
+
+/// A request with the account session of `subject` and no device: the status
+/// and the answer.
+pub fn ask(
+    w: &World,
+    subject: &str,
+    method: &str,
+    path: &str,
+    body: serde_json::Value,
+) -> (u16, serde_json::Value) {
+    let request = ureq::request(
+        method,
+        &format!("{}{}{path}", w.service.url, drive_protocol::PREFIX),
+    )
+    .set("authorization", &format!("Bearer {}", w.idp.token(subject)));
+    let answer = if method == "GET" || method == "DELETE" {
+        request.call()
+    } else {
+        request
+            .set("content-type", "application/json")
+            .send_string(&body.to_string())
+    };
+    let answer = match answer {
+        Ok(r) | Err(ureq::Error::Status(_, r)) => r,
+        Err(e) => panic!("{method} {path}: {e}"),
+    };
+    let status = answer.status();
+    let text = answer.into_string().unwrap();
+    (status, serde_json::from_str(&text).unwrap_or_default())
+}
+
+/// The configuration of a deployment for several accounts. `boss` has the role
+/// of an administrator.
+pub const HOSTED: &str = "[accounts]\nadministrators = [\"boss\"]\nprivate_storage = true\n\
+     storage_key = \"0123456789abcdef0123456789abcdef\"\n";
+
+/// An invitation of an account by `boss`: its secret.
+pub fn invite_account(w: &World, quota: Option<u64>) -> String {
+    let secret: [u8; 32] = *Id::random()
+        .0
+        .iter()
+        .chain(&Id::random().0)
+        .copied()
+        .collect::<Vec<u8>>()
+        .first_chunk()
+        .unwrap();
+    let digest = drive_archive::Digest::of(&secret).hex();
+    let body = serde_json::json!({ "secretDigest": digest, "quotaBytes": quota });
+    let (status, said) = ask(w, "boss", "POST", "/admin/invitations", body);
+    assert_eq!(status, 201, "{said}");
+    hex::encode(secret)
+}
+
+/// Gives `subject` an account with storage of its own.
+pub fn account(w: &World, subject: &str, quota: Option<u64>) {
+    let secret = invite_account(w, quota);
+    let body = serde_json::json!({ "secret": secret });
+    let (status, said) = ask(w, subject, "POST", "/account/accept", body);
+    assert_eq!(
+        (status, said["state"].as_str()),
+        (200, Some("active")),
+        "{said}"
+    );
+}
+
+/// A new vault of `subject`.
+pub fn vault_of(w: &World, subject: &str) -> (Session, drive_archive::kit::Kit, Id) {
+    let made = create_vault(&w.store(subject), "test device", clock).expect("vault creation");
+    let vault = made.state.vault();
+    let seed: [u8; 32] = hex::decode(&*made.state.device_seed)
+        .unwrap()
+        .try_into()
+        .unwrap();
+    let remote = w.store(subject).with_device(made.state.device(), &seed);
+    let store = Arc::new(drive_remote::VaultStore { remote, vault });
+    let mut s = Session::open(store, made.state, clock).unwrap();
+    s.segment_bytes = 1024 * 1024;
+    (s, made.kit, vault)
+}

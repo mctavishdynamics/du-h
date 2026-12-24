@@ -56,6 +56,17 @@ impl Failed {
     }
 }
 
+/// How far a target follows the history, and with what.
+#[derive(Clone, Copy)]
+pub(crate) struct Way {
+    /// It takes revisions that are not visible yet, which wait for it.
+    pub ahead: bool,
+    /// It gets every object, also where the operator spreads them.
+    pub whole: bool,
+    /// The longest pause after failures, in seconds.
+    pub pause: f64,
+}
+
 /// The items that revision `number` of `vault` adds to a root, in the order
 /// of copying: objects, manifests, the bootstrap with revision 1, and the
 /// revision record last.
@@ -63,14 +74,16 @@ async fn items_of(
     state: &AppState,
     vault: Id,
     number: i64,
+    ahead: bool,
 ) -> std::result::Result<Vec<Item>, String> {
     let row = sqlx::query(
         "SELECT r.bytes, r.digest, r.record_key, v.bootstrap, v.bootstrap_digest \
          FROM revisions r JOIN vaults v ON v.vault_id = r.vault_id \
-         WHERE r.vault_id = $1 AND r.number = $2 AND r.state = 'visible'",
+         WHERE r.vault_id = $1 AND r.number = $2 AND (r.state = 'visible' OR $3)",
     )
     .bind(vault.0.as_slice())
     .bind(number)
+    .bind(ahead)
     .fetch_one(&state.db)
     .await
     .map_err(|e| e.to_string())?;
@@ -225,6 +238,7 @@ async fn from_database(
     let kept: Vec<Vec<u8>> = sqlx::query_scalar(
         "SELECT bytes FROM revisions WHERE digest = $1 AND record_key = $2 \
          UNION ALL SELECT bytes FROM extra_records WHERE digest = $1 AND record_key = $2 \
+         UNION ALL SELECT bytes FROM abandoned_revisions WHERE digest = $1 AND record_key = $2 \
          UNION ALL SELECT bytes FROM manifests \
            WHERE digest = $1 AND record_key = $2 AND bytes IS NOT NULL \
          UNION ALL SELECT bootstrap FROM vaults WHERE bootstrap_digest = $1",
@@ -301,6 +315,7 @@ async fn copy_ahead(
     state: &AppState,
     target: &dyn StorageAdapter,
     vault: Id,
+    way: Way,
 ) -> std::result::Result<(), String> {
     let tid = target.target_id();
     let rows = sqlx::query(
@@ -319,7 +334,7 @@ async fn copy_ahead(
     .bind(vault.0.as_slice())
     .bind(tid)
     .bind(format!("{}{}/", layout::OBJECTS_PREFIX, vault.hex()))
-    .bind(state.places())
+    .bind(state.places() && !way.whole)
     .fetch_all(&state.db)
     .await
     .map_err(|e| e.to_string())?;
@@ -370,10 +385,11 @@ async fn note_missing(
 }
 
 /// Advances one vault on one target as far as visible history goes.
-async fn advance(
+pub(crate) async fn advance(
     state: &AppState,
     vault: Id,
     target: &Arc<dyn StorageAdapter>,
+    way: Way,
 ) -> std::result::Result<(), String> {
     let tid = target.target_id().to_string();
     sqlx::query(
@@ -389,12 +405,13 @@ async fn advance(
          lease_until = now() + make_interval(secs => $3), attempts = attempts + 1 \
          WHERE vault_id = $1 AND target_id = $2 AND (lease_until IS NULL OR lease_until < now()) \
          AND covered < coalesce((SELECT max(number) FROM revisions \
-             WHERE vault_id = $1 AND state = 'visible'), 0) \
+             WHERE vault_id = $1 AND (state = 'visible' OR $4)), 0) \
          RETURNING covered, lease_epoch",
     )
     .bind(vault.0.as_slice())
     .bind(&tid)
     .bind(LEASE_SECONDS)
+    .bind(way.ahead)
     .fetch_optional(&state.db)
     .await
     .map_err(|e| e.to_string())?
@@ -407,18 +424,22 @@ async fn advance(
         loop {
             let next = covered + 1;
             let visible: i64 = sqlx::query_scalar(
-                "SELECT count(*) FROM revisions WHERE vault_id = $1 AND number = $2 AND state = 'visible'",
+                "SELECT count(*) FROM revisions WHERE vault_id = $1 AND number = $2 \
+                 AND (state = 'visible' OR $3)",
             )
             .bind(vault.0.as_slice())
             .bind(next)
+            .bind(way.ahead)
             .fetch_one(&state.db)
             .await
             .map_err(|e| e.to_string())?;
             if visible == 0 {
                 return Ok(());
             }
-            let mut items = items_of(state, vault, next).await?;
-            if state.places() {
+            let mut items = items_of(state, vault, next, way.ahead).await?;
+            // The record of the revision itself.
+            let copied = items.last().map(|i| i.digest.0.to_vec());
+            if state.places() && !way.whole {
                 // The filler copies the objects to where they belong.
                 items.retain(|i| !i.key.starts_with(layout::OBJECTS_PREFIX));
             }
@@ -427,7 +448,7 @@ async fn advance(
                     Ok(()) => {}
                     Err(Failed::Other(why)) => return Err(why),
                     Err(Failed::Missing(why)) => {
-                        copy_ahead(state, target.as_ref(), vault).await?;
+                        copy_ahead(state, target.as_ref(), vault, way).await?;
                         return Err(why);
                     }
                 }
@@ -437,13 +458,15 @@ async fn advance(
             let moved = sqlx::query(
                 "UPDATE replica_progress SET covered = $3, last_error = NULL, attempts = 0, \
                  lease_until = now() + make_interval(secs => $5) \
-                 WHERE vault_id = $1 AND target_id = $2 AND lease_epoch = $4 AND covered = $3 - 1",
+                 WHERE vault_id = $1 AND target_id = $2 AND lease_epoch = $4 AND covered = $3 - 1 \
+                 AND EXISTS (SELECT 1 FROM revisions WHERE vault_id = $1 AND number = $3 AND digest = $6)",
             )
             .bind(vault.0.as_slice())
             .bind(&tid)
             .bind(next)
             .bind(epoch)
             .bind(LEASE_SECONDS)
+            .bind(copied)
             .execute(&state.db)
             .await
             .map_err(|e| e.to_string())?
@@ -473,13 +496,14 @@ async fn advance(
             tracing::warn!("replication of vault {vault} to {tid}: {e}");
             sqlx::query(
                 "UPDATE replica_progress SET last_error = $4, \
-                 lease_until = now() + make_interval(secs => least(300, power(2, least(attempts, 9)))) \
+                 lease_until = now() + make_interval(secs => least($5, power(2, least(attempts, 9)))) \
                  WHERE vault_id = $1 AND target_id = $2 AND lease_epoch = $3",
             )
             .bind(vault.0.as_slice())
             .bind(&tid)
             .bind(epoch)
             .bind(e)
+            .bind(way.pause)
             .execute(&state.db)
             .await
             .map_err(|e| e.to_string())?;
@@ -490,7 +514,7 @@ async fn advance(
 
 /// Copies the snapshots and checkpoints of covered revisions. A copy is
 /// idempotent, so it needs no lease.
-async fn copy_extra(
+pub(crate) async fn copy_extra(
     state: &AppState,
     vault: Id,
     target: &Arc<dyn StorageAdapter>,
@@ -622,6 +646,12 @@ pub(crate) async fn forget(
     Ok(())
 }
 
+const REPLICA: Way = Way {
+    ahead: false,
+    whole: false,
+    pause: 300.0,
+};
+
 /// Advances every vault on every target other than the primary.
 pub async fn run_once(state: &AppState) -> std::result::Result<(), String> {
     let vaults: Vec<Vec<u8>> = sqlx::query_scalar("SELECT vault_id FROM vaults ORDER BY vault_id")
@@ -635,7 +665,7 @@ pub async fn run_once(state: &AppState) -> std::result::Result<(), String> {
             if !state.takes(at) {
                 continue;
             }
-            if let Err(e) = advance(state, vault, target).await {
+            if let Err(e) = advance(state, vault, target, REPLICA).await {
                 first_error.get_or_insert(e);
             }
             if let Err(e) = copy_beside(state, vault, target).await {
@@ -688,7 +718,7 @@ pub async fn worker(state: SharedState) {
 
 // -- getCoverage, confirmCoverage ----------------------------------------------------
 
-fn role(state: &AppState, i: usize) -> &'static str {
+pub(crate) fn role(state: &AppState, i: usize) -> &'static str {
     if i == 0 {
         "primary"
     } else if state.replica[i] {
@@ -840,12 +870,44 @@ pub async fn coverage_of(state: &AppState, vault: Id) -> Result<wire::Coverage> 
     }
     let placement = crate::placement::info(state, vault).await?;
     let mut db = state.db.acquire().await?;
+    targets.extend(crate::customer::coverage(&mut db, vault, head).await?);
     Ok(wire::Coverage {
         head: head as u64,
         targets,
         placement: Some(placement),
         usage: Some(crate::transfer::usage_of(state, &mut db, vault).await?),
         database_backup: Some(crate::health::database_backup(&mut db).await?),
+    })
+}
+
+/// What of a coverage the asking account learns. A member hears of this vault
+/// alone, and an account among several does not hear what the others store.
+async fn told(
+    state: &AppState,
+    vault: Id,
+    member: bool,
+    c: wire::Coverage,
+) -> Result<wire::Coverage> {
+    if member {
+        return Ok(crate::members::only_this_vault(c));
+    }
+    if state.hosted.is_none() {
+        return Ok(c);
+    }
+    let mut db = state.db.acquire().await?;
+    let owner: Option<String> =
+        sqlx::query_scalar("SELECT account FROM vaults WHERE vault_id = $1")
+            .bind(vault.0.as_slice())
+            .fetch_optional(&mut *db)
+            .await?;
+    let operator = match owner {
+        Some(o) => crate::console::is_administrator(state, &mut db, &o).await?,
+        None => false,
+    };
+    Ok(if operator {
+        c
+    } else {
+        crate::customer::of_one_account(c)
     })
 }
 
@@ -860,11 +922,7 @@ pub async fn get_coverage(
     let member =
         crate::members::by_member(&state, vault, &method, &uri, &headers, caps::READ).await?;
     let c = coverage_of(&state, vault).await?;
-    Ok(Json(if member {
-        crate::members::only_this_vault(c)
-    } else {
-        c
-    }))
+    Ok(Json(told(&state, vault, member, c).await?))
 }
 
 pub async fn confirm_coverage(
@@ -893,7 +951,10 @@ pub async fn confirm_coverage(
     .await?;
     let req: wire::ConfirmCoverage = serde_json::from_slice(&body)
         .map_err(|e| Problem::bad_request(format!("the body: {e}")))?;
-    if !state.targets.iter().any(|t| t.target_id() == req.target_id) {
+    let own = crate::customer::target_of(&state.db, vault).await?;
+    if !state.targets.iter().any(|t| t.target_id() == req.target_id)
+        && own.as_ref() != Some(&req.target_id)
+    {
         return Err(Problem::bad_request(format!("no target {}", req.target_id)));
     }
     let digest =
@@ -933,9 +994,6 @@ pub async fn confirm_coverage(
     .execute(&state.db)
     .await?;
     let c = coverage_of(&state, vault).await?;
-    let c = match who.member {
-        Some(_) => crate::members::only_this_vault(c),
-        None => c,
-    };
+    let c = told(&state, vault, who.member.is_some(), c).await?;
     Ok((StatusCode::OK, Json(c)))
 }

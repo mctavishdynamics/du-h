@@ -148,6 +148,11 @@ impl Drive {
         }
         body.extend([
             section("Account").into_any_element(),
+        ]);
+        if !shared {
+            body.extend(self.account_section(t, cx));
+        }
+        body.extend([
             div().text_color(t.text_2).child("Signing out ends the account session on this computer. Your keys stay protected here, and transfers wait until you sign in again.").into_any_element(),
             row().child(button(t, "sign-out", "Sign out", Kind::Plain, self.status["account"]["signedIn"] == true && !self.runs("sign-out"), cx.listener(|this, _, _, cx| this.change("sign-out", json!({"op": "sign-out"}), "You are signed out.", cx))))
                 .child(button(t, "leave", "Use a different server", Kind::Plain, true, cx.listener(|this, _, _, cx| {

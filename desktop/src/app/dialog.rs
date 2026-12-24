@@ -116,6 +116,7 @@ impl Drive {
             Some(Modal::Move { .. }) => vec![(&f.filter, false)],
             Some(Modal::Approve { known: Some(_), .. }) => vec![(&f.code, true)],
             Some(Modal::Approve { .. }) => vec![(&f.code, true), (&f.label, true)],
+            Some(Modal::Own(super::account::Own::Storage { .. })) => self.own_fields(cx),
             Some(Modal::AddAccess) if self.is_bucket(cx) => {
                 vec![(&f.source, true), (&f.endpoint, true), (&f.region, false), (&f.access, true), (&f.secret, true)]
             }
@@ -172,6 +173,7 @@ impl Drive {
             Modal::NewFolder | Modal::Rename { .. } => self.confirm_name(window, cx),
             Modal::Move { .. } => self.move_chosen(cx),
             Modal::Approve { .. } => self.approve(cx),
+            Modal::Own(_) => self.finish_own(cx),
             Modal::AddAccess => self.add_source(cx),
             Modal::AddSync => self.add_sync(cx),
             Modal::Passphrase => self.change_passphrase(window, cx),
@@ -729,6 +731,10 @@ impl Drive {
             }
             Modal::Note { title, lines } => (title.clone(), lines.iter().enumerate().map(|(i, l)| map::spot(div().id(("said", i)), ("said", i), l.clone()).role(Role::Label).aria_label(l.clone()).child(l.clone()).into_any_element()).collect(), vec![
                 copies("copy-note", "Copy", lines.join("\n"), "The text is copied.", cx), cancel("Close", cx)]),
+            Modal::Own(own) => {
+                let (title, body, buttons, no) = self.own_dialog(t, own, busy, cx);
+                (title, body, std::iter::once(cancel(no, cx)).chain(buttons).collect())
+            }
             other => {
                 let (title, body, buttons, no) = self.share_dialog(t, other, busy, cx)?;
                 (title, body, std::iter::once(cancel(no, cx)).chain(buttons).collect())

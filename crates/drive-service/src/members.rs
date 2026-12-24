@@ -146,6 +146,9 @@ pub fn only_this_vault(mut c: wire::Coverage) -> wire::Coverage {
         t.drain = None;
         t.last_error = None;
         t.extra_error = None;
+        if t.role == "customer" {
+            t.location.clear(); // The bucket of the owner.
+        }
     }
     c.placement = None;
     c.usage = c.usage.map(own_usage);
@@ -187,6 +190,7 @@ pub async fn invite(
 ) -> Result<impl IntoResponse> {
     let vault = parse_id(&vault)?;
     crate::catalog::reader(&state, vault, &method, &uri, &headers, &body, caps::MANAGE).await?;
+    crate::accounts::may_store(&state, vault, &headers).await?;
     let req: wire::InviteMember = parse_json(&body)?;
     let member = parse_id(&req.member_id)?;
     let digest = Digest::parse_hex(&req.secret_digest)

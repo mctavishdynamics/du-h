@@ -66,8 +66,8 @@ impl Drive {
         for (n, c) in d.all().iter().enumerate().filter(|(_, c)| c["fits"] == true) {
             let id = text(c, "id").to_string();
             let on = id == chosen;
-            const IDS: [&str; 4] = ["profile-0", "profile-1", "profile-2", "profile-3"];
-            body.push(ui::check(t, IDS[n.min(3)], text(c, "title").to_string(), on, cx.listener(move |this, _, _, cx| {
+            const IDS: [&str; 5] = ["profile-0", "profile-1", "profile-2", "profile-3", "profile-4"];
+            body.push(ui::check(t, IDS[n.min(4)], text(c, "title").to_string(), on, cx.listener(move |this, _, _, cx| {
                 this.deployment.chosen = id.clone();
                 this.deployment.agreed = false;
                 cx.notify();

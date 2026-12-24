@@ -314,6 +314,14 @@ iframe.folder.away { visibility: hidden; }
 .standing:is([data-mark="pending"], [data-mark="failed"]) { background: color-mix(in srgb, var(--tone) 7%, var(--surface)); border-color: color-mix(in srgb, var(--tone) 40%, var(--border)); }
 .standing:is([data-mark="pending"], [data-mark="failed"]) h2 { color: var(--tone); }
 .note:empty { display: none; }
+
+/* -- the console of the operator, a page without a sidebar -- */
+.main.whole { height: 100%; }
+.page.console { max-width: 1200px; }
+.grid { overflow-x: auto; }
+.grid table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
+.grid th, .grid td { text-align: left; vertical-align: top; padding: 8px 16px 8px 0; border-bottom: 1px solid var(--border); }
+.grid th { font-weight: 500; color: var(--text-2); white-space: nowrap; }
 .line { display: flex; align-items: center; gap: 12px; min-height: 40px; padding: 8px 0; border-bottom: 1px solid var(--border); }
 .table > li:last-child, .table > li:last-child .job { border-bottom: 0; }
 .line.over { min-height: 36px; }

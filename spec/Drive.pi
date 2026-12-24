@@ -2,10 +2,12 @@ from ./catalog/Vault import Vault
 from ./conventions/Conventions import Phases, RequirementLevels
 from ./deployment/DeploymentProfiles import DeploymentProfiles
 from ./desktop/DesktopApp import DesktopApp
+from ./interface/OwnerConsole import OwnerConsole
 from ./qualification/DeliveryPlan import DeliveryPlan
 from ./recovery/RecoveryReader import RecoveryReader
 from ./service/Service import Service
 from ./sharing/TeamSharing import TeamSharing
+from ./trust/AccountLifecycle import AccountLifecycle
 from ./trust/CapabilityMatrix import CapabilityMatrix
 from ./trust/ThreatModel import ThreatModel
 from ./web/WebApp import WebApp
@@ -60,7 +62,9 @@ export anchor Drive:
     phases:
         - v1 is everything without a phase tag.
         - @{TeamSharing} belongs to its phase.
-        - The managed offer belongs to {Phases.managedHosting}.
+        - The managed offer belongs to {Phases.managedHosting}: several accounts
+            with the lifecycle of @{AccountLifecycle}, the @{OwnerConsole} and
+            the hosted profiles.
     delivery: @{DeliveryPlan}
     levels:
         @{RequirementLevels} say how firm each statement is. A statement without

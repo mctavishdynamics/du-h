@@ -34,7 +34,7 @@ services:
     volumes:
       - ./service.toml:/etc/drive/service.toml:ro
       - objects:/var/lib/drive/objects
-    secrets: [database-url, oidc-client-secret, s3-access-key, s3-secret-key, s3-delete-access-key, s3-delete-secret-key, alerts-url, heartbeat-url]
+    secrets: [database-url, oidc-client-secret, s3-access-key, s3-secret-key, s3-delete-access-key, s3-delete-secret-key, alerts-url, heartbeat-url, customer-storage-key]
     networks: [edge, internal]
     # Sign-in is on this server: straight to its Caddy, whatever the DNS says.
     extra_hosts: ["${ID_HOST}:host-gateway"]
@@ -208,3 +208,5 @@ secrets:
   alerts-url: { file: "${ALERTS_URL_FILE:-/dev/null}" }
   # The address of its sign of life, when it has one.
   heartbeat-url: { file: "${HEARTBEAT_URL_FILE:-/dev/null}" }
+  # Only for storage_key in the table [accounts] of service.toml.
+  customer-storage-key: { file: "${CUSTOMER_STORAGE_KEY_FILE:-/dev/null}" }

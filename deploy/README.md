@@ -155,6 +155,58 @@ docker run --rm --network none --user "$(id -u):$(id -g)" -v drive_objects:/obje
   drive-service restore --key-file /work/kit.txt --source /objects --output /work/restored
 ```
 
+## Accounts of other people
+
+Without the table `[accounts]` the service has one owner, and nobody else stores anything of their
+own. With it, other people can have vaults here that you cannot open. Read this first:
+
+- You answer for their files, also after you stop. Decide how you tell them that the service ends.
+- An administrator sees accounts, sizes, jobs and problems, and never a file, a name or a key.
+- Prices and payment are not part of the drive.
+
+1. Add the table with your subject at the identity provider, then restart:
+
+   ```toml
+   [accounts]
+   administrators = ["your-subject"]
+   quota_bytes = 107374182400
+   ```
+
+   Everybody who has a vault here already keeps it and counts as an account. The console is at
+   `https://<host>/console`.
+2. To let people keep their files in a bucket of their own, make the key that seals the credentials of
+   those buckets in the database, and name it:
+
+   ```sh
+   (umask 077; od -An -N32 -tx1 /dev/urandom | tr -d ' \n' >deploy/secrets/customer-storage-key)
+   chmod 644 deploy/secrets/customer-storage-key
+   echo CUSTOMER_STORAGE_KEY_FILE=./secrets/customer-storage-key >>deploy/.env
+   ```
+
+   Then set `storage_key = { file = "/run/secrets/customer-storage-key" }`. Keep a copy apart from the
+   backups of the database: a backup alone does not open the credentials, and without the key each
+   person has to enter theirs again.
+   The service connects only to public https addresses there. `private_storage = true` also allows
+   addresses inside your network; use it only when you trust everybody who has an account, because
+   they could then make the service talk to its neighbours.
+3. In the console, make an invitation and give the code to the person yourself. It shows once, works
+   once, and ends after `invitation_days`.
+
+Each step also has a command on the server, for a day without the console. They work beside the
+running service: `docker compose -f deploy/compose.yaml exec service drive-service --config /etc/drive/service.toml` and then
+
+| Command | What it does |
+| --- | --- |
+| `add-administrator <subject>`, `remove-administrator <subject>` | Gives the role and takes it, at once. The last one goes only with `--also-the-last`. A name in `service.toml` is removed there |
+| `invite-account [--quota-bytes <n>]` | Prints a code |
+| `accounts` | Lists the accounts, their states and their vaults |
+| `suspend-account <account>`, `resume-account <account>` | Stops everything new, and lifts that. The person still reads and exports |
+| `close-account <account> --vault <vault>...` | Deletes the vaults after `closure_days`. Name each vault that is lost |
+| `reopen-account <account>` | Takes a closure back |
+
+The console and the export show what administrators did. After a restore of the database every closure
+begins its waiting time again, because somebody may have taken it back after the backup.
+
 ## Backups of the database
 
 The database holds accounts, devices waiting to join, quotas and jobs. The `backup`

@@ -130,6 +130,14 @@ fn storage(v: &Value) -> String {
     );
     for t in v["targets"].as_array().into_iter().flatten() {
         out += &provider_note(t);
+        if t["role"] == "customer" && t["pendingBytes"].as_u64().unwrap_or(0) > 0 {
+            out += &format!(
+                "Your own storage covers revision {} of {}; {} are still to be copied.\n",
+                t["covered"],
+                v["head"],
+                bytes(&t["pendingBytes"])
+            );
+        }
         for q in t["quotas"].as_array().into_iter().flatten() {
             let what = match q["kind"].as_str() {
                 Some("data") => "files",
@@ -397,6 +405,134 @@ impl Watched {
             self.jobs.insert(id, now);
         }
         out
+    }
+}
+
+/// The account at the service, its space, its vaults and its own storage.
+fn account(v: &Value) -> String {
+    let hosted = v["hosted"] == true;
+    let mut out = match v["state"].as_str() {
+        Some("none") if hosted => {
+            return "This account has no storage at the service. With the code of an invitation, \
+                    `drive account accept` opens it. A shared folder needs none.\n"
+                .into()
+        }
+        Some("suspended") => "The account is suspended by the administrator of the service. You \
+                              read, download and export as before; nothing new is stored.\n"
+            .into(),
+        Some("closing") => format!(
+            "The account closes after {}: its vaults are deleted then. Until that day you read \
+             and export, and `drive account reopen` takes it back.\n",
+            when(&v["closing"]["after"])
+        ),
+        _ => String::new(),
+    };
+    out += &match v["quotaBytes"].as_u64() {
+        Some(all) => format!("{} of {} used.\n", bytes(&v["usedBytes"]), size(all)),
+        None => format!("{} used.\n", bytes(&v["usedBytes"])),
+    };
+    out += &list(
+        &v["vaults"],
+        "The account has no vault.",
+        &[
+            "VAULT",
+            "KIND",
+            "STORED",
+            "REVISION",
+            "OTHER PEOPLE",
+            "COPY OF YOURS UP TO",
+        ],
+        |a| {
+            vec![
+                match a["name"].as_str() {
+                    Some(n) => clean(n),
+                    None => cell(&a["vaultId"]).chars().take(12).collect(),
+                },
+                if a["shared"] == true {
+                    "shared folder"
+                } else {
+                    "vault"
+                }
+                .into(),
+                bytes(&a["storedBytes"]),
+                cell(&a["head"]),
+                cell(&a["people"]),
+                cell(&a["independent"]["number"]),
+            ]
+        },
+    );
+    let s = &v["storage"];
+    if s.is_object() {
+        let folder = cell(&s["prefix"]);
+        out += &format!(
+            "Your own storage: {}{}{} at {}, {}.\n",
+            cell(&s["bucket"]),
+            if folder.is_empty() { "" } else { "/" },
+            folder,
+            cell(&s["endpoint"]),
+            match (s["kind"].as_str(), s["whole"] == true) {
+                (Some("bucket"), true) => "where a change has to be before it counts as saved",
+                (Some("bucket"), false) => "which is filled now and counts when it has everything",
+                _ => "a mirror",
+            }
+        );
+        out += &match (s["lag"].as_u64(), s["pendingBytes"].as_u64()) {
+            (Some(0), Some(0)) => "It holds every saved change.\n".into(),
+            _ => format!(
+                "{} revisions and {} are still to be copied.\n",
+                s["lag"],
+                bytes(&s["pendingBytes"])
+            ),
+        };
+        if let Some(why) = s["problem"].as_str() {
+            out += &format!(
+                "WARNING: it fails since {}: {}\n",
+                when(&s["failingSince"]),
+                clean(why)
+            );
+        }
+    } else if hosted {
+        out += "Only the provider has the files. `drive account export FOLDER` writes a copy that \
+                your kit opens.\n";
+        if v["storageOffered"] == true {
+            out += "`drive account storage set` gives the service a bucket of yours.\n";
+        }
+    }
+    if v["administrator"] == true {
+        out += "This account is an administrator; the console is at /console in the web app.\n";
+    }
+    out
+}
+
+/// How far the export of the account is, or how it ended.
+fn account_export(v: &Value) -> String {
+    let there = format!(
+        "{} files with {} are in {}",
+        v["files"],
+        bytes(&v["bytes"]),
+        cell(&v["to"])
+    );
+    match v["state"].as_str() {
+        Some("running") => format!("The export runs: {there}.\n"),
+        Some("complete") => format!(
+            "The export is complete: {there}, {} of them new.\n\
+             `drive-recover` restores from that folder with your kit alone. `drive access add` \
+             with it as the source lets this computer check that.\n",
+            v["fetched"]
+        ),
+        Some("incomplete") => {
+            let lost = v["lostFiles"].as_array().into_iter().flatten().map(cell);
+            format!(
+                "WARNING: the service lost {} files, so the export misses them: {}.\n{there}.\n",
+                v["lost"],
+                lost.collect::<Vec<_>>().join(", ")
+            )
+        }
+        Some("stopped") => format!(
+            "The export stopped: {}.\n{there}. The same command goes on.\n",
+            clean(&refusal(v["problem"].as_str().unwrap_or("")))
+        ),
+        _ => "No export ran since the drive started.\n".into(),
     }
 }
 
@@ -914,6 +1050,8 @@ pub fn answer(op: &str, v: &Value) -> String {
         ),
         "drill" => drill(v),
         "profile" => deployment(v),
+        "account" => account(v),
+        "account-export" => account_export(v),
         "access-list" | "access-check" => {
             let l = if op == "access-list" {
                 &v["paths"]
@@ -2135,6 +2273,34 @@ mod tests {
         );
         let away = says("ls", json!({"away": true, "revision": 9, "entries": []}));
         assert!(away.starts_with("The service is not reachable. This is revision 9"));
+    }
+
+    #[test]
+    fn an_account_says_its_state_and_what_it_depends_on() {
+        let mut v = json!({"hosted": false, "state": "none", "usedBytes": 0, "vaults": []});
+        // A deployment of one owner asks for no invitation.
+        assert!(!answer("account", &v).contains("invitation"));
+        v["hosted"] = json!(true);
+        assert!(answer("account", &v).contains("drive account accept"));
+        v["state"] = json!("suspended");
+        v["storageOffered"] = json!(true);
+        let t = answer("account", &v);
+        assert!(
+            t.contains("suspended") && t.contains("Only the provider"),
+            "{t}"
+        );
+        v["state"] = json!("closing");
+        v["closing"] = json!({"after": 951782400, "since": 1, "by": "account"});
+        v["storage"] = json!({"kind": "mirror", "whole": true, "bucket": "b", "prefix": "p",
+            "endpoint": "https://s3.example.com", "lag": 2, "pendingBytes": 3000,
+            "failingSince": 951782400, "problem": BAD});
+        let t = answer("account", &v);
+        assert!(t.contains("closes after 2000-02-29"), "{t}");
+        assert!(
+            t.contains("2 revisions and 3.0 kB are still to be copied"),
+            "{t}"
+        );
+        assert!(t.contains("WARNING") && !t.contains(BAD), "{t}");
     }
 
     #[test]

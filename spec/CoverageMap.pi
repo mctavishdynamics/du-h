@@ -30,6 +30,7 @@ from ./operations/Migration import Migration
 from ./operations/Observability import Observability
 from ./operations/RouteEvaluation import RouteEvaluation
 from ./operations/Upgrades import Upgrades
+from ./protocol/AccountProtocol import AccountProtocol
 from ./publication/FreshnessWitness import FreshnessWitness
 from ./publication/HistoryContinuation import HistoryContinuation
 from ./publication/HistoryVerification import HistoryVerification
@@ -48,6 +49,7 @@ from ./recovery/RecoveredImport import RecoveredImport
 from ./recovery/RecoveredRestore import RecoveredRestore
 from ./recovery/RecoveryReader import RecoveryReader
 from ./sharing/TeamSharing import TeamSharing
+from ./storage/CustomerStorage import CustomerStorage
 from ./storage/GarbageCollection import GarbageCollection
 from ./storage/HetznerLimits import HetznerLimits
 from ./storage/Placement import Placement
@@ -62,6 +64,7 @@ from ./transfer/TransferScheduling import TransferScheduling
 from ./transfer/TransferStates import TransferStates
 from ./transfer/UploadContract import UploadContract
 from ./trust/AccessControl import AccessControl
+from ./trust/AccountLifecycle import AccountLifecycle
 from ./trust/CapabilityMatrix import CapabilityMatrix
 from ./trust/EndpointTrust import EndpointTrust
 from ./trust/ObservableMetadata import ObservableMetadata
@@ -79,7 +82,7 @@ export anchor CoverageMap:
             @{Drive}, @{RecoveryDrill}, @{RequirementLevels}, @{Phases}.
         trustBoundary:
             @{ThreatModel}, @{ObservableMetadata}, @{CapabilityMatrix},
-            @{EndpointTrust}, @{AccessControl}.
+            @{EndpointTrust}, @{AccessControl}, @{AccountLifecycle}.
         keysAndSharing:
             @{KeyRoles}, @{RecoveryKit}, @{VaultCreation}, @{DevicePairing},
             @{LockAndUnlock}, @{Revocation}, @{DeviceLoss},
@@ -103,9 +106,10 @@ export anchor CoverageMap:
             @{CatalogMutation}, @{Trash}, @{NodeNames}.
         storageAndOperations:
             @{StorageTargets}, @{Placement}, @{HetznerLimits}, @{Replication},
-            @{GarbageCollection}, @{VersionLimit}, @{OwnerConsole},
-            @{Installation}, @{Observability}, @{DatabaseOperations},
-            @{Upgrades}, @{Migration}, @{RouteEvaluation}.
+            @{CustomerStorage}, @{GarbageCollection}, @{VersionLimit},
+            @{OwnerConsole}, @{AccountProtocol}, @{Installation},
+            @{Observability}, @{DatabaseOperations}, @{Upgrades}, @{Migration},
+            @{RouteEvaluation}.
         designStudy: @{DesignStudyEvidence}.
         deliveryAndAcceptance:
             @{DeliveryPlan}, @{AcceptanceSuite}, @{FaultMatrix},

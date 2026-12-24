@@ -45,6 +45,9 @@ impl Drop for Turn {
     }
 }
 
+/// What a script finds in its environment beside its service.
+static MORE: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+
 /// Runs a script on a service with these limits. While it waits for the file
 /// `asked` in its folder to go, `help` does what a page cannot do; the file
 /// says what.
@@ -81,6 +84,7 @@ fn run_with(script: &str, relayed: bool, limits: &str, mut help: impl FnMut(&mut
         .env("PROVIDER", &w.idp.issuer)
         .env("TARGET", &w.target)
         .env("SERVICE_COMMIT", drive_service::COMMIT)
+        .envs(MORE.lock().unwrap().iter().cloned())
         .spawn()
         .unwrap();
     let asked = w.dir.path().join("asked");
@@ -467,4 +471,30 @@ fn the_parts_of_the_web_app_that_need_no_browser() {
     };
     println!("{}", String::from_utf8_lossy(&out.stdout));
     assert!(out.status.success(), "the unit tests failed, see above");
+}
+
+/// The console and a customer with a storage of their own, side by side.
+#[test]
+fn a_service_with_several_accounts_in_the_browser() {
+    let tmp = tempfile::tempdir().unwrap();
+    let Some(s3) = S3Server::start(tmp.path()) else {
+        skip("DRIVE_TEST_S3FS is not set");
+        return;
+    };
+    s3.bucket("theirs");
+    MORE.lock().unwrap().extend([
+        ("S3".into(), s3.endpoint.clone()),
+        ("S3_ACCESS".into(), S3_ACCESS.into()),
+        ("S3_SECRET".into(), S3_SECRET.into()),
+    ]);
+    // The role comes from a command here, so that it can end meanwhile.
+    let hosted = HOSTED.replace("administrators = [\"boss\"]\n", "");
+    run_with("hosted.mjs", false, &hosted, |w, what| {
+        let args: &[&str] = match what {
+            "give" => &["add-administrator", "boss"],
+            _ => &["remove-administrator", "boss", "--also-the-last"],
+        };
+        let (ok, said) = service_command(w, args);
+        assert!(ok, "{said}");
+    });
 }
