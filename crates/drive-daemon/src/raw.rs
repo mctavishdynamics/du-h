@@ -5,7 +5,6 @@
 
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
-use std::os::unix::fs::FileExt;
 use std::path::Path;
 
 /// What a file without such a picture is told as.
@@ -42,7 +41,7 @@ impl Window<'_> {
             self.budget = self.budget.checked_sub(len as u64)?;
             self.part.resize(len, 0);
             self.at = at;
-            self.file.read_exact_at(&mut self.part, at).ok()?;
+            drive_system::private::At::read_all_at(self.file, &mut self.part, at).ok()?;
         }
         Some(self.part[(at - self.at) as usize])
     }

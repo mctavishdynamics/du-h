@@ -339,11 +339,14 @@ mod tests {
         fs::write(own.join("letter.txt"), b"mine").unwrap();
         assert!(folder(&own).unwrap_err().contains("other files"));
         assert!(folder(Path::new("relative")).is_err());
-        let elsewhere = tmp.path().join("elsewhere");
-        fs::create_dir(&elsewhere).unwrap();
-        std::os::unix::fs::symlink(&elsewhere, own.join("archive/records")).unwrap();
-        assert!(folders(&own, "archive/records/a/b").is_err());
-        assert_eq!(fs::read_dir(&elsewhere).unwrap().count(), 0);
+        #[cfg(unix)]
+        {
+            let elsewhere = tmp.path().join("elsewhere");
+            fs::create_dir(&elsewhere).unwrap();
+            std::os::unix::fs::symlink(&elsewhere, own.join("archive/records")).unwrap();
+            assert!(folders(&own, "archive/records/a/b").is_err());
+            assert_eq!(fs::read_dir(&elsewhere).unwrap().count(), 0);
+        }
     }
 
     #[test]

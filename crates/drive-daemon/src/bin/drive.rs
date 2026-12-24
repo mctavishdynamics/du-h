@@ -70,6 +70,10 @@ enum Command {
         /// Also take processing jobs while idle, as a headless client does.
         #[arg(long)]
         worker: bool,
+        /// Start it without a window and go on.
+        #[cfg(windows)]
+        #[arg(long)]
+        background: bool,
     },
     /// Show the state of the daemon, the vault and the jobs.
     Status,
@@ -184,6 +188,28 @@ enum Command {
     /// Reads the text of a file inside the sandbox. The daemon starts it.
     #[command(hide = true)]
     Extract { how: String },
+    /// Starts a decoder in the sandbox of Windows.
+    #[cfg(windows)]
+    #[command(hide = true)]
+    SandboxLaunch {
+        #[arg(num_args = 5, required = true)]
+        numbers: Vec<u64>,
+        work: PathBuf,
+        program: PathBuf,
+        #[arg(last = true)]
+        args: Vec<String>,
+    },
+    /// Tries what the sandbox must not allow, inside of it.
+    #[cfg(any(windows, target_os = "macos"))]
+    #[command(hide = true)]
+    SandboxProbe { port: String, secret: PathBuf },
+    /// Start the daemon at each sign-in, on macOS and Windows. On Linux the
+    /// service does it.
+    Autostart {
+        /// on, off or status
+        #[arg(value_parser = ["on", "off", "status"])]
+        what: String,
+    },
     /// Test a saved recovery kit: it must restore a probe. With a read path
     /// to a storage root (see `drive access`) the root is read without the
     /// service; only then is recovery ready.
@@ -1188,7 +1214,7 @@ fn absolute(p: &Path) -> Result<PathBuf, String> {
 }
 
 fn absolute_file(file: Option<PathBuf>) -> Result<Option<PathBuf>, String> {
-    file.map(|f| std::fs::canonicalize(&f).map_err(|e| format!("{}: {e}", f.display())))
+    file.map(|f| drive_system::place::real(&f).map_err(|e| format!("{}: {e}", f.display())))
         .transpose()
 }
 
@@ -1201,13 +1227,7 @@ fn sign_in(
 ) -> Result<ExitCode, String> {
     let r = ipc::call(paths, json!({"op": "sign-in", "service": service}))?;
     let url = r["url"].as_str().unwrap_or("").to_string();
-    let opened = !no_browser
-        && std::process::Command::new("xdg-open")
-            .arg(&url)
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-            .is_ok_and(|s| s.success());
+    let opened = !no_browser && drive_system::process::open(&url).is_ok();
     if json_out {
         println!("{r}");
     } else if opened {
@@ -1301,9 +1321,37 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
         }
         _ => {}
     }
+    #[cfg(windows)]
+    if let Command::SandboxLaunch {
+        numbers,
+        work,
+        program,
+        args,
+    } = &cli.command
+    {
+        let numbers = numbers[..].try_into().map_err(|_| "five numbers")?;
+        let code = drive_daemon::decoder::launch(numbers, work, program, args)?;
+        std::process::exit(code as i32);
+    }
+    #[cfg(any(windows, target_os = "macos"))]
+    if let Command::SandboxProbe { port, secret } = &cli.command {
+        print!("{}", drive_daemon::decoder::probe::inside(port, secret));
+        return Ok(ExitCode::SUCCESS);
+    }
+    if let Command::Autostart { what } = &cli.command {
+        println!("{}", drive_daemon::autostart::set(what)?);
+        return Ok(ExitCode::SUCCESS);
+    }
+    #[cfg(windows)]
+    if let Command::Daemon {
+        background: true, ..
+    } = &cli.command
+    {
+        return drive_daemon::autostart::in_background().map(|()| ExitCode::SUCCESS);
+    }
     if let Command::Extract { how } = &cli.command {
         use std::io::Write;
-        let made = drive_daemon::extract::inside(how, Path::new("/work/in"))?;
+        let made = drive_daemon::extract::inside(how, Path::new(drive_daemon::extract::INPUT))?;
         return std::io::stdout()
             .write_all(&made)
             .map(|()| ExitCode::SUCCESS)
@@ -1327,7 +1375,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
         Ok(ExitCode::SUCCESS)
     };
     match cli.command {
-        Command::Daemon { worker } => {
+        Command::Daemon { worker, .. } => {
             // After a panic a lock can stay poisoned, and nothing would be
             // answered any more. Every job goes on after a new start.
             let say = std::panic::take_hook();
@@ -1335,6 +1383,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 say(info);
                 std::process::exit(70);
             }));
+            drive_system::process::wait_for_former();
             let d = daemon::Daemon::open(paths)?;
             d.worker.store(worker, std::sync::atomic::Ordering::Relaxed);
             let s = d.clone();
@@ -1432,7 +1481,14 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 _ => Err("several vaults start like that; give more of it".into()),
             }
         }
-        Command::ReadRoot | Command::ReadSample | Command::Extract { .. } => {
+        #[cfg(windows)]
+        Command::SandboxLaunch { .. } => unreachable!("answered before"),
+        #[cfg(any(windows, target_os = "macos"))]
+        Command::SandboxProbe { .. } => unreachable!("answered before"),
+        Command::Autostart { .. }
+        | Command::ReadRoot
+        | Command::ReadSample
+        | Command::Extract { .. } => {
             unreachable!("answered before")
         }
         Command::Drill {

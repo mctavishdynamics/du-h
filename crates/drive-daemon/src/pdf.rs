@@ -9,9 +9,7 @@ use std::path::Path;
 
 use drive_client::media::PREVIEW_PIXELS;
 
-use crate::media::{left, private_file, sandboxed, Limits};
-
-const PDFTOPPM: &str = "/usr/bin/pdftoppm";
+use crate::media::{has_tool, left, private_file, sandboxed, tool, Limits};
 
 /// What a PDF without a preview is told as.
 pub const NO_PAGE: &str = "the first page of this PDF cannot be drawn";
@@ -31,7 +29,7 @@ const PAGE: Limits = Limits {
 };
 
 pub fn available() -> bool {
-    crate::hook!("DRIVE_NO_PDFTOPPM").is_none() && Path::new(PDFTOPPM).exists()
+    crate::hook!("DRIVE_NO_PDFTOPPM").is_none() && has_tool("pdftoppm")
 }
 
 /// Puts a picture of the first page in the place of the PDF `work/in`.
@@ -52,7 +50,8 @@ pub(crate) fn first_page(work: &Path, stop: &dyn Fn() -> bool) -> Result<(), Str
     ]
     .map(String::from);
     let (from, page) = (work.join("in"), work.join("page.ppm"));
-    let made = sandboxed(work, PDFTOPPM, &args, PAGE, stop).and_then(|_| left(&page, MOST));
+    let made =
+        sandboxed(work, &tool("pdftoppm"), &args, PAGE, stop).and_then(|_| left(&page, MOST));
     let _ = fs::remove_file(&page);
     let pixels = match made {
         Ok(b) if is_page(&b) => b,
@@ -244,7 +243,10 @@ mod tests {
         let work = Scratch(dir);
         let (file, link) = (work.0.join("a"), work.0.join("b"));
         fs::write(&file, b"12345").unwrap();
+        #[cfg(unix)]
         std::os::unix::fs::symlink(&file, &link).unwrap();
+        #[cfg(windows)]
+        std::os::windows::fs::symlink_file(&file, &link).unwrap();
         assert_eq!(left(&file, 5).unwrap(), b"12345");
         assert!(left(&file, 4).is_err());
         assert!(left(&link, 5).is_err());

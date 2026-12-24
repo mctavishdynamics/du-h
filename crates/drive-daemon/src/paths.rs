@@ -2,8 +2,9 @@
 //! folder are readable by the user only.
 
 use std::fs;
-use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::PathBuf;
+
+use drive_system::private;
 
 #[derive(Clone, Debug)]
 pub struct Paths {
@@ -15,7 +16,7 @@ pub struct Paths {
 
 impl Paths {
     /// `DRIVE_HOME` puts both folders below one directory; otherwise they
-    /// follow the XDG base directories.
+    /// follow the rules of the system, such as the XDG base directories.
     pub fn from_env() -> Result<Self, String> {
         if let Ok(home) = std::env::var("DRIVE_HOME") {
             let home = PathBuf::from(home);
@@ -24,17 +25,7 @@ impl Paths {
                 runtime: home.join("run"),
             });
         }
-        let home = std::env::var("HOME").map_err(|_| "HOME is not set".to_string())?;
-        let state = std::env::var("XDG_STATE_HOME")
-            .map(PathBuf::from)
-            .unwrap_or_else(|_| PathBuf::from(&home).join(".local/state"))
-            .join("drive");
-        let runtime = std::env::var("XDG_RUNTIME_DIR")
-            .map(PathBuf::from)
-            .map_err(|_| {
-                "XDG_RUNTIME_DIR is not set; the daemon needs a runtime folder".to_string()
-            })?
-            .join("drive");
+        let (state, runtime) = drive_system::folders::standard()?;
         Ok(Self { state, runtime })
     }
 
@@ -42,18 +33,16 @@ impl Paths {
     /// can read.
     pub fn prepare(&self) -> Result<(), String> {
         for dir in [&self.state, &self.runtime] {
-            fs::DirBuilder::new()
-                .recursive(true)
-                .mode(0o700)
-                .create(dir)
+            private::dir(dir)
+                .and_then(|()| private::close_to_others(dir))
                 .map_err(|e| format!("{}: {e}", dir.display()))?;
-            let mode = fs::metadata(dir)
-                .map_err(|e| format!("{}: {e}", dir.display()))?
-                .permissions()
-                .mode();
-            if mode & 0o077 != 0 {
-                fs::set_permissions(dir, fs::Permissions::from_mode(0o700))
-                    .map_err(|e| format!("{}: {e}", dir.display()))?;
+        }
+        // A lock by hand lasts as long as the session of the system. Where
+        // the runtime folder outlives that, a new start ends it.
+        let of = |p: PathBuf| fs::metadata(p).and_then(|m| m.modified()).ok();
+        if let (Some(held), Some(start)) = (of(self.held()), drive_system::process::started()) {
+            if held < start {
+                let _ = fs::remove_file(self.held());
             }
         }
         Ok(())
@@ -62,13 +51,11 @@ impl Paths {
     /// Makes this process the only daemon of the state folder, as long as
     /// the file stays open. A program that starts in its place takes it anew.
     pub fn lock(&self) -> Result<fs::File, String> {
-        use std::os::unix::fs::OpenOptionsExt;
         let path = self.state.join("daemon.lock");
-        let file = fs::OpenOptions::new()
+        let file = private::options()
             .write(true)
             .create(true)
             .truncate(false)
-            .mode(0o600)
             .open(&path)
             .map_err(|e| format!("{}: {e}", path.display()))?;
         file.try_lock().map_err(|e| match e {
@@ -139,41 +126,16 @@ impl Paths {
     }
 }
 
-/// Writes a file readable by the user only, through a synced temporary
-/// file and a rename. The temporary file is always a new one.
 /// A folder that only the user can read, with those above it.
 pub fn private_dir(path: &std::path::Path) -> Result<(), String> {
-    use std::os::unix::fs::DirBuilderExt;
-    fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(path)
-        .map_err(|e| format!("{}: {e}", path.display()))
+    private::dir(path).map_err(|e| format!("{}: {e}", path.display()))
 }
 
+/// Writes a file readable by the user only, through a synced temporary
+/// file and a rename. The temporary file is always a new one.
 pub fn write_private(path: &std::path::Path, bytes: &[u8]) -> Result<(), String> {
-    use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
     let mut name = path.file_name().unwrap_or_default().to_os_string();
     name.push(format!(".{}.tmp", &drive_archive::Id::random().hex()[..12]));
-    let tmp = path.with_file_name(name);
-    let fail = |e: std::io::Error| {
-        let _ = fs::remove_file(&tmp);
-        format!("{}: {e}", path.display())
-    };
-    let mut f = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&tmp)
-        .map_err(fail)?;
-    f.write_all(bytes).map_err(fail)?;
-    f.sync_all().map_err(fail)?;
-    fs::rename(&tmp, path).map_err(fail)?;
-    if let Some(dir) = path.parent() {
-        fs::File::open(dir)
-            .and_then(|d| d.sync_all())
-            .map_err(fail)?;
-    }
-    Ok(())
+    private::write(path, &path.with_file_name(name), bytes)
+        .map_err(|e| format!("{}: {e}", path.display()))
 }

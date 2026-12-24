@@ -5,12 +5,16 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
 
 // An object that cannot be read may be intact: it is never called damaged.
 func TestUnreadableObjectIsInsufficientAccess(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows knows no file that is closed by a mode")
+	}
 	if os.Getuid() == 0 {
 		t.Skip("root reads every file")
 	}

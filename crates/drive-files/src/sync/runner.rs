@@ -157,9 +157,7 @@ impl Shared {
     ) -> Result<(), String> {
         let lock = File::create(dir.join(format!("sync-{}.lock", conf.id)));
         let lock = lock.map_err(|e| e.to_string())?;
-        while rustix::fs::flock(&lock, rustix::fs::FlockOperation::NonBlockingLockExclusive)
-            .is_err()
-        {
+        while lock.try_lock().is_err() {
             if self.stopped() {
                 return Ok(());
             }

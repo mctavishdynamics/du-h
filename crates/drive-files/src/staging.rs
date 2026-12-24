@@ -36,13 +36,8 @@ pub struct Staging {
 
 impl Staging {
     pub fn open(dir: &Path, key: &[u8; 32]) -> Result<Self, String> {
-        use std::os::unix::fs::DirBuilderExt;
         let files = dir.join("staging");
-        std::fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(&files)
-            .map_err(|e| format!("{}: {e}", files.display()))?;
+        drive_system::private::dir(&files).map_err(|e| format!("{}: {e}", files.display()))?;
         let sql = |e: rusqlite::Error| format!("the list of staging files: {e}");
         let conn = Connection::open(dir.join("staging.sqlite")).map_err(sql)?;
         conn.execute_batch(

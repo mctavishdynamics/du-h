@@ -58,6 +58,21 @@ pub fn bind(cx: &mut App) {
         KeyBinding::new("ctrl-insert", Copy, c),
         KeyBinding::new("shift-delete", Cut, c),
     ]);
+    // What the hands know on a Mac, beside the others.
+    #[cfg(target_os = "macos")]
+    cx.bind_keys([
+        KeyBinding::new("cmd-a", SelectAll, c),
+        KeyBinding::new("cmd-v", Paste, c),
+        KeyBinding::new("cmd-c", Copy, c),
+        KeyBinding::new("cmd-x", Cut, c),
+        KeyBinding::new("cmd-z", Undo, c),
+        KeyBinding::new("cmd-shift-z", Redo, c),
+        KeyBinding::new("cmd-left", Home, c),
+        KeyBinding::new("cmd-right", End, c),
+        KeyBinding::new("alt-left", WordLeft, c),
+        KeyBinding::new("alt-right", WordRight, c),
+        KeyBinding::new("alt-backspace", DeleteWordLeft, c),
+    ]);
 }
 
 /// What a field tells its owner.
@@ -319,6 +334,8 @@ impl TextInput {
     fn on_middle(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus_handle, cx);
         self.move_to(self.index_for_mouse_position(event.position), window, cx);
+        // Only Linux keeps a selection for this button.
+        #[cfg(target_os = "linux")]
         if let Some(text) = cx.read_from_primary().and_then(|item| item.text()) {
             self.replace_text_in_range(None, &text.replace("\n", " "), window, cx);
         }
@@ -438,8 +455,10 @@ impl TextInput {
         }
     }
 
+    #[cfg_attr(not(target_os = "linux"), allow(unused_variables))]
     fn on_mouse_up(&mut self, _: &MouseUpEvent, _window: &mut Window, cx: &mut Context<Self>) {
         self.is_selecting = false;
+        #[cfg(target_os = "linux")]
         if !self.hidden && !self.selected_range.is_empty() {
             cx.write_to_primary(ClipboardItem::new_string(self.content[self.selected_range.clone()].to_string()));
         }

@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -62,6 +63,9 @@ func TestChangedFileIsReported(t *testing.T) {
 }
 
 func TestRefusedFolderIsIncomplete(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows knows no folder that is closed by a mode")
+	}
 	if os.Getuid() == 0 {
 		t.Skip("root writes everywhere")
 	}

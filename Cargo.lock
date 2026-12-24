@@ -944,6 +944,7 @@ dependencies = [
  "drive-protocol",
  "drive-recover",
  "drive-remote",
+ "drive-system",
  "flate2",
  "futures-util",
  "hex",
@@ -952,6 +953,7 @@ dependencies = [
  "rpassword",
  "rusqlite",
  "secret-service",
+ "security-framework",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -969,6 +971,7 @@ dependencies = [
  "chacha20poly1305",
  "drive-archive",
  "drive-client",
+ "drive-system",
  "fuser",
  "libc",
  "notify",
@@ -1008,6 +1011,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "ureq",
+ "windows-sys 0.61.2",
  "zeroize",
 ]
 
@@ -1067,6 +1071,14 @@ dependencies = [
  "ureq",
  "x11rb",
  "zbus 5.19.0",
+]
+
+[[package]]
+name = "drive-system"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

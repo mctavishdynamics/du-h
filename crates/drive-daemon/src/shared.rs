@@ -1104,10 +1104,5 @@ pub(crate) fn write_settings(d: &Daemon, s: &Settings, vault: &str) -> Result<()
 }
 
 pub(crate) fn private_dir(dir: &Path) -> Result<(), String> {
-    use std::os::unix::fs::DirBuilderExt;
-    fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(dir)
-        .map_err(|e| format!("{}: {e}", dir.display()))
+    drive_system::private::dir(dir).map_err(|e| format!("{}: {e}", dir.display()))
 }

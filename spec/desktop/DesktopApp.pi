@@ -12,9 +12,10 @@ from ../interface/VersionHistory import VersionHistory
 from ../protocol/DaemonIpc import DaemonIpc
 from ../recovery/RecoveryReader import RecoveryReader
 from ./DesktopCli import DesktopCli
+from ./DesktopPlatforms import DesktopPlatforms
+from ./FolderSync import FolderSync
 from ./InstalledDesktop import InstalledDesktop
 from ./TransferDaemon import TransferDaemon
-from ./FolderSync import FolderSync
 from ./VaultMount import VaultMount
 
 export anchor DesktopApp:
@@ -29,9 +30,10 @@ export anchor DesktopApp:
             is not used: it builds on a republication of GPUI by others, and the
             window shows decrypted names and previews.
         firstPlatform: Linux
-        otherPlatforms: Open; chosen later from the desktop platform matrix.
+        otherPlatforms: macOS and Windows, as @{DesktopPlatforms} describes.
     parts:
         - @{TransferDaemon}
+        - @{DesktopPlatforms}
         - @{DesktopCli}
         - @{VaultMount}
         - @{FolderSync}

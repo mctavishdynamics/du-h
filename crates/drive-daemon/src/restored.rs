@@ -230,7 +230,11 @@ impl Watch for Watched<'_> {
 
 /// The real path of what exists of `path`, with the rest.
 fn real(path: &Path) -> PathBuf {
-    match (fs::canonicalize(path), path.parent(), path.file_name()) {
+    match (
+        drive_system::place::real(path),
+        path.parent(),
+        path.file_name(),
+    ) {
         (Ok(p), ..) => p,
         (Err(_), Some(parent), Some(name)) => real(parent).join(name),
         _ => path.to_path_buf(),
@@ -735,10 +739,7 @@ impl Daemon {
             }
         } else {
             let made = may_begin(&to, &q.place).and_then(|()| {
-                use std::os::unix::fs::DirBuilderExt;
-                let mut b = fs::DirBuilder::new();
-                let b = b.recursive(true).mode(0o700);
-                b.create(to.join(JOURNAL_DIR))
+                drive_system::private::dir(&to.join(JOURNAL_DIR))
                     .map_err(|e| format!("cannot create {}: {e}", to.display()))
             });
             if let Err(why) = made {

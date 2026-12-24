@@ -11,11 +11,12 @@
 
 use std::fs::{File, OpenOptions};
 use std::io::{Error, ErrorKind, Result};
-use std::os::unix::fs::{FileExt, OpenOptionsExt};
 use std::path::Path;
 
 use chacha20poly1305::aead::{AeadInPlace, KeyInit};
 use chacha20poly1305::{Tag, XChaCha20Poly1305, XNonce};
+
+use drive_system::private::{self, At};
 
 use crate::seal::random;
 
@@ -42,11 +43,10 @@ impl Sealed {
     /// A new, empty file that only the user can read, and its key.
     pub fn create(path: &Path) -> Result<(Self, [u8; 32])> {
         let key = random::<32>();
-        let file = OpenOptions::new()
+        let file = private::options()
             .read(true)
             .write(true)
             .create_new(true)
-            .mode(0o600)
             .open(path)?;
         let mut s = Self {
             file,
@@ -65,7 +65,7 @@ impl Sealed {
             size: 0,
         };
         let mut head = [0; HEADER_USED];
-        s.file.read_exact_at(&mut head, 0).map_err(|_| damaged())?;
+        s.file.read_all_at(&mut head, 0).map_err(|_| damaged())?;
         s.open_part(NO_BLOCK, &mut head)?;
         s.size = u64::from_le_bytes(head[NONCE..NONCE + 8].try_into().expect("8 bytes"));
         Ok(s)
@@ -108,7 +108,7 @@ impl Sealed {
         let mut head = [0; HEADER_USED];
         head[NONCE..NONCE + 8].copy_from_slice(&size.to_le_bytes());
         self.seal_part(NO_BLOCK, &mut head);
-        self.file.write_all_at(&head, 0)?;
+        self.file.write_full_at(&head, 0)?;
         self.size = size;
         Ok(())
     }
@@ -119,7 +119,10 @@ impl Sealed {
         let at = HEADER + number * SLOT;
         let mut have = 0;
         while have < slot.len() {
-            match self.file.read_at(&mut slot[have..], at + have as u64)? {
+            match self
+                .file
+                .read_some_at(&mut slot[have..], at + have as u64)?
+            {
                 0 => break,
                 n => have += n,
             }
@@ -169,7 +172,7 @@ impl Sealed {
             let (from, src) = (NONCE + from as usize, (at - offset) as usize);
             slot[from..from + n as usize].copy_from_slice(&data[src..src + n as usize]);
             self.seal_part(number, &mut slot);
-            self.file.write_all_at(&slot, HEADER + number * SLOT)?;
+            self.file.write_full_at(&slot, HEADER + number * SLOT)?;
             at += n;
         }
         if end > self.size {
@@ -191,7 +194,7 @@ impl Sealed {
                 // The length first: a stop in between leaves the old
                 // contents within the new length.
                 self.write_size(size)?;
-                self.file.write_all_at(&slot, HEADER + last * SLOT)?;
+                self.file.write_full_at(&slot, HEADER + last * SLOT)?;
                 whole += 1;
             } else {
                 self.write_size(size)?;

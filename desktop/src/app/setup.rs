@@ -1,13 +1,15 @@
 //! The page before a vault is open: starting, unlocking, creating and
 //! joining, and the vaults set aside.
 
+use drive_system::private;
+
 use super::*;
 
 /// Runs the service of the session, or the program itself. An error is what
 /// it said when it ended at once.
 fn run_daemon(unit: bool, session: bool, again: bool, program: &Path, paths: &Paths, log: &Path) -> Result<(), String> {
-    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
     use std::process::{Command, Stdio};
+    let session = session && cfg!(target_os = "linux");
     if program.is_absolute() && !program.exists() {
         return Err(format!("{}: there is no such file. Is the drive command installed?", program.display()));
     }
@@ -33,13 +35,22 @@ fn run_daemon(unit: bool, session: bool, again: bool, program: &Path, paths: &Pa
         }
     }
     let folder = &paths.state;
-    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
-    let file = std::fs::OpenOptions::new().create(true).write(true).truncate(true).mode(0o600).open(log).map_err(|e| format!("{}: {e}", log.display()))?;
+    private::dir(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
+    let file = private::options().create(true).write(true).truncate(true).open(log).map_err(|e| format!("{}: {e}", log.display()))?;
     let more = file.try_clone().map_err(|e| e.to_string())?;
     // A session of its own, so that neither a terminal nor the end of the
     // window ends it.
-    let mut child = Command::new("setsid").arg(program).arg("daemon").stdin(Stdio::null()).stdout(file).stderr(more).spawn()
-        .map_err(|e| format!("setsid: {e}"))?;
+    let mut start = Command::new(if cfg!(target_os = "linux") { Path::new("setsid") } else { program });
+    if cfg!(target_os = "linux") {
+        start.arg(program);
+    }
+    #[cfg(target_os = "macos")]
+    std::os::unix::process::CommandExt::process_group(&mut start, 0);
+    // Without a window of a console.
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut start, 0x0800_0000);
+    let mut child = start.arg("daemon").stdin(Stdio::null()).stdout(file).stderr(more).spawn()
+        .map_err(|e| format!("{}: {e}", program.display()))?;
     let status = child.wait().map_err(|e| e.to_string())?;
     let words = last_words(log);
     Err(if words.is_empty() { format!("It ended with {status} and said nothing.") } else { words })
@@ -68,13 +79,16 @@ const UNIT: &str = "drive-daemon.service";
 /// Whether the installation put the service into this session. A drive with
 /// a home of its own, as in tests, never touches it.
 pub(super) fn has_unit() -> bool {
-    uses_session()
+    cfg!(target_os = "linux")
+        && uses_session()
         && std::process::Command::new("systemctl").args(["--user", "cat", UNIT]).output().is_ok_and(|o| o.status.success())
 }
 
+const NAME: &str = if cfg!(windows) { "drive.exe" } else { "drive" };
+
 /// The program beside this one, or the one on the path.
 pub(super) fn program() -> PathBuf {
-    std::env::current_exe().ok().and_then(|p| Some(p.parent()?.join("drive"))).filter(|p| p.exists()).unwrap_or_else(|| "drive".into())
+    std::env::current_exe().ok().and_then(|p| Some(p.parent()?.join(NAME))).filter(|p| p.exists()).unwrap_or_else(|| NAME.into())
 }
 
 impl Drive {

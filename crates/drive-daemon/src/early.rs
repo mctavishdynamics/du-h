@@ -3,7 +3,6 @@
 //! for the eye: no failure here stops or delays an upload.
 
 use std::fs;
-use std::os::fd::AsRawFd;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -195,9 +194,13 @@ fn share_or_copy(from: &Path, to: &Path, stop: &dyn Fn() -> bool) -> Result<bool
     use std::io::{Read, Write};
     let mut from = fs::File::open(from).map_err(|e| e.to_string())?;
     let mut out = private_file(to)?;
-    // SAFETY: both are open files of this process.
-    if unsafe { libc::ioctl(out.as_raw_fd(), libc::FICLONE, from.as_raw_fd()) } == 0 {
-        return Ok(true);
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::fd::AsRawFd;
+        // SAFETY: both are open files of this process.
+        if unsafe { libc::ioctl(out.as_raw_fd(), libc::FICLONE, from.as_raw_fd()) } == 0 {
+            return Ok(true);
+        }
     }
     if from.metadata().map_err(|e| e.to_string())?.len() > COPY {
         return Ok(false);

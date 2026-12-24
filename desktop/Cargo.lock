@@ -1636,6 +1636,7 @@ dependencies = [
  "drive-protocol",
  "drive-recover",
  "drive-remote",
+ "drive-system",
  "flate2",
  "futures-util",
  "hex",
@@ -1644,6 +1645,7 @@ dependencies = [
  "rpassword",
  "rusqlite",
  "secret-service",
+ "security-framework",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -1659,6 +1661,7 @@ dependencies = [
  "anyhow",
  "base64 0.22.1",
  "drive-daemon",
+ "drive-system",
  "futures-channel",
  "gpui",
  "gpui_platform",
@@ -1677,6 +1680,7 @@ dependencies = [
  "chacha20poly1305",
  "drive-archive",
  "drive-client",
+ "drive-system",
  "fuser",
  "libc",
  "notify",
@@ -1714,6 +1718,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "ureq",
+ "windows-sys 0.61.2",
  "zeroize",
 ]
 
@@ -1729,6 +1734,14 @@ dependencies = [
  "serde",
  "serde_json",
  "ureq",
+]
+
+[[package]]
+name = "drive-system"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -5796,6 +5809,29 @@ dependencies = [
  "sha2 0.11.3",
  "zbus 6.8.0",
  "zruntime",
+]
+
+[[package]]
+name = "security-framework"
+version = "3.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b7f4bc775c73d9a02cde8bf7b2ec4c9d12743edf609006c7facc23998404cd1d"
+dependencies = [
+ "bitflags",
+ "core-foundation",
+ "core-foundation-sys",
+ "libc",
+ "security-framework-sys",
+]
+
+[[package]]
+name = "security-framework-sys"
+version = "2.17.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6ce2691df843ecc5d231c0b14ece2acc3efb62c0a398c7e1d875f3983ce020e3"
+dependencies = [
+ "core-foundation-sys",
+ "libc",
 ]
 
 [[package]]

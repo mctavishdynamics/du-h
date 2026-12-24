@@ -120,7 +120,8 @@ fn walk(root: &Path, dir: &Path, out: &mut Vec<String>) {
             walk(root, &e.path(), out);
         } else {
             let rel = e.path().strip_prefix(root).unwrap().to_path_buf();
-            out.push(rel.to_string_lossy().into_owned());
+            let key = rel.to_string_lossy();
+            out.push(key.replace(std::path::MAIN_SEPARATOR, "/"));
         }
     }
 }

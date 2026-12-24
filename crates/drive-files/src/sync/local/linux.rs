@@ -1,8 +1,7 @@
-//! The local side of a synchronization. Every path is resolved from the
-//! opened folder, below it, over no symbolic link and into no other file
+//! The local side of a synchronization on Linux. Every path is resolved from
+//! the opened folder, below it, over no symbolic link and into no other file
 //! system, so that no name and no link of anybody leads outside.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::os::fd::{AsFd, OwnedFd};
@@ -10,53 +9,9 @@ use std::path::{Path, PathBuf};
 
 use rustix::fs::{self as rfs, AtFlags, FileType, Mode, OFlags, RenameFlags, ResolveFlags};
 use rustix::io::Errno;
-use serde::{Deserialize, Serialize};
 
-use super::ignore::Ignore;
-
-/// The marker in the folder, which says which synchronization it belongs to.
-pub const MARKER: &str = ".drive-sync";
-/// Where downloads are written until they are whole.
-pub const BESIDE: &str = ".drive-sync-tmp";
-/// Where deleted files go when the trash is on another file system.
-pub const REMOVED: &str = ".drive-removed";
-
-/// What the file system says of one entry.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Stat {
-    pub ino: u64,
-    /// When the inode was made, or 0 where the file system does not say.
-    pub born_ns: i64,
-    pub size: u64,
-    pub mtime_ns: i64,
-    pub ctime_ns: i64,
-}
-
-impl Stat {
-    /// The same contents as far as a rename leaves them alone.
-    pub fn same_contents(&self, o: &Self) -> bool {
-        (self.ino, self.size, self.mtime_ns) == (o.ino, o.size, o.mtime_ns)
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Local {
-    pub dir: bool,
-    pub stat: Stat,
-}
-
-#[derive(Default)]
-pub struct Scan {
-    pub items: BTreeMap<String, Local>,
-    /// Places where something is that this program does not look into, with
-    /// everything below them.
-    pub covered: BTreeSet<String>,
-    /// Something could not be read, so nothing counts as missing.
-    pub blind: bool,
-    /// The inodes of ignored entries.
-    pub ignored: HashSet<u64>,
-    pub notes: Vec<(String, String)>,
-}
+use super::{join, split, Local, Scan, Stat, BESIDE, MARKER, REMOVED};
+use crate::sync::ignore::Ignore;
 
 pub struct Root {
     fd: OwnedFd,
@@ -67,19 +22,6 @@ fn nanos(t: rfs::StatxTimestamp) -> i64 {
     t.tv_sec
         .saturating_mul(1_000_000_000)
         .saturating_add(i64::from(t.tv_nsec))
-}
-
-/// The folder above, "" for the root, and the name.
-pub fn split(rel: &str) -> (&str, &str) {
-    rel.rsplit_once('/').unwrap_or(("", rel))
-}
-
-pub fn join(dir: &str, name: &str) -> String {
-    if dir.is_empty() {
-        name.into()
-    } else {
-        format!("{dir}/{name}")
-    }
 }
 
 fn looked(dir: impl AsFd, name: &str, flags: AtFlags) -> io::Result<(Option<bool>, Stat)> {
@@ -252,6 +194,11 @@ impl Root {
         Ok(io::Error::last_os_error().kind() != io::ErrorKind::WouldBlock)
     }
 
+    /// Whether every program that has the file open lets go of its name.
+    pub fn replaceable(&self, _: &str) -> io::Result<bool> {
+        Ok(true)
+    }
+
     /// The digest of a file and what it was during the whole reading, or
     /// nothing when it changed meanwhile.
     pub fn digest(&self, rel: &str) -> io::Result<Option<([u8; 32], Stat)>> {
@@ -282,9 +229,29 @@ impl Root {
         self.renamed(from, to, RenameFlags::NOREPLACE)
     }
 
-    /// Lets two entries change their places in one step.
+    /// Lets a file and its new version `a` change their places in one step.
     pub fn exchange(&self, a: &str, b: &str) -> io::Result<()> {
-        self.renamed(a, b, RenameFlags::EXCHANGE)
+        match self.renamed(a, b, RenameFlags::EXCHANGE) {
+            // File systems without the exchange: a moment without a file.
+            Err(e) if e.raw_os_error() == Some(libc::EINVAL) => {
+                let was = format!("{a}-old");
+                self.rename(b, &was)?;
+                self.rename(a, b)?;
+                self.rename(&was, a)
+            }
+            r => r,
+        }
+    }
+
+    /// Gives `to` the mode of `from`.
+    pub fn like(&self, from: &str, to: &str) -> io::Result<()> {
+        let mode = self.read(from)?.metadata()?.permissions();
+        self.read(to)?.set_permissions(mode)
+    }
+
+    /// Why this system cannot hold a name that the vault can.
+    pub fn name_problem(_: &str) -> Option<&'static str> {
+        None
     }
 
     fn renamed(&self, from: &str, to: &str, how: RenameFlags) -> io::Result<()> {
@@ -361,7 +328,7 @@ impl Root {
             }
         }
         self.private(REMOVED)?;
-        let day = join(REMOVED, &stamp("%Y-%m-%d"));
+        let day = join(REMOVED, &drive_system::clock::local().day_text());
         self.private(&day)?;
         let to = self.dir(&day)?;
         free(name, |n| {
@@ -420,7 +387,7 @@ fn to_trash(from: &OwnedFd, name: &str, was: &Path, trash: &Path) -> io::Result<
             b => path += &format!("%{b:02X}"),
         }
     }
-    let when = stamp("%Y-%m-%dT%H:%M:%S");
+    let when = drive_system::clock::local().text();
     let text = format!("[Trash Info]\nPath={path}\nDeletionDate={when}\n");
     let flags = OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC;
     free(name, |n| {
@@ -438,18 +405,4 @@ fn to_trash(from: &OwnedFd, name: &str, was: &Path, trash: &Path) -> io::Result<
     })?;
     rfs::fsync(&files)?;
     Ok(rfs::fsync(from)?)
-}
-
-/// The local time in this form.
-fn stamp(form: &str) -> String {
-    let form = std::ffi::CString::new(form).expect("a form without zeros");
-    let mut out = [0u8; 40];
-    // SAFETY: the buffers live here and their length is given.
-    let n = unsafe {
-        let now = libc::time(std::ptr::null_mut());
-        let mut tm = std::mem::zeroed();
-        libc::localtime_r(&now, &mut tm);
-        libc::strftime(out.as_mut_ptr().cast(), out.len(), form.as_ptr(), &tm)
-    };
-    String::from_utf8_lossy(&out[..n]).into_owned()
 }

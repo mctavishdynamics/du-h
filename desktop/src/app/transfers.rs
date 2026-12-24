@@ -117,6 +117,7 @@ fn lines(jobs: &[Value], held: &[Line]) -> Vec<Line> {
 }
 
 /// A path as an address for another program.
+#[cfg(target_os = "linux")]
 fn address(path: &Path) -> String {
     use std::os::unix::ffi::OsStrExt;
     let mut out = "file://".to_string();
@@ -130,11 +131,18 @@ fn address(path: &Path) -> String {
 }
 
 /// Asks the file manager of the session to select the file.
+#[cfg(target_os = "linux")]
 fn show_items(path: &Path) -> zbus::Result<()> {
     let bus = zbus::blocking::Connection::session()?;
     let what = (vec![address(path)], "");
     bus.call_method(Some("org.freedesktop.FileManager1"), "/org/freedesktop/FileManager1", Some("org.freedesktop.FileManager1"), "ShowItems", &what)?;
     Ok(())
+}
+
+/// Asks the file manager to select the file.
+#[cfg(not(target_os = "linux"))]
+fn show_items(path: &Path) -> std::io::Result<()> {
+    drive_system::process::show_in_folder(path)
 }
 
 impl Drive {

@@ -14,11 +14,7 @@ use std::path::Path;
 use drive_client::content::{Extract, Fragment};
 use serde_json::Value;
 
-use crate::media::{gather, sandboxed, start, Limits};
-
-const PDFTOTEXT: &str = "/usr/bin/pdftotext";
-const PDFINFO: &str = "/usr/bin/pdfinfo";
-const FFPROBE: &str = "/usr/bin/ffprobe";
+use crate::media::{gather, has_tool, sandboxed, start, tool, Limits};
 
 pub const NO_TOOL: &str = "the text of a PDF needs poppler-utils on this computer";
 pub const NO_TEXT: &str = "this file holds nothing that can be read for the search";
@@ -40,7 +36,7 @@ const LIMITS: Limits = Limits {
 };
 
 pub fn able(how: Extract) -> bool {
-    how != Extract::Pdf || (Path::new(PDFTOTEXT).exists() && Path::new(PDFINFO).exists())
+    how != Extract::Pdf || (has_tool("pdftotext") && has_tool("pdfinfo"))
 }
 
 /// Extracts the fields of `work/in`.
@@ -82,7 +78,7 @@ fn own(work: &Path, how: Extract, stop: &dyn Fn() -> bool) -> Result<Fragment, S
 fn pdf(work: &Path, stop: &dyn Fn() -> bool) -> Result<Fragment, String> {
     let info = ["-enc", "UTF-8", "/work/in"].map(String::from);
     let mut f = Fragment::default();
-    if let Ok(out) = sandboxed(work, PDFINFO, &info, LIMITS, stop) {
+    if let Ok(out) = sandboxed(work, &tool("pdfinfo"), &info, LIMITS, stop) {
         for line in String::from_utf8_lossy(&out).lines() {
             for (key, name) in [
                 ("Title:", "title"),
@@ -99,7 +95,7 @@ fn pdf(work: &Path, stop: &dyn Fn() -> bool) -> Result<Fragment, String> {
     let args = ["-q", "-enc", "UTF-8", "/work/in", "-"].map(String::from);
     let child = start(
         work,
-        PDFTOTEXT,
+        &tool("pdftotext"),
         &args,
         LIMITS,
         None,
@@ -148,7 +144,7 @@ fn tags(work: &Path, stop: &dyn Fn() -> bool) -> Result<Fragment, String> {
             "/work/in",
         ]
         .map(String::from);
-        sandboxed(work, FFPROBE, &args, LIMITS, stop)
+        sandboxed(work, &tool("ffprobe"), &args, LIMITS, stop)
     };
     // The data of a camera comes with the first picture.
     let out = ask(":frame_tags").or_else(|e| if stop() { Err(e) } else { ask("") })?;
@@ -191,7 +187,14 @@ fn tags(work: &Path, stop: &dyn Fn() -> bool) -> Result<Fragment, String> {
 
 // -- the part that runs in the sandbox ---------------------------------------------
 
-/// Reads `/work/in` and gives the encoded fragment. The daemon starts this
+/// The file that the reader reads. Only Linux can name the folder `/work`.
+pub const INPUT: &str = if cfg!(target_os = "linux") {
+    "/work/in"
+} else {
+    "in"
+};
+
+/// Reads [`INPUT`] and gives the encoded fragment. The daemon starts this
 /// program with the hidden command `extract` for it.
 pub fn inside(how: &str, file: &Path) -> Result<Vec<u8>, String> {
     let f = match how {

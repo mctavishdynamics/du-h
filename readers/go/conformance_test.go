@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"sort"
 	"strings"
 	"testing"
@@ -31,8 +32,13 @@ func TestMain(m *testing.M) {
 		panic(err)
 	}
 	binary = filepath.Join(dir, "drive-recover-go")
-	out, err := exec.Command("go", "build", "-o", binary, "./cmd/drive-recover-go").CombinedOutput()
-	if err != nil {
+	if runtime.GOOS == "windows" {
+		binary += ".exe"
+	}
+	// A reader that was built elsewhere, for a system without the compiler.
+	if built := os.Getenv("DRIVE_TEST_GO_READER"); built != "" {
+		binary = built
+	} else if out, err := exec.Command("go", "build", "-o", binary, "./cmd/drive-recover-go").CombinedOutput(); err != nil {
 		os.Stderr.Write(out)
 		panic(err)
 	}
@@ -84,6 +90,9 @@ func TestConformance(t *testing.T) {
 	absFixtures, _ := filepath.Abs(fixturesDir)
 	for _, c := range man.Cases {
 		t.Run(c.Name, func(t *testing.T) {
+			if runtime.GOOS == "windows" && c.Name == "names-control-restore" {
+				t.Skip("Windows has no name with a control character")
+			}
 			tmp := t.TempDir()
 			output := filepath.Join(tmp, "output")
 			outside := filepath.Join(tmp, "outside")

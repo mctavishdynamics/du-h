@@ -424,15 +424,17 @@ pub(crate) fn chosen(path: &Path) -> Result<PathBuf, String> {
     let kind = fs::symlink_metadata(path);
     let link = kind.is_ok_and(|m| m.file_type().is_symlink());
     let real = match (path.parent(), path.file_name()) {
-        (Some(folder), Some(name)) if link => fs::canonicalize(folder).map(|f| f.join(name)),
-        _ => fs::canonicalize(path),
+        (Some(folder), Some(name)) if link => {
+            drive_system::place::real(folder).map(|f| f.join(name))
+        }
+        _ => drive_system::place::real(path),
     };
     real.map_err(|e| format!("{}: {e}", path.display()))
 }
 
 /// A folder of this computer by its real path.
 pub(crate) fn folder_here(path: &Path) -> Result<PathBuf, String> {
-    let real = fs::canonicalize(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let real = drive_system::place::real(path).map_err(|e| format!("{}: {e}", path.display()))?;
     match real.is_dir() {
         true => Ok(real),
         false => Err(format!("{} is not a folder", path.display())),

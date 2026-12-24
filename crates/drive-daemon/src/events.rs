@@ -6,13 +6,13 @@
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
-use std::os::unix::io::AsRawFd;
-use std::os::unix::net::UnixStream;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
+
+use drive_system::link::Stream;
 
 use crate::daemon::Daemon;
 use crate::paths::Paths;
@@ -82,21 +82,9 @@ impl Drop for Place {
     }
 }
 
-/// Whether the other end closed. A listener sends nothing more.
-fn closed(stream: &UnixStream) -> bool {
-    let mut byte = 0u8;
-    // SAFETY: recv writes at most one byte into `byte`.
-    let n = unsafe {
-        let at = (&mut byte as *mut u8).cast();
-        let how = libc::MSG_PEEK | libc::MSG_DONTWAIT;
-        libc::recv(stream.as_raw_fd(), at, 1, how)
-    };
-    n == 0
-}
-
 /// Sends the events until the client or the daemon goes. The request was
 /// checked like every other one, and the place is given back at the end.
-pub(crate) fn send(daemon: &Arc<Daemon>, mut stream: UnixStream, _place: Place) {
+pub(crate) fn send(daemon: &Arc<Daemon>, mut stream: Stream, _place: Place) {
     if stream.set_write_timeout(Some(STUCK)).is_err() {
         return;
     }
@@ -105,7 +93,7 @@ pub(crate) fn send(daemon: &Arc<Daemon>, mut stream: UnixStream, _place: Place) 
     let (mut state, mut jobs) = (Value::Null, HashMap::<i64, Value>::new());
     let mut first = true;
     let mut said = Instant::now();
-    while !daemon.is_leaving() && !closed(&stream) {
+    while !daemon.is_leaving() && !stream.is_closed() {
         let start = Instant::now();
         let mut events = Vec::new();
         if let Ok(now) = daemon.status() {
@@ -153,7 +141,7 @@ pub(crate) fn send(daemon: &Arc<Daemon>, mut stream: UnixStream, _place: Place) 
 }
 
 /// The events as a client reads them.
-pub struct Events(BufReader<UnixStream>);
+pub struct Events(BufReader<Stream>);
 
 impl Events {
     /// Listens to the daemon, with the token of this user.

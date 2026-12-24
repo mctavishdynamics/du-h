@@ -38,7 +38,7 @@ fn files(root: &Path) -> BTreeMap<String, Vec<u8>> {
                 .strip_prefix(root)
                 .unwrap()
                 .to_string_lossy()
-                .into_owned();
+                .replace(std::path::MAIN_SEPARATOR, "/");
             if rel == ".drive-restore" {
                 continue;
             }
@@ -70,7 +70,10 @@ fn run_case(case: &Value, s3: Option<&S3Server>) -> Result<(), String> {
                     .as_str()
                     .unwrap()
                     .replace("{outside}", &outside.to_string_lossy());
+                #[cfg(unix)]
                 std::os::unix::fs::symlink(target, output.join(link)).unwrap();
+                #[cfg(windows)]
+                std::os::windows::fs::symlink_dir(target, output.join(link)).unwrap();
             }
         }
     }
@@ -292,6 +295,12 @@ fn run_all(s3: Option<&S3Server>) {
     let mut failures = Vec::new();
     let cases = manifest["cases"].as_array().unwrap();
     for case in cases {
+        // Windows has no name with a control character, so this one cannot
+        // be restored exactly there; the other name cases cover the rest.
+        if cfg!(windows) && case["name"] == "names-control-restore" {
+            println!("skip names-control-restore: no such name on Windows");
+            continue;
+        }
         match run_case(case, s3) {
             Ok(()) => println!("ok   {}", case["name"].as_str().unwrap()),
             Err(e) => {

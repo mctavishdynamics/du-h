@@ -1,12 +1,10 @@
 //! The local interface of the daemon: a Unix socket in a folder readable by
-//! the user only. A connection is accepted only from a process of the same
+//! the user only, or a named pipe of Windows for this user alone. A connection is accepted only from a process of the same
 //! user, checked by peer credentials, and every request carries the token
 //! from a file readable by the user only. Messages are JSON lines with a
 //! protocol version.
 
 use std::io::{BufRead, BufReader, Write};
-use std::os::unix::io::AsRawFd;
-use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -16,6 +14,7 @@ use serde_json::{json, Value};
 use zeroize::Zeroizing;
 
 use drive_files::sync::runner::Answer;
+use drive_system::link::{Listener, Stream};
 
 use crate::batch::Collision;
 use crate::daemon::Daemon;
@@ -23,31 +22,6 @@ use crate::paths::{write_private, Paths};
 
 /// The IPC protocol version.
 pub const IPC_VERSION: u64 = 1;
-
-fn peer(stream: &UnixStream) -> Option<libc::ucred> {
-    let mut cred = libc::ucred {
-        pid: 0,
-        uid: 0,
-        gid: 0,
-    };
-    let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
-    // SAFETY: getsockopt writes at most `len` bytes into `cred`.
-    let r = unsafe {
-        libc::getsockopt(
-            stream.as_raw_fd(),
-            libc::SOL_SOCKET,
-            libc::SO_PEERCRED,
-            &mut cred as *mut _ as *mut libc::c_void,
-            &mut len,
-        )
-    };
-    (r == 0).then_some(cred)
-}
-
-pub(crate) fn my_uid() -> u32 {
-    // SAFETY: getuid has no preconditions.
-    unsafe { libc::getuid() }
-}
 
 /// The token of the daemon, made once.
 pub fn token(paths: &Paths) -> Result<String, String> {
@@ -64,33 +38,31 @@ pub fn token(paths: &Paths) -> Result<String, String> {
 /// Serves the socket until the process ends.
 pub fn serve(daemon: Arc<Daemon>) -> Result<(), String> {
     let socket = daemon.paths.socket();
-    if socket.exists() {
-        if UnixStream::connect(&socket).is_ok() {
+    if Listener::exists(&socket) {
+        if Stream::connect(&socket).is_ok() {
             return Err(format!("a daemon already serves {}", socket.display()));
         }
-        std::fs::remove_file(&socket).map_err(|e| format!("{}: {e}", socket.display()))?;
+        Listener::clear(&socket).map_err(|e| format!("{}: {e}", socket.display()))?;
     }
     let token = token(&daemon.paths)?;
-    let listener = UnixListener::bind(&socket).map_err(|e| format!("{}: {e}", socket.display()))?;
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600))
-            .map_err(|e| e.to_string())?;
-    }
+    let listener = Listener::bind(&socket).map_err(|e| format!("{}: {e}", socket.display()))?;
     eprintln!("drive daemon: serving {}", socket.display());
-    for stream in listener.incoming() {
-        let Ok(stream) = stream else { continue };
-        if peer(&stream).map(|p| p.uid) != Some(my_uid()) {
+    loop {
+        let Ok(stream) = listener.accept() else {
+            // Such as too many open files: it passes.
+            std::thread::sleep(Duration::from_millis(10));
+            continue;
+        };
+        if !stream.peer().is_some_and(|p| p.mine) {
             continue;
         }
         let daemon = daemon.clone();
         let token = token.clone();
         std::thread::spawn(move || connection(daemon, stream, &token));
     }
-    Ok(())
 }
 
-fn connection(daemon: Arc<Daemon>, stream: UnixStream, token: &str) {
+fn connection(daemon: Arc<Daemon>, stream: Stream, token: &str) {
     let mut writer = match stream.try_clone() {
         Ok(w) => w,
         Err(_) => return,
@@ -640,22 +612,21 @@ fn patience(req: &Value) -> Option<Duration> {
 /// Ends the daemon that holds the socket, also one that hangs. The journal
 /// lets the next one go on. Whoever calls this starts that next one.
 pub fn stop(paths: &Paths) -> Result<(), String> {
-    let Ok(stream) = UnixStream::connect(paths.socket()) else {
+    let Ok(stream) = Stream::connect(&paths.socket()) else {
         return Ok(()); // Nobody holds it.
     };
-    let Some(peer) = peer(&stream).filter(|p| p.uid == my_uid() && p.pid > 1) else {
+    let Some(peer) = stream.peer().filter(|p| p.mine && p.pid > 1) else {
         return Err("the daemon belongs to another user".into());
     };
-    if peer.pid as u32 == std::process::id() {
+    drop(stream);
+    if peer.pid == std::process::id() {
         return Err("the daemon is this program".into());
     }
-    // SAFETY: a signal to a process of the same user has no preconditions.
-    let send = |signal| unsafe { libc::kill(peer.pid, signal) } == 0;
-    for (signal, patience) in [(libc::SIGTERM, 3), (libc::SIGKILL, 5)] {
-        send(signal);
+    for (now, patience) in [(false, 3), (true, 5)] {
+        drive_system::process::end(peer.pid, now);
         let start = Instant::now();
         while start.elapsed() < Duration::from_secs(patience) {
-            if UnixStream::connect(paths.socket()).is_err() {
+            if Stream::connect(&paths.socket()).is_err() {
                 return Ok(());
             }
             std::thread::sleep(Duration::from_millis(50));
@@ -665,9 +636,13 @@ pub fn stop(paths: &Paths) -> Result<(), String> {
 }
 
 /// What starts the daemon is the same for every client.
-const NOT_RUNNING: &str = "the daemon of the drive is not running. Start it with \
-                           `systemctl --user start drive-daemon`, or with `drive daemon` in \
-                           another terminal";
+const NOT_RUNNING: &str = if cfg!(target_os = "linux") {
+    "the daemon of the drive is not running. Start it with \
+     `systemctl --user start drive-daemon`, or with `drive daemon` in another terminal"
+} else {
+    "the daemon of the drive is not running. Start it with `drive autostart on`, which also \
+     starts it at each sign-in, or with `drive daemon` in another terminal"
+};
 
 /// Sends one request to the daemon and returns its answer.
 pub fn call(paths: &Paths, request: Value) -> Result<Value, String> {
@@ -695,7 +670,7 @@ fn silent(e: std::io::Error) -> Refusal {
 }
 
 /// Sends a request, and returns the connection on which the answer comes.
-pub(crate) fn request(paths: &Paths, mut request: Value) -> Result<UnixStream, Refusal> {
+pub(crate) fn request(paths: &Paths, mut request: Value) -> Result<Stream, Refusal> {
     if let (Some(v), None) = (ABOUT.get(), request.get("vault")) {
         // The state of the computer lists the shared folders.
         if request["op"] != "status" {
@@ -705,7 +680,7 @@ pub(crate) fn request(paths: &Paths, mut request: Value) -> Result<UnixStream, R
     let token = std::fs::read_to_string(paths.token()).map_err(|_| NOT_RUNNING.to_string())?;
     request["v"] = json!(IPC_VERSION);
     request["token"] = json!(token.trim());
-    let mut stream = UnixStream::connect(paths.socket()).map_err(|e| {
+    let mut stream = Stream::connect(&paths.socket()).map_err(|e| {
         use std::io::ErrorKind::{ConnectionRefused, NotFound};
         match e.kind() {
             ConnectionRefused | NotFound => NOT_RUNNING.to_string(),
@@ -716,7 +691,7 @@ pub(crate) fn request(paths: &Paths, mut request: Value) -> Result<UnixStream, R
         }
     })?;
     let patience = patience(&request);
-    for set in [UnixStream::set_read_timeout, UnixStream::set_write_timeout] {
+    for set in [Stream::set_read_timeout, Stream::set_write_timeout] {
         set(&stream, patience).map_err(|e| e.to_string())?;
     }
     // A request may carry a passphrase: its text is overwritten after use.
