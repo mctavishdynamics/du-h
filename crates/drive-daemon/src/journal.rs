@@ -127,6 +127,10 @@ pub struct Meta {
     /// do not have it, and go on top.
     #[serde(default)]
     pub started: Option<u64>,
+    /// The name of its own that the upload got beside the file, because
+    /// another device changed that one meanwhile. Written before the commit.
+    #[serde(default)]
+    pub beside: Option<String>,
 }
 
 /// Stand for the names of a job in a reason: the paths and names themselves
@@ -1037,6 +1041,18 @@ impl Journal {
         )
         .map_err(sql)?;
         tx.commit().map_err(sql)
+    }
+
+    /// Keeps what became known about a job while it runs.
+    pub fn set_meta(&mut self, job: i64, sealed_meta: &[u8]) -> Sql<()> {
+        self.changes += 1;
+        self.conn
+            .execute(
+                "UPDATE jobs SET meta = ?2, updated_at = ?3 WHERE id = ?1",
+                params![job, sealed_meta, now()],
+            )
+            .map_err(sql)?;
+        Ok(())
     }
 
     /// Gives a job that waits for the person another place, and lets it go

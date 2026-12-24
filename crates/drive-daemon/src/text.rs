@@ -522,7 +522,14 @@ pub fn answer(op: &str, v: &Value) -> String {
                         match &j["name"] {
                             Value::Null => "(locked)".into(),
                             n => cell(n),
-                        } + &reason(j),
+                        } + &reason(j)
+                            + &match &j["conflict"] {
+                                Value::Null => String::new(),
+                                n => format!(
+                                    " (another device changed it meanwhile; this one is {})",
+                                    cell(n)
+                                ),
+                            },
                     ]
                 },
             );
@@ -819,7 +826,11 @@ fn sentence(op: &str, v: &Value) -> Option<String> {
             Some(why) => format!("The device is unlocked, but: {}.", clean(&refusal(why))),
             None => "The device is unlocked.".into(),
         },
-        "lock" => "The device is locked. Transfers wait until you unlock it.".into(),
+        "lock" => match v["waiting"].as_u64().unwrap_or(0) {
+            0 => "The device is locked. No transfer waits.".into(),
+            1 => "The device is locked. 1 transfer waits until you unlock it.".into(),
+            n => format!("The device is locked. {n} transfers wait until you unlock it."),
+        },
         "change-passphrase" => keyring("The unlock passphrase is changed.".into()),
         "keyring" if v["keyring"] == true => "The keyring unlocks this device from now on.".into(),
         "keyring" => "The keyring does not unlock this device any more.".into(),
@@ -1011,6 +1022,12 @@ fn sentence(op: &str, v: &Value) -> Option<String> {
             );
             if n("failed") > 0 {
                 t += &format!(" {} failed.", n("failed"));
+            }
+            if n("needPoppler") > 0 {
+                t += &format!(
+                    " {} left out: install poppler-utils for previews of PDF files.",
+                    count(n("needPoppler"), "PDF")
+                );
             }
             t
         }

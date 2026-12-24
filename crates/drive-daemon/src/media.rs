@@ -24,7 +24,7 @@ use drive_archive::model::{caps, Manifest, ManifestSecret, SidecarContent};
 use drive_archive::{Digest, Id};
 use drive_client::media::{
     outdated as badly_made, proxy_for, recipe, recipe_for, role_pixels, ProxyIndex, Recipe,
-    IMAGE_PREVIEWS, PIECE_BYTES, PROXY, PROXY_PIECE, VIDEO_PROXY,
+    IMAGE_PREVIEWS, PDF_PREVIEWS, PIECE_BYTES, PROXY, PROXY_PIECE, VIDEO_PROXY,
 };
 use drive_client::{Session, SourceHasher};
 use drive_protocol::job::JobDetails;
@@ -34,7 +34,7 @@ use serde_json::{json, Value};
 use crate::daemon::{free_bytes, Daemon};
 use crate::journal::{Journal, Meta};
 use crate::schedule::JobMeter;
-use crate::{proxy, raw};
+use crate::{pdf, proxy, raw};
 
 const BWRAP: &str = "/usr/bin/bwrap";
 const FFMPEG: &str = "/usr/bin/ffmpeg";
@@ -43,6 +43,8 @@ const FFPROBE: &str = "/usr/bin/ffprobe";
 pub const MAX_PIXELS: u64 = 200_000_000;
 /// The largest input of an image decoder.
 const MAX_IMAGE: u64 = 2 << 30;
+/// The largest preview that a decoder may leave.
+const MAX_STILL: u64 = 16 << 20;
 /// What stays free on the disk that holds the scratch folder.
 const SPARE_DISK: u64 = 1 << 30;
 /// How often an idle client looks for the jobs that it made itself.
@@ -93,7 +95,7 @@ pub fn clean_scratch(state: &Path) {
 
 /// Runs a decoder inside the sandbox with `work` as its only writable
 /// folder, mounted at /work.
-fn sandboxed(
+pub(crate) fn sandboxed(
     work: &Path,
     program: &str,
     args: &[String],
@@ -184,6 +186,26 @@ fn sandboxed(
     }
 }
 
+/// What a decoder left at `path`. The decoder read hostile bytes, so this is
+/// a plain file of bounded size, and never a link to a file outside.
+pub(crate) fn left(path: &Path, most: u64) -> Result<Vec<u8>, String> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+        .map_err(|e| e.to_string())?;
+    let m = file.metadata().map_err(|e| e.to_string())?;
+    if !m.is_file() || m.len() > most {
+        return Err("the decoder left something else than a picture".into());
+    }
+    let mut bytes = Vec::new();
+    file.take(most)
+        .read_to_end(&mut bytes)
+        .map_err(|e| e.to_string())?;
+    Ok(bytes)
+}
+
 pub fn ffmpeg(
     work: &Path,
     args: &[String],
@@ -250,6 +272,16 @@ fn picture(described: &Value) -> Result<(String, bool), String> {
     Ok((format!("0:{}", v["index"]), clear))
 }
 
+/// Whether this computer has what a recipe needs beside FFmpeg.
+fn can_make(r: Recipe) -> bool {
+    r != PDF_PREVIEWS || pdf::available()
+}
+
+/// Whether the file itself is the reason that it has no preview.
+fn never(e: &str) -> bool {
+    [raw::NO_PICTURE, pdf::NO_PAGE].contains(&e)
+}
+
 fn within(w: u64, h: u64) -> Result<(), String> {
     if w == 0 || h == 0 || w.saturating_mul(h) > MAX_PIXELS {
         return Err(format!(
@@ -282,6 +314,9 @@ fn stills(
         let (from, to) = (work.join("in"), work.join("picture"));
         raw::picture(&from, &to, MAX_PIXELS, stop)?;
         fs::rename(&to, &from).map_err(|e| e.to_string())?;
+    }
+    if r == PDF_PREVIEWS {
+        pdf::first_page(work, stop)?;
     }
     let described = inspect(work, "in", stop)?;
     if r == IMAGE_PREVIEWS
@@ -334,8 +369,8 @@ fn stills(
             "image2".into(),
             format!("/work/{name}"),
         ]);
-        let made = ffmpeg(work, &args, STILL, stop)
-            .and_then(|_| fs::read(work.join(&name)).map_err(|e| e.to_string()));
+        let made =
+            ffmpeg(work, &args, STILL, stop).and_then(|_| left(&work.join(&name), MAX_STILL));
         // A video shorter than a second has its poster at the start.
         let bytes = match made {
             Ok(b) if !b.is_empty() => b,
@@ -343,7 +378,7 @@ fn stills(
                 let start = args.iter().position(|a| a == "-ss").unwrap();
                 args.drain(start..start + 2);
                 ffmpeg(work, &args, STILL, stop)?;
-                fs::read(work.join(&name)).map_err(|e| e.to_string())?
+                left(&work.join(&name), MAX_STILL)?
             }
             Ok(_) => return Err("the decoder wrote nothing".into()),
             Err(e) => return Err(e),
@@ -554,9 +589,9 @@ impl Daemon {
         let Some((v, r, streaming, digest, size, derive)) = found else {
             return Ok(());
         };
-        let able = media_enabled() && derive;
+        let able = media_enabled() && derive && can_make(r);
         let stop = || self.is_locked();
-        let (mut made, mut none) = (None, false);
+        let (mut made, mut none) = (None, None);
         if able {
             let source = Path::new(&meta.source);
             made = (|| {
@@ -569,12 +604,12 @@ impl Daemon {
             })()
             .map_err(|e: String| {
                 eprintln!("previews of an upload: {e}");
-                none = e == raw::NO_PICTURE;
+                none = never(&e).then_some(e);
             })
             .ok();
-            if none {
+            if let Some(why) = none {
                 // No other device finds one either.
-                return self.set_note(&Self::without_picture(&v), &json!(raw::NO_PICTURE));
+                return self.set_note(&Self::without_picture(&v), &json!(why));
             }
             if made.is_none() && stop() {
                 return Err(crate::held::LOCKED.into());
@@ -661,6 +696,9 @@ impl Daemon {
             }
             Ok(wanted)
         })?;
+        // Those of a kind that this computer cannot make are told apart.
+        let all = wanted.len();
+        let wanted: Vec<_> = wanted.into_iter().filter(|w| can_make(w.2)).collect();
         let (mut done, mut failed, mut asked) = (0, 0, 0);
         for (name, v, r) in &wanted {
             if *r != VIDEO_PROXY {
@@ -694,14 +732,15 @@ impl Daemon {
         }
         let videos = wanted.iter().filter(|w| w.2 == VIDEO_PROXY).count();
         Ok(
-            json!({ "videos": videos, "pictures": wanted.iter().filter(|w| w.2 == IMAGE_PREVIEWS).count(),
+            json!({ "videos": videos, "pictures": wanted.iter().filter(|w| [IMAGE_PREVIEWS, PDF_PREVIEWS].contains(&w.2)).count(),
+                   "needPoppler": all - wanted.len(),
                    "asked": asked, "ready": done, "waiting": waiting, "failed": failed }),
         )
     }
 
     /// Checks the size of a source and the space for it and its result.
     fn room_for(&self, r: Recipe, size: u64, result: u64) -> Result<(), String> {
-        if r.id == "image-previews" && size > MAX_IMAGE {
+        if [IMAGE_PREVIEWS, PDF_PREVIEWS].contains(&r) && size > MAX_IMAGE {
             return Err("the file is larger than a decoder may read".into());
         }
         let need = size.saturating_add(result).saturating_add(SPARE_DISK);
@@ -809,7 +848,7 @@ impl Daemon {
             }
             Err(e) => {
                 eprintln!("worker: job {} failed: {e}", t.job);
-                if e == raw::NO_PICTURE {
+                if never(&e) {
                     self.set_note(&Self::without_picture(&t.version), &json!(e))?;
                 }
                 if !drive_remote::http::Meter::stopped(&*meter) {
@@ -898,6 +937,10 @@ impl Daemon {
                         skip("unknown recipe");
                         continue;
                     };
+                    if !can_make(r) {
+                        skip("it needs pdftoppm, which is not installed");
+                        continue;
+                    }
                     if !others && r != VIDEO_PROXY {
                         continue;
                     }
@@ -1099,12 +1142,18 @@ impl Daemon {
             }),
             None => {
                 let name = s.catalog.nodes.get(&id).map(|n| n.name.as_slice());
-                let why = match recipe_for(name.unwrap_or_default(), "") {
+                let recipe = recipe_for(name.unwrap_or_default(), "");
+                let mut why = match recipe {
                     None => json!("this kind of file has no preview"),
                     Some(_) => self.note(&Self::without_picture(&v)),
                 };
+                let missing = why.is_null() && recipe.is_some_and(|r| !can_make(r));
+                if missing {
+                    why = json!(pdf::NO_TOOL);
+                }
                 let state = if why.is_null() { "pending" } else { "none" };
                 json!({ "state": state, "reason": why, "id": id.hex(), "role": role,
+                        "missing": missing.then_some("poppler-utils"),
                         "offered": records.len() })
             }
         })

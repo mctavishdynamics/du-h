@@ -15,16 +15,17 @@ Opened from the sidebar.
 ## Sections
 
 ```
-vault: The name of the vault, for an owner device. While the vault has one owner device, that fact stands here too, with the way to a second.
+vault: The name of the vault, for an owner device. While the vault has one owner device, that fact stands here too, with the way to a second. On the desktop also the [VersionLimit](../storage/VersionLimit.md#version-limit): a dialog asks for the rule, then shows what would go with its count, its size and its names, and sets and confirms it with one button. A look alone changes nothing.
 recovery: Kit status, epochs and coverage of [RecoveryKeyRotation](../keys/RecoveryKeyRotation.md#recovery-key-rotation), export a new kit, test a kit offline, renew the storage locations of a saved kit, last recovery drill. The status of the kit is the standing of the surface. A kit file that has a passphrase asks for it once the file is chosen, and no other file does. A kit that was lost or seen by somebody is replaced in steps that each say what comes next: the new file is saved, opened again from there, and then covers the history, with the count of keys that are left. The owner can give it up until the saved file was opened. When another owner device replaced the key meanwhile, the view says which file to delete and forgets it.
 unlock: The policy of [LockAndUnlock](../keys/LockAndUnlock.md#lock-and-unlock). A new passphrase is typed twice, after the present one, in its own dialog.
 transfers: Bandwidth limit, worker count within bounds. The present limits are one line, and a button opens their fields.
 caches: One button that clears the cached previews, with their size.
 independentAccess: The read path and checks of [DeploymentProfiles](../deployment/DeploymentProfiles.md#deployment-profiles).
-decision: Another device warns about the history: an owner device takes the end that the other device verified and decides which end the vault keeps.
+decision: Another device warns about the history: an owner device takes the end that the other device verified and decides which end the vault keeps. On the desktop it stands below the sections of every day, with the page that restores another vault from its kit, which every device finds there as in the first launch.
 account: Sign out, and on the desktop use another server, as [KeptVaults](../desktop/KeptVaults.md#kept-vaults) describes.
 removeDevice: Deletes the keys of this device after the owner typed its name. The only owner device of a vault whose recovery kit is not tested is not removed; the dialog leads to the kit instead.
 about: Versions, protocol version, and the review status of the protocol. On the desktop also the list of keys. Identifiers and addresses can be copied. The freshness of [FreshnessWitness](../publication/FreshnessWitness.md#freshness-witness) only when a witness is pinned.
+oldVault: The desktop page for an old vault, from here, from the first launch and from the locked page. It asks for the kit and one or more copies of the storage, and first only looks. It then says what is there, how fresh it is and what the reader found out, and lets the person choose an end when the history splits. From there it leads to a [RecoveredRestore](../recovery/RecoveredRestore.md#recovered-restore) into a folder, with the free space before it begins, or to a [RecoveredImport](../recovery/RecoveredImport.md#recovered-import) into a new vault. It shows the progress with a pause, and at the end the outcome in the words of the reader with each file that was not restored, also when others were. Versions that are missing and were the current ones come first. What ended shows again when the page opens, until another kit is used. The page can be closed meanwhile, and a bar over the new vault says how far the import is.
 ```
 
 ## Placement

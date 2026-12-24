@@ -46,9 +46,14 @@ pub enum Modal {
     AddAccess,
     /// A new unlock passphrase.
     Passphrase,
+    /// A lock would stop work that goes on.
+    Lock,
     /// The unlock passphrase is forgotten.
     Forgot,
     Limits,
+    /// How many earlier versions stay: all, last or days. `shown` is what
+    /// the rule would take, once that was looked at.
+    VersionLimit { keep: String, shown: Option<Value> },
     Keys,
     /// A new recovery kit in place of a lost one.
     NewKit,

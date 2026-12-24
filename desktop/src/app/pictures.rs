@@ -148,6 +148,24 @@ impl<T: Clone> Pictures<T> {
         std::mem::take(&mut self.gone)
     }
 
+    /// The pictures that are held now.
+    pub fn held(&self) -> impl Iterator<Item = &T> {
+        self.items.values().filter_map(|i| match &i.state {
+            State::Ready(p) => Some(p),
+            _ => None,
+        })
+    }
+
+    /// Lets go of the pictures that are held. Requests under way go on.
+    pub fn clear(&mut self) {
+        let (ready, rest) = self.items.drain().partition::<HashMap<_, _>, _>(|(_, i)| matches!(i.state, State::Ready(_)));
+        self.items = rest;
+        self.gone.extend(ready.into_values().filter_map(|i| match i.state {
+            State::Ready(p) => Some(p),
+            _ => None,
+        }));
+    }
+
     /// Everything goes. Answers under way are not waited for.
     pub fn forget(&mut self) {
         for (_, i) in self.items.drain() {

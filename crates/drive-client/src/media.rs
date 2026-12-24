@@ -42,6 +42,15 @@ pub const VIDEO_POSTER: Recipe = Recipe {
     roles: &["placeholder", "thumbnail", "poster"],
 };
 
+/// The first page of a PDF. A recipe of its own, so that a client that cannot
+/// draw one leaves the job to another.
+pub const PDF_PREVIEWS: Recipe = Recipe {
+    id: "pdf-previews",
+    version: 1,
+    shown_from: 1,
+    roles: IMAGE_PREVIEWS.roles,
+};
+
 /// A smaller streaming copy of a video. Its one result is the index; the
 /// pieces are published before it (format section 18.1).
 pub const VIDEO_PROXY: Recipe = Recipe {
@@ -61,7 +70,7 @@ pub const PIECE_BYTES: usize = 2 << 20;
 /// More than a day of video.
 const MAX_PIECES: usize = 100_000;
 
-pub const RECIPES: &[Recipe] = &[IMAGE_PREVIEWS, VIDEO_POSTER, VIDEO_PROXY];
+pub const RECIPES: &[Recipe] = &[IMAGE_PREVIEWS, VIDEO_POSTER, PDF_PREVIEWS, VIDEO_PROXY];
 
 /// The payload of a `proxy` sidecar: the pieces of the stream in order. No
 /// pieces means that the original plays well as it is.
@@ -147,6 +156,8 @@ pub fn recipe_for(name: &[u8], content_type: &str) -> Option<Recipe> {
         Some(IMAGE_PREVIEWS)
     } else if video {
         Some(VIDEO_POSTER)
+    } else if ext == "pdf" || content_type == "application/pdf" {
+        Some(PDF_PREVIEWS)
     } else {
         None
     }

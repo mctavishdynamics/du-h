@@ -3,6 +3,22 @@
 use super::*;
 
 impl Drive {
+    /// The pictures that this window holds. They are nowhere else on this
+    /// computer.
+    fn previews_line(&self, t: Theme, cx: &mut Context<Self>) -> El {
+        let (n, bytes) = self.pictures.held().fold((0, 0), |(n, b), p| (n + 1, b + p.bytes.len() as u64));
+        let words = match n {
+            0 => "None now.".to_string(),
+            _ => format!("{}, only in the memory of this window. They load again when you look at them.", ui::size(bytes)),
+        };
+        line(t).child(two(t, "Cached previews".into(), words))
+            .child(ui::unless(button(t, "clear-previews", "Clear cached previews", Kind::Plain, n > 0, cx.listener(|this, _, _, cx| {
+                this.pictures.clear();
+                this.say("The cached previews are cleared.", cx);
+                cx.notify();
+            })), n > 0, "There are none.")).into_any_element()
+    }
+
     pub(super) fn name_vault(&mut self, cx: &mut Context<Self>) {
         let name = self.fields.vault.read(cx).text().trim().to_string();
         if !name.is_empty() && name != text(&self.vault, "name") {
@@ -21,22 +37,22 @@ impl Drive {
         }));
         if self.owner() {
             body.extend(self.recovery_section(t, cx));
+            body.push(div().text_color(t.text_2).child(independent).into_any_element());
+            if self.one_owner() {
+                body.push(notice(t, "Only one device owns this vault", "It is this computer. If it is lost, nobody can add or remove devices any more. Make another device of yours an owner too.", vec![
+                    button(t, "second-owner", "Open Devices", Kind::Plain, true, cx.listener(|this, _, _, cx| this.go(View::Devices, cx))).into_any_element()]));
+            }
         } else {
             body.push(div().text_color(t.text_2).child("The owner device keeps the recovery kit and the name of this vault.").into_any_element());
+            body.push(div().text_color(t.text_2).child(independent).into_any_element());
         }
-        body.push(div().text_color(t.text_2).child(independent).into_any_element());
         if self.owner() {
             body.push(section("Vault").into_any_element());
             body.push(row().items_end()
                 .child(div().w(em(320.)).child(self.field(t, "Name of the vault", &self.fields.vault)))
                 .child(button(t, "name-vault", "Save", Kind::Plain, self.online && !self.runs("name-vault"), cx.listener(|this, _, _, cx| this.name_vault(cx))))
                 .into_any_element());
-            body.push(line(t).child(two(t, "Another device warns about the history".into(), "A device that saw more of the history than the service has now cannot go on by itself. Decide here which end the vault keeps.".into()))
-                .child(button(t, "lost-end", "Decide", Kind::Plain, self.online, cx.listener(|this, _, _, cx| {
-                    this.fields.end.update(cx, |f, cx| f.clear(cx));
-                    this.dialogs.show(Modal::LostEnd);
-                    cx.notify();
-                }))).into_any_element());
+            body.push(self.limit_line(t, cx));
         }
         body.extend([
             section("Unlocking").into_any_element(),
@@ -57,11 +73,25 @@ impl Drive {
             section("This window").into_any_element(),
             line(t).child(two(t, "Speed limits".into(), self.limit_words()))
                 .child(button(t, "limits", "Change", Kind::Plain, true, cx.listener(|this, _, _, cx| this.ask_limits(cx)))).into_any_element(),
+            self.previews_line(t, cx),
             line(t).child(two(t, "Keys".into(), "What the keyboard does in this window.".into()))
                 .child(button(t, "keys", "Show", Kind::Plain, true, cx.listener(|this, _, _, cx| {
                     this.dialogs.show(Modal::Keys);
                     cx.notify();
                 }))).into_any_element(),
+        ]);
+        body.push(section("When something went wrong").into_any_element());
+        body.push(line(t).child(two(t, "Restore from a kit".into(), "Another vault, from its kit and its storage: into a folder, or into this vault while it is empty.".into()))
+            .child(button(t, "old", "Open", Kind::Plain, true, cx.listener(|this, _, w, cx| this.open_old(w, cx)))).into_any_element());
+        if self.owner() {
+            body.push(line(t).child(two(t, "Another device warns about the history".into(), "A device that saw more of the history than the service has now cannot go on by itself. Decide here which end the vault keeps.".into()))
+                .child(button(t, "lost-end", "Decide", Kind::Plain, self.online, cx.listener(|this, _, _, cx| {
+                    this.fields.end.update(cx, |f, cx| f.clear(cx));
+                    this.dialogs.show(Modal::LostEnd);
+                    cx.notify();
+                }))).into_any_element());
+        }
+        body.extend([
             section("Account").into_any_element(),
             div().text_color(t.text_2).child("Signing out ends the account session on this computer. Your keys stay protected here, and transfers wait until you sign in again.").into_any_element(),
             row().child(button(t, "sign-out", "Sign out", Kind::Plain, self.status["account"]["signedIn"] == true && !self.runs("sign-out"), cx.listener(|this, _, _, cx| this.change("sign-out", json!({"op": "sign-out"}), "You are signed out.", cx))))
@@ -96,7 +126,10 @@ impl Drive {
 /// The versions of this window and of the service: one when they are the
 /// same.
 fn built(window: &str, service: &str) -> String {
-    let short = |s: &str| if s == "unknown" { String::new() } else { s.chars().take(12).collect::<String>() };
+    let short = |s: &str| {
+        let (commit, changes) = s.split_once('+').map_or((s, ""), |(c, _)| (c, " with changes"));
+        if commit == "unknown" { String::new() } else { commit.chars().take(12).collect::<String>() + changes }
+    };
     match (short(window), short(service)) {
         (w, s) if w == s => w,
         (w, s) if w.is_empty() => format!("service {s}"),
@@ -113,6 +146,7 @@ mod tests {
     fn both_versions_are_named_when_they_differ() {
         assert_eq!(built("aaaaaaaaaaaabb", "aaaaaaaaaaaabb"), "aaaaaaaaaaaa");
         assert_eq!(built("aaaaaaaaaaaabb", "c0ffee"), "window aaaaaaaaaaaa, service c0ffee");
+        assert_eq!(built("aaaaaaaaaaaabb+changes", "aaaaaaaaaaaabb"), "window aaaaaaaaaaaa with changes, service aaaaaaaaaaaa");
         assert_eq!(built("", "c0ffee"), "service c0ffee");
         assert_eq!(built("", "unknown"), "");
     }

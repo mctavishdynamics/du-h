@@ -621,6 +621,7 @@ impl Daemon {
             "state": k.state, "reason": k.reason, "active": i.active(),
             "kit": k.request.as_ref().map(|r| r.place.kit.display().to_string()),
             "kitProtected": k.request.as_ref().map(|r| r.place.protected),
+            "sources": k.request.as_ref().map(|r| r.place.shown()),
             "holds": k.holds, "versions": k.done.versions, "versionsDone": k.done.versions_done,
             "bytes": k.done.bytes, "bytesDone": k.done.bytes_done,
             "bytesPerSecond": i.meter.as_ref().map(|m| m.speed()),

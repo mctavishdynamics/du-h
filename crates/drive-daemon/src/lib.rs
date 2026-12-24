@@ -21,6 +21,7 @@ pub mod media;
 mod notify;
 mod old;
 pub mod paths;
+pub mod pdf;
 pub mod place;
 pub mod player;
 pub mod proxy;

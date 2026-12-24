@@ -81,15 +81,25 @@ fn a_nested_folder_comes_back_the_same() {
     let want = tree(Path::new(&top));
     std::os::unix::fs::symlink("/etc", Path::new(&top).join("link")).unwrap();
     let single = desk.file("single.txt", b"one more");
-    let r = desk.ok(&["upload", &top, &single, "/"]);
+    // A link that is named itself is not followed either.
+    let link = desk.dir.join("chosen link");
+    std::os::unix::fs::symlink(&single, &link).unwrap();
+    let r = desk.ok(&["upload", &top, &single, &link.display().to_string(), "/"]);
     assert_eq!(
         (&r["folders"], r["jobs"].as_array().unwrap().len()),
         (&json!(4), 4),
         "{r}"
     );
     let left = r["skipped"].as_array().unwrap();
-    assert_eq!(left.len(), 1, "{r}");
-    assert!(left[0]["path"].as_str().unwrap().ends_with("album/link"));
+    assert_eq!(left.len(), 2, "{r}");
+    for name in ["album/link", "/chosen link"] {
+        assert!(
+            left.iter()
+                .any(|x| x["path"].as_str().unwrap().ends_with(name)),
+            "{name}: {r}"
+        );
+    }
+    desk.refused(&["upload", &link.display().to_string(), "/"]);
     for j in r["jobs"].as_array().unwrap() {
         desk.wait(j.as_i64().unwrap(), "complete");
     }

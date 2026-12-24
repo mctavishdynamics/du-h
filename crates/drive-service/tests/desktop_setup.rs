@@ -7,7 +7,7 @@
 mod common;
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
@@ -54,6 +54,7 @@ impl Computer {
         }
         let paths = format!("{}:/usr/bin:/bin", path.display());
         let user = home.display().to_string();
+        let rounds = home.join("rounds").display().to_string();
         let v = Screen::open_with(
             bin,
             tool,
@@ -65,6 +66,7 @@ impl Computer {
                 ("DRIVE_TEST_KDF_LOG_N", "10"),
                 ("DRIVE_SEGMENT_BYTES", "1048576"),
                 ("DRIVE_BACKOFF_MS", "50"),
+                ("DRIVE_TEST_ROUNDS", &rounds),
             ],
         );
         Self { home, drive, v }
@@ -92,14 +94,19 @@ impl Computer {
             .unwrap_or_default()
     }
 
+    /// Starts the daemon with its button, as `drive` on the path.
+    fn begin(&self) {
+        self.v.keys(&["Tab", "Return"]);
+        until("the daemon", || self.cli(&["status"])["protocol"] == 1);
+        self.v.wait_for("sign-in");
+    }
+
     /// From the start to the sent form of creating or joining. Enter alone
     /// takes the way that fits the account.
     fn fill(&self, service: &str, passphrase: &str, kit: Option<&str>) {
         let v = &self.v;
         v.picture("20-no-daemon");
-        v.keys(&["Tab", "Return"]);
-        until("the daemon", || self.cli(&["status"])["protocol"] == 1);
-        v.wait_for("sign-in");
+        self.begin();
         v.picture("21-sign-in");
         // The address has the focus; Enter there signs in.
         v.write(service);
@@ -109,7 +116,11 @@ impl Computer {
         });
         v.wait_for("join");
         // The service says how many vaults the account has.
-        std::thread::sleep(Duration::from_millis(1500));
+        v.wait_for(if kit.is_some() {
+            "Create your first one here"
+        } else {
+            "Your account has a vault already"
+        });
         v.picture(if kit.is_some() {
             "21-choose-create"
         } else {
@@ -196,7 +207,7 @@ fn a_new_computer_sets_up_and_moves_files_through_the_window() {
     // Cancel in the dialog keeps the form; the second try goes through.
     let q = portal.asked(&mut seen);
     assert!(q.save && q.name.as_deref() == Some("drive-recovery-kit.txt"));
-    std::thread::sleep(Duration::from_secs(1));
+    whole_rounds(&a.home.join("rounds"), "turn", 2);
     assert!(a.cli(&["status"])["vault"].is_null());
     portal.pick(&[&kit]);
     a.v.keys(&["Return"]);
@@ -211,12 +222,13 @@ fn a_new_computer_sets_up_and_moves_files_through_the_window() {
     let words = words.display().to_string();
     let proved = a.cli(&["test-kit", &kit_path, "--kit-passphrase-file", &words]);
     assert_eq!(proved["recovery"], "recovery-ready", "{proved}");
-    std::thread::sleep(Duration::from_secs(4));
+    a.v.wait_for("The kit opens this vault. Storage was not read independently yet.");
     a.v.picture("23-ready");
     // The window offers the keyring, turned on.
     assert_eq!(a.cli(&["status"])["keyring"]["on"], ring.is_some());
     a.v.keys(&["Escape"]);
-    std::thread::sleep(Duration::from_millis(500));
+    a.v.wait_gone("copy-note");
+    a.v.wait_for("This folder is empty");
     a.v.picture("24-empty");
     // The vault has the name that the form suggested.
     a.v.wait_for("My files");
@@ -242,17 +254,20 @@ fn a_new_computer_sets_up_and_moves_files_through_the_window() {
         a.names("/").contains(&"dropped file.txt".to_string())
             && a.names("/Trip/Day 1") == ["plan.txt"]
     });
-    std::thread::sleep(Duration::from_millis(1500));
+    a.v.wait_gone("not in the vault yet");
+    a.v.wait_for("dropped file.txt");
     a.v.picture("25-files");
 
     // A name that is taken and a link in one drop: after the decision the
     // link is named, since nothing else says that it is missing.
+    put(files.join("dropped file.txt"), "changed since");
     let link = files.join("shortcut");
     std::os::unix::fs::symlink(&one, &link).unwrap();
     drop_files(&a.v.display, (600, 500), &[&three, &link]);
-    std::thread::sleep(Duration::from_secs(2));
+    a.v.wait_for("skip");
     a.v.picture("25-taken");
     a.v.keys(&["Tab", "Tab", "Return"]);
+    a.v.wait_for("copy-note");
     a.v.picture("25-left-out");
     a.v.keys(&["Escape"]);
     assert!(!a.names("/").iter().any(|n| n.starts_with("shortcut")));
@@ -262,7 +277,6 @@ fn a_new_computer_sets_up_and_moves_files_through_the_window() {
     portal.pick(&[&inbox]);
     a.v.press("row-0");
     a.v.keys(&["Home"]);
-    std::thread::sleep(Duration::from_millis(500));
     a.v.picture("26-picked");
     a.v.keys(&["shift+F10"]);
     a.v.press("Download");
@@ -292,6 +306,7 @@ fn a_new_computer_sets_up_and_moves_files_through_the_window() {
 
     // A new passphrase: the old one opens nothing any more.
     a.v.press("nav-settings");
+    a.v.reach("passphrase");
     a.v.press("passphrase");
     for words in [
         "first passphrase",
@@ -309,7 +324,7 @@ fn a_new_computer_sets_up_and_moves_files_through_the_window() {
     a.v.wait_for("Unlock passphrase");
     a.v.write("first passphrase");
     a.v.keys(&["Return"]);
-    std::thread::sleep(Duration::from_secs(3));
+    a.v.wait_for("error");
     assert!(locked());
     a.v.keys(&["ctrl+a"]);
     a.v.write("a later passphrase");
@@ -333,8 +348,10 @@ fn a_new_computer_sets_up_and_moves_files_through_the_window() {
     a.v.press("restart-daemon");
     until("another daemon", || a.pid() != before);
     until("its answer", || a.cli(&["status"])["protocol"] == 1);
-    std::thread::sleep(Duration::from_secs(3));
-    if locked() {
+    // The keyring unlocks it by itself, where there is one.
+    if ring.is_some() {
+        until("the unlock with the keyring", || !locked());
+    } else {
         a.v.wait_for("Unlock passphrase");
         a.v.write("a later passphrase");
         a.v.keys(&["Return"]);
@@ -369,6 +386,7 @@ fn a_new_computer_sets_up_and_moves_files_through_the_window() {
             .is_some_and(|p| p.len() == 1)
     });
     // Cancel takes the request back, so that nobody approves it later.
+    b.v.wait_for("copy-code");
     b.v.press("back");
     until("no request", || {
         a.cli(&["pairings"])["pairings"]
@@ -411,10 +429,162 @@ fn a_new_computer_sets_up_and_moves_files_through_the_window() {
         b.cli(&["status"])["head"].is_number()
     });
     until("its files", || b.names("/Trip/Day 1") == ["plan.txt"]);
-    std::thread::sleep(Duration::from_secs(2));
+    // It says once what it could not check, with the number of the revision.
+    b.v.wait_for("This device sees the vault for the first time.");
+    let head = b.v.wait_for("said-1").label;
+    let now = a.cli(&["status"])["head"].to_string();
+    assert!(head.contains(&format!("revision {now} ")), "{now}: {head}");
+    b.v.picture("30-first-sight");
+    b.v.keys(&["Escape"]);
+    b.v.wait_gone("copy-note");
+    b.v.wait_for("Trip");
     b.v.picture("30-joined");
 
     // The daemon that the button started outlives the group of the window.
     a.v.end_group();
     assert!(a.cli(&["status"])["head"].is_number());
+}
+
+/// Every device is lost. A new computer has the kit, its passphrase and a
+/// copy of the storage: the files come back into a folder before anybody
+/// signs in, with the bytes that the recovery reader gives, and then the
+/// same vault comes into a new one with its versions.
+#[test]
+fn a_kit_brings_everything_back_through_the_window() {
+    let (Ok(bin), Ok(tool)) = (
+        std::env::var("DRIVE_TEST_DESKTOP"),
+        std::env::var("DRIVE_TEST_XDOTOOL"),
+    ) else {
+        skip("DRIVE_TEST_DESKTOP or DRIVE_TEST_XDOTOOL is not set");
+        return;
+    };
+    let Some(w) = World::new() else {
+        skip("DRIVE_TEST_DATABASE_URL is not set");
+        return;
+    };
+    let archives = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/archives");
+    let archives = fs::canonicalize(archives).unwrap();
+    let kit = archives.join("kit-passphrase/vault.kit");
+    let store = archives.join("history/store");
+    let words = fs::read_to_string(archives.join("kit-passphrase/passphrase.txt")).unwrap();
+    let words = words.trim();
+    // What the reader restores is what the window has to restore.
+    let by_reader = w.dir.path().join("by-reader");
+    let r = Command::new(reader())
+        .args(["restore", "--key-file"])
+        .arg(archives.join("history/vault.kit"))
+        .arg("--source")
+        .arg(&store)
+        .arg("--output")
+        .arg(&by_reader)
+        .output()
+        .unwrap();
+    assert!(r.status.success(), "{r:?}");
+    let expected = restored(&by_reader);
+    assert!(expected.len() > 2);
+
+    let bus = Bus::start();
+    let portal = Portal::start(&bus);
+    let mut seen = 0;
+    let a = Computer::new(&w, "rescue", &bin, &tool, &bus);
+    let v = &a.v;
+    a.begin();
+    v.press("old");
+    v.picture("40-kit");
+    portal.pick(&[&kit]);
+    v.press("choose-old-kit");
+    let q = portal.asked(&mut seen);
+    assert!(!q.folders && !q.save);
+    portal.pick(&[&store]);
+    v.press("choose-storage");
+    assert!(portal.asked(&mut seen).folders);
+    until("the folder in its field", || {
+        v.find("choose-storage-0")
+            .is_some_and(|c| c.label == "filled")
+    });
+    v.press("look");
+    // The kit has a passphrase, which the window learns only now.
+    v.wait_for("old-error");
+    v.picture("41-kit-words");
+    v.press("Passphrase of the kit");
+    v.write(words);
+    v.keys(&["Return"]);
+    v.wait_for("choose-to");
+    v.picture("42-look");
+    let state = || a.cli(&["restore-recovered", "status"]);
+    assert_eq!(state()["state"], "checked");
+    let out = w.dir.path().join("restored");
+    fs::create_dir(&out).unwrap();
+    portal.pick(&[&out]);
+    v.press("choose-to");
+    assert!(portal.asked(&mut seen).folders);
+    v.wait_for("old-free");
+    v.picture("43-folder");
+    // The look has written nothing.
+    assert!(fs::read_dir(&out).unwrap().next().is_none());
+    v.press("Restore here");
+    until("the restore", || state()["state"] == "complete");
+    v.wait_for("Everything is restored");
+    v.picture("44-restored");
+    assert_eq!(restored(&out), expected);
+    assert!(a.cli(&["status"])["vault"].is_null());
+
+    // The same kit once more, now for a new vault with all versions.
+    v.press("old-new");
+    v.wait_for("look");
+    v.press("look");
+    v.reach("bring");
+    v.press("bring");
+    v.reach("old-go");
+    v.picture("45-import-look");
+    v.press("old-go");
+    v.press("old-create");
+    let import = || a.cli(&["import-recovered", "status"]);
+    assert_eq!(import()["state"], "waitingForVault");
+    v.picture("46-waits");
+    v.press("Address of the service");
+    v.write(&w.service.url);
+    v.keys(&["Return"]);
+    until("the sign-in", || {
+        a.cli(&["status"])["account"]["signedIn"] == true
+    });
+    v.press("create");
+    v.press("Unlock passphrase");
+    v.write("a new passphrase");
+    v.keys(&["Return"]);
+    v.write("a new passphrase");
+    let new_kit = w.dir.path().join("new kit.txt");
+    portal.pick(&[&new_kit]);
+    v.keys(&["Return"]);
+    assert!(portal.asked(&mut seen).save);
+    until("the vault", || !a.cli(&["status"])["vault"].is_null());
+    until("the import", || import()["state"] == "complete");
+    let r = import();
+    assert_eq!(r["problemCount"], 0, "{r}");
+    assert_eq!(r["versionsDone"], r["versions"], "{r}");
+    v.wait_for("copy-note");
+    v.keys(&["Escape"]);
+    v.wait_gone("copy-note");
+    v.picture("47-imported");
+    // Its own kit restores the new vault with the same current files.
+    let again = w.dir.path().join("again");
+    let current = |kit: &Path, store: &Path, out: &Path| {
+        let r = Command::new(reader())
+            .args(["restore", "--current-only", "--key-file"])
+            .arg(kit)
+            .arg("--source")
+            .arg(store)
+            .arg("--output")
+            .arg(out)
+            .output()
+            .unwrap();
+        assert!(r.status.success(), "{r:?}");
+        restored(out)
+    };
+    let old = current(
+        &archives.join("history/vault.kit"),
+        &store,
+        &w.dir.path().join("old-current"),
+    );
+    assert_eq!(current(&new_kit, &w.target, &again), old);
 }

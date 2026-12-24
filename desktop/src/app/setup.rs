@@ -449,7 +449,7 @@ impl Drive {
 
     fn kit_proved(&mut self, new: NewVault, r: Reply, cx: &mut Context<Self>) {
         let (title, proof) = match r {
-            Ok(_) => ("The vault is ready", "The kit was opened again and restored a test file from storage by itself.".to_string()),
+            Ok(v) => ("The vault is ready", format!("The saved file was opened again. {}", kit::kit_note(&v))),
             Err(e) => ("The vault exists, but its kit did not pass", format!("{} Test it again under Settings before you rely on it.", ui::sentence(&e))),
         };
         let guard = if new.pass.is_some() {
@@ -489,7 +489,10 @@ impl Drive {
                             problem = v["problem"].as_str().map(ui::sentence).unwrap_or_default();
                             true
                         }
-                        Ok("paired") => false,
+                        Ok("paired") => {
+                            this.first_sight(r.as_ref().expect("an answer"));
+                            false
+                        }
                         Ok("rejected") => {
                             this.setup_error = "The owner device rejected this device.".into();
                             false
@@ -526,6 +529,19 @@ impl Drive {
         .detach();
     }
 
+    /// A device that joined has nothing to compare the history with. It says
+    /// so once, with the number that another device can show too.
+    fn first_sight(&mut self, joined: &Value) {
+        let ring = joined["keyringProblem"].as_str().map(|why| format!("The keyring does not unlock this computer: {why}. The passphrase does."));
+        let first = joined["firstSight"].as_str().map(|words| {
+            vec![words.to_string(), format!("The history is at revision {} now. A device of yours that is up to date shows the same number in its settings.", joined["head"])]
+        });
+        let lines: Vec<String> = first.into_iter().flatten().chain(ring).collect();
+        if !lines.is_empty() {
+            self.dialogs.show(Modal::Note { title: "This computer has joined the vault".into(), lines });
+        }
+    }
+
     pub(super) fn card(&self, t: Theme, title: &str, body: Vec<El>) -> El {
         // The margins centre the card while there is room; without it the
         // page scrolls.
@@ -547,13 +563,17 @@ impl Drive {
                         .bg(t.surface)
                         .child(heading(title, 20.))
                         .children(body)
-                        .when(!self.setup_error.is_empty(), |d| d.child(div().id("error").role(Role::Alert).aria_label(self.setup_error.clone()).text_color(t.failure).child(self.setup_error.clone()))),
+                        .when(!self.setup_error.is_empty(), |d| d.child(map::spot(div().id("error"), "error", self.setup_error.clone()).role(Role::Alert).aria_label(self.setup_error.clone()).text_color(t.failure).child(self.setup_error.clone()))),
                 ))
             .into_any_element()
     }
 
     pub(super) fn gate(&mut self, t: Theme, cx: &mut Context<Self>) -> El {
         let line = |s: &str| div().text_color(t.text_2).child(s.to_string()).into_any_element();
+        if self.old.open && matches!(self.phase, Phase::NoVault | Phase::Locked) {
+            let body = self.old_body(t, cx);
+            return self.card(t, "Files from a recovery kit", body);
+        }
         match self.phase.clone() {
             Phase::Asking => state(t, if self.moving.is_some() { "Setting this computer up again." } else { "" }).size_full().into_any_element(),
             Phase::NoDaemon(why) => self.no_daemon(t, &why, cx),
@@ -583,12 +603,13 @@ impl Drive {
                 Setup::Choose => {
                     let has = self.service["vaults"].as_u64();
                     let kind = |mine: bool| if mine { Kind::Primary } else { Kind::Plain };
+                    let advice = match has {
+                        Some(0) => "A vault holds your files, locked with keys that only your devices have. Create your first one here.",
+                        Some(_) => "Your account has a vault already. Join it to see your files here.",
+                        None => "Create a vault, or join the one you already have.",
+                    };
                     self.card(t, "Set up this computer", [vec![
-                        line(match has {
-                            Some(0) => "A vault holds your files, locked with keys that only your devices have. Create your first one here.",
-                            Some(_) => "Your account has a vault already. Join it to see your files here.",
-                            None => "Create a vault, or join the one you already have.",
-                        }),
+                        map::spot(div().id("advice"), "advice", advice).text_color(t.text_2).child(advice).into_any_element(),
                         row()
                             .child(button(t, "create", "Create a new vault", kind(has == Some(0)), true, cx.listener(|this, _, w, cx| this.begin(Setup::Create, w, cx))))
                             .child(button(t, "join", "Join an existing vault", kind(has.is_some_and(|n| n > 0)), true, cx.listener(|this, _, w, cx| this.begin(Setup::Join, w, cx))))
@@ -600,6 +621,7 @@ impl Drive {
                             w.focus(&f, cx);
                             cx.notify();
                         })).px(em(0.))).into_any_element(),
+                        self.old_line(t, cx),
                     ], self.kept(t, cx)].into_iter().flatten().collect())
                 }
                 Setup::Waiting { code } => self.card(t, "Join your vault", vec![
@@ -681,6 +703,7 @@ impl Drive {
                 .into_any_element(),
             line("The operator of the service sees your account, addresses, times and sizes. It never sees names, content, previews or keys."),
             line("The protocol has not had its external review. Keep another copy of files you cannot replace."),
+            self.old_line(t, cx),
         ], self.kept(t, cx)].into_iter().flatten().collect())
     }
 

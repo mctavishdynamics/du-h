@@ -55,6 +55,14 @@ pub struct List {
     found_sort: Option<(By, bool)>,
     /// The uploads that have not ended well, of every folder.
     coming: Vec<Value>,
+    /// The uploads that ended, whose rows stay while the pointer is there.
+    arrived: Vec<Value>,
+    /// The pointer is over the list, and aims at a row.
+    pointed: bool,
+    /// Where rows keep their places until the pointer leaves.
+    held: Option<String>,
+    /// The uploads whose rows their files took meanwhile.
+    filled: HashSet<String>,
     /// What was typed to go to a name, and when.
     typed: String,
     typed_at: Option<Instant>,
@@ -81,6 +89,10 @@ impl Default for List {
             found: None,
             found_sort: None,
             coming: Vec::new(),
+            arrived: Vec::new(),
+            pointed: false,
+            held: None,
+            filled: HashSet::new(),
             typed: String::new(),
             typed_at: None,
             rows: Vec::new(),
@@ -233,13 +245,76 @@ impl List {
                 rows.splice(at..at, coming);
             }
         }
-        self.rows = rows;
+        self.rows = self.keep_still(rows);
         let last = self.rows.len().saturating_sub(1);
         self.cursor = at
             .and_then(|id| self.rows.iter().position(|e| text(e, "id") == id))
             .unwrap_or(self.cursor)
             .min(last);
         self.anchor = self.anchor.min(last);
+    }
+
+    /// The pointer came over the list, or left it. True when rows move now.
+    pub fn point(&mut self, on: bool) -> bool {
+        self.pointed = on;
+        let held = !on && self.held.take().is_some();
+        if held {
+            self.arrange();
+        }
+        held
+    }
+
+    /// While uploads end under the pointer no row moves: a file takes the
+    /// row of its upload, or follows the last one. All are in order once the
+    /// pointer has left.
+    fn keep_still(&mut self, now: Vec<Value>) -> Vec<Value> {
+        let place = format!("{} {} {:?}", self.folder, self.found.is_some(), self.order());
+        let uploads = self.rows.iter().any(is_job);
+        let same = self.held.as_ref().map_or(uploads, |h| *h == place);
+        if !self.pointed || !same || self.found.is_some() || !self.ready() {
+            self.held = None;
+            self.filled.clear();
+            return now;
+        }
+        self.held = Some(place);
+        let id = |e: &Value| text(e, "id").to_string();
+        let had: HashSet<String> = self.rows.iter().map(id).collect();
+        let mut left: HashMap<String, Value> = now.iter().map(|e| (id(e), e.clone())).collect();
+        let mut taken = HashSet::new();
+        let mut rows = Vec::with_capacity(now.len());
+        for e in &self.rows {
+            let still = left.remove(&id(e));
+            if !is_job(e) {
+                rows.extend(still);
+            } else {
+                // The folder can be read before the list of the transfers
+                // says that this one ended.
+                let file = now.iter().find(|n| !is_folder(n) && !is_job(n) && !had.contains(&id(n)) && !taken.contains(&id(n)) && n["name"] == e["name"]);
+                if let Some(file) = file {
+                    taken.insert(id(file));
+                    self.filled.insert(id(e));
+                    rows.push(file.clone());
+                } else if let Some(e) = still {
+                    rows.push(e);
+                } else if let Some(j) = self.arrived.iter().find(|j| j["job"] == e["job"]["job"]) {
+                    let mut e = e.clone();
+                    e["job"] = j.clone();
+                    rows.push(e);
+                }
+            }
+        }
+        // A new folder or upload is the work of a person, who looks for it in
+        // its place.
+        for (i, e) in now.iter().enumerate() {
+            if had.contains(&id(e)) || taken.contains(&id(e)) || self.filled.contains(&id(e)) {
+                continue;
+            }
+            let before = (is_folder(e) || is_job(e))
+                .then(|| now[i + 1..].iter().find_map(|n| rows.iter().position(|r| id(r) == id(n))))
+                .flatten();
+            rows.insert(before.unwrap_or(rows.len()), e.clone());
+        }
+        rows
     }
 
     pub fn sort_by(&mut self, by: By) {
@@ -259,7 +334,12 @@ impl List {
         let coming: Vec<Value> = jobs.iter()
             .filter(|j| text(j, "direction") == "upload" && !matches!(text(j, "state"), "complete" | "canceled") && j["name"].is_string())
             .cloned().collect();
-        if coming == self.coming {
+        let arrived: Vec<Value> = jobs.iter()
+            .filter(|j| text(j, "direction") == "upload" && matches!(text(j, "state"), "complete" | "canceled"))
+            .cloned().collect();
+        let same = arrived == self.arrived;
+        self.arrived = arrived;
+        if coming == self.coming && (same || self.held.is_none()) {
             return false;
         }
         self.coming = coming;
@@ -477,6 +557,42 @@ mod tests {
         assert_eq!(names(&l), ["dir", "file 10", "File 9"]);
         l.sort_by(By::Size);
         assert_eq!(names(&l), ["dir", "File 9", "file 10"]);
+    }
+
+    #[test]
+    fn no_row_moves_under_the_pointer_when_uploads_end() {
+        let mut l = list(&["d", "b", "m"]);
+        let job = |n: i64, name: &str, state: &str| json!({"job": n, "name": name, "state": state, "direction": "upload", "dest": "/"});
+        l.transfers(&[job(1, "z", "transferring"), job(2, "a", "transferring")]);
+        assert_eq!(names(&l), ["d", "z", "a", "b", "m"]);
+        l.point(true);
+        // The row waits for the file, and then is the file.
+        l.transfers(&[job(1, "z", "complete"), job(2, "a", "transferring")]);
+        assert_eq!(names(&l), ["d", "z", "a", "b", "m"]);
+        l.read("top", Ok(folder("top", &["d", "b", "m", "z"])));
+        assert_eq!(names(&l), ["d", "z", "a", "b", "m"]);
+        assert!(!is_job(&l.rows[1]) && is_job(&l.rows[2]));
+        // A file of another device follows; a folder has its place.
+        l.transfers(&[job(2, "a", "complete")]);
+        l.read("top", Ok(folder("top", &["d", "d2", "b", "m", "z", "a", "c"])));
+        assert_eq!(names(&l), ["d", "z", "d2", "a", "b", "m", "c"]);
+        assert!(l.point(false));
+        assert_eq!(names(&l), ["d", "d2", "a", "b", "c", "m", "z"]);
+        // The folder can be read first.
+        l.transfers(&[job(3, "k", "transferring")]);
+        l.point(true);
+        l.read("top", Ok(folder("top", &["a", "k", "z"])));
+        assert_eq!(names(&l), ["k", "a", "z"]);
+        l.arrange();
+        assert_eq!(names(&l), ["k", "a", "z"]);
+        l.transfers(&[job(3, "k", "complete")]);
+        assert_eq!(names(&l), ["k", "a", "z"]);
+        l.point(false);
+        assert_eq!(names(&l), ["a", "k", "z"]);
+        // Without uploads, every row has its place at once.
+        l.point(true);
+        l.read("top", Ok(folder("top", &["b", "a"])));
+        assert_eq!(names(&l), ["a", "b"]);
     }
 
     #[test]

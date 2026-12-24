@@ -23,6 +23,7 @@ pub struct Control {
     pub x: i32,
     pub y: i32,
     pub width: i32,
+    pub height: i32,
 }
 
 /// The size of the screen, and of the window that fills it: DESK_SIZE, as
@@ -39,6 +40,10 @@ fn screen_size() -> (u32, u32) {
 
 impl Drop for Screen {
     fn drop(&mut self) {
+        // What a test saw when it failed.
+        if std::thread::panicking() {
+            self.save(&format!("failed{}", self.display.replace(':', "-")));
+        }
         for c in self.more.iter_mut().chain([&mut self.window, &mut self.x]) {
             let _ = c.kill();
             let _ = c.wait();
@@ -69,7 +74,7 @@ impl Screen {
             .stderr(Stdio::null())
             .spawn()
             .unwrap();
-        std::thread::sleep(Duration::from_secs(1));
+        until("the display", || x11rb::connect(Some(&display)).is_ok());
         let log = fs::File::create(home.join("window.log")).unwrap();
         let window = std::os::unix::process::CommandExt::process_group(&mut Command::new(bin), 0)
             .env("DISPLAY", &display)
@@ -120,22 +125,50 @@ impl Screen {
     /// Ends the window with everything in its process group, as a terminal
     /// or a session that closes does.
     #[allow(dead_code)]
+    #[track_caller]
     pub fn end_group(&self) {
         let group = format!("-{}", self.window.id());
         let st = Command::new("kill").args(["-KILL", "--", &group]).status();
         assert!(st.unwrap().success());
-        std::thread::sleep(Duration::from_secs(1));
+        let stat = format!("/proc/{}/stat", self.window.id());
+        until("the end of the window", || {
+            fs::read_to_string(&stat).map_or(true, |s| s.contains(") Z"))
+        });
     }
 
     fn until_drawn(&self) {
         until("the window", || self.map.exists());
-        std::thread::sleep(Duration::from_secs(2));
+        self.settled();
+    }
+
+    fn read_map(&self) -> Option<serde_json::Value> {
+        serde_json::from_slice(&fs::read(&self.map).ok()?).ok()
+    }
+
+    /// Waits until the window has done what it was sent, and has drawn it:
+    /// it counts a key that comes after all that. The key comes again while
+    /// the window does not have the keyboard yet.
+    #[track_caller]
+    fn settled(&self) {
+        let counted = || self.read_map().and_then(|m| m["counted"].as_u64());
+        let before = counted();
+        let mut sent: Option<Instant> = None;
+        until_ok("the window to count a key", || {
+            if counted() > before {
+                return Ok(());
+            }
+            if sent.is_none_or(|at| at.elapsed() > Duration::from_secs(3)) {
+                self.tool(&["key", "ctrl+alt+shift+F12"]);
+                sent = Some(Instant::now());
+            }
+            Err(fs::read_to_string(&self.map).unwrap_or_default())
+        });
     }
 
     /// The control with this identifier or name, or the one whose name
     /// holds these words. The last one drawn is the topmost.
     pub fn find(&self, name: &str) -> Option<Control> {
-        let map: serde_json::Value = serde_json::from_slice(&fs::read(&self.map).ok()?).ok()?;
+        let map = self.read_map()?;
         let list = map["controls"].as_array()?;
         let text = |c: &serde_json::Value, k: &str| c[k].as_str().unwrap_or("").to_string();
         let c = list
@@ -151,36 +184,57 @@ impl Screen {
             x: (of("left") + n("x") + n("w") / 2.) as i32,
             y: (of("top") + n("y") + n("h") / 2.) as i32,
             width: n("w") as i32,
+            height: n("h") as i32,
         })
     }
 
     /// Waits until a control shows and stays where it is.
+    #[track_caller]
     pub fn wait_for(&self, name: &str) -> Control {
-        let end = Instant::now() + Duration::from_secs(20);
         let mut last: Option<Control> = None;
-        loop {
+        until_ok(&format!("the control {name:?}"), || {
             let now = self.find(name);
-            if let (Some(a), Some(b)) = (&last, &now) {
-                if (a.x, a.y) == (b.x, b.y) {
-                    return b.clone();
-                }
-            }
+            let stays = matches!((&last, &now), (Some(a), Some(b)) if (a.x, a.y) == (b.x, b.y));
             last = now;
-            assert!(
-                Instant::now() < end,
-                "no control {name:?} in {}",
-                fs::read_to_string(&self.map).unwrap_or_default()
-            );
-            std::thread::sleep(Duration::from_millis(120));
-        }
+            match &last {
+                Some(c) if stays => Ok(c.clone()),
+                _ => Err(fs::read_to_string(&self.map).unwrap_or_default()),
+            }
+        })
+    }
+
+    /// Turns the wheel over the middle of the window until a control shows
+    /// that a small window has below its end.
+    #[allow(dead_code)]
+    #[track_caller]
+    pub fn reach(&self, name: &str) -> Control {
+        until_ok(&format!("the control {name:?} further down"), || {
+            let map = self.read_map().unwrap_or_default();
+            // One that is cut off at the end is not reached yet.
+            let end = map["top"].as_f64().unwrap_or(0.) + map["height"].as_f64().unwrap_or(0.);
+            if self
+                .find(name)
+                .is_some_and(|c| f64::from(c.y + c.height / 2) < end - 8.)
+            {
+                return Ok(());
+            }
+            let half = |at: &str, size: &str| {
+                (map[at].as_f64().unwrap_or(0.) + map[size].as_f64().unwrap_or(0.) / 2.) as i32
+            };
+            self.wheel(half("left", "width"), half("top", "height"), 2);
+            Err(map.to_string())
+        });
+        self.wait_for(name)
     }
 
     /// Waits until a control is gone.
     #[allow(dead_code)]
+    #[track_caller]
     pub fn wait_gone(&self, name: &str) {
         until(&format!("the end of {name}"), || self.find(name).is_none());
     }
 
+    #[track_caller]
     pub fn press(&self, name: &str) {
         let c = self.wait_for(name);
         self.act(&[
@@ -193,6 +247,7 @@ impl Screen {
     }
 
     #[allow(dead_code)]
+    #[track_caller]
     pub fn press_twice(&self, name: &str) {
         let c = self.wait_for(name);
         self.act(&["mousemove", &c.x.to_string(), &c.y.to_string()]);
@@ -201,6 +256,7 @@ impl Screen {
 
     /// The middle button, which pastes what was selected last.
     #[allow(dead_code)]
+    #[track_caller]
     pub fn middle_press(&self, name: &str) {
         let c = self.wait_for(name);
         self.act(&["mousemove", &c.x.to_string(), &c.y.to_string()]);
@@ -208,6 +264,7 @@ impl Screen {
     }
 
     #[allow(dead_code)]
+    #[track_caller]
     pub fn right_press(&self, name: &str) {
         let c = self.wait_for(name);
         self.act(&[
@@ -219,28 +276,38 @@ impl Screen {
         ]);
     }
 
+    /// Does this with the keyboard or the mouse, and waits until the window
+    /// has done its part.
+    #[track_caller]
     pub fn act(&self, args: &[&str]) {
+        self.tool(args);
+        self.settled();
+    }
+
+    fn tool(&self, args: &[&str]) {
         let st = Command::new(&self.tool)
             .env("DISPLAY", &self.display)
             .args(args)
             .status()
             .unwrap();
         assert!(st.success(), "{args:?}");
-        std::thread::sleep(Duration::from_millis(250));
     }
 
+    #[track_caller]
     pub fn keys(&self, keys: &[&str]) {
         for k in keys {
             self.act(&["key", "--clearmodifiers", k]);
         }
     }
 
+    #[track_caller]
     pub fn write(&self, text: &str) {
         self.act(&["type", "--delay", "15", text]);
     }
 
     /// Turns the wheel down over a point.
     #[allow(dead_code)]
+    #[track_caller]
     pub fn wheel(&self, x: i32, y: i32, turns: u32) {
         self.act(&["mousemove", &x.to_string(), &y.to_string()]);
         self.act(&[
@@ -254,10 +321,20 @@ impl Screen {
     }
 
     #[allow(dead_code)]
+    #[track_caller]
     pub fn resize(&self, w: u32, h: u32) {
+        // As a window manager does, never larger than the screen.
+        let (w, h) = (w.min(self.size.0), h.min(self.size.1));
         let (w, h) = (w.to_string(), h.to_string());
-        self.act(&["search", "--name", "^Drive$", "windowsize", &w, &h]);
-        std::thread::sleep(Duration::from_secs(1));
+        // The keys follow the pointer, which stays inside.
+        self.tool(&["mousemove", "200", "200"]);
+        self.tool(&["search", "--name", "^Drive$", "windowsize", &w, &h]);
+        until("the new size", || {
+            let of = |m: &serde_json::Value, k: &str| m[k].as_f64().map(|n| n.to_string());
+            self.read_map().is_some_and(|m| {
+                of(&m, "width") == Some(w.clone()) && of(&m, "height") == Some(h.clone())
+            })
+        });
     }
 
     /// Whether a part of the screen shows strong colours, as a photo does
@@ -275,11 +352,18 @@ impl Screen {
         out.stdout.as_chunks().0.iter().filter(strong).count() > 40
     }
 
+    #[track_caller]
     pub fn picture(&self, name: &str) {
+        if std::env::var("SHOTS").is_ok() {
+            self.settled();
+            self.save(name);
+        }
+    }
+
+    fn save(&self, name: &str) {
         let Ok(dir) = std::env::var("SHOTS") else {
             return;
         };
-        std::thread::sleep(Duration::from_millis(500));
         let _ = Command::new("/usr/bin/ffmpeg")
             .args([
                 "-loglevel",
@@ -298,4 +382,4 @@ impl Screen {
     }
 }
 
-pub use super::until;
+pub use super::{until, until_ok};

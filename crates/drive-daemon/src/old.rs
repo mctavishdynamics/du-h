@@ -8,7 +8,7 @@ use age::secrecy::SecretString;
 use drive_archive::kit::Kit;
 use drive_archive::recover::{self, Finding, Findings, Opened};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{json, Value};
 
 use crate::daemon::read_kit;
 use crate::keystore::AccessPath;
@@ -82,6 +82,15 @@ impl Place {
             self.branch = Some(b.into());
         }
         Ok(changed)
+    }
+
+    /// The places as an answer names them, without any credentials.
+    pub fn shown(&self) -> Value {
+        let one = |s: &AccessPath| {
+            json!({ "source": s.source, "endpoint": s.endpoint, "region": s.region,
+                    "virtualHosted": s.virtual_hosted })
+        };
+        self.sources.iter().map(one).collect()
     }
 
     pub fn needs_keys(&self) -> bool {

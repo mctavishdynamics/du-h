@@ -47,7 +47,7 @@ An unlocked vault is open.
 - Name collisions open the [CollisionDialog](./CollisionDialog.md#collision-dialog).
 - Rename edits the name in place; invalid names explain the rule.
 - Downloads ask for a destination and a collision policy and show the space needed.
-- Items with siblings of the same collision key show the similar names marker; conflict siblings show a conflict marker until they are renamed or deleted, and the preview says what to do.
+- Items with siblings of the same collision key show the similar names marker; conflict siblings show a conflict marker until they are renamed or deleted, with words for a screen reader, and the preview says what to do.
 - The layout adapts down to a single column. Below 900 pixels the preview is an overlay on the list. Below 760 pixels the sidebar opens from a button, and the new folder is in the menu of the upload. The list then leaves out the modified time first and the size next, so that a name always has at least 160 pixels.
 - A file that is on its way into the open folder shows there below the folders, with its state and the reason when it stopped, and without evidence.
 

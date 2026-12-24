@@ -1,4 +1,5 @@
 from ../archive/MediaSidecar import MediaSidecar
+from ./DecoderIsolation import DecoderIsolation
 from ./MediaDefaults import MediaDefaults
 
 export anchor ImagePreviews:
@@ -21,6 +22,14 @@ export anchor ImagePreviews:
             ORF or RW2, is the largest JPEG that the camera put inside, turned
             as the camera noted. The data of the sensor is never decoded. A file
             without such a picture says that it has no preview.
+        - The preview of a PDF is a picture of its first page, a recipe of its own.
+            A desktop or headless client draws it with pdftoppm of Poppler, in the
+            sandbox of @{DecoderIsolation}, where that is installed; other clients
+            leave the job for one that has it. A client without the tool says so
+            instead of waiting: the browser shows the pages, and the package
+            poppler-utils makes previews on this computer.
+        - A PDF that is broken, asks for a password, or takes more than the limits
+            has no preview, and the client says so.
         - A desktop looks once for the previews that the first version made
             wrong and makes them again. A job of an earlier version of a recipe
             that still waits is done with the present one.

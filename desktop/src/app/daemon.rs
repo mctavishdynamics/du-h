@@ -110,6 +110,9 @@ impl Drive {
                         return every;
                     }
                     this.absorb(status, jobs, window, cx);
+                    if matches!(this.phase, Phase::NoVault | Phase::Locked | Phase::Open) {
+                        this.follow_old(cx);
+                    }
                     if this.phase != Phase::Open {
                         return every;
                     }
@@ -243,6 +246,8 @@ impl Drive {
                     let f = self.fields.unlock.read(cx).focus_handle_of();
                     window.focus(&f, cx);
                 }
+                // What joining had to say keeps the keyboard.
+                Phase::Open if self.dialogs.is_open() => self.dialog_before = Some(self.list_focus.clone()),
                 Phase::Open => window.focus(&self.list_focus.clone(), cx),
                 _ => {
                     self.forget(cx);
@@ -295,6 +300,8 @@ impl Drive {
         self.unpictured.clear();
         self.checked.clear();
         self.recovery = Value::Null;
+        self.limit = Value::Null;
+        self.old = Default::default();
         self.history = Value::Null;
         self.history_failed.clear();
         self.running.clear();
@@ -327,6 +334,24 @@ impl Drive {
 
     /// The button Lock: the window forgets at once, and says so when the
     /// daemon did not lock.
+    /// What a lock stops, by name.
+    pub(super) fn unfinished(&self) -> Vec<String> {
+        let jobs = self.jobs.iter().filter(|j| transfers::moves(j) || text(j, "state") == "reconciling");
+        let old = matches!(text(&self.status, "import"), "reading" | "importing" | "waitingForNetwork").then(|| "The import of the old vault".to_string());
+        jobs.map(|j| text(j, "name").to_string()).chain(old).collect()
+    }
+
+    /// Locks, after a question that names the transfers that will wait.
+    pub(super) fn ask_lock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // The shortcut once more answers the question.
+        let asked = matches!(self.dialogs.open().map(|o| &o.modal), Some(Modal::Lock));
+        if asked || self.unfinished().is_empty() {
+            return self.lock(window, cx);
+        }
+        self.dialogs.show(Modal::Lock);
+        cx.notify();
+    }
+
     pub(super) fn lock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.forget(cx);
         self.phase = Phase::Locked;
@@ -396,6 +421,7 @@ impl Drive {
             }
             View::Storage => {
                 self.load_evidence(cx);
+                self.load_limit(cx);
                 self.read(Reading::Plans, json!({"op": "gc-list"}), cx, |this, r, _| {
                     this.was_read(View::Storage, &r);
                     this.plans = r.unwrap_or(Value::Null);
@@ -403,6 +429,7 @@ impl Drive {
             }
             View::Settings => {
                 self.load_recovery(cx);
+                self.load_limit(cx);
                 self.ask_service(cx);
             }
             View::Recent => self.read(Reading::Search, Self::view_change("recent", json!({})), cx, |this, r, cx| {
@@ -540,6 +567,7 @@ impl Drive {
 
     fn show_page(&mut self, view: View, cx: &mut Context<Self>) {
         self.view = view;
+        self.old.open = false;
         self.drawer = false;
         self.trash_marked.clear();
         self.trash_shown = trash::SHOWN;
@@ -675,7 +703,7 @@ impl Drive {
     pub(super) fn undo_last(&mut self, cx: &mut Context<Self>) {
         if let Some(undo) = self.last_undo.take() {
             self.close_toast();
-            self.change("undo", undo, "", cx);
+            self.change("undo", undo, "The last change is taken back.", cx);
         }
     }
 

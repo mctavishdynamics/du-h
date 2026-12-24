@@ -31,6 +31,36 @@ fn group(j: &Value) -> usize {
     match text(j, "state") { "blocked" | "failed" => 0, "complete" | "canceled" => 2, _ => 1 }
 }
 
+/// A row of the page: a heading, or a job by its number, in the group that
+/// it shows under.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(super) enum Line {
+    Head(usize),
+    Job(i64, usize),
+}
+
+/// The rows in their groups. Those that are held stay where they are and as
+/// high as they are, and what is new follows them.
+fn lines(jobs: &[Value], held: &[Line]) -> Vec<Line> {
+    let number = |j: &Value| j["job"].as_i64().unwrap_or(0);
+    let there: HashSet<i64> = jobs.iter().map(number).collect();
+    let mut rows: Vec<Line> = held.iter().copied().filter(|l| match l { Line::Job(id, _) => there.contains(id), Line::Head(_) => true }).collect();
+    let had: HashSet<i64> = rows.iter().filter_map(|l| match l { Line::Job(id, _) => Some(*id), Line::Head(_) => None }).collect();
+    let mut new: Vec<&Value> = jobs.iter().filter(|j| !had.contains(&number(j))).collect();
+    new.sort_by_key(|j| group(j));
+    let mut last = rows.iter().rev().find_map(|l| match l { Line::Job(_, g) => Some(*g), Line::Head(_) => None });
+    for j in new {
+        let g = group(j);
+        if last != Some(g) {
+            rows.push(Line::Head(g));
+            last = Some(g);
+        }
+        rows.push(Line::Job(number(j), g));
+    }
+    // A heading without rows goes.
+    (0..rows.len()).filter(|i| !matches!((rows[*i], rows.get(i + 1)), (Line::Head(_), None | Some(Line::Head(_))))).map(|i| rows[i]).collect()
+}
+
 /// A path as an address for another program.
 fn address(path: &Path) -> String {
     use std::os::unix::ffi::OsStrExt;
@@ -266,18 +296,9 @@ impl Drive {
         }
         // What needs the owner first, then what moves, then what ended. A
         // heading is a row of its own; only the rows in view are built.
-        let mut order: Vec<usize> = (0..self.jobs.len()).collect();
-        order.sort_by_key(|i| group(&self.jobs[*i]));
-        let mut rows: Vec<Result<usize, usize>> = Vec::with_capacity(order.len() + 3);
-        let mut last = usize::MAX;
-        for i in order {
-            let g = group(&self.jobs[i]);
-            if g != last {
-                rows.push(Err(g));
-                last = g;
-            }
-            rows.push(Ok(i));
-        }
+        let held = if self.transfers_pointed { std::mem::take(&mut self.transfer_order) } else { Vec::new() };
+        let rows = lines(&self.jobs, &held);
+        self.transfer_order.clone_from(&rows);
         // Rows of another height come and go only with the number.
         if self.transfer_rows.item_count() != rows.len() {
             let at = self.transfer_rows.logical_scroll_top();
@@ -289,23 +310,29 @@ impl Drive {
             let row = rows.get(i).copied();
             this.update(cx, |this, cx| {
                 let inner = match row {
-                    Some(Err(g)) => div().when(i > 0, |d| d.pt(em(18.))).pb(em(6.)).child(heading(["Needs you", "In progress", "Finished"][g], 13.)).into_any_element(),
-                    Some(Ok(n)) if n < this.jobs.len() => this.job_row(t, n, cx),
-                    _ => div().into_any_element(),
+                    Some(Line::Head(g)) => div().when(i > 0, |d| d.pt(em(18.))).pb(em(6.)).child(heading(["Needs you", "In progress", "Finished"][g], 13.)).into_any_element(),
+                    Some(Line::Job(id, g)) => match this.jobs.iter().position(|j| j["job"] == id) {
+                        Some(n) => this.job_row(t, n, g, cx),
+                        None => div().into_any_element(),
+                    },
+                    None => div().into_any_element(),
                 };
                 div().px(em(16.)).child(div().max_w(em(860.)).child(inner)).into_any_element()
             })
         });
         div().flex_1().min_w(em(0.)).h_full().flex().flex_col()
             .child(self.page_bar(t, "Transfers", actions, cx))
-            .child(div().flex_1().min_h(em(0.)).pt(em(20.)).child(list.size_full()))
+            .child(div().id("transfer-list").on_hover(cx.listener(|this, on: &bool, _, cx| {
+                this.transfers_pointed = *on;
+                cx.notify();
+            })).flex_1().min_h(em(0.)).pt(em(20.)).child(list.size_full()))
             .when(live, |d| d.child(div().flex_none().px(em(16.)).py(em(8.)).text_color(t.text_2).text_size(em(12.)).child("Transfers go on when you close this window.")))
             .into_any_element()
     }
 
-    fn job_row(&self, t: Theme, i: usize, cx: &mut Context<Self>) -> El {
+    fn job_row(&self, t: Theme, i: usize, g: usize, cx: &mut Context<Self>) -> El {
         let j = &self.jobs[i];
-        let (g, slim) = (group(j), self.page_width() < 640.);
+        let slim = self.page_width() < 640.;
         let id = j["job"].as_i64().unwrap_or(0);
         let upload = text(j, "direction") == "upload";
         let s = text(j, "state").to_string();
@@ -329,21 +356,27 @@ impl Drive {
         if let Some(folder) = arrived.as_ref().and_then(|a| a.parent()) {
             note = format!("In {}", folder.display());
         }
+        let beside = j["conflict"].as_str();
+        if let Some(other) = beside {
+            note = format!("Another device changed this file meanwhile, so both are kept. This one is {other}");
+        }
         let name = j["name"].as_str().unwrap_or("Locked transfer").to_string();
         let wanted = name.clone();
         let (clash, homeless) = (upload && s == "blocked" && reason.starts_with("name collision"), upload && s == "blocked" && is_homeless(reason));
         let op = |what: &'static str, cx: &mut Context<Self>| Self::job_op(what, id, cx);
         let n = id as usize;
         let open = !is_ended(j) && s != "publishing";
+        // One line for what ended, but for a name that has to be read.
+        let short = g == 2 && beside.is_none();
         line(t)
-            .when(g == 2, |d| d.min_h(em(36.)).py(em(3.)))
+            .when(short, |d| d.min_h(em(36.)).py(em(3.)))
             .child(icon(if upload { "upload" } else { "download" }, if g == 2 { t.text_2 } else { t.text }))
-            .child(if g == 2 {
+            .child(if short {
                 div().flex_1().min_w(em(0.)).flex().items_center().gap(em(10.))
                     .child(div().min_w(em(60.)).flex_shrink(1.).truncate().child(name.clone()))
                     .child(div().min_w(em(0.)).flex_shrink(4.).truncate().text_size(em(12.)).text_color(color).child(note))
             } else {
-                div().flex_1().min_w(em(0.)).flex().flex_col().child(div().truncate().font_weight(FontWeight::SEMIBOLD).child(name.clone())).child(div().text_size(em(12.)).text_color(color).child(note))
+                div().flex_1().min_w(em(0.)).flex().flex_col().child(div().truncate().font_weight(FontWeight::SEMIBOLD).child(name.clone())).child(map::spot(div().id(("note", n)), ("note", n), note.clone()).role(Role::Label).aria_label(note.clone()).text_size(em(12.)).text_color(color).child(note))
             })
             .when(g == 1 && !slim, |d| d.child(div().w(em(150.)).h(em(4.)).rounded(em(2.)).bg(t.press()).child(div().h_full().rounded(em(2.)).bg(t.accent).w(gpui::relative(part)))))
             .when(!slim || g == 1, |d| d.child(div().flex_none().when(!slim, |d| d.w(em(130.))).flex().justify_end().text_color(t.text_2).child(if part > 0. && part < 1. { format!("{} of {}", ui::size(done), ui::size(size)) } else { ui::size(size) })))
@@ -382,6 +415,23 @@ fn is_homeless(reason: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_transfer_that_ends_keeps_its_row_under_the_pointer() {
+        let jobs = |states: &[&str]| -> Vec<Value> {
+            states.iter().enumerate().map(|(i, s)| json!({"job": i, "state": s})).collect()
+        };
+        use Line::{Head, Job};
+        let before = lines(&jobs(&["transferring", "queued", "complete"]), &[]);
+        assert_eq!(before, [Head(1), Job(0, 1), Job(1, 1), Head(2), Job(2, 2)]);
+        // One ends and one begins: nothing above the new one moves.
+        let after = jobs(&["complete", "transferring", "complete", "queued"]);
+        assert_eq!(lines(&after, &before), [&before[..], &[Head(1), Job(3, 1)]].concat());
+        // When the pointer has left, each is in its group.
+        assert_eq!(lines(&after, &[]), [Head(1), Job(1, 1), Job(3, 1), Head(2), Job(0, 2), Job(2, 2)]);
+        // One that was taken off the list goes at once, with its heading.
+        assert_eq!(lines(&after[..2], &before), before[..3]);
+    }
 
     #[test]
     fn an_address_holds_every_name() {

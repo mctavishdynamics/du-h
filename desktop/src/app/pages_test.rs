@@ -128,7 +128,7 @@ fn a_protected_kit_asks_for_its_passphrase(cx: &mut TestAppContext) {
     });
     let (drive, cx) = fake.open(cx);
     opened(&drive, cx);
-    for (button, op, done) in [("test-kit", "test-kit", "The kit works"), ("renew-kit", "refresh-kit", "The new kit is at")] {
+    for (button, op, done) in [("test-kit", "test-kit", "The kit opens this vault"), ("renew-kit", "refresh-kit", "The new kit is at")] {
         press("nav-settings", cx);
         press(button, cx);
         cx.simulate_path_prompt_response(|_| Some(vec!["/tmp/kit.txt".into()]));
@@ -1071,7 +1071,8 @@ fn an_upload_without_its_folder_gets_another(cx: &mut TestAppContext) {
     cx.simulate_input("dir");
     assert_eq!(spot("modal-ok", cx).label, "Upload here");
     press("modal-ok", cx);
-    until("the other place", &drive, cx, |_| asks(&fake, "redirect").len() == 1);
+    // The answer closes the dialog, which covers the other buttons.
+    until("the other place", &drive, cx, |d| asks(&fake, "redirect").len() == 1 && !d.dialogs.is_open());
     press("job-both-2", cx);
     until("both", &drive, cx, |_| asks(&fake, "redirect").len() == 2);
     press("job-version-2", cx);
@@ -1121,25 +1122,31 @@ fn a_file_without_a_preview_says_why(cx: &mut TestAppContext) {
         (_, "folder") => Ok(json!({"id": "top", "path": [], "entries": [
             {"id": "a.jpg", "name": "a.jpg", "kind": "file", "version": "v", "revision": 1, "media": "image"},
             {"id": "b.jpg", "name": "b.jpg", "kind": "file", "version": "w", "revision": 1, "media": "image"},
-            {"id": "c.jpg", "name": "c.jpg", "kind": "file", "version": "x", "revision": 1, "media": "image"}]})),
+            {"id": "c.pdf", "name": "c.pdf", "kind": "file", "version": "x", "revision": 1, "media": "pdf-previews"}]})),
+        ("preview-data", _) if r["path"] == "/c.pdf" => Ok(json!({"state": "none", "missing": "poppler-utils", "reason": "x"})),
         ("preview-data", _) if r["path"] == "/a.jpg" => Ok(json!({"state": "none", "reason": "the picture is damaged"})),
         ("preview-data", _) => Ok(json!({"state": "pending", "reason": null})),
-        ("make-previews", _) => Ok(json!({"videos": 0, "pictures": 1, "asked": 1, "ready": 0, "waiting": 1, "failed": 0})),
+        ("make-previews", _) => Ok(json!({"videos": 0, "pictures": 1, "asked": 1, "ready": 0, "waiting": 1, "failed": 0, "needPoppler": 1})),
         _ => vault(r),
     });
     let (drive, cx) = fake.open(cx);
     opened(&drive, cx);
     press("row-0", cx);
     cx.simulate_keystrokes("space");
-    until("the reason", &drive, cx, |d| d.unpictured.contains_key("a.jpg/v/preview") || d.unpictured.len() == 2);
+    until("the reason", &drive, cx, |d| d.unpictured.contains_key("a.jpg/v/preview"));
     assert!(spots("make-previews", cx).is_empty());
     // The whole reason shows, on more than one line.
     until("the words", &drive, cx, |_| map::all().iter().any(|s| s.id == "no-picture" && s.at.size.height > gpui::px(30.)));
     assert!(spot("no-picture", cx).at.size.width < gpui::px(320.));
     press("row-1", cx);
     press("make-previews", cx);
-    until("the request", &drive, cx, |d| says(d, "1 preview is being made."));
+    until("the request", &drive, cx, |d| says(d, "1 preview is being made. 1 PDF left out: install poppler\u{2011}utils for previews of PDF files here."));
     assert_eq!(asks(&fake, "make-previews")[0]["path"], "/b.jpg");
+    // A PDF without the tool names the browser, and offers nothing in vain.
+    press("row-2", cx);
+    until("the tool", &drive, cx, |d| d.unpictured.get("c.pdf/x/preview").is_some_and(|w| w.starts_with("The browser can show this PDF.") && w.contains("poppler\u{2011}utils")));
+    cx.run_until_parked();
+    assert!(spots("make-previews", cx).is_empty());
 }
 
 #[gpui::test]
@@ -1166,4 +1173,459 @@ fn a_removed_computer_says_so(cx: &mut TestAppContext) {
     until("the files", &drive, cx, |d| d.list.rows.len() == 3);
     press("denied", cx);
     drive.read_with(cx, |d, _| assert!(matches!(d.dialogs.open().unwrap().modal, Modal::Leave { to: None })));
+}
+
+/// A daemon without a vault that restores from a kit: a step for each
+/// request, as the real one does.
+fn restorer(vault: bool) -> impl Fn(&Value) -> Reply + Send + Sync {
+    let now = std::sync::Mutex::new(json!({"state": "", "import": ""}));
+    move |r| {
+        let mut s = now.lock().unwrap();
+        let holds = json!({"vault": "abcdef0123456789", "revision": 9, "at": 1, "freshness": "latest visible verified revision 9", "folders": 2, "files": 3, "versions": 5, "bytes": 5000, "trashLeft": 1});
+        match text(r, "op") {
+            "restore-recovered" if text(r, "passphrase") != "of the kit" => return Err("the kit is protected; give its passphrase".into()),
+            "restore-recovered" => {
+                *s = json!({"state": "needsBranch", "import": "", "kit": r["kit"], "sources": r["sources"]});
+            }
+            "restore-resume" if r["check"] == true => {
+                s["state"] = json!("checked");
+                for k in ["destination", "currentOnly", "includeTrash"] {
+                    if !r[k].is_null() {
+                        s[k] = r[k].clone();
+                    }
+                }
+                s["free"] = if text(&s, "destination") == "/full" { json!(100) } else { json!(900_000) };
+            }
+            "restore-resume" => {
+                s["state"] = json!("incomplete");
+                s["done"] = json!(true);
+            }
+            "restore-cancel" => s["state"] = json!("canceled"),
+            "import-recovered" => s["import"] = json!("checked"),
+            "import-resume" => s["import"] = json!("complete"),
+            "restore-status" if text(&s, "state").is_empty() => return Err("nothing was restored on this computer".into()),
+            "restore-status" => {
+                let mut v = s.clone();
+                let ended = v["done"] == true;
+                let from = r["from"].as_u64().unwrap_or(0) as usize;
+                let names: Vec<String> = if ended { (0..450).map(|n| format!("/Lost/{n}.txt")).collect() } else { Vec::new() };
+                for (k, x) in [
+                    ("holds", holds), ("files", json!(5)), ("bytes", json!(5000)), ("filesDone", json!(if ended { 4 } else { 0 })), ("bytesDone", json!(if ended { 4000 } else { 0 })),
+                    ("branches", json!([{"branch": "aaaabbbbccccdddd", "revision": 9, "at": 5, "from": 7}, {"branch": "eeeeffff00001111", "revision": 8, "at": 6, "from": 7}])),
+                    ("problems", if ended && from == 0 { json!([{"outcome": "missingObjects", "code": 20, "reason": "an object of /Lost/0.txt is in no source"}]) } else { json!([]) }),
+                    ("problemCount", json!(usize::from(ended))), ("notRestoredCount", json!(names.len())),
+                    ("notRestored", json!(names.iter().skip(from).take(200).collect::<Vec<_>>())),
+                ] {
+                    v[k] = x;
+                }
+                return Ok(v);
+            }
+            "import-status" if text(&s, "import").is_empty() => return Err("nothing was imported on this computer".into()),
+            "import-status" => return Ok(json!({"state": s["import"], "holds": holds, "versions": 5, "versionsDone": 3, "bytes": 5000, "bytesDone": 3000, "problemCount": 2, "problems": [
+                {"path": "/old.txt", "revision": 2, "current": false, "reason": "an object is missing"},
+                {"path": "/now.txt", "revision": 4, "current": true, "reason": "an object is damaged; an earlier state is the current one"}]})),
+            "status" if !vault => return Ok(json!({"vault": null, "account": {}, "restore": s["state"].as_str().filter(|x| !x.is_empty()), "import": s["import"].as_str().filter(|x| !x.is_empty())})),
+            _ => return super::tests::vault(r),
+        }
+        Ok(json!({}))
+    }
+}
+
+#[gpui::test]
+fn files_come_back_from_a_kit_without_a_vault(cx: &mut TestAppContext) {
+    let fake = Fake::start(restorer(false));
+    let (drive, cx) = fake.open(cx);
+    cx.simulate_resize(size(px(1100.), px(3000.)));
+    until("the first page", &drive, cx, |d| d.phase == Phase::NoVault);
+    press("old", cx);
+    // The kit has the keyboard, and Enter leads through the questions.
+    cx.simulate_input("/safe/kit.txt");
+    cx.simulate_keystrokes("enter");
+    cx.simulate_input("/mnt/copy");
+    cx.simulate_keystrokes("enter");
+    until("the question", &drive, cx, |_| fake.count(|r| r["op"] == "restore-recovered") == 1);
+    let asked = asks(&fake, "restore-recovered");
+    assert_eq!((&asked[0]["check"], &asked[0]["sources"]), (&json!(true), &json!([{"source": "/mnt/copy"}])));
+    until("the words", &drive, cx, |_| map::all().iter().any(|s| s.id == "old-error"));
+    assert!(spot("old-error", cx).label.contains("passphrase"));
+    press("Passphrase of the kit", cx);
+    cx.simulate_input("of the kit");
+    cx.simulate_keystrokes("enter");
+    // The history splits: the person picks the end, and only looks at it.
+    until("the ends", &drive, cx, |_| map::all().iter().any(|s| s.id == "branch-1"));
+    press("branch-1", cx);
+    until("the look", &drive, cx, |_| map::all().iter().any(|s| s.id == "restore-here"));
+    let look = asks(&fake, "restore-resume").remove(0);
+    assert_eq!((&look["branch"], &look["check"]), (&json!("eeeeffff00001111"), &json!(true)));
+    // A folder without the room is said before anything is written.
+    press("Folder to restore into", cx);
+    cx.simulate_input("/full");
+    assert_eq!(spot("restore-here", cx).label, "Look at this folder");
+    cx.simulate_keystrokes("enter");
+    until("the room", &drive, cx, |_| map::all().iter().any(|s| s.id == "old-free"));
+    assert!(spot("old-free", cx).label.contains("Choose another disk"));
+    assert!(!spots("restore-anyway", cx).is_empty());
+    press("restore-here", cx);
+    pause(cx, 300);
+    assert!(asks(&fake, "restore-resume").iter().all(|r| r["check"] == true));
+    press("Folder to restore into", cx);
+    cx.simulate_keystrokes("ctrl-a");
+    cx.simulate_input("/new");
+    cx.simulate_keystrokes("enter");
+    until("the other folder", &drive, cx, |_| map::all().iter().any(|s| s.label == "Restore here") && map::all().iter().any(|s| s.id == "old-free" && !s.label.contains("another")));
+    press("old-versions", cx);
+    until("the choice", &drive, cx, |_| asks(&fake, "restore-resume").last().is_some_and(|r| r["currentOnly"] == true));
+    pause(cx, 500);
+    press("restore-here", cx);
+    until("the end", &drive, cx, |_| map::all().iter().any(|s| s.label == "Not everything was restored"));
+    // What is missing has its name, all of it can be copied, and what was
+    // written is said too.
+    assert_eq!(spot("copy-names-0", cx).label, "/Lost/0.txt");
+    press("copy-names", cx);
+    assert_eq!(clipboard(cx).lines().count(), 450);
+    press("old-back", cx);
+    assert!(!spots("sign-in", cx).is_empty());
+}
+
+#[gpui::test]
+fn an_old_vault_names_first_what_the_new_one_lacks(cx: &mut TestAppContext) {
+    let fake = Fake::start(restorer(false));
+    let (drive, cx) = fake.open(cx);
+    cx.simulate_resize(size(px(1100.), px(3000.)));
+    until("the first page", &drive, cx, |d| d.phase == Phase::NoVault);
+    press("old", cx);
+    for (f, words) in [("Recovery kit", "/kit"), ("Storage of the vault", "/copy")] {
+        press(f, cx);
+        cx.simulate_input(words);
+    }
+    press("look", cx);
+    until("the question", &drive, cx, |_| map::all().iter().any(|s| s.id == "old-error"));
+    press("Passphrase of the kit", cx);
+    cx.simulate_input("of the kit");
+    press("look", cx);
+    until("the ends", &drive, cx, |_| map::all().iter().any(|s| s.id == "branch-0"));
+    press("branch-0", cx);
+    until("the look", &drive, cx, |_| map::all().iter().any(|s| s.id == "bring"));
+    press("bring", cx);
+    until("the import", &drive, cx, |_| map::all().iter().any(|s| s.id == "old-go"));
+    // The same kit, storage and end; the restore was given up for it.
+    let asked = asks(&fake, "import-recovered").remove(0);
+    assert_eq!((&asked["check"], &asked["branch"], &asked["passphrase"]), (&json!(true), &json!("aaaabbbbccccdddd"), &json!("of the kit")));
+    assert_eq!(asks(&fake, "restore-cancel").len(), 1);
+    press("old-go", cx);
+    until("the end", &drive, cx, |_| map::all().iter().any(|s| s.label == "The old vault is here, but not all of it"));
+    let (now, before) = (spot("copy-now-0", cx), spot("copy-before-0", cx));
+    assert!(now.label.starts_with("/now.txt") && before.label.starts_with("/old.txt"));
+    assert!(now.at.origin.y < before.at.origin.y);
+    // The names are there again whenever the page opens.
+    press("old-back", cx);
+    press("old", cx);
+    until("the names again", &drive, cx, |_| map::all().iter().any(|s| s.id == "copy-now-0"));
+}
+
+#[gpui::test]
+fn a_rule_for_earlier_versions_shows_what_goes_first(cx: &mut TestAppContext) {
+    let rule = Arc::new(std::sync::Mutex::new((json!({"keep": "all", "id": null}), false)));
+    let held = rule.clone();
+    let fake = Fake::start(move |r| {
+        let mut held = held.lock().unwrap();
+        let answer = |rule: &Value, waits: bool, n: usize| Ok(json!({"rule": rule, "waits": waits, "staysDays": 30, "versions": n, "files": 1, "bytes": 2048, "list": [{"path": "/plan.txt", "bytes": 2048, "versions": vec![1; n]}]}));
+        match text(r, "op") {
+            "version-limit" if r["keep"].is_null() => answer(&held.0, held.1, 3),
+            "version-limit" => answer(&json!({"keep": r["keep"], "n": r["n"], "id": null}), false, 2),
+            // Another version came between the look and the button.
+            "set-version-limit" => {
+                *held = (json!({"keep": r["keep"], "n": r["n"], "id": "ab"}), true);
+                answer(&held.0, true, 3)
+            }
+            "confirm-version-limit" => {
+                held.1 = false;
+                Ok(json!({"purged": 3}))
+            }
+            _ => vault(r),
+        }
+    });
+    let (drive, cx) = fake.open(cx);
+    cx.simulate_resize(size(px(1100.), px(1600.)));
+    opened(&drive, cx);
+    press("nav-settings", cx);
+    until("the rule", &drive, cx, |d| !d.limit.is_null());
+    press("version-limit", cx);
+    until("the dialog", &drive, cx, |d| d.dialogs.is_open());
+    press("keep-last", cx);
+    cx.simulate_input("0");
+    cx.simulate_keystrokes("enter");
+    drive.read_with(cx, |d, _| assert!(error(d).contains("number")));
+    cx.simulate_keystrokes("ctrl-a");
+    cx.simulate_input("5");
+    cx.simulate_keystrokes("enter");
+    until("the list", &drive, cx, |_| map::all().iter().any(|s| s.id == "gone-0"));
+    assert!(spot("gone-0", cx).label.starts_with("/plan.txt: 2 versions"));
+    // The field that had the keyboard is gone; the dialog has it now.
+    cx.update(|window, cx| _ = window.simulate_next_frame(cx));
+    drive.update_in(cx, |d, window, _| assert!(d.dialog_focus.is_focused(window)));
+    // So far nothing changed, and Enter deletes nothing.
+    cx.simulate_keystrokes("enter");
+    assert!(asks(&fake, "set-version-limit").is_empty());
+    assert_eq!(spot("modal-ok", cx).label, "Delete 2 versions for good");
+    press("modal-ok", cx);
+    until("the new list", &drive, cx, |d| error(d).contains("changed meanwhile"));
+    assert!(asks(&fake, "confirm-version-limit").is_empty());
+    assert_eq!(spot("modal-ok", cx).label, "Delete 3 versions for good");
+    // Left alone, the rule waits, and the page of the storage says so.
+    cx.simulate_keystrokes("escape");
+    press("nav-storage", cx);
+    until("the notice", &drive, cx, |_| map::all().iter().any(|s| s.id == "limit-waits"));
+    press("limit-waits", cx);
+    until("the list again", &drive, cx, |d| d.dialogs.is_open());
+    press("modal-ok", cx);
+    until("the end", &drive, cx, |d| !d.dialogs.is_open());
+    assert_eq!(asks(&fake, "confirm-version-limit")[0]["id"], "ab");
+    until("no notice", &drive, cx, |_| map::all().iter().all(|s| s.id != "limit-waits"));
+}
+
+#[gpui::test]
+fn an_imported_version_has_its_first_time(cx: &mut TestAppContext) {
+    let fake = Fake::start(|r| match text(r, "view") {
+        "versions" => Ok(json!({"versions": [{"version": "a", "revision": 7, "at": 2_000_000_000, "current": true, "device": "Desk", "size": 5, "imported": {"at": 1_000_000_000, "revision": 3}}]})),
+        _ => vault(r),
+    });
+    let (drive, cx) = fake.open(cx);
+    opened(&drive, cx);
+    drive.update(cx, |d, cx| d.show_versions(&file("a.txt"), cx));
+    until("the versions", &drive, cx, |d| d.dialogs.is_open());
+    let label = spot("version-row-0", cx).label;
+    assert!(label.contains("2001") && label.contains("Imported, revision 3 there and 7 here"), "{label}");
+}
+
+#[gpui::test]
+fn a_lock_names_the_transfers_that_will_wait(cx: &mut TestAppContext) {
+    let moving = Arc::new(std::sync::atomic::AtomicUsize::new(7));
+    let now = moving.clone();
+    let fake = Fake::start(move |r| match text(r, "op") {
+        "jobs" => Ok(json!({"jobs": (0..now.load(Ordering::SeqCst)).map(|n| json!({"job": n, "kind": "upload", "name": format!("film {n}.mov"), "state": if n == 6 { "complete" } else { "transferring" }})).collect::<Vec<_>>()})),
+        _ => vault(r),
+    });
+    let (drive, cx) = fake.open(cx);
+    opened(&drive, cx);
+    until("the transfers", &drive, cx, |d| d.jobs.len() == 7);
+    press("nav-lock", cx);
+    // Six go on and one is complete: five have their names, one is counted.
+    assert_eq!(spot("stops-0", cx).label, "film 5.mov");
+    assert!(spots("stops-5", cx).is_empty());
+    drive.read_with(cx, |d, _| assert_eq!(d.unfinished().len(), 6));
+    press("modal-cancel", cx);
+    drive.read_with(cx, |d, _| assert!(d.phase == Phase::Open));
+    assert!(asks(&fake, "lock").is_empty());
+    // The shortcut twice locks without a look at the question.
+    cx.simulate_keystrokes("ctrl-l");
+    cx.simulate_keystrokes("ctrl-l");
+    drive.read_with(cx, |d, _| assert!(d.phase == Phase::Locked && !d.dialogs.is_open()));
+    until("the lock", &drive, cx, |_| asks(&fake, "lock").len() == 1);
+}
+
+#[gpui::test]
+fn the_cached_previews_go_with_one_button(cx: &mut TestAppContext) {
+    let fake = Fake::start(vault);
+    let (drive, cx) = fake.open(cx);
+    cx.simulate_resize(size(px(1100.), px(1600.)));
+    opened(&drive, cx);
+    drive.update(cx, |d, _| {
+        let image = Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, vec![0; 2048]));
+        d.pictures.want(pictures::Job { id: "p".into(), path: String::new(), role: "thumbnail" }, Instant::now());
+        d.pictures.next();
+        d.pictures.answer("p", Some(image), Instant::now());
+    });
+    press("nav-settings", cx);
+    press("clear-previews", cx);
+    drive.read_with(cx, |d, _| assert_eq!(d.pictures.held().count(), 0));
+    // Without any there is nothing to press, and no word of a witness.
+    assert!(map::all().iter().all(|s| !s.label.to_lowercase().contains("witness")));
+}
+
+#[test]
+fn the_guide_names_the_way_back_as_the_window_does() {
+    assert!(include_str!("../../../docs/GUIDE.md").contains(&format!("**{}**", old::LOST)));
+}
+
+#[gpui::test]
+fn a_conflict_has_a_mark_until_it_has_another_name(cx: &mut TestAppContext) {
+    const BESIDE: &str = "report (conflict from desk 2026-12-24).txt";
+    let name = Arc::new(std::sync::Mutex::new(BESIDE.to_string()));
+    let now = name.clone();
+    let mut done = job(1, "report.txt", "upload", "complete");
+    done["conflict"] = json!(BESIDE);
+    let answer = with_jobs(Arc::new(std::sync::Mutex::new(vec![done])));
+    let fake = Fake::start(move |r| match text(r, "view") {
+        "folder" => {
+            let name = now.lock().unwrap().clone();
+            let mut beside = file("c");
+            beside["conflict"] = json!(name == BESIDE);
+            beside["name"] = json!(name);
+            Ok(json!({"id": "top", "path": [], "entries": [{"id": "dir", "name": "dir", "kind": "folder"}, beside, file("report.txt")]}))
+        }
+        "renameItem" => {
+            *now.lock().unwrap() = text(&r["params"], "name").into();
+            Ok(json!({}))
+        }
+        _ => answer(r),
+    });
+    let (drive, cx) = fake.open(cx);
+    until("the files", &drive, cx, |d| d.list.rows.len() == 3 && d.can_write() && !d.jobs.is_empty());
+    assert!(!spots("conflict-1", cx).is_empty() && spots("conflict-2", cx).is_empty());
+    assert!(spot("row-1", cx).label.ends_with("Conflict: two devices changed this file, and both are kept"));
+    assert!(!spot("row-2", cx).label.contains("Conflict"));
+    press("view", cx);
+    assert!(!spots("conflict-1", cx).is_empty(), "the grid has it too");
+    press("view", cx);
+    // The transfer says where the file went.
+    press("nav-transfers", cx);
+    assert_eq!(spot("note-1", cx).label, format!("Another device changed this file meanwhile, so both are kept. This one is {BESIDE}"));
+    press("root", cx);
+    until("the files again", &drive, cx, |d| d.list.rows.len() == 3);
+    press("row-1", cx);
+    cx.simulate_keystrokes("f2 ctrl-a");
+    cx.simulate_input("mine.txt");
+    cx.simulate_keystrokes("enter");
+    until("the new name", &drive, cx, |d| rows(d) == ["dir", "mine.txt", "report.txt"] && d.list.rows[1]["conflict"] == false);
+    assert!(spots("conflict-1", cx).is_empty());
+}
+
+#[gpui::test]
+fn recovery_is_ready_only_without_the_service(cx: &mut TestAppContext) {
+    fn note(read: &str) -> &'static str {
+        if read == "independent" { "Recovery is ready: the kit alone restored a test file from the storage." } else { "The kit opens this vault. Storage was not read independently yet." }
+    }
+    let read = Arc::new(std::sync::Mutex::new("service"));
+    let now = read.clone();
+    let fake = Fake::start(move |r| {
+        let read = *now.lock().unwrap();
+        if text(r, "op") == "test-kit" {
+            return Ok(json!({"recovery": "recovery-ready", "recoveryRead": read, "note": note(read)}));
+        }
+        let mut v = vault(r)?;
+        if text(r, "view") == "vault" {
+            v["recoveryRead"] = json!(read);
+            v["recoveryNote"] = json!(note(read));
+        }
+        Ok(v)
+    });
+    let (drive, cx) = fake.open(cx);
+    opened(&drive, cx);
+    press("nav-settings", cx);
+    assert!(!spots("The kit was opened and works", cx).is_empty() && spots("Recovery is ready", cx).is_empty());
+    for (read_by, title) in [("service", "The kit was opened and works"), ("independent", "Recovery is ready")] {
+        *read.lock().unwrap() = read_by;
+        press("test-kit", cx);
+        cx.simulate_path_prompt_response(|_| Some(vec!["/tmp/kit.txt".into()]));
+        until("the words of the daemon", &drive, cx, |d| d.toast == note(read_by) && d.vault["recoveryRead"] == read_by);
+        assert!(!spots(title, cx).is_empty(), "{title}");
+    }
+    assert!(spots("kit-path", cx).is_empty());
+    // Without a read path it leads to the page that adds one.
+    *read.lock().unwrap() = "service";
+    drive.update(cx, |d, cx| d.load(cx));
+    until("the weaker fact", &drive, cx, |d| d.vault["recoveryRead"] == "service");
+    press("kit-path", cx);
+    drive.read_with(cx, |d, _| assert!(d.view == View::Storage));
+}
+
+#[gpui::test]
+fn joining_says_once_what_nobody_could_check(cx: &mut TestAppContext) {
+    let joined = Arc::new(AtomicU32::new(0));
+    let now = joined.clone();
+    let fake = Fake::start(move |r| match (text(r, "op"), now.load(Ordering::SeqCst)) {
+        ("status", 0) => Ok(json!({"vault": null, "pairingCode": "ABCD", "pairingExpiresAt": 4_000_000_000_u64})),
+        ("pair-status", _) => {
+            now.store(1, Ordering::SeqCst);
+            Ok(json!({"state": "paired", "keyringProblem": null, "head": 41, "firstSight": "This device sees the vault for the first time."}))
+        }
+        _ => vault(r),
+    });
+    let (drive, cx) = fake.open(cx);
+    until("the words", &drive, cx, |d| d.dialogs.is_open());
+    opened(&drive, cx);
+    drive.read_with(cx, |d, _| {
+        let Some(Modal::Note { lines, .. }) = d.dialogs.open().map(|o| &o.modal) else { panic!("another dialog") };
+        assert_eq!(lines[0], "This device sees the vault for the first time.");
+        assert!(lines[1].contains("revision 41") && lines.len() == 2, "{lines:?}");
+    });
+    // The keyboard is in the dialog and then in the files.
+    drive.update_in(cx, |d, window, cx| assert!(d.dialog_focus.contains_focused(window, cx)));
+    cx.simulate_keystrokes("escape");
+    drive.update_in(cx, |d, window, _| assert!(!d.dialogs.is_open() && d.list_focus.is_focused(window)));
+    pause(cx, 2500);
+    drive.read_with(cx, |d, _| assert!(!d.dialogs.is_open()));
+    assert_eq!(asks(&fake, "pair-status").len(), 1);
+}
+
+#[gpui::test]
+fn an_only_owner_is_told_in_the_settings(cx: &mut TestAppContext) {
+    let owners = Arc::new(AtomicU32::new(1));
+    let now = owners.clone();
+    let fake = Fake::start(move |r| {
+        let mut v = vault(r)?;
+        if text(r, "view") == "vault" {
+            v["ownerDevices"] = json!(now.load(Ordering::SeqCst));
+        }
+        Ok(v)
+    });
+    let (drive, cx) = fake.open(cx);
+    opened(&drive, cx);
+    const TITLE: &str = "Only one device owns this vault";
+    assert!(spots(TITLE, cx).is_empty(), "no banner over the files");
+    press("nav-settings", cx);
+    assert!(!spots(TITLE, cx).is_empty());
+    press("second-owner", cx);
+    until("the devices", &drive, cx, |d| d.view == View::Devices && d.unread.is_none());
+    assert!(!spots(TITLE, cx).is_empty());
+    owners.store(2, Ordering::SeqCst);
+    drive.update(cx, |d, cx| d.load(cx));
+    until("the second owner", &drive, cx, |d| !d.one_owner());
+    assert!(spots(TITLE, cx).is_empty());
+    press("nav-settings", cx);
+    assert!(spots(TITLE, cx).is_empty());
+}
+
+#[gpui::test]
+fn an_app_that_is_too_old_says_only_that(cx: &mut TestAppContext) {
+    let old = Arc::new(AtomicU32::new(1));
+    let now = old.clone();
+    let fake = Fake::start(move |r| match text(r, "op") {
+        "status" if now.load(Ordering::SeqCst) == 1 => Ok(json!({"vault": "v", "locked": false, "online": false, "head": null, "securityWarning": null,
+            "updateNeeded": "this vault was changed by a newer version; update this app to open it"})),
+        _ => vault(r),
+    });
+    let (drive, cx) = fake.open(cx);
+    until("the state", &drive, cx, |d| d.outdated());
+    assert!(!spots("Update this app", cx).is_empty());
+    assert!(spots("nav-settings", cx).is_empty() && spots("sign-in-again", cx).is_empty() && spots("read-again", cx).is_empty());
+    press("look-again", cx);
+    until("the question", &drive, cx, |d| !d.runs("look-again") && !asks(&fake, "refresh").is_empty());
+    assert!(asks(&fake, "history").is_empty(), "there is nothing to decide");
+    old.store(0, Ordering::SeqCst);
+    opened(&drive, cx);
+    assert!(spots("Update this app", cx).is_empty());
+}
+
+#[gpui::test]
+fn a_device_with_another_version_is_not_approved(cx: &mut TestAppContext) {
+    let fake = Fake::start(|r| match text(r, "op") {
+        "pairings" => Ok(json!({"pairings": [
+            {"request": "r1", "device": "d1", "platform": "linux", "capabilities": "read", "expiresAt": 4_000_000_000_u64, "outdated": true},
+            {"request": "r2", "device": "d2", "platform": "linux", "capabilities": "read", "expiresAt": 4_000_000_000_u64, "outdated": false},
+            {"request": "r3", "device": "d3", "platform": "linux", "capabilities": "read", "expiresAt": 4_000_000_000_u64, "outdated": true, "newer": true}]})),
+        _ => vault(r),
+    });
+    let (drive, cx) = fake.open(cx);
+    opened(&drive, cx);
+    press("nav-devices", cx);
+    until("the requests", &drive, cx, |d| d.pairings.len() == 3 && d.unread.is_none());
+    assert!(spots("approve-0", cx).is_empty() && !spots("approve-1", cx).is_empty() && spots("approve-2", cx).is_empty());
+    // Each says which of the two apps is the old one.
+    assert!(spot("asks-0", cx).label.starts_with("The app on that device needs an update"));
+    assert!(spot("asks-2", cx).label.contains("Update this app"));
+    press("reject-0", cx);
+    until("the rejection", &drive, cx, |_| asks(&fake, "reject").len() == 1);
+    assert_eq!(asks(&fake, "reject")[0]["request"], "r1");
 }

@@ -10,7 +10,6 @@ mod common;
 use std::fs;
 use std::path::Path;
 use std::process::Command;
-use std::time::Duration;
 
 use common::desk::drop_files;
 use common::screen::{until, Screen};
@@ -65,6 +64,7 @@ fn the_window_unlocks_browses_and_changes_the_vault() {
     // The kit proves itself before recovery counts as ready.
     let r = ok(&["test-kit", &s(&w.dir.path().join("kit"))]);
     assert_eq!(r["recovery"], "recovery-ready");
+    assert_eq!(r["recoveryRead"], "service", "{r}");
     ok(&["mkdir", "/Holiday"]);
     let files = w.dir.path().join("files");
     fs::create_dir_all(&files).unwrap();
@@ -90,6 +90,9 @@ fn the_window_unlocks_browses_and_changes_the_vault() {
     ok(&["upload", &s(&photo), "/", "--wait"]);
     ok(&["access", "add", "copy", "--source", &s(&w.target)]);
     ok(&["access", "check", "copy"]);
+    // With a read path of its own the test needs no service.
+    let r = ok(&["test-kit", &s(&w.dir.path().join("kit"))]);
+    assert_eq!(r["recoveryRead"], "independent", "{r}");
     ok(&["lock"]);
 
     let names = |path: &str| -> Vec<String> {
@@ -110,19 +113,19 @@ fn the_window_unlocks_browses_and_changes_the_vault() {
     // A wrong passphrase stays locked; the field has the focus at once.
     v.write("wrong one");
     v.keys(&["Return"]);
-    std::thread::sleep(Duration::from_secs(2));
+    v.wait_for("error");
     assert!(locked());
     v.picture("02-refused");
     v.keys(&["ctrl+a"]);
     v.write("window passphrase");
     v.keys(&["Return"]);
     until("the unlock", || !locked());
-    std::thread::sleep(Duration::from_secs(2));
+    v.wait_for("photo.png");
     v.picture("03-files");
 
     // The list has the focus: folder, notes.txt, photo.png.
     v.keys(&["Down", "Down", "Down", "space"]);
-    std::thread::sleep(Duration::from_secs(1));
+    v.wait_for("side-open");
     v.picture("04-panel");
     v.keys(&["space", "Up", "F2"]);
     v.picture("05-rename");
@@ -132,7 +135,7 @@ fn the_window_unlocks_browses_and_changes_the_vault() {
     until("the rename", || {
         names("/").contains(&"diary.txt".to_string())
     });
-    std::thread::sleep(Duration::from_secs(1));
+    v.wait_for("diary.txt");
     v.keys(&["Home", "Down", "Delete"]);
     until("the trash", || {
         !names("/").contains(&"diary.txt".to_string())
@@ -142,7 +145,7 @@ fn the_window_unlocks_browses_and_changes_the_vault() {
     v.picture("05-undo");
     v.press("undo");
     until("the undo", || names("/").contains(&"diary.txt".to_string()));
-    std::thread::sleep(Duration::from_secs(1));
+    v.wait_for("diary.txt");
     v.right_press("row-1");
     v.picture("05-menu");
     v.keys(&["End", "Return"]);
@@ -158,44 +161,33 @@ fn the_window_unlocks_browses_and_changes_the_vault() {
     v.keys(&["Delete"]);
     v.keys(&["Tab"; 20]);
     v.keys(&["Delete", "Escape"]);
-    std::thread::sleep(Duration::from_secs(1));
+    v.wait_gone("version-get-0");
+    d.rounds("turn", 2);
     assert_eq!(names("/"), ["Holiday", "photo.png"]);
 
     // A photo that comes while the window is open gets its picture there.
     let late = files.join("late.png");
     fs::copy(&photo, &late).unwrap();
     ok(&["upload", &s(&late), "/", "--wait"]);
-    let deadline = std::time::Instant::now() + Duration::from_secs(30);
-    let row = v.wait_for("row-1");
-    while !v.has_color(
-        (row.x - row.width / 2) as u32 + 15,
-        row.y as u32 - 13,
-        26,
-        26,
-    ) {
-        if std::time::Instant::now() > deadline {
-            v.picture("05-no-thumbnail");
-            panic!("no thumbnail");
-        }
-        std::thread::sleep(Duration::from_secs(1));
-    }
+    let row = v.wait_for("late.png");
+    let (x, y) = ((row.x - row.width / 2) as u32 + 15, row.y as u32 - 13);
+    until("the thumbnail", || v.has_color(x, y, 26, 26));
     v.picture("05-late");
     ok(&["trash", "/late.png"]);
-    std::thread::sleep(Duration::from_secs(1));
+    v.wait_gone("late.png");
 
     // By size downwards, and as a grid, where the arrows go sideways.
     v.press("by-size");
     v.picture("05-sorted");
     v.press("view");
     v.keys(&["Home", "Right"]);
-    std::thread::sleep(Duration::from_millis(500));
     v.picture("05-grid");
     v.press("view");
 
     // Search in another case, and back.
     v.keys(&["ctrl+f"]);
     v.write("PHOTO");
-    std::thread::sleep(Duration::from_secs(1));
+    v.wait_for("matches");
     v.picture("06-search");
     // What is selected here, the middle button pastes in another field.
     v.keys(&["ctrl+a"]);
@@ -205,7 +197,7 @@ fn the_window_unlocks_browses_and_changes_the_vault() {
 
     // Into the folder and a new folder there, with the mouse.
     v.keys(&["Home", "Return"]);
-    std::thread::sleep(Duration::from_secs(1));
+    v.wait_for("This folder is empty");
     v.press("new-folder");
     v.write("Beach");
     v.picture("07-new-folder");
@@ -218,9 +210,15 @@ fn the_window_unlocks_browses_and_changes_the_vault() {
     v.picture("07-tree");
     v.press("fold-0");
     v.wait_gone("folder-1");
-    for name in ["transfers", "trash", "storage", "devices", "settings"] {
+    for (name, shows) in [
+        ("transfers", "clear-finished"),
+        ("trash", "restore-0"),
+        ("storage", "space"),
+        ("devices", "Devices of this vault"),
+        ("settings", "Recovery is ready"),
+    ] {
         v.press(&format!("nav-{name}"));
-        std::thread::sleep(Duration::from_millis(800));
+        v.wait_for(shows);
         v.picture(&format!("08-{name}"));
     }
     v.press("Name of the vault");
@@ -287,7 +285,6 @@ fn the_window_unlocks_browses_and_changes_the_vault() {
     fs::write(twin.join("late.png"), b"another").unwrap();
     ok(&["upload", &s(&twin.join("late.png")), "/Holiday", "--wait"]);
     v.press("root");
-    std::thread::sleep(Duration::from_secs(6));
     v.right_press("late.png");
     v.press("Move to a folder");
     v.write("Holi");
@@ -347,10 +344,62 @@ fn the_window_unlocks_browses_and_changes_the_vault() {
             .as_array()
             .is_some_and(|x| x.len() == 2 && x[0]["purged"] == false && x[1]["purged"] == true)
     });
+
+    // The limit for earlier versions: a look at what would go changes
+    // nothing, and the button that names it takes the version for good.
+    for words in ["third notes\n", "fourth notes\n"] {
+        fs::write(&note, words).unwrap();
+        ok(&[
+            "upload",
+            &s(&note),
+            "/",
+            "--wait",
+            "--on-collision",
+            "version",
+        ]);
+    }
+    let gone = || -> Vec<bool> {
+        let r = view("versions", serde_json::json!({ "id": id }));
+        let list = r["versions"].as_array().unwrap();
+        list.iter().map(|x| x["purged"] == true).collect()
+    };
+    assert_eq!(gone(), [false, false, false, true]);
     v.press("nav-settings");
+    // One owner device: the notice leads to the devices.
+    v.press("second-owner");
+    v.wait_for("Devices of this vault");
+    v.press("nav-settings");
+    v.wait_for("Every version of every file stays.");
+    v.reach("version-limit");
+    v.press("version-limit");
+    v.press("keep-last");
+    v.write("2");
+    v.keys(&["Return"]);
+    let what = v.wait_for("gone-0");
+    assert!(
+        what.label.starts_with("/notes.txt: 1 version, "),
+        "{what:?}"
+    );
+    v.picture("08-limit");
+    let button = v.wait_for("modal-ok");
+    assert_eq!(button.label, "Delete 1 version for good");
+    // Enter does not confirm it, and so far there is no rule.
+    v.keys(&["Return"]);
+    let rule = || view_op("version-limit")["rule"].clone();
+    assert_ne!(rule()["keep"], "last", "{}", rule());
+    assert_eq!(gone(), [false, false, false, true]);
+    v.press("modal-ok");
+    until("the version beyond the limit gone", || {
+        gone() == [false, false, true, true]
+    });
+    v.wait_gone("modal-ok");
+    assert_eq!((&rule()["keep"], &rule()["n"]), (&"last".into(), &2.into()));
+    v.wait_for("The last 2 versions of each file stay.");
+    v.picture("08-limited");
 
     // A cleanup says what it would do, or that there is nothing.
     v.press("nav-storage");
+    v.reach("plan");
     v.press("plan");
     v.wait_for("modal-ok");
     v.picture("08-cleanup");
@@ -380,10 +429,11 @@ fn the_window_unlocks_browses_and_changes_the_vault() {
     v.wait_for("Preparing 3000 files in 1 folder");
     v.picture("08-preparing");
     v.press("stop-gather");
-    std::thread::sleep(Duration::from_millis(500));
+    v.wait_for("Stopping…");
+    d.rounds("turn", 2);
     fs::remove_file(&hold).unwrap();
     v.wait_gone("gather");
-    std::thread::sleep(Duration::from_secs(1));
+    d.rounds("turn", 2);
     assert_eq!(names("/"), before);
     assert_eq!(view_op("jobs")["jobs"], jobs["jobs"]);
     v.press("nav-settings");
@@ -398,18 +448,18 @@ fn the_window_unlocks_browses_and_changes_the_vault() {
         let (code, s) = d.cli(&["status"]);
         code == 0 && s["vault"].is_null()
     });
-    std::thread::sleep(Duration::from_secs(2));
+    v.wait_for("kept-0");
     v.picture("08-aside");
     v.press("kept-0");
     until("the way back", || {
         let (code, s) = d.cli(&["status"]);
         code == 0 && s["vault"].is_string()
     });
-    std::thread::sleep(Duration::from_secs(2));
+    v.wait_for("Unlock passphrase");
     v.write("window passphrase");
     v.keys(&["Return"]);
     until("the unlock after the way back", || !locked());
-    std::thread::sleep(Duration::from_secs(2));
+    v.wait_for("notes.txt");
 
     // Lock from the sidebar: the daemon is locked and stays up.
     v.press("nav-lock");

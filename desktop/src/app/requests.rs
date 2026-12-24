@@ -26,6 +26,9 @@ pub enum Reading {
     History,
     Refresh,
     Service,
+    Limit,
+    /// The restore and the import of an old vault.
+    Old,
 }
 
 #[derive(Clone, Copy, Debug)]

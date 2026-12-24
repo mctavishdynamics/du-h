@@ -63,9 +63,33 @@ fn coming_words(j: &Value) -> String {
         "blocked" => "Upload needs you".into(),
         "paused" => "Upload paused".into(),
         "waitingForNetwork" => "Waiting for network".into(),
+        "complete" => "Uploaded".into(),
+        "canceled" => "Upload canceled".into(),
         "transferring" if size > 0 => format!("Uploading, {} %", done * 100 / size),
         _ => "Uploading".into(),
     }
+}
+
+/// What the mark of a conflict means, and what ends it.
+const CONFLICT: &str = "Two devices changed this file at the same time, and both versions are kept. The mark goes when you rename or delete this one.";
+
+/// A file that stands beside another one because two devices changed it.
+fn conflicts(e: &Value) -> bool {
+    e["conflict"] == true && !is_folder(e)
+}
+
+/// The quiet mark of such a file. A screen reader hears it with its row.
+fn conflict_mark(t: Theme, i: usize) -> El {
+    map::spot(div().id(("conflict", i)), ("conflict", i), "").flex_none().px(em(5.)).rounded(em(4.)).border_1().border_color(t.border).text_color(t.text_2).text_size(em(11.)).line_height(em(14.))
+        .tooltip(ui::tip(CONFLICT)).child("conflict").into_any_element()
+}
+
+/// Why the daemon has no picture and expects none.
+fn why_none(v: &Value) -> String {
+    if v["missing"] == "poppler-utils" {
+        return "The browser can show this PDF. For a preview of its first page here, install poppler\u{2011}utils on this computer.".into();
+    }
+    format!("There is no preview: {}. The file itself is not affected.", text(v, "reason").trim_end_matches('.'))
 }
 
 impl Drive {
@@ -151,7 +175,7 @@ impl Drive {
         while let Some(job) = self.pictures.next() {
             let ticket = self.requests.ticket(None);
             let answer = self.call(json!({"op": "preview-data", "path": job.path, "role": job.role}), |r| match r {
-                Ok(v) if v["state"] == "none" => (None, Some(text(&v, "reason").to_string())),
+                Ok(v) if v["state"] == "none" => (None, Some(why_none(&v))),
                 r => (r.ok().and_then(picture), None),
             });
             cx.spawn(async move |this, cx| {
@@ -176,11 +200,10 @@ impl Drive {
     /// Why no picture is there.
     fn no_picture(&self, e: &Value, role: &str) -> String {
         if e["media"].is_null() {
-            let pdf = text(e, "name").to_lowercase().ends_with(".pdf");
-            return if pdf { "The pages of a PDF show in the browser, or here in a read-only copy." } else { "This kind of file has no preview." }.into();
+            return "This kind of file has no preview.".into();
         }
         match self.unpictured.get(&pictures::name(&key(e), role)) {
-            Some(why) => format!("There is no preview: {}. The file itself is not affected.", why.trim_end_matches('.')),
+            Some(why) => why.clone(),
             None => "Preview pending: waiting for a device that can make it. The file itself is complete.".into(),
         }
     }
@@ -202,6 +225,10 @@ impl Drive {
             };
             if n("failed") > 0 {
                 words = format!("{} could not be made.{}", ui::plural(n("failed"), "preview"), if n("waiting") > 0 { format!(" {words}") } else { String::new() });
+            }
+            if n("needPoppler") > 0 {
+                let left = format!("{} left out: install poppler\u{2011}utils for previews of PDF files here.", ui::plural(n("needPoppler"), "PDF"));
+                words = if n("videos") + n("pictures") > 0 { format!("{words} {left}") } else { left };
             }
             this.pictures.again(Instant::now());
             this.say(words, cx);
@@ -515,6 +542,11 @@ impl Drive {
             .aria_label(if self.list.found.is_some() { "Search results" } else { "Files" })
             .track_focus(&self.list_focus)
             .on_key_down(cx.listener(Self::list_key))
+            .on_hover(cx.listener(|this, on: &bool, _, cx| {
+                if this.list.point(*on) {
+                    cx.notify();
+                }
+            }))
             .when(self.can_add(), |d| d.drag_over::<ExternalPaths>(move |s, _, _, _| s.bg(t.selected())))
             .on_drop(cx.listener(|this, dropped: &ExternalPaths, _, cx| this.dropped(dropped.0.to_vec(), cx)))
             .flex_1()
@@ -562,7 +594,8 @@ impl Drive {
     pub(super) fn spoken(&self, e: &Value, flags: &[Flag]) -> String {
         let name = text(e, "name");
         if is_job(e) {
-            return format!("{name}, {}, not in the vault yet", coming_words(&e["job"]));
+            let not_yet = if text(&e["job"], "state") == "complete" { "" } else { ", not in the vault yet" };
+            return format!("{name}, {}{not_yet}", coming_words(&e["job"]));
         }
         if is_folder(e) {
             return format!("Folder {name}{}", if e["saving"] == true { ", saving" } else { "" });
@@ -571,7 +604,8 @@ impl Drive {
         let bytes = f.and_then(|f| f["size"].as_u64()).map(ui::size).unwrap_or_default();
         let at = f.and_then(|f| f["mtimeMs"].as_i64()).map(|m| ui::time(m / 1000)).unwrap_or_default();
         let worst = flags.iter().find(|f| f.mark == Mark::Failed).or(flags.iter().find(|f| f.mark == Mark::Pending));
-        format!("{}. {name}, {bytes}, {at}", worst.map_or("Stored and committed".into(), |w| format!("{} {}", w.name, w.mark.word())))
+        let conflict = if conflicts(e) { ". Conflict: two devices changed this file, and both are kept" } else { "" };
+        format!("{}. {name}, {bytes}, {at}{conflict}", worst.map_or("Stored and committed".into(), |w| format!("{} {}", w.name, w.mark.word())))
     }
 
     pub(super) fn row(&self, t: Theme, i: usize, focused: bool, cx: &mut Context<Self>) -> El {
@@ -613,6 +647,7 @@ impl Drive {
                         // The name keeps its room; the place gives way first.
                         d.child(div().min_w(em(0.)).flex_shrink(1000.).truncate().text_color(t.text_2).text_size(em(12.)).child(words))
                     })
+                    .when(conflicts(e), |d| d.child(conflict_mark(t, i)))
                     .when(e["similar"] == true, |d| d.child(div().px(em(5.)).rounded(em(4.)).border_1().border_color(t.pending).text_color(t.pending).text_size(em(11.)).child("similar names"))),
             )
             .child(div().w(em(84.)).flex_none().child(ui::strip(t, &flags, false)))
@@ -683,7 +718,7 @@ impl Drive {
                         Some(p) => img(p).size_full().object_fit(gpui::ObjectFit::Contain).into_any_element(),
                         None => div().w_full().p(em(16.)).flex().flex_col().items_center().gap(em(10.)).text_color(t.text_2)
                             // The full width makes a long reason wrap.
-                            .child(map::spot(div().id("no-picture"), "no-picture", "").w_full().text_center().child(self.no_picture(&e, role)))
+                            .child(map::spot(div().id("no-picture"), "no-picture", "").role(Role::Label).aria_label(self.no_picture(&e, role)).w_full().text_center().child(self.no_picture(&e, role)))
                             .when(makes, |d| d.child(ui::unless(button(t, "make-previews", if self.runs("make-previews") { "Asking…" } else { "Make it now" }, Kind::Plain, self.online && !self.runs("make-previews"), cx.listener(move |this, _, _, cx| this.make_previews(of.clone(), cx))), self.online, AWAY)))
                             .into_any_element(),
                     }))
@@ -697,7 +732,8 @@ impl Drive {
                         })), self.online, AWAY)))
                         .child(ui::unless(button(t, "side-download", "Download", Kind::Plain, self.online, cx.listener(|this, _, _, cx| this.download(cx))), self.online, AWAY))
                         .child(button(t, "versions", "Versions", Kind::Plain, true, cx.listener(move |this, _, _, cx| this.show_versions(&entry, cx)))))
-                    .child(facts(t, vec![
+                    .when(conflicts(&e), |d| d.child(div().text_color(t.text_2).child(CONFLICT)))
+                    .child(facts_beside(t, 60., vec![
                         ("Size", f["size"].as_u64().map(ui::size).unwrap_or_default()),
                         ("Modified", f["mtimeMs"].as_i64().map(|m| ui::when(m / 1000)).unwrap_or_default()),
                         ("Revision", e["revision"].to_string()),
@@ -720,7 +756,9 @@ impl Drive {
         div().id("panel").role(Role::Complementary).aria_label("Preview").w(em(340_f32.min(self.page_width())))
             // Over the list where there is no room beside it.
             .when(self.over(), |d| d.absolute().top_0().right_0().occlude().shadow_lg()).flex_none().h_full().flex().flex_col().bg(t.surface).border_l_1().border_color(t.border)
-            .child(bar(t).child(div().flex_1().truncate().font_weight(FontWeight::SEMIBOLD).child(title))
+            // The whole name, on as many lines as it needs, up to eight.
+            .child(bar(t).h_auto().min_h(em(44.)).py(em(8.))
+                .child(map::spot(div().id("panel-name"), "panel-name", title.clone()).flex_1().min_w(em(0.)).line_clamp(8).font_weight(FontWeight::SEMIBOLD).child(title))
                 .when_some(marks, |d, m| d.child(ui::strip(t, &m, true)))
                 .child(icon_button(t, "close-panel", "close", "Close the preview", cx.listener(|this, _, _, cx| { this.panel = false; cx.notify() }))))
             .child(body)
@@ -796,7 +834,7 @@ impl Drive {
             }))
             .child(div().w_full().whitespace_nowrap().overflow_hidden().child(name))
             .when(coming, |d| d.child(div().h(em(12.)).text_size(em(12.)).line_height(em(12.)).text_color(t.text_2).truncate().child(coming_words(&e["job"]))))
-            .when(!coming, |d| d.child(div().h(em(12.)).when(!folder, |d| d.child(ui::strip(t, &flags, false)))))
+            .when(!coming, |d| d.child(div().h(em(12.)).flex().items_center().gap(em(8.)).when(!folder, |d| d.child(ui::strip(t, &flags, false))).when(conflicts(e), |d| d.child(conflict_mark(t, i)))))
             .into_any_element()
     }
 

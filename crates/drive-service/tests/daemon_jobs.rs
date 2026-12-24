@@ -321,7 +321,7 @@ fn transfers_wait_for_the_unlock() {
         .as_i64()
         .unwrap();
     until("the download begins", || !desk.entries("to").is_empty());
-    desk.ok(&["lock"]);
+    assert_eq!(desk.ok(&["lock"])["waiting"], 2);
     for job in [down, up] {
         desk.wait(job, "locked");
     }

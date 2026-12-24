@@ -143,7 +143,7 @@ impl Walk {
             .map_err(|e| e.to_string())?
             .file_type();
         if kind.is_symlink() {
-            return Err("it is a link, which is not followed".into());
+            return Err(LINK.into());
         }
         let print = Fingerprint::of(path).map_err(|e| e.to_string())?;
         if kind.is_dir() {
@@ -380,6 +380,21 @@ pub(crate) fn left_out(list: &[(PathBuf, String)]) -> Value {
     list.iter().map(one).collect()
 }
 
+/// Why a link is left out.
+pub(crate) const LINK: &str = "it is a link, which is not followed";
+
+/// What a person chose, in the real path of its folder. A link stays the
+/// link that it is, so that it is left out and not followed.
+pub(crate) fn chosen(path: &Path) -> Result<PathBuf, String> {
+    let kind = fs::symlink_metadata(path);
+    let link = kind.is_ok_and(|m| m.file_type().is_symlink());
+    let real = match (path.parent(), path.file_name()) {
+        (Some(folder), Some(name)) if link => fs::canonicalize(folder).map(|f| f.join(name)),
+        _ => fs::canonicalize(path),
+    };
+    real.map_err(|e| format!("{}: {e}", path.display()))
+}
+
 /// A folder of this computer by its real path.
 pub(crate) fn folder_here(path: &Path) -> Result<PathBuf, String> {
     let real = fs::canonicalize(path).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -447,7 +462,7 @@ impl Daemon {
         }
         let sources = sources
             .iter()
-            .map(|p| fs::canonicalize(p).map_err(|e| format!("{}: {e}", p.display())))
+            .map(|p| chosen(p))
             .collect::<Result<Vec<_>, _>>()?;
         let batch = Batch {
             sources,
@@ -674,6 +689,7 @@ impl Daemon {
                         folder: Some(f.folder.hex()),
                         collision: f.rule,
                         started: Some(s.head().0),
+                        beside: None,
                     };
                     (Journal::seal(&key, &meta), f.print.size)
                 })

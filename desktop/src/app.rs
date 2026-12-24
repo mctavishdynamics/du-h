@@ -35,6 +35,8 @@ mod dialog;
 mod drag;
 mod files;
 mod kit;
+mod limit;
+mod old;
 mod parts;
 mod settings;
 mod saved;
@@ -129,17 +131,29 @@ struct Fields {
     confirm: Entity<TextInput>,
     kit_pass: Entity<TextInput>,
     kit_again: Entity<TextInput>,
+    /// How many earlier versions, or for how many days.
+    limit: Entity<TextInput>,
+    // The page of an old vault.
+    old_kit: Entity<TextInput>,
+    old_pass: Entity<TextInput>,
+    old_source: Entity<TextInput>,
+    old_endpoint: Entity<TextInput>,
+    old_region: Entity<TextInput>,
+    old_access: Entity<TextInput>,
+    old_secret: Entity<TextInput>,
+    old_to: Entity<TextInput>,
 }
 
 impl Fields {
     /// Every field, so that a lock leaves no text behind.
-    fn all(&self) -> [&Entity<TextInput>; 26] {
+    fn all(&self) -> [&Entity<TextInput>; 35] {
         let f = self;
         [
             &f.unlock, &f.search, &f.name, &f.code, &f.label, &f.service, &f.device, &f.pass, &f.again, &f.source,
             &f.vault, &f.send, &f.receive, &f.filter, &f.present, &f.fresh, &f.repeat, &f.kit, &f.endpoint,
             &f.region, &f.access, &f.secret, &f.end, &f.confirm,
-            &f.kit_pass, &f.kit_again,
+            &f.kit_pass, &f.kit_again, &f.limit,
+            &f.old_kit, &f.old_pass, &f.old_source, &f.old_endpoint, &f.old_region, &f.old_access, &f.old_secret, &f.old_to,
         ]
     }
 
@@ -246,6 +260,10 @@ pub struct Drive {
     gathering: Vec<uploads::Gathering>,
     /// Where the transfers are scrolled to.
     transfer_rows: ListState,
+    /// The rows of the transfers as they show, and whether the pointer is
+    /// over them. They keep their places while it is.
+    transfer_order: Vec<transfers::Line>,
+    transfers_pointed: bool,
     /// The folder of the tree that the pointer rests on with items.
     hovered: Option<(String, Instant)>,
     /// What the daemon said when it changed the jobs last.
@@ -253,6 +271,10 @@ pub struct Drive {
     /// The recovery key that is being replaced, and where its kit is.
     recovery: Value,
     new_kit: Option<PathBuf>,
+    /// The rule for earlier versions.
+    limit: Value,
+    /// An old vault that is restored or comes into this one.
+    old: old::Old,
     /// What the owner has to decide about the history.
     history: Value,
     history_failed: String,
@@ -348,6 +370,15 @@ impl Drive {
             confirm: field("Words that confirm it", "", false, cx),
             kit_pass: field("Kit passphrase", "", true, cx),
             kit_again: field("Repeat the kit passphrase", "", true, cx),
+            limit: field("How many", "", false, cx),
+            old_kit: field("Recovery kit", "The file that was saved", false, cx),
+            old_pass: field("Passphrase of the kit", "", true, cx),
+            old_source: field("Storage of the vault", "/mnt/copy", false, cx),
+            old_endpoint: field("Address of the storage", "https://s3.example.com", false, cx),
+            old_region: field("Region", "Only if the storage needs one", false, cx),
+            old_access: field("Access key", "", false, cx),
+            old_secret: field("Secret key", "", true, cx),
+            old_to: field("Folder to restore into", "", false, cx),
         };
         for (f, submit) in [
             (&fields.unlock, Self::unlock as fn(&mut Self, &mut Window, &mut Context<Self>)),
@@ -378,6 +409,15 @@ impl Drive {
             (&fields.secret, |this, window, cx| this.enter(&this.fields.secret.clone(), window, cx)),
             (&fields.end, |this, window, cx| this.enter(&this.fields.end.clone(), window, cx)),
             (&fields.confirm, |this, window, cx| this.enter(&this.fields.confirm.clone(), window, cx)),
+            (&fields.limit, |this, window, cx| this.enter(&this.fields.limit.clone(), window, cx)),
+            (&fields.old_kit, |this, window, cx| this.old_enter(&this.fields.old_kit.clone(), window, cx)),
+            (&fields.old_pass, |this, window, cx| this.old_enter(&this.fields.old_pass.clone(), window, cx)),
+            (&fields.old_source, |this, window, cx| this.old_enter(&this.fields.old_source.clone(), window, cx)),
+            (&fields.old_endpoint, |this, window, cx| this.old_enter(&this.fields.old_endpoint.clone(), window, cx)),
+            (&fields.old_region, |this, window, cx| this.old_enter(&this.fields.old_region.clone(), window, cx)),
+            (&fields.old_access, |this, window, cx| this.old_enter(&this.fields.old_access.clone(), window, cx)),
+            (&fields.old_secret, |this, window, cx| this.old_enter(&this.fields.old_secret.clone(), window, cx)),
+            (&fields.old_to, |this, window, cx| this.old_enter(&this.fields.old_to.clone(), window, cx)),
             (&fields.vault, |this, window, cx| if this.phase == Phase::NoVault {
                 { let f = this.fields.clone(); this.next_field(&[&f.device, &f.pass], window, cx) }
             } else {
@@ -406,7 +446,9 @@ impl Drive {
         })
         .detach();
         // The fields of a bucket show as soon as one is named.
-        cx.observe(&fields.source, |_, _, cx| cx.notify()).detach();
+        for f in [&fields.source, &fields.old_source, &fields.old_to] {
+            cx.observe(f, |_, _, cx| cx.notify()).detach();
+        }
         cx.observe_window_appearance(window, |_, _, cx| cx.notify()).detach();
         let here = cx.weak_entity();
         cx.on_text_scale_factor_change(move |cx| { here.update(cx, |_, cx| cx.notify()).ok(); }).detach();
@@ -479,10 +521,14 @@ impl Drive {
             batches: Vec::new(),
             gathering: Vec::new(),
             transfer_rows: ListState::new(0, gpui::ListAlignment::Top, px(300.)),
+            transfer_order: Vec::new(),
+            transfers_pointed: false,
             hovered: None,
             jobs_seen: String::new(),
             recovery: Value::Null,
             new_kit: None,
+            limit: Value::Null,
+            old: Default::default(),
             history: Value::Null,
             history_failed: String::new(),
             join_ends: 0,
@@ -543,6 +589,12 @@ impl Drive {
     /// decided about it.
     fn undecided(&self) -> bool {
         self.phase == Phase::Open && self.status["securityWarning"].is_string()
+    }
+
+    /// A newer version of the app changed the vault, which this one cannot
+    /// read.
+    fn outdated(&self) -> bool {
+        self.phase == Phase::Open && self.status["updateNeeded"].is_string()
     }
 
     /// The sidebar opens from a button.
@@ -643,6 +695,24 @@ impl Drive {
         }
     }
 
+    /// What had the keyboard can go away with the page or the step of a
+    /// dialog that held it. No key would do anything then, not even Tab.
+    fn keep_keyboard(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(had) = window.focused(cx) else { return };
+        let this = cx.weak_entity();
+        window.on_next_frame(move |window, cx| {
+            // Another control that got it meanwhile shows with the next frame.
+            if had.is_rendered(window) || window.focused(cx).as_ref() != Some(&had) {
+                return;
+            }
+            this.update(cx, |this, cx| {
+                let to = if this.dialogs.is_open() { this.dialog_focus.clone() } else { this.home() };
+                window.focus(&to, cx);
+                cx.notify();
+            }).ok();
+        });
+    }
+
     /// What has the focus when nothing else asks for it.
     fn home(&self) -> FocusHandle {
         if self.phase == Phase::Open && self.view.lists() { self.list_focus.clone() } else { self.root.clone() }
@@ -681,7 +751,11 @@ impl Drive {
         if self.pairings.is_empty() || !self.owner() || self.view == View::Devices {
             return None;
         }
-        let words = if self.pairings.len() == 1 { "A device asks for your approval." } else { "Several devices ask for your approval." };
+        let words = match self.pairings.iter().filter(|p| p["outdated"] != true).count() {
+            0 => "A device that wants to join needs an update first.",
+            1 => "A device asks for your approval.",
+            _ => "Several devices ask for your approval.",
+        };
         Some(div().id("asks").role(Role::Status).aria_label(words).flex().items_center().gap(em(10.)).px(em(16.)).py(em(8.)).bg(t.pending.opacity(0.12)).border_b_1().border_color(t.border)
             .child(icon("devices", t.pending)).child(div().flex_1().min_w(em(0.)).child(words))
             .child(button(t, "see-devices", "Look at it", Kind::Plain, true, cx.listener(|this, _, _, cx| this.go(View::Devices, cx)))).into_any_element())
@@ -734,7 +808,7 @@ impl Drive {
 impl Render for Drive {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = Theme::of(window.appearance());
-        let open = self.phase == Phase::Open && !self.undecided();
+        let open = self.phase == Phase::Open && !self.undecided() && !self.outdated();
         self.scale = saved::scale(cx.text_scale_factor(), self.zoom);
         window.set_rem_size(px(ui::BASE * self.scale));
         self.width = f32::from(window.viewport_size().width) / self.scale;
@@ -752,6 +826,7 @@ impl Render for Drive {
         }
         self.drop_pictures(window, cx);
         self.settle_focus(window, cx);
+        self.keep_keyboard(window, cx);
         let body: El = if open {
             let view = match self.view {
                 View::Files | View::Recent => {
@@ -765,10 +840,14 @@ impl Render for Drive {
                 View::Trash => self.trash_page(t, cx),
                 View::Devices => self.devices_page(t, cx),
                 View::Storage => self.storage_page(t, cx),
+                View::Settings if self.old.open => {
+                    let body = self.old_body(t, cx);
+                    self.page(t, "Files from a recovery kit", vec![], body, cx)
+                }
                 View::Settings => self.settings_page(t, cx),
             };
             div().size_full().flex().when(!self.slim(), |d| d.child(self.sidebar(t, cx)))
-                .child(div().flex_1().min_w(em(0.)).h_full().flex().flex_col().children(self.banner(t, cx)).children(self.asks_banner(t, cx)).children(self.gather_bar(t, cx)).child(view))
+                .child(div().flex_1().min_w(em(0.)).h_full().flex().flex_col().children(self.banner(t, cx)).children(self.asks_banner(t, cx)).children(self.gather_bar(t, cx)).children(self.import_bar(t, cx)).child(view))
                 .when(self.drawer, |d| d.child(
                     div().id("drawer-room").occlude().absolute().inset_0().bg(gpui::black().opacity(0.3))
                         .on_mouse_down(gpui::MouseButton::Left, cx.listener(|this, _, _, cx| {
@@ -779,12 +858,20 @@ impl Render for Drive {
                         .child(div().id("drawer").occlude().h_full().w(em(240.)).shadow_lg()
                             .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(self.sidebar(t, cx)))))
                 .into_any_element()
+        } else if self.outdated() {
+            self.update_page(t, cx)
         } else if self.undecided() {
             self.decision(t, cx)
         } else {
             self.gate(t, cx)
         };
-        div()
+        let whole = div();
+        #[cfg(debug_assertions)]
+        let whole = whole.on_action(cx.listener(|_, _: &CountMe, _, cx| {
+            map::count();
+            cx.notify();
+        }));
+        whole
             .id("window")
             .track_focus(&self.root)
             .role(Role::Application)
@@ -817,7 +904,7 @@ impl Render for Drive {
             .on_action(cx.listener(|this, _: &Close, window, cx| {
                 this.close(window, cx);
             }))
-            .on_action(cx.listener(|this, _: &LockNow, window, cx| if this.phase == Phase::Open { this.lock(window, cx) }))
+            .on_action(cx.listener(|this, _: &LockNow, window, cx| if this.phase == Phase::Open { this.ask_lock(window, cx) }))
             .on_action(cx.listener(|this, _: &ReadAgain, _, cx| this.read_again(cx)))
             .on_action(cx.listener(|this, _: &Larger, window, cx| this.resize(Some(true), window, cx)))
             .on_action(cx.listener(|this, _: &Smaller, window, cx| this.resize(Some(false), window, cx)))

@@ -173,12 +173,35 @@ pub fn check(
     tick(t, id, label.clone(), on, on_click).child(div().flex_1().min_w(em(0.)).child(label))
 }
 
+/// One of several choices, of which one holds: a round mark.
+pub fn choice(
+    t: Theme,
+    id: &'static str,
+    label: impl Into<SharedString>,
+    on: bool,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<gpui::Div> {
+    let label = label.into();
+    marked(t, id, label.clone(), on, true, on_click).role(Role::RadioButton).child(div().flex_1().min_w(em(0.)).child(label))
+}
+
 /// The box alone; only assistive technology reads the label.
 pub fn tick(
     t: Theme,
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
     on: bool,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<gpui::Div> {
+    marked(t, id, label, on, false, on_click)
+}
+
+fn marked(
+    t: Theme,
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    on: bool,
+    round: bool,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<gpui::Div> {
     let (id, label) = (id.into(), label.into());
@@ -204,10 +227,11 @@ pub fn tick(
                 .items_center()
                 .justify_center()
                 .size(em(16.))
-                .rounded(em(4.))
+                .rounded(em(if round { 8. } else { 4. }))
                 .border_1()
                 .border_color(if on { t.accent } else { t.text_2 })
-                .when(on, |d| d.bg(t.accent).child(icon("check", t.on_accent))),
+                .when(on && !round, |d| d.bg(t.accent).child(icon("check", t.on_accent)))
+                .when(on && round, |d| d.child(div().size(em(8.)).rounded(em(4.)).bg(t.accent))),
         )
 }
 
