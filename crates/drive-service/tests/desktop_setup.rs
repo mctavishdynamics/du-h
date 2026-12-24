@@ -96,6 +96,8 @@ impl Computer {
 
     /// Starts the daemon with its button, as `drive` on the path.
     fn begin(&self) {
+        // Keys that come before the button are lost.
+        self.v.wait_for("start");
         self.v.keys(&["Tab", "Return"]);
         until("the daemon", || self.cli(&["status"])["protocol"] == 1);
         self.v.wait_for("sign-in");
