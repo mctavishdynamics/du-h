@@ -4,21 +4,24 @@ from ./Surface import Surface
 
 export anchor VersionHistory extends Surface:
     description:
-        The list of retained versions of one file, and the place to restore,
-        download or compare one.
+        The list of retained versions of one file, and the place to restore or
+        download one.
     entry: Opened from a file's preview panel or context menu.
     shows:
         - Each @{FileVersion} with its size, the device that wrote it, its
             revision and time, and its evidence strip; restored versions name
-            the version they came from. A version of a @{RecoveredImport} says that
-            it is imported and shows its original time.
+            the version they came from. A version of a @{RecoveredImport} says
+            that it is imported and shows its original time.
+        - The current version is marked. The list runs from the newest version
+            to the oldest.
     actions:
         - Restore makes the version current through a new revision; the text
             says that history is kept.
         - Download a version to a chosen destination, also the current one. The
             file of an earlier version has the revision in its name.
-        - Delete one old version for good, on an owner device, with the size that
-            it frees and the words of a purge. The current version cannot go.
+        - Delete one old version for good, on an owner device, with the size
+            that it frees and the words of a purge. The current version cannot
+            go.
     states:
         empty: Only the current version exists.
         partial: Older versions purged show as deleted for good.

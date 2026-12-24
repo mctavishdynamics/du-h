@@ -3,8 +3,8 @@ from ./Surface import Surface
 
 export anchor CollisionDialog extends Surface:
     description:
-        The dialog that resolves name collisions of uploads, moves, renames and
-        restores from trash, one at a time or for a whole batch.
+        The dialog that resolves name collisions of uploads, moves and restores
+        from trash, one at a time or for a whole batch.
     entry:
         An operation produced a name whose collision key under @{NodeNames}
         equals a sibling's.
@@ -37,6 +37,9 @@ export anchor CollisionDialog extends Surface:
             the count of such files is said.
         - A move asks before anything moves, offers skip and keep both, and is
             one signed revision for all items together.
+        - A rename that collides opens no dialog; it is refused with a message.
+        - A restore from trash offers to leave the item there or to keep both,
+            and never a new version.
         - For downloads and restores, the destination collision policy plays
             this role and never overwrites without an explicit choice.
     states:
