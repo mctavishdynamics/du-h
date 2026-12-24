@@ -25,6 +25,26 @@ const FILES: [&str; 2] = ["deploy/shared/compose.yaml", "deploy/restore.sh"];
 /// Runs on the server.
 const UPDATE: &str = include_str!("update.sh");
 
+/// Starts it there, with it on standard input: $1 the folder, then what the
+/// script takes. The update is a process apart that holds the lock and writes
+/// to a file, so the connection only follows it. When the connection ends,
+/// the update goes on to its end or its way back.
+const LAUNCH: &str = r#"
+cd "$1" || exit 1
+shift
+exec 9>.update.lock
+if ! flock -n 9; then
+  rm -rf "$4"
+  echo "another update is running; follow it with: tail -f $PWD/.update.log" >&2
+  exit 1
+fi
+cat >.update.sh
+: >.update.log
+setsid sh .update.sh "$@" >>.update.log 2>&1 </dev/null &
+tail -n +1 -f --pid=$! .update.log 9>&-
+wait $!
+"#;
+
 /// The builder of the drive's images. Its cache is apart, so that a limit on
 /// it takes nothing from other projects.
 const BUILDER: &str = "drive";
@@ -96,11 +116,10 @@ pub fn deploy(root: &Path, to: &str, options: &Options) -> Result<(), String> {
             "Updating"
         }
     );
-    let new = format!("{}/.new", folder.trim_end_matches('/'));
-    run(&mut ssh(
-        server,
-        &format!("rm -rf {0} && mkdir {0}", quote(&new)),
-    ))?;
+    // A name of its own, since another update may run.
+    let files = format!(".new-{version}-{}", std::process::id());
+    let new = format!("{}/{files}", folder.trim_end_matches('/'));
+    run(&mut ssh(server, &format!("mkdir {}", quote(&new))))?;
     run(Command::new("scp")
         .current_dir(&source.folder)
         .args(["-q", "-p", "-o", "BatchMode=yes", "--"])
@@ -114,7 +133,11 @@ pub fn deploy(root: &Path, to: &str, options: &Options) -> Result<(), String> {
     };
     let mut update = ssh(
         server,
-        &format!("sh -s -- {} {version} {mode} {way}", quote(folder)),
+        &format!(
+            "sh -c {} sh {} {version} {mode} {way} {files}",
+            quote(LAUNCH),
+            quote(folder)
+        ),
     )
     .stdin(Stdio::piped())
     .spawn()
@@ -149,8 +172,9 @@ fn why(code: Option<i32>) -> &'static str {
     match code {
         Some(1) => "there was no update; the version before runs, and the reason is above",
         Some(3) => "THE DRIVE IS DOWN; what to try next is above",
+        Some(4) => "the drive did not start on this new server; the reason is above",
         // ssh itself, or a signal.
-        _ => "the connection ended before the update did; it goes on alone. Look at the server with `docker compose ps`",
+        _ => "the connection ended before the update did; it goes on alone. Read its end in .update.log in the folder of the server, or start the command again: it waits for nothing and says whether the update still runs",
     }
 }
 
@@ -329,7 +353,7 @@ echo "$*" >>"$STUB/calls"
 v="$(sed -n 's/^DRIVE_VERSION=//p' .env)"
 case "$*" in
   "compose config --services") printf 'duh-service\nduh-database\nbackup\n' ;;
-  "compose up"*--wait*) ! grep -qx "$v" "$STUB/sick" ;;
+  "compose up"*--wait*) while [ -e "$STUB/slow" ]; do /bin/sleep 0.1; done; ! grep -qx "$v" "$STUB/sick" ;;
   "compose ps -q") cat "$STUB/up" ;;
   "compose ps"*) echo "duh-service of $v" ;;
   "compose logs"*backup) echo "backup lines" ;;
@@ -352,9 +376,9 @@ esac
             sh(
                 &dir,
                 "chmod +x stub/*; touch stub/sick; echo container >stub/up
-                 mkdir drive drive/.new; cd drive
+                 mkdir drive drive/.new-t; cd drive
                  printf 'ID_HOST=x\nDRIVE_VERSION=aaaaaaa\nEDGE_SUBNET=y\n' >.env; chmod 640 .env
-                 for f in compose.yaml restore.sh; do echo old >$f; echo new >.new/$f; done",
+                 for f in compose.yaml restore.sh; do echo old >$f; echo new >.new-t/$f; done",
             );
             Self(dir)
         }
@@ -365,17 +389,32 @@ esac
 
         /// The exit code and all that the operator reads.
         fn update(&self, args: &[&str]) -> (i32, String) {
+            self.end_of(self.launch(args, ".new-t"))
+        }
+
+        fn launch(&self, args: &[&str], files: &str) -> std::process::Child {
             let stub = self.0.join("stub");
             let path = format!("{}:{}", stub.display(), std::env::var("PATH").unwrap());
-            let out = Command::new("sh")
-                .args(["-c", UPDATE, "sh"])
+            let mut child = Command::new("sh")
+                .args(["-c", LAUNCH, "sh"])
                 .arg(self.0.join("drive"))
                 .arg("bbbbbbb")
                 .args(args)
+                .arg(files)
                 .env("PATH", path)
                 .env("STUB", &stub)
-                .output()
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
                 .unwrap();
+            // One that is refused reads nothing.
+            let _ = child.stdin.take().unwrap().write_all(UPDATE.as_bytes());
+            child
+        }
+
+        fn end_of(&self, child: std::process::Child) -> (i32, String) {
+            let out = child.wait_with_output().unwrap();
             let text = [out.stdout, out.stderr].concat();
             (out.status.code().unwrap(), String::from_utf8(text).unwrap())
         }
@@ -410,6 +449,77 @@ esac
         assert!(!text.contains("WARNING"), "{text}");
         assert!(s.calls().contains("rmi drive-service:9999999"));
         assert!(!s.calls().contains("rmi drive-service:aaaaaaa"));
+    }
+
+    #[test]
+    fn two_updates_at_once_are_one() {
+        let s = Server::new("twice");
+        s.write("stub/slow", "");
+        let first = s.launch(&["update", "way-back"], ".new-t");
+        while !s.0.join("stub/calls").exists() || !s.calls().contains("--wait") {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        let before = s.calls();
+        sh(
+            &s.0,
+            "mkdir drive/.new-u; echo other >drive/.new-u/compose.yaml",
+        );
+        let (code, text) = s.end_of(s.launch(&["update", "way-back"], ".new-u"));
+        assert_eq!(code, 1, "{text}");
+        assert!(text.contains("another update is running"), "{text}");
+        assert_eq!(s.calls(), before, "the second one did something");
+        assert!(!s.0.join("drive/.new-u").exists());
+        fs::remove_file(s.0.join("stub/slow")).unwrap();
+        let (code, text) = s.end_of(first);
+        assert_eq!(code, 0, "{text}");
+        assert_eq!(s.state(), "bbbbbbb new new 640 ");
+    }
+
+    #[test]
+    fn an_update_goes_on_without_its_connection() {
+        let s = Server::new("lost");
+        s.write("stub/slow", "");
+        s.write("stub/sick", "bbbbbbb\n");
+        let mut first = s.launch(&["update", "way-back"], ".new-t");
+        while !s.0.join("stub/calls").exists() || !s.calls().contains("--wait") {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        first.kill().unwrap();
+        drop(first.stdout.take());
+        first.wait().unwrap();
+        assert!(s.state().starts_with("bbbbbbb new"), "{}", s.state());
+        fs::remove_file(s.0.join("stub/slow")).unwrap();
+        // The lock is free when it came to its end.
+        sh(&s.0, "flock -w 20 drive/.update.lock true");
+        assert_eq!(s.state(), "aaaaaaa old old 640 ");
+        let log = fs::read_to_string(s.0.join("drive/.update.log")).unwrap();
+        assert!(log.contains("aaaaaaa runs again"), "{log}");
+        assert!(why(None).contains(".update.log"));
+    }
+
+    #[test]
+    fn a_first_installation_has_no_way_back() {
+        let new = |name| {
+            let s = Server::new(name);
+            sh(&s.0, "cd drive; rm compose.yaml restore.sh; printf 'DRIVE_VERSION=none\nID_HOST=x\n' >.env; chmod 640 .env");
+            s
+        };
+        let s = new("first");
+        let (code, text) = s.update(&["update", "way-back"]);
+        assert_eq!(code, 0, "{text}");
+        assert_eq!(s.state(), "bbbbbbb new new 640 ");
+        assert!(text.contains("for the first time"), "{text}");
+
+        let s = new("first-fails");
+        s.write("stub/sick", "bbbbbbb\n");
+        let (code, text) = s.update(&["update", "way-back"]);
+        assert_eq!(code, 4, "{text}");
+        assert!(text.contains("DID NOT START"), "{text}");
+        assert!(text.contains("lines of bbbbbbb"), "{text}");
+        assert!(!text.contains("going back"), "{text}");
+        assert!(s.calls().ends_with("compose stop\n"), "{}", s.calls());
+        // The next try is a first one again.
+        assert!(s.state().starts_with("none new"), "{}", s.state());
     }
 
     #[test]
@@ -465,7 +575,7 @@ esac
 
         sh(
             &s.0,
-            "mkdir drive/.new; echo new >drive/.new/compose.yaml; echo new >drive/.new/restore.sh",
+            "mkdir drive/.new-t; echo new >drive/.new-t/compose.yaml; echo new >drive/.new-t/restore.sh",
         );
         s.write("stub/sick", "bbbbbbb\n");
         let (code, text) = s.update(&["update", "no-way-back"]);

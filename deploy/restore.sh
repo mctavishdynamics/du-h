@@ -31,6 +31,10 @@ container="drive-restore-$$"
 restore() {
   printf '%s\n' "$secret" | docker compose --profile restore run --rm -T --name "$container" restore "$@"
 }
+# No update and no other restore at the same time. The lock goes with this
+# script and what it starts.
+exec 9>.update.lock
+flock -n 9 || { echo "an update or another restore is running; wait for its end" >&2; exit 1; }
 # An older setup.sh kept this from the container, which has its own user.
 if [ -f secrets/database-password ]; then chmod 644 secrets/database-password; fi
 # Built first, so that nothing stops for a build that fails. deploy/shared

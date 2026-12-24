@@ -1,10 +1,12 @@
-# `cargo xtask deploy` runs this on the server, with `sh -s` in the folder of
-# deploy/shared: $1 the folder, $2 the new version, $3 "update" or "prepare",
-# $4 "no-way-back" when a version is allowed that the old one cannot follow.
-# The new files wait in the folder .new.
+# `cargo xtask deploy` runs this on the server in the folder of deploy/shared,
+# apart from the connection and with its output in .update.log: $1 the new
+# version, $2 "update" or "prepare", $3 "no-way-back" when a version is allowed
+# that the old one cannot follow, $4 the folder with the new files. Whoever
+# started it holds .update.lock for it.
 #
 # It ends with 0 when the new version runs, 1 when the version before runs
-# (or nothing was changed), and 3 when the drive is down.
+# (or nothing was changed), 3 when the drive is down, and 4 when a first
+# installation did not start.
 set -eu
 # A connection that ends does not stop an update in the middle.
 trap '' HUP PIPE
@@ -58,28 +60,57 @@ back() {
   down "neither $new nor $old became healthy"
 }
 
+# A server that never ran the drive has no version to go back to.
+first() {
+  if start; then
+    echo
+    echo "The drive runs for the first time. deploy/setup.sh said what comes next; see also deploy/shared/README.md."
+    docker compose ps --format 'table {{.Service}}\t{{.Status}}'
+    return
+  fi
+  {
+    echo
+    echo "THE DRIVE DID NOT START, and there is no version before to go back to."
+    docker compose ps --all --format 'table {{.Service}}\t{{.Status}}' || true
+    echo "The last lines of each container:"
+    docker compose logs --tail 20 || true
+    docker compose stop || true
+    version none
+    echo
+    echo "Everything is stopped. Correct what the lines above name, in $PWD on the server, and deploy again."
+  } >&2
+  exit 4
+}
+
 main() {
-  cd "$1"
-  new="$2" mode="$3" oneway=
+  new="$1" mode="$2" files="$4" oneway=
+  # A lost connection leaves these.
+  for f in .new-*; do [ "$f" = "$files" ] || rm -rf "$f"; done
   old="$(sed -n 's/^DRIVE_VERSION=//p' .env)"
   if [ "$mode" = prepare ]; then
     if [ -e compose.yaml ] && [ -n "$old" ] && [ -n "$(docker compose ps -q)" ]; then
-      rm -rf .new
-      echo "a drive runs in $1 already; update it without --prepare" >&2
+      rm -rf "$files"
+      echo "a drive runs in $PWD already; update it without --prepare" >&2
       exit 1
     fi
-    mv .new/* . && rmdir .new
+    mv "$files"/* . && rmdir "$files"
     version "$new"
     return
   fi
   if [ -z "$old" ]; then
-    rm -rf .new
-    echo "no DRIVE_VERSION in $1/.env; a new server is set up with --prepare" >&2
+    rm -rf "$files"
+    echo "no DRIVE_VERSION in $PWD/.env; for a new server, deploy/setup.sh --shared writes that file" >&2
     exit 1
   fi
+  if [ "$old" = none ]; then
+    mv "$files"/* . && rmdir "$files"
+    version "$new"
+    first
+    return
+  fi
   if ! can_return; then
-    if [ "${4:-}" != no-way-back ]; then
-      rm -rf .new
+    if [ "$3" != no-way-back ]; then
+      rm -rf "$files"
       echo "$new changes the database so that $old cannot use it afterwards. Nothing was changed." >&2
       echo "To update without a way back except a restore of the backup, add --no-way-back." >&2
       exit 1
@@ -90,7 +121,7 @@ main() {
   fi
   rm -rf .old && mkdir .old
   for f in compose.yaml restore.sh; do if [ -e "$f" ]; then cp -p "$f" .old/; fi; done
-  mv .new/* . && rmdir .new
+  mv "$files"/* . && rmdir "$files"
   version "$new"
   start || back
   rm -rf .old
