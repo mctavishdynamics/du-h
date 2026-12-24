@@ -8,6 +8,7 @@ pub mod outcome;
 pub mod progress;
 pub mod restore;
 pub mod s3;
+mod volume;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};

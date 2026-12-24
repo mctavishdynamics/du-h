@@ -20,7 +20,7 @@ use drive_archive::{layout, Digest, Id};
 use crate::destnames::{self, Assigned, CollisionPolicy, FolderNames, Probe};
 use crate::outcome::{Outcome, Outcomes};
 use crate::progress::Progress;
-use crate::Opened;
+use crate::{volume, Opened};
 
 pub const JOURNAL_DIR: &str = ".drive-restore";
 const PARTIAL: &str = ".drive-partial-";
@@ -265,6 +265,7 @@ impl Journal {
 }
 
 /// Makes folders that only this user can look into, as the files in them.
+#[cfg_attr(not(unix), allow(unused_mut))]
 fn private_dirs(recursive: bool) -> fs::DirBuilder {
     let mut b = fs::DirBuilder::new();
     b.recursive(recursive);
@@ -274,6 +275,7 @@ fn private_dirs(recursive: bool) -> fs::DirBuilder {
 }
 
 /// The same for a file.
+#[cfg_attr(not(unix), allow(unused_mut))]
 fn private_file() -> fs::OpenOptions {
     let mut o = fs::OpenOptions::new();
     #[cfg(unix)]
@@ -503,17 +505,7 @@ fn measure<'a>(
     (left, all)
 }
 
-/// The bytes that this user can still write below `path`.
-#[cfg(unix)]
-pub fn free_space(path: &Path) -> Option<u64> {
-    let s = rustix::fs::statvfs(path).ok()?;
-    s.f_bavail.checked_mul(s.f_frsize)
-}
-
-#[cfg(not(unix))]
-pub fn free_space(_: &Path) -> Option<u64> {
-    None
-}
+pub use crate::volume::free_space;
 
 /// What a restore begins with: the selected node and the items of the trash
 /// that belong to it.
@@ -1214,7 +1206,9 @@ fn rel_path(output: &Path, rel: &[String]) -> PathBuf {
 
 /// True for a name that stays in its folder.
 fn plain_component(c: &str) -> bool {
-    !(c.is_empty() || c == "." || c == ".." || c.contains('/') || c.contains('\0'))
+    // Windows takes two more signs for the end of a name.
+    let ends = |ch| ['/', '\0'].contains(&ch) || cfg!(windows) && ['\\', ':'].contains(&ch);
+    !(c.is_empty() || c == "." || c == ".." || c.contains(ends))
 }
 
 /// Creates each folder of `rel` below the output, refusing links.
@@ -1292,7 +1286,7 @@ fn write_file(
             ));
         }
     }
-    let mut file = open_partial(&partial).map_err(io_fail)?;
+    let mut file = volume::open_partial(&partial).map_err(io_fail)?;
     let mut whole = blake3::Hasher::new();
     // Resume: keep the durable segments that still match the manifest.
     let mut start = 0;
@@ -1411,30 +1405,7 @@ fn set_mtime(path: &Path, ns: i64) {
     } else {
         std::time::UNIX_EPOCH - std::time::Duration::from_nanos(ns.unsigned_abs())
     };
-    if let Ok(f) = fs::File::open(path) {
-        let _ = f.set_times(fs::FileTimes::new().set_modified(time));
-    }
-}
-
-fn open_partial(path: &Path) -> std::io::Result<fs::File> {
-    let mut options = fs::OpenOptions::new();
-    options.read(true).write(true).create(true).truncate(false);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600).custom_flags(libc_nofollow());
-    }
-    options.open(path)
-}
-
-#[cfg(target_os = "linux")]
-fn libc_nofollow() -> i32 {
-    0o400000
-}
-
-#[cfg(all(unix, not(target_os = "linux")))]
-fn libc_nofollow() -> i32 {
-    0x0100
+    let _ = volume::set_modified(path, time);
 }
 
 /// Moves the verified partial file to its final name. Without an explicit
@@ -1455,14 +1426,8 @@ fn place(partial: &Path, final_path: &Path, overwrite: bool) -> std::io::Result<
         Ok(()) => fs::remove_file(partial),
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(e),
         Err(_) => {
-            // The file system has no hard links. Check, then rename.
-            if fs::symlink_metadata(final_path).is_ok() {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::AlreadyExists,
-                    format!("{} exists", final_path.display()),
-                ));
-            }
-            fs::rename(partial, final_path)
+            // The file system has no hard links.
+            volume::rename_new(partial, final_path)
         }
     }
 }
