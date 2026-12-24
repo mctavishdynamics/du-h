@@ -5,8 +5,10 @@ import { createStore, produce, reconcile } from "solid-js/store";
 import * as auth from "../core/auth";
 import { Core, CoreError } from "../core/client";
 import { device, persist, savedUploads, type Device, type SavedUpload } from "../core/device";
+import * as kept from "../core/kept";
 import * as streams from "../core/streams";
 import type { Collision, Entry, Facts, Folder, Job, Usage, Vault } from "../core/types";
+import { codeOf } from "../core/fault";
 import { plain, plural, size } from "./format";
 
 export type Phase = "loading" | "unreachable" | "updated" | "signin" | "signedin" | "setup" | "unlock" | "kit" | "decision" | "open";
@@ -107,6 +109,9 @@ export const [limit, setLimit] = createSignal(Number(localStorage.getItem("uploa
 export const [vaults, setVaults] = createSignal(0);
 /** Whether this browser still holds the kit, because it is not tested. */
 export const [kitKept, setKitKept] = createSignal(false);
+/** What a browser that joined a moment ago says once: nothing vouches for
+ *  the state that it received. */
+export const [firstSight, setFirstSight] = createSignal<{ text: string; head: number } | null>(null);
 /** This browser keeps nothing: the vault is gone from it with the tab. */
 export const [temporary, setTemporary] = createSignal(false);
 /** Why the state of the copies could not be read. */
@@ -224,7 +229,14 @@ export async function start() {
 
 /** From the account to the device of this browser. */
 export async function proceed() {
-  setPhase((await device.get()) ? "unlock" : "setup");
+  setPhase((await present()) ? "unlock" : "setup");
+}
+
+/** Whether this browser has a device. What was kept for one goes with it. */
+async function present() {
+  if (await device.get()) return true;
+  void dropKept();
+  return false;
 }
 
 // -- the account session ends while the vault is open --------------------------------
@@ -275,8 +287,8 @@ setInterval(() => expired() && document.visibilityState === "visible" && void re
 // -- locking after a time without input ----------------------------------------------
 
 /** Minutes without input after which this browser locks; 0 is never. */
-const kept = localStorage.getItem("lock-after");
-export const [lockAfter, setLockAfter] = createSignal(kept === null ? 60 : Number(kept) || 0);
+const chosen = localStorage.getItem("lock-after");
+export const [lockAfter, setLockAfter] = createSignal(chosen === null ? 60 : Number(chosen) || 0);
 export function lockAfterMinutes(n: number) {
   setLockAfter(n);
   localStorage.setItem("lock-after", String(n));
@@ -308,6 +320,7 @@ export function signIn() {
 export function signOut() {
   leave(async () => {
     await auth.signOut(csrf);
+    await dropKept();
     await lock();
   }, "Sign out");
 }
@@ -375,12 +388,92 @@ async function keepMarkOrSay() {
   const mine = core;
   try {
     await keepMark();
+    // Never ahead of the mark, which is what the next unlock is held to.
+    keepVault();
   } catch (e) {
     if (mine !== core || (e as CoreError).kind === "locked") return;
     note(e);
     fail(`This browser could not write down the newest state of the vault: ${plain(e)}. Your change is saved. Make room in the browser, or the vault may open here with a warning.`);
   }
 }
+
+// -- what the next unlock need not read again -----------------------------------------
+
+/** The chunks in this browser that the core goes on from. */
+let followed: Pick<kept.Meta, "writer" | "chunks"> | null = null;
+/** Nothing is kept any more until the next unlock: it was deleted, or this
+ *  browser has no room. That only makes an unlock slower, so nobody is told. */
+let keepsNone = false;
+let keeping = false;
+let keepAgain = false;
+
+/** Keeps what this browser verified, a moment later and once for all changes
+ *  until then. */
+function keepVault() {
+  if (temporary() || keepsNone) return;
+  keepAgain = true;
+  if (keeping) return;
+  keeping = true;
+  void (async () => {
+    while (keepAgain) {
+      await new Promise((r) => setTimeout(r, 1000));
+      keepAgain = false;
+      const mine = core;
+      if (phase() !== "open" || keepsNone || temporary()) continue;
+      try {
+        await kept.alone(() => keepOnce(mine));
+      } catch {
+        if (mine !== core) continue;
+        // Half of it is worth nothing, and takes the room of the uploads.
+        await dropKept();
+        await mine.call("keepFailed").catch(() => {});
+      }
+    }
+    keeping = false;
+  })();
+}
+
+async function keepOnce(mine: Core) {
+  const { vaultId, head } = (await mine.call("vault")) as Vault;
+  const there = await kept.meta();
+  const ours = !!there && there.writer === followed?.writer && there.chunks === followed.chunks;
+  if (!ours) {
+    // Another tab wrote it. When it knows as much, one copy is enough.
+    if (there?.vaultId === vaultId && there.head >= head) return;
+    followed = null;
+    await mine.call("keepFailed");
+  }
+  const { ok, data } = await mine.callWith("keepVault");
+  if (ok.write === "nothing") return;
+  // Locked, signed out or removed meanwhile, here or in another tab.
+  if (mine !== core || keepsNone || (await device.get())?.vaultId !== vaultId) return void (followed = null);
+  const next = ok.write === "more" && followed ? { ...followed, chunks: followed.chunks + 1 } : { writer: crypto.randomUUID(), chunks: 1 };
+  followed = { writer: next.writer, chunks: next.chunks };
+  await kept.write({ vaultId, head, ...followed }, data!);
+}
+
+/** Gives the core what this browser kept, before it opens the vault. */
+async function giveKept(vaultId: string) {
+  followed = null;
+  try {
+    const all = await kept.read(vaultId);
+    if (!all) return await kept.alone(kept.clear);
+    for (const c of all.chunks) await core.callWith("keptVault", {}, c);
+    followed = all.meta;
+  } catch {
+    // The core reads the vault from the service.
+  }
+}
+
+/** Deletes what was kept, and keeps nothing until the next unlock. */
+async function dropKept() {
+  keepsNone = true;
+  followed = null;
+  await kept.alone(kept.clear).catch(() => {});
+}
+
+/** The service lets this device read nothing any more: it was removed. */
+const removed = (e: unknown) => ["grantDenied", "notFound"].includes(codeOf(e));
 
 /** Makes the keys that the next change needs and keeps them first, so that a
  *  change whose answer is lost loses no keys. */
@@ -438,10 +531,12 @@ export async function made<T>(work: () => Promise<T>, again = false): Promise<T 
 export async function unlock(passphrase: string) {
   const d = (await device.get()) as Device;
   let warning: string | undefined;
+  await giveKept(d.vaultId);
   try {
     const { ok } = await core.callWith("openVault", { state: d.state, passphrase, ...(d.kit ? { kit: d.kit } : {}) }, d.mark);
     warning = ok.warning;
   } catch (e) {
+    if (removed(e)) await dropKept();
     if (UNSOUND.test((e as Error).message) && (await decide(passphrase))) return;
     throw e;
   }
@@ -556,6 +651,7 @@ export async function enter() {
   history.replaceState(here(), "");
   keepStorage();
   await loadInterrupted(v.vaultId).catch(() => {});
+  keepsNone = false;
   await Promise.all([keepMarkOrSay(), loadFolder(), loadCoverage()]);
   void loadAsks();
   void cleanDaily();
@@ -637,7 +733,7 @@ export async function lock() {
   decider = undefined;
   for (const l of lockers) l();
   try {
-    if (await connect()) setPhase((await device.get()) ? "unlock" : "setup");
+    if (await connect()) await proceed();
     else setPhase("signin");
   } catch (e) {
     cannotStart(e);
@@ -655,6 +751,7 @@ export async function forgetDevice() {
   const name = vault()?.label ?? (await device.get())?.label;
   if ("caches" in window) await caches.delete("sealed-previews").catch(() => false);
   await device.forget();
+  await dropKept();
   await lock();
   setParting(`This browser forgot its keys. Also remove ${name} in Devices on an owner device; until then it stays in the list.`);
 }

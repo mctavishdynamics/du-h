@@ -262,6 +262,31 @@ impl Guest {
         self.session.as_mut().unwrap()
     }
 
+    /// Adds small files with numbers from `first` on, 100 in a revision.
+    fn add(&mut self, first: usize, count: usize) {
+        let s = self.session();
+        s.reload().unwrap();
+        let all: Vec<usize> = (first..first + count).collect();
+        for some in all.chunks(100) {
+            let mut staged = Vec::new();
+            let mut ops = Vec::new();
+            for i in some {
+                let name = format!("file {i:05}.txt");
+                let v = s
+                    .stage_bytes(name.as_bytes(), 1_700_000_000_000_000_000, &name)
+                    .unwrap();
+                let mut op = Operation::new(OpKind::CreateFile, Id::random());
+                op.parent_id = Some(s.state.root());
+                op.name = Some(name.into_bytes());
+                op.version_id = Some(v.version_id);
+                op.manifest_digest = Some(v.manifest_digest);
+                ops.push(op);
+                staged.push(v);
+            }
+            s.commit(ops, &staged).unwrap();
+        }
+    }
+
     /// Signs a revision that no reader can apply: it deletes a folder for
     /// good, which only an owner device may.
     fn write_nonsense(&mut self) {
@@ -339,6 +364,36 @@ fn an_owner_keeps_one_end_of_a_history_that_splits() {
             w.service.restart("");
         }
     });
+}
+
+/// What a device verified stays with it, so that the next unlock asks only
+/// for what is new.
+#[test]
+fn a_second_unlock_asks_only_for_what_is_new() {
+    let mut guest = Guest::default();
+    run_with("kept.mjs", true, "", |w, what| match what {
+        "ask" => guest.ask(w),
+        "join" => guest.join(w),
+        _ => {
+            let (first, count) = what.split_once(' ').unwrap();
+            guest.add(first.parse().unwrap(), count.parse().unwrap());
+        }
+    });
+}
+
+#[test]
+fn what_two_devices_do_is_said_on_both() {
+    run("joined.mjs", true);
+}
+
+#[test]
+fn a_history_that_is_kept_back_is_a_security_warning() {
+    run("unread.mjs", true);
+}
+
+#[test]
+fn no_row_moves_under_the_pointer_when_uploads_end() {
+    run("still.mjs", true);
 }
 
 /// The recovery storage takes nothing until it is let go.
