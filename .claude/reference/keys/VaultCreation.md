@@ -13,8 +13,9 @@ How the first client creates a vault locally and proves that it can be recovered
 - It produces the [RecoveryKit](./RecoveryKit.md#recovery-kit) and asks the owner to export it.
 - The desktop and its command line offer to protect the kit with a passphrase. Without one they say that whoever has the file can read every file.
 - It asks the owner to reopen the exported copy from where it was saved and checks it.
-- It uploads a small probe version into a reserved system area of the vault, then runs the code of the [RecoveryReader](../recovery/RecoveryReader.md#recovery-reader) against the recovery root with only the reopened kit and archive read access, and compares the restored bytes. The desktop runs the bundled reader as a separate process; a browser runs the same reader core built to WebAssembly.
-- Only then does it mark recovery ready.
+- It uploads a small probe version into a reserved system area of the vault, then runs the code of the [RecoveryReader](../recovery/RecoveryReader.md#recovery-reader) with only the reopened kit, reads through the service, and compares the restored bytes. A browser runs the same reader core built to WebAssembly.
+- A desktop that has a read path of its own to a recovery root, as in [RecoveryReader](../recovery/RecoveryReader.md#recovery-reader), then runs the reader in a separate process against each such root, with only the kit and that read access. The process has no keystore, no session and no address of the service.
+- Each client says what the test read. Only the independent read is called recovery ready. After a read through the service alone, which is all that a browser can do, it says: "The kit opens this vault. Storage was not read independently yet."
 
 ## States
 
@@ -22,12 +23,13 @@ How the first client creates a vault locally and proves that it can be recovered
 creating: Keys exist only in memory. Closing the client discards the vault.
 created: The first revision is accepted. The vault works; recovery is not ready. Until the kit is tested, the device keeps it sealed with its own keys, so that a closed window or page never leaves a vault that can have no kit. The next unlock leads back to saving it.
 kitExported: The owner exported a kit; it has not been reopened.
-recoveryReady: The reopened kit passed the challenge and the reader round trip.
+recoveryReady: The reopened kit passed the challenge and the reader round trip. The device keeps whether the storage was read independently.
 ```
 
 ## Errors
 
 - When the bootstrap cannot be written to a recovery root, the vault stays created and the client shows which root failed and retries on request. It never reports recovery ready.
+- When a root that the desktop reads by itself does not restore the probe, the test fails and names that root, although the kit opens the vault through the service.
 - When the reader round trip fails, the client shows the reader's error, keeps the vault, and keeps the persistent recovery marker.
 
 ## Rules

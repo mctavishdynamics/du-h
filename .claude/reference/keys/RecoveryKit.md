@@ -38,7 +38,7 @@ Off by default. The owner can protect the key block with a passphrase through th
 
 ## Readiness
 
-- Recovery is ready only after the owner reopened an exported copy from where it was saved, the client decrypted a fresh challenge with it and matched its trust anchor and vault, and the reader round trip of vault creation succeeded with that kit.
+- Recovery is ready only after the owner reopened an exported copy from where it was saved, the client decrypted a fresh challenge with it and matched its trust anchor and vault, and the reader round trip of vault creation succeeded with that kit against a recovery root without the service. A round trip through the service proves the kit only, and the client words it so.
 - Until then the client shows one interrupting prompt that explains the risk, then a quiet persistent marker on the vault and in settings that leads to the export. It does not repeat modal dialogs.
 - The client prompts again when the risk changes, such as when the last owner device is about to sign out or be removed, or when a recovery key rotation has not finished.
 - Each client also offers a new kit, through a recovery key rotation, whenever the owner is unsure where the kit is.

@@ -11,6 +11,7 @@ How a device keeps its private keys protected, unlocks them, and what a lock rem
 - Nobody can replace a forgotten unlock passphrase. The locked window says so, names the two ways on, another device or the recovery kit, and offers to set the vault aside and join again, with nothing deleted.
 - A passphrase shows while it is typed only after the person asked for it, until the field is left or used. A field for one says when Caps Lock is on.
 - The file is written only when something in it changed. Reading the vault or asking for the status never writes it.
+- Beside it the device keeps the part of the vault that it verified, sealed with a key that comes from its own signing key, as HistoryVerification states. It holds names, and no content and no keys. Nobody opens it without the device keys, and without it only the next unlock takes longer.
 - The platform keystore can unlock instead of the person. On Linux this is the Secret Service of the desktop session. It holds a random key, and a second file holds the key of the first file sealed for that key. Neither the files nor the keystore entry open the keys alone, and the passphrase itself is kept nowhere.
 - The owner turns this on or off at any time while the device is unlocked. The setup in the window offers it, turned on, when the session has a keystore. A command line turns it on only when asked.
 - The daemon proves that the keystore gives the key back before it relies on it. A keystore that is missing, locked or changed leaves the passphrase as the way to unlock.
