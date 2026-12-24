@@ -6,7 +6,7 @@
 //
 // The caller holds the recovery storage and lets it go.
 
-import { choose, field, go, help, home, job, make, newFolder, PASS, pattern, pick, press, row, says, see, shot, signIn, sleep, step, steps, unlock, until, url } from "./lib.mjs";
+import { choose, field, go, help, home, job, look, make, newFolder, PASS, pattern, pick, press, row, says, see, shot, signIn, sleep, step, steps, unlock, until, url } from "./lib.mjs";
 
 const MARK = "WEB-PLAINTEXT";
 const text = (p, t) => p.evaluate((t) => document.body.innerText.includes(t), t);
@@ -39,6 +39,10 @@ await steps("pending", {}, async (p) => {
   await press(p, "Create");
   await late(p, "The service has your last change and is still storing it.");
   if (!(await p.$(".saving"))) throw new Error("the folder shows as saved");
+  // The page reads the vault again meanwhile, and knows the folder then.
+  await look(p);
+  await sleep(2000);
+  if (!(await p.$(".saving")) || (await rows(p, "Folder Two")) !== 1) throw new Error("the folder shows as saved after another look");
   await shot(p, "n2-storing");
   // Another change waits for the first one.
   await press(p, "New folder");

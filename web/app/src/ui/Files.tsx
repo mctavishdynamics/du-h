@@ -409,7 +409,8 @@ export function Files(p: { onMenu: () => void; recent?: boolean }) {
       id: newId, name, kind: "folder", version: null, revision: 0, versions: 0, similar: false, media: null, saving: true,
     };
     void edit(
-      (rows, at) => (at !== parent || rows.some((r) => r.name === name) ? rows : [...rows, row]),
+      // A new reading may know the folder before the service has stored it.
+      (rows, at) => (at !== parent ? rows : [...rows.filter((r) => r.id !== newId), row]),
       () => core.call("newFolder", { id: parent, name, newId }),
     );
   };
