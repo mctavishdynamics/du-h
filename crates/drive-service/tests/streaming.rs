@@ -208,6 +208,8 @@ fn a_worker_makes_a_copy_that_plays_until_it_is_revoked() {
         asked["fingerprint"].as_str().unwrap(),
         "--label",
         "worker",
+        "--capabilities",
+        "read,derive",
     ]);
     assert_eq!(code, 0, "{r}");
     let (code, r) = worker.cli(&["pair-wait", "--timeout", "30"]);
@@ -496,6 +498,8 @@ fn a_desktop_catches_up_on_request() {
         asked["fingerprint"].as_str().unwrap(),
         "--label",
         "second",
+        "--capabilities",
+        "read,contribute,derive",
     ]);
     assert_eq!(code, 0, "{r}");
     assert_eq!(second.cli(&["pair-wait", "--timeout", "30"]).0, 0);

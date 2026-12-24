@@ -3,28 +3,23 @@
 //! only purged versions use, signs a plan for every locator of them, and
 //! the service runs it as a dry run first.
 
-use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use drive_archive::catalog::NodeKind;
-use drive_archive::model::{caps, OpKind, Operation, SegmentRef};
-use drive_archive::{layout, Id};
+use drive_archive::model::{caps, OpKind, Operation};
+use drive_archive::Id;
+use drive_client::view::{times, TRASH_DAYS};
 use drive_client::Session;
-use drive_protocol::plan::{DeletionPlan, Locator};
-use drive_remote::RemoteStore;
+pub use drive_remote::cleanup::unreferenced;
+use drive_remote::cleanup::{Age, Trigger};
 use serde_json::{json, Value};
 
 use crate::daemon::Daemon;
 
-/// The trash period of the retention defaults.
-pub const TRASH_DAYS: u64 = 30;
 /// How often an owner device cleans up by itself.
 const CLEANUP_EVERY: u64 = 86400;
 /// The next try after a cleanup that did not come to its end.
 const CLEANUP_RETRY: u64 = 3600;
-/// The most locators of one plan; the service refuses more than 100,000.
-const PLAN_LOCATORS: usize = 50_000;
-
 /// The trash period and the time between two cleanups, in seconds.
 fn periods() -> (u64, u64) {
     let given = crate::hook!("DRIVE_TEST_PERIODS").and_then(|v| {
@@ -34,56 +29,11 @@ fn periods() -> (u64, u64) {
     given.unwrap_or((TRASH_DAYS * 86400, CLEANUP_EVERY))
 }
 
-/// The objects that only purged versions use, with their references.
-pub fn unreferenced(s: &Session) -> BTreeMap<Id, SegmentRef> {
-    let mut live = BTreeSet::new();
-    let mut dead = BTreeMap::new();
-    for node in s.catalog.nodes.values() {
-        for v in &node.versions {
-            let Some(m) = s.archive.manifests.get(&v.manifest_digest) else {
-                continue;
-            };
-            for seg in &m.manifest.segments {
-                if v.purged {
-                    dead.insert(seg.object_id, seg.clone());
-                } else {
-                    live.insert(seg.object_id);
-                }
-            }
-        }
+fn age(seen: Option<Vec<(u64, u64)>>) -> Age {
+    Age {
+        period: periods().0,
+        seen,
     }
-    dead.retain(|k, _| !live.contains(k));
-    dead
-}
-
-/// The nodes that have been in trash longer than the trash period, with the
-/// time at which each went there. `heads` are revisions that this device
-/// saw, each with its time: what is newer than one of them is not older
-/// than its time, whatever clock the device had that signed it.
-fn expired_trash(s: &Session, now: u64, heads: &[(u64, u64)]) -> Vec<(Id, u64)> {
-    let created: BTreeMap<u64, u64> = s
-        .history
-        .chain
-        .iter()
-        .map(|&i| &s.history.nodes[i])
-        .filter_map(|n| {
-            s.archive
-                .revisions
-                .get(&n.digest)
-                .map(|r| (n.number, r.revision.created_at))
-        })
-        .collect();
-    s.catalog
-        .nodes
-        .values()
-        .filter(|n| !n.purged)
-        .filter_map(|n| n.trashed.as_ref().map(|t| (n.id, t.revision)))
-        .filter_map(|(id, r)| {
-            let before = heads.iter().filter(|(n, _)| *n < r).map(|(_, at)| *at);
-            let since = before.chain([*created.get(&r)?]).max()?;
-            (now.saturating_sub(since) > periods().0).then_some((id, since))
-        })
-        .collect()
 }
 
 /// The bytes of every retained version at and below a node.
@@ -97,20 +47,6 @@ fn bytes_below(s: &Session, id: Id) -> u64 {
         }
     }
     sum
-}
-
-/// The objects that only purged versions use and that are still stored.
-fn removable(s: &Session, remote: &RemoteStore) -> Result<BTreeMap<Id, SegmentRef>, String> {
-    let mut dead = unreferenced(s);
-    let all: Vec<Id> = dead.keys().copied().collect();
-    let stored = remote
-        .stored_objects(s.state.vault(), &all)
-        .map_err(|e| e.message)?;
-    // A service that cannot tell sorts them out itself in the dry run.
-    if let Some(stored) = stored {
-        dead.retain(|id, _| stored.contains(id));
-    }
-    Ok(dead)
 }
 
 impl Daemon {
@@ -162,30 +98,34 @@ impl Daemon {
     /// What [`Self::gc_plan`] would do now, and changes nothing: what it
     /// would purge from the trash, and what is ready to be deleted.
     pub fn gc_preview(&self, expire_trash: bool) -> Result<Value, String> {
+        let trigger = Trigger::Owner { expire_trash };
         self.reading(|s, remote| {
-            let expiring = if expire_trash {
-                expired_trash(s, (s.clock)(), &[])
-            } else {
-                Vec::new()
-            };
-            let list: Vec<Value> = expiring
+            let o = remote
+                .cleanup_outlook_at(s, trigger, &age(None))
+                .map_err(|e| e.message)?;
+            let times = times(s);
+            let list: Vec<Value> = o
+                .expired
                 .iter()
-                .map(|(id, at)| {
+                .map(|id| {
                     let n = &s.catalog.nodes[id];
-                    let from = n.trashed.as_ref().map(|t| t.original_parent);
-                    let folder = from.map(|f| s.catalog.display_path(f)).unwrap_or_default();
+                    let t = n.trashed.as_ref();
+                    let folder = t
+                        .map(|t| s.catalog.display_path(t.original_parent))
+                        .unwrap_or_default();
                     json!({
-                        "id": id.hex(), "at": at, "bytes": bytes_below(s, *id),
+                        "id": id.hex(), "bytes": bytes_below(s, *id),
+                        "at": t.and_then(|t| times.get(&t.revision)).map(|t| t.0),
                         "path": format!("{}/{}", folder.trim_end_matches('/'), n.name_text()),
                         "kind": if n.kind == NodeKind::Folder { "folder" } else { "file" },
                     })
                 })
                 .collect();
-            let dead = removable(s, remote)?;
-            Ok(json!({
-                "preview": true, "expiring": list, "objects": dead.len(),
-                "bytes": dead.values().map(|d| d.ciphertext_length).sum::<u64>(),
-            }))
+            // What the storage gives back, also that of the listed items.
+            Ok(
+                json!({ "preview": true, "expiring": list, "objects": o.objects.len(),
+                       "bytes": o.bytes() }),
+            )
         })
     }
 
@@ -193,7 +133,7 @@ impl Daemon {
     /// only purged versions use; with `expire_trash`, first purges what has
     /// been in trash longer than the trash period. The answer is the dry run.
     pub fn gc_plan(&self, expire_trash: bool) -> Result<Value, String> {
-        self.clean(expire_trash, &[])
+        self.clean(Trigger::Owner { expire_trash }, &age(None))
     }
 
     /// Cleans up once a day, beside the scheduler, which calls it when idle.
@@ -241,8 +181,11 @@ impl Daemon {
                 .any(|p| matches!(p.state.as_str(), "pending" | "executing" | "stale"));
             let heads = self.note("heads");
             let mut heads: Vec<(u64, u64)> = serde_json::from_value(heads).unwrap_or_default();
-            let work =
-                !expired_trash(s, now, &heads).is_empty() || !removable(s, remote)?.is_empty();
+            let age = age(Some(heads.clone()));
+            let work = !remote
+                .cleanup_outlook_at(s, Trigger::Daily, &age)
+                .map_err(|e| e.message)?
+                .is_empty();
             heads.push((s.head().0, now));
             // The newest one from before the trash period is enough.
             let old = heads.partition_point(|(_, at)| now.saturating_sub(*at) > periods().0);
@@ -251,14 +194,14 @@ impl Daemon {
             Ok(Some((
                 p.halted.or(open.then(|| "a plan is open".into())),
                 work,
-                heads,
+                age,
             )))
         })?;
         Ok(match seen {
             None => None,
             Some((Some(why), true, _)) => Some(json!({ "waits": why })),
-            Some((None, true, heads)) => {
-                let r = self.clean(true, &heads)?;
+            Some((None, true, age)) => {
+                let r = self.clean(Trigger::Daily, &age)?;
                 Some(json!({ "expiredFromTrash": r["expiredFromTrash"],
                              "plan": r["plan"]["planId"] }))
             }
@@ -266,81 +209,16 @@ impl Daemon {
         })
     }
 
-    fn clean(&self, expire_trash: bool, heads: &[(u64, u64)]) -> Result<Value, String> {
+    fn clean(&self, trigger: Trigger, age: &Age) -> Result<Value, String> {
         self.owner_session(|s, remote| {
-            let vault = s.state.vault();
-            let mut expired = 0;
-            if expire_trash {
-                let ids = expired_trash(s, (s.clock)(), heads);
-                expired = ids.len();
-                if !ids.is_empty() {
-                    let ops = ids
-                        .into_iter()
-                        .map(|(id, _)| Operation::new(OpKind::Purge, id))
-                        .collect();
-                    s.commit(ops, &[]).map_err(|e| e.message)?;
-                }
-            }
-            // Previews and streaming copies of purged versions go at once:
-            // the purge is signed and final.
-            let purged: Vec<Id> = s
-                .catalog
-                .nodes
-                .values()
-                .flat_map(|n| &n.versions)
-                .filter(|v| v.purged)
-                .map(|v| v.version_id)
-                .collect();
-            if !purged.is_empty() {
-                remote
-                    .drop_derivatives(vault, &purged)
-                    .map_err(|e| e.message)?;
-            }
-            let dead = removable(s, remote)?;
-            if dead.is_empty() {
-                return Ok(json!({ "plan": null, "expiredFromTrash": expired,
-                                  "message": "no object is unreferenced; nothing to delete" }));
-            }
-            let coverage = remote.coverage(vault).map_err(|e| e.message)?;
-            let (number, digest) = s.head();
-            // Every copy of an object is in the same plan.
-            let objects: Vec<_> = dead.iter().collect();
-            let mut plans = Vec::new();
-            for part in objects.chunks((PLAN_LOCATORS / coverage.targets.len().max(1)).max(1)) {
-                let mut locators = Vec::new();
-                for t in &coverage.targets {
-                    for (object, seg) in part {
-                        locators.push(Locator {
-                            target_id: t.target_id.clone(),
-                            key: layout::object_key(&vault, object),
-                            length: seg.ciphertext_length,
-                            digest: seg.ciphertext_digest,
-                        });
-                    }
-                }
-                let plan = DeletionPlan {
-                    vault_id: vault,
-                    plan_id: Id::random(),
-                    number,
-                    revision_digest: digest,
-                    signer_device: s.state.device(),
-                    created_at: (s.clock)(),
-                    reason: if expired > 0 {
-                        "trash expiry and purged versions"
-                    } else {
-                        "purged versions"
-                    }
-                    .into(),
-                    locators,
-                };
-                let (bytes, sig) = plan.sign(&s.keys.device);
-                plans.push(
-                    remote
-                        .submit_plan(vault, &bytes, &sig)
-                        .map_err(|e| e.message)?,
-                );
-            }
-            Ok(json!({ "plan": plans[0], "plans": plans.len(), "expiredFromTrash": expired }))
+            let (outlook, plans) = remote.clean_up_at(s, trigger, age).map_err(|e| e.message)?;
+            let expired = outlook.expired.len();
+            Ok(match plans.first() {
+                None => json!({ "plan": null, "expiredFromTrash": expired,
+                                "message": "no object is unreferenced; nothing to delete" }),
+                Some(info) => json!({ "plan": info, "plans": plans.len(),
+                                      "expiredFromTrash": expired }),
+            })
         })
     }
 

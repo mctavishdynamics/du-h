@@ -3,7 +3,7 @@
 
 import { createSignal, For, Match, onCleanup, Show, Switch, type JSX, type ParentProps } from "solid-js";
 import { device } from "../core/device";
-import { core, enter, forgetDevice, keepDevice, keepMark, phase, problem, say, signIn, start, unlock, vaults, config } from "./store";
+import { core, enter, forgetDevice, keepDevice, keepMark, phase, problem, proceed, say, signIn, start, unlock, vaults, config } from "./store";
 import { KitFile } from "./Kit";
 import { Icon, Secret } from "./parts";
 import { plain, save } from "./format";
@@ -356,6 +356,7 @@ export function Unlock() {
   void device.get().then((d) => setLabel(d?.label ?? ""));
   return (
     <Card title="Unlock">
+      <Show when={problem()}><p class="dim" role="status">{problem()}</p></Show>
       <form
         class="section"
         onSubmit={async (e) => {
@@ -434,6 +435,12 @@ export function Launch() {
           </p>
           <Failure text={problem()} />
           <div class="actions"><button class="btn primary" onClick={() => void signIn()}>Sign in</button></div>
+        </Card>
+      </Match>
+      <Match when={phase() === "signedin"}>
+        <Card title="You are signed in">
+          <p>Close this tab. The vault in the other tab goes on by itself.</p>
+          <div class="actions"><button class="btn" onClick={() => void proceed()}>Open the vault here, too</button></div>
         </Card>
       </Match>
       <Match when={phase() === "setup"}>

@@ -23,6 +23,8 @@ export anchor DesktopCli:
             comes into the folder later blocks the job.
         - It lists the versions of a file and the trash, and makes an earlier
             version the current one again.
+        - It empties the trash in one revision, after it said how many items and
+            how much space that is and the person confirmed.
         - It sets the limits for sending and receiving and the priority of a
             job.
         - It downloads a file or a folder with all that it holds.

@@ -359,7 +359,7 @@ fn ten_thousand_ended_jobs_cost_nothing() {
     // What ended long ago left at the start.
     assert!(desk.call(json!({"op": "job", "job": first})).is_err());
     desk.ok(&["pause"]);
-    let waiting = desk.ok(&["upload", &f, "/", "--wait"]);
+    let waiting = desk.ok(&["upload", &f, "/", "--wait", "--on-collision", "version"]);
     assert_eq!(waiting["state"], "complete");
     desk.ok(&["jobs", "--clear"]);
     assert_eq!(jobs(json!({}))["jobs"], json!([]));
@@ -499,7 +499,7 @@ fn versions_come_back_are_opened_and_are_checked() {
     let f = desk.file("a.txt", b"the first");
     let first = desk.ok(&["upload", &f, "/", "--wait"])["revision"].clone();
     desk.file("a.txt", b"the second one");
-    desk.ok(&["upload", &f, "/", "--wait"]);
+    desk.ok(&["upload", &f, "/", "--wait", "--on-collision", "version"]);
     let to = desk.folder("old");
     desk.ok(&[
         "download",
@@ -544,7 +544,7 @@ fn versions_come_back_are_opened_and_are_checked() {
         (e["checked"].clone(), v[1]["checked"].clone())
     };
     desk.file("a.txt", b"the third one!");
-    desk.ok(&["upload", &f, "/", "--wait"]);
+    desk.ok(&["upload", &f, "/", "--wait", "--on-collision", "version"]);
     // The copies of the second version were checked when they came; nobody
     // read the third one yet.
     let (now, before) = checks(&desk);

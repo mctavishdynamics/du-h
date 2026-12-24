@@ -22,24 +22,23 @@ pub const PREVIEW_PIXELS: u32 = 1600;
 pub struct Recipe {
     pub id: &'static str,
     pub version: u64,
-    /// Results of this version and later are still shown, until those of
-    /// the present version take their place.
-    pub oldest: u64,
+    /// The oldest version whose results still show until newer ones exist.
+    pub shown_from: u64,
     pub roles: &'static [&'static str],
 }
 
 pub const IMAGE_PREVIEWS: Recipe = Recipe {
     id: "image-previews",
-    // Version 1 laid transparent pictures on black.
+    // 2: transparent parts are white. Version 1 made them black.
     version: 2,
-    oldest: 1,
+    shown_from: 1,
     roles: &["placeholder", "thumbnail", "preview"],
 };
 
 pub const VIDEO_POSTER: Recipe = Recipe {
     id: "video-poster",
     version: 1,
-    oldest: 1,
+    shown_from: 1,
     roles: &["placeholder", "thumbnail", "poster"],
 };
 
@@ -48,7 +47,7 @@ pub const VIDEO_POSTER: Recipe = Recipe {
 pub const VIDEO_PROXY: Recipe = Recipe {
     id: "video-proxy",
     version: 1,
-    oldest: 1,
+    shown_from: 1,
     roles: &[PROXY],
 };
 
@@ -148,12 +147,14 @@ pub fn recipe_for(name: &[u8], content_type: &str) -> Option<Recipe> {
     }
 }
 
-/// Whether a result of an earlier version of a recipe is as good as one of
-/// now: a JPEG or BMP picture has no transparency, all others can.
-pub fn still_good(name: &[u8], r: Recipe, made_by: u64) -> bool {
+/// Whether a shown derivative of a file should be made again: an older
+/// recipe made it, and got files of this kind wrong.
+pub fn outdated(name: &[u8], made: &Sidecar) -> bool {
     let name = String::from_utf8_lossy(name).to_ascii_lowercase();
-    let opaque = [".jpg", ".jpeg", ".bmp"].iter().any(|e| name.ends_with(e));
-    made_by >= r.version || (made_by >= r.oldest && (r != IMAGE_PREVIEWS || opaque))
+    let ext = name.rsplit_once('.').map(|(_, e)| e).unwrap_or("");
+    made.recipe == IMAGE_PREVIEWS.id
+        && made.recipe_version < 2
+        && matches!(ext, "png" | "webp" | "gif" | "tif" | "tiff")
 }
 
 /// The proxy recipe of a file that is a video.
@@ -286,7 +287,7 @@ impl Session {
             ));
         }
         match recipe(&s.recipe) {
-            Some(r) if s.recipe_version >= r.oldest => {}
+            Some(r) if s.recipe_version >= r.shown_from => {}
             Some(_) => return Err(ArchiveError::invalid("the derivative's recipe is outdated")),
             None => return Err(ArchiveError::invalid("the derivative's recipe is unknown")),
         }

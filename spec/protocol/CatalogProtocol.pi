@@ -83,11 +83,6 @@ export anchor CatalogProtocol:
                 The plan with its dry run: what it would delete, what it keeps
                 and why, whether it is stale or waits, and when its grace ends.
             errors: signatureInvalid, bindingMismatch, grantDenied.
-        listStoredObjects:
-            needs: Object ids of the vault, and manage.
-            returns:
-                Those of them that are still stored, so that a plan names none
-                that is gone.
         listPlans:
             returns:
                 Every plan with its state, dry run or result, and the reason

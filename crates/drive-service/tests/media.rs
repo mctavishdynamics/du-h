@@ -151,7 +151,16 @@ fn derivatives_with_the_worker_absent_slow_present_and_revoked() {
         assert_eq!(code, 0, "{asked}");
         let request = asked["request"].as_str().unwrap().to_string();
         let code_shown = asked["fingerprint"].as_str().unwrap().to_string();
-        let (code, r) = owner.cli(&["approve", &request, "--code", &code_shown, "--label", name]);
+        let (code, r) = owner.cli(&[
+            "approve",
+            &request,
+            "--code",
+            &code_shown,
+            "--label",
+            name,
+            "--capabilities",
+            "read,derive",
+        ]);
         assert_eq!(code, 0, "{r}");
         let (code, r) = d.cli(&["pair-wait", "--timeout", "30"]);
         assert_eq!(code, 0, "{r}");

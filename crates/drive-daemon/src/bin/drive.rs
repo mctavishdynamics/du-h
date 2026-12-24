@@ -306,6 +306,13 @@ enum Command {
     Untrash { path: String },
     /// List what is in the trash.
     TrashList,
+    /// On an owner device: delete all that is in the trash for good, with
+    /// its whole history. It says how much that is and asks.
+    EmptyTrash {
+        /// Do it without a question.
+        #[arg(long)]
+        yes: bool,
+    },
     /// List the versions of a file with their revisions.
     Versions { path: String },
     /// Make an earlier version of a file the current one again. The present
@@ -599,6 +606,40 @@ fn the_one<'a>(list: &'a Value, id: &str, named: &str, what: &str) -> Result<&'a
         }
     }
     Err(format!("no {what} fits {named:?}"))
+}
+
+/// Purges what the trash holds now, in one signed revision. An item that
+/// somebody restores or trashes meanwhile is not part of it.
+fn empty_trash(paths: &Paths, yes: bool) -> Result<Value, String> {
+    let r = ipc::call(
+        paths,
+        json!({"op": "view", "view": "trashList", "params": {}}),
+    )?;
+    let items = r["items"].as_array().cloned().unwrap_or_default();
+    if items.is_empty() {
+        return Ok(json!({ "purged": 0 }));
+    }
+    let what = format!(
+        "{} items with {} go for good, with their whole history",
+        items.len(),
+        text::size(r["size"].as_u64().unwrap_or(0))
+    );
+    if !yes {
+        if !is_person() {
+            return Err(format!("{what}. Confirm with --yes"));
+        }
+        eprintln!("{what}. Copies on independent backups stay until their own time ends.");
+        if !agrees("Empty the trash?")? {
+            return Err("nothing was changed".into());
+        }
+    }
+    let all = |k: &str| items.iter().map(|i| i[k].clone()).collect::<Vec<_>>();
+    let done = ipc::call(
+        paths,
+        json!({"op": "view", "view": "purgeItem",
+               "params": {"ids": all("id"), "trashed": all("trashed")}}),
+    )?;
+    Ok(json!({ "purged": items.len(), "revision": done["revision"] }))
 }
 
 fn revoke(paths: &Paths, named: &str, yes: bool) -> Result<Value, String> {
@@ -1139,6 +1180,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             print("trash-list", &r, cli.json);
             Ok(ExitCode::SUCCESS)
         }
+        Command::EmptyTrash { yes } => out(empty_trash(&paths, yes)?),
         Command::Versions { path } => tell(json!({"op": "versions", "path": path})),
         Command::RestoreVersion { path, revision } => tell(json!({
             "op": "restore-version", "path": path, "revision": revision})),

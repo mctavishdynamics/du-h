@@ -8,7 +8,14 @@ export anchor SearchView extends Surface:
     entry: The search field has a query.
     shows:
         - Matches with their folder path, and the index coverage of the scope.
+        - How many names match when not all of them show.
+    recent:
+        A view of its own lists the files whose current version is the newest,
+        from any device, with folder, time and device.
     behaviour:
+        - The column headers sort the matches, too.
+        - Inside a folder, a check box limits the matches to that folder and
+            what lies below it.
         - Results update as the user types, and older results stay visible,
             dimmed, until newer ones arrive.
         - When there are more matches than the list holds, it says how many are

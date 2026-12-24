@@ -7,10 +7,10 @@ import { Core, CoreError } from "../core/client";
 import { device, persist, savedUploads, type Device, type SavedUpload } from "../core/device";
 import * as streams from "../core/streams";
 import type { Collision, Entry, Facts, Folder, Job, Vault } from "../core/types";
-import { plain } from "./format";
+import { plain, plural } from "./format";
 
-export type Phase = "loading" | "unreachable" | "updated" | "signin" | "setup" | "unlock" | "kit" | "open";
-export type View = "files" | "transfers" | "trash" | "devices" | "storage" | "settings";
+export type Phase = "loading" | "unreachable" | "updated" | "signin" | "signedin" | "setup" | "unlock" | "kit" | "open";
+export type View = "files" | "recent" | "transfers" | "trash" | "devices" | "storage" | "settings";
 
 export interface Target {
   targetId: string;
@@ -72,7 +72,17 @@ export const [leaving, setLeaving] = createSignal<{ go: () => void; count: numbe
 export const [checked, setChecked] = createStore<Record<string, { at: number; ok: boolean }>>({});
 /** Which versions have a preview, once asked. */
 export const [previewed, setPreviewed] = createStore<Record<string, boolean>>({});
-export const [toast, setToast] = createSignal<{ text: string; undo?: () => void } | null>(null);
+/** What the page says for a while. An error stays until it is closed. */
+export interface Message {
+  id: number;
+  text: string;
+  undo?: () => void;
+  error?: boolean;
+}
+export const [messages, setMessages] = createSignal<Message[]>([]);
+/** Requests of new devices that wait for this owner device. */
+export interface Ask { request: string; platform: string; device: string; capabilities: string; expiresAt: number }
+export const [asks, setAsks] = createSignal<Ask[]>([]);
 /** Bytes per second that uploads may use; 0 is no limit. */
 export const [limit, setLimit] = createSignal(Number(localStorage.getItem("upload-limit")) || 0);
 /** How many vaults the account had when this page connected. */
@@ -104,12 +114,21 @@ export const title = () => vault()?.name ?? `Vault ${vault()?.vaultId.slice(0, 8
 export let core = new Core();
 export let config: auth.ClientConfig | null = null;
 
-let toastTimer = 0;
-export function say(text: string, undo?: () => void) {
-  clearTimeout(toastTimer);
-  setToast({ text, undo });
-  toastTimer = window.setTimeout(() => setToast(null), undo ? 8000 : 5000);
+let said = 0;
+/** At most three at once: the oldest that is no error goes first. */
+function tell(m: Omit<Message, "id">) {
+  setMessages((l) => {
+    // A plain message takes the place of the one before it; what can be undone
+    // and what went wrong stays beside it.
+    const same = l.filter((x) => x.undo || (x.error && x.text !== m.text));
+    const next = [...same, { ...m, id: ++said }];
+    while (next.length > 3) next.splice(Math.max(0, next.findIndex((x) => !x.error)), 1);
+    return next;
+  });
 }
+export const say = (text: string, undo?: () => void) => tell({ text, undo });
+export const fail = (text: string) => tell({ text, error: true });
+export const unsay = (id: number) => setMessages((l) => l.filter((m) => m.id !== id));
 
 /** Runs an action and says what went wrong. */
 export async function attempt<T>(work: () => Promise<T>): Promise<T | undefined> {
@@ -117,7 +136,7 @@ export async function attempt<T>(work: () => Promise<T>): Promise<T | undefined>
     return await work();
   } catch (e) {
     note(e);
-    say(plain(e));
+    fail(plain(e));
   }
 }
 
@@ -168,8 +187,85 @@ export async function start() {
   } catch (e) {
     return void cannotStart(e);
   }
+  if (await takenUp()) return void setPhase("signedin");
+  await proceed();
+}
+
+/** From the account to the device of this browser. */
+export async function proceed() {
   setPhase((await device.get()) ? "unlock" : "setup");
 }
+
+// -- the account session ends while the vault is open --------------------------------
+
+const tabs = "BroadcastChannel" in window ? new BroadcastChannel("drive-sign-in") : null;
+/** Whether an open vault in another tab waits for this sign-in. */
+function takenUp(): Promise<boolean> {
+  if (!tabs) return Promise.resolve(false);
+  return new Promise((done) => {
+    const heard = (e: MessageEvent) => e.data === "thanks" && done(true);
+    tabs.addEventListener("message", heard);
+    tabs.postMessage("signed in");
+    setTimeout(() => (tabs.removeEventListener("message", heard), done(false)), 150);
+  });
+}
+tabs?.addEventListener("message", (e) => {
+  if (e.data !== "signed in" || !expired() || phase() !== "open") return;
+  tabs.postMessage("thanks");
+  void resume();
+});
+
+/** Signs in again beside the open vault, which stays as it is. */
+export function signInAgain() {
+  window.open("/auth/sign-in", "_blank");
+}
+
+const SESSION_OVER = "The account session ended; sign in again.";
+let resuming = false;
+/** Takes the new session of the account and goes on with the uploads. */
+async function resume() {
+  if (resuming || !expired() || phase() !== "open") return;
+  resuming = true;
+  try {
+    if (!(await connect())) return;
+    setOffline(false);
+    for (const j of Object.values(jobs))
+      if (j.direction === "upload" && j.state === "blocked" && j.reason === SESSION_OVER) core.post({ t: "resume", job: j.id });
+    await changed();
+    say("You are signed in again.");
+  } catch (e) {
+    note(e);
+  } finally {
+    resuming = false;
+  }
+}
+setInterval(() => expired() && document.visibilityState === "visible" && void resume(), 3000);
+
+// -- locking after a time without input ----------------------------------------------
+
+/** Minutes without input after which this browser locks; 0 is never. */
+const kept = localStorage.getItem("lock-after");
+export const [lockAfter, setLockAfter] = createSignal(kept === null ? 60 : Number(kept) || 0);
+export function lockAfterMinutes(n: number) {
+  setLockAfter(n);
+  localStorage.setItem("lock-after", String(n));
+}
+let touched = Date.now();
+for (const t of ["pointerdown", "pointermove", "keydown", "wheel", "touchstart"])
+  addEventListener(t, () => (touched = Date.now()), { passive: true, capture: true });
+/** Whether something goes on that a lock would end. */
+const working = () =>
+  Object.values(jobs).some((j) => ["queued", "preparing", "transferring", "waitingForNetwork", "publishing"].includes(j.state)) ||
+  gathering().length > 0 || edits().length > 0 || [...document.querySelectorAll("video")].some((v) => !v.paused && !v.ended);
+async function lockWhenIdle() {
+  if (phase() !== "open") return void (touched = Date.now());
+  if (!lockAfter() || Date.now() - touched < lockAfter() * 60_000 || working()) return;
+  const minutes = lockAfter();
+  await lock();
+  setProblem(`Locked after ${minutes < 60 ? plural(minutes, "minute") : plural(minutes / 60, "hour")} without input.`);
+}
+setInterval(() => void lockWhenIdle(), 5000);
+document.addEventListener("visibilitychange", () => document.visibilityState === "visible" && void lockWhenIdle());
 
 export function signIn() {
   if (!config?.webSignIn) return void setProblem("This service has no browser sign-in configured.");
@@ -252,13 +348,47 @@ export async function enter() {
   await loadInterrupted(v.vaultId).catch(() => {});
   await Promise.all([loadFolder(), loadCoverage()]);
   await keepMark().catch(() => {});
+  void loadAsks();
+  void cleanDaily();
 }
+
+/** Reads the requests of new devices, beside the core. */
+export async function loadAsks() {
+  if (!vault()?.owner || offline()) return;
+  try {
+    const now: Ask[] = (await core.call("pairings")).pairings;
+    // The same requests keep their rows, and with them the focus.
+    if (now.map((a) => a.request).join() !== asks().map((a) => a.request).join()) setAsks(now);
+  } catch (e) {
+    note(e);
+  }
+}
+
+/** Once a day an owner browser plans what is due: the trash after its 30
+ *  days, and what was deleted for good. */
+async function cleanDaily() {
+  const v = vault();
+  if (!v?.owner || offline() || phase() !== "open") return;
+  const at = `cleanup-${v.vaultId}`;
+  if (Date.now() - (Number(localStorage.getItem(at)) || 0) < 86_400_000) return;
+  localStorage.setItem(at, String(Date.now()));
+  try {
+    const o = await core.call("cleanupOutlook", { daily: true });
+    if (o.expired || o.objects) await change("planCleanup", { daily: true });
+  } catch (e) {
+    localStorage.removeItem(at);
+    note(e);
+  }
+}
+setInterval(() => void cleanDaily(), 3_600_000);
 
 /** Locks: the worker ends, and everything decrypted goes with it. */
 export async function lock() {
   core.end();
   wire(new Core());
   seen.clear();
+  places.clear();
+  setSought("");
   batch(() => {
     setVault(null);
     setRead(null);
@@ -270,8 +400,12 @@ export async function lock() {
     setInterrupted([]);
     setLeaving(null);
     setSlow(false);
-    setToast(null);
+    setMessages([]);
+    setAsks([]);
+    setProblem("");
+    setExpired(false);
     setAnnounced("");
+    setForgotten(0);
     setCoverage(null);
     setSecurity("");
     setPhase("loading");
@@ -300,6 +434,10 @@ export async function forgetDevice() {
 
 // -- reading ----------------------------------------------------------------------------
 
+/** Where each folder was scrolled and which item had the focus. */
+export const places = new Map<string, { top: number; item?: string }>();
+/** An item to show once its folder is open. */
+export const [sought, setSought] = createSignal("");
 /** Folders as last read, shown at once while they are read again. */
 const seen = new Map<string, Folder>();
 let loadCount = 0;
@@ -357,7 +495,10 @@ export function go(to: View) {
   went();
 }
 
-export function openFolder(id: string) {
+export function openFolder(id: string, item = "") {
+  setSought(item);
+  // Going there anew begins at the top; Back returns to the place.
+  places.delete(id);
   setVisits((n) => n + 1);
   const done = showFolder(id);
   went();
@@ -381,20 +522,15 @@ let factTimer = 0;
 /** Asks for the sizes and times of rows in view, a few at a time. */
 export function wantFacts(entries: Entry[]) {
   for (const e of entries) if (e.kind === "file" && !facts[key(e)]) wanted.add(e.id);
-  if (!wanted.size || factTimer) return;
+  if (!wanted.size || factTimer || !vault()) return;
   factTimer = window.setTimeout(async () => {
     const ids = [...wanted].slice(0, 60);
     wanted = new Set([...wanted].slice(60));
     try {
       const got = (await core.call("facts", { ids })) as Record<string, Facts & { version?: string }>;
-      const byId = new Map(folder()?.entries.map((e) => [e.id, e]));
-      for (const e of entries) byId.set(e.id, e);
       setFacts(
         produce((f) => {
-          for (const [id, v] of Object.entries(got)) {
-            const e = byId.get(id);
-            if (e) f[key(e)] = v;
-          }
+          for (const [id, { version, ...v }] of Object.entries(got)) f[key({ id, version: version! })] = v;
         }),
       );
     } catch (e) {
@@ -429,6 +565,7 @@ export async function refresh() {
       setRefreshedAt(Date.now());
     });
     if (r.changed) await changed();
+    void loadAsks();
   } catch (e) {
     note(e);
   } finally {
@@ -502,7 +639,7 @@ export async function edit(map: Edit["map"], work: () => Promise<unknown>): Prom
   } catch (e) {
     ok = false;
     note(e);
-    say(plain(e));
+    fail(plain(e));
   }
   if (vault()) {
     void loadFolder();
@@ -517,6 +654,34 @@ export async function edit(map: Edit["map"], work: () => Promise<unknown>): Prom
 
 const files = new Map<string, File>();
 
+/** How many finished transfers the list no longer holds. */
+export const [forgotten, setForgotten] = createSignal(0);
+const KEPT = 500;
+/** Finished jobs in the order in which they ended. */
+let finishedIds: string[] = [];
+function keepSome(id: string) {
+  finishedIds.push(id);
+  // Some at a time: each time costs a look at the whole list.
+  if (finishedIds.length < KEPT + 100) return;
+  const old = finishedIds.splice(0, finishedIds.length - KEPT).filter((k) => jobs[k]);
+  dismiss(old);
+  setForgotten((n) => n + old.length);
+}
+
+/** The uploads that are not in their folder yet, by that folder. */
+export const arriving = createRoot(() =>
+  createMemo(() => {
+    const m = new Map<string, Job[]>();
+    for (const j of Object.values(jobs)) {
+      if (j.direction !== "upload" || ["complete", "canceled"].includes(j.state)) continue;
+      const l = m.get(j.folder);
+      if (l) l.push(j);
+      else m.set(j.folder, [j]);
+    }
+    return m;
+  }),
+);
+
 /** What a screen reader hears about transfers: each problem at once, and
  *  what ended well together, at most every five seconds. */
 export const [announced, setAnnounced] = createSignal("");
@@ -526,7 +691,8 @@ function ended(before: Job["state"] | undefined, j: Job) {
   if (before === j.state) return;
   if (j.state === "failed" || j.state === "blocked") setAnnounced(`${j.name}: the ${j.direction} ${j.state === "failed" ? "failed" : "needs you"}. ${j.reason}`);
   if (j.state !== "complete") return;
-  fine.push(j);
+  fine.push({ ...j });
+  keepSome(j.id);
   fineTimer ||= window.setTimeout(() => {
     fineTimer = 0;
     const l = fine;
@@ -542,6 +708,7 @@ function wire(c: Core) {
       const before = jobs[m.job.id]?.state;
       setJobs(m.job.id, reconcile(m.job));
       ended(before, m.job);
+      if (m.job.state === "blocked" && m.job.reason === SESSION_OVER) setExpired(true);
       if (["complete", "canceled"].includes(m.job.state)) files.delete(m.job.id);
     } else if (m.t === "saved") {
       if (m.data) void savedUploads.progress(m.job, m.data).catch(() => {});
@@ -677,9 +844,10 @@ export interface Gathering {
 }
 export const [gathering, setGathering] = createSignal<Gathering[]>([]);
 
-export async function download(e: { id: string; name: string }, version?: string) {
+/** Runs a download as one job. */
+async function downloading(name: string, work: (to: Parameters<typeof streams.download>[3]) => Promise<void>) {
   const job: Job = {
-    id: id(), batch: id(), direction: "download", name: e.name, folder: "", state: "preparing",
+    id: id(), batch: id(), direction: "download", name, folder: "", state: "preparing",
     reason: "", size: 0, done: 0, retried: 0, retries: 0, speed: 0,
   };
   setJobs(job.id, job);
@@ -691,25 +859,30 @@ export async function download(e: { id: string; name: string }, version?: string
     setJobs(job.id, p);
     ended(before, jobs[job.id]);
   };
+  const failed = (e: unknown) => set({ state: "failed", reason: plain(e), error: (e as Error).message });
   try {
-    const plan = await streams.download(
-      core,
-      e.id,
-      version,
-      (_, bytes) => {
+    await work({
+      onPlan: (plan) => set({ size: plan.size, name: plan.name }),
+      onPart: (_, bytes) => {
         const done = (jobs[job.id]?.done ?? 0) + bytes;
         set({ done, state: "transferring", speed: done / ((performance.now() - started) / 1000) });
       },
-      (error) =>
-        error
-          ? set({ state: "failed", reason: plain(new Error(error)), error })
-          : set({ state: "complete", reason: "Verified against the whole-file digest." }),
-    );
-    set({ size: plan.size, name: plan.name });
-  } catch (err) {
-    note(err);
-    set({ state: "failed", reason: plain(err) });
+      onEnd: (error) => (error ? failed(new Error(error)) : set({ state: "complete", reason: "Verified against the whole-file digest." })),
+    });
+  } catch (e) {
+    note(e);
+    failed(e);
   }
+}
+
+export const download = (e: { id: string; name: string }, version?: string) =>
+  downloading(e.name, (to) => streams.download(core, e.id, version, to));
+
+/** One file as it is; a folder or several items as one ZIP file. */
+export function downloadItems(list: Entry[]) {
+  if (list.length === 1 && list[0].kind === "file") return download(list[0]);
+  const name = list.length === 1 ? `${list[0].name}.zip` : `${list[0].name} and ${list.length - 1} more.zip`;
+  return downloading(name, (to) => streams.downloadAll(core, list.map((e) => e.id), name, to));
 }
 
 export const active = () =>
@@ -717,6 +890,8 @@ export const active = () =>
 
 /** Clears what ended well. A failure stays until the owner dismisses it. */
 export function clearFinished() {
+  setForgotten(0);
+  finishedIds = [];
   dismiss(Object.values(jobs).filter((j) => ["complete", "canceled"].includes(j.state)).map((j) => j.id));
 }
 

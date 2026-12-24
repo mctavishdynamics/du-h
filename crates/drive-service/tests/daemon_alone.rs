@@ -109,6 +109,28 @@ fn an_owner_device_cleans_up_by_itself() {
 }
 
 #[test]
+fn a_false_date_does_not_empty_the_trash_early() {
+    let Some(w) = world(LIMITS) else { return };
+    let desk = Desk::with(&w, &[("DRIVE_TEST_PERIODS", "12,1")]);
+    let f = desk.file("a.bin", &sample(1000, "a"));
+    desk.ok(&["upload", &f, "/", "--wait"]);
+    until("a first look", || {
+        desk.ok(&["gc", "list"])["automatic"]["at"].is_u64()
+    });
+    // A device whose clock is three years behind.
+    let mut s = desk.session(&w);
+    s.clock = || clock() - 3 * 365 * 86400;
+    s.trash("/a.bin").unwrap();
+    let start = Instant::now();
+    until("the item shows", || trash(&desk).len() == 1);
+    while start.elapsed() < Duration::from_secs(8) {
+        assert_eq!(trash(&desk).len(), 1, "after {:?}", start.elapsed());
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    until("the trash is empty", || trash(&desk).is_empty());
+}
+
+#[test]
 fn a_blocked_batch_is_announced_once_and_a_short_one_never() {
     let Some(w) = world("") else { return };
     let bus = Bus::start();

@@ -465,10 +465,6 @@ pub fn router(state: SharedState) -> Router {
             post(transfer::start_upload).layer(lists()),
         )
         .route(
-            "/vaults/{vault}/objects/stored",
-            post(gc::stored_objects).layer(lists()),
-        )
-        .route(
             "/vaults/{vault}/objects/{object}",
             get(transfer::read_range),
         )

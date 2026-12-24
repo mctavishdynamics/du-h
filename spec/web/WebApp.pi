@@ -43,6 +43,10 @@ export anchor WebApp:
             request that moves data ends only after a minute of silence, and
             then runs again. A slow part of a download or a playback keeps its
             reader waiting for as long as it moves.
+        - Small files that are ready at nearly the same time are published in one
+            signed revision; a name that is taken leaves out its own file only.
+        - The page can be installed on a phone or a computer. It keeps no program
+            files for use without the service.
         - While uploads run, the page reads the open folder again at most once a
             second, and everything else every ten.
         - Cryptography and media work run in dedicated workers, off the main

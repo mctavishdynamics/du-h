@@ -95,7 +95,7 @@ impl SearchIndex {
         self.find(query, include_trash, limit).0
     }
 
-    /// As [`Self::query`], with the number of all matches.
+    /// The first `limit` matches in that order, and how many there are.
     pub fn find(&self, query: &str, include_trash: bool, limit: usize) -> (Vec<Hit>, usize) {
         let terms: Vec<String> = query
             .split_whitespace()
@@ -124,8 +124,8 @@ impl SearchIndex {
             })
             .collect();
         scored.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.path.cmp(&b.1.path)));
-        let found = scored.len();
-        let first = scored
+        let total = scored.len();
+        let hits = scored
             .into_iter()
             .take(limit)
             .map(|(_, e)| Hit {
@@ -135,7 +135,7 @@ impl SearchIndex {
                 trashed: e.trashed,
             })
             .collect();
-        (first, found)
+        (hits, total)
     }
 }
 

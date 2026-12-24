@@ -1290,10 +1290,13 @@ impl Daemon {
             "versions",
             "trashList",
             "search",
+            "recent",
+            "treePlan",
             "preflight",
         ];
         const CHANGES: &[&str] = &[
             "newFolder",
+            "newFolders",
             "nameVault",
             "renameItem",
             "moveItem",
@@ -1320,7 +1323,7 @@ impl Daemon {
         let s = self.last()?;
         let mut answer = known(views.look(&s, op, req))?;
         if let Some(list) = match op {
-            "folder" | "search" => answer["entries"].as_array_mut(),
+            "folder" | "search" | "recent" => answer["entries"].as_array_mut(),
             "versions" => answer["versions"].as_array_mut(),
             _ => None,
         } {
@@ -1490,7 +1493,7 @@ impl Daemon {
             "results": hits.iter().map(|h| json!({
                 "path": h.path, "kind": if h.folder { "folder" } else { "file" }, "trashed": h.trashed,
             })).collect::<Vec<_>>(),
-            "found": found,
+            "total": found,
             "coverage": { "indexed": c.indexed, "total": c.total, "revision": c.revision,
                           "complete": c.complete() },
         }))

@@ -89,12 +89,12 @@ await steps("transfers", {}, async (p) => {
   await see(p, "matches the digest of its source");
   await press(p, "Close the preview");
   // The place in the list stays with its file when the order changes.
-  await press(p, "Sort by Name");
+  await press(p, "Sort by Name, now ascending");
   await p.focus('[role="listbox"]');
   await p.keyboard.press("Enter");
   await until("the preview of the selected file", () => p.$eval(".panel h3", (e) => e.textContent === "a.bin"));
   await press(p, "Close the preview");
-  await press(p, "Sort by Name");
+  await press(p, "Sort by Name, now descending");
   // Going to the open folder leaves the search.
   await p.type('input[type="search"]', "report");
   await see(p, "1 match on this device");

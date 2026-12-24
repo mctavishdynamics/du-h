@@ -24,6 +24,8 @@ core: [ClientCore](../client/ClientCore.md#client-core) built to WebAssembly, in
 - No background request blocks the core: the refresh first asks for the head beside it, and only a changed head makes the core read and verify the new revisions.
 - Uploads read browser File slices and use the same session protocol over HTTPS; session metadata lives in IndexedDB.
 - A request that has no answer for 3 seconds shows that the service is slow; after 30 seconds without an answer it counts as unreachable. A request that moves data ends only after a minute of silence, and then runs again. A slow part of a download or a playback keeps its reader waiting for as long as it moves.
+- Small files that are ready at nearly the same time are published in one signed revision; a name that is taken leaves out its own file only.
+- The page can be installed on a phone or a computer. It keeps no program files for use without the service.
 - While uploads run, the page reads the open folder again at most once a second, and everything else every ten.
 - Cryptography and media work run in dedicated workers, off the main thread, so input stays responsive.
 - Segments are sealed and signed in the worker and sent beside it, so that browsing goes on during a transfer.

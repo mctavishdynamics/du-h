@@ -608,3 +608,301 @@ fn a_second_owner_page_takes_over_and_replaces_the_recovery_key() {
     };
     assert_eq!(restore_from_root(&w, &saved, "a.txt"), b"first");
 }
+
+fn ids(folder: &Value) -> Vec<String> {
+    let id = |e: &Value| e["id"].as_str().unwrap().to_string();
+    folder["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(id)
+        .collect()
+}
+
+fn head() -> u64 {
+    call(json!({"op": "vault"}))["head"].as_u64().unwrap()
+}
+
+/// Every segment sent, and no revision yet.
+fn sent(folder: &str, name: &str, data: &[u8]) -> String {
+    let u = call(
+        json!({"op": "uploadStart", "id": folder, "name": name, "size": data.len(), "mtimeMs": 1700000000000.0}),
+    );
+    let id = u["upload"].as_str().unwrap().to_string();
+    for (i, chunk) in data.chunks(SEG).enumerate() {
+        seal_and_send(&id, i, chunk);
+    }
+    id
+}
+
+/// 31 days ahead: what is in the trash now is past its time.
+fn later() -> u64 {
+    clock() + 31 * 86400
+}
+
+fn object_count(root: &std::path::Path) -> usize {
+    let mut stack = vec![root.join(drive_archive::layout::OBJECTS_PREFIX)];
+    let mut n = 0;
+    while let Some(d) = stack.pop() {
+        for e in std::fs::read_dir(d).into_iter().flatten().flatten() {
+            if e.file_type().unwrap().is_dir() {
+                stack.push(e.path());
+            } else {
+                n += 1;
+            }
+        }
+    }
+    n
+}
+
+#[test]
+fn many_changes_are_one_revision_and_a_cleanup_frees_the_storage() {
+    let second = tempfile::tempdir().unwrap();
+    let Some(w) = World::configured(
+        &format!(
+            "[[targets]]\nkind = \"server-local\"\nid = \"replica\"\nroot = \"{}\"\nreplica = true\n",
+            second.path().display()
+        ),
+        "deletion_grace_seconds = 2\n",
+    ) else {
+        skip("DRIVE_TEST_DATABASE_URL is not set");
+        return;
+    };
+    call(json!({"op": "connect", "base": w.service.url, "token": w.idp.token("owner")}));
+    call(json!({"op": "createVault", "label": "browser"}));
+    let root = call(json!({"op": "vault"}))["root"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // The folders of a drop: 100 of them, one of which exists, two that
+    // cannot be, in one revision; the same drop again adds none.
+    call(json!({"op": "newFolder", "id": root, "name": "Tree"}));
+    upload(&root, "taken", b"a file", "ask").unwrap();
+    let mut paths = vec![
+        json!(["taken", "inside"]),
+        json!(["Tree"]),
+        json!(["bad/name"]),
+    ];
+    paths.extend((0..100).map(|i| json!(["Tree", format!("f{}", i / 10), format!("g{i}")])));
+    let before = head();
+    let made = call(json!({"op": "newFolders", "id": root, "paths": paths}))["folders"].clone();
+    assert_eq!(head(), before + 1);
+    assert_eq!(made[0]["reason"], "taken is in the way");
+    assert!(made[2]["reason"].is_string());
+    assert_eq!(
+        names(&call(json!({"op": "folder", "id": made[1]["id"]}))).len(),
+        10
+    );
+    let again = call(json!({"op": "newFolders", "id": root, "paths": paths}))["folders"].clone();
+    assert_eq!((head(), &again[50]), (before + 1, &made[50]));
+
+    // Several finished uploads are one revision; a taken name takes only its
+    // own file out, and that one can still go in under another name.
+    let tree = made[1]["id"].as_str().unwrap().to_string();
+    upload(&tree, "old.txt", b"the old one", "ask").unwrap();
+    let mut group: Vec<Value> = (0..8)
+        .map(|i| json!({"upload": sent(&tree, &format!("n{i}.txt"), format!("text {i}").as_bytes())}))
+        .collect();
+    let clash = sent(&tree, "old.txt", b"the new one");
+    group.push(json!({"upload": clash}));
+    group.push(json!({"upload": sent(&tree, "n0.txt", b"twice"), "collision": "keepBoth"}));
+    let before = head();
+    let done = call(json!({"op": "uploadFinishMany", "uploads": group}))["uploads"].clone();
+    assert_eq!(head(), before + 1);
+    assert!(done[8]["error"]
+        .as_str()
+        .unwrap()
+        .contains("name collision"));
+    assert_eq!(read(done[3]["ok"]["id"].as_str().unwrap(), None), b"text 3");
+    assert_eq!(read(done[9]["ok"]["id"].as_str().unwrap(), None), b"twice");
+    call(json!({"op": "uploadFinish", "upload": clash, "collision": "keepBoth"}));
+    let have = names(&call(json!({"op": "folder", "id": tree})));
+    assert!(
+        have.contains(&"n0 (2).txt".into()) && have.contains(&"old (2).txt".into()),
+        "{have:?}"
+    );
+
+    // A move keeps both where a name is taken, in one revision.
+    let to = again[60]["id"].as_str().unwrap().to_string();
+    upload(&to, "n1.txt", b"was here", "ask").unwrap();
+    let moving = json!([done[1]["ok"]["id"], done[2]["ok"]["id"]]);
+    assert!(try_call(json!({"op": "moveItem", "ids": moving, "folder": to}), &[]).is_err());
+    let before = head();
+    call(json!({"op": "moveItem", "ids": moving, "folder": to, "keepBoth": [done[1]["ok"]["id"]]}));
+    assert_eq!(head(), before + 1);
+    let mut have = names(&call(json!({"op": "folder", "id": to})));
+    have.sort();
+    assert_eq!(have, ["n1 (2).txt", "n1.txt", "n2.txt"]);
+
+    // Recent files: the newest first, with where and from which device.
+    let recent = call(json!({"op": "recent"}))["entries"].clone();
+    assert_eq!(recent[0]["name"], "n1.txt");
+    assert_eq!(recent[0]["device"], "browser");
+    assert!(
+        recent[0]["path"].as_str().unwrap().starts_with("/Tree/f"),
+        "{}",
+        recent[0]
+    );
+
+    // A trashed item whose name was used again comes back with a number, in
+    // one revision; without the word it is refused.
+    let old = done[3]["ok"]["id"].clone();
+    call(json!({"op": "trashItem", "id": old}));
+    call(json!({"op": "renameItem", "id": done[1]["ok"]["id"], "name": "n3.txt"}));
+    call(json!({"op": "moveItem", "id": done[1]["ok"]["id"], "folder": tree}));
+    assert!(try_call(json!({"op": "untrashItem", "ids": [old]}), &[]).is_err());
+    let before = head();
+    call(json!({"op": "untrashItem", "ids": [old], "keepBoth": true}));
+    assert_eq!(head(), before + 1);
+    let there = names(&call(json!({"op": "folder", "id": tree})));
+    assert!(
+        there.contains(&"n3 (2).txt".into()) && there.contains(&"n3.txt".into()),
+        "{there:?}"
+    );
+    call(json!({"op": "renameItem", "id": done[1]["ok"]["id"], "name": "n1 (2).txt"}));
+    call(json!({"op": "moveItem", "id": done[1]["ok"]["id"], "folder": to}));
+    call(json!({"op": "renameItem", "id": old, "name": "n3.txt"}));
+
+    // What an archive holds: folders first, and an empty one, too.
+    let plan = call(json!({"op": "treePlan", "ids": [to, tree]}))["entries"].clone();
+    let all: Vec<&str> = plan
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["path"].as_str().unwrap())
+        .collect();
+    assert_eq!(all[..2], ["Tree", "Tree/f0"]);
+    assert!(all.contains(&"Tree/f0/g3"), "{all:?}");
+    assert!(all.iter().any(|p| p.ends_with("/n1 (2).txt")));
+    let file = plan
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["path"] == "Tree/n3.txt")
+        .unwrap();
+    assert_eq!((&file["size"], &file["segments"]), (&json!(6), &json!([6])));
+
+    // More matches than an interface shows at once are counted.
+    let many: Vec<Value> = (0..1200)
+        .map(|i| json!(["Many", format!("match {i}")]))
+        .collect();
+    let many = call(json!({"op": "newFolders", "id": root, "paths": many}));
+    let r = call(json!({"op": "search", "query": "match"}));
+    assert_eq!(
+        (r["entries"].as_array().unwrap().len(), &r["total"]),
+        (1000, &json!(1200))
+    );
+    let r = call(json!({"op": "search", "query": "match", "under": tree}));
+    assert_eq!(r["total"], 0);
+    let all: Vec<Value> = many["folders"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["id"].clone())
+        .collect();
+    call(json!({"op": "trashItem", "ids": all}));
+    call(json!({"op": "purgeItem", "ids": all}));
+    let top = names(&call(json!({"op": "folder"})));
+    let at = top.iter().position(|n| n == "Many").unwrap();
+    let id = ids(&call(json!({"op": "folder"})))[at].clone();
+    call(json!({"op": "trashItem", "id": id}));
+    call(json!({"op": "purgeItem", "id": id}));
+
+    // One old version of three goes, the others stay.
+    let v = upload(&root, "video.bin", &vec![1; 70_000], "ask").unwrap();
+    let video = v["id"].as_str().unwrap().to_string();
+    upload(&root, "video.bin", &vec![2; 80_000], "newVersion").unwrap();
+    let last = upload(&root, "video.bin", &vec![3; 90_000], "newVersion").unwrap();
+    let current = json!({"op": "purgeItem", "id": video, "version": last["version"]});
+    assert!(
+        try_call(current, &[]).is_err(),
+        "the current version is purged"
+    );
+    call(json!({"op": "purgeItem", "id": video, "version": v["version"]}));
+    let o = call(json!({"op": "cleanupOutlook"}));
+    assert_eq!(
+        (o["objects"].as_u64(), o["expired"].as_u64()),
+        (Some(1), Some(0))
+    );
+    assert_eq!(read(&video, None), vec![3; 90_000]);
+    let versions = call(json!({"op": "versions", "id": video}))["versions"].clone();
+    assert_eq!(versions[2]["purged"], true);
+    assert_eq!(
+        read(&video, versions[1]["version"].as_str()),
+        vec![2; 80_000]
+    );
+
+    // The whole trash goes in one revision: a folder, and a file that was
+    // deleted out of it before.
+    call(json!({"op": "trashItem", "id": done[4]["ok"]["id"]}));
+    call(json!({"op": "trashItem", "ids": [tree, video]}));
+    let trash = call(json!({"op": "trashList"}));
+    let list = trash["items"].as_array().unwrap();
+    assert_eq!(list.len(), 3);
+    assert!(trash["size"].as_u64().unwrap() > 170_000);
+    let of = |id: &str| {
+        list.iter().find(|t| t["id"] == id).unwrap()["size"]
+            .as_u64()
+            .unwrap()
+    };
+    assert!(of(&tree) + of(&video) == trash["size"].as_u64().unwrap());
+    let all: Vec<Value> = list.iter().map(|t| t["id"].clone()).collect();
+    let before = head();
+    call(json!({"op": "purgeItem", "ids": all}));
+    assert_eq!(head(), before + 1);
+    assert_eq!(names(&call(json!({"op": "folder"}))), ["taken"]);
+    assert_eq!(call(json!({"op": "trashList"}))["items"], json!([]));
+
+    // The cleanup: the plan names everything once, and after the waiting
+    // period the objects are gone from both places.
+    let o = call(json!({"op": "cleanupOutlook"}));
+    let done = call(json!({"op": "planCleanup"}));
+    assert_eq!(o["objects"], done["objects"]);
+    assert_eq!(done["plans"].as_array().unwrap().len(), 1);
+    let o = call(json!({"op": "cleanupOutlook"}));
+    assert_eq!(o["objects"], 0, "a planned object is planned again");
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while call(json!({"op": "plans"}))["plans"][0]["state"] != "done" {
+        assert!(
+            std::time::Instant::now() < end,
+            "{}",
+            call(json!({"op": "plans"}))
+        );
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+    assert_eq!(
+        (object_count(&w.target), object_count(second.path())),
+        (1, 1)
+    );
+    assert_eq!(call(json!({"op": "cleanupOutlook"}))["objects"], 0);
+
+    // A plan that the owner canceled does not come back by itself.
+    let v = upload(&root, "again.bin", &vec![4; 70_000], "ask").unwrap();
+    call(json!({"op": "trashItem", "id": v["id"]}));
+    call(json!({"op": "purgeItem", "id": v["id"]}));
+    let plan = call(json!({"op": "planCleanup"}))["plans"][0]["planId"].clone();
+    call(json!({"op": "cancelPlan", "plan": plan}));
+    let daily = json!({"op": "cleanupOutlook", "daily": true});
+    assert_eq!(call(daily)["objects"], 0);
+    assert_eq!(call(json!({"op": "cleanupOutlook"}))["objects"], 1);
+
+    // A month later what is in the trash goes by itself with the cleanup.
+    let id = ids(&call(json!({"op": "folder"})))[0].clone();
+    call(json!({"op": "trashItem", "id": id}));
+    let state = call(json!({"op": "sealState", "passphrase": "unlock"}))["state"].clone();
+    let at = |req: Value| -> Value {
+        let (t, _) = drive_web::call_with(&req.to_string(), &[], later);
+        serde_json::from_str::<Value>(&t).unwrap()
+    };
+    let r = at(json!({"op": "openVault", "state": state, "passphrase": "unlock"}));
+    assert!(r["error"].is_null(), "{r}");
+    let r = at(json!({"op": "cleanupOutlook"}));
+    assert_eq!(
+        (&r["ok"]["expired"], &r["ok"]["objects"]),
+        (&json!(1), &json!(2)),
+        "{r}"
+    );
+    let r = at(json!({"op": "planCleanup"}));
+    assert_eq!(r["ok"]["expired"], 1, "{r}");
+}

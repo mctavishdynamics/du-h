@@ -394,38 +394,6 @@ async fn halted(state: &AppState, vault: Id) -> Result<Option<String>> {
     }))
 }
 
-/// Which of the named objects of a vault are still stored, so that a device
-/// plans no deletion of what is gone.
-pub async fn stored_objects(
-    State(state): State<SharedState>,
-    Path(vault): Path<String>,
-    method: Method,
-    OriginalUri(uri): OriginalUri,
-    headers: HeaderMap,
-    body: BodyBytes,
-) -> Result<Json<wire::Objects>> {
-    let vault = parse_id(&vault)?;
-    crate::catalog::reader(&state, vault, &method, &uri, &headers, &body, caps::MANAGE).await?;
-    let req: wire::Objects = serde_json::from_slice(&body)
-        .map_err(|x| Problem::bad_request(format!("the body: {x}")))?;
-    let mut ask = Vec::with_capacity(req.objects.len());
-    for o in &req.objects {
-        ask.push(parse_id(o)?.0.to_vec());
-    }
-    let stored: Vec<Vec<u8>> = sqlx::query_scalar(
-        "SELECT DISTINCT c.object_id FROM receipts c \
-         JOIN upload_sessions s ON s.session_id = c.session_id \
-         WHERE s.vault_id = $1 AND c.object_id = ANY($2) AND c.deleted_at IS NULL",
-    )
-    .bind(vault.0.as_slice())
-    .bind(&ask)
-    .fetch_all(&state.db)
-    .await?;
-    Ok(Json(wire::Objects {
-        objects: stored.iter().map(hex::encode).collect(),
-    }))
-}
-
 pub async fn list_plans(
     State(state): State<SharedState>,
     Path(vault): Path<String>,

@@ -204,6 +204,24 @@ fn a_taken_name_is_a_choice_and_versions_come_back() {
         (&json!("a.txt"), &json!("/"))
     );
 
+    // All of the trash goes in one revision, and only after a yes.
+    desk.ok(&["trash", "/a (2).txt"]);
+    let why = desk.refused(&["empty-trash"]);
+    assert!(why.contains("2 items") && why.contains("--yes"), "{why}");
+    let trashed = |desk: &Desk| {
+        let r = desk.ok(&["trash-list"]);
+        r["items"].as_array().unwrap().len()
+    };
+    assert_eq!(trashed(&desk), 2);
+    let head = desk.ok(&["status"])["head"].as_u64().unwrap();
+    let r = desk.ok(&["empty-trash", "--yes"]);
+    assert_eq!(
+        (&r["purged"], &r["revision"]),
+        (&json!(2), &json!(head + 1))
+    );
+    assert_eq!(trashed(&desk), 0);
+    assert_eq!(desk.ok(&["empty-trash", "--yes"])["purged"], 0);
+
     // A name that comes while the file is on its way is a new question.
     desk.ok(&["limit", "--upload", "1500k"]);
     let big = desk.file("late.bin", &sample(4 << 20, "late"));
@@ -460,4 +478,53 @@ fn a_device_is_named_before_it_gets_or_loses_rights() {
         .contains("lapdog"));
     desk.ok(&["revoke", "laptop", "--yes"]);
     assert_eq!(state("laptop"), "revoked");
+}
+
+#[test]
+fn the_window_gets_every_view_that_the_browser_has() {
+    let Some(w) = world() else { return };
+    let desk = Desk::new(&w);
+    let view = |op: &str, params: Value| {
+        desk.call(json!({"op": "view", "view": op, "params": params}))
+            .unwrap()
+    };
+    let root = desk.session(&w).state.root().hex();
+    let made = view(
+        "newFolders",
+        json!({"id": root, "paths": [["One"], ["One", "In"], ["Two"]]}),
+    );
+    let folder = |i: usize| made["folders"][i]["id"].as_str().unwrap().to_string();
+    for (name, to) in [("a.txt", "/One"), ("a.txt", "/Two"), ("b.txt", "/Two")] {
+        desk.ok(&["upload", &desk.file(name, b"12345"), to, "--wait"]);
+    }
+    let recent = view("recent", json!({}));
+    assert_eq!(recent["entries"].as_array().unwrap().len(), 3);
+    let a = recent["entries"][1].clone();
+    assert_eq!(a["path"], "/Two/a.txt");
+    let found = view("search", json!({"query": "txt", "under": folder(2)}));
+    assert_eq!(found["total"], 2, "{found}");
+    let ids = json!([a["id"]]);
+    view(
+        "moveItem",
+        json!({"ids": ids, "folder": folder(0), "keepBoth": ids}),
+    );
+    let plan = view("treePlan", json!({"ids": [folder(0)]}));
+    let paths: Vec<&str> = plan["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["path"].as_str().unwrap())
+        .collect();
+    assert_eq!(paths, ["One", "One/In", "One/a (2).txt", "One/a.txt"]);
+    view("trashItem", json!({"ids": ids}));
+    desk.ok(&["rename", "/One/a.txt", "a (2).txt"]);
+    view("untrashItem", json!({"ids": ids, "keepBoth": true}));
+    assert_eq!(names(&desk, "/One").len(), 3);
+    let trash = view("trashList", json!({}));
+    assert_eq!(
+        (&trash["size"], trash["items"].as_array().unwrap().len()),
+        (&json!(0), 0)
+    );
+    view("trashItem", json!({"ids": [folder(0)]}));
+    assert!(view("trashList", json!({}))["items"][0]["size"].as_u64() > Some(10));
 }

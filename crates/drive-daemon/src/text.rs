@@ -169,8 +169,8 @@ pub fn answer(op: &str, v: &Value) -> String {
                 },
             );
             let shown = v["results"].as_array().map_or(0, Vec::len) as u64;
-            if v["found"].as_u64().is_some_and(|f| f > shown) {
-                t += &format!("{shown} of {} are shown.\n", v["found"]);
+            if v["total"].as_u64().is_some_and(|f| f > shown) {
+                t += &format!("{shown} of {} are shown.\n", v["total"]);
             }
             t
         }
@@ -281,11 +281,12 @@ pub fn answer(op: &str, v: &Value) -> String {
         "trash-list" => list(
             &v["items"],
             "The trash is empty.",
-            &["KIND", "IN TRASH SINCE", "DAYS LEFT", "PATH"],
+            &["KIND", "SIZE", "IN TRASH SINCE", "DAYS LEFT", "PATH"],
             |x| {
                 let from = clean(x["from"].as_str().unwrap_or(""));
                 vec![
                     cell(&x["kind"]),
+                    bytes(&x["size"]),
                     when(&x["at"]),
                     cell(&x["daysLeft"]),
                     format!("{}/{}", from.trim_end_matches('/'), cell(&x["name"])),
@@ -307,7 +308,7 @@ pub fn answer(op: &str, v: &Value) -> String {
                 },
             );
             t += &format!(
-                "Purged already and still stored: {} in {} objects.\n\
+                "This gives back {} of storage in {} objects.\n\
                  Nothing was changed. With --yes the listed items lose their history for good.\n",
                 bytes(&v["bytes"]),
                 cell(&v["objects"])
@@ -451,7 +452,7 @@ mod tests {
             answer("ls", &json!({"entries": []})),
             "The folder is empty.\n"
         );
-        let found = json!({"found": 9, "results": [
+        let found = json!({"total": 9, "results": [
             {"path": format!("/{BAD}"), "kind": "file", "trashed": true}]});
         assert_eq!(
             answer("search", &found),
@@ -514,7 +515,9 @@ mod tests {
         let plan = json!({"preview": true, "objects": 2, "bytes": 3000, "expiring": [
             {"kind": "file", "bytes": 5, "at": 0, "path": BAD}]});
         let t = answer("gc-plan", &plan);
-        assert!(t.contains(SAFE) && t.contains("3.0 kB in 2 objects") && t.contains("--yes"));
+        assert!(
+            t.contains(SAFE) && t.contains("3.0 kB of storage in 2 objects") && t.contains("--yes")
+        );
         let plans = json!({"plans": [], "halted": BAD});
         assert_eq!(
             answer("gc-list", &plans),

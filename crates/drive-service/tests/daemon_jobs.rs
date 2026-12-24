@@ -245,6 +245,14 @@ fn a_black_preview_is_made_again_on_white() {
             .publish_sidecars(s.state.vault(), vec![record])
             .unwrap();
     }
+    // A job of the recipe of before that nobody took.
+    let mut s = s;
+    add_file(&mut s, "waits.png", &fs::read(&clear).unwrap());
+    let id = s.resolve("/waits.png").unwrap();
+    let v = s.catalog.nodes[&id].current_version().unwrap();
+    device_store(&w, &s)
+        .request_derivatives(&s, v, old)
+        .unwrap();
     // The old one shows until there is a new one.
     let (r, shown) = thumbnail(&desk, "/clear.png", |_| true);
     assert_eq!(corners(&shown), ["000"; 4], "{r}");
@@ -261,9 +269,12 @@ fn a_black_preview_is_made_again_on_white() {
         assert!(Instant::now() < end, "it stays black");
         std::thread::sleep(Duration::from_millis(300));
     }
+    // The job of before is done, with the recipe of now.
+    let (_, shown) = thumbnail(&desk, "/waits.png", |_| true);
+    assert_eq!(corners(&shown), ["100", "111", "100", "111"]);
     // An old one of a JPEG file is as good as a new one.
     let r = desk.ok(&["make-previews"]);
-    assert_eq!((&r["pictures"], &r["ready"]), (&json!(2), &json!(2)), "{r}");
+    assert_eq!((&r["pictures"], &r["ready"]), (&json!(3), &json!(3)), "{r}");
     assert_eq!(r["asked"], 0, "{r}");
 }
 

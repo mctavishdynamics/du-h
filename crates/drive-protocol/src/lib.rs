@@ -508,14 +508,6 @@ pub mod plan;
 
 // -- deletion plans --------------------------------------------------------------
 
-/// Objects of a vault: the ones to ask about, or those of them that are
-/// stored.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Objects {
-    pub objects: Vec<String>,
-}
-
 /// A signed deletion plan in transport: the encoded plan and the owner
 /// device's signature over it.
 #[derive(Clone, Debug, Serialize, Deserialize)]

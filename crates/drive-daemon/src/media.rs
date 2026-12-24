@@ -23,8 +23,8 @@ use drive_archive::crypto::Identity;
 use drive_archive::model::{caps, Manifest, ManifestSecret, SidecarContent};
 use drive_archive::{Digest, Id};
 use drive_client::media::{
-    proxy_for, recipe, recipe_for, role_pixels, still_good, ProxyIndex, Recipe, IMAGE_PREVIEWS,
-    PIECE_BYTES, PROXY, PROXY_PIECE, VIDEO_PROXY,
+    outdated as badly_made, proxy_for, recipe, recipe_for, role_pixels, ProxyIndex, Recipe,
+    IMAGE_PREVIEWS, PIECE_BYTES, PROXY, PROXY_PIECE, VIDEO_PROXY,
 };
 use drive_client::{Session, SourceHasher};
 use drive_protocol::job::JobDetails;
@@ -636,7 +636,7 @@ impl Daemon {
                     continue;
                 };
                 for r in [recipe_for(&n.name, ""), proxy_for(&n.name, "")] {
-                    if let Some(r) = r.filter(|r| !outdated || r.oldest < r.version) {
+                    if let Some(r) = r.filter(|r| !outdated || r.shown_from < r.version) {
                         wanted.push((n.name.clone(), v.clone(), r));
                     }
                 }
@@ -652,11 +652,9 @@ impl Daemon {
                         .sidecars(s.state.vault(), v.version_id, Some("thumbnail"))
                         .map_err(|e| e.message)?;
                     let best = s.best_sidecar(&records, v, "thumbnail");
-                    Ok(best.map(|(o, _)| o.sidecar.recipe_version))
+                    Ok(best.map(|(o, _)| !badly_made(name, &o.sidecar)))
                 })?;
-                if have.is_some_and(|made| still_good(name, *r, made))
-                    || (outdated && have.is_none())
-                {
+                if have == Some(true) || (outdated && have.is_none()) {
                     done += 1;
                     continue;
                 }
@@ -865,7 +863,9 @@ impl Daemon {
                             continue;
                         }
                     };
-                    let Some(r) = recipe(&spec.recipe).filter(|r| r.version == spec.recipe_version)
+                    // One of an earlier version is done with the present recipe.
+                    let Some(r) = recipe(&spec.recipe)
+                        .filter(|r| (r.shown_from..=r.version).contains(&spec.recipe_version))
                     else {
                         skip("unknown recipe");
                         continue;

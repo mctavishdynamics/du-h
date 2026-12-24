@@ -15,6 +15,8 @@ export anchor VersionHistory extends Surface:
             says that history is kept.
         - Download a version to a chosen destination. The file of an earlier
             version has the revision in its name.
+        - Delete one old version for good, on an owner device, with the size that
+            it frees and the words of a purge. The current version cannot go.
     states:
         empty: Only the current version exists.
         partial: Older versions purged show as deleted for good.
