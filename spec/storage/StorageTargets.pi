@@ -83,7 +83,9 @@ export anchor StorageTargets:
             verified copies at the others as before, or as many as the operator
             asks for, when every active target has all records, and when each
             target that stays was read back in whole after that and the check
-            found no loss. Until then the owner sees what it waits for.
+            found no loss. Until then the owner sees what it waits for. Before
+            that no stored object anywhere may wait for a copy, because a stop
+            can leave a copy at the target that the service did not note.
         - A retired target is not asked for anything any more. One that is
             retired before its drain is complete is drained first.
         - The first target is always active. Another one is written first before

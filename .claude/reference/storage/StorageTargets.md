@@ -42,7 +42,7 @@ deletionCredentials: Optional, for S3. Separate credentials that the service use
 - An active target takes new objects and records.
 - A read-only target keeps what it has, counts as a copy of it and gets nothing new. The service still deletes there what a signed plan deletes.
 - A draining target is to go. Its copies do not count any more, so what it has gets its copies at the others, and it gives up nothing before that.
-- A drain is complete when each object of the target has as many verified copies at the others as before, or as many as the operator asks for, when every active target has all records, and when each target that stays was read back in whole after that and the check found no loss. Until then the owner sees what it waits for.
+- A drain is complete when each object of the target has as many verified copies at the others as before, or as many as the operator asks for, when every active target has all records, and when each target that stays was read back in whole after that and the check found no loss. Until then the owner sees what it waits for. Before that no stored object anywhere may wait for a copy, because a stop can leave a copy at the target that the service did not note.
 - A retired target is not asked for anything any more. One that is retired before its drain is complete is drained first.
 - The first target is always active. Another one is written first before the former one is drained.
 - The service deletes nothing at a target because it goes. The operator erases it.

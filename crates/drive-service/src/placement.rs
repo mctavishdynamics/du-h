@@ -267,6 +267,23 @@ async fn held_only(state: &AppState, at: usize) -> Res<i64> {
     .map_err(e)
 }
 
+/// Stored objects with fewer copies than they should have at the targets that
+/// stay, wherever the others are. A copy that was written and not noted, as
+/// after a stop, shows only here.
+async fn short_of_copies(state: &AppState) -> Res<i64> {
+    sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT count(*) FROM receipts c JOIN upload_sessions s ON s.session_id = c.session_id \
+         WHERE c.deleted_at IS NULL AND s.state = 'committed' \
+           AND (SELECT count(*) FROM replicas r WHERE r.key = {} AND r.target_id = ANY($1)) < {}",
+        key_sql(),
+        state.copies()
+    )))
+    .bind(counting(state))
+    .fetch_one(&state.db)
+    .await
+    .map_err(e)
+}
+
 fn counting(state: &AppState) -> Vec<String> {
     let all = state.targets.iter().enumerate();
     all.filter(|(at, _)| state.counts(*at))
@@ -379,9 +396,17 @@ pub(crate) async fn drain(state: &AppState, pace: &mut Pace) -> Res<()> {
         let ready = format!("drain-ready:{id}");
         let left = held_only(state, at).await?;
         let known = fact(state, &format!("drained:{id}")).await?.is_some();
+        // Once everything was elsewhere, new files are no matter of this one.
+        let short = if known {
+            0
+        } else {
+            short_of_copies(state).await?
+        };
         let why = if left > 0 {
             unnote(state, &ready).await?;
             holds_back(state, left).await?
+        } else if short > 0 {
+            holds_back(state, short).await?
         } else if known {
             // Nothing new comes to it.
             None
@@ -401,7 +426,12 @@ pub(crate) async fn drain(state: &AppState, pace: &mut Pace) -> Res<()> {
                 None => unread(state, &since).await?,
             }
         };
-        note(state, &format!("drain-left:{id}"), &left.to_string()).await?;
+        note(
+            state,
+            &format!("drain-left:{id}"),
+            &left.max(short).to_string(),
+        )
+        .await?;
         match why {
             Some(why) => {
                 unnote(state, &format!("drained:{id}")).await?;

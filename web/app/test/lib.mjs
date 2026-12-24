@@ -85,10 +85,12 @@ export const press = async (p, name) => {
 };
 /** A question that was answered covers the page until it has gone. */
 const uncovered = (p) => p.waitForFunction(() => !document.querySelector(".dialog") && getComputedStyle(document.body).pointerEvents !== "none");
-/** A place in the sidebar, whatever its count says. */
+/** A place in the sidebar, whatever its count says. The pointer goes there
+ * before it clicks, as a hand does: from then on the entries hold still. */
 export const go = async (p, name) => {
   await uncovered(p);
   const h = await p.waitForSelector(`::-p-xpath(//nav[@aria-label="Vault"]//button[starts-with(@aria-label, ${JSON.stringify(name)}) or normalize-space()=${JSON.stringify(name)}])`, { visible: true });
+  await h.hover();
   await h.click();
 };
 export const see = (p, text) => p.waitForFunction((t) => document.body.innerText.includes(t), {}, text);

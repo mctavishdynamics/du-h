@@ -140,6 +140,61 @@ fn a_storage_goes_only_after_the_others_have_everything() {
     assert_eq!(query(&w, rows), "0");
 }
 
+/// A stop between a copy and its note: the service does not know of the copy.
+/// The file has one copy that counts, so the storage may not go yet.
+#[test]
+fn a_storage_does_not_go_while_a_file_waits_for_its_copy() {
+    let dir = tempfile::tempdir().unwrap();
+    let (second, third) = (dir.path().join("second"), dir.path().join("third"));
+    let more = [local("second", &second), local("third", &third)].concat();
+    let spread = "[placement]\nspread = true\ncopies = 2\n";
+    let Some(mut w) = World::with_targets(&(more + spread)) else {
+        skip("DRIVE_TEST_DATABASE_URL is not set");
+        return;
+    };
+    let (mut s, _, vault) = new_vault(&w);
+    add_file(&mut s, "a.bin", &sample(400_000, "not noted"));
+    let notes = format!(
+        "FROM replicas WHERE target_id = 'second' AND key LIKE '{}%'",
+        layout::OBJECTS_PREFIX
+    );
+    let noted = format!("SELECT count(*)::text {notes}");
+    until("both copies and their notes", || {
+        let all = objects(&w.target, vault).len();
+        all > 0 && query(&w, &noted) == all.to_string()
+    });
+    let held = objects(&second, vault).len() as u64;
+    let folder = third.join(layout::OBJECTS_PREFIX);
+    fs::create_dir_all(&folder).unwrap();
+    let writable = |mode| {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&folder, fs::Permissions::from_mode(mode)).unwrap();
+    };
+    writable(0o555);
+    w.service.stop();
+    w.sql(&format!("DELETE {notes}"));
+    state(&mut w, "second", "retired");
+    w.service.restart("");
+    s.reload().unwrap();
+    let d = until_ok("the look at the drain", || {
+        let d = of(&w, &s, "second").drain.unwrap();
+        match d.left_objects {
+            Some(_) => Ok(d),
+            None => Err("no look yet"),
+        }
+    });
+    assert!(!d.done && d.left_objects == Some(held), "{d:?}");
+    // More looks change nothing while the third takes no copy.
+    w.service.rounds("replicate", 2);
+    let d = of(&w, &s, "second").drain.unwrap();
+    assert!(!d.done && d.why.unwrap().contains("too few copies"));
+    writable(0o755);
+    until("the second is no longer needed", || {
+        of(&w, &s, "second").drain.unwrap().done
+    });
+    assert_eq!(objects(&third, vault).len() as u64, held);
+}
+
 #[test]
 fn fewer_copies_than_before_need_a_word_of_the_operator() {
     let dir = tempfile::tempdir().unwrap();
