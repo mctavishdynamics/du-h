@@ -298,3 +298,48 @@ fn a_lock_ends_the_work_on_previews() {
     desk.unlock();
     thumbnail(&desk, "/big.png", |_| true);
 }
+
+/// A lock stops transfers in both directions, moves nothing more while it
+/// lasts, and the unlock lets them go on to their end.
+#[test]
+fn transfers_wait_for_the_unlock() {
+    let Some(w) = world() else { return };
+    let desk = Desk::new(&w);
+    let first = sample(4 << 20, "MARKER-lock-down");
+    let second = sample(4 << 20, "MARKER-lock-up");
+    desk.ok(&["upload", &desk.file("first.bin", &first), "/", "--wait"]);
+    desk.ok(&["limit", "--download", "400K", "--upload", "400K"]);
+    let to = desk.folder("to");
+    let down = desk.ok(&["download", "/first.bin", &to])["job"]
+        .as_i64()
+        .unwrap();
+    let up = desk.ok(&["upload", &desk.file("second.bin", &second), "/"])["job"]
+        .as_i64()
+        .unwrap();
+    let end = Instant::now() + Duration::from_secs(30);
+    while desk.entries("to").is_empty() {
+        assert!(Instant::now() < end, "the download never began");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    desk.ok(&["lock"]);
+    for job in [down, up] {
+        desk.wait(job, "locked");
+    }
+    let moved = || {
+        let size = |f: &String| fs::metadata(desk.dir.join("to").join(f)).unwrap().len();
+        desk.entries("to").iter().map(size).sum::<u64>()
+    };
+    std::thread::sleep(Duration::from_secs(1));
+    let before = moved();
+    std::thread::sleep(Duration::from_secs(2));
+    assert_eq!(moved(), before, "a locked device moves no content");
+    for job in [down, up] {
+        assert_eq!(desk.job(job)["state"], "locked");
+    }
+    desk.unlock();
+    desk.ok(&["limit", "--download", "none", "--upload", "none"]);
+    for job in [down, up] {
+        desk.wait(job, "complete");
+    }
+    assert_eq!(fs::read(desk.dir.join("to/first.bin")).unwrap(), first);
+}

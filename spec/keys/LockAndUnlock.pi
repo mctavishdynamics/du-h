@@ -71,10 +71,9 @@ export anchor LockAndUnlock:
         - Work that needs plaintext or keys pauses in the locked transfer state
             and resumes after unlock. Ciphertext-only work, such as receipt
             queries, continues.
-        - With background transfers enabled explicitly, the desktop daemon keeps
-            a limited unlock: the version keys and source access of transfers
-            already queued. It cannot browse, decrypt names for display, sign
-            grants or start new transfers while locked.
+        - No key stays for a transfer: a locked device moves no content. Where
+            the person locks, the client says how many transfers will wait until
+            the unlock.
     distinctions:
         lock: Keys leave memory; the device stays enrolled and signed in.
         signOut: The account session ends; keys stay protected on the device.
