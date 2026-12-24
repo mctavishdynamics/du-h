@@ -207,9 +207,17 @@ fn an_upload_follows_its_folder_and_can_be_canceled_without_one() {
         j["reason"]
             .as_str()
             .unwrap()
-            .contains("missing destination"),
+            .contains("missing destination: /Two is gone"),
         "{j}"
     );
+    // The name is not in the clear on the disk, nor said while locked.
+    desk.ok(&["lock"]);
+    assert_eq!(desk.job(job)["reason"], "missing destination");
+    for f in ["journal.sqlite", "journal.sqlite-wal"] {
+        let raw = fs::read(desk.d.home.join("state").join(f)).unwrap_or_default();
+        assert!(!raw.windows(4).any(|w| w == b"/Two"), "{f}");
+    }
+    desk.unlock();
     desk.ok(&["cancel", &job.to_string()]);
     desk.wait(job, "canceled");
     // The other one goes on when its folder is back.
@@ -514,7 +522,7 @@ fn versions_come_back_are_opened_and_are_checked() {
     assert_eq!(fs::read(old).unwrap(), b"the first");
     assert!(desk
         .refused(&["download", "/a.txt", &to, "--version", "999"])
-        .contains("no such version"));
+        .contains("no version of revision 999"));
 
     // A copy for a program: private, and gone after a lock and a restart.
     let open = || {

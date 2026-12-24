@@ -127,6 +127,10 @@ pub fn role_pixels(role: &str) -> u32 {
     }
 }
 
+/// The RAW files of cameras. Their previews come from the picture that the
+/// camera put inside, never from the data of the sensor.
+pub const RAW: &[&str] = &["cr2", "cr3", "nef", "arw", "dng", "raf", "orf", "rw2"];
+
 /// The recipe for a file, from its name and content type hint. Unknown
 /// media gets none: the original stays downloadable.
 pub fn recipe_for(name: &[u8], content_type: &str) -> Option<Recipe> {
@@ -135,7 +139,8 @@ pub fn recipe_for(name: &[u8], content_type: &str) -> Option<Recipe> {
     let image = matches!(
         ext,
         "jpg" | "jpeg" | "png" | "webp" | "gif" | "bmp" | "tif" | "tiff" | "heic" | "heif" | "avif"
-    ) || content_type.starts_with("image/");
+    ) || RAW.contains(&ext)
+        || content_type.starts_with("image/");
     let video = matches!(ext, "mp4" | "m4v" | "mov" | "mkv" | "webm" | "avi")
         || content_type.starts_with("video/");
     if image {

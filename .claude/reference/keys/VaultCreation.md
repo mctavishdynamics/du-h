@@ -11,6 +11,7 @@ How the first client creates a vault locally and proves that it can be recovered
 - The client generates the vault identifier and the keys of [KeyRoles](./KeyRoles.md#key-roles): the owner signing key, its own device identity, the recovery recipient, the first scope access key and catalog key.
 - It signs the first catalog revision, which records the trust anchor, the recovery recipient, the first owner device grant and the storage roots, and writes the [BootstrapRecord](../archive/BootstrapRecord.md#bootstrap-record) to every recovery root through the service.
 - It produces the [RecoveryKit](./RecoveryKit.md#recovery-kit) and asks the owner to export it.
+- The desktop and its command line offer to protect the kit with a passphrase. Without one they say that whoever has the file can read every file.
 - It asks the owner to reopen the exported copy from where it was saved and checks it.
 - It uploads a small probe version into a reserved system area of the vault, then runs the code of the [RecoveryReader](../recovery/RecoveryReader.md#recovery-reader) against the recovery root with only the reopened kit and archive read access, and compares the restored bytes. The desktop runs the bundled reader as a separate process; a browser runs the same reader core built to WebAssembly.
 - Only then does it mark recovery ready.

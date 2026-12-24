@@ -180,7 +180,7 @@ fn a_folder_that_does_not_fit_is_refused_as_a_whole() {
     let jobs = || desk.ok(&["jobs"])["jobs"].as_array().unwrap().len();
     let before = jobs();
     let why = desk.refused(&["download", "/Big", &to]);
-    assert!(why.contains("600000") && why.contains("500000"), "{why}");
+    assert!(why.contains("600 kB") && why.contains("500 kB"), "{why}");
     assert_eq!((jobs(), desk.entries("to").len()), (before, 0));
     let r = desk.ok(&["purge", "/Big/b", "--live", "--yes"]);
     assert_eq!(desk.ok(&["download", "/Big", &to])["bytes"], 300_000, "{r}");

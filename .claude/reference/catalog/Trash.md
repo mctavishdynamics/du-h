@@ -12,4 +12,5 @@ Deletion moves nodes to trash first. Trash keeps the node, its versions and its 
 - The days count from the latest creation time in the chain up to and including the revision that moved the item to trash. The service refuses a revision whose creation time differs from its own clock by more than the skew that a signed request may have.
 - The daily cleanup by itself never purges an item that this device has not seen in the trash at least a day before. The device keeps the verified head of an earlier day for this.
 - A purge needs explicit confirmation that says it removes the version history, that independent backups keep their copies until their own retention ends, and that copies already held by others cannot be erased.
+- The current version of a file is not purged by itself: another version becomes the current one first, or the whole file goes. A file that has no current version from an earlier time is named as left out when its folder is downloaded.
 - The trash view distinguishes removed from the live tree, expired from managed history and retained on an independent backup.

@@ -89,6 +89,72 @@ fn a_failed_job_runs_again_when_it_is_asked_for_later() {
 }
 
 #[test]
+fn a_job_that_ends_its_worker_is_given_up() {
+    let Some(w) = World::new() else {
+        skip("DRIVE_TEST_DATABASE_URL is not set");
+        return;
+    };
+    let (mut s, _kit, vault) = new_vault(&w);
+    let dev = device_store(&w, &s);
+    add_file(&mut s, "bad.jpg", b"a bad photo");
+    add_file(&mut s, "good.jpg", b"a good photo");
+    let v = version_of(&s, "/bad.jpg");
+    let bad = dev.request_derivatives(&s, &v, IMAGE_PREVIEWS).unwrap();
+    let good = version_of(&s, "/good.jpg");
+    let good = dev.request_derivatives(&s, &good, IMAGE_PREVIEWS).unwrap();
+    let offered = || {
+        let list = dev.job_offers(vault, None).unwrap();
+        list.into_iter().map(|j| j.job_id).collect::<Vec<_>>()
+    };
+    for left in [2, 1, 0] {
+        assert_eq!(offered().len(), 2, "{left} attempts left");
+        dev.claim_lease(&bad.job_id).unwrap().unwrap();
+        // The worker is killed: nobody renews the lease or reports.
+        w.sql("UPDATE jobs SET lease_until = now() - interval '1 second' WHERE state = 'leased'");
+    }
+    assert!(dev.claim_lease(&bad.job_id).unwrap().is_none());
+    assert_eq!(offered(), [good.job_id]);
+    let again = dev.request_derivatives(&s, &v, IMAGE_PREVIEWS).unwrap();
+    assert_eq!((again.state.as_str(), again.attempts), ("failed", 3));
+}
+
+#[test]
+fn many_previews_of_one_version_make_a_bounded_answer() {
+    let Some(w) = World::new() else {
+        skip("DRIVE_TEST_DATABASE_URL is not set");
+        return;
+    };
+    let (mut s, _kit, vault) = new_vault(&w);
+    let dev = device_store(&w, &s);
+    add_file(&mut s, "photo.jpg", b"a photo");
+    let v = version_of(&s, "/photo.jpg");
+    let make = |role: &str, n: usize| {
+        let content = SidecarContent {
+            content_type: "image/jpeg".into(),
+            width: 1,
+            height: 1,
+            payload: sample(1 << 20, &format!("{role}{n}")),
+        };
+        let key = media_job(&v, IMAGE_PREVIEWS).key();
+        s.seal_sidecar(&v, IMAGE_PREVIEWS, role, key, &content)
+    };
+    // The one of a role that has few is older than all the others.
+    let few = make("preview", 0);
+    dev.publish_sidecars(vault, vec![few.clone()]).unwrap();
+    let mut last = Vec::new();
+    for n in 0..99 {
+        last = make("thumbnail", n);
+        dev.publish_sidecars(vault, vec![last.clone()]).unwrap();
+    }
+    let got = dev.sidecars(vault, v.version_id, None).unwrap();
+    assert_eq!(got[..2], [last.clone(), few.clone()]);
+    let text: usize = got.iter().map(|r| r.len().div_ceil(3) * 4 + 20).sum();
+    assert!(got.len() > 30 && text < 64 << 20, "{} of them", got.len());
+    let one = dev.sidecars(vault, v.version_id, Some("preview")).unwrap();
+    assert_eq!(one, [few]);
+}
+
+#[test]
 fn previews_are_stored_once_and_count_in_the_quota() {
     let Some(w) = World::configured("", "quota_bytes = 400000\n") else {
         skip("DRIVE_TEST_DATABASE_URL is not set");

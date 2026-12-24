@@ -9,6 +9,7 @@ The encrypted placeholders, thumbnails and large previews that make folders of i
 - Transparent parts of an image are white in its previews. The first version of the recipe made them black; such a preview still shows, and a client that may derive makes it again when it is looked at.
 - Each image gets a compact placeholder, a grid thumbnail and a large preview at the sizes of [MediaDefaults](./MediaDefaults.md#media-defaults), as [MediaSidecar](../archive/MediaSidecar.md#media-sidecar) records.
 - The uploading client makes them when it can. Native clients use FFmpeg in its sandbox, turn the picture as it is meant to be seen, and read the photos of phones in HEIC and AVIF, also those stored in tiles. Browsers use their image decoders where supported and otherwise ask another device.
+- The preview of a camera RAW file, such as CR2, CR3, NEF, ARW, DNG, RAF, ORF or RW2, is the largest JPEG that the camera put inside, turned as the camera noted. The data of the sensor is never decoded. A file without such a picture says that it has no preview.
 - A desktop looks once for the previews that the first version made wrong and makes them again. A job of an earlier version of a recipe that still waits is done with the present one.
 - The previews of an upload are due from the moment that it is complete. A stop, a lock or an absent service does not lose them. After five failed tries the client gives up, and a person can ask for them.
 - On request a desktop makes the missing previews of all pictures and videos in a folder.
