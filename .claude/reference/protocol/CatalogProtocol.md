@@ -11,6 +11,10 @@ createVault:
   needs: Operation identifier, the signed bootstrap record and the signed first revision, from [VaultCreation](../keys/VaultCreation.md#vault-creation).
   returns: The vault with revision 1 accepted, or the existing result for a repeat. The bootstrap goes to every recovery root through the export of revision 1.
   errors: vaultExists, signatureInvalid, bindingMismatch.
+getStorage:
+  does: Tells the account where the storage targets are, before a vault exists, because the first revision and the kit name them.
+  returns: For each target its kind and one line of text: a folder on the server, or the bucket and prefix with endpoint and region. Never a credential.
+  errors: accountDenied, for an account that may not create vaults.
 getHead:
   returns: The latest visible revision number and digest, and any accepted revision still being exported.
 getRevisions:
