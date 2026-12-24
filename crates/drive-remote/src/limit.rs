@@ -4,7 +4,8 @@
 
 use drive_archive::catalog::{Node, NodeKind, VersionEntry};
 use drive_archive::model::{caps, OpKind, Operation, FLAG_SYSTEM};
-use drive_archive::{ArchiveError, ErrorKind, Id};
+use drive_archive::{ArchiveError, Digest, ErrorKind, Id};
+use drive_client::media::RECIPES;
 use drive_client::view::{commit_all, has_caps, times, trash_times, TRASH_DAYS};
 use drive_client::{Result, Session, StagedVersion};
 use serde_json::{json, Value};
@@ -429,14 +430,23 @@ pub fn look(s: &Session, op: &str, req: &Value) -> Result<Option<Value>> {
     Ok(Some(outlook(s, &limit)))
 }
 
+/// The purged versions that one request names, within the bound of its body.
+const DROPPED: usize = 10_000;
+
 impl RemoteStore {
-    /// Takes the previews of purged versions away at the service.
-    pub(crate) fn drop_purged(&self, s: &Session) -> Result<()> {
+    /// Takes the previews of purged versions away at the service, with the
+    /// jobs that still wait to make some.
+    pub fn drop_purged(&self, s: &Session) -> Result<()> {
         let nodes = s.catalog.nodes.values();
         let all = nodes.flat_map(|n| &n.versions).filter(|v| v.purged);
-        let purged: Vec<Id> = all.map(|v| v.version_id).collect();
-        if !purged.is_empty() {
-            self.drop_derivatives(s.state.vault(), &purged)?;
+        let purged: Vec<&VersionEntry> = all.collect();
+        for some in purged.chunks(DROPPED) {
+            let ids: Vec<Id> = some.iter().map(|v| v.version_id).collect();
+            let jobs: Vec<Digest> = some
+                .iter()
+                .flat_map(|v| RECIPES.iter().map(|r| crate::media_job(v, *r).key()))
+                .collect();
+            self.drop_media(s.state.vault(), &ids, &jobs)?;
         }
         Ok(())
     }
