@@ -1237,6 +1237,14 @@ impl Drop for S3Server {
 /// The address of a proxy before the server at `to`, and how many requests
 /// went through it.
 pub fn counting_proxy(to: &str) -> (String, Arc<std::sync::atomic::AtomicUsize>) {
+    counting(to, &[" HTTP/1.1\r\n"])
+}
+
+/// The same for the requests that hold one of `marks` in their first line.
+pub fn counting(
+    to: &str,
+    marks: &'static [&'static str],
+) -> (String, Arc<std::sync::atomic::AtomicUsize>) {
     use std::io::{Read, Write};
     use std::net::{Shutdown, TcpStream};
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -1261,7 +1269,10 @@ pub fn counting_proxy(to: &str) -> (String, Arc<std::sync::atomic::AtomicUsize>)
             std::thread::spawn(move || {
                 let mut buf = vec![0u8; 1 << 20];
                 while let Ok(n @ 1..) = client.read(&mut buf) {
-                    let starts = buf[..n].windows(11).filter(|w| *w == b" HTTP/1.1\r\n");
+                    let starts = marks.iter().flat_map(|m| {
+                        let all = buf[..n].windows(m.len());
+                        all.filter(|w| *w == m.as_bytes())
+                    });
                     counted.fetch_add(starts.count(), Ordering::SeqCst);
                     if server.write_all(&buf[..n]).is_err() {
                         break;

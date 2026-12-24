@@ -109,7 +109,7 @@ pub fn frame(
         Kind::Quiet => (gpui::transparent_black(), gpui::transparent_black(), t.text),
     };
     let id = id.into();
-    map::spot(div().id(id.clone()), id, label.clone())
+    map::spot_if(div().id(id.clone()), id, label.clone(), enabled)
         .role(Role::Button)
         .aria_label(label)
         .flex()
