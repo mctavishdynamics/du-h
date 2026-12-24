@@ -28,6 +28,7 @@ mod requests;
 mod routing;
 mod trail;
 // The surfaces.
+mod account;
 mod browse;
 mod daemon;
 mod decide;
@@ -53,6 +54,8 @@ mod storage;
 mod tests;
 #[cfg(test)]
 mod pages_test;
+#[cfg(test)]
+mod account_test;
 #[cfg(test)]
 mod shares_test;
 mod transfers;
@@ -253,6 +256,8 @@ pub struct Drive {
     devices: Vec<Value>,
     pairings: Vec<Value>,
     coverage: Value,
+    /// The account at the service, which is not the vault.
+    account: account::Account,
     access: Vec<Value>,
     /// The last check of all read paths as one archive.
     together: Value,
@@ -472,7 +477,11 @@ impl Drive {
             (&fields.end, |this, window, cx| this.enter(&this.fields.end.clone(), window, cx)),
             (&fields.confirm, |this, window, cx| this.enter(&this.fields.confirm.clone(), window, cx)),
             (&fields.limit, |this, window, cx| this.enter(&this.fields.limit.clone(), window, cx)),
-            (&fields.invite, |this, window, cx| this.enter(&this.fields.invite.clone(), window, cx)),
+            (&fields.invite, |this, window, cx| if this.dialogs.is_open() {
+                this.enter(&this.fields.invite.clone(), window, cx)
+            } else {
+                this.accept_account(cx)
+            }),
             (&fields.old_kit, |this, window, cx| this.old_enter(&this.fields.old_kit.clone(), window, cx)),
             (&fields.old_pass, |this, window, cx| this.old_enter(&this.fields.old_pass.clone(), window, cx)),
             (&fields.old_source, |this, window, cx| this.old_enter(&this.fields.old_source.clone(), window, cx)),
@@ -558,6 +567,7 @@ impl Drive {
             devices: Vec::new(),
             pairings: Vec::new(),
             coverage: Value::Null,
+            account: Default::default(),
             access: Vec::new(),
             together: Value::Null,
             plans: Value::Null,

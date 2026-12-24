@@ -141,6 +141,7 @@ impl Drive {
                     }
                     if this.view == View::Settings {
                         this.load_index(cx);
+                        this.load_export(cx);
                     }
                     if this.view == View::Files && this.list.found.is_none() && this.list.ready() && early >= Duration::from_secs(3) {
                         early = Duration::ZERO;
@@ -342,6 +343,7 @@ impl Drive {
         self.recovery = Value::Null;
         self.index = Value::Null;
         self.deployment = Default::default();
+        self.account = Default::default();
         self.held.clear();
         self.limit = Value::Null;
         self.old = Default::default();
@@ -479,6 +481,7 @@ impl Drive {
             }
             View::Storage => {
                 self.load_evidence(cx);
+                self.load_account(cx);
                 self.load_limit(cx);
                 self.read(Reading::Plans, json!({"op": "gc-list"}), cx, |this, r, _| {
                     this.was_read(View::Storage, &r);
@@ -489,6 +492,7 @@ impl Drive {
             View::Settings => {
                 self.load_recovery(cx);
                 self.load_deployment(cx);
+                self.load_account(cx);
                 self.load_limit(cx);
                 self.ask_service(cx);
             }

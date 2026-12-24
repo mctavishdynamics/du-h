@@ -27,6 +27,9 @@ pub enum Reading {
     Plans,
     Recovery,
     Deployment,
+    Account,
+    /// How far the data export is.
+    Export,
     Held,
     History,
     Refresh,

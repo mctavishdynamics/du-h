@@ -1221,7 +1221,7 @@ fn spread_storage_is_not_called_a_whole_vault(cx: &mut TestAppContext) {
     opened(&drive, cx);
     press("nav-storage", cx);
     until("the read paths", &drive, cx, |d| !d.together.is_null() && !d.coverage.is_null());
-    let says = drive.read_with(cx, |d, _| storage::copies(d.coverage["targets"].as_array().unwrap(), &d.coverage["placement"]));
+    let says = drive.read_with(cx, |d, _| storage::copies(d.coverage["targets"].as_array().unwrap(), &d.coverage["placement"], false));
     assert_eq!(says.1, "There is only one copy of each object");
     assert!(says.2.contains("every place that holds a part"));
     assert!(spot("together", cx).label.starts_with("All read paths together do not have everything"));
