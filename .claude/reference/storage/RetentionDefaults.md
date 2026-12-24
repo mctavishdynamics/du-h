@@ -14,7 +14,7 @@ starting default
 
 ## Retained Versions
 
-All versions are kept until the owner purges them or sets a per-folder limit.
+All versions are kept until the owner purges them or sets a limit for the vault, as [VersionLimit](./VersionLimit.md#version-limit) describes.
 
 ## Abandoned Staging Days
 

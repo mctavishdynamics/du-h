@@ -20,6 +20,7 @@ The local interface through which the desktop GUI and the CLI control the per-us
 - Give a job that waits for the person another folder or name. It goes on with the parts that are transferred already. For a taken name the client may ask for a new version, or to keep both, and the daemon then finds the free name.
 - Download one version, open a private copy of a file with its program, and check every byte of a file without keeping it. The outcome of the last check of each version is kept with its time.
 - An upload from a window names its folder by identifier, so that it goes to the folder that was on screen, wherever the person is by then. The command line names a path.
+- Start, check, pause, resume and cancel a [RecoveredImport](../recovery/RecoveredImport.md#recovered-import), also while this computer has no vault, and its state.
 - Subscribe to job and state events.
 - Device, recovery and settings actions that an owner device performs.
 

@@ -79,7 +79,9 @@
   "area": "web"
  },
  "F1-16": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "import.rs everything_of_another_drive_arrives_or_is_named: dry run, a folder without write permission, the daemon ends after the folders and before the jobs, another device deletes one file and changes one with the same size and time, compare names exactly those with status 1, a repeated import repairs it and compare --full ends with 0, both readers restore it. A real rclone mount was not tried",
+  "commit": "b0b7242",
   "area": "daemon"
  },
  "F1-17": {
@@ -164,7 +166,9 @@
   "area": "web"
  },
  "F1-33": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "maintenance.rs earlier_versions_go_by_the_rule_of_the_vault: default purges none, keep 3 takes 2 of 5 in one signed revision with the daemon killed during the commit, the daily run follows, both readers restore the rest; drive-remote tests/limit.rs: another device changes the rule or restores a version meanwhile, a contributor sets no rule, a flood or a false date takes nothing",
+  "commit": "5888f7a",
   "area": "daemon"
  },
  "F1-34": {
@@ -687,7 +691,9 @@
   "area": "keys"
  },
  "F4-15": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "import.rs a_lost_vault_comes_into_a_new_one_with_its_versions: 49 versions, the daemon ends after the record, in the middle of a version and right after a commit; another device adds a version, takes a name, moves and renames meanwhile; version lists, times and bytes are equal, no grant of the old vault, both readers restore. Also an_import_waits_for_the_new_vault_and_names_what_is_damaged (protected kit, lock, missing object) and an_import_from_a_bucket_stops_and_goes_on (S3, history fixture)",
+  "commit": "879da43",
   "area": "daemon"
  },
  "F4-16": {

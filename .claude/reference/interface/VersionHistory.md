@@ -14,7 +14,7 @@ Opened from a file's preview panel or context menu.
 
 ## Shows
 
-- Each [FileVersion](../catalog/FileVersion.md#file-version) with its size, the device that wrote it, its revision and time, and its evidence strip; restored versions name the version they came from.
+- Each [FileVersion](../catalog/FileVersion.md#file-version) with its size, the device that wrote it, its revision and time, and its evidence strip; restored versions name the version they came from. A version of a [RecoveredImport](../recovery/RecoveredImport.md#recovered-import) says that it is imported and shows its original time.
 
 ## Actions
 

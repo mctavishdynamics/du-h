@@ -11,8 +11,11 @@ The command-line client of the desktop daemon, which exposes the same operations
 - It uploads several files, and folders with all that they hold. The daemon walks a folder: it follows no link, makes the folders that are missing, keeps empty ones, names what it left out and why, and goes on after a restart in the middle.
 - A file whose name the folder has already becomes a new version, a second file or none only by the choice of the person. A script without a choice gets an error and nothing is queued. A name that comes into the folder later blocks the job.
 - On request it uploads only what is new or changed, which brings a folder in the vault up to date. A file with the size and modified time of the file in the vault is the same; when only the time differs, the content decides, which is compared here and not sent. What is on its way already is not queued again. It says how many files were left out, and it deletes nothing in the vault.
+- It imports what a local folder holds into a folder of the vault, says in a dry run what that would do, and compares the two after it, as [Migration](../operations/Migration.md#migration) describes. The comparison ends with status 1 when anything differs and 2 when it could not be made.
+- It starts and controls a [RecoveredImport](../recovery/RecoveredImport.md#recovered-import), and waits for it when asked, with a status of its own when something was left out.
 - It lists the versions of a file and the trash, and makes an earlier version the current one again.
 - It empties the trash in one revision, after it said how many items and how much space that is and the person confirmed.
+- It shows and sets the [VersionLimit](../storage/VersionLimit.md#version-limit): it lists what would go and asks, and a script confirms with an option.
 - It sets the limits for sending and receiving and the priority of a job.
 - It downloads a file or a folder with all that it holds.
 - Output can be human-readable or JSON lines. For people, lists are tables with sizes and times, and no name can move the cursor or turn text around: such characters are shown as their codes.
