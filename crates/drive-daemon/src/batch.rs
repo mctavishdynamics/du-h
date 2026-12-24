@@ -381,9 +381,9 @@ impl Daemon {
                 n => format!(" and {n} more"),
             };
             Err(format!(
-                "{COLLISION}{}{more} in {} already; choose a new version, to keep both, or to skip",
+                "{COLLISION}{}{more} {} in the vault already",
                 p.asked[0],
-                s.catalog.display_path(top)
+                if p.asked.len() > 1 { "are" } else { "is" }
             ))
         };
         let mut p = decide(&*self.last()?)?;

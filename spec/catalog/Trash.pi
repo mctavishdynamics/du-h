@@ -19,5 +19,9 @@ export anchor Trash:
             history, that independent backups keep their copies until their own
             retention ends, and that copies already held by others cannot be
             erased.
+        - The current version of a file is not purged by itself: another version
+            becomes the current one first, or the whole file goes. A file that
+            has no current version from an earlier time is named as left out
+            when its folder is downloaded.
         - The trash view distinguishes removed from the live tree, expired from
             managed history and retained on an independent backup.

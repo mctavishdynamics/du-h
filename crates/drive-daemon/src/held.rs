@@ -47,6 +47,8 @@ impl Era {
 }
 
 pub(crate) const LOCKED: &str = "the device is locked";
+pub(crate) const NO_VAULT: &str =
+    "there is no vault on this computer; create one, or pair this device with one";
 pub(crate) const AWAY: &str = "the service is not reachable; try again";
 
 /// The service refused the account session, not the device.
@@ -74,10 +76,37 @@ impl Daemon {
     /// The session that was verified last. It never waits for the network.
     pub(crate) fn last(&self) -> Result<Arc<Session>, String> {
         if self.is_locked() {
-            return Err(LOCKED.into());
+            return Err(self.shut().into());
         }
         let session = self.session.lock().expect("session");
         session.clone().ok_or_else(|| AWAY.into())
+    }
+
+    /// Why there are no keys at hand.
+    fn shut(&self) -> &'static str {
+        if self.paths.keystore().exists() {
+            LOCKED
+        } else {
+            NO_VAULT
+        }
+    }
+
+    /// The session that knows a path: the last one, or a new one when another
+    /// device may have made it since.
+    pub(crate) fn finding(&self, path: &str) -> Result<Arc<Session>, String> {
+        let s = self.last()?;
+        if s.resolve(path).is_ok() || self.away.load(Ordering::SeqCst) {
+            return Ok(s);
+        }
+        Ok(self.fresh().unwrap_or(s))
+    }
+
+    /// As [`Self::finding`], for a request that names a path or an identifier.
+    pub(crate) fn asked(&self, what: &serde_json::Value) -> Result<Arc<Session>, String> {
+        match what["path"].as_str() {
+            Some(path) if !what["id"].is_string() => self.finding(path),
+            _ => self.last(),
+        }
     }
 
     pub(crate) fn has_session(&self) -> bool {
@@ -156,7 +185,7 @@ impl Daemon {
     /// is kept as a warning: it is never a network problem.
     fn read(&self, era: &Era) -> Result<Session, ArchiveError> {
         if self.is_locked() {
-            return Err(ArchiveError::invalid(LOCKED));
+            return Err(ArchiveError::invalid(self.shut()));
         }
         let mut read = self.read_once(era);
         if let Err(e) = &read {
@@ -171,12 +200,15 @@ impl Daemon {
         match &read {
             Ok(_) => {
                 self.away.store(false, Ordering::SeqCst);
+                self.denied.store(false, Ordering::SeqCst);
                 *self.refused.lock().expect("refused") = None;
                 *self.warning.lock().expect("warning") = None;
             }
             Err(e) => {
                 self.away
                     .store(e.kind == ErrorKind::Access, Ordering::SeqCst);
+                self.denied
+                    .store(e.message.contains("grantDenied"), Ordering::SeqCst);
                 if e.message.contains("security warning")
                     || e.message.contains("history of this vault forks")
                 {
@@ -280,7 +312,8 @@ impl Daemon {
         &self,
         f: impl FnOnce(&Unlocked) -> Result<T, String>,
     ) -> Result<T, String> {
-        f(self.keys.lock().expect("keys").as_ref().ok_or(LOCKED)?)
+        let keys = self.keys.lock().expect("keys");
+        f(keys.as_ref().ok_or_else(|| self.shut())?)
     }
 
     /// Runs `f` on the unlocked keystore and saves it after.
@@ -289,7 +322,7 @@ impl Daemon {
         f: impl FnOnce(&mut Unlocked, &Path) -> Result<T, String>,
     ) -> Result<T, String> {
         let mut keys: MutexGuard<Option<Unlocked>> = self.keys.lock().expect("keys");
-        let k = keys.as_mut().ok_or(LOCKED)?;
+        let k = keys.as_mut().ok_or_else(|| self.shut())?;
         let r = f(k, &self.paths.keystore())?;
         k.save(&self.paths.keystore())?;
         Ok(r)

@@ -503,6 +503,12 @@ fn with_kit(paths: &Paths, mut req: Value, file: Option<PathBuf>) -> Result<Valu
     }
 }
 
+/// ` (name)` of a job, when it is known.
+fn named(j: &Value) -> String {
+    let name = j["name"].as_str();
+    name.map_or(String::new(), |n| format!(" ({})", text::clean(n)))
+}
+
 /// Waits for the end of a job. A lock or a pause ends the wait too, unless
 /// `through` is set: nobody can tell it from a slow transfer otherwise.
 fn wait(
@@ -534,7 +540,7 @@ fn wait(
             if json_out {
                 println!("{j}");
             } else {
-                println!("job {job}: {state}{}", text::reason(&j));
+                println!("job {job}{}: {state}{}", named(&j), text::reason(&j));
             }
             return Ok(ExitCode::from(code));
         }
@@ -545,7 +551,8 @@ fn wait(
             shown = Some(Instant::now());
             let n = |k: &str| text::size(j[k].as_u64().unwrap_or(0));
             eprint!(
-                "\r\x1b[Kjob {job}: {state}, {} of {}, {} per second",
+                "\r\x1b[Kjob {job}{}: {state}, {} of {}, {} per second",
+                named(&j),
                 n("confirmedBytes"),
                 n("size"),
                 n("bytesPerSecond")
@@ -824,7 +831,7 @@ fn sign_in(
         return match a["error"].as_str() {
             Some(e) => Err(e.to_string()),
             None => {
-                print("", &a, json_out);
+                print("sign-in", &a, json_out);
                 Ok(ExitCode::SUCCESS)
             }
         };
@@ -899,8 +906,8 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
         print(&op, &ipc::call(&paths, req)?, cli.json);
         Ok(ExitCode::SUCCESS)
     };
-    let out = |v: Value| {
-        print("", &v, cli.json);
+    let out = |op: &str, v: Value| {
+        print(op, &v, cli.json);
         Ok(ExitCode::SUCCESS)
     };
     match cli.command {
@@ -945,7 +952,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
         } => sign_in(&paths, &service, no_browser, cli.json),
         Command::SignOut => tell(json!({"op": "sign-out"})),
         Command::Vaults => tell(json!({"op": "vaults"})),
-        Command::SetAside => out(switched(&paths, Value::Null)?),
+        Command::SetAside => out("switch-vault", switched(&paths, Value::Null)?),
         Command::UseVault { id } => {
             let r = ipc::call(&paths, json!({"op": "vaults"}))?;
             let fits: Vec<&str> = r["vaults"]
@@ -956,7 +963,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 .filter(|v| v.starts_with(&id))
                 .collect();
             match fits[..] {
-                [one] => out(switched(&paths, json!(one))?),
+                [one] => out("switch-vault", switched(&paths, json!(one))?),
                 [] => Err("no vault set aside starts like that; see `drive vaults`".into()),
                 _ => Err("several vaults start like that; give more of it".into()),
             }
@@ -967,7 +974,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
         } => {
             let kit = absolute(&kit)?;
             let req = json!({"op": "test-kit", "path": kit});
-            out(with_kit(&paths, req, kit_passphrase_file)?)
+            out("test-kit", with_kit(&paths, req, kit_passphrase_file)?)
         }
         Command::History {
             keep: None,
@@ -1006,15 +1013,21 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 kit_passphrase_file,
             }) => {
                 let req = json!({"op": "recovery-key-finish", "path": absolute(&kit)?});
-                out(with_kit(&paths, req, kit_passphrase_file)?)
+                out(
+                    "recovery-key-finish",
+                    with_kit(&paths, req, kit_passphrase_file)?,
+                )
             }
             Some(RecoveryKeyCommand::Cancel) => tell(json!({"op": "recovery-key-cancel"})),
         },
         Command::BecomeOwner => {
             let r = ipc::call(&paths, json!({"op": "ask-owner"}))?;
             eprintln!(
-                "On an owner device, approve this request as an owner device with the code {}",
-                r["code"].as_str().unwrap_or("")
+                "This device asks to be an owner device. On an owner device, run:\n  \
+                 drive approve {} --code '{}' --label NAME --capabilities owner\n\
+                 This command waits for the answer.",
+                text::clean(r["request"].as_str().unwrap_or("")),
+                text::clean(r["code"].as_str().unwrap_or(""))
             );
             loop {
                 let s = ipc::call(
@@ -1023,7 +1036,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 )?;
                 match s["state"].as_str() {
                     Some("pending") => std::thread::sleep(std::time::Duration::from_secs(2)),
-                    Some("owner") => return out(s),
+                    Some("owner") => return out("owner", s),
                     other => return Err(format!("the request is {}", other.unwrap_or("gone"))),
                 }
             }
@@ -1035,7 +1048,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
         } => {
             let req = json!({"op": "refresh-kit", "path": absolute(&kit)?,
                              "out": absolute(&to)?});
-            out(with_kit(&paths, req, kit_passphrase_file)?)
+            out("refresh-kit", with_kit(&paths, req, kit_passphrase_file)?)
         }
         Command::Unlock {
             passphrase_file,
@@ -1063,7 +1076,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             let rule = rule.map(|r| if r == "keep-both" { "keepBoth" } else { r });
             let r = upload(&paths, items, to, rule)?;
             if !w {
-                return out(r);
+                return out("upload", r);
             }
             // What was left out is said before the wait, apart from the jobs.
             for x in r["skipped"].as_array().into_iter().flatten() {
@@ -1086,7 +1099,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             if w {
                 wait_all(&paths, &r, cli.json)
             } else {
-                out(r)
+                out("download", r)
             }
         }
         Command::Limit {
@@ -1103,7 +1116,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             if let Some(n) = workers {
                 r["workers"] = json!(n);
             }
-            out(ipc::call(&paths, r)?["limits"].take())
+            out("limits", ipc::call(&paths, r)?["limits"].take())
         }
         Command::Priority { job, level } => {
             let priority = match level.as_str() {
@@ -1133,9 +1146,9 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                     Some("pending") if std::time::Instant::now() < deadline => {
                         std::thread::sleep(Duration::from_millis(300))
                     }
-                    Some("paired") => return out(r),
+                    Some("paired") => return out("pair-status", r),
                     _ => {
-                        print("", &r, cli.json);
+                        print("pair-status", &r, cli.json);
                         return Ok(ExitCode::from(3));
                     }
                 }
@@ -1147,8 +1160,21 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             code,
             label,
             capabilities,
-        } => out(approve(&paths, &request, &code, &label, capabilities)?),
-        Command::Reject { request } => tell(json!({"op": "reject", "request": request})),
+        } => out(
+            "approve",
+            approve(&paths, &request, &code, &label, capabilities)?,
+        ),
+        Command::Reject { request } => {
+            // Any beginning, as for an approval; a whole one works while locked.
+            let whole = request.len() == 32;
+            let request = if whole {
+                json!(request)
+            } else {
+                let r = ipc::call(&paths, json!({"op": "pairings"}))?;
+                the_one(&r["pairings"], "request", &request, "request")?["request"].clone()
+            };
+            tell(json!({"op": "reject", "request": request}))
+        }
         Command::Devices => tell(json!({"op": "devices"})),
         Command::Snapshot => tell(json!({"op": "snapshot"})),
         Command::Purge {
@@ -1222,7 +1248,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
         }
         Command::Trash { path } => tell(json!({"op": "tree", "change": "trash", "path": path})),
         Command::Untrash { path } => tell(json!({"op": "tree", "change": "untrash", "path": path})),
-        Command::Revoke { device, yes } => out(revoke(&paths, &device, yes)?),
+        Command::Revoke { device, yes } => out("revoke", revoke(&paths, &device, yes)?),
         Command::TrashList => {
             let r = ipc::call(
                 &paths,
@@ -1231,7 +1257,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             print("trash-list", &r, cli.json);
             Ok(ExitCode::SUCCESS)
         }
-        Command::EmptyTrash { yes } => out(empty_trash(&paths, yes)?),
+        Command::EmptyTrash { yes } => out("empty-trash", empty_trash(&paths, yes)?),
         Command::Versions { path } => tell(json!({"op": "versions", "path": path})),
         Command::RestoreVersion { path, revision } => tell(json!({
             "op": "restore-version", "path": path, "revision": revision})),
@@ -1276,7 +1302,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 &paths,
                 json!({"op": "verify", "path": path, "version": version}),
             )?;
-            print("", &r, cli.json);
+            print("verify", &r, cli.json);
             Ok(ExitCode::from(if r["verified"] == true { 0 } else { 3 }))
         }
         Command::ChangePassphrase {
@@ -1363,7 +1389,7 @@ fn main() -> ExitCode {
             if json_out {
                 println!("{}", json!({"ok": false, "error": e}));
             } else {
-                eprintln!("drive: {}", clean_lines(&e));
+                eprintln!("drive: {}", clean_lines(&text::refusal(&e)));
             }
             ExitCode::from(1)
         }

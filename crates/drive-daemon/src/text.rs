@@ -160,29 +160,45 @@ fn quoted(path: &str) -> String {
     }
 }
 
+/// The line above a list that may be old.
+fn away(v: &Value) -> String {
+    if v["away"] == true {
+        format!(
+            "The service is not reachable. This is revision {}, the last one that this device \
+             has seen.\n",
+            cell(&v["revision"])
+        )
+    } else {
+        String::new()
+    }
+}
+
 /// The text of the answer to an operation.
 pub fn answer(op: &str, v: &Value) -> String {
     match op {
         "status" => status(v),
-        "ls" => list(
-            &v["entries"],
-            "The folder is empty.",
-            &["KIND", "SIZE", "CHANGED", "VERSIONS", "NAME"],
-            |e| {
-                let file = e["kind"] == "file";
-                vec![
-                    cell(&e["kind"]),
-                    bytes(&e["size"]),
-                    when(&e["at"]),
-                    if file {
-                        cell(&e["versions"])
-                    } else {
-                        "-".into()
+        "ls" => {
+            away(v)
+                + &list(
+                    &v["entries"],
+                    "The folder is empty.",
+                    &["KIND", "SIZE", "CHANGED", "VERSIONS", "NAME"],
+                    |e| {
+                        let file = e["kind"] == "file";
+                        vec![
+                            cell(&e["kind"]),
+                            bytes(&e["size"]),
+                            when(&e["at"]),
+                            if file {
+                                cell(&e["versions"])
+                            } else {
+                                "-".into()
+                            },
+                            cell(&e["name"]),
+                        ]
                     },
-                    cell(&e["name"]),
-                ]
-            },
-        ),
+                )
+        }
         "search" => {
             let mut t = list(
                 &v["results"],
@@ -203,22 +219,37 @@ pub fn answer(op: &str, v: &Value) -> String {
             }
             t
         }
-        "jobs" => list(
-            &v["jobs"],
-            "There are no jobs.",
-            &["JOB", "STATE", "DONE", "NAME"],
-            |j| {
-                vec![
-                    cell(&j["job"]),
-                    cell(&j["state"]),
-                    format!("{} of {}", bytes(&j["confirmedBytes"]), bytes(&j["size"])),
-                    match &j["name"] {
-                        Value::Null => "(locked)".into(),
-                        n => cell(n),
-                    } + &reason(j),
-                ]
-            },
-        ),
+        "jobs" => {
+            let mut t = list(
+                &v["jobs"],
+                "There are no jobs.",
+                &["JOB", "STATE", "DONE", "NAME"],
+                |j| {
+                    let mut done =
+                        format!("{} of {}", bytes(&j["confirmedBytes"]), bytes(&j["size"]));
+                    // A large part counts only when all of it arrived.
+                    if let Some(n) = j["bytesPerSecond"].as_u64().filter(|n| *n > 0) {
+                        done += &format!(", {} per second", size(n));
+                    }
+                    vec![
+                        cell(&j["job"]),
+                        cell(&j["state"]),
+                        done,
+                        match &j["name"] {
+                            Value::Null => "(locked)".into(),
+                            n => cell(n),
+                        } + &reason(j),
+                    ]
+                },
+            );
+            let blocked = |j: &Value| j["state"] == "blocked";
+            if v["jobs"].as_array().is_some_and(|l| l.iter().any(blocked)) {
+                t += "A blocked job waits for you. When its reason is gone: `drive resume JOB`. \
+                      To another folder: `drive redirect JOB --to FOLDER`. To give it up: \
+                      `drive cancel JOB`.\n";
+            }
+            t
+        }
         "devices" => list(
             &v["devices"],
             "There are no devices.",
@@ -373,15 +404,338 @@ pub fn answer(op: &str, v: &Value) -> String {
             t
         }
         "recovery-key-begin" => {
-            "The new recovery key is not in use yet; the old kit still counts.\n\n".to_string()
-                + &kit_file(v, "drive recovery-key finish")
+            let mut t = String::new();
+            if v["replaced"] == true {
+                t +=
+                    "The kit that was made before this one, and never used, is void: destroy it.\n";
+            }
+            t += "The new recovery key is not in use yet; the old kit still counts.\n\n";
+            t + &kit_file(v, "drive recovery-key finish")
         }
-        _ => {
+        _ => sentence(op, v).map(|t| t + "\n").unwrap_or_else(|| {
             let mut out = String::new();
             plain(v, 0, &mut out);
             out
+        }),
+    }
+}
+
+/// `1 file`, `2 files`.
+fn count(n: u64, what: &str) -> String {
+    format!("{n} {what}{}", if n == 1 { "" } else { "s" })
+}
+
+/// `1 file is`, `2 files are`.
+fn are(n: u64, what: &str) -> String {
+    format!("{} {}", count(n, what), if n == 1 { "is" } else { "are" })
+}
+
+/// What was done, in words. None for an answer that has no words of its own.
+fn sentence(op: &str, v: &Value) -> Option<String> {
+    let keyring = |t: String| match v["keyringProblem"].as_str() {
+        Some(why) => format!("{t}\nThe keyring does not unlock it: {}", clean(why)),
+        None => t,
+    };
+    Some(match op {
+        "sign-in" => "You are signed in. The files stay locked until you unlock them.".into(),
+        "sign-out" => "You are signed out on this computer. The keys stay protected.".into(),
+        "unlock" | "unlock-keyring" => match v["note"].as_str() {
+            Some(why) if why.contains("the service is unreachable: ") => {
+                "The device is unlocked. The service is not reachable; transfers wait for it."
+                    .into()
+            }
+            Some(why) => format!("The device is unlocked, but: {}.", clean(&refusal(why))),
+            None => "The device is unlocked.".into(),
+        },
+        "lock" => "The device is locked. Transfers wait until you unlock it.".into(),
+        "change-passphrase" => keyring("The unlock passphrase is changed.".into()),
+        "keyring" if v["keyring"] == true => "The keyring unlocks this device from now on.".into(),
+        "keyring" => "The keyring does not unlock this device any more.".into(),
+        "tree" | "restoreItemVersion" | "restore-version" => {
+            format!("Done, as revision {} of the vault.", cell(&v["revision"]))
+        }
+        "upload" => uploaded(v),
+        "download" => downloaded(v),
+        "verify" => {
+            let what = format!("{} (revision {})", cell(&v["path"]), cell(&v["revision"]));
+            match v["problem"].as_str() {
+                Some(why) => format!("{what} is NOT whole: {}", clean(why)),
+                None => format!(
+                    "{what} is whole: all {} were read back and are right.",
+                    bytes(&v["size"])
+                ),
+            }
+        }
+        "test-kit" => {
+            "The kit works: it opened the vault and restored a test file by itself.".into()
+        }
+        "recovery-key-finish" => {
+            "The new recovery key is in use, and its kit was tested. Older kits do not open what \
+             comes from now on; destroy them."
+                .into()
+        }
+        "recovery-key-cancel" => {
+            "The new recovery key is given up. The kit that you had still counts; destroy the \
+             file of the new one."
+                .into()
+        }
+        "recovery-key" => match v["step"].as_str()? {
+            "test" => "A new recovery key is made but not in use yet. Go on with \
+                       `drive recovery-key finish KIT`, or give it up with \
+                       `drive recovery-key cancel`."
+                .into(),
+            "cover" => format!(
+                "A new recovery key is coming into use: it opens {} of {} keys. Go on with \
+                 `drive recovery-key finish KIT`.",
+                v["covered"],
+                v["covered"].as_u64()? + v["outstanding"].as_u64()?
+            ),
+            _ => format!(
+                "Recovery key {} is in use and opens every file. No change is open.",
+                cell(&v["newest"])
+            ),
+        },
+        "refresh-kit" => format!(
+            "The renewed kit is in {}. The old file keeps working.",
+            cell(&v["kit"])
+        ),
+        "limits" => format!(
+            "{} At most {} at once.",
+            limits(v),
+            count(v["workers"].as_u64()?, "part")
+        ),
+        "priority" => format!("The priority of job {} is changed.", v["job"]),
+        "snapshot" => format!(
+            "A snapshot of revision {} is stored with every copy of the vault.",
+            cell(&v["revision"])
+        ),
+        "history" if v["kind"] == "none" => format!(
+            "The history is in order, up to revision {}. There is nothing to decide.",
+            cell(&v["last"]["revision"])
+        ),
+        "history-resolve" => format!(
+            "The decision is signed. The vault goes on at revision {}.",
+            cell(&v["head"])
+        ),
+        "gc-plan" => {
+            let gone = match v["expiredFromTrash"].as_u64() {
+                Some(n) if n > 0 => {
+                    format!("{} of the trash lost their history. ", count(n, "item"))
+                }
+                _ => String::new(),
+            };
+            match &v["plan"] {
+                Value::Null => format!("{gone}No storage can be given back now."),
+                p => {
+                    format!(
+                    "{gone}{} ({}) will be deleted after {}. `drive gc list` shows it, and until then \
+                     `drive gc cancel {}` stops it.",
+                    count(
+                        p["report"]["delete"].as_array().map_or(0, Vec::len) as u64,
+                        "stored object"
+                    ),
+                    bytes(&p["report"]["bytes"]),
+                    when(&p["executeAfter"]),
+                    cell(&p["planId"])
+                )
+                }
+            }
+        }
+        "gc-cancel" => "The deletion plan is canceled. Nothing of it is deleted any more.".into(),
+        "purge" => format!(
+            "{}{} is deleted for good, in revision {} of the vault. `drive gc plan` gives the \
+             storage back.",
+            match v["version"].as_u64() {
+                Some(r) => format!("The version of revision {r} of "),
+                None => String::new(),
+            },
+            cell(&v["path"]),
+            cell(&v["revision"])
+        ),
+        "empty-trash" => match v["purged"].as_u64()? {
+            0 => "The trash is empty already.".into(),
+            n => format!(
+                "{} deleted for good. `drive gc plan` gives the storage back.",
+                are(n, "item")
+            ),
+        },
+        "pair" => format!(
+            "This device asks to join. Its code is {code}\n\
+             On an owner device, before {}, run:\n  \
+             drive approve {} --code {} --label NAME\n\
+             Compare the code with the one above. Then run here:\n  drive pair-wait",
+            when(&v["expiresAt"]),
+            cell(&v["request"]),
+            quoted(&cell(&v["fingerprint"])),
+            code = cell(&v["fingerprint"]),
+        ),
+        "pair-status" => match v["state"].as_str()? {
+            "paired" => keyring("This device is paired and unlocked.".into()),
+            "pending" => {
+                let why = v["problem"].as_str().map(refusal);
+                let why = why.map_or(String::new(), |w| format!(" ({})", clean(&w)));
+                format!(
+                    "Nobody has approved this device yet{why}. The request ends at {}.",
+                    when(&v["expiresAt"])
+                )
+            }
+            other => format!("The request is {}. This device did not join.", clean(other)),
+        },
+        "approve" => format!(
+            "The device is approved and may: {}.",
+            cell(&v["capabilities"])
+        ),
+        "reject" => "The request is rejected. The device gets nothing.".into(),
+        "revoke" => "The device is removed. It gets nothing from the vault any more; what it \
+                     has already read it can keep."
+            .into(),
+        "owner" => "This device is an owner device now.".into(),
+        "switch-vault" => match v["vault"].as_str() {
+            None => "The vault is set aside. `drive vaults` lists it, and `drive use-vault` \
+                     brings it back."
+                .into(),
+            Some(id) => format!(
+                "The vault {} at {} is in use{}.",
+                clean(id),
+                cell(&v["service"]),
+                if v["locked"] == true {
+                    " and locked"
+                } else {
+                    ""
+                }
+            ),
+        },
+        "forget-jobs" => format!(
+            "{} taken off the list.",
+            are(v["forgotten"].as_u64()?, "ended job")
+        ),
+        "pause" => format!("{} paused.", jobs(v["paused"].as_u64()?)),
+        "resume" | "restart" if v["resumed"].is_u64() => {
+            format!("{} on.", jobs_go(v["resumed"].as_u64()?))
+        }
+        "cancel" => format!("Job {} is canceled.", v["canceled"]),
+        "make-previews" => {
+            let n = |k: &str| v[k].as_u64().unwrap_or(0);
+            let mut t = format!(
+                "{} and {}: {} ready, {} asked for now, {} waiting.",
+                count(n("videos"), "video"),
+                count(n("pictures"), "picture"),
+                n("ready"),
+                n("asked"),
+                n("waiting")
+            );
+            if n("failed") > 0 {
+                t += &format!(" {} failed.", n("failed"));
+            }
+            t
+        }
+        "preview" => match v["state"].as_str()? {
+            "ready" => format!(
+                "The preview is written: {} x {}, {}.",
+                v["width"],
+                v["height"],
+                bytes(&v["bytes"])
+            ),
+            "none" => format!("Nothing was written: {}.", cell(&v["reason"])),
+            _ => "There is no preview yet; nothing was written. A device with previews makes it."
+                .into(),
+        },
+        "play" => format!(
+            "Open this address in a player on this computer:\n{}\nIt ends after {} minutes \
+             without use, or with `drive play --stop`.",
+            cell(&v["url"]),
+            v["idleSeconds"].as_u64()?.div_ceil(60)
+        ),
+        _ => return None,
+    })
+}
+
+fn jobs(n: u64) -> String {
+    match n {
+        0 => "No job was".into(),
+        n => are(n, "job"),
+    }
+}
+
+fn jobs_go(n: u64) -> String {
+    match n {
+        0 => "No job waited to go".into(),
+        1 => "1 job goes".into(),
+        n => format!("{n} jobs go"),
+    }
+}
+
+/// What was left out of a folder, one line for each.
+fn left_out(v: &Value) -> String {
+    let list = v["skipped"].as_array().into_iter().flatten();
+    list.map(|x| format!("\nLeft out {}: {}", cell(&x["path"]), cell(&x["reason"])))
+        .collect()
+}
+
+fn uploaded(v: &Value) -> String {
+    let one = v["job"].as_i64();
+    let n = one.map_or(v["jobs"].as_array().map_or(0, Vec::len) as u64, |_| 1);
+    let same = v["unchanged"].as_u64().unwrap_or(0);
+    let mut t = match (one, n) {
+        (Some(job), _) => format!("The upload is queued as job {job}."),
+        (_, 0) if same > 0 => "Nothing to upload.".into(),
+        (_, 0) => "No file was queued.".into(),
+        (_, n) => format!(
+            "{} queued, {} in all. `drive jobs` shows them.",
+            are(n, "file"),
+            bytes(&v["bytes"])
+        ),
+    };
+    if same > 0 {
+        t += &format!(" {} in the vault already, unchanged.", are(same, "file"));
+    }
+    t + &left_out(v)
+}
+
+fn downloaded(v: &Value) -> String {
+    if let Some(job) = v["job"].as_i64() {
+        return format!("The download is queued as job {job}.");
+    }
+    let n = v["jobs"].as_array().map_or(0, Vec::len) as u64;
+    let mut t = format!(
+        "{} ({}) come to {}. `drive jobs` shows them.",
+        count(n, "file"),
+        bytes(&v["bytes"]),
+        cell(&v["folder"])
+    );
+    if v["renamed"].as_u64().is_some_and(|n| n > 0) {
+        t += &format!(
+            "\n{} got another name, because this file system cannot hold the own one; the name \
+             map in the folder lists them.",
+            v["renamed"]
+        );
+    }
+    t + &left_out(v)
+}
+
+/// An error for a terminal: without the codes and addresses that only a
+/// program needs. Its JSON form keeps them.
+pub fn refusal(why: &str) -> String {
+    const GONE: &str = "the service is unreachable: ";
+    if let Some(i) = why.find(GONE) {
+        return format!("{}the service is not reachable; try again later", &why[..i]);
+    }
+    if why.contains("the service refused: grantDenied") {
+        return "the service refuses this device. An owner may have removed it, or it may not do \
+                this; `drive status` says more"
+            .into();
+    }
+    for lead in ["the service refused: ", "the service: "] {
+        let Some((before, rest)) = why.split_once(lead) else {
+            continue;
+        };
+        if let Some((code, title)) = rest.split_once(": ") {
+            if !code.is_empty() && code.chars().all(|c| c.is_ascii_alphanumeric()) {
+                return format!("{before}{lead}{title}");
+            }
         }
     }
+    why.into()
 }
 
 /// `: why` of a job, or nothing.
@@ -390,6 +744,18 @@ pub fn reason(j: &Value) -> String {
         Some(r) if !r.is_empty() => format!(": {}", clean(r)),
         _ => String::new(),
     }
+}
+
+fn limits(l: &Value) -> String {
+    let limit = |k: &str| match l[k].as_u64() {
+        Some(n) => format!("{} per second", size(n)),
+        None => "no limit".into(),
+    };
+    format!(
+        "Sending: {}. Receiving: {}.",
+        limit("upload"),
+        limit("download")
+    )
 }
 
 fn status(v: &Value) -> String {
@@ -417,6 +783,11 @@ fn status(v: &Value) -> String {
         ));
         say(match (&v["locked"], &v["online"]) {
             (Value::Bool(true), _) => "The device is locked.".into(),
+            _ if v["denied"] == true => {
+                "The service refuses this device: an owner may have removed it. To use it again, \
+                 `drive set-aside` this vault and pair the device anew."
+                    .into()
+            }
             (_, Value::Bool(true)) => {
                 format!(
                     "The device is unlocked and online, at revision {}.",
@@ -425,6 +796,13 @@ fn status(v: &Value) -> String {
             }
             _ => "The device is unlocked; the service is not reachable.".into(),
         });
+        if v["owner"] == true && v["recovery"].is_string() && v["recovery"] != "recovery-ready" {
+            say(
+                "The recovery kit was never tested. Prove that your copy works: \
+                 `drive test-kit KIT`."
+                    .into(),
+            );
+        }
     }
     if v["sessionRefused"] == true {
         say("The account session ended: sign in again.".into());
@@ -441,15 +819,10 @@ fn status(v: &Value) -> String {
     } else {
         format!("Jobs: {}.", jobs.join(", "))
     });
-    let limit = |k: &str| match v["limits"][k].as_u64() {
-        Some(n) => format!("{} per second", size(n)),
-        None => "no limit".into(),
-    };
-    say(format!(
-        "Sending: {}. Receiving: {}.",
-        limit("upload"),
-        limit("download")
-    ));
+    if v["jobs"]["blocked"].as_u64().is_some_and(|n| n > 0) {
+        say("A blocked job waits for you: see `drive jobs`.".into());
+    }
+    say(limits(&v["limits"]));
     if let Some(n) = v["notice"].as_str() {
         say(format!("Note: {}.", clean(n)));
     }
@@ -508,7 +881,10 @@ mod tests {
             format!(
                 "JOB  STATE    DONE            NAME\n\
                  12   blocked  10 B of 2.0 kB  {SAFE}: name collision\n\
-                 3    locked   0 B of 0 B      (locked)\n"
+                 3    locked   0 B of 0 B      (locked)\n\
+                 A blocked job waits for you. When its reason is gone: `drive resume JOB`. \
+                 To another folder: `drive redirect JOB --to FOLDER`. To give it up: \
+                 `drive cancel JOB`.\n"
             )
         );
         let devices = json!({"devices": [{"device": "ab12", "state": "current",
@@ -582,11 +958,93 @@ mod tests {
     }
 
     #[test]
+    fn what_was_done_in_sentences() {
+        let says = |op: &str, v: Value| answer(op, &v);
+        assert_eq!(
+            says(
+                "upload",
+                json!({"jobs": [4, 5], "bytes": 1400, "unchanged": 1,
+                       "skipped": [{"path": BAD, "reason": "a link"}]})
+            ),
+            format!(
+                "2 files are queued, 1.4 kB in all. `drive jobs` shows them. 1 file is in the \
+                 vault already, unchanged.\nLeft out {SAFE}: a link\n"
+            )
+        );
+        assert_eq!(
+            says("upload", json!({"job": 7})),
+            "The upload is queued as job 7.\n"
+        );
+        let asked = says(
+            "pair",
+            json!({"request": "ab12", "fingerprint": "AB CD", "expiresAt": 951_782_400}),
+        );
+        assert!(
+            asked.contains("drive approve ab12 --code 'AB CD' --label NAME"),
+            "{asked}"
+        );
+        assert_eq!(
+            says("tree", json!({"revision": 3})),
+            "Done, as revision 3 of the vault.\n"
+        );
+        let plan = says(
+            "gc-plan",
+            json!({"expiredFromTrash": 0, "plan": {"planId": "p1", "executeAfter": 951_782_400,
+                   "report": {"delete": [{}, {}], "bytes": 3000}}}),
+        );
+        assert!(
+            plan.starts_with("2 stored objects (3.0 kB) will be deleted after 2000-02-29"),
+            "{plan}"
+        );
+        let away = says("ls", json!({"away": true, "revision": 9, "entries": []}));
+        assert!(away.starts_with("The service is not reachable. This is revision 9"));
+    }
+
+    #[test]
+    fn an_error_without_codes_and_addresses() {
+        for (why, text) in [
+            (
+                "the service is unreachable: http://a.example/v1/x?from=3: Connection Failed",
+                "the service is not reachable; try again later",
+            ),
+            (
+                "the service refused: quotaExceeded: the vault is full",
+                "the service refused: the vault is full",
+            ),
+            ("no job 7", "no job 7"),
+            (
+                "the service: no such record: gone",
+                "the service: no such record: gone",
+            ),
+        ] {
+            assert_eq!(refusal(why), text);
+        }
+        assert!(refusal("the service refused: grantDenied: no").contains("this device"));
+    }
+
+    #[test]
+    fn the_status_says_what_waits_for_the_owner() {
+        let mut v = json!({"vault": "ab", "service": "s", "locked": false, "online": true,
+            "head": 1, "jobs": {"blocked": 1}, "limits": {}, "owner": true,
+            "recovery": "recovery-pending"});
+        let t = answer("status", &v);
+        assert!(
+            t.contains("never tested") && t.contains("see `drive jobs`"),
+            "{t}"
+        );
+        v["recovery"] = json!("recovery-ready");
+        v["denied"] = json!(true);
+        let t = answer("status", &v);
+        assert!(!t.contains("never tested") && !t.contains("online"), "{t}");
+        assert!(t.contains("drive set-aside"), "{t}");
+    }
+
+    #[test]
     fn any_other_answer() {
         let v = json!({"ok": true, "folder": BAD, "jobs": [1, 2],
             "skipped": [{"path": "/a", "reason": "a link"}, {"path": "/b", "reason": "odd"}]});
         assert_eq!(
-            answer("upload-tree", &v),
+            answer("facts", &v),
             format!(
                 "folder: {SAFE}\njobs: 1, 2\nskipped:\n  - path: /a\n    reason: a link\n  \
                  - path: /b\n    reason: odd\n"

@@ -594,3 +594,106 @@ fn the_window_gets_every_view_that_the_browser_has() {
     view("trashItem", json!({"ids": [folder(0)]}));
     assert!(view("trashList", json!({}))["items"][0]["size"].as_u64() > Some(10));
 }
+
+/// What a second device and an absent service change for the first one.
+#[test]
+fn the_commands_know_what_another_device_did() {
+    let Some(mut w) = world() else { return };
+    let desk = Desk::new(&w);
+    let laptop = DaemonProc::spawn(&desk.d.bin, &w.dir.path().join("laptop"), "");
+    for args in [&["ls"][..], &["upload", &desk.at("pass")]] {
+        let why = laptop.cli(args).1["error"].to_string();
+        assert!(why.contains("no vault on this computer"), "{why}");
+    }
+    let (url, token, pass) = (w.service.url.clone(), desk.at("token"), desk.at("pass"));
+    let pair = [
+        "pair",
+        "--service",
+        &url,
+        "--token-file",
+        &token,
+        "--passphrase-file",
+        &pass,
+    ];
+    let pairings = || {
+        desk.ok(&["pairings"])["pairings"]
+            .as_array()
+            .unwrap()
+            .clone()
+    };
+    let gone = |n: usize| {
+        let end = Instant::now() + Duration::from_secs(20);
+        while pairings().len() != n {
+            assert!(Instant::now() < end, "{:?}", pairings());
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
+    // A second request takes the place of the first one.
+    assert_eq!(laptop.cli(&pair).0, 0);
+    assert_eq!(laptop.cli(&pair).0, 0);
+    gone(1);
+    let request = pairings()[0]["request"].as_str().unwrap().to_string();
+    desk.ok(&["reject", &request[..6]]);
+    let (_, asked) = laptop.cli(&pair);
+    desk.ok(&[
+        "approve",
+        asked["request"].as_str().unwrap(),
+        "--label",
+        "laptop",
+        "--code",
+        asked["fingerprint"].as_str().unwrap(),
+    ]);
+    assert_eq!(laptop.cli(&["pair-wait", "--timeout", "30"]).0, 0);
+    assert!(desk.refused(&["become-owner"]).contains("already"));
+
+    // The other device adds a file; this one finds it without a look first.
+    let f = desk.file("note.txt", b"one");
+    assert_eq!(laptop.cli(&["mkdir", "/Trip"]).0, 0);
+    assert_eq!(laptop.cli(&["upload", &f, "/Trip", "--wait"]).0, 0);
+    let at = "/Trip/note.txt";
+    let list = desk.ok(&["versions", at])["versions"].clone();
+    let first = list[0]["revision"].as_u64().unwrap();
+    assert_eq!(names(&desk, at), ["note.txt"]);
+    assert!(desk.refused(&["versions", "/Trip"]).contains("a folder"));
+    assert!(desk.refused(&["upload", &f, "/Nowhere"]).contains("not in"));
+    assert_eq!(jobs(&desk), 0);
+
+    // The current version is not deleted from under the file.
+    fs::write(&f, b"two").unwrap();
+    let up = ["upload", &f, "/Trip", "--on-collision", "version", "--wait"];
+    desk.ok(&up);
+    let list = desk.ok(&["versions", at])["versions"].clone();
+    let current = list[0]["revision"].as_u64().unwrap();
+    assert_ne!(current, first);
+    let purge = |r: u64| {
+        [
+            "purge".into(),
+            at.into(),
+            "--version".into(),
+            r.to_string(),
+            "--yes".into(),
+        ]
+    };
+    let (now, before): ([String; 5], [String; 5]) = (purge(current), purge(first));
+    let why = desk.refused(&now.each_ref().map(|s| s.as_str()));
+    assert!(why.contains("is the current version"), "{why}");
+    desk.ok(&["restore-version", at, &first.to_string()]);
+    let why = desk.refused(&before.each_ref().map(|s| s.as_str()));
+    assert!(why.contains("is the current version"), "{why}");
+    desk.ok(&now.each_ref().map(|s| s.as_str()));
+
+    // A removed device says so.
+    desk.ok(&["revoke", "laptop", "--yes"]);
+    assert_ne!(laptop.cli(&["ls"]).0, 0);
+    assert_eq!(laptop.cli(&["status"]).1["denied"], true);
+    assert_eq!(desk.ok(&["status"])["denied"], false);
+
+    // Without the service the list is the last one, and says that it is.
+    assert_eq!(desk.ok(&["ls", "/"])["away"], false);
+    w.service.stop();
+    let r = desk.ok(&["ls", "/"]);
+    assert_eq!(
+        (&r["away"], &r["entries"][0]["name"]),
+        (&json!(true), &json!("Trip"))
+    );
+}
