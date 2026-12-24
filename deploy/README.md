@@ -144,6 +144,23 @@ at `BACKUP_REMOTE` is still whole: the backup refuses to write over the backups 
 database, and `restore.sh` restores the lost one.
 `deploy/backup/test.sh` tries all of this on a throwaway database.
 
+## Alerts
+
+The service tells you when a storage target or the database fails, an object is damaged or the
+backups stop. Its silence is a sign too, for a watcher outside. Make both secret files, name them
+in `deploy/.env`, and switch `[alerts]` on in `service.toml`, with both addresses:
+
+```sh
+ALERTS_URL_FILE=./secrets/alerts-url          # an ntfy topic with a long random name
+HEARTBEAT_URL_FILE=./secrets/heartbeat-url    # a check of five minutes at healthchecks.io
+```
+
+[Alerts](shared/README.md#alerts) says what each one does. Try them after the start:
+
+```sh
+docker compose -f deploy/compose.yaml exec service drive-service --config /etc/drive/service.toml test-alert
+```
+
 ## A computer
 
 ```sh

@@ -40,6 +40,9 @@ root = "/var/lib/drive/objects"
 # last line switches that off, where something else backs it up.
 # [alerts]
 # url = { file = "/run/secrets/alerts-url" }
+# A sign of life every five minutes, for a service that tells you when it
+# stops, such as healthchecks.io: README.md says how. A secret file too.
+# heartbeat_url = { file = "/run/secrets/heartbeat-url" }
 # after_seconds = 600
 # database_backup = true
 

@@ -169,4 +169,18 @@ url = { file = "/run/secrets/alerts-url" }
 Whoever knows the address can read the messages, so keep it secret; they name targets and
 counts only. Send a test message with
 `docker compose exec duh-service drive-service --config /etc/drive/service.toml test-alert`.
-The service cannot report its own absence: watch the server and its backups from outside too.
+
+The service cannot report its own absence, so let somebody else listen for it. At
+[healthchecks.io](https://healthchecks.io) or another service of that kind, make a check with a
+period of five minutes and a grace time of ten, and let it write to you. Put the address of the
+check into `secrets/heartbeat-url`, set `HEARTBEAT_URL_FILE=./secrets/heartbeat-url` in `.env`, and
+add this line below `url`:
+
+```toml
+heartbeat_url = { file = "/run/secrets/heartbeat-url" }
+```
+
+The service asks for that address every five minutes while the database takes changes and the main
+storage answers. When the server, Docker, the database or that storage stops, the check gets no
+more signs and tells you. `test-alert` gives a first sign too. The address says nothing about the
+drive, and whoever knows it can only hide a silence.

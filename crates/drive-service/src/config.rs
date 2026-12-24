@@ -33,6 +33,11 @@ pub struct Config {
 pub struct Alerts {
     /// Whoever knows the address of a topic can read it, so it is a secret.
     pub url: Secret,
+    /// Asked for with GET every five minutes while the database and the main
+    /// storage work. A service such as healthchecks.io tells the owner when
+    /// that stops, which this server cannot do itself.
+    #[serde(default)]
+    pub heartbeat_url: Option<Secret>,
     /// How long a target may be away before a message.
     #[serde(default = "default_alert_after")]
     pub after_seconds: u64,
@@ -263,7 +268,7 @@ mod tests {
             .collect();
         let config: Config = toml::from_str(&all).unwrap();
         assert_eq!(config.targets.len(), 2);
-        assert!(config.alerts.is_some());
+        assert!(config.alerts.unwrap().heartbeat_url.is_some());
         assert_eq!(
             format!("{:?}", config.limits),
             format!("{:?}", Limits::default())
