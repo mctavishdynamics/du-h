@@ -595,7 +595,7 @@ export function Storage(p: { onMenu: () => void }) {
   void loadCoverage();
   return (
     <Page title="Storage and copies" onMenu={p.onMenu}>
-      <DeploymentSetting />
+      <DeploymentSetting waiting />
       <Show when={limit.latest?.waits}><LimitWaits limit={limit.latest!} /></Show>
       <Show when={coverage()} fallback={
         <Show when={coverageError()} fallback={<Skeleton />}>
@@ -719,6 +719,7 @@ export function Storage(p: { onMenu: () => void }) {
         </Dialog>
         )}
       </Show>
+      <DeploymentSetting />
     </Page>
   );
 }

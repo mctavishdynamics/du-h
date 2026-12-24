@@ -293,7 +293,10 @@ try {
   await field(p, "Name of the vault", "Family files");
   await press(p, "Save");
   await until("the name in the sidebar", () => p.$eval(".nav.vault", (e) => e.textContent.trim() === "Family files"));
-  await q.evaluate(() => dispatchEvent(new Event("online")));
+  // The content index looks at the history first, and the page still hears of
+  // the change.
+  await go(q, "Settings");
+  await press(q, "Build the index again");
   await until("the name on the second browser", () => q.$eval(".nav.vault", (e) => e.textContent.trim() === "Family files"));
   await shot(p, "21-settings");
   // The saved kit gets the present storage locations; the new file works.

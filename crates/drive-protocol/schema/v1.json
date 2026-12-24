@@ -4694,7 +4694,7 @@
         "summary": "The orders to headless workers and their reports"
       }
     },
-    "/v1/vaults/{vault}/workers/{device}/order": {
+    "/v1/vaults/{vault}/workers/{device}/{kind}": {
       "put": {
         "parameters": [
           {
@@ -4708,6 +4708,14 @@
           {
             "in": "path",
             "name": "device",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "kind",
             "required": true,
             "schema": {
               "type": "string"
@@ -4739,55 +4747,7 @@
             "description": "A refusal with its code."
           }
         },
-        "summary": "Store an order to a worker"
-      }
-    },
-    "/v1/vaults/{vault}/workers/{device}/report": {
-      "put": {
-        "parameters": [
-          {
-            "in": "path",
-            "name": "vault",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "in": "path",
-            "name": "device",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/SignedNote"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "2XX": {
-            "description": "Done."
-          },
-          "default": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ProblemBody"
-                }
-              }
-            },
-            "description": "A refusal with its code."
-          }
-        },
-        "summary": "Store the report of a worker"
+        "summary": "Store the order to a worker or the report of one: the kind is order or report"
       }
     }
   },
