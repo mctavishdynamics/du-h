@@ -107,6 +107,27 @@ macro_rules! mounted {
     };
 }
 
+/// The kernel gives the number of a mount that ended to the next one, and the
+/// end of the first must not reach that.
+#[test]
+fn the_end_of_a_mount_leaves_every_other_one_alone() {
+    let first = mounted!(Mounted::new());
+    std::thread::scope(|s| {
+        for _ in 0..6 {
+            s.spawn(|| {
+                let m = Mounted::new().unwrap();
+                for i in 0..40 {
+                    let name = m.at(&format!("{i}"));
+                    fs::create_dir(&name).expect("this mount still works");
+                    m.desk.unmount().unwrap();
+                    m.mount();
+                }
+            });
+        }
+    });
+    fs::create_dir(first.at("still there")).unwrap();
+}
+
 #[test]
 fn programs_read_and_write_the_vault() {
     let m = mounted!(Mounted::new());
