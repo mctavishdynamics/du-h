@@ -1,0 +1,5 @@
+fixed F1-14 de6883c command_line::a_folder_that_is_uploaded_again_sends_only_what_changed: 20 files, one changed and one touched, --changed gives one new version, 19 unchanged and only the segments of one file at the service; a repeat during the upload queues nothing. The desktop leaves out equal files by itself already (CollisionDialog)
+fixed F5-34 de6883c command_line::passphrases_are_typed_and_never_shown: create-vault asks for a kit passphrase, says what the kit opens and names drive test-kit, which then needs the passphrase
+fixed F1-23 b30a0ec media::a_raw_file_shows_the_picture_that_the_camera_put_inside (DNG turned by its orientation, CR3, a NEF without a picture) and the unit tests of raw.rs with a hostile file; a bounded scan in safe Rust finds the JPEG, only that JPEG goes to FFmpeg in the sandbox
+fixed F2-26 df1c7b2 service_care::a_job_that_ends_its_worker_is_given_up
+fixed F2-28 df1c7b2 service_care::many_previews_of_one_version_make_a_bounded_answer

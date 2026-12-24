@@ -2,8 +2,9 @@
 //! so that a closed window or terminal leaves nothing half done: the request
 //! is in the journal until its jobs are, and goes on after a restart.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
@@ -12,13 +13,13 @@ use drive_archive::catalog::NodeKind;
 use drive_archive::model::{OpKind, Operation};
 use drive_archive::{names, Id};
 use drive_client::view::{numbered, siblings};
-use drive_client::Session;
+use drive_client::{Session, SourceHasher};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::daemon::Daemon;
+use crate::daemon::{version_secret, Daemon};
 use crate::held::LOCKED;
-use crate::journal::{Fingerprint, Journal, Meta};
+use crate::journal::{Fingerprint, Journal, Meta, RESUMABLE};
 
 /// The start of the refusal that a client answers with a choice.
 pub(crate) const COLLISION: &str = "name collision: ";
@@ -39,6 +40,8 @@ pub enum Collision {
     Version,
     KeepBoth,
     Skip,
+    /// A new version, but only of a file that differs from the vault's.
+    Changed,
 }
 
 impl Collision {
@@ -46,7 +49,7 @@ impl Collision {
         match v.as_str() {
             None => Ok(Self::Version),
             Some(_) => serde_json::from_value(v.clone())
-                .map_err(|_| "a collision is ask, version, keepBoth or skip".into()),
+                .map_err(|_| "a collision is ask, version, keepBoth, skip or changed".into()),
         }
     }
 
@@ -166,12 +169,23 @@ struct Open {
     print: Fingerprint,
 }
 
+/// A file to upload.
+struct Upload {
+    source: PathBuf,
+    /// Its folder in the vault, and its name there.
+    folder: Id,
+    name: String,
+    print: Fingerprint,
+    rule: Collision,
+    /// The file that it may be the same as.
+    was: Option<Id>,
+}
+
 /// What an upload does to the vault, decided on one state of it.
 #[derive(Default)]
 struct Plan {
     create: Vec<Operation>,
-    /// The source, its folder in the vault, its name there and its rule.
-    files: Vec<(PathBuf, Id, String, Fingerprint, Collision)>,
+    files: Vec<Upload>,
     skipped: Vec<(PathBuf, String)>,
     /// Files with a name that is taken, when the person is to decide.
     asked: Vec<String>,
@@ -251,6 +265,7 @@ fn plan(s: &Session, walk: &Walk, top: Id, rule: Collision, each: bool) -> Plan 
             });
             continue;
         }
+        let mut was = None;
         match names.get(&key) {
             None => {}
             // Names that differ stay as they are.
@@ -260,8 +275,12 @@ fn plan(s: &Session, walk: &Walk, top: Id, rule: Collision, each: bool) -> Plan 
             {
                 name = numbered(&name, &names.keys().cloned().collect());
             }
-            Some((n, _, NodeKind::File)) if n == name.as_bytes() => match rule {
+            Some((n, id, NodeKind::File)) if n == name.as_bytes() => match rule {
                 Collision::Version => {}
+                Collision::Changed => {
+                    was = *id;
+                    later = Collision::Version;
+                }
                 Collision::Skip => {
                     p.skipped
                         .push((path.clone(), "the folder has this name already".into()));
@@ -290,9 +309,48 @@ fn plan(s: &Session, walk: &Walk, top: Id, rule: Collision, each: bool) -> Plan 
             names::collision_key(&name),
             (name.clone().into(), None, NodeKind::File),
         );
-        p.files.push((path.clone(), parent, name, *print, later));
+        p.files.push(Upload {
+            source: path.clone(),
+            folder: parent,
+            name,
+            print: *print,
+            rule: later,
+            was,
+        });
     }
     p
+}
+
+/// Whether the vault holds this file as it is now. The same size and time
+/// are enough, as for every copy program; after another time the content
+/// decides, which is read here and not sent.
+fn same(s: &Session, id: Id, source: &Path, print: &Fingerprint) -> bool {
+    let Some(v) = s.catalog.nodes.get(&id).and_then(|n| n.current_version()) else {
+        return false;
+    };
+    let Ok((secret, _)) = version_secret(s, &v.manifest_digest, v.revision) else {
+        return false;
+    };
+    if secret.size != print.size {
+        return false;
+    }
+    let (had, has) = (secret.mtime_ns, print.mtime_ns);
+    // A browser knows only the milliseconds.
+    if had == has || (had % 1_000_000 == 0 && had == has - has.rem_euclid(1_000_000)) {
+        return true;
+    }
+    let digest = fs::File::open(source).and_then(|mut file| {
+        let mut hasher = SourceHasher::new(u64::MAX);
+        let mut part = vec![0; 1 << 20];
+        loop {
+            match file.read(&mut part)? {
+                0 => return Ok(hasher.finish().file_digest),
+                n => hasher.update(&part[..n]),
+            }
+        }
+    });
+    digest.is_ok_and(|d| d == secret.file_digest)
+        && Fingerprint::of(source).is_ok_and(|now| now == *print)
 }
 
 impl Daemon {
@@ -434,9 +492,9 @@ impl Daemon {
                 n => format!(" and {n} more"),
             };
             Err(format!(
-                "{COLLISION}{}{more} in {} already; choose a new version, to keep both, or to skip",
+                "{COLLISION}{}{more} {} in the vault already",
                 p.asked[0],
-                s.catalog.display_path(top)
+                if p.asked.len() > 1 { "are" } else { "is" }
             ))
         };
         let mut p = decide(&*self.last()?)?;
@@ -456,30 +514,48 @@ impl Daemon {
             })?;
         }
         self.fault("after-folders");
+        let mut unchanged = 0;
+        if batch.collision == Collision::Changed {
+            let s = self.last()?;
+            let coming = self.coming();
+            let all = p.files.len();
+            for f in std::mem::take(&mut p.files) {
+                if self.is_locked() {
+                    return Err(LOCKED.into());
+                }
+                let queued =
+                    coming.contains(&(f.source.display().to_string(), f.folder.hex(), f.print));
+                if !queued && !f.was.is_some_and(|id| same(&s, id, &f.source, &f.print)) {
+                    p.files.push(f);
+                }
+            }
+            unchanged = all - p.files.len();
+        }
         let key = self.read_keys(|k| k.journal_key())?;
-        let bytes: u64 = p.files.iter().map(|f| f.3.size).sum();
+        let bytes: u64 = p.files.iter().map(|f| f.print.size).sum();
         let list: Vec<(Vec<u8>, u64)> = {
             let s = self.last()?;
             p.files
                 .into_iter()
-                .map(|(source, folder, name, fingerprint, collision)| {
+                .map(|f| {
                     let meta = Meta {
-                        source: source.display().to_string(),
-                        dest: s.catalog.display_path(folder),
-                        name,
-                        fingerprint,
+                        source: f.source.display().to_string(),
+                        dest: s.catalog.display_path(f.folder),
+                        name: f.name,
+                        fingerprint: f.print,
                         revision: 0,
-                        folder: Some(folder.hex()),
-                        collision,
+                        folder: Some(f.folder.hex()),
+                        collision: f.rule,
                     };
-                    (Journal::seal(&key, &meta), fingerprint.size)
+                    (Journal::seal(&key, &meta), f.print.size)
                 })
                 .collect()
         };
         if self.is_locked() {
             return Err(LOCKED.into());
         }
-        let (asked, unchanged) = self.open_ones(&p.open)?;
+        let (asked, alike) = self.open_ones(&p.open, gather)?;
+        unchanged += alike;
         gather.go_on()?;
         let jobs = self.journal().add_uploads(&list, Some(id))?;
         self.wake();
@@ -491,11 +567,32 @@ impl Daemon {
                    }).collect::<Vec<_>>() }))
     }
 
+    /// The uploads that are on their way: source, folder and state of the
+    /// file. The same request again does not queue them twice.
+    fn coming(&self) -> HashSet<(String, String, Fingerprint)> {
+        let mut going = RESUMABLE.to_vec();
+        going.extend(["queued", "paused"]);
+        let list = {
+            let j = self.journal();
+            let ids = j.in_states(&going).unwrap_or_default();
+            ids.into_iter()
+                .filter_map(|id| j.job(id).ok().flatten())
+                .filter(|j| j.direction == "upload")
+                .collect::<Vec<_>>()
+        };
+        list.iter()
+            .filter_map(|j| self.meta(j).ok())
+            .filter_map(|m| Some((m.source.clone(), m.folder.clone()?, m.fingerprint)))
+            .collect()
+    }
+
     /// Refuses files that need more than the vault has free, before
     /// anything is sent. The service counts what is stored and reserved; an
     /// upload reserves its room only when it starts.
     fn has_room(&self, p: &Plan) -> Result<(), String> {
-        let bytes: u64 = p.files.iter().map(|f| f.3.size).sum();
+        // What may be the same as in the vault may need nothing.
+        let new: Vec<&Upload> = p.files.iter().filter(|f| f.was.is_none()).collect();
+        let bytes: u64 = new.iter().map(|f| f.print.size).sum();
         if bytes == 0 || self.away.load(Ordering::SeqCst) {
             return Ok(());
         }
@@ -518,8 +615,8 @@ impl Daemon {
         if bytes <= free {
             return Ok(());
         }
-        let what = match &p.files[..] {
-            [one] => format!("{} needs", one.2),
+        let what = match &new[..] {
+            [one] => format!("{} needs", one.name),
             all => format!("{} files need", all.len()),
         };
         Err(format!(
@@ -529,9 +626,9 @@ impl Daemon {
         ))
     }
 
-    /// The files with a taken name, each with what is there. One with the
-    /// size and the time of the file in the vault is only counted.
-    fn open_ones(&self, open: &[Open]) -> Result<(Vec<Value>, u64), String> {
+    /// The files with a taken name, each with what is there. One that the
+    /// vault holds as it is now is only counted.
+    fn open_ones(&self, open: &[Open], gather: &Gather) -> Result<(Vec<Value>, usize), String> {
         if open.is_empty() {
             return Ok((Vec::new(), 0));
         }
@@ -539,13 +636,12 @@ impl Daemon {
         let facts = self.view("facts", &json!({ "ids": ids }))?;
         let mut asked = Vec::new();
         let mut unchanged = 0;
+        let s = self.last()?;
         for (o, id) in open.iter().zip(ids) {
             let (size, time) = (&facts[&id]["size"], &facts[&id]["mtimeMs"]);
             let ms = o.print.mtime_ns / 1_000_000;
-            if o.same
-                && size.as_u64() == Some(o.print.size)
-                && time.as_i64().is_some_and(|t| (t - ms).abs() < 1000)
-            {
+            gather.go_on()?;
+            if o.same && same(&s, o.there.0, &o.path, &o.print) {
                 unchanged += 1;
                 continue;
             }

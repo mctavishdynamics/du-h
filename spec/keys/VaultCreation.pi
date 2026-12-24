@@ -21,6 +21,9 @@ export anchor VaultCreation:
             roots, and writes the @{BootstrapRecord} to every recovery root
             through the service.
         - It produces the @{RecoveryKit} and asks the owner to export it.
+        - The desktop and its command line offer to protect the kit with a
+            passphrase. Without one they say that whoever has the file can read
+            every file.
         - It asks the owner to reopen the exported copy from where it was saved
             and checks it.
         - It uploads a small probe version into a reserved system area of the

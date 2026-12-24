@@ -424,6 +424,11 @@ pub fn stop(paths: &Paths) -> Result<(), String> {
     Err("the daemon does not end".into())
 }
 
+/// What starts the daemon is the same for every client.
+const NOT_RUNNING: &str = "the daemon of the drive is not running. Start it with \
+                           `systemctl --user start drive-daemon`, or with `drive daemon` in \
+                           another terminal";
+
 /// Sends one request to the daemon and returns its answer.
 pub fn call(paths: &Paths, request: Value) -> Result<Value, String> {
     ask(paths, request).map_err(|r| r.text)
@@ -431,15 +436,18 @@ pub fn call(paths: &Paths, request: Value) -> Result<Value, String> {
 
 /// As [`call`], with the code of a refusal.
 pub fn ask(paths: &Paths, mut request: Value) -> Result<Value, Refusal> {
-    let token = std::fs::read_to_string(paths.token())
-        .map_err(|_| "no daemon token; start the daemon with `drive daemon`".to_string())?;
+    let token = std::fs::read_to_string(paths.token()).map_err(|_| NOT_RUNNING.to_string())?;
     request["v"] = json!(IPC_VERSION);
     request["token"] = json!(token.trim());
     let mut stream = UnixStream::connect(paths.socket()).map_err(|e| {
-        format!(
-            "the daemon does not answer at {}: {e}",
-            paths.socket().display()
-        )
+        use std::io::ErrorKind::{ConnectionRefused, NotFound};
+        match e.kind() {
+            ConnectionRefused | NotFound => NOT_RUNNING.to_string(),
+            _ => format!(
+                "the daemon does not answer at {}: {e}",
+                paths.socket().display()
+            ),
+        }
     })?;
     let patience = patience(&request);
     let silent = |e: std::io::Error| match e.kind() {

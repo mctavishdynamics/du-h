@@ -158,6 +158,11 @@ pub struct Daemon {
     pub(crate) era: Mutex<Era>,
     /// The service did not answer the last read of the history.
     pub(crate) away: AtomicBool,
+    /// A read of the vault took the place of another, or a lock removed it:
+    /// memory waits to go back to the system.
+    pub(crate) freed: AtomicBool,
+    /// It refused this device at the last read of the history.
+    pub(crate) denied: AtomicBool,
     /// A job lost the service: the next turn finds out whether it is away.
     look: AtomicBool,
     /// The account session that the service refused, until a new one works.
@@ -270,6 +275,8 @@ impl Daemon {
             fence_at: Mutex::new((0, Instant::now())),
             era: Mutex::new(Era::new(1, line.clone())),
             away: AtomicBool::new(false),
+            freed: AtomicBool::new(false),
+            denied: AtomicBool::new(false),
             look: AtomicBool::new(false),
             refused: Mutex::default(),
             renewing: Mutex::default(),
@@ -485,6 +492,7 @@ impl Daemon {
         let kit = KitPlace::take(kit_out)?;
         let created = drive_client::create_vault(&remote, label, drive_client::system_clock)
             .map_err(|e| e.message)?;
+        let protected = kit_passphrase.is_some();
         kit.write(&created.kit, kit_passphrase)?;
         let pending = created.pending;
         let vault = created.state.vault_id.clone();
@@ -502,7 +510,8 @@ impl Daemon {
         let keyring = keyring.then(|| self.set_keyring(true).err());
         self.fresh().map_err(|e| e.message)?;
         Ok(
-            json!({ "vault": vault, "kit": kit_out.display().to_string(), "keyringProblem": keyring.flatten(),
+            json!({ "vault": vault, "kit": kit_out.display().to_string(), "kitProtected": protected,
+                   "keyringProblem": keyring.flatten(),
                    "pending": pending,
                    "recovery": if pending {
                        "Saving recovery record: the service has the vault and stores it as soon as it can; reopen the kit and verify it after that"
@@ -677,12 +686,10 @@ impl Daemon {
         name: Option<String>,
         rule: Collision,
     ) -> Result<Value, String> {
-        let journal_key = {
-            let keys = self.keys.lock().expect("keys");
-            keys.as_ref()
-                .ok_or("the device is locked; unlock it to queue uploads")?
-                .journal_key()?
-        };
+        if rule == Collision::Changed {
+            return self.upload_all(&[source.into()], dest, rule, false, None);
+        }
+        let journal_key = { self.read_keys(|k| k.journal_key())? };
         let source = fs::canonicalize(source).map_err(|e| format!("{}: {e}", source.display()))?;
         let meta = fs::metadata(&source).map_err(|e| format!("{}: {e}", source.display()))?;
         if !meta.is_file() {
@@ -702,10 +709,17 @@ impl Daemon {
                 p.text()
             )
         })?;
-        let folder = self
-            .last()
-            .ok()
-            .and_then(|s| Some((s.resolve(dest).ok()?, s)));
+        // Without the vault at hand the job finds out when it publishes.
+        let folder = match self.finding(dest) {
+            Ok(s) => match s.resolve(dest) {
+                Ok(id) if s.catalog.nodes[&id].kind != NodeKind::Folder => {
+                    return Err(format!("{dest} is a file, not a folder"));
+                }
+                Ok(id) => Some((id, s)),
+                Err(e) => return Err(e.message),
+            },
+            Err(_) => None,
+        };
         if let Some((folder, s)) = &folder {
             let have = drive_client::view::siblings(s, *folder);
             let taken = have
@@ -718,8 +732,7 @@ impl Daemon {
                 }
                 Collision::Ask if taken => {
                     return Err(format!(
-                        "{}{name} is in {dest} already; choose a new version, to keep both, \
-                         or to skip",
+                        "{}{name} is in {dest} already",
                         crate::batch::COLLISION
                     ));
                 }
@@ -760,7 +773,7 @@ impl Daemon {
             return Err(format!("{} is not a folder", dest.display()));
         }
         let journal_key = self.read_keys(|k| k.journal_key())?;
-        let s = self.last()?;
+        let s = self.asked(what)?;
         let node = item(&s, what)?;
         if node.kind == NodeKind::File {
             let version = version_of(node, &what["version"])?;
@@ -853,7 +866,9 @@ impl Daemon {
             .sum();
         match free_bytes(dest).map(|f| f.saturating_sub(taken)) {
             Some(free) if free < bytes => Err(format!(
-                "full disk: the folder takes {bytes} bytes and {free} are free in {}",
+                "full disk: the folder takes {} and {} are free in {}",
+                crate::text::size(bytes),
+                crate::text::size(free),
                 dest.display()
             )),
             _ => Ok(()),
@@ -950,7 +965,7 @@ impl Daemon {
     /// kept. A check that something else cut short is no finding.
     pub fn verify(&self, what: &Value) -> Result<Value, String> {
         let (path, version, size, digest) = {
-            let s = self.last()?;
+            let s = self.asked(what)?;
             let node = item(&s, what)?;
             let v = version_of(node, &what["version"])?.clone();
             let secret = version_secret(&s, &v.manifest_digest, v.revision)?.0;
@@ -1082,6 +1097,9 @@ impl Daemon {
             return Err("this device already holds a vault".into());
         }
         crate::account::private_address(service)?;
+        // One that was asked for before helps nobody any more, and would
+        // stand beside this one on the owner device.
+        self.pair_cancel()?;
         let settings = Settings {
             service: service.into(),
             token_file: token_file.into(),
@@ -1423,9 +1441,14 @@ impl Daemon {
         self.owner_session(|s, remote| {
             let c = remote.coverage(s.state.vault()).map_err(|e| e.message)?;
             let at = c.targets.iter().map(|t| t.location.clone()).collect();
+            let replaced = s.state.recovery_change.is_some();
             let kit = s.begin_recovery_change(at).map_err(|e| e.message)?;
+            let protected = passphrase.is_some();
             KitPlace::take(out)?.write(&kit, passphrase)?;
-            Ok(json!({ "kit": out.display().to_string(), "epoch": kit.recovery_epoch }))
+            Ok(
+                json!({ "kit": out.display().to_string(), "epoch": kit.recovery_epoch,
+                       "kitProtected": protected, "replaced": replaced }),
+            )
         })
     }
 
@@ -1456,6 +1479,9 @@ impl Daemon {
 
     pub fn cancel_recovery_key(&self) -> Result<Value, String> {
         self.owner_session(|s, _| {
+            if s.state.recovery_change.is_none() {
+                return Err("no new recovery key waits here; there is nothing to give up".into());
+            }
             s.cancel_recovery_change().map_err(|e| e.message)?;
             Ok(json!({ "canceled": true }))
         })
@@ -1464,6 +1490,9 @@ impl Daemon {
     /// Asks an owner device to make this one an owner device too.
     pub fn ask_owner(&self) -> Result<Value, String> {
         self.owner_session(|s, remote| {
+            if s.keys.owner.is_some() {
+                return Err("this device is an owner device already".into());
+            }
             let (request, code, expires) =
                 drive_remote::ask_owner(s, remote, "linux").map_err(|e| e.message)?;
             Ok(json!({ "request": request.hex(), "code": code, "expiresAt": expires }))
@@ -1531,13 +1560,29 @@ impl Daemon {
     }
 
     /// The children of a folder at the verified head, from the catalog.
+    /// While the service is away it is the head that was verified last. A
+    /// file is a list of one.
     pub fn ls(&self, path: &str) -> Result<Value, String> {
-        self.reading(|s, _| {
+        self.read_keys(|_| Ok(()))?;
+        // It looks at the account session first, as every request does.
+        let read = self.device_remote().and_then(|_| {
+            let s = self.fresh();
+            s.map(|s| (s, false)).or_else(|e| match self.last() {
+                Ok(s) if e.kind == ErrorKind::Access => Ok((s, true)),
+                _ => Err(e.message),
+            })
+        });
+        let (s, away) = read?;
+        let s = &*s;
+        {
             let id = s.resolve(path).map_err(|e| e.message)?;
             let c = &s.catalog;
             let times = drive_client::view::times(s);
-            let entries: Vec<Value> = c
-                .children(id)
+            let list = match &c.nodes[&id] {
+                n if n.kind == NodeKind::File => vec![n],
+                _ => c.children(id),
+            };
+            let entries: Vec<Value> = list
                 .into_iter()
                 .filter(|n| n.trashed.is_none() && !n.purged && !n.is_system())
                 .map(|n| {
@@ -1552,20 +1597,27 @@ impl Daemon {
                     })
                 })
                 .collect();
-            Ok(json!({ "path": path, "revision": s.head().0, "entries": entries }))
-        })
+            Ok(json!({ "path": path, "revision": s.head().0, "entries": entries, "away": away }))
+        }
     }
 
     /// The versions of a file, or a change that makes an earlier one current
     /// again, for a client that knows a path and a revision.
     pub fn versions(&self, path: &str) -> Result<Value, String> {
-        let id = self.last()?.resolve(path).map_err(|e| e.message)?;
+        let id = {
+            let s = self.finding(path)?;
+            let id = s.resolve(path).map_err(|e| e.message)?;
+            if s.catalog.nodes[&id].kind == NodeKind::Folder {
+                return Err(format!("{path} is a folder; only files have versions"));
+            }
+            id
+        };
         self.view("versions", &json!({ "id": id.hex() }))
     }
 
     pub fn restore_version(&self, path: &str, revision: u64) -> Result<Value, String> {
         let request = {
-            let s = self.last()?;
+            let s = self.finding(path)?;
             let node = item(&s, &json!({ "path": path }))?;
             let v = version_of(node, &json!(revision))?;
             json!({ "id": node.id.hex(), "version": v.version_id.hex() })
@@ -1653,7 +1705,10 @@ impl Daemon {
             "job": job.id,
             "direction": job.direction,
             "state": job.state,
-            "reason": job.reason,
+            "reason": match &meta {
+                Some(m) => m.unveil(&job.reason),
+                None => crate::journal::kind_of(&job.reason).into(),
+            },
             "name": meta.as_ref().map(|m| &m.name),
             "dest": meta.as_ref().map(|m| &m.dest),
             // Where a download is, once it is complete.
@@ -1842,6 +1897,10 @@ impl Daemon {
         let session = self.last().ok();
         let head = session.as_ref().map(|s| s.head().0);
         let online = session.is_some() && !self.away.load(Ordering::SeqCst);
+        let owner = session.as_ref().is_some_and(|s| s.keys.owner.is_some());
+        let recovery = session
+            .as_ref()
+            .map(|s| drive_client::view::status_text(s.state.status));
         let counts = self.journal.lock().expect("journal").counts()?;
         let counts: HashMap<String, u64> = counts.into_iter().collect();
         Ok(json!({
@@ -1854,6 +1913,10 @@ impl Daemon {
             "jobs": counts,
             "independent": independent,
             "account": self.account(),
+            "owner": owner,
+            "recovery": recovery,
+            // The service gives this device nothing any more.
+            "denied": self.denied.load(Ordering::SeqCst),
             "sessionRefused": self.refused.lock().expect("refused").is_some(),
             "kept": crate::kept::list(&self.paths),
             "keyring": self.keyring_status(),
@@ -1883,7 +1946,14 @@ impl Daemon {
 
     /// Runs jobs until the process ends.
     pub fn run_scheduler(self: &Arc<Self>) {
+        let mut trimmed = Instant::now();
         loop {
+            if trimmed.elapsed() > Duration::from_secs(5)
+                && self.freed.swap(false, Ordering::SeqCst)
+            {
+                give_back_memory();
+                trimmed = Instant::now();
+            }
             // A long transfer outlives an account session. After a night of
             // sleep a new one comes before the first request.
             self.renew_in_time();
@@ -2098,6 +2168,11 @@ impl Daemon {
             Stop::Network(m) => ("waitingForNetwork", m),
             Stop::Blocked(m) => ("blocked", m),
             Stop::Failed(m) => ("failed", m),
+        };
+        let why = match self.meta(&job) {
+            Ok(m) => m.veil(&why),
+            // Locked meanwhile: nobody can tell which words are names.
+            Err(_) => crate::journal::kind(&why).into(),
         };
         let _ = self.journal.lock().expect("journal").transition(
             id,
@@ -2679,7 +2754,8 @@ impl Daemon {
             let need = secret.size.saturating_sub(have.min(secret.size));
             if free_bytes(Path::new(&meta.dest)).is_some_and(|f| f < need) {
                 return Err(Stop::Blocked(format!(
-                    "full disk: {need} bytes are needed in {}; free space or choose another folder",
+                    "full disk: {} more are needed in {}; free space or choose another folder",
+                    crate::text::size(need),
                     meta.dest
                 )));
             }
@@ -2979,7 +3055,10 @@ fn destination(s: &Session, meta: &Meta) -> Result<(Id, Option<Id>), Stop> {
         return Err(gone());
     }
     if folder.kind != NodeKind::Folder {
-        return Err(Stop::Blocked(format!("{} is not a folder", meta.dest)));
+        return Err(Stop::Blocked(format!(
+            "missing destination: {} is not a folder",
+            meta.dest
+        )));
     }
     let name = meta.name.as_bytes();
     match s.child_map(parent).get(name).copied() {
@@ -3109,13 +3188,31 @@ fn item<'a>(s: &'a Session, what: &Value) -> Result<&'a Node, String> {
     Ok(&s.catalog.nodes[&id])
 }
 
+/// Each read of a large vault makes a copy of it for a moment. The allocator
+/// keeps what is free again, which grows to many times the vault after a few
+/// thousand uploads, and holds what a lock removed.
+fn give_back_memory() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    // SAFETY: it takes no pointer, and the allocator locks itself.
+    unsafe {
+        libc::malloc_trim(0);
+    }
+}
+
+/// Its current version was deleted for good, and older ones are left.
+const NOT_CURRENT: &str = "the file has no current version; an earlier one can become the current \
+                           one again";
+
 /// A version by its identifier or by the revision that committed it; the
 /// current one when the request names none.
 fn version_of<'a>(node: &'a Node, which: &Value) -> Result<&'a VersionEntry, String> {
     if which.is_null() {
-        return node
-            .current_version()
-            .ok_or_else(|| "the file has no version".into());
+        return node.current_version().ok_or_else(|| {
+            if node.kind == NodeKind::Folder {
+                return "it is a folder".into();
+            }
+            NOT_CURRENT.into()
+        });
     }
     node.versions
         .iter()
@@ -3124,7 +3221,10 @@ fn version_of<'a>(node: &'a Node, which: &Value) -> Result<&'a VersionEntry, Str
             Value::String(id) => v.version_id.hex() == *id,
             n => n.as_u64() == Some(v.revision),
         })
-        .ok_or_else(|| "the file has no such version any more".into())
+        .ok_or_else(|| match which.as_u64() {
+            Some(r) => format!("the file has no version of revision {r}"),
+            None => "the file has no such version any more".into(),
+        })
 }
 
 /// Authenticates the manifest of a version and pins it for a job.
@@ -3224,7 +3324,9 @@ fn plan_folder(catalog: &Catalog, node: &Node, dest: &Path) -> Result<FolderPlan
                     version: v.clone(),
                     folder: folder.clone(),
                 }),
-                (NodeKind::File, None) => {}
+                (NodeKind::File, None) => plan
+                    .skipped
+                    .push((catalog.display_path(n.id), NOT_CURRENT.into())),
             }
         }
     }
@@ -3232,7 +3334,7 @@ fn plan_folder(catalog: &Catalog, node: &Node, dest: &Path) -> Result<FolderPlan
 }
 
 /// The manifest secret and the version key of a pinned version.
-fn version_secret(
+pub(crate) fn version_secret(
     s: &Session,
     digest: &drive_archive::Digest,
     revision: u64,

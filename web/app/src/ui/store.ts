@@ -787,12 +787,13 @@ export async function changed() {
   tailTimer = 0;
   if (phase() !== "open") return;
   setEpoch((n) => n + 1);
+  // The mark waits for nothing: a page that closes now must know this head.
   await Promise.all([
+    keepMark().catch(() => {}),
     loadFolder(),
     loadCoverage(),
     core.call("vault").then((v) => setVault(v)),
   ]);
-  await keepMark().catch(() => {});
 }
 
 /** One signed change, then the new state. */
@@ -810,6 +811,8 @@ export async function edit(map: Edit["map"], work: () => Promise<unknown>): Prom
   let ok = true;
   try {
     await work();
+    // Saved means that this browser would also notice if it got lost.
+    if (vault()) await keepMark().catch(note);
   } catch (e) {
     ok = false;
     note(e);
