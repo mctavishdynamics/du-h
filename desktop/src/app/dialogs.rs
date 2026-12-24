@@ -29,6 +29,8 @@ pub enum Modal {
     Clashes { list: Vec<Clash>, all: bool, problems: Vec<String> },
     /// `request` deletes what `title` and `about` name.
     Purge { request: Value, title: String, about: String, done: String },
+    /// What a cleanup would delete, before it does.
+    Cleanup(Value),
     /// Some items of a move have a name that the folder has already.
     Taken { ids: Vec<String>, from: Option<String>, to: String, taken: Vec<(String, String)> },
     /// The name of an item of the trash is taken where it came from.

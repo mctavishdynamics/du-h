@@ -311,6 +311,25 @@ fn a_new_computer_sets_up_and_moves_files_through_the_window() {
             .as_array()
             .is_some_and(|p| p.len() == 1)
     });
+    // Cancel takes the request back, so that nobody approves it later.
+    b.v.press("back");
+    until("no request", || {
+        a.cli(&["pairings"])["pairings"]
+            .as_array()
+            .is_some_and(|p| p.is_empty())
+    });
+    b.v.press("Join an existing vault");
+    b.v.picture("26-again");
+    b.v.press("Unlock passphrase");
+    b.v.write("second passphrase");
+    b.v.keys(&["Return"]);
+    b.v.write("second passphrase");
+    b.v.keys(&["Return"]);
+    until("the second request", || {
+        a.cli(&["pairings"])["pairings"]
+            .as_array()
+            .is_some_and(|p| p.len() == 1)
+    });
     // The state leaves the code out while the daemon asks the service.
     let mut code = String::new();
     until("the code", || {

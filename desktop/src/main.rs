@@ -33,7 +33,10 @@ impl gpui::AssetSource for Icons {
 
 fn main() {
     let paths = app::paths();
-    let app::Start::First(mut asked) = app::start(&paths.runtime) else {
+    // `--page transfers` is what a click on a notice of the daemon says.
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let page = match &args[..] { [flag, page] if flag == "--page" => page.clone(), _ => String::new() };
+    let app::Start::First(mut asked) = app::start(&paths.runtime, &page) else {
         // The window that runs already comes to the front.
         return;
     };
@@ -74,8 +77,12 @@ fn main() {
                         return cx.update(|cx| cx.quit());
                     }
                 };
-                while asked.recv().await.is_ok() {
-                    let _ = window.update(cx, |_, window, _| window.activate_window());
+                let _ = window.update(cx, |drive, _, cx| drive.open_page(&page, cx));
+                while let Ok(page) = asked.recv().await {
+                    let _ = window.update(cx, |drive, window, cx| {
+                        window.activate_window();
+                        drive.open_page(&page, cx);
+                    });
                 }
             })
             .detach();

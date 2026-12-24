@@ -275,6 +275,8 @@ fn the_window_unlocks_browses_and_changes_the_vault() {
         let ask = serde_json::json!({"op": "view", "view": view, "params": params});
         drive_daemon::ipc::call(&paths, ask).unwrap()
     };
+    let view_op =
+        |op: &str| drive_daemon::ipc::call(&paths, serde_json::json!({ "op": op })).unwrap();
     // A move whose name is taken asks, and keeps both.
     ok(&["upload", &s(&late), "/", "--wait"]);
     let twin = files.join("twin");
@@ -317,12 +319,20 @@ fn the_window_unlocks_browses_and_changes_the_vault() {
     let note = files.join("notes.txt");
     ok(&["upload", &s(&note), "/", "--wait"]);
     fs::write(&note, b"other notes\n").unwrap();
-    ok(&["upload", &s(&note), "/", "--wait"]);
+    ok(&[
+        "upload",
+        &s(&note),
+        "/",
+        "--wait",
+        "--on-collision",
+        "version",
+    ]);
     let root = view("folder", serde_json::json!({}));
     let entries = root["entries"].as_array().unwrap();
     let id = entries.iter().find(|e| e["name"] == "notes.txt").unwrap()["id"].clone();
-    v.press("root");
+    v.press("nav-recent");
     v.wait_for("notes.txt");
+    v.picture("08-recent");
     v.right_press("notes.txt");
     v.press("Version history");
     v.press("version-purge-1");
@@ -334,6 +344,24 @@ fn the_window_unlocks_browses_and_changes_the_vault() {
             .as_array()
             .is_some_and(|x| x.len() == 2 && x[0]["purged"] == false && x[1]["purged"] == true)
     });
+    v.press("nav-settings");
+
+    // A cleanup says what it would do, or that there is nothing.
+    v.press("nav-storage");
+    v.press("plan");
+    v.wait_for("modal-ok");
+    v.picture("08-cleanup");
+    v.keys(&["Escape"]);
+    let plans = view_op("gc-list");
+    assert_eq!(plans["plans"].as_array().map(Vec::len), Some(0), "{plans}");
+
+    // A click on a notice of the daemon opens the transfers in this window.
+    let st = Command::new(&bin)
+        .args(["--page", "transfers"])
+        .env("DRIVE_HOME", &home)
+        .status();
+    assert!(st.unwrap().success());
+    v.wait_for("clear-finished");
     v.press("nav-settings");
 
     // Another server: the vault is set aside, and comes back locked.

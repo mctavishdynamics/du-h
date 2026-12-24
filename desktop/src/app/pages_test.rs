@@ -86,6 +86,7 @@ fn a_slow_check_holds_up_nothing_else(cx: &mut TestAppContext) {
             Ok(json!({}))
         }
         "access-list" => Ok(json!({"paths": [{"name": "a", "source": "/copy", "lastCheck": null}]})),
+        "gc-plan" if r["preview"] == true => Ok(json!({"preview": true, "expiring": [{"path": "/old.txt", "bytes": 5}], "objects": 1, "bytes": 5})),
         _ => vault(r),
     });
     let (drive, cx) = fake.open(cx);
@@ -96,7 +97,13 @@ fn a_slow_check_holds_up_nothing_else(cx: &mut TestAppContext) {
     drive.read_with(cx, |d, _| assert!(d.runs("access")));
     // Another action of the same page works, and a folder opens at once.
     press("plan", cx);
-    until("the plan", &drive, cx, |d| says(d, "plan is signed") || says(d, "Nothing to delete"));
+    until("the plan", &drive, cx, |d| d.dialogs.is_open());
+    // So far only the list of what would go was asked for.
+    let plans = || asks(&fake, "gc-plan").iter().map(|r| r["preview"] == true).collect::<Vec<_>>();
+    assert_eq!(plans(), [true]);
+    press("modal-ok", cx);
+    until("the cleanup", &drive, cx, |d| !d.dialogs.is_open());
+    assert_eq!(plans(), [true, false]);
     press("root", cx);
     let start = Instant::now();
     press("folder-0", cx);
@@ -850,4 +857,25 @@ fn some_items_of_the_trash_go_together(cx: &mut TestAppContext) {
     press("modal-ok", cx);
     until("the end", &drive, cx, |_| views(&fake, "purgeItem").len() == 1);
     assert_eq!(views(&fake, "purgeItem")[0], json!({"ids": ["i0", "i1"], "trashed": [0, 1]}));
+}
+
+#[gpui::test]
+fn a_notice_leads_to_the_transfers(cx: &mut TestAppContext) {
+    let locked = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let shut = locked.clone();
+    let fake = Fake::start(move |r| {
+        let mut a = vault(r)?;
+        if text(r, "op") == "status" {
+            a["locked"] = json!(shut.load(Ordering::SeqCst));
+        }
+        Ok(a)
+    });
+    let (drive, cx) = fake.open(cx);
+    until("the lock", &drive, cx, |d| d.phase == Phase::Locked);
+    drive.update(cx, |d, cx| d.open_page("transfers", cx));
+    locked.store(false, Ordering::SeqCst);
+    until("the transfers", &drive, cx, |d| d.phase == Phase::Open && d.view == View::Transfers);
+    press("root", cx);
+    drive.update(cx, |d, cx| d.open_page("transfers", cx));
+    drive.read_with(cx, |d, _| assert!(d.view == View::Transfers));
 }

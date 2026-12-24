@@ -240,6 +240,8 @@ pub struct Drive {
     rejoin: bool,
     /// Grid, order and panel as the last frame had them.
     shape: (bool, (By, bool), bool),
+    /// The page to open after the unlock.
+    wanted: Option<View>,
     /// What the whole trash holds, in bytes.
     trash_size: u64,
     /// The items of the trash that are ticked.
@@ -416,6 +418,7 @@ impl Drive {
             unread: None,
             view: View::Files,
             only_here: false,
+            wanted: None,
             trash_size: 0,
             trash_marked: HashSet::new(),
             trash_shown: trash::SHOWN,

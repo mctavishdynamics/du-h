@@ -91,17 +91,22 @@ impl Drive {
                 .child(button(t, "plan", "Plan a cleanup", Kind::Plain, self.online && !self.runs("plan"), cx.listener(|this, _, _, cx| {
                     this.running.insert("plan".into());
                     cx.notify();
-                    this.ask(json!({"op": "gc-plan", "expireTrash": true}), cx, |this, r, cx| {
+                    // First what it would delete, which changes nothing.
+                    this.ask(json!({"op": "gc-plan", "expireTrash": true, "preview": true}), cx, |this, r, cx| {
                         this.running.remove("plan");
                         match r {
-                            Ok(v) if v["plan"].is_null() => this.say("Nothing to delete.", cx),
-                            Ok(_) => this.say("The plan is signed. It runs after the waiting period.", cx),
+                            Ok(v) if v["preview"] != true => this.fail("this computer runs an older daemon; restart it first", cx),
+                            Ok(v) if v["expiring"].as_array().is_none_or(Vec::is_empty) && v["objects"].as_u64().unwrap_or(0) == 0 => this.say("Nothing to delete.", cx),
+                            Ok(v) => this.dialogs.show(Modal::Cleanup(v)),
                             Err(e) => this.fail(&e, cx),
                         }
-                        this.load_page(cx);
+                        cx.notify();
                     });
                 }))).into_any_element());
             body.push(div().text_color(t.text_2).child("A cleanup deletes what was in the trash for 30 days for good, and frees its storage after a waiting period.").into_any_element());
+            if let Some(at) = self.plans["automatic"]["at"].as_i64() {
+                body.push(div().text_color(t.text_2).child(format!("This computer looks once a day by itself, last {}.", ui::when(at))).into_any_element());
+            }
             if let Some(why) = &self.unread {
                 body.push(div().child(why.clone()).into_any_element());
             } else if self.plans["plans"].as_array().is_none_or(|p| p.is_empty()) {
@@ -140,7 +145,7 @@ fn copies(all: &[Value]) -> (Mark, String, String) {
         return (Mark::Pending, "There is only one copy".into(), "If this storage is lost, the files are lost with it. Add a second storage target in the configuration of the service.".into());
     }
     if let Some(x) = all.iter().find(|x| lag(x) > 0) {
-        return (Mark::Pending, format!("{} is catching up", text(x, "targetId")), format!("{} are still to be copied.", ui::plural(lag(x) as usize, "revision")));
+        return (Mark::Pending, format!("{} is catching up", text(x, "targetId")), format!("{} still to be copied.", ui::plural(lag(x) as usize, "revision")));
     }
     (Mark::Filled, format!("{} places hold the whole vault", all.len()), "This is what the service says. Your own read paths below check it without the service.".into())
 }

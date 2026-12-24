@@ -79,15 +79,16 @@ impl Drive {
 
 /// The window of this user that came first.
 pub enum Start {
-    /// This one: `Receiver` says when another start asks for it.
-    First(futures_channel::mpsc::UnboundedReceiver<()>),
+    /// This one: `Receiver` says when another start asks for it,
+    /// and for which page, if for one.
+    First(futures_channel::mpsc::UnboundedReceiver<String>),
     /// Another runs, and comes to the front.
     Second,
 }
 
 /// Takes the place of the only window, or asks the one that has it to show
 /// itself. Without a runtime folder every window is the first.
-pub fn start(runtime: &Path) -> Start {
+pub fn start(runtime: &Path, page: &str) -> Start {
     use std::os::unix::fs::DirBuilderExt;
     let (tx, rx) = futures_channel::mpsc::unbounded();
     if runtime.as_os_str().is_empty() {
@@ -104,7 +105,7 @@ pub fn start(runtime: &Path) -> Start {
                 if let Ok(mut s) = UnixStream::connect(&socket) {
                     let _ = s.set_read_timeout(Some(Duration::from_secs(2)));
                     let mut answer = String::new();
-                    if s.write_all(b"show\n").is_ok() && s.shutdown(std::net::Shutdown::Write).is_ok() && s.read_to_string(&mut answer).is_ok() && answer == "shown\n" {
+                    if s.write_all(format!("show {page}\n").as_bytes()).is_ok() && s.shutdown(std::net::Shutdown::Write).is_ok() && s.read_to_string(&mut answer).is_ok() && answer == "shown\n" {
                         return Start::Second;
                     }
                 }
@@ -122,7 +123,10 @@ pub fn start(runtime: &Path) -> Start {
             for mut s in listener.incoming().flatten() {
                 let _ = s.set_read_timeout(Some(Duration::from_secs(2)));
                 let mut asked = String::new();
-                if s.read_to_string(&mut asked).is_ok() && asked == "show\n" && tx.unbounded_send(()).is_ok() {
+                if (&mut s).take(100).read_to_string(&mut asked).is_ok()
+                    && let Some(page) = asked.strip_prefix("show ")
+                    && tx.unbounded_send(page.trim().into()).is_ok()
+                {
                     let _ = s.write_all(b"shown\n");
                 }
             }
@@ -154,10 +158,10 @@ mod tests {
     #[test]
     fn a_second_start_asks_the_first() {
         let dir = std::env::temp_dir().join(format!("drive-start-{}", std::process::id()));
-        let Start::First(mut rx) = start(&dir) else { panic!("nobody was there") };
+        let Start::First(mut rx) = start(&dir, "") else { panic!("nobody was there") };
         // A lock belongs to the open file, so the same process may ask.
-        assert!(matches!(start(&dir), Start::Second));
-        assert!(rx.try_recv().is_ok());
+        assert!(matches!(start(&dir, "transfers"), Start::Second));
+        assert_eq!(rx.try_recv().unwrap(), "transfers");
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

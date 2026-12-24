@@ -42,7 +42,7 @@ impl Fake {
                             v["ok"] = json!(true);
                             v
                         }
-                        Err(e) => json!({"ok": false, "error": e}),
+                        Err(e) => json!({"ok": false, "code": if e.contains("kit is protected") { json!("kitProtected") } else { Value::Null }, "error": e}),
                     };
                     writeln!(&stream, "{reply}").ok();
                 });

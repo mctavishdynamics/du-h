@@ -3,8 +3,8 @@
 
 use super::*;
 
-/// What the daemon says of a kit that has a passphrase, when none is given.
-const PROTECTED: &str = "the kit is protected";
+/// Stands for the refusal of a kit that has a passphrase, when none is given.
+pub(super) const PROTECTED: &str = "the kit is protected";
 
 impl Drive {
     /// Asks for a kit file and opens it for `use_`.
@@ -59,7 +59,7 @@ impl Drive {
                 (Ok(_), KitUse::Test) => "The kit works: it restored a test file from storage.".to_string(),
                 (Ok(_), KitUse::Renew(out)) => format!("The new kit is at {}. Test it, then replace your copies with it.", out.display()),
                 (Ok(_), KitUse::Finish) => "The new kit opens everything, and the old one nothing that comes from now on. Keep two copies of the new one.".into(),
-                (Err(e), _) if e.contains(PROTECTED) && dialog.is_none() => {
+                (Err(e), _) if e == PROTECTED && dialog.is_none() => {
                     this.dialogs.show(Modal::KitPass { use_, path });
                     return;
                 }

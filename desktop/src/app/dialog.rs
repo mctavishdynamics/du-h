@@ -436,6 +436,22 @@ impl Drive {
                     this.change_in(request.clone(), done.clone(), cx)
                 })).into_any_element()])
             }
+            Modal::Cleanup(what) => {
+                let gone = what["expiring"].as_array().cloned().unwrap_or_default();
+                let mut body = Vec::new();
+                if !gone.is_empty() {
+                    body.push(p(format!("{} of the trash {} past the 30 days and will be deleted for good:", ui::plural(gone.len(), "item"), if gone.len() == 1 { "is" } else { "are" })));
+                    body.extend(gone.iter().take(8).map(|x| dim(&format!("{}, {}", text(x, "path"), ui::size(x["bytes"].as_u64().unwrap_or(0))))));
+                    if gone.len() > 8 {
+                        body.push(dim(&format!("and {} more", gone.len() - 8)));
+                    }
+                }
+                body.push(p(format!("The storage gets back {} in {}, after a waiting period in which you can still cancel that part.", ui::size(what["bytes"].as_u64().unwrap_or(0)), ui::plural(what["objects"].as_u64().unwrap_or(0) as usize, "object"))));
+                let words = if busy { "Cleaning up…" } else if gone.is_empty() { "Free the storage" } else { "Delete for good" };
+                ("Clean up the storage?".into(), body, vec![cancel("Keep", cx), button(t, "modal-ok", words, Kind::Danger, !busy, cx.listener(|this, _, _, cx| {
+                    this.change_in(json!({"op": "gc-plan", "expireTrash": true}), "Done. The storage is freed after the waiting period.", cx)
+                })).into_any_element()])
+            }
             Modal::Taken { ids, from, to, taken } => {
                 let (rest, all) = (ids.iter().filter(|i| !taken.iter().any(|t| t.0 == **i)).cloned().collect::<Vec<_>>(), ids.clone());
                 let both: Vec<String> = taken.iter().map(|x| x.0.clone()).collect();

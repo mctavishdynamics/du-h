@@ -12,7 +12,11 @@ impl Drive {
         let (tx, rx) = oneshot::channel();
         // Without a thread the sender is dropped, which the caller sees.
         let _ = std::thread::Builder::new().name("daemon".into()).spawn(move || {
-            let _ = tx.send(work(ipc::call(&paths, request)));
+            let answer = ipc::ask(&paths, request).map_err(|r| match r.code.as_deref() {
+                Some("kitProtected") => kit::PROTECTED.into(),
+                _ => r.text,
+            });
+            let _ = tx.send(work(answer));
         });
         rx
     }
@@ -195,6 +199,9 @@ impl Drive {
                     if was != Phase::Open {
                         self.load_evidence(cx);
                         self.load_pairings(cx);
+                    }
+                    if was != Phase::Open && let Some(view) = self.wanted.take() {
+                        self.go(view, cx);
                     }
                 }
             }
@@ -669,6 +676,18 @@ impl Drive {
             this.changed(r, done, cx);
         });
         cx.notify();
+    }
+
+    /// Opens a page that another program names, once the vault is open.
+    pub fn open_page(&mut self, name: &str, cx: &mut Context<Self>) {
+        if name != "transfers" {
+            return;
+        }
+        if self.phase == Phase::Open && !self.dialogs.is_open() {
+            self.go(View::Transfers, cx);
+        } else if self.phase != Phase::Open {
+            self.wanted = Some(View::Transfers);
+        }
     }
 
     pub(super) fn view_change(view: &str, params: Value) -> Value {

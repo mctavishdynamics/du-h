@@ -40,7 +40,8 @@ export anchor DesktopApp:
         - The daemon tells the desktop session when a transfer needs the person
             or failed, and when a batch that took more than a minute is
             complete: one notice for a batch and state. A click opens the
-            transfers. A notice names no file while the device is locked.
+            transfers, in the window that runs already if there is one, and
+            after the unlock when it is locked. A notice names no file while the device is locked.
         - Follows the system light or dark preference and text scale, and
             exposes accessibility through the platform's accessibility
             interface.
