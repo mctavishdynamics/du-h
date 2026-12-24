@@ -112,6 +112,42 @@ impl Screen {
         self.act(&["mousemove", &x.to_string(), &y.to_string(), "click", "3"]);
     }
 
+    /// Turns the wheel down over a point.
+    #[allow(dead_code)]
+    pub fn wheel(&self, x: i32, y: i32, turns: u32) {
+        self.act(&["mousemove", &x.to_string(), &y.to_string()]);
+        self.act(&[
+            "click",
+            "--repeat",
+            &turns.to_string(),
+            "--delay",
+            "20",
+            "5",
+        ]);
+    }
+
+    #[allow(dead_code)]
+    pub fn resize(&self, w: u32, h: u32) {
+        let (w, h) = (w.to_string(), h.to_string());
+        self.act(&["search", "--name", "^Drive$", "windowsize", &w, &h]);
+        std::thread::sleep(Duration::from_millis(500));
+    }
+
+    /// Whether a part of the screen shows strong colours, as a photo does
+    /// and the icons do not.
+    #[allow(dead_code)]
+    pub fn has_color(&self, x: u32, y: u32, w: u32, h: u32) -> bool {
+        let out = Command::new("/usr/bin/ffmpeg")
+            .args(["-loglevel", "error", "-f", "x11grab", "-video_size"])
+            .arg(format!("{w}x{h}"))
+            .args(["-i", &format!("{}+{x},{y}", self.display)])
+            .args(["-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"])
+            .output()
+            .unwrap();
+        let strong = |p: &&[u8; 3]| p.iter().max().unwrap() - p.iter().min().unwrap() > 120;
+        out.stdout.as_chunks().0.iter().filter(strong).count() > 40
+    }
+
     pub fn picture(&self, name: &str) {
         let Ok(dir) = std::env::var("SHOTS") else {
             return;

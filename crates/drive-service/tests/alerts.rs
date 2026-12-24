@@ -232,7 +232,7 @@ fn an_empty_folder_is_not_the_main_disk() {
     let (url, got) = receiver(0);
     let limits = format!("\n[alerts]\nurl = \"{url}\"\nafter_seconds = 2\n");
     let Some(mut w) = World::configured("", &limits) else {
-        eprintln!("skipped: DRIVE_TEST_DATABASE_URL is not set");
+        skip("DRIVE_TEST_DATABASE_URL is not set");
         return;
     };
     let (mut s, kit, _) = new_vault(&w);
@@ -300,7 +300,7 @@ fn a_copy_that_was_never_checked_is_told() {
         ),
         &format!("\n[alerts]\nurl = \"{url}\"\nafter_seconds = 2\n"),
     ) else {
-        eprintln!("skipped: DRIVE_TEST_DATABASE_URL is not set");
+        skip("DRIVE_TEST_DATABASE_URL is not set");
         return;
     };
     let told = |word: &str| got.lock().unwrap().iter().any(|(_, t)| t.contains(word));
@@ -333,7 +333,7 @@ fn a_database_that_refuses_changes_is_told() {
     let (url, got) = receiver(0);
     let limits = format!("\n[alerts]\nurl = \"{url}\"\nafter_seconds = 2\n");
     let Some(mut w) = World::configured("", &limits) else {
-        eprintln!("skipped: DRIVE_TEST_DATABASE_URL is not set");
+        skip("DRIVE_TEST_DATABASE_URL is not set");
         return;
     };
     let count = |word: &str| {

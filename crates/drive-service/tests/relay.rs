@@ -375,7 +375,7 @@ fn the_service_stops_cleanly_and_refuses_a_newer_schema() {
 #[test]
 fn a_commit_whose_client_left_does_not_stall_the_vault() {
     let Some(w) = World::new() else {
-        eprintln!("skipped: DRIVE_TEST_DATABASE_URL is not set");
+        skip("DRIVE_TEST_DATABASE_URL is not set");
         return;
     };
     let (session, _kit, vault) = new_vault(&w);
@@ -403,7 +403,7 @@ fn a_commit_whose_client_left_does_not_stall_the_vault() {
 fn a_body_without_a_session_is_never_held() {
     use std::io::{Read, Write};
     let Some(w) = World::new() else {
-        eprintln!("skipped: DRIVE_TEST_DATABASE_URL is not set");
+        skip("DRIVE_TEST_DATABASE_URL is not set");
         return;
     };
     let host = w.service.url.strip_prefix("http://").unwrap();
@@ -450,7 +450,7 @@ fn a_body_without_a_session_is_never_held() {
 #[test]
 fn old_nonces_go_without_a_scan() {
     let Some(mut w) = World::new() else {
-        eprintln!("skipped: DRIVE_TEST_DATABASE_URL is not set");
+        skip("DRIVE_TEST_DATABASE_URL is not set");
         return;
     };
     let (session, _kit, vault) = new_vault(&w);
@@ -487,7 +487,7 @@ fn old_nonces_go_without_a_scan() {
 #[test]
 fn a_change_of_thousands_of_files_is_quick() {
     let Some(w) = World::configured("", "reservation_seconds = 60\n") else {
-        eprintln!("skipped: DRIVE_TEST_DATABASE_URL is not set");
+        skip("DRIVE_TEST_DATABASE_URL is not set");
         return;
     };
     let (session, _kit, vault) = new_vault(&w);
@@ -551,7 +551,7 @@ fn a_change_of_thousands_of_files_is_quick() {
 #[test]
 fn not_every_request_writes_when_a_device_was_seen() {
     let Some(w) = World::new() else {
-        eprintln!("skipped: DRIVE_TEST_DATABASE_URL is not set");
+        skip("DRIVE_TEST_DATABASE_URL is not set");
         return;
     };
     let (session, _kit, vault) = new_vault(&w);
@@ -573,7 +573,7 @@ fn not_every_request_writes_when_a_device_was_seen() {
 #[test]
 fn a_second_account_creates_no_vault() {
     let Some(w) = World::new() else {
-        eprintln!("skipped: DRIVE_TEST_DATABASE_URL is not set");
+        skip("DRIVE_TEST_DATABASE_URL is not set");
         return;
     };
     new_vault(&w);

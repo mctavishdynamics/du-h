@@ -60,7 +60,7 @@ fn back_to_the_first_schema(w: &World) {
 #[test]
 fn a_database_of_the_first_schema_goes_on() {
     let Some(mut w) = World::new() else {
-        eprintln!("skipped: DRIVE_TEST_DATABASE_URL is not set");
+        skip("DRIVE_TEST_DATABASE_URL is not set");
         return;
     };
     let (mut s, _kit, vault) = new_vault(&w);
@@ -110,7 +110,7 @@ fn a_database_of_the_first_schema_goes_on() {
 #[test]
 fn what_is_looked_up_often_has_an_index() {
     let Some(w) = World::new() else {
-        eprintln!("skipped: DRIVE_TEST_DATABASE_URL is not set");
+        skip("DRIVE_TEST_DATABASE_URL is not set");
         return;
     };
     script(

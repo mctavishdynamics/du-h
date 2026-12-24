@@ -15,11 +15,11 @@ fn run(script: &str, relayed: bool) {
     let app = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../web/app");
     let dist = app.join("dist");
     if !dist.join("index.html").exists() || !app.join("node_modules/puppeteer-core").exists() {
-        eprintln!("skipped: web/app is not built");
+        skip("web/app is not built");
         return;
     }
     if !Path::new("/usr/bin/firefox").exists() {
-        eprintln!("skipped: Firefox is missing");
+        skip("Firefox is missing");
         return;
     }
     let page = if relayed {
@@ -32,7 +32,7 @@ fn run(script: &str, relayed: bool) {
         dist.canonicalize().unwrap().display()
     );
     let Some(w) = World::configured("", &format!("\n{web}")) else {
-        eprintln!("skipped: DRIVE_TEST_DATABASE_URL is not set");
+        skip("DRIVE_TEST_DATABASE_URL is not set");
         return;
     };
     let out = Command::new("node")

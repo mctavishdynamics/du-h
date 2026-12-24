@@ -456,7 +456,7 @@ fn an_emptied_target_is_not_filled_and_does_not_stop_the_other_checks() {
         copy_target("second", &second)
     );
     let Some(mut w) = World::with_targets(&targets) else {
-        eprintln!("skipped: DRIVE_TEST_DATABASE_URL is not set");
+        skip("DRIVE_TEST_DATABASE_URL is not set");
         return;
     };
     let (mut session, _kit, _vault) = new_vault(&w);
@@ -492,7 +492,7 @@ fn a_check_goes_on_past_an_object_that_cannot_be_read() {
     let tmp = tempfile::tempdir().unwrap();
     let copy = tmp.path().join("copy");
     let Some(mut w) = World::with_targets(&copy_target("copy", &copy)) else {
-        eprintln!("skipped: DRIVE_TEST_DATABASE_URL is not set");
+        skip("DRIVE_TEST_DATABASE_URL is not set");
         return;
     };
     let (mut session, _kit, _vault) = new_vault(&w);
@@ -543,7 +543,7 @@ fn the_service_starts_without_its_second_root() {
     let root = tmp.path().join("root");
     let second = copy_target("second", &root).replace("replica = true", "replica = false");
     let Some(mut w) = World::with_targets(&second) else {
-        eprintln!("skipped: DRIVE_TEST_DATABASE_URL is not set");
+        skip("DRIVE_TEST_DATABASE_URL is not set");
         return;
     };
     let (mut session, _kit, vault) = new_vault(&w);
@@ -594,7 +594,7 @@ fn the_service_starts_without_its_second_root() {
 fn a_loop_that_breaks_starts_again() {
     let tmp = tempfile::tempdir().unwrap();
     let Some(mut w) = World::with_targets(&copy_target("copy", &tmp.path().join("copy"))) else {
-        eprintln!("skipped: DRIVE_TEST_DATABASE_URL is not set");
+        skip("DRIVE_TEST_DATABASE_URL is not set");
         return;
     };
     let (mut session, _kit, _vault) = new_vault(&w);

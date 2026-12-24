@@ -320,7 +320,7 @@ fn the_desktop_signs_in_through_the_browser_and_renews() {
 #[test]
 fn a_token_says_who_made_it_and_for_whom() {
     let Some(w) = World::new() else {
-        eprintln!("skipped: DRIVE_TEST_DATABASE_URL is not set");
+        skip("DRIVE_TEST_DATABASE_URL is not set");
         return;
     };
     let device = drive_archive::crypto::SigningKey::generate();
@@ -350,7 +350,7 @@ fn a_token_says_who_made_it_and_for_whom() {
 #[test]
 fn the_keys_of_the_provider_are_asked_for_again() {
     let Some(w) = World::configured("", "identity_keys_seconds = 1\n") else {
-        eprintln!("skipped: DRIVE_TEST_DATABASE_URL is not set");
+        skip("DRIVE_TEST_DATABASE_URL is not set");
         return;
     };
     let (session, _kit, vault) = new_vault(&w);

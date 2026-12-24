@@ -465,7 +465,7 @@ impl Page {
 #[test]
 fn what_another_device_did_meanwhile_never_loses_a_file() {
     let Some(w) = World::new() else {
-        eprintln!("skipped: DRIVE_TEST_DATABASE_URL is not set");
+        skip("DRIVE_TEST_DATABASE_URL is not set");
         return;
     };
     let connect = json!({"op": "connect", "base": w.service.url, "token": w.idp.token("owner")});
@@ -526,7 +526,7 @@ fn what_another_device_did_meanwhile_never_loses_a_file() {
 #[test]
 fn a_second_owner_page_takes_over_and_replaces_the_recovery_key() {
     let Some(w) = World::new() else {
-        eprintln!("skipped: DRIVE_TEST_DATABASE_URL is not set");
+        skip("DRIVE_TEST_DATABASE_URL is not set");
         return;
     };
     let connect = json!({"op": "connect", "base": w.service.url, "token": w.idp.token("owner")});

@@ -441,7 +441,7 @@ fn refusal(s: &mut Session, bytes: usize) -> String {
 #[test]
 fn the_quota_counts_what_is_stored() {
     let Some(w) = World::configured("", &format!("{LIMITS}quota_bytes = 1100000\n")) else {
-        eprintln!("skipped: DRIVE_TEST_DATABASE_URL is not set");
+        skip("DRIVE_TEST_DATABASE_URL is not set");
         return;
     };
     let (mut s, _kit, vault) = new_vault(&w);
@@ -498,7 +498,7 @@ fn the_quota_counts_what_is_stored() {
 #[test]
 fn a_commit_after_the_cleanup_of_its_upload_is_refused() {
     let Some(w) = World::configured("", LIMITS) else {
-        eprintln!("skipped: DRIVE_TEST_DATABASE_URL is not set");
+        skip("DRIVE_TEST_DATABASE_URL is not set");
         return;
     };
     let (mut s, _kit, vault) = new_vault(&w);
@@ -537,7 +537,7 @@ fn a_commit_after_the_cleanup_of_its_upload_is_refused() {
 #[test]
 fn the_cleanup_passes_committed_uploads_by() {
     let Some(w) = World::configured("", LIMITS) else {
-        eprintln!("skipped: DRIVE_TEST_DATABASE_URL is not set");
+        skip("DRIVE_TEST_DATABASE_URL is not set");
         return;
     };
     let (mut s, _kit, vault) = new_vault(&w);
@@ -589,7 +589,7 @@ fn the_cleanup_passes_committed_uploads_by() {
 #[test]
 fn a_dry_run_of_thousands_of_objects_is_quick() {
     let Some(w) = World::configured("", "deletion_grace_seconds = 3600\n") else {
-        eprintln!("skipped: DRIVE_TEST_DATABASE_URL is not set");
+        skip("DRIVE_TEST_DATABASE_URL is not set");
         return;
     };
     let (s, _kit, vault) = new_vault(&w);

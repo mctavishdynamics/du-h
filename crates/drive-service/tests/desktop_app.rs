@@ -115,7 +115,7 @@ fn the_window_unlocks_browses_and_changes_the_vault() {
     v.picture("03-files");
 
     // The list has the focus: folder, notes.txt, photo.png.
-    v.keys(&["Down", "Down", "space"]);
+    v.keys(&["Down", "Down", "Down", "space"]);
     std::thread::sleep(Duration::from_secs(1));
     v.picture("04-panel");
     v.keys(&["space", "Up", "F2"]);
@@ -143,6 +143,31 @@ fn the_window_unlocks_browses_and_changes_the_vault() {
     until("the trash again", || {
         !names("/").contains(&"diary.txt".to_string())
     });
+    // A dialog that is open has the keyboard: Delete changes nothing behind
+    // it, and Tab does not lead there.
+    v.right_click(400, 140);
+    v.keys(&["Down", "Down", "Return"]);
+    std::thread::sleep(Duration::from_secs(1));
+    v.picture("05-versions");
+    v.keys(&["Delete"]);
+    v.keys(&["Tab"; 20]);
+    v.keys(&["Delete", "Escape"]);
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(names("/"), ["Holiday", "photo.png"]);
+
+    // A photo that comes while the window is open gets its picture there.
+    let late = files.join("late.png");
+    fs::copy(&photo, &late).unwrap();
+    ok(&["upload", &s(&late), "/", "--wait"]);
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while !v.has_color(305, 126, 26, 26) {
+        assert!(std::time::Instant::now() < deadline, "no thumbnail");
+        std::thread::sleep(Duration::from_secs(1));
+    }
+    v.picture("05-late");
+    ok(&["trash", "/late.png"]);
+    std::thread::sleep(Duration::from_secs(1));
+
     // By size downwards, and as a grid, where the arrows go sideways.
     v.click(1045, 78);
     v.picture("05-sorted");
