@@ -118,6 +118,7 @@ type restorer struct {
 	total   uint64
 	shown   time.Time
 	only    *Version // the one version that --version selects
+	matched int      // files with a version of the revision of --version
 	left    int      // items of the trash that were left out
 	full    error    // the write error that every later file meets as well
 	out     io.Writer
@@ -409,10 +410,11 @@ func (r *restorer) plan() (*destDir, error) {
 	if sel.InSystem() && !r.opt.IncludeSystem {
 		return nil, Fail(Usage, "%s is in the system area of the vault; add --include-system", sel.Path())
 	}
-	if r.opt.Version != 0 {
-		if sel.Folder {
+	if r.opt.Version != 0 && sel.Folder {
+		if r.opt.Path == "" {
 			return nil, Fail(Usage, "--version needs --path to name one file")
 		}
+	} else if r.opt.Version != 0 {
 		// Of several versions that one revision committed, the last is the one
 		// that the revision left.
 		var have []string
@@ -429,6 +431,13 @@ func (r *restorer) plan() (*destDir, error) {
 			return nil, Fail(Usage, "%s has no version from revision %d; it has versions from revisions %s", sel.Path(), r.opt.Version, strings.Join(have, ", "))
 		}
 	}
+	// With a version, a folder that holds none of its files selects nothing.
+	done := func() (*destDir, error) {
+		if r.opt.Version != 0 && r.matched == 0 {
+			return nil, Fail(Usage, "nothing in %s has a version from revision %d", sel.Path(), r.opt.Version)
+		}
+		return top, nil
+	}
 	if sel.InTrash() {
 		// It lands where trash does, and needs the option as all of it.
 		if !r.opt.IncludeTrash {
@@ -441,7 +450,7 @@ func (r *restorer) plan() (*destDir, error) {
 		trash := &entry{stored: []byte(trashFolder), folder: true, synth: true, sub: &destDir{}}
 		r.addTrashed(trash.sub, sel, from)
 		top.entries = append(top.entries, trash)
-		return top, nil
+		return done()
 	}
 	if sel.Root {
 		for _, k := range sel.SortedChildren() {
@@ -451,7 +460,7 @@ func (r *restorer) plan() (*destDir, error) {
 		r.addNode(top, sel)
 	}
 	if r.only != nil {
-		return top, nil
+		return done()
 	}
 	trash := &entry{stored: []byte(trashFolder), folder: true, synth: true, sub: &destDir{}}
 	for _, id := range sortedNodeIDs(c) {
@@ -471,7 +480,18 @@ func (r *restorer) plan() (*destDir, error) {
 	if len(trash.sub.entries) > 0 {
 		top.entries = append(top.entries, trash)
 	}
-	return top, nil
+	return done()
+}
+
+// committed returns the version of a file that the revision of --version
+// left, or nil.
+func (r *restorer) committed(n *Node) *Version {
+	for i := len(n.Versions) - 1; i >= 0; i-- {
+		if v := n.Versions[i]; !v.Purged && v.Committed.Number == r.opt.Version {
+			return v
+		}
+	}
+	return nil
 }
 
 func sortedNodeIDs(c *Catalog) []wire.ID {
@@ -531,11 +551,16 @@ func (r *restorer) addNodeWith(d *destDir, n *Node, origLoc string) {
 		}
 		return
 	}
-	if r.only != nil {
-		if r.only == n.Current {
-			d.entries = append(d.entries, r.fileEntry(n, r.only, n.Name, origLoc))
+	if r.opt.Version != 0 {
+		v := r.committed(n)
+		if v == nil {
+			return
+		}
+		r.matched++
+		if v == n.Current {
+			d.entries = append(d.entries, r.fileEntry(n, v, n.Name, origLoc))
 		} else {
-			r.addRetained(d, n, r.only, origLoc)
+			r.addRetained(d, n, v, origLoc)
 		}
 		return
 	}

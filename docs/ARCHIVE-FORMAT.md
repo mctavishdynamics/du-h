@@ -590,7 +590,10 @@ outcome is insufficient access: the copy there may be good.
   `--include-trash`; without it the outcome is usage. When a live entry and one in
   trash have the same path, the path names the live one.
 - `--version N` with `--path` of a file restores only the version that revision N
-  committed. The current version keeps the name of the file, a retained one gets its
+  committed. With `--path` of a folder, `/` included, it restores the folder and the
+  folders below it, and of each file only the version that revision N committed; files
+  without one are left out. The trash is included only with `--include-trash`. When
+  nothing selected has such a version, or without `--path`, the outcome is usage. The current version keeps the name of the file, a retained one gets its
   name of the next rule. When revision N committed several versions of the file, the
   last one is restored.
 - When the destination did not show that a path longer than 260 characters works, or

@@ -2446,6 +2446,77 @@
         }
       },
       "name": "version-last-of-revision"
+    },
+    {
+      "args": [
+        "--key-file",
+        "archives/history/vault.kit",
+        "--source",
+        "archives/history/store",
+        "--output",
+        "{output}",
+        "--path",
+        "/Documents",
+        "--version",
+        "15"
+      ],
+      "command": "restore",
+      "description": "In a folder, only the files that the revision committed, each in that version.",
+      "expect": {
+        "exit": 0,
+        "files": {
+          "Documents/notes (rev 15).md": "f2e202663cdf40ff7daae80c512581c6c2b2bf52eb8995e85c2bc7b7cd8f8bfe",
+          "restore-name-map.json": null
+        }
+      },
+      "name": "version-in-folder"
+    },
+    {
+      "args": [
+        "--key-file",
+        "archives/history/vault.kit",
+        "--source",
+        "archives/history/store",
+        "--output",
+        "{output}",
+        "--path",
+        "/",
+        "--version",
+        "8",
+        "--include-trash"
+      ],
+      "command": "restore",
+      "description": "One revision of the whole vault, whose file is in the trash.",
+      "expect": {
+        "exit": 0,
+        "files": {
+          "Restored trash/final report (rev 8).txt": "819e607df3a7221ee6a11120ed3ff23cb98d0950350ef8b2cad433ab36ec316d",
+          "restore-name-map.json": null
+        }
+      },
+      "name": "version-in-vault-with-trash"
+    },
+    {
+      "args": [
+        "--key-file",
+        "archives/history/vault.kit",
+        "--source",
+        "archives/history/store",
+        "--output",
+        "{output}",
+        "--path",
+        "/Photos",
+        "--version",
+        "8"
+      ],
+      "command": "restore",
+      "description": "Only a file in the trash has the version, and the trash is not included.",
+      "expect": {
+        "exit": 2,
+        "files": {},
+        "stdoutContains": "nothing in /Photos has a version from revision 8"
+      },
+      "name": "version-not-in-folder"
     }
   ],
   "format": "drive-reader-fixtures/1",

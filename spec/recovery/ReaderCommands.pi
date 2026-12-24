@@ -185,9 +185,12 @@ export anchor ReaderCommands:
         - `--from-snapshot` names the revision of the snapshot that a history
             with a lost revision starts from.
         - `--version` takes the number of the revision that committed a version,
-            together with a `--path` to one file, and restores only that
-            version. Without a path to a file, or when the file has no version
-            of that revision, the outcome is usage.
+            together with a `--path`. For one file it restores only that
+            version. For a folder, `/` included, it restores the folder with
+            only the versions that this revision committed, and leaves the other
+            files out; the option for trash works as without a version. Without
+            a path, or when nothing selected has a version of that revision, the
+            outcome is usage.
         - The option for trash works with and without a `--path`, as
             @{RestoreWriting} states. A path that only names something in trash
             needs that option, and without it the outcome is usage. When a live

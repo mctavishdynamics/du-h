@@ -1560,6 +1560,7 @@ fn later_cases(out: &Path, cases: &mut Vec<Value>) -> Result<()> {
     checkpoint_cases(&mut l)?;
     tree_cases(&mut l)?;
     selection_cases(&mut l)?;
+    version_cases(&mut l)?;
     name_cases(&mut l)?;
     snapshot_start_cases(&mut l)?;
     same_outcome_cases(&mut l)?;
@@ -2280,6 +2281,57 @@ fn selection_cases(l: &mut Later) -> Result<()> {
         c["expect"]["files"] = json!({});
         c["expect"]["stdoutContains"] = json!(says);
     }
+    Ok(())
+}
+
+/// One revision of a folder or of the whole vault, on the history archive.
+fn version_cases(l: &mut Later) -> Result<()> {
+    if !l.lacks("version-in-folder") {
+        return Ok(());
+    }
+    let all = l
+        .cases
+        .iter()
+        .find(|c| c["name"] == "history-restore-all")
+        .ok_or("history")?["expect"]["files"]
+        .clone();
+    let (kit, stores) = ("history/vault.kit", &["history/store"][..]);
+    let pick = |names: &[&str]| {
+        let map: BTreeMap<&str, &Value> = names.iter().map(|n| (*n, &all[*n])).collect();
+        json!(map)
+    };
+    l.push(
+        "version-in-folder",
+        "restore",
+        kit,
+        stores,
+        &["--path", "/Documents", "--version", "15"],
+        0,
+        "In a folder, only the files that the revision committed, each in that version.",
+    )["expect"]["files"] = pick(&["Documents/notes (rev 15).md", "restore-name-map.json"]);
+    l.push(
+        "version-in-vault-with-trash",
+        "restore",
+        kit,
+        stores,
+        &["--path", "/", "--version", "8", "--include-trash"],
+        0,
+        "One revision of the whole vault, whose file is in the trash.",
+    )["expect"]["files"] = pick(&[
+        "Restored trash/final report (rev 8).txt",
+        "restore-name-map.json",
+    ]);
+    let c = l.push(
+        "version-not-in-folder",
+        "restore",
+        kit,
+        stores,
+        &["--path", "/Photos", "--version", "8"],
+        2,
+        "Only a file in the trash has the version, and the trash is not included.",
+    );
+    c["expect"]["files"] = json!({});
+    c["expect"]["stdoutContains"] = json!("nothing in /Photos has a version from revision 8");
     Ok(())
 }
 

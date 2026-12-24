@@ -363,7 +363,11 @@ fn select<'a>(o: &'a Opened, root: Id, opts: &RestoreOptions) -> Result<&'a Node
     }
     if let Some(revision) = opts.version_revision {
         if start.kind != NodeKind::File {
-            return Err("--version needs --path to name one file".into());
+            // `begin` looks for the versions below a folder that was named.
+            return match opts.path {
+                Some(_) => Ok(start),
+                None => Err("--version needs --path to name one file".into()),
+            };
         }
         let have: Vec<u64> = start
             .versions
@@ -534,10 +538,35 @@ fn begin<'a>(o: &'a Opened, opts: &RestoreOptions) -> Result<(&'a Node, Vec<&'a 
         out.add(Outcome::Usage, e);
         std::mem::take(&mut out)
     })?;
-    let trash = match opts.version_revision {
-        Some(_) if !o.catalog.in_trash(start.id) => Vec::new(),
-        _ => trash_of(o, start, opts.include_system),
-    };
+    let trash = trash_of(o, start, opts.include_system);
+    if let Some(revision) = opts.version_revision {
+        let system = o.catalog.system_area();
+        let below = |top: &Node, n: &Node| o.catalog.is_ancestor_or_self(top.id, n.id);
+        let selected = |n: &Node| {
+            (opts.include_system || !system.contains(&n.id))
+                && if o.catalog.in_trash(n.id) {
+                    opts.include_trash && trash.iter().any(|t| below(t, n))
+                } else {
+                    below(start, n)
+                }
+        };
+        let any = o.catalog.nodes.values().any(|n| {
+            n.versions
+                .iter()
+                .any(|v| v.revision == revision && !v.purged)
+                && selected(n)
+        });
+        if !any {
+            out.add(
+                Outcome::Usage,
+                format!(
+                    "nothing in {} has a version from revision {revision}",
+                    o.catalog.display_path(start.id)
+                ),
+            );
+            return Err(out);
+        }
+    }
     Ok((start, trash))
 }
 

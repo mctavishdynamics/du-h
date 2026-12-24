@@ -148,7 +148,7 @@ enum Command {
         #[arg(long)]
         path: Option<String>,
         /// Restore only the version committed at this revision. --path names
-        /// its file.
+        /// its file, or a folder to take each file that it committed.
         #[arg(long, value_name = "REVISION")]
         version: Option<u64>,
         /// Restore only current versions.
