@@ -82,21 +82,20 @@ func (au *Authority) SignerCaps(device wire.ID, key wire.Digest, n, at uint64) u
 		if g.Device != device || g.Key != key || g.Scope != au.VaultScope {
 			continue
 		}
-		if g.RecordedAt > n {
-			continue
+		if g.usable(n, at) {
+			caps |= g.Caps
 		}
-		if g.RevokedAt != 0 && n > g.RevokedAt {
-			continue
-		}
-		if g.ExpiryRev != 0 && n > g.ExpiryRev {
-			continue
-		}
-		if g.ExpiryTime != 0 && at > g.ExpiryTime {
-			continue
-		}
-		caps |= g.Caps
 	}
 	return caps
+}
+
+// usable tells whether a grant is valid for a record at revision number n
+// with a creation time.
+func (g *Grant) usable(n, at uint64) bool {
+	return g.RecordedAt <= n &&
+		(g.RevokedAt == 0 || n <= g.RevokedAt) &&
+		(g.ExpiryRev == 0 || n <= g.ExpiryRev) &&
+		(g.ExpiryTime == 0 || at <= g.ExpiryTime)
 }
 
 func (au *Authority) isWitness(k wire.Digest) bool {
@@ -307,6 +306,7 @@ func (a *Archive) VerifyHistory(branch string) *History {
 				r.Invalid = fmt.Sprintf("names number %d on predecessor number %d", r.Number, it.number)
 				continue
 			}
+			r.Parent = it.parent
 			if err := a.verifyRevision(r, it.auth); err != nil {
 				var u *wire.UnsupportedError
 				if errors.As(err, &u) {
@@ -316,7 +316,6 @@ func (a *Archive) VerifyHistory(branch string) *History {
 				continue
 			}
 			r.Verified = true
-			r.Parent = it.parent
 			if it.parent != nil {
 				it.parent.Children = append(it.parent.Children, r)
 			}
@@ -340,7 +339,7 @@ func (a *Archive) VerifyHistory(branch string) *History {
 			continue
 		}
 		for _, hd := range h.Heads {
-			if hd.Digest == r.ContDigest && hd.Number == r.ContNumber {
+			if hd.Digest == r.ContDigest && hd.Number == r.ContNumber && r.countsAgainst(hd) {
 				h.Abandoned[hd.Digest] = r
 			}
 		}
@@ -408,8 +407,87 @@ func (a *Archive) VerifyHistory(branch string) *History {
 			h.Chain[i], h.Chain[j] = h.Chain[j], h.Chain[i]
 		}
 		a.checkKitPin(h.Selected.Auth)
+		a.readBodies(h)
 	}
 	return h
+}
+
+// countsAgainst tells whether the continuation in r may abandon the branch
+// that ends with head (section 7, rule 4).
+func (r *Revision) countsAgainst(head *Revision) bool {
+	theirs := map[*Revision]bool{}
+	for q := head; q != nil; q = q.Parent {
+		theirs[q] = true
+	}
+	// The revisions between the last shared one and r, oldest first.
+	var after []*Revision
+	shared := r.Parent
+	for ; shared != nil && !theirs[shared]; shared = shared.Parent {
+		after = append([]*Revision{shared}, after...)
+	}
+	standing := map[wire.ID]bool{}
+	if shared != nil {
+		for id := range shared.Auth.Grants {
+			if head.Auth.Grants[id].usable(head.Number+1, head.CreatedAt) {
+				standing[id] = true
+			}
+		}
+	}
+	for _, q := range after {
+		if !q.ownedThrough(standing) {
+			continue
+		}
+		for id, g := range q.Auth.Grants {
+			if g.RecordedAt == q.Number {
+				standing[id] = true
+			}
+		}
+	}
+	return r.ownedThrough(standing)
+}
+
+// ownedThrough tells whether the signer of r holds manage at r through one of
+// the given grants.
+func (r *Revision) ownedThrough(grants map[wire.ID]bool) bool {
+	key := r.St.Rec.Sigs[0].Key
+	for id := range grants {
+		g := r.Auth.Grants[id]
+		if g != nil && g.Device == r.Signer && g.Key == key && g.Scope == r.Auth.VaultScope && g.Caps&CapManage != 0 && g.usable(r.Number, r.CreatedAt) {
+			return true
+		}
+	}
+	return false
+}
+
+// readBodies opens the bodies of the selected history. It ends the history
+// before the first invalid body (section 7, rule 8).
+func (a *Archive) readBodies(h *History) {
+	for i, r := range h.Chain {
+		if r.encBody == nil {
+			continue
+		}
+		a.learnCatalogKeys(r)
+		err := a.readBody(r)
+		if err == nil {
+			continue
+		}
+		if errors.Is(err, errNoKey) {
+			r.BodyErr = err
+			continue
+		}
+		var u *wire.UnsupportedError
+		o := MissingRevision
+		if errors.As(err, &u) {
+			o = Unsupported
+		}
+		a.Report.Add(o, "the history ends before revision %d (%s): %v", r.Number, r.short(), err)
+		h.Chain = h.Chain[:i]
+		h.Selected = nil
+		if i > 0 {
+			h.Selected = h.Chain[i-1]
+		}
+		return
+	}
 }
 
 // minBranchDigits is the fewest hex digits that --branch takes.
@@ -447,7 +525,7 @@ func (a *Archive) checkKitPin(au *Authority) {
 }
 
 // verifyRevision checks a candidate on a verified predecessor whose
-// authority is parent, and sets r.Auth and r.Ops.
+// authority is parent, and sets r.Auth. It looks at the header alone.
 func (a *Archive) verifyRevision(r *Revision, parent *Authority) error {
 	n := r.Number
 	if r.VaultID != a.Boot.VaultID {
@@ -489,19 +567,37 @@ func (a *Archive) verifyRevision(r *Revision, parent *Authority) error {
 	if r.HasCont && caps&CapManage == 0 {
 		return errors.New("carries a continuation but its signer is not an owner device")
 	}
+	if len(r.catEnvelopes) > 0 && caps&CapManage == 0 {
+		return errors.New("carries catalog key envelopes but its signer lacks manage")
+	}
+	for i, ce := range r.catEnvelopes {
+		scope, e1 := ce.ID(1)
+		epoch, e2 := ce.U64(2)
+		if err := errors.Join(e1, e2); err != nil {
+			return fmt.Errorf("catalog key envelope %d: %w", i, err)
+		}
+		if scope != r.Scope || epoch != r.AccessEpoch {
+			return fmt.Errorf("catalog key envelope %d is for another scope or access epoch", i)
+		}
+	}
+	if p := r.Parent; p != nil && r.AccessEpoch != p.AccessEpoch {
+		if caps&CapManage == 0 {
+			return fmt.Errorf("starts access epoch %d but its signer lacks manage", r.AccessEpoch)
+		}
+		if r.AccessEpoch < p.AccessEpoch || r.AccessEpoch-p.AccessEpoch != 1 {
+			return fmt.Errorf("goes from access epoch %d to %d, which is not the next one", p.AccessEpoch, r.AccessEpoch)
+		}
+	}
 	r.Auth = au
-	// Learn catalog keys from this revision's envelopes.
-	a.learnCatalogKeys(r)
+	return nil
+}
+
+// readBody decrypts the body of a verified revision and checks its
+// operations (section 6.4).
+func (a *Archive) readBody(r *Revision) error {
+	caps := r.Auth.SignerCaps(r.Signer, r.St.Rec.Sigs[0].Key, r.Number, r.CreatedAt)
 	ops, roots, err := a.decryptRevisionBody(r)
 	if err != nil {
-		var u *wire.UnsupportedError
-		if errors.As(err, &u) {
-			return err
-		}
-		if errors.Is(err, errNoKey) {
-			r.BodyErr = err
-			return nil
-		}
 		return err
 	}
 	inHeader := map[wire.Digest]bool{}
@@ -730,9 +826,12 @@ func (a *Archive) learnCatalogKeys(r *Revision) {
 			if err != nil {
 				continue
 			}
+			// Such a record can hold a wrong key (section 10).
 			if id, err := a.openEnvelope(env); err == nil {
-				a.catalogKeys[k] = id
-				break
+				if _, err := ageDecrypt(r.encBody, id); err == nil {
+					a.catalogKeys[k] = id
+					break
+				}
 			}
 		}
 	}

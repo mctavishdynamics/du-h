@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::crypto::{self, Identity};
 use crate::encoding::Encoder;
-use crate::error::{ArchiveError, Result};
+use crate::error::{ArchiveError, ErrorKind, Result};
 use crate::model::{
     caps, KeyEnvelopeRecord, OpKind, OpenedRevision, Operation, RecipientKind, RevisionBody,
     StorageRoot, FLAG_SYSTEM,
@@ -168,8 +168,13 @@ impl<'a> CatalogKeys<'a> {
             if self.keys.contains_key(&(scope, epoch)) {
                 continue;
             }
+            // Anybody who can write to a source can put such a record there,
+            // so its key counts only when it opens this revision.
             if let Some(id) = self.keyring.open(&env.envelope, scope) {
-                self.keys.insert((scope, epoch), id);
+                let limit = crate::encoding::MAX_RECORD_BYTES;
+                if crypto::open(&rev.revision.body, &[&id], limit).is_ok() {
+                    self.keys.insert((scope, epoch), id);
+                }
             }
         }
     }
@@ -190,9 +195,17 @@ pub fn open_body(rev: &OpenedRevision, keys: &mut CatalogKeys) -> Result<Revisio
             r.number, r.access_epoch, r.recovery_epoch
         ))
     })?;
-    let plain = crypto::open(&r.body, &[key], crate::encoding::MAX_RECORD_BYTES)
-        .map_err(|e| e.context(format!("revision {} body", r.number)))?;
-    RevisionBody::decode(&plain).map_err(|e| e.context(format!("revision {} body", r.number)))
+    // The key is right, so a body that it does not open, or that does not
+    // decode, makes the revision invalid as a forbidden operation does.
+    let invalid = |e: ArchiveError| {
+        let kind = match e.kind {
+            ErrorKind::Unsupported => ErrorKind::Unsupported,
+            _ => ErrorKind::Invalid,
+        };
+        ArchiveError::new(kind, e.message).context(format!("revision {} body", r.number))
+    };
+    let plain = crypto::open(&r.body, &[key], crate::encoding::MAX_RECORD_BYTES).map_err(invalid)?;
+    RevisionBody::decode(&plain).map_err(invalid)
 }
 
 impl Catalog {

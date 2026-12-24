@@ -5,7 +5,7 @@
 //! branch is the history; several branches are a fork, unless signed
 //! continuations abandon all but one, or the caller selects one.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::error::{ArchiveError, ErrorKind};
 use crate::model::{caps, AuthorityChange, Bootstrap, Grant, OpenedRevision};
@@ -21,6 +21,23 @@ pub struct GrantState {
     pub revoked_at: Option<u64>,
 }
 
+impl GrantState {
+    /// Whether the grant is valid for a record at revision `number` that
+    /// was created at `time`.
+    pub fn valid(&self, number: u64, time: u64) -> bool {
+        self.from_revision <= number
+            && self.revoked_at.is_none_or(|r| number <= r)
+            && (self.grant.expiry_revision == 0 || number <= self.grant.expiry_revision)
+            && (self.grant.expiry_time == 0 || time <= self.grant.expiry_time)
+    }
+
+    fn owns(&self, device: Id, key: &[u8; 32]) -> bool {
+        self.grant.capabilities & caps::MANAGE != 0
+            && self.grant.device_id == device
+            && &self.grant.device_signing_key == key
+    }
+}
+
 /// The authority of a vault at one point of its history.
 #[derive(Clone, Debug)]
 pub struct AuthorityState {
@@ -32,6 +49,8 @@ pub struct AuthorityState {
     pub witness_policy: Option<(u64, u64)>,
     /// The vault scope, from the first revision.
     pub vault_scope: Option<Id>,
+    /// The access epoch of the latest revision. None before the first one.
+    pub access_epoch: Option<u64>,
 }
 
 impl AuthorityState {
@@ -48,6 +67,7 @@ impl AuthorityState {
             witness_keys: Vec::new(),
             witness_policy: None,
             vault_scope: None,
+            access_epoch: None,
         }
     }
 
@@ -63,13 +83,7 @@ impl AuthorityState {
             if Some(grant.scope_id) != self.vault_scope {
                 continue;
             }
-            if g.from_revision > number || g.revoked_at.is_some_and(|r| number > r) {
-                continue;
-            }
-            if grant.expiry_revision != 0 && number > grant.expiry_revision {
-                continue;
-            }
-            if grant.expiry_time != 0 && time > grant.expiry_time {
+            if !g.valid(number, time) {
                 continue;
             }
             bits |= grant.capabilities;
@@ -238,6 +252,26 @@ impl History {
         self.chain.last().map(|&i| &self.nodes[i])
     }
 
+    /// Whether a continuation that `device` signs on the head of this chain
+    /// would count against the branch that ends with `end`.
+    pub fn may_abandon(
+        &self,
+        revisions: &HashMap<Digest, OpenedRevision>,
+        device: (Id, [u8; 32]),
+        time: u64,
+        end: &Digest,
+    ) -> bool {
+        let find = |d: &Digest| self.nodes.iter().position(|n| n.digest == *d);
+        match (self.chain.last(), find(end)) {
+            (Some(&tip), Some(head)) => {
+                let at = (self.nodes[tip].number + 1, time);
+                stands(&self.nodes, revisions, tip, head, device, at)
+            }
+            // Nothing here speaks for a branch that no source holds.
+            _ => true,
+        }
+    }
+
     /// The verified revision with this number on the selected chain, which
     /// starts at revision 1.
     pub fn at(&self, number: u64) -> Option<&TreeNode> {
@@ -344,21 +378,26 @@ pub fn verify(
     let leaves: Vec<usize> = (1..nodes.len())
         .filter(|&i| nodes[i].children.is_empty())
         .collect();
+    // Verification already refused continuations of signers without manage.
     let mut abandoned_digests = Vec::new();
-    for &i in &leaves {
-        let mut at = Some(i);
-        while let Some(n) = at {
-            if n == 0 {
-                break;
-            }
-            // Verification already refused continuations of signers
-            // without manage.
-            if let Some(rev) = revisions.get(&nodes[n].digest) {
-                if let Some(c) = &rev.revision.continuation {
-                    abandoned_digests.push((c.abandoned_number, c.abandoned_digest));
-                }
-            }
-            at = nodes[n].parent;
+    for node in nodes.iter().skip(1) {
+        let Some(rev) = revisions.get(&node.digest) else {
+            continue;
+        };
+        let Some(c) = &rev.revision.continuation else {
+            continue;
+        };
+        let end = (c.abandoned_number, c.abandoned_digest);
+        let named = leaves
+            .iter()
+            .find(|&&l| (nodes[l].number, nodes[l].digest) == end);
+        if named.is_some_and(|&l| {
+            let before = node.parent.unwrap_or(0);
+            let device = (rev.revision.signer_device, rev.signer_key);
+            let at = (node.number, rev.revision.created_at);
+            stands(&nodes, revisions, before, l, device, at)
+        }) {
+            abandoned_digests.push(end);
         }
     }
     let mut branches: Vec<Branch> = leaves
@@ -441,6 +480,61 @@ fn path(nodes: &[TreeNode], leaf: usize) -> Vec<usize> {
     out
 }
 
+/// Whether a device that signs the revision after `tip`, `at` this number
+/// and time, may give up the branch that ends with `head` (format section
+/// 7, rule 4). It must hold manage in a grant that this branch also accepts:
+/// one from before the fork that the branch did not revoke, or one that such
+/// a device recorded after the fork. So a removed owner device cannot abandon
+/// its removal, neither itself nor through a device that it adds before.
+fn stands(
+    nodes: &[TreeNode],
+    revisions: &HashMap<Digest, OpenedRevision>,
+    tip: usize,
+    head: usize,
+    device: (Id, [u8; 32]),
+    at: (u64, u64),
+) -> bool {
+    let other: HashSet<usize> = path(nodes, head).into_iter().collect();
+    let ours = path(nodes, tip);
+    let shared = ours.iter().take_while(|n| other.contains(n)).count();
+    let fork = shared.checked_sub(1).map_or(&nodes[0], |i| &nodes[ours[i]]);
+    let end = &nodes[head];
+    let time = revisions
+        .get(&end.digest)
+        .map_or(0, |r| r.revision.created_at);
+    let mut standing: HashSet<Id> = end
+        .state
+        .grants
+        .iter()
+        .filter(|(id, g)| fork.state.grants.contains_key(id) && g.valid(end.number + 1, time))
+        .map(|(id, _)| *id)
+        .collect();
+    let holds = |standing: &HashSet<Id>, state: &AuthorityState, d: (Id, [u8; 32]), n, t| {
+        state.grants.iter().any(|(id, g)| {
+            standing.contains(id)
+                && g.owns(d.0, &d.1)
+                && state.vault_scope == Some(g.grant.scope_id)
+                && g.valid(n, t)
+        })
+    };
+    for &i in &ours[shared..] {
+        let node = &nodes[i];
+        let Some(rev) = revisions.get(&node.digest) else {
+            return false;
+        };
+        let signer = (rev.revision.signer_device, rev.signer_key);
+        let created = rev.revision.created_at;
+        if holds(&standing, &node.state, signer, node.number, created) {
+            let new = node.state.grants.iter();
+            standing.extend(
+                new.filter(|(_, g)| g.from_revision == node.number)
+                    .map(|(id, _)| *id),
+            );
+        }
+    }
+    holds(&standing, &nodes[tip].state, device, at.0, at.1)
+}
+
 fn fork_point(nodes: &[TreeNode], leaf: usize) -> u64 {
     let mut at = nodes[leaf].parent;
     while let Some(n) = at {
@@ -507,6 +601,41 @@ pub fn check_child(
     if !rev.authority.is_empty() && signer_caps & caps::MANAGE == 0 {
         return Err(ArchiveError::invalid(format!(
             "revision {} changes authority but its signer lacks the manage capability",
+            rev.number
+        )));
+    }
+    // Only an owner device starts an access epoch, and only the next one: the
+    // keys of any other would reach nobody (format section 7, rule 3).
+    if let Some(e) = parent_state.access_epoch.filter(|e| *e != rev.access_epoch) {
+        if signer_caps & caps::MANAGE == 0 {
+            return Err(ArchiveError::invalid(format!(
+                "revision {} starts access epoch {} but its signer lacks the manage capability",
+                rev.number, rev.access_epoch
+            )));
+        }
+        if e.checked_add(1) != Some(rev.access_epoch) {
+            return Err(ArchiveError::invalid(format!(
+                "revision {} goes from access epoch {e} to {}, which is not the next one",
+                rev.number, rev.access_epoch
+            )));
+        }
+    }
+    state.access_epoch = Some(rev.access_epoch);
+    // A reader takes the first catalog key that its keys open, so a false one
+    // would close the catalog.
+    if !rev.catalog_keys.is_empty() && signer_caps & caps::MANAGE == 0 {
+        return Err(ArchiveError::invalid(format!(
+            "revision {} carries catalog keys but its signer lacks the manage capability",
+            rev.number
+        )));
+    }
+    if rev
+        .catalog_keys
+        .iter()
+        .any(|k| (k.scope_id, k.access_epoch) != (rev.scope_id, rev.access_epoch))
+    {
+        return Err(ArchiveError::invalid(format!(
+            "revision {} carries the catalog key of another access epoch",
             rev.number
         )));
     }

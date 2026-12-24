@@ -560,8 +560,11 @@ impl Archive {
             }
         }
         for env in self.envelopes.iter().filter(|e| e.owner_digest == m.digest) {
+            // A record that anybody put there can hold a wrong key.
             if let Some(id) = keyring.open(&env.envelope, scope) {
-                return Ok(id);
+                if crypto::open(&m.manifest.secret, &[&id], MAX_RECORD_BYTES).is_ok() {
+                    return Ok(id);
+                }
             }
         }
         let epochs: Vec<u64> = m
