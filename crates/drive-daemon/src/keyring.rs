@@ -1,28 +1,43 @@
-//! The Secret Service of the desktop session. The keystore stays sealed
+//! The keyring of the session: the Secret Service on Linux, the Keychain on
+//! macOS and the Credential Manager on Windows. The keystore stays sealed
 //! under the unlock passphrase. For unlocking without it, a second file
 //! holds the key of the keystore sealed for a random key, and only the
 //! keyring holds that one: neither the file nor the keyring opens the
 //! keystore alone. The passphrase itself is kept nowhere.
 
-use std::collections::HashMap;
 use std::path::Path;
-use std::sync::mpsc;
+#[cfg(not(windows))]
 use std::time::Duration;
 
 use age::secrecy::{ExposeSecret, SecretString};
 use drive_archive::crypto::{self, Identity};
 use drive_archive::Id;
-use secret_service::blocking::{Collection, SecretService};
-use secret_service::EncryptionType;
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 use crate::keystore::Opener;
 use crate::paths::write_private;
 
+#[cfg(target_os = "linux")]
+#[path = "keyring/linux.rs"]
+mod store;
+#[cfg(target_os = "macos")]
+#[path = "keyring/macos.rs"]
+mod store;
+#[cfg(windows)]
+#[path = "keyring/windows.rs"]
+mod store;
+
+pub use store::state;
+
+/// What the person reads who looks into the keyring.
+const LABEL: &str = "Drive: unlocks the keys of this computer";
+
 /// A keyring that does not answer never holds up the daemon.
+#[cfg(not(windows))]
 const PATIENCE: Duration = Duration::from_secs(10);
 /// While the person may have to answer a prompt of the keyring.
+#[cfg(not(windows))]
 const PROMPT: Duration = Duration::from_secs(120);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -55,47 +70,6 @@ struct Kept {
     key: bool,
 }
 
-fn attributes(entry: &str) -> HashMap<&str, &str> {
-    HashMap::from([("application", "drive"), ("entry", entry)])
-}
-
-/// Talks to the default collection on a thread of its own, so that a
-/// keyring that hangs costs one thread and not the daemon.
-fn with<T: Send + 'static>(
-    patience: Duration,
-    f: impl FnOnce(&Collection) -> Result<T, String> + Send + 'static,
-) -> Result<T, String> {
-    let (tx, rx) = mpsc::channel();
-    std::thread::spawn(move || {
-        let result = (|| {
-            let none = |_| "no keyring runs in this session".to_string();
-            // The session with the keyring is encrypted.
-            let service = SecretService::connect(EncryptionType::Dh).map_err(none)?;
-            let collection = service.get_default_collection().map_err(none)?;
-            f(&collection)
-        })();
-        let _ = tx.send(result);
-    });
-    rx.recv_timeout(patience)
-        .map_err(|_| "the keyring did not answer".to_string())?
-}
-
-fn failed(e: secret_service::Error) -> String {
-    match e {
-        secret_service::Error::Prompt => "the keyring stayed locked".into(),
-        e => format!("the keyring: {e}"),
-    }
-}
-
-/// Looks without a prompt.
-pub fn state() -> State {
-    match with(PATIENCE, |c| c.is_locked().map_err(failed)) {
-        Ok(true) => State::Locked,
-        Ok(false) => State::Open,
-        Err(_) => State::None,
-    }
-}
-
 /// Lets the keyring unlock this keystore. It may ask the person to open
 /// the keyring.
 pub fn keep(file: &Path, keystore: &Identity) -> Result<(), String> {
@@ -110,25 +84,12 @@ pub fn keep(file: &Path, keystore: &Identity) -> Result<(), String> {
         key: true,
     };
     let secret = Zeroizing::new(key.secret().expose_secret().to_string());
-    with(PROMPT, move |c| {
-        if c.is_locked().map_err(failed)? {
-            c.unlock().map_err(failed)?;
-        }
-        c.create_item(
-            "Drive: unlocks the keys of this computer",
-            attributes(&entry),
-            secret.as_bytes(),
-            true,
-            "text/plain",
-        )
-        .map_err(failed)?;
-        Ok(())
-    })?;
+    store::put(entry, secret)?;
     // An entry of an earlier file is of no use any more.
     let old = read(file).ok();
     write_private(file, &serde_json::to_vec(&kept).expect("kept serializes"))?;
     if let Some(old) = old {
-        let _ = delete(old.entry);
+        let _ = store::delete(old.entry);
     }
     Ok(())
 }
@@ -138,19 +99,7 @@ pub fn keep(file: &Path, keystore: &Identity) -> Result<(), String> {
 pub fn opener(file: &Path, prompt: bool) -> Result<Opener, String> {
     let kept = read(file)?;
     let (is_key, sealed, entry) = (kept.key, kept.sealed, kept.entry);
-    let secret = with(if prompt { PROMPT } else { PATIENCE }, move |c| {
-        if c.is_locked().map_err(failed)? {
-            if !prompt {
-                return Err("the keyring is locked".into());
-            }
-            c.unlock().map_err(failed)?;
-        }
-        let items = c.search_items(attributes(&entry)).map_err(failed)?;
-        let item = items
-            .first()
-            .ok_or("the keyring no longer holds the key of this computer")?;
-        item.get_secret().map(Zeroizing::new).map_err(failed)
-    })?;
+    let secret = store::get(entry, prompt)?;
     unseal(is_key, &sealed, &secret)
 }
 
@@ -178,17 +127,8 @@ pub fn forget(file: &Path) -> Result<(), String> {
         return Ok(());
     };
     std::fs::remove_file(file).map_err(|e| format!("{}: {e}", file.display()))?;
-    let _ = delete(kept.entry);
+    let _ = store::delete(kept.entry);
     Ok(())
-}
-
-fn delete(entry: String) -> Result<(), String> {
-    with(PATIENCE, move |c| {
-        for item in c.search_items(attributes(&entry)).map_err(failed)? {
-            item.delete().map_err(failed)?;
-        }
-        Ok(())
-    })
 }
 
 fn read(file: &Path) -> Result<Kept, String> {

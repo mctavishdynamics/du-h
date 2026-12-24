@@ -215,28 +215,11 @@ impl Daemon {
             bytes_in(&crate::media::scratch_root(state)) + bytes_in(&state.join("index"));
         r.free_bytes = free_bytes(state).unwrap_or(0);
         r.cores = std::thread::available_parallelism().map_or(1, |n| n.get() as u64);
-        let load = fs::read_to_string("/proc/loadavg").unwrap_or_default();
-        let load: f64 = load
-            .split(' ')
-            .next()
-            .and_then(|l| l.parse().ok())
-            .unwrap_or(0.0);
+        let load = drive_system::process::load().unwrap_or(0.0);
         r.load = (load * 100.0 / r.cores as f64) as u64;
-        for line in fs::read_to_string("/proc/meminfo")
-            .unwrap_or_default()
-            .lines()
-        {
-            let mut words = line.split_whitespace();
-            let (name, kib) = (
-                words.next(),
-                words.next().and_then(|n| n.parse::<u64>().ok()),
-            );
-            match (name, kib) {
-                (Some("MemTotal:"), Some(n)) => r.memory = n << 10,
-                (Some("MemAvailable:"), Some(n)) => r.memory_free = n << 10,
-                _ => {}
-            }
-        }
+        let (all, free) = drive_system::process::memory();
+        r.memory = all.unwrap_or(r.memory);
+        r.memory_free = free.unwrap_or(r.memory_free);
         r.encoder = crate::hardware::known().unwrap_or("").into();
         let offset = local_time().1;
         r.offset = if offset < 0 {
@@ -293,15 +276,6 @@ fn local_time() -> (u64, i64) {
     if let Some(m) = crate::hook!("DRIVE_TEST_MINUTE").and_then(|m| m.parse().ok()) {
         return (m, 0);
     }
-    // SAFETY: localtime_r writes into `tm` and keeps no pointer.
-    let tm = unsafe {
-        let now = libc::time(std::ptr::null_mut());
-        let mut tm: libc::tm = std::mem::zeroed();
-        libc::localtime_r(&now, &mut tm);
-        tm
-    };
-    (
-        (tm.tm_hour * 60 + tm.tm_min) as u64,
-        i64::from(tm.tm_gmtoff as i32 / 60),
-    )
+    let now = drive_system::clock::local();
+    (u64::from(now.hour * 60 + now.minute), now.ahead)
 }

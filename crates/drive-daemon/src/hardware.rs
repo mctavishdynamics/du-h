@@ -12,10 +12,9 @@ use std::path::Path;
 use std::process::Stdio;
 use std::sync::OnceLock;
 
-use crate::media::{dimensions, finish, inspect, start, Limits};
+use crate::media::{dimensions, finish, inspect, start, tool, Limits};
 use crate::proxy::{self, Quality};
 
-const FFMPEG: &str = "/usr/bin/ffmpeg";
 const RENDER: &str = "/dev/dri/renderD128";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -226,7 +225,7 @@ fn pipe(
     let own = work.join("chip");
     let _ = fs::remove_dir_all(&own);
     fs::create_dir(&own).map_err(|e| e.to_string())?;
-    let mut from = start(work, FFMPEG, &decode, limits, None, Stdio::null())?;
+    let mut from = start(work, &tool("ffmpeg"), &decode, limits, None, Stdio::null())?;
     let raw = from.stdout.take().ok_or("the decoder has no output")?;
     let devices: Vec<&str> = e
         .devices()
@@ -236,7 +235,7 @@ fn pipe(
         .collect();
     let to = start(
         &own,
-        FFMPEG,
+        &tool("ffmpeg"),
         &e.args(q, out),
         limits,
         Some(&devices),

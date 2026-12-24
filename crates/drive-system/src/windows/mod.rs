@@ -9,6 +9,7 @@ pub mod run_key;
 pub mod sandbox;
 pub mod secrets;
 pub mod session;
+pub mod tcp;
 
 use std::io;
 use std::path::Path;
@@ -73,9 +74,30 @@ pub(crate) fn code(error: u32) -> io::Result<()> {
     }
 }
 
+/// `C:\a` for `\\?\C:\a`, unless a name in it means something else then.
+pub(crate) fn without_prefix(path: &std::path::Path) -> Option<std::path::PathBuf> {
+    let short = path.to_str()?.strip_prefix(r"\\?\")?;
+    let (drive, rest) = short.split_at_checked(3)?;
+    let plain = drive.as_bytes()[0].is_ascii_alphabetic()
+        && drive.ends_with(r":\")
+        && (rest.is_empty() || rest.split('\\').all(|n| at::name_problem(n).is_none()));
+    plain.then(|| short.into())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_path_loses_its_prefix_only_when_it_stays_the_same() {
+        let short = |p: &str| without_prefix(p.as_ref()).map(|p| p.display().to_string());
+        assert_eq!(short(r"\\?\C:\a b\c").as_deref(), Some(r"C:\a b\c"));
+        assert_eq!(short(r"\\?\C:\").as_deref(), Some(r"C:\"));
+        assert_eq!(short(r"\\?\C:\a.\c"), None);
+        assert_eq!(short(r"\\?\C:\con"), None);
+        assert_eq!(short(r"\\?\UNC\a\b"), None);
+        assert_eq!(short(r"C:\a"), None);
+    }
 
     #[test]
     fn a_path_becomes_one_without_a_limit() {

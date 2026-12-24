@@ -5,7 +5,6 @@
 use std::collections::HashMap;
 use std::fs;
 use std::io;
-use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, Weak};
@@ -20,6 +19,7 @@ use drive_files::sealed::Sealed;
 use drive_files::sync::runner::{Answer, Runner};
 use drive_files::sync::{self, Conf};
 use drive_files::{helper, Carried, On, Upload, Vault};
+use drive_system::private::At;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -182,7 +182,7 @@ impl Source {
 
     pub(crate) fn read_exact_at(&self, buf: &mut [u8], at: u64) -> io::Result<()> {
         match self {
-            Self::Plain(f) => f.read_exact_at(buf, at),
+            Self::Plain(f) => f.read_all_at(buf, at),
             Self::Sealed(s) if s.read_at(buf, at)? == buf.len() => Ok(()),
             Self::Sealed(_) => Err(io::ErrorKind::UnexpectedEof.into()),
         }
@@ -484,7 +484,8 @@ impl Daemon {
             fs::create_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         }
         let done = (|| {
-            let dir = fs::canonicalize(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+            let dir =
+                drive_system::place::real(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
             self.apart(&dir, &vault)?;
             if self.files.with(&vault, |o| o.space.is_none()) == Some(true) {
                 self.files.with(&vault, |o| o.looked = None);
@@ -530,7 +531,7 @@ impl Daemon {
     /// the files of the daemon, the trash, or another such folder.
     fn apart(&self, dir: &Path, vault: &str) -> Result<(), String> {
         for own in [&self.paths.state, &self.paths.runtime] {
-            if overlap(dir, &fs::canonicalize(own).unwrap_or(own.clone())) {
+            if overlap(dir, &drive_system::place::real(own).unwrap_or(own.clone())) {
                 return Err("this folder holds the files of the drive itself".into());
             }
         }
@@ -568,13 +569,16 @@ impl Daemon {
         to: &str,
         ignore: Vec<String>,
     ) -> Result<Value, String> {
+        if let Some(why) = drive_files::sync::missing_here() {
+            return Err(why);
+        }
         let vault = self.vault_id().ok_or(crate::held::NO_VAULT)?;
         self.open_files(&vault)?;
         let said = |e: io::Error| format!("{}: {e}", dir.display());
         if !dir.is_absolute() {
             return Err(format!("{} is no full path of a folder", dir.display()));
         }
-        let root = fs::canonicalize(dir).map_err(said)?;
+        let root = drive_system::place::real(dir).map_err(said)?;
         if !root.is_dir() {
             return Err(format!("{} is not a folder", dir.display()));
         }
@@ -584,7 +588,7 @@ impl Daemon {
         {
             return Err("this folder is in or around the mounted vault".into());
         }
-        let trash = trash().map(|t| fs::canonicalize(&t).unwrap_or(t));
+        let trash = trash().map(|t| drive_system::place::real(&t).unwrap_or(t));
         if trash.is_some_and(|t| overlap(&t, &root)) {
             return Err("this folder is in or around the trash".into());
         }
@@ -675,7 +679,7 @@ impl Daemon {
     fn sync_named(&self, what: &str) -> Result<(String, Vec<Conf>, usize), String> {
         let vault = self.vault_id().ok_or(crate::held::NO_VAULT)?;
         let all = syncs(&self.paths, &vault)?;
-        let path = fs::canonicalize(what).unwrap_or_else(|_| what.into());
+        let path = drive_system::place::real(what).unwrap_or_else(|_| what.into());
         let i = all
             .iter()
             .position(|c| c.id == what || c.root == path || c.root == Path::new(what))

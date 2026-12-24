@@ -1,43 +1,30 @@
 //! The screen lock of the desktop session (LockAndUnlock). When the owner
-//! turned it on, the vault locks with the screen. The login manager tells of
-//! it on the system bus and the screen saver on the session bus; one of them
-//! is enough. After the screen opens again, the keyring may unlock the vault
+//! turned it on, the vault locks with the screen. Each system tells of it in
+//! its own way, and Linux in two, of which one is enough. After the screen opens again, the keyring may unlock the vault
 //! as at the start of a session, unless the person locked it by hand.
 
 use std::fs;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-use futures_util::StreamExt;
 use serde_json::{json, Value};
-use zbus::message::Type;
-use zbus::proxy::MethodFlags;
-use zbus::{
-    connection, Connection, MatchRule, MessageStream, OwnedObjectPath, OwnedVariant, Proxy,
-};
-use zruntime::block_on;
 
 use crate::daemon::Daemon;
 use crate::paths::write_private;
 
-const LOGIN: &str = "org.freedesktop.login1";
-const PROPERTIES: &str = "org.freedesktop.DBus.Properties";
-/// The savers that tell whether they are active, and where they are.
-const SAVERS: &[(&str, &str)] = &[
-    (
-        "org.freedesktop.ScreenSaver",
-        "/org/freedesktop/ScreenSaver",
-    ),
-    ("org.freedesktop.ScreenSaver", "/ScreenSaver"),
-    ("org.gnome.ScreenSaver", "/org/gnome/ScreenSaver"),
-    ("org.cinnamon.ScreenSaver", "/org/cinnamon/ScreenSaver"),
-    ("org.mate.ScreenSaver", "/org/mate/ScreenSaver"),
-];
+/// What tells of the screen: `COUNT` sources, each with a number.
+#[cfg(target_os = "linux")]
+#[path = "screen/linux.rs"]
+mod source;
+#[cfg(target_os = "macos")]
+#[path = "screen/macos.rs"]
+mod source;
+#[cfg(windows)]
+#[path = "screen/windows.rs"]
+mod source;
+
 /// A service that does not answer never holds this up.
 const PATIENCE: Duration = Duration::from_secs(3);
-/// After a bus was lost.
-const AGAIN: Duration = Duration::from_secs(5);
-
 /// What the file of a lock says about who asked for it. The lock command
 /// leaves it empty.
 const BY_SCREEN: &[u8] = b"screen";
@@ -45,22 +32,16 @@ const BY_SCREEN: &[u8] = b"screen";
 /// Then nothing tells of its end either.
 const ON_REQUEST: &[u8] = b"request";
 
-#[derive(Clone, Copy)]
-enum Bus {
-    System = 0,
-    Session = 1,
-}
-
-/// What the buses told last.
+/// What the sources told last.
 #[derive(Default)]
 struct Seen {
     /// Counts how often the option was turned on or off.
     turn: u64,
-    /// Whether the screen is locked, by bus; None when nobody there tells.
-    locked: [Option<bool>; 2],
-    /// Each bus was asked once in this turn.
-    asked: [bool; 2],
-    open: Vec<Connection>,
+    /// Whether the screen is locked, by source; None when nobody there tells.
+    locked: [Option<bool>; source::COUNT],
+    /// Each source was asked once in this turn.
+    asked: [bool; source::COUNT],
+    open: Vec<source::Open>,
 }
 
 impl Seen {
@@ -74,95 +55,6 @@ impl Seen {
 pub(crate) struct Screen {
     seen: Mutex<Seen>,
     news: Condvar,
-}
-
-async fn property(
-    bus: &Connection,
-    path: &str,
-    interface: &str,
-    name: &str,
-) -> zbus::Result<OwnedVariant> {
-    let p = Proxy::new(bus, LOGIN, path, PROPERTIES).await?;
-    p.call("Get", &(interface, name)).await
-}
-
-/// The graphical session of this user.
-async fn display(bus: &Connection) -> zbus::Result<OwnedObjectPath> {
-    let manager = "org.freedesktop.login1.Manager";
-    let p = Proxy::new(bus, LOGIN, "/org/freedesktop/login1", manager).await?;
-    let user: OwnedObjectPath = p.call("GetUser", &crate::ipc::my_uid()).await?;
-    let user = user.as_str();
-    let v = property(bus, user, "org.freedesktop.login1.User", "Display").await?;
-    let (id, path) = <(String, OwnedObjectPath)>::try_from(v)?;
-    if id.is_empty() {
-        return Err(zbus::Error::Failure("no graphical session".into()));
-    }
-    Ok(path)
-}
-
-/// Whether the screen is locked, as this bus tells it.
-async fn look(bus: &Connection, which: Bus) -> Option<bool> {
-    match which {
-        Bus::System => {
-            let session = display(bus).await.ok()?;
-            let interface = "org.freedesktop.login1.Session";
-            let v = property(bus, session.as_str(), interface, "LockedHint").await;
-            bool::try_from(v.ok()?).ok()
-        }
-        Bus::Session => {
-            let mut known = None;
-            for (name, path) in SAVERS {
-                let Ok(p) = Proxy::new(bus, *name, *path, *name).await else {
-                    continue;
-                };
-                // A saver that does not run is not started for this.
-                let flags = MethodFlags::NO_AUTO_START;
-                let active: zbus::Result<Option<bool>> =
-                    p.call_with_flags("GetActive", flags, &()).await;
-                if let Ok(Some(active)) = active {
-                    known = Some(known.unwrap_or(false) | active);
-                }
-            }
-            known
-        }
-    }
-}
-
-/// What a signal says by itself.
-enum Told {
-    Locked,
-    /// Somebody asked the session to lock.
-    Asked,
-    /// Somebody asked it to unlock.
-    Opening,
-    /// Something changed; a look tells what.
-    Look,
-    Nothing,
-}
-
-async fn told(bus: &Connection, which: Bus, m: &zbus::Message) -> Told {
-    let header = m.header();
-    let member = header.member().map(|m| m.as_str()).unwrap_or("");
-    let interface = header.interface().map(|i| i.as_str()).unwrap_or("");
-    match which {
-        Bus::Session if SAVERS.iter().any(|(name, _)| *name == interface) => {
-            match m.body().deserialize::<bool>() {
-                Ok(true) => Told::Locked,
-                _ => Told::Look,
-            }
-        }
-        Bus::Session => Told::Nothing,
-        Bus::System if member == "Lock" || member == "Unlock" => {
-            let mine = display(bus).await.ok();
-            let of = header.path().map(|p| p.as_str());
-            match mine.as_ref().map(|p| p.as_str()) == of && of.is_some() {
-                true if member == "Lock" => Told::Asked,
-                true => Told::Opening,
-                false => Told::Nothing,
-            }
-        }
-        Bus::System => Told::Look,
-    }
 }
 
 impl Daemon {
@@ -233,25 +125,25 @@ impl Daemon {
     fn watch_screen(self: &Arc<Self>) {
         self.leave_screen();
         let turn = self.screen.seen.lock().expect("screen").turn;
-        for bus in [Bus::System, Bus::Session] {
-            let me = self.clone();
-            std::thread::spawn(move || loop {
-                if let Err(e) = block_on(me.follow_bus(bus, turn)) {
-                    // A computer without this bus is nothing to tell about.
-                    if me.with_screen() && me.was_told(bus) {
-                        eprintln!("nothing tells of the screen lock any more: {e}");
-                    }
-                }
-                if !me.note_screen(bus, turn, None) {
-                    return;
-                }
-                std::thread::sleep(AGAIN);
-            });
-        }
+        source::watch(self, turn);
     }
 
-    fn was_told(&self, bus: Bus) -> bool {
-        self.screen.seen.lock().expect("screen").locked[bus as usize].is_some()
+    /// Whether a source knows of the screen.
+    #[cfg(target_os = "linux")]
+    fn was_told(&self, source: usize) -> bool {
+        self.screen.seen.lock().expect("screen").locked[source].is_some()
+    }
+
+    /// Keeps what a source has open until the option is turned off. False
+    /// when that happened already.
+    fn keep_open(&self, turn: u64, open: source::Open) -> bool {
+        let mut s = self.screen.seen.lock().expect("screen");
+        if s.turn != turn {
+            return false;
+        }
+        s.open.retain(source::is_open);
+        s.open.push(open);
+        true
     }
 
     fn leave_screen(&self) {
@@ -267,17 +159,15 @@ impl Daemon {
             )
             .open
         };
-        for bus in open {
-            let _ = block_on(bus.close());
-        }
+        open.into_iter().for_each(source::close);
     }
 
-    /// Waits until each bus was asked once, or one said that the screen is
+    /// Waits until each source was asked once, or one said that the screen is
     /// locked.
     fn first_look(&self) -> Option<bool> {
         let until = Instant::now() + 2 * PATIENCE;
         let mut s = self.screen.seen.lock().expect("screen");
-        while s.asked != [true; 2] && s.screen() != Some(true) {
+        while s.asked != [true; source::COUNT] && s.screen() != Some(true) {
             let left = until.saturating_duration_since(Instant::now());
             if left.is_zero() {
                 break;
@@ -287,66 +177,22 @@ impl Daemon {
         s.screen()
     }
 
-    async fn follow_bus(self: &Arc<Self>, which: Bus, turn: u64) -> zbus::Result<()> {
-        let builder = match which {
-            Bus::System => connection::Builder::system(),
-            Bus::Session => connection::Builder::session(),
-        };
-        let bus = builder.method_timeout(PATIENCE).build().await?;
-        let rule = MatchRule::builder().msg_type(Type::Signal);
-        let rule = match which {
-            Bus::System => rule.sender(LOGIN),
-            Bus::Session => rule.member("ActiveChanged"),
-        };
-        // Before the first look, so that nothing is missed in between.
-        let mut signals = MessageStream::for_match_rule(rule.build()?, &bus, None).await?;
-        {
-            let mut s = self.screen.seen.lock().expect("screen");
-            if s.turn != turn {
-                return Ok(());
-            }
-            s.open.retain(|b| !b.is_closed());
-            s.open.push(bus.clone());
-        }
-        if !self.note_screen(which, turn, look(&bus, which).await) {
-            return Ok(());
-        }
-        while let Some(signal) = signals.next().await {
-            let told = told(&bus, which, &signal?).await;
-            match told {
-                Told::Nothing => continue,
-                Told::Look | Told::Opening => {}
-                // At once: the look after it says how it stands.
-                Told::Locked => self.screen_locked(BY_SCREEN),
-                Told::Asked => self.screen_locked(ON_REQUEST),
-            }
-            if !self.note_screen(which, turn, look(&bus, which).await) {
-                break;
-            }
-            let open = || self.screen.seen.lock().expect("screen").screen() == Some(false);
-            if matches!(told, Told::Opening) && open() {
-                self.screen_open(true);
-            }
-        }
-        Ok(())
-    }
-
-    /// Takes down what a bus tells and acts on a change. False when the
+    /// Takes down what a source tells and acts on a change. False when the
     /// option was turned off or on again since.
-    fn note_screen(self: &Arc<Self>, bus: Bus, turn: u64, now: Option<bool>) -> bool {
+    fn note_screen(self: &Arc<Self>, source: usize, turn: u64, now: Option<bool>) -> bool {
         let (before, after, all) = {
             let mut s = self.screen.seen.lock().expect("screen");
             if s.turn != turn {
                 return false;
             }
             let before = s.screen();
-            s.locked[bus as usize] = now;
-            s.asked[bus as usize] = true;
-            (before, s.screen(), s.asked == [true; 2])
+            s.locked[source] = now;
+            s.asked[source] = true;
+            (before, s.screen(), s.asked == [true; source::COUNT])
         };
         match after {
             Some(true) if before != after => self.screen_locked(BY_SCREEN),
-            // Not before the other bus was asked as well.
+            // Not before the other source was asked as well.
             Some(false) if all => self.screen_open(before == Some(true)),
             _ => {}
         }

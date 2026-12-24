@@ -9,6 +9,7 @@ pub mod clock;
 pub mod disk;
 pub mod folders;
 pub mod link;
+pub mod near;
 pub mod place;
 pub mod private;
 pub mod process;

@@ -107,7 +107,7 @@ impl Daemon {
         } else {
             place.clone()
         };
-        private_dir(&to)?;
+        crate::paths::private_dir(&to)?;
         let mut content = ContentIndex::default();
         let mut cursor = String::new();
         if !rebuild {
@@ -323,13 +323,4 @@ impl Daemon {
             std::thread::sleep(Duration::from_millis(20));
         }
     }
-}
-
-fn private_dir(dir: &std::path::Path) -> Result<(), String> {
-    use std::os::unix::fs::DirBuilderExt;
-    fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(dir)
-        .map_err(|e| format!("{}: {e}", dir.display()))
 }

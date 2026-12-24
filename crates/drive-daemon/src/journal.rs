@@ -5,7 +5,6 @@
 //! journal never holds a private key, a recovery kit or a grant URL.
 
 use std::collections::HashMap;
-use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 use drive_archive::crypto::{self, Identity};
@@ -204,7 +203,7 @@ pub fn kind_of(why: &str) -> &str {
     }
 }
 
-/// The identity of a source file as Linux gives it.
+/// The identity of a source file as the system gives it.
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq, Hash)]
 pub struct Fingerprint {
     pub dev: u64,
@@ -216,14 +215,13 @@ pub struct Fingerprint {
 
 impl Fingerprint {
     pub fn of(path: &Path) -> std::io::Result<Self> {
-        use std::os::unix::fs::MetadataExt;
-        let m = std::fs::metadata(path)?;
+        let i = drive_system::disk::identity(path)?;
         Ok(Self {
-            dev: m.dev(),
-            ino: m.ino(),
-            size: m.size(),
-            mtime_ns: m.mtime() * 1_000_000_000 + m.mtime_nsec(),
-            ctime_ns: m.ctime() * 1_000_000_000 + m.ctime_nsec(),
+            dev: i.device,
+            ino: i.number,
+            size: i.size,
+            mtime_ns: i.modified_ns,
+            ctime_ns: i.changed_ns,
         })
     }
 }
@@ -242,14 +240,7 @@ fn served_by_program(path: &Path) -> bool {
     if let Some(mount) = crate::hook!("DRIVE_TEST_PROGRAM_MOUNT") {
         return path.starts_with(mount);
     }
-    use std::os::unix::ffi::OsStrExt;
-    let Ok(c) = std::ffi::CString::new(path.as_os_str().as_bytes()) else {
-        return false;
-    };
-    let mut st: libc::statfs = unsafe { std::mem::zeroed() };
-    // SAFETY: statfs writes into `st` for a valid NUL-terminated path.
-    let r = unsafe { libc::statfs(c.as_ptr(), &mut st) };
-    r == 0 && st.f_type == libc::FUSE_SUPER_MAGIC
+    drive_system::disk::served_by_program(path)
 }
 
 #[derive(Clone, Debug)]
@@ -383,8 +374,7 @@ impl Journal {
             ));
         }
         let conn = Connection::open(path).map_err(sql)?;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
-            .map_err(|e| format!("{}: {e}", path.display()))?;
+        drive_system::private::close_file(path).map_err(|e| format!("{}: {e}", path.display()))?;
         let mode: String = conn
             .query_row("PRAGMA journal_mode = WAL", [], |r| r.get(0))
             .map_err(sql)?;
@@ -1207,6 +1197,7 @@ mod tests {
         assert_eq!(j.forget(Forget::One(3)).unwrap(), 1);
         let meta = r#"{"source":"/a","dest":"/","name":"a","fingerprint":{"dev":1,"ino":1,"size":1,"mtime_ns":1,"ctime_ns":1}}"#;
         assert_eq!(serde_json::from_str::<Meta>(meta).unwrap().folder, None);
+        drop(j);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -1300,6 +1291,7 @@ mod tests {
         assert!(j.add_downloads(&[one(1), one(7)]).is_err());
         assert!(j.jobs(10, None).unwrap().is_empty());
         assert_eq!(j.add_downloads(&[one(1), one(1)]).unwrap().len(), 2);
+        drop(j);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

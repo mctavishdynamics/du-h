@@ -2,8 +2,10 @@
 //! nothing that has this name already is ever replaced.
 
 use std::fs;
-use std::io::{Error, ErrorKind, Result};
+use std::io::{ErrorKind, Result};
 use std::path::Path;
+
+use drive_system::place::{rename_new, unknown_here as refused};
 
 /// Gives `from` the name `to` in the same folder. An entry that exists is
 /// the error `AlreadyExists`.
@@ -23,35 +25,6 @@ type Way = fn(&Path, &Path) -> Result<()>;
 /// The first is one step of the file system. Several file systems lack it:
 /// most of those have hard links, and FAT and its like have neither.
 const WAYS: &[Way] = &[rename_new, link, reserve];
-
-/// The file system does not know this way; it may know another.
-fn refused(e: &Error) -> bool {
-    matches!(
-        e.raw_os_error(),
-        Some(libc::EINVAL | libc::ENOSYS | libc::EOPNOTSUPP | libc::EPERM | libc::EMLINK)
-    )
-}
-
-fn rename_new(from: &Path, to: &Path) -> Result<()> {
-    use std::os::unix::ffi::OsStrExt;
-    let c = |p: &Path| std::ffi::CString::new(p.as_os_str().as_bytes()).map_err(Error::other);
-    let (from, to) = (c(from)?, c(to)?);
-    // SAFETY: both are NUL-terminated paths that live through the call.
-    let r = unsafe {
-        libc::renameat2(
-            libc::AT_FDCWD,
-            from.as_ptr(),
-            libc::AT_FDCWD,
-            to.as_ptr(),
-            libc::RENAME_NOREPLACE,
-        )
-    };
-    if r == 0 {
-        Ok(())
-    } else {
-        Err(Error::last_os_error())
-    }
-}
 
 fn link(from: &Path, to: &Path) -> Result<()> {
     fs::hard_link(from, to)?;
@@ -73,6 +46,8 @@ fn reserve(from: &Path, to: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
+    use std::io::Error;
 
     #[test]
     fn every_way_moves_the_file_and_replaces_nothing() {
@@ -93,6 +68,7 @@ mod tests {
         fs::remove_dir_all(&dir).unwrap();
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_way_that_the_file_system_lacks_is_passed_over() {
         for code in [libc::EINVAL, libc::ENOSYS, libc::EPERM, libc::EOPNOTSUPP] {

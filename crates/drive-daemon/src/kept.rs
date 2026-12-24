@@ -56,9 +56,7 @@ fn move_into(from: &Path, dir: &Path) -> Result<(), String> {
 }
 
 fn sync(dir: &Path) -> Result<(), String> {
-    fs::File::open(dir)
-        .and_then(|d| d.sync_all())
-        .map_err(|e| format!("{}: {e}", dir.display()))
+    drive_system::private::sync_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))
 }
 
 /// Finishes a recorded switch.
@@ -70,12 +68,7 @@ pub fn finish(paths: &Paths) -> Result<(), String> {
     if s.leave {
         let aside = s.aside.as_ref().map(|name| folder(paths).join(name));
         if let Some(dir) = &aside {
-            use std::os::unix::fs::DirBuilderExt;
-            fs::DirBuilder::new()
-                .recursive(true)
-                .mode(0o700)
-                .create(dir)
-                .map_err(|e| format!("{}: {e}", dir.display()))?;
+            crate::paths::private_dir(dir)?;
         }
         for path in entries(&paths.state)? {
             let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
@@ -185,14 +178,11 @@ impl Daemon {
 /// Starts this program again in the same process, with the same arguments,
 /// so that a service manager sees no end.
 pub fn start_again() -> ! {
-    use std::os::unix::process::CommandExt;
     let exe = std::env::current_exe().unwrap_or_else(|_| "drive".into());
     // An update replaced the file: the new one is at the same place.
     let name = exe.to_string_lossy();
     let exe = PathBuf::from(name.strip_suffix(" (deleted)").unwrap_or(&name));
-    let e = std::process::Command::new(&exe)
-        .args(std::env::args_os().skip(1))
-        .exec();
+    let e = drive_system::process::become_new(&exe, std::env::args_os().skip(1));
     eprintln!("the daemon did not start again: {}: {e}", exe.display());
     std::process::exit(1)
 }

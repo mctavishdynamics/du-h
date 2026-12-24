@@ -168,6 +168,7 @@ impl Watch for Told {
 
 /// The other side of [`Daemon::drill_start`]: a program of its own.
 pub fn read_sample() -> Result<(), String> {
+    drive_system::process::end_with_starter();
     let mut request = Zeroizing::new(Vec::new());
     std::io::stdin()
         .read_to_end(&mut request)
@@ -518,11 +519,7 @@ impl Daemon {
         let (head, digest) = s.head();
         drill.head = head;
         clean(folder)?;
-        {
-            use std::os::unix::fs::DirBuilderExt;
-            let made = fs::DirBuilder::new().mode(0o700).create(folder);
-            made.map_err(|e| format!("{}: {e}", folder.display()))?;
-        }
+        crate::paths::private_dir(folder)?;
         let ask = Ask {
             path,
             kit: kit.into(),
@@ -594,6 +591,7 @@ fn read_alone(run: &Run, ask: &Ask) -> Result<Found, String> {
             .stdout(std::process::Stdio::piped())
             .spawn()
             .map_err(|e| format!("the reader did not start: {e}"))?;
+        let _ = drive_system::process::tie(&child);
         let pipes = (child.stdin.take(), child.stdout.take(), child.stderr.take());
         *place = Some(child);
         pipes

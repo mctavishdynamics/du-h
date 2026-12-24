@@ -85,24 +85,23 @@ struct Alone {
 /// This program as a reader that is told everything through its input. It
 /// ends with the thread that starts it.
 pub(crate) fn reader_process(command: &str) -> std::process::Command {
-    use std::os::unix::process::CommandExt;
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
     // The file of this program can have been replaced by an update.
-    let mut child = Command::new("/proc/self/exe");
+    let me = drive_system::process::me().unwrap_or_else(|_| "drive".into());
+    let mut child = drive_system::process::command_that_ends_with_us(&me);
     child.arg(command).env_clear();
     // Only for a root that takes its credentials from the usual files.
     for (k, v) in std::env::vars_os() {
         let name = k.to_string_lossy();
-        if name == "HOME" || name == "PATH" || name.starts_with("AWS_") {
+        // Windows finds its own libraries and the home folder by the rest.
+        let needed = ["HOME", "PATH"].contains(&name.as_ref())
+            || cfg!(windows)
+                && ["SYSTEMROOT", "USERPROFILE", "TEMP", "TMP"]
+                    .iter()
+                    .any(|n| name.eq_ignore_ascii_case(n));
+        if needed || name.starts_with("AWS_") {
             child.env(k, v);
         }
-    }
-    // SAFETY: prctl is a single system call and allocates nothing.
-    unsafe {
-        child.pre_exec(|| {
-            libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL);
-            Ok(())
-        });
     }
     child
         .stdin(Stdio::piped())
@@ -126,6 +125,7 @@ fn read_alone(paths: &[AccessPath], kit: &str, probe: &[u8]) -> Result<(), Strin
     let mut child = reader_process("read-root")
         .spawn()
         .map_err(|e| format!("the reader did not start: {e}"))?;
+    let _ = drive_system::process::tie(&child);
     let sent = child.stdin.take().expect("a pipe").write_all(&request);
     let out = child.wait_with_output().map_err(|e| e.to_string())?;
     if out.status.success() {
@@ -137,6 +137,7 @@ fn read_alone(paths: &[AccessPath], kit: &str, probe: &[u8]) -> Result<(), Strin
 
 /// The other side of [`read_alone`]: reads the request from the input.
 pub fn read_root() -> Result<(), String> {
+    drive_system::process::end_with_starter();
     use std::io::Read;
     let mut request = Zeroizing::new(Vec::new());
     std::io::stdin()
@@ -159,13 +160,13 @@ fn match_target(path: &AccessPath, coverage: &wire::Coverage) -> Option<String> 
     }
     let norm = |s: &str| s.trim_end_matches('/').to_string();
     let mine = norm(&path.source);
-    let mine_dir = std::fs::canonicalize(&path.source).ok();
+    let mine_dir = drive_system::place::real(&path.source).ok();
     coverage
         .targets
         .iter()
         .find(|t| {
             norm(&t.location) == mine
-                || (mine_dir.is_some() && std::fs::canonicalize(&t.location).ok() == mine_dir)
+                || (mine_dir.is_some() && drive_system::place::real(&t.location).ok() == mine_dir)
         })
         .map(|t| t.target_id.clone())
 }

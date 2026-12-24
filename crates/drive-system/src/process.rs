@@ -183,6 +183,26 @@ pub fn host_name() -> Option<String> {
     std::env::var("COMPUTERNAME").ok().filter(|n| !n.is_empty())
 }
 
+/// Opens the file manager with a file selected in it.
+#[cfg(any(windows, target_os = "macos"))]
+pub fn show_in_folder(path: &Path) -> io::Result<()> {
+    #[cfg(windows)]
+    let child = {
+        use std::os::windows::process::CommandExt;
+        let path = path.to_str().ok_or(io::ErrorKind::InvalidInput)?;
+        // A name of Windows holds no quotes. The program reads this word in
+        // its own way, so nothing else may quote it.
+        Command::new("explorer.exe")
+            .raw_arg(format!("/select,\"{path}\""))
+            .spawn()
+    };
+    #[cfg(target_os = "macos")]
+    let child = Command::new("/usr/bin/open").arg("-R").arg(path).spawn();
+    let mut child = child?;
+    std::thread::spawn(move || child.wait());
+    Ok(())
+}
+
 /// Shows an address of the web in the browser of this user, or a file in its
 /// program.
 pub fn open(what: &str) -> io::Result<()> {

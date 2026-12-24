@@ -3,6 +3,17 @@
 use std::io::{Error, Result};
 use std::path::Path;
 
+/// The real path of an entry, after every link. On Windows it has the form
+/// that people know, without the prefix for long paths, when it can.
+pub fn real(path: impl AsRef<Path>) -> Result<std::path::PathBuf> {
+    let real = std::fs::canonicalize(path)?;
+    #[cfg(windows)]
+    if let Some(short) = crate::windows::without_prefix(&real) {
+        return Ok(short);
+    }
+    Ok(real)
+}
+
 /// Gives `from` the name `to`. An entry that exists is the error
 /// `AlreadyExists`. A file system can lack this; see [`unknown_here`].
 pub fn rename_new(from: &Path, to: &Path) -> Result<()> {

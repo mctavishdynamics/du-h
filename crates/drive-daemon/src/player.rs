@@ -9,7 +9,7 @@
 //! per response, and the server stops when the device locks.
 
 use std::io::{BufRead, BufReader, Write};
-use std::net::{SocketAddr, SocketAddrV4, TcpListener, TcpStream};
+use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -63,46 +63,6 @@ fn idle() -> Duration {
     crate::hook!("DRIVE_TEST_PLAYER_IDLE_MS")
         .and_then(|v| v.parse().ok())
         .map_or(IDLE, Duration::from_millis)
-}
-
-/// The user of the socket from `from` to `to`, as /proc/net/tcp or, for a
-/// socket of both families, /proc/net/tcp6 lists it.
-fn socket_user(table: &str, from: SocketAddrV4, to: SocketAddrV4) -> Option<u32> {
-    let text = |a: SocketAddrV4| {
-        let ip = u32::from_ne_bytes(a.ip().octets());
-        format!("{ip:08X}:{:04X}", a.port())
-    };
-    let mapped = format!(
-        "0000000000000000{:08X}",
-        u32::from_ne_bytes([0, 0, 255, 255])
-    );
-    let is = |field: Option<&str>, a: SocketAddrV4| {
-        field.is_some_and(|f| f.strip_prefix(&mapped).unwrap_or(f) == text(a))
-    };
-    table.lines().skip(1).find_map(|line| {
-        let mut f = line.split_whitespace().skip(1);
-        if !is(f.next(), from) || !is(f.next(), to) {
-            return None;
-        }
-        // The state, the queues, the timer and the retries come first.
-        f.nth(4)?.parse().ok()
-    })
-}
-
-/// Whether the other end of a loopback connection belongs to this user. The
-/// address of the player stands in the arguments of programs, which every
-/// user of the computer can read.
-fn is_ours(conn: &TcpStream, me: u32) -> bool {
-    let (Ok(SocketAddr::V4(peer)), Ok(SocketAddr::V4(here))) =
-        (conn.peer_addr(), conn.local_addr())
-    else {
-        return false;
-    };
-    ["/proc/net/tcp", "/proc/net/tcp6"]
-        .iter()
-        .filter_map(|p| std::fs::read_to_string(p).ok())
-        .find_map(|t| socket_user(&t, peer, here))
-        == Some(me)
 }
 
 fn content_type(name: &str, hint: &str) -> String {
@@ -235,7 +195,6 @@ impl Daemon {
         });
         let me = self.clone();
         std::thread::spawn(move || {
-            let user = crate::ipc::my_uid();
             while !showing.stop.load(Ordering::Relaxed) {
                 if showing.last.lock().expect("last").elapsed() > idle {
                     // Plaintext does not stay open for nobody.
@@ -250,7 +209,12 @@ impl Daemon {
                     Ok((conn, _)) => {
                         let (me, showing) = (me.clone(), showing.clone());
                         std::thread::spawn(move || {
-                            if is_ours(&conn, user) {
+                            // Its address stands in the arguments of
+                            // programs, which every user can read. Some
+                            // systems hand the listener's mode on.
+                            if conn.set_nonblocking(false).is_ok()
+                                && drive_system::near::is_mine(&conn)
+                            {
                                 let _ = me.serve(conn, &showing);
                             }
                         });
@@ -450,26 +414,7 @@ impl Daemon {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_range, socket_user};
-
-    /// Two users with a socket to the same port, one of them through a
-    /// socket of both families.
-    #[test]
-    fn the_user_of_a_connection() {
-        let v4 = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n\
-             0: 0100007F:A1B2 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 4242 1\n\
-             1: 0100007F:C350 0100007F:A1B2 01 00000000:00000000 00:00000000 00000000  1000        0 4243 1\n\
-             2: 0100007F:C351 0100007F:A1B2 01 00000000:00000000 00:00000000 00000000  1001        0 4244 1\n\
-             3: 0100007F:A1B2 0100007F:C351 01 00000000:00000000 00:00000000 00000000  1000        0 4245 1\n";
-        let v6 = "  sl  local_address                         remote_address                        st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n\
-             0: 0000000000000000FFFF00000100007F:C352 0000000000000000FFFF00000100007F:A1B2 01 00000000:00000000 00:00000000 00000000  1002        0 4246 1\n";
-        let at = |port| std::net::SocketAddrV4::new(std::net::Ipv4Addr::LOCALHOST, port);
-        let here = at(0xA1B2);
-        assert_eq!(socket_user(v4, at(0xC350), here), Some(1000));
-        assert_eq!(socket_user(v4, at(0xC351), here), Some(1001));
-        assert_eq!(socket_user(v4, at(0xC352), here), None);
-        assert_eq!(socket_user(v6, at(0xC352), here), Some(1002));
-    }
+    use super::parse_range;
 
     #[test]
     fn ranges() {

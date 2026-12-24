@@ -241,6 +241,11 @@ impl Stream {
         self.set(0, t)
     }
 
+    /// A pipe has no half that ends alone, so its programs write whole lines.
+    pub fn end_writing(&self) -> io::Result<()> {
+        Ok(())
+    }
+
     pub fn set_write_timeout(&self, t: Option<Duration>) -> io::Result<()> {
         self.set(1, t)
     }

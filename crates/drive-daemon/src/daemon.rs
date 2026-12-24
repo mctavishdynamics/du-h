@@ -4,7 +4,6 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -19,6 +18,7 @@ use drive_archive::{ArchiveError, ErrorKind, Id};
 use drive_client::{seal_segment, Session, SourceHasher, StagedVersion, Store};
 use drive_remote::http::Meter;
 use drive_remote::{Backoff, RemoteSource, RemoteStore, VaultStore};
+use drive_system::private::At;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -942,7 +942,8 @@ impl Daemon {
     /// manifest authenticated now, before anything is scheduled. What cannot
     /// be read is named in the answer and holds up nothing else.
     pub fn download(&self, what: &Value, dest: &Path) -> Result<Value, String> {
-        let dest = fs::canonicalize(dest).map_err(|e| format!("{}: {e}", dest.display()))?;
+        let dest =
+            drive_system::place::real(dest).map_err(|e| format!("{}: {e}", dest.display()))?;
         if !dest.is_dir() {
             return Err(format!("{} is not a folder", dest.display()));
         }
@@ -1017,8 +1018,7 @@ impl Daemon {
     /// Refuses a folder that does not fit beside the downloads that still
     /// write to the same file system.
     fn fits(&self, dest: &Path, bytes: u64) -> Result<(), String> {
-        use std::os::unix::fs::MetadataExt;
-        let device = |p: &Path| fs::metadata(p).map(|m| m.dev()).ok();
+        let device = |p: &Path| drive_system::disk::identity(p).map(|i| i.device).ok();
         let open: Vec<Job> = {
             let j = self.journal();
             let ids = j.in_states(&[
@@ -1115,7 +1115,7 @@ impl Daemon {
                 return Err(format!("{:?} is no name for a file here", meta.name));
             }
             if let Some(to) = to {
-                let to = fs::canonicalize(to).map_err(|e| format!("{to}: {e}"))?;
+                let to = drive_system::place::real(to).map_err(|e| format!("{to}: {e}"))?;
                 if !to.is_dir() {
                     return Err(format!("{} is not a folder", to.display()));
                 }
@@ -1220,13 +1220,8 @@ impl Daemon {
     /// private folder that the next lock or start empties. The answer names
     /// the job and the file, which is there when the job is complete.
     pub fn open_file(&self, what: &Value) -> Result<Value, String> {
-        use std::os::unix::fs::DirBuilderExt;
         let dir = self.paths.opened().join(Id::random().hex());
-        fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(&dir)
-            .map_err(|e| format!("{}: {e}", dir.display()))?;
+        crate::paths::private_dir(&dir)?;
         let made = {
             let s = self.last()?;
             let node = item(&s, what)?;
@@ -3228,8 +3223,10 @@ impl Daemon {
         secret: &drive_archive::model::ManifestSecret,
     ) -> Result<Meta, Stop> {
         let from = fs::File::open(old).ok();
-        let full = |e: std::io::Error| match e.raw_os_error() {
-            Some(libc::ENOSPC) => Stop::Blocked(format!("full disk: {}: {e}", meta.dest)),
+        let full = |e: std::io::Error| match e.kind() {
+            std::io::ErrorKind::StorageFull => {
+                Stop::Blocked(format!("full disk: {}: {e}", meta.dest))
+            }
             _ => Stop::Blocked(format!("denied permission: {}: {e}", meta.dest)),
         };
         let to = open_partial(partial)?;
@@ -3244,10 +3241,10 @@ impl Daemon {
             let mut plain = vec![0u8; seg.plain_len as usize];
             let read = from
                 .as_ref()
-                .is_some_and(|f| f.read_exact_at(&mut plain, at).is_ok());
+                .is_some_and(|f| f.read_all_at(&mut plain, at).is_ok());
             let digest = secret.segments[seg.idx as usize].plaintext_digest;
             if read && drive_archive::Digest::of(&plain) == digest {
-                to.write_all_at(&plain, at).map_err(full)?;
+                to.write_full_at(&plain, at).map_err(full)?;
             } else {
                 let mut j = self.journal.lock().expect("journal");
                 j.not_durable(job.id, seg.idx).map_err(Stop::Failed)?;
@@ -3345,10 +3342,10 @@ impl Daemon {
                                 key,
                             )
                         })?;
-                        file.write_all_at(&plain, offsets[i])
+                        file.write_full_at(&plain, offsets[i])
                             .and_then(|_| file.sync_data())
                             .map_err(|e| {
-                                if e.raw_os_error() == Some(libc::ENOSPC) {
+                                if e.kind() == std::io::ErrorKind::StorageFull {
                                     Stop::Blocked(format!("full disk: {}: {e}", meta.dest))
                                 } else {
                                     Stop::Blocked(format!("denied permission: {e}"))
@@ -3545,8 +3542,7 @@ impl Daemon {
             ));
         }
         if let Some(dir) = final_path.parent() {
-            fs::File::open(dir)
-                .and_then(|d| d.sync_all())
+            drive_system::private::sync_dir(dir)
                 .map_err(|e| Stop::Blocked(format!("denied permission: {e}")))?;
         }
         self.faults.point("after-rename");
@@ -3749,13 +3745,11 @@ fn local_name(node: &Node, dest: &Path) -> Result<(String, Option<String>), Stri
 
 /// The partial file of a download, readable by the user only.
 fn open_partial(path: &Path) -> Result<fs::File, Stop> {
-    use std::os::unix::fs::OpenOptionsExt;
-    fs::OpenOptions::new()
+    drive_system::private::options()
         .read(true)
         .write(true)
         .create(true)
         .truncate(false)
-        .mode(0o600)
         .open(path)
         .map_err(|e| Stop::Blocked(format!("denied permission: {}: {e}", path.display())))
 }
@@ -4060,12 +4054,7 @@ pub(crate) fn free_bytes(dir: &Path) -> Option<u64> {
     if let Some(free) = crate::hook!("DRIVE_TEST_FREE_BYTES") {
         return free.parse().ok();
     }
-    use std::os::unix::ffi::OsStrExt;
-    let c = std::ffi::CString::new(dir.as_os_str().as_bytes()).ok()?;
-    let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
-    // SAFETY: statvfs writes into `st` for a valid NUL-terminated path.
-    let r = unsafe { libc::statvfs(c.as_ptr(), &mut st) };
-    (r == 0).then(|| st.f_bavail as u64 * st.f_frsize as u64)
+    drive_system::disk::free(dir)
 }
 
 /// The revision that committed the version with this manifest, if any.
@@ -4129,7 +4118,6 @@ struct KitPlace {
 impl KitPlace {
     fn take(path: &Path) -> Result<Self, String> {
         use std::io::Write;
-        use std::os::unix::fs::OpenOptionsExt;
         let fail = |e: std::io::Error| {
             if e.kind() == std::io::ErrorKind::AlreadyExists {
                 format!(
@@ -4140,12 +4128,7 @@ impl KitPlace {
                 format!("{}: {e}", path.display())
             }
         };
-        let file = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(path)
-            .map_err(fail)?;
+        let file = drive_system::private::create_new(path).map_err(fail)?;
         let mut place = Self {
             path: path.into(),
             file: Some(file),
@@ -4161,7 +4144,7 @@ impl KitPlace {
     fn write(mut self, kit: &Kit, passphrase: Option<SecretString>) -> Result<(), String> {
         let text = kit.render(passphrase, None);
         let file = self.file.as_ref().expect("open");
-        file.write_all_at(text.as_bytes(), 0)
+        file.write_full_at(text.as_bytes(), 0)
             .and_then(|_| file.set_len(text.len() as u64))
             .and_then(|_| file.sync_all())
             .map_err(|e| format!("{}: {e}", self.path.display()))?;

@@ -69,6 +69,11 @@ mod unix {
             self.0.set_read_timeout(t)
         }
 
+        /// Nothing more is written; the other end can still answer.
+        pub fn end_writing(&self) -> io::Result<()> {
+            self.0.shutdown(std::net::Shutdown::Write)
+        }
+
         pub fn set_write_timeout(&self, t: Option<Duration>) -> io::Result<()> {
             self.0.set_write_timeout(t)
         }

@@ -6,9 +6,11 @@ pub use drive_archive::Id;
 
 pub mod access;
 pub mod account;
+pub mod autostart;
 mod batch;
 mod compare;
 pub mod daemon;
+pub mod decoder;
 pub mod drill;
 mod early;
 pub mod events;
