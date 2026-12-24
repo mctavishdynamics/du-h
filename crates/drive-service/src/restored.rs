@@ -61,6 +61,13 @@ pub async fn reconcile(state: &AppState) -> Res<()> {
         }
         adopted += n;
     }
+    // What a closed account left goes with the next cleanup.
+    let closed: Vec<String> = sqlx::query_scalar("SELECT key FROM closure_keys WHERE key LIKE $1")
+        .bind(format!("{}%", layout::BOOTSTRAP_PREFIX))
+        .fetch_all(&state.db)
+        .await
+        .map_err(e)?;
+    known.extend(closed);
     // The account of a vault is not in storage, so an operator decides.
     for key in list(state.primary().as_ref(), layout::BOOTSTRAP_PREFIX).await? {
         if !known.contains(&key) {
@@ -1150,6 +1157,9 @@ async fn fence(state: &AppState) -> Res<()> {
         "UPDATE export_jobs SET lease_epoch = lease_epoch + $1, lease_until = NULL",
         "UPDATE replica_progress SET lease_epoch = lease_epoch + $1, lease_until = NULL",
         "UPDATE deletion_plans SET lease_epoch = lease_epoch + $1, lease_until = NULL",
+        // Somebody may have taken the closure back after the backup.
+        "UPDATE accounts SET close_after = greatest(close_after, now() + (close_after - closing_since) \
+           + make_interval(secs => 0 * $1)), closing_since = now() WHERE closing_since IS NOT NULL",
     ] {
         sqlx::query(sql)
             .bind(FENCE)

@@ -599,6 +599,9 @@ pub async fn run_plans(state: &AppState) -> Res<usize> {
                AND p.execute_after <= now() AND (p.not_before IS NULL OR p.not_before <= now()) \
                AND NOT EXISTS (SELECT 1 FROM deletion_plans s WHERE s.vault_id = p.vault_id AND s.state = 'stale') \
                AND NOT EXISTS (SELECT 1 FROM vault_holds h WHERE h.vault_id = p.vault_id) \
+               AND NOT EXISTS (SELECT 1 FROM vaults v JOIN accounts a ON a.account = v.account \
+                 WHERE v.vault_id = p.vault_id \
+                 AND (a.suspended_at IS NOT NULL OR a.closing_since IS NOT NULL)) \
                ORDER BY p.created_at LIMIT 1 FOR UPDATE SKIP LOCKED) \
              RETURNING plan_id, plan, lease_epoch",
         )
@@ -1135,6 +1138,12 @@ pub async fn staging_worker(state: SharedState) {
         state.begin_round("staging");
         if let Err(x) = clean_staging(&state).await {
             tracing::warn!("staging cleanup: {x}");
+        }
+        if let Err(x) = crate::accounts::finish_closures(&state).await {
+            tracing::warn!("closed accounts: {x}");
+        }
+        if let Err(x) = crate::accounts::delete_closed(&state).await {
+            tracing::warn!("what closed accounts left: {x}");
         }
         tokio::time::sleep(every).await;
     }

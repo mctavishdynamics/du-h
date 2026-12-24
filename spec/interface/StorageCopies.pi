@@ -1,4 +1,5 @@
 from ../deployment/DeploymentProfiles import DeploymentProfiles
+from ../storage/CustomerStorage import CustomerStorage
 from ../storage/GarbageCollection import GarbageCollection
 from ../storage/VersionLimit import VersionLimit
 from ./SettingsView import SettingsView
@@ -17,6 +18,10 @@ export anchor StorageCopies extends Surface:
             behind it, its last error, the time it has been failing, its free
             space where it is known, and the result of its last check, as
             objects intact, repaired, or missing with no copy that has them.
+        - Beside them the @{CustomerStorage} of the account, with the last
+            revision that it covers and the bytes that are still to be copied,
+            and on a service with several accounts whether the vault depends on
+            the service alone.
         - One line on the backup of the database of the service.
         - The owner's own read paths of @{DeploymentProfiles}, each with the
             time, the covered revision and the count of objects of its last

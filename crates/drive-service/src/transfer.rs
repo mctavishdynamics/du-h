@@ -101,6 +101,7 @@ pub async fn start_upload(
     if req.targets.len() > 16 || req.targets.iter().any(|t| t.len() > 64) {
         return Err(Problem::bad_request("too many or too long targets"));
     }
+    crate::accounts::may_store(&state, vault, &headers).await?;
     let requested: u64 = req.bounds.iter().sum();
     let session = Id::random();
     let bounds: Vec<i64> = req.bounds.iter().map(|&b| b as i64).collect();
@@ -188,9 +189,18 @@ pub(crate) async fn usage_of(
     db: &mut sqlx::PgConnection,
     vault: Id,
 ) -> Result<wire::Usage> {
+    // On a deployment with several accounts all vaults of one share its quota.
+    let quota = crate::accounts::quota_of(state, db, vault).await?;
+    let together = match quota {
+        Some(_) => {
+            "SELECT v.vault_id FROM vaults v JOIN vaults me ON me.vault_id = $1 \
+             AND v.account = me.account"
+        }
+        None => TOGETHER,
+    };
     let busy: Vec<Vec<u8>> = state.writes.busy().iter().map(|s| s.0.to_vec()).collect();
     let (used, reserved): (i64, i64) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "WITH together AS ({TOGETHER}) SELECT coalesce((SELECT sum(stored_bytes) FROM vault_usage \
+        "WITH together AS ({together}) SELECT coalesce((SELECT sum(stored_bytes) FROM vault_usage \
            WHERE vault_id IN (SELECT vault_id FROM together)), 0)::bigint, \
          coalesce((SELECT sum(b.bound) FROM upload_sessions s, \
              unnest(s.bounds) WITH ORDINALITY b (bound, n) \
@@ -205,7 +215,7 @@ pub(crate) async fn usage_of(
     Ok(wire::Usage {
         used_bytes: used as u64,
         reserved_bytes: reserved as u64,
-        quota_bytes: state.limits.quota_bytes,
+        quota_bytes: quota.unwrap_or(state.limits.quota_bytes),
     })
 }
 
@@ -380,7 +390,10 @@ const READER_STALL: Duration = Duration::from_secs(300);
 
 /// Takes a share of the budget for `bytes` in memory. A share larger than
 /// the whole budget waits for all of it, never for ever.
-async fn share(state: &AppState, bytes: u64) -> Result<tokio::sync::OwnedSemaphorePermit> {
+pub(crate) async fn share(
+    state: &AppState,
+    bytes: u64,
+) -> Result<tokio::sync::OwnedSemaphorePermit> {
     let permits = bytes
         .div_ceil(1024)
         .clamp(1, u64::from(budget_permits(&state.limits)));
@@ -448,7 +461,7 @@ pub async fn within_budget(
 }
 
 /// A body that holds its share of the budget until the client took it.
-fn body_within(bytes: Bytes, share: tokio::sync::OwnedSemaphorePermit) -> Body {
+pub(crate) fn body_within(bytes: Bytes, share: tokio::sync::OwnedSemaphorePermit) -> Body {
     let (to, from) = tokio::sync::mpsc::channel::<std::result::Result<Bytes, std::io::Error>>(1);
     tokio::spawn(async move {
         let _share = share;
@@ -494,6 +507,7 @@ pub async fn put_segment(
     // write, and one that came before is seen.
     let _writing = state.writes.enter(session);
     let s = session_request(&state, session, &method, &uri, &headers, &body).await?;
+    crate::accounts::may_store(&state, s.vault, &headers).await?;
     let attempt = parse_id(&q.attempt)?;
     let object = parse_id(&q.object)?;
     let digest = Digest::parse_hex(&q.digest)
@@ -769,6 +783,7 @@ pub async fn put_manifest(
     let session = parse_id(&session)?;
     let _writing = state.writes.enter(session);
     let s = session_request(&state, session, &method, &uri, &headers, &body).await?;
+    crate::accounts::may_store(&state, s.vault, &headers).await?;
     let req: wire::PutManifest = parse_json(&body)?;
     let opened = Manifest::open(&req.manifest)
         .map_err(|e| unprocessable("signatureInvalid", format!("the manifest: {}", e.message)))?;

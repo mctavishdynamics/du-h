@@ -96,6 +96,11 @@ pub struct StorageLocation {
 #[serde(rename_all = "camelCase")]
 pub struct Storage {
     pub targets: Vec<StorageLocation>,
+    /// On a service with several accounts, what the account has beside the
+    /// storage of the operator: `bucket`, `mirror`, or `provider` for nothing.
+    /// Absent on a deployment of one owner.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub arrangement: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -609,7 +614,8 @@ pub struct Confirmation {
 #[serde(rename_all = "camelCase")]
 pub struct TargetCoverage {
     pub target_id: String,
-    /// `primary`, `root` (a recovery root of publication) or `replica`.
+    /// `primary`, `root` (a recovery root of publication), `replica`, or
+    /// `customer` for the storage that the account itself named.
     pub role: String,
     pub kind: String,
     pub location: String,
@@ -846,6 +852,7 @@ pub struct RecordStored {
     pub number: u64,
 }
 
+pub mod account;
 pub mod job;
 pub mod plan;
 pub mod worker;

@@ -96,6 +96,7 @@ pub async fn create_job(
         caps::CONTRIBUTE,
     )
     .await?;
+    crate::accounts::may_store(&state, index.vault, &headers).await?;
     let req: wire::CreateJob = serde_json::from_slice(&body)
         .map_err(|e| Problem::bad_request(format!("the body: {e}")))?;
     let details = JobDetails::decode(&req.details)
@@ -277,6 +278,7 @@ pub async fn claim_lease(
     let (vault, _) = job_vault(&state, job).await?;
     let (index, who) =
         vault_auth(&state, vault, &headers, &method, &uri, &body, caps::DERIVE).await?;
+    crate::accounts::may_store(&state, index.vault, &headers).await?;
     let reopen = orphaned(&state, &index, &job.0).await?;
     give_up(&state, vault).await?;
     // A lease that ran out was an attempt; one for work that was done once
@@ -491,6 +493,7 @@ pub async fn submit_result(
     let (vault, job_key) = job_vault(&state, job).await?;
     let (index, who) =
         vault_auth(&state, vault, &headers, &method, &uri, &body, caps::DERIVE).await?;
+    crate::accounts::may_store(&state, index.vault, &headers).await?;
     let req: wire::SubmitResult = serde_json::from_slice(&body)
         .map_err(|e| Problem::bad_request(format!("the body: {e}")))?;
     // The first valid result wins: a stale lease or a finished job is
@@ -634,6 +637,7 @@ pub async fn publish_sidecars(
     let vault = parse_id(&vault)?;
     let (index, who) =
         vault_auth(&state, vault, &headers, &method, &uri, &body, caps::DERIVE).await?;
+    crate::accounts::may_store(&state, index.vault, &headers).await?;
     let req: wire::PublishSidecars = serde_json::from_slice(&body)
         .map_err(|e| Problem::bad_request(format!("the body: {e}")))?;
     if req.sidecars.is_empty() || req.sidecars.len() > MAX_SIDECARS {

@@ -71,7 +71,7 @@ impl Failure {
                 | "bindingMismatch" | "signatureInvalid" | "reservationExpired"
                 | "missingReceipts" | "vaultExists" | "sessionFenced" | "attemptRetired"
                 | "lengthMismatch" | "digestMismatch" | "notCiphertext" | "quotaExceeded"
-                | "cacheFull" => {
+                | "cacheFull" | "accountSuspended" | "accountClosing" | "ownerStorageClosed" => {
                     ArchiveError::invalid(format!("the service refused: {}: {}", p.code, p.title))
                 }
                 "grantDenied" | "unauthorized" | "accountDenied" => {

@@ -2,6 +2,7 @@ from ../deployment/DeploymentProfiles import DeploymentProfiles
 from ../keys/DevicePairing import DevicePairing
 from ../keys/RecoveryKit import RecoveryKit
 from ../keys/VaultCreation import VaultCreation
+from ../trust/AccountLifecycle import AccountLifecycle
 from ../trust/ObservableMetadata import ObservableMetadata
 from ./SettingsView import SettingsView
 from ./Surface import Surface
@@ -21,6 +22,11 @@ export anchor FirstLaunch extends Surface:
         - The owner chooses to create a vault or to join an existing one. The
             suggested choice is to create while the account has no vault, and to
             join when it has one. The sign-in comes before that choice.
+        - A service with several accounts asks an account without storage for
+            the code of its invitation, as @{AccountLifecycle.invitation}
+            describes. Joining a shared folder needs none. A customer can name a
+            storage of its own before the vault is created, or later in the
+            settings.
         - Creating asks for the name of the vault and proposes one.
         - What the operator sees: one screen that summarizes
             @{ObservableMetadata} in plain words, including that sizes, timing

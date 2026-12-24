@@ -6,10 +6,14 @@
 //! recovery roots, the relay of device pairing, and the storage adapter
 //! for server-local disks and S3.
 
+pub mod accounts;
 pub mod auth;
 pub mod catalog;
 pub mod check;
 pub mod config;
+pub mod console;
+pub mod customer;
+pub mod dataexport;
 pub mod db;
 pub mod devices;
 pub mod export;
@@ -19,6 +23,7 @@ pub mod health;
 pub mod jobs;
 pub mod members;
 pub mod metrics;
+pub mod outside;
 pub mod pending;
 pub mod placement;
 pub mod problem;
@@ -176,6 +181,10 @@ pub struct AppState {
     /// replica, the primary first.
     pub roots: Vec<Arc<dyn StorageAdapter>>,
     pub replicate_notify: Notify,
+    /// Wakes the copies to the storages of customers.
+    pub customer_notify: Notify,
+    /// Set on a deployment that takes several accounts.
+    pub hosted: Option<accounts::Hosted>,
     /// Wakes the check of the targets.
     pub check_notify: Notify,
     pub limits: Limits,
@@ -332,6 +341,8 @@ async fn open(config: &Config) -> Result<SharedState, String> {
         replica,
         roots,
         replicate_notify: Notify::new(),
+        customer_notify: Notify::new(),
+        hosted: accounts::Hosted::new(config)?,
         check_notify: Notify::new(),
         limits: config.limits.clone(),
         web: config.web.clone(),
@@ -494,6 +505,7 @@ pub async fn move_account(config: &Config, from: &str, to: &str) -> Result<Vec<S
             known.join(", ")
         ));
     }
+    accounts::move_to(&mut tx, from, to).await?;
     sqlx::query("DELETE FROM web_sessions WHERE account = $1")
         .bind(from)
         .execute(&mut *tx)
@@ -506,6 +518,7 @@ pub async fn move_account(config: &Config, from: &str, to: &str) -> Result<Vec<S
 /// Brings the database and the storage together before any write.
 async fn reconcile(state: &SharedState) -> Result<(), String> {
     check_primary(state).await?;
+    accounts::begin(state).await?;
     for at in 0..state.marked.len() {
         // The rest of the start says whether it can do without the target.
         if let Err(e) = health::take_into_use(state, at).await {
@@ -904,6 +917,28 @@ pub fn router(state: SharedState) -> Router {
                 .route("/vaults/{vault}/leave", post(members::leave))
                 .layer(DefaultBodyLimit::max(4096)),
         )
+        .merge(
+            Router::new()
+                .route("/account", get(accounts::get_account))
+                .route("/account/accept", post(accounts::accept))
+                .route("/account/close", post(accounts::close_own))
+                .route("/account/reopen", post(accounts::reopen_own))
+                .route(
+                    "/account/storage",
+                    put(customer::set_storage).delete(customer::remove_storage),
+                )
+                .route("/account/records", get(dataexport::get_records))
+                .route("/account/exports/{vault}", get(dataexport::list))
+                .route("/account/exports/{vault}/file", get(dataexport::read))
+                .route("/admin/{section}", get(console::get_section))
+                .route("/admin/invitations", post(console::invite))
+                .route(
+                    "/admin/invitations/{invitation}/withdraw",
+                    post(console::withdraw),
+                )
+                .route("/admin/accounts/{account}/{action}", post(console::change))
+                .layer(DefaultBodyLimit::max(64 * 1024)),
+        )
         .merge(signed)
         .fallback(unknown)
         .layer(middleware::from_fn(refusals))
@@ -1018,6 +1053,7 @@ pub async fn serve(config: Config) -> Result<(), String> {
         return Err(e);
     }
     keep_running(&state, "export", export::worker);
+    keep_running(&state, "customers", customer::worker);
     keep_running(&state, "replicate", replicate::worker);
     keep_running(&state, "plans", gc::worker);
     keep_running(&state, "staging", gc::staging_worker);

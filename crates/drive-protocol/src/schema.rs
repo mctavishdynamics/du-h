@@ -7,6 +7,7 @@ use schemars::generate::{SchemaGenerator, SchemaSettings};
 use schemars::{json_schema, JsonSchema, Schema};
 use serde_json::{json, Map, Value};
 
+use crate::account::*;
 use crate::*;
 
 /// Bytes inside JSON.
@@ -163,6 +164,19 @@ fn current() -> Value {
         get "/vaults/{vault}/envelopes" (), Nothing => Of<Envelopes>, "Key envelopes of this device";
         post "/vaults/{vault}/envelopes" (), Of<Envelopes> => Of<EnvelopesStored>, "Store key envelopes for devices";
         get "/vaults/{vault}/key-envelopes" EnvelopesQuery, Nothing => Of<KeyEnvelopes>, "Recovery key envelopes";
+        get "/account" (), Nothing => Of<AccountInfo>, "The account of the session";
+        post "/account/accept" (), Of<AcceptAccount> => Of<AccountInfo>, "Accept the invitation of an account";
+        post "/account/close" (), Of<CloseAccount> => Of<AccountInfo>, "Ask for the closure of the account";
+        post "/account/reopen" (), AnyJson => Of<AccountInfo>, "Take a closure back";
+        put "/account/storage" (), Of<SetStorage> => Of<AccountInfo>, "Name a storage of the account";
+        delete "/account/storage" (), Nothing => Of<AccountInfo>, "Forget the storage of the account";
+        get "/account/records" (), Nothing => AnyJson, "Everything that the service holds about the account";
+        get "/account/exports/{vault}" ExportQuery, Nothing => Of<ExportPage>, "The files of the recovery root of a vault";
+        get "/account/exports/{vault}/file" FileQuery, Nothing => Raw, "One of these files";
+        get "/admin/{section}" (), Nothing => AnyJson, "One section of the console";
+        post "/admin/invitations" (), Of<InviteAccount> => Of<AccountInvited>, "Invite an account";
+        post "/admin/invitations/{invitation}/withdraw" (), AnyJson => AnyJson, "Withdraw an invitation";
+        post "/admin/accounts/{account}/{action}" (), Of<ChangeAccount> => AnyJson, "Change an account: suspend, resume, close, reopen or quota";
         get "/memberships" (), Nothing => Of<Memberships>, "The vaults of the account";
         post "/invitations/accept" (), Of<AcceptInvitation> => Of<Membership>, "Accept an invitation into a shared vault";
         post "/vaults/{vault}/leave" (), AnyJson => Of<MemberRemoved>, "Leave a shared vault";
