@@ -718,7 +718,7 @@ fn downloaded(v: &Value) -> String {
 pub fn refusal(why: &str) -> String {
     const GONE: &str = "the service is unreachable: ";
     if let Some(i) = why.find(GONE) {
-        return format!("{}the service is not reachable; try again later", &why[..i]);
+        return format!("{}the service is not reachable", &why[..i]);
     }
     if why.contains("the service refused: grantDenied") {
         return "the service refuses this device. An owner may have removed it, or it may not do \
@@ -741,7 +741,7 @@ pub fn refusal(why: &str) -> String {
 /// `: why` of a job, or nothing.
 pub fn reason(j: &Value) -> String {
     match j["reason"].as_str() {
-        Some(r) if !r.is_empty() => format!(": {}", clean(r)),
+        Some(r) if !r.is_empty() => format!(": {}", clean(&refusal(r))),
         _ => String::new(),
     }
 }
@@ -1005,7 +1005,7 @@ mod tests {
         for (why, text) in [
             (
                 "the service is unreachable: http://a.example/v1/x?from=3: Connection Failed",
-                "the service is not reachable; try again later",
+                "the service is not reachable",
             ),
             (
                 "the service refused: quotaExceeded: the vault is full",

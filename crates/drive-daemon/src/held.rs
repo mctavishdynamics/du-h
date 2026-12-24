@@ -262,6 +262,7 @@ impl Daemon {
         }
         let s = Arc::new(s);
         *session = Some(s.clone());
+        self.freed.store(true, Ordering::SeqCst);
         Ok(s)
     }
 
@@ -291,6 +292,7 @@ impl Daemon {
         *self.search.lock().expect("search") = None;
         *self.views.lock().expect("views") = Default::default();
         self.metas.lock().expect("metas").clear();
+        self.freed.store(true, Ordering::SeqCst);
     }
 
     /// Opens the keys, unless the device was locked since `era`.

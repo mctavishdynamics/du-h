@@ -131,6 +131,9 @@ pub struct Daemon {
     pub(crate) era: Mutex<Era>,
     /// The service did not answer the last read of the history.
     pub(crate) away: AtomicBool,
+    /// A read of the vault took the place of another, or a lock removed it:
+    /// memory waits to go back to the system.
+    pub(crate) freed: AtomicBool,
     /// It refused this device at the last read of the history.
     pub(crate) denied: AtomicBool,
     /// A job lost the service: the next turn finds out whether it is away.
@@ -243,6 +246,7 @@ impl Daemon {
             fence_at: Mutex::new((0, Instant::now())),
             era: Mutex::new(Era::new(1, line.clone())),
             away: AtomicBool::new(false),
+            freed: AtomicBool::new(false),
             denied: AtomicBool::new(false),
             look: AtomicBool::new(false),
             refused: Mutex::default(),
@@ -1903,7 +1907,14 @@ impl Daemon {
 
     /// Runs jobs until the process ends.
     pub fn run_scheduler(self: &Arc<Self>) {
+        let mut trimmed = Instant::now();
         loop {
+            if trimmed.elapsed() > Duration::from_secs(5)
+                && self.freed.swap(false, Ordering::SeqCst)
+            {
+                give_back_memory();
+                trimmed = Instant::now();
+            }
             // A long transfer outlives an account session. After a night of
             // sleep a new one comes before the first request.
             self.renew_in_time();
@@ -3109,6 +3120,17 @@ fn item<'a>(s: &'a Session, what: &Value) -> Result<&'a Node, String> {
         .ok_or("the request needs path or id")?;
     let id = s.resolve(path).map_err(|e| e.message)?;
     Ok(&s.catalog.nodes[&id])
+}
+
+/// Each read of a large vault makes a copy of it for a moment. The allocator
+/// keeps what is free again, which grows to many times the vault after a few
+/// thousand uploads, and holds what a lock removed.
+fn give_back_memory() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    // SAFETY: it takes no pointer, and the allocator locks itself.
+    unsafe {
+        libc::malloc_trim(0);
+    }
 }
 
 /// Its current version was deleted for good, and older ones are left.
