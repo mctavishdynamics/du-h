@@ -508,6 +508,33 @@ pub struct TargetCoverage {
     /// them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub quotas: Vec<Quota>,
+    /// What the tests of the provider found, where the operator ran them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub report: Option<TargetReport>,
+}
+
+/// The dated result of the tests of a provider.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TargetReport {
+    pub at: u64,
+    /// The commit of the service that tested.
+    pub service: String,
+    /// Everything that the service needs was found.
+    pub fit: bool,
+    pub flags: Vec<TargetFlag>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TargetFlag {
+    pub name: String,
+    /// `yes`, `no` or `untested`.
+    pub result: String,
+    /// The service relies on it.
+    pub needed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 /// One room at a target: `data` for files and records, `staging` for uploads

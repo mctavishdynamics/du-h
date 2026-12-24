@@ -33,8 +33,18 @@ export anchor StorageTargets:
         - A target without that capability uses the safe path of
             @{StorageAdapter}. Every target is reached through the relay, and
             every write is verified by a read back.
-        - @{ProviderContractTests} qualify a provider outside the running
-            service, with the date of the test. The service stores no report.
+        - @{ProviderContractTests} qualify a provider beside the running
+            service. The operator starts them, and the service keeps the last
+            report of a target with its date.
+        - The report has a flag for each of streaming lengths, content checksums,
+            ranges, pagination, read after write, visibility after a timeout,
+            error mapping, version identifiers, conditional writes, CORS,
+            retention and exact deletion. A flag says yes, no or that it was not
+            tested, and whether the service needs it.
+        - The page Storage and copies shows the report. A target without one, or
+            whose endpoint or bucket is another one since, is shown as not
+            tested.
+        - A report changes nothing in what the service does with a target.
     rules:
         - The service reaches every target through @{StorageAdapter}.
         - A target gets a mark of its own when it is first used: a small object
@@ -80,11 +90,3 @@ export anchor StorageTargets:
             the former one is drained.
         - The service deletes nothing at a target because it goes. The operator
             erases it.
-    notBuiltYet:
-        - Each item here is specified and not built, and nothing may claim that
-            it exists.
-        - A target has a capability report, with the result and date of the
-            provider contract tests, and a flag for each of streaming lengths,
-            content checksums, ranges, pagination, read-after-write, visibility
-            after a timeout, error mapping, version identifiers, conditional
-            writes, CORS, retention and exact deletion.

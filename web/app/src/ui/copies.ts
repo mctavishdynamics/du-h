@@ -43,6 +43,14 @@ const ROOMS = { data: "files", staging: "unfinished uploads", cache: "previews" 
 export const rooms = (t: Target): string[] =>
   (t.quotas ?? []).map((q) => `Room for ${ROOMS[q.kind] ?? q.kind}: ${size(q.usedBytes)} of ${size(q.limitBytes)} used`);
 
+/** What the tests of the provider found, in one line. */
+export const provider = (t: Target, when: (ms: number) => string): string =>
+  t.report ? `Provider tested ${when(t.report.at * 1000)}: it ${t.report.fit ? "has what the service needs" : "lacks something that the service needs"}` : "Its provider was not tested";
+
+/** The flags of that test, a line each. */
+export const flags = (t: Target): string[] =>
+  (t.report?.flags ?? []).map((f) => `${{ yes: "Yes", no: "No", untested: "Not tested" }[f.result] ?? f.result}: ${f.name}${f.needed && f.result !== "yes" ? ", which the service needs" : ""}${f.note ? ` (${f.note})` : ""}`);
+
 /** Where the new files of a folder go. */
 export function goesTo(r: { own: string[]; targets: string[]; from: string | null }, spread: boolean): string {
   const said = !r.targets.length ? "New files go where the service has room."

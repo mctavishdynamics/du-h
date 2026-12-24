@@ -52,6 +52,7 @@ impl Drive {
             if let Some(n) = x["stored"]["objects"].as_u64() {
                 note += &format!(". {} in {}", ui::size(x["stored"]["bytes"].as_u64().unwrap_or(0)), ui::plural(n as usize, "object"));
             }
+            note += &provider(&x["report"]);
             for q in x["quotas"].as_array().into_iter().flatten() {
                 let what = match text(q, "kind") { "data" => "files", "staging" => "unfinished uploads", _ => "previews" };
                 note += &format!(". Room for {what}: {} of {} used", ui::size(q["usedBytes"].as_u64().unwrap_or(0)), ui::size(q["limitBytes"].as_u64().unwrap_or(0)));
@@ -246,4 +247,18 @@ pub(super) fn copies(all: &[Value], placement: &Value) -> (Mark, String, String)
         return (Mark::Pending, format!("{} is catching up", text(x, "targetId")), format!("{} and {} are still to be copied.", ui::plural(lag(x) as usize, "revision"), ui::size(x["pendingBytes"].as_u64().unwrap_or(0))));
     }
     (Mark::Filled, format!("{} places hold the whole vault", all.len()), "This is what the service says. Your own read paths below check it without the service.".into())
+}
+
+/// What the tests of the provider found.
+fn provider(r: &Value) -> String {
+    let Some(at) = r["at"].as_i64() else { return ". Its provider was not tested".into() };
+    let mut out = format!(". Provider tested {}: it {}", ui::when(at), if r["fit"] == true { "has what the service needs" } else { "lacks something that the service needs" });
+    for (result, word) in [("no", "Not there"), ("untested", "Not tested")] {
+        let all = r["flags"].as_array().into_iter().flatten();
+        let names: Vec<&str> = all.filter(|f| f["result"] == result).map(|f| text(f, "name")).collect();
+        if !names.is_empty() {
+            out += &format!(". {word}: {}", names.join(", "));
+        }
+    }
+    out
 }

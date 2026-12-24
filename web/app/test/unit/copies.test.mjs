@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { goesTo, holding, rooms, standing } from "../../src/ui/copies.ts";
+import { flags, goesTo, holding, provider, rooms, standing } from "../../src/ui/copies.ts";
 
 const place = (targetId, more = {}) => ({ targetId, role: "replica", covered: 5, lag: 0, pendingObjects: 0, pendingBytes: 0, lastError: null, failingSince: null, check: null, ...more });
 const all = { spread: false, copies: 2, shortObjects: 0, shortBytes: 0 };
@@ -47,4 +47,12 @@ test("the rooms on a disk are named in plain words", () => {
   const t = place("disk", { quotas: [{ kind: "cache", usedBytes: 1024, limitBytes: 2048 }, { kind: "staging", usedBytes: 0, limitBytes: 2048 }] });
   assert.deepEqual(rooms(t), ["Room for previews: 1.0 KiB of 2.0 KiB used", "Room for unfinished uploads: 0 B of 2.0 KiB used"]);
   assert.deepEqual(rooms(place("old")), []);
+});
+
+test("a provider that was not tested is not called good", () => {
+  const when = () => "today";
+  assert.equal(provider(place("old"), when), "Its provider was not tested");
+  const t = place("b", { report: { at: 1, fit: false, flags: [{ name: "ranges", result: "untested", needed: true, note: "status 500" }, { name: "CORS", result: "no", needed: false }] } });
+  assert.match(provider(t, when), /^Provider tested today: it lacks/);
+  assert.deepEqual(flags(t), ["Not tested: ranges, which the service needs (status 500)", "No: CORS"]);
 });

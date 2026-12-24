@@ -1056,6 +1056,75 @@ mod tests {
         (target, asked)
     }
 
+    /// A provider learns nothing beyond the key and the ciphertext.
+    #[tokio::test]
+    async fn requests_carry_no_metadata() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let kept = seen.clone();
+        let app = axum::Router::new().fallback(
+            move |method: axum::http::Method, headers: axum::http::HeaderMap| {
+                let mut seen = kept.lock().unwrap();
+                for (name, value) in &headers {
+                    let value = value.to_str().unwrap().to_string();
+                    seen.push((method.to_string(), name.to_string(), value));
+                }
+                async {
+                    [
+                        ("etag", "x"),
+                        ("last-modified", "Thu, 01 Jan 2026 00:00:00 GMT"),
+                    ]
+                }
+            },
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        for conditional in [false, true] {
+            let target: Target = toml::from_str(&format!(
+                "kind = \"s3\"\nid = \"t\"\nendpoint = \"http://{addr}\"\nregion = \"r\"\n\
+                 bucket = \"b\"\nprefix = \"\"\naccess_key = \"a\"\nsecret_key = \"s\"\n\
+                 conditional_writes = {conditional}\n"
+            ))
+            .unwrap();
+            let marked = open(&target).unwrap();
+            let t = marked.bare();
+            let key = "archive/objects/v/o";
+            let _ = t.write_new(key, Bytes::from_static(b"cipher")).await;
+            let _ = t.replace_damaged(key, Bytes::from_static(b"cipher")).await;
+            let _ = t.stat(key).await;
+            let _ = t.read(key, 10).await;
+            let _ = t.range_read(key, 0..1, None).await;
+            let _ = t.delete_exact_replica(key, None).await;
+        }
+        let known = [
+            "host",
+            "authorization",
+            "user-agent",
+            "accept",
+            "accept-encoding",
+            "content-length",
+            "content-type",
+            "range",
+            "if-none-match",
+            "x-amz-date",
+            "x-amz-content-sha256",
+            // Of the list of keys to delete.
+            "content-md5",
+            "x-amz-checksum-sha256",
+        ];
+        let seen = seen.lock().unwrap();
+        // The client deletes with the list request of the protocol.
+        for method in ["PUT", "GET", "HEAD", "POST"] {
+            assert!(seen.iter().any(|(m, _, _)| m == method), "{method}");
+        }
+        for (method, name, value) in seen.iter() {
+            assert!(known.contains(&name.as_str()), "{method} {name}: {value}");
+            if name == "content-type" && method == "PUT" {
+                assert_eq!(value, "application/octet-stream");
+            }
+        }
+    }
+
     #[tokio::test]
     async fn the_provider_says_whether_a_range_is_wrong() {
         for (status, wrong) in [(503, false), (416, true)] {

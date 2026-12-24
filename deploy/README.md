@@ -99,6 +99,14 @@ On a disk of the server `data_bytes`, `staging_bytes` and `cache_bytes` give fil
 unfinished uploads and previews a room each, so that a large upload or many previews never
 take the last room of the files. `service.toml.example` shows them.
 
+`drive-service qualify-target <id>` tests what the provider of a target can do: whether
+broken uploads leave nothing, whether ranges, lists and deletions are exact, and whether it
+refuses a write to an existing key. It works beside the running service, in the folder
+`contract-test` next to `archive`, and removes what it wrote. The page Storage and copies
+then shows the result with its date. Run it before you take a new provider into use and once
+a year. If it says `no` to conditional writes, leave `conditional_writes` at `false`. A run
+that was cut short leaves that folder, which you may delete.
+
 To replace a target, add the new one, wait until the page **Storage and copies** shows no
 lag, and drain the old one with `state = "draining"` in its table, then restart. The service makes
 the copies that are missing elsewhere, reads every target that stays in whole, and then says

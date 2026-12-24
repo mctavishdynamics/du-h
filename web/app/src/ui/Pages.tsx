@@ -15,7 +15,7 @@ import {
 } from "./store";
 import { LimitSetting, LimitWaits, type Limit } from "./Limit";
 import { left, plain, plural, size, when } from "./format";
-import { holding, rooms, standing } from "./copies";
+import { flags, holding, provider, rooms, standing } from "./copies";
 
 function Page(p: ParentProps<{ title: string; onMenu: () => void; actions?: any }>) {
   return (
@@ -587,6 +587,14 @@ export function Storage(p: { onMenu: () => void }) {
                         <Show when={t.missing}>{(n) => <><span class="small failedText">Lacks {plural(n(), "object")} that no other place can give</span><br /></>}</Show>
                         <Show when={t.extraError}>{(why) => <><span class="small stalled">Previews were not copied here: {why()}</span><br /></>}</Show>
                         <Show when={t.stored}>{(s) => <><span class="small dim">{size(s().bytes)} in {plural(s().objects, "object")}</span><br /></>}</Show>
+                        <Show when={t.report} fallback={<><span class="small dim">{provider(t, when)}</span><br /></>}>
+                          {(r) => (
+                            <details class="small" classList={{ dim: r().fit, failedText: !r().fit }}>
+                              <summary>{provider(t, when)}</summary>
+                              <For each={flags(t)}>{(f) => <>{f}<br /></>}</For>
+                            </details>
+                          )}
+                        </Show>
                         <For each={rooms(t)}>{(r) => <><span class="small dim">{r}</span><br /></>}</For>
                         <Show when={t.space}>
                           {(s) => <><span class="small" classList={{ dim: s().freeBytes >= s().totalBytes / 10, stalled: s().freeBytes < s().totalBytes / 10 }}>{size(s().freeBytes)} of {size(s().totalBytes)} free on it</span><br /></>}

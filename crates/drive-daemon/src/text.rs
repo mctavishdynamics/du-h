@@ -127,6 +127,7 @@ fn storage(v: &Value) -> String {
         },
     );
     for t in v["targets"].as_array().into_iter().flatten() {
+        out += &provider_note(t);
         for q in t["quotas"].as_array().into_iter().flatten() {
             let what = match q["kind"].as_str() {
                 Some("data") => "files",
@@ -1334,6 +1335,37 @@ fn status(v: &Value) -> String {
         say(format!("Note: {}.", clean(n)));
     }
     out
+}
+
+/// What the tests of the provider of a target found.
+fn provider_note(t: &Value) -> String {
+    let id = cell(&t["targetId"]);
+    let r = &t["report"];
+    if r.is_null() {
+        return format!("{id}: its provider was not tested.\n");
+    }
+    let named = |result: &str| -> Vec<&str> {
+        let all = r["flags"].as_array().into_iter().flatten();
+        all.filter(|f| f["result"] == result)
+            .filter_map(|f| f["name"].as_str())
+            .collect()
+    };
+    let mut out = format!(
+        "{id}: its provider was tested on {} and {}.",
+        time(r["at"].as_u64().unwrap_or(0)),
+        if r["fit"] == true {
+            "has what the service needs"
+        } else {
+            "lacks something that the service needs"
+        }
+    );
+    for (result, word) in [("no", "Not there"), ("untested", "Not tested")] {
+        let names = named(result);
+        if !names.is_empty() {
+            out += &format!(" {word}: {}.", names.join(", "));
+        }
+    }
+    out + "\n"
 }
 
 #[cfg(test)]

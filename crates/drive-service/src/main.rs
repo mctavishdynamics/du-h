@@ -28,6 +28,10 @@ enum Command {
     /// Go on without a target that is lost for good and that is not in the
     /// configuration any more. What only that one had is lost.
     AcceptLostTarget { id: String },
+    /// Test what the provider of one target can do, in a folder of its own
+    /// there, and keep the dated report for the page Storage and copies. It
+    /// works beside the running service.
+    QualifyTarget { id: String },
     /// Take in a vault that the storage holds and the database does not know,
     /// as after the loss of the database and all its backups. Stop the
     /// service first.
@@ -107,6 +111,36 @@ async fn main() -> ExitCode {
                 if r.lost.is_empty() && r.unreadable.is_empty() {
                     ExitCode::SUCCESS
                 } else {
+                    ExitCode::FAILURE
+                }
+            }
+            Err(e) => {
+                eprintln!("drive-service: {e}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+    if let Some(Command::QualifyTarget { id }) = args.command {
+        return match drive_service::qualify::run(&config, &id).await {
+            Ok(r) => {
+                for f in &r.flags {
+                    let note = f.note.as_deref().map(|n| format!(": {n}"));
+                    let needed = match f.needed {
+                        true if f.result != "yes" => " (the service needs this)",
+                        _ => "",
+                    };
+                    println!(
+                        "{:8} {}{needed}{}",
+                        f.result,
+                        f.name,
+                        note.unwrap_or_default()
+                    );
+                }
+                if r.fit {
+                    println!("{id} has everything that the service needs");
+                    ExitCode::SUCCESS
+                } else {
+                    println!("{id} lacks something that the service needs");
                     ExitCode::FAILURE
                 }
             }

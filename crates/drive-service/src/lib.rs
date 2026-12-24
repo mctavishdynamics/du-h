@@ -19,6 +19,7 @@ pub mod health;
 pub mod jobs;
 pub mod placement;
 pub mod problem;
+pub mod qualify;
 mod quotas;
 pub mod records;
 pub mod replicate;

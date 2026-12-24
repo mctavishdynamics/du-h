@@ -811,6 +811,9 @@ pub async fn coverage_of(state: &AppState, vault: Id) -> Result<wire::Coverage> 
                 bytes: seen.get::<i64, _>(10).max(0) as u64,
                 objects: seen.get::<i64, _>(11).max(0) as u64,
             }),
+            report: crate::qualify::report(&state.db, t.as_ref())
+                .await
+                .map_err(Problem::internal)?,
             quotas: crate::quotas::shown(state, i)
                 .await
                 .map_err(Problem::internal)?,

@@ -612,6 +612,14 @@ BEGIN
     RETURN NULL;
 END $$;
 "#,
+    // 15: what the tests of a provider found, and at which place.
+    r#"
+CREATE TABLE target_reports (
+    target_id TEXT PRIMARY KEY,
+    place TEXT NOT NULL,
+    report JSONB NOT NULL
+);
+"#,
 ];
 
 /// Runs at every start: marks what a service without step 2 left unmarked,
