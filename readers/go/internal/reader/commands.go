@@ -1,7 +1,6 @@
 package reader
 
 import (
-	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -54,6 +53,9 @@ func OpenSession(c Common, out io.Writer) (*Session, Outcome) {
 		err = Fail(Usage, "the history starts at the snapshot of revision %d; --revision %d is before it", h.Start.Number, c.Revision)
 	}
 	if err != nil {
+		if OutcomeOf(err) != Usage {
+			kit.printLocations(out)
+		}
 		fmt.Fprintf(out, "error: %s\n", Shown(err.Error()))
 		return nil, OutcomeOf(err)
 	}
@@ -185,6 +187,7 @@ func Inspect(c Common, out io.Writer) Outcome {
 	for k, n := range a.Ignored {
 		fmt.Fprintf(out, "ignored: %d %s records (not needed for recovery in version 1)\n", n, k)
 	}
+	s.catalog(c) // says which operations were skipped, and why a replay stops
 	if h.Selected != nil {
 		for _, sl := range a.VerifySnapshots(h) {
 			fmt.Fprintf(out, "%s (%x)\n", sl.Text, sl.Digest[:6])
@@ -236,6 +239,12 @@ func (s *Session) catalog(c Common) *Catalog {
 		s.A.Report.AddErr(err)
 		return nil
 	}
+	s.anomalies(cat)
+	return cat
+}
+
+// anomalies says that the tree differs from what was written.
+func (s *Session) anomalies(cat *Catalog) {
 	switch n := len(cat.Anomalies); n {
 	case 0:
 	case 1:
@@ -246,7 +255,6 @@ func (s *Session) catalog(c Common) *Catalog {
 	for _, an := range cat.Anomalies {
 		s.A.Notes = append(s.A.Notes, "anomaly: "+an)
 	}
-	return cat
 }
 
 // List prints the catalog at the selected head or revision.
@@ -263,7 +271,7 @@ func List(c Common, out io.Writer) Outcome {
 		fmt.Fprintln(out, "trash:")
 		for _, id := range sortedNodeIDs(cat) {
 			n := cat.Nodes[id]
-			if n.Trashed && !n.Purged && !n.Parent.InTrash() && (c.IncludeSystem || !n.System) {
+			if n.Trashed && !n.Purged && !n.Parent.InTrash() && (c.IncludeSystem || !n.InSystem()) {
 				s.listNode(n, c, true)
 			}
 		}
@@ -419,9 +427,6 @@ func RestoreCmd(c Common, opt RestoreOptions, out io.Writer) Outcome {
 		fmt.Fprintln(out, "restore: stopped before writing anything; no single history was selected")
 		return s.Finish()
 	}
-	if s.A.Report.Has(WrongKey) {
-		return s.Finish()
-	}
 	cat := s.catalog(c)
 	if cat != nil && !s.A.Report.Has(Usage) {
 		opt.IncludeSystem = c.IncludeSystem
@@ -437,74 +442,31 @@ func ExportCatalog(c Common, output string, out io.Writer) Outcome {
 		return o
 	}
 	s.headLine()
-	cat := s.catalog(c)
-	if cat != nil {
-		type ver struct {
-			ID       string  `json:"versionId"`
-			Manifest string  `json:"manifestDigest"`
-			Revision uint64  `json:"committedRevision"`
-			Current  bool    `json:"current"`
-			Size     *uint64 `json:"size,omitempty"`
-			MTime    *int64  `json:"mtimeNanos,omitempty"`
+	// A replay that stops still exports the tree of the last revision that
+	// applied: the document names that revision, and the outcome the reason.
+	// Without a single head the document names no revision and no node. A
+	// revision that was asked for and not reached is never replaced by another.
+	cat := &Catalog{}
+	if s.H.Selected != nil {
+		var err error
+		cat, err = s.A.Replay(s.H, c.Revision)
+		if err != nil {
+			s.A.Report.AddErr(err)
+			if c.Revision != 0 {
+				return s.Finish()
+			}
 		}
-		type node struct {
-			ID         string `json:"nodeId"`
-			Kind       string `json:"kind"`
-			Parent     string `json:"parentId,omitempty"`
-			Name       string `json:"name,omitempty"`
-			NameBase64 string `json:"nameBase64,omitempty"`
-			System     bool   `json:"system,omitempty"`
-			Trashed    bool   `json:"trashed,omitempty"`
-			TrashedAt  uint64 `json:"trashedAtRevision,omitempty"`
-			Versions   []ver  `json:"versions,omitempty"`
-		}
-		var nodes []node
-		for _, id := range sortedNodeIDs(cat) {
-			n := cat.Nodes[id]
-			if n.Purged {
-				continue
-			}
-			nd := node{ID: hex.EncodeToString(n.ID[:]), Kind: "file", System: n.System, Trashed: n.Trashed, TrashedAt: n.TrashedAt}
-			if n.Folder {
-				nd.Kind = "folder"
-			}
-			if n.Root {
-				nd.Kind = "root"
-			}
-			if n.Parent != nil {
-				nd.Parent = hex.EncodeToString(n.Parent.ID[:])
-			}
-			if !n.Root {
-				nd.Name = DisplayName(n.Name)
-				nd.NameBase64 = base64.StdEncoding.EncodeToString(n.Name)
-			}
-			for _, v := range n.Versions {
-				if v.Purged {
-					continue
-				}
-				vv := ver{ID: hex.EncodeToString(v.ID[:]), Manifest: hex.EncodeToString(v.Manifest[:]), Revision: v.Committed.Number, Current: v == n.Current}
-				if m, err := s.A.LoadManifest(v); err == nil {
-					size, mt := m.Size, m.MTime
-					vv.Size, vv.MTime = &size, &mt
-				}
-				nd.Versions = append(nd.Versions, vv)
-			}
-			nodes = append(nodes, nd)
-		}
-		doc := map[string]any{
-			"format":         "drive-catalog-export/1",
-			"vaultId":        hex.EncodeToString(s.A.Boot.VaultID[:]),
-			"revision":       cat.At.Number,
-			"revisionDigest": hex.EncodeToString(cat.At.Digest[:]),
-			"freshness":      "latest visible verified revision in the given sources",
-			"nodes":          nodes,
-		}
-		data, _ := json.MarshalIndent(doc, "", "  ")
-		if err := writeSynced(output, append(data, '\n')); err != nil {
-			s.A.Report.Add(DestinationProblem, "cannot write %s: %v", output, err)
-		} else {
-			fmt.Fprintf(out, "export-catalog: %d nodes written to %s\n", len(nodes), output)
-		}
+		s.anomalies(cat)
+	}
+	doc := s.exportDocument(cat, c.IncludeSystem)
+	data, err := json.MarshalIndent(doc, "", "  ")
+	if err == nil {
+		err = writeSynced(output, append(data, '\n'))
+	}
+	if err != nil {
+		s.A.Report.Add(DestinationProblem, "cannot write %s: %v", output, err)
+	} else {
+		fmt.Fprintf(out, "export-catalog: %d nodes written to %s\n", len(doc.Nodes), output)
 	}
 	return s.Finish()
 }
