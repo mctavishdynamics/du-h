@@ -30,7 +30,7 @@ services:
   service: { profiles: [never] }
   backup:
     image: $image
-    build: { network: host }
+    build: !reset null
     environment: { BACKUP_LOG_SECONDS: 3, BACKUP_TEST_TRIES: 2, BACKUP_TEST_PAUSE: 1, BACKUP_EVERY_SECONDS: "\${EVERY:-86400}" }
     volumes: ["remote:/remote"]
   restore:

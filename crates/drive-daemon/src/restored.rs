@@ -599,6 +599,7 @@ impl Daemon {
             let ended = Ended(me.clone(), mine);
             if let Some(end) = me.run_restore(&ended.1) {
                 me.restore_ended(&ended.1, end);
+                crate::hooks::linger();
             }
             let output = ended.1.output.lock().expect("output").take();
             if let Some(to) = output.filter(|_| ended.1.canceled.load(Ordering::SeqCst)) {
@@ -646,6 +647,9 @@ impl Daemon {
                     (r.old, r.passphrase) = (None, None);
                 }
             }
+            // The run ends together with its state: who asks for more right
+            // after it finds nothing at work, and is not passed over.
+            r.stop();
             if let Err(e) = self.keep_restore(r) {
                 eprintln!("the state of the restore was not saved: {e}");
             }

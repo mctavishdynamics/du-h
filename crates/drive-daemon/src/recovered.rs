@@ -895,6 +895,7 @@ impl Daemon {
             let ended = Ended(me.clone(), mine);
             let r = me.run_import(&ended.1);
             me.import_ended(&ended.1, r);
+            crate::hooks::linger();
         });
         // An earlier thread may still be on its way out.
         if !began {
@@ -946,6 +947,8 @@ impl Daemon {
                     i.set(state, &why);
                 }
             }
+            // As for a restore, nothing is at work once the state says so.
+            i.meter = None;
             if let Err(e) = self.keep_import(i) {
                 eprintln!("the state of the import was not saved: {e}");
             }

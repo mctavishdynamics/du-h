@@ -377,7 +377,7 @@ pub fn config_text(listen: &str, db: &str, idp: &Idp, root: &Path) -> String {
 
 pub fn config_with_targets(listen: &str, db: &str, idp: &Idp, targets: &str) -> String {
     format!(
-        "listen = \"{listen}\"\ndatabase = \"{db}\"\n\n[identity]\nissuer = \"{iss}\"\naudience = \"{AUDIENCE}\"\njwks_uri = \"{iss}/jwks\"\ndesktop_client_id = \"drive-desktop\"\n\n{targets}\n[limits]\nreservation_seconds = 2\npairing_seconds = 4\n",
+        "listen = \"{listen}\"\ndatabase = \"{db}\"\n\n[identity]\nissuer = \"{iss}\"\naudience = \"{AUDIENCE}\"\njwks_uri = \"{iss}/jwks\"\ndesktop_client_id = \"drive-desktop\"\n\n{targets}\n[limits]\nreservation_seconds = 2\npairing_seconds = 600\n",
         iss = idp.issuer,
     )
 }

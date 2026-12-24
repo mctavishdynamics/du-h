@@ -96,6 +96,9 @@ impl Computer {
 
     /// Starts the daemon with its button, as `drive` on the path.
     fn begin(&self) {
+        // The window first looks whether one runs; until then there is no
+        // button that Tab could reach.
+        self.v.wait_for("start");
         self.v.keys(&["Tab", "Return"]);
         until("the daemon", || self.cli(&["status"])["protocol"] == 1);
         self.v.wait_for("sign-in");

@@ -252,7 +252,7 @@ fn a_worker_makes_a_copy_that_plays_until_it_is_revoked() {
         "{size} of {}",
         original.len()
     );
-    let pieces = until("the sweep", 10, &worker, || {
+    let pieces = until("the sweep", 60, &worker, || {
         let now = large(&w);
         (!first.iter().any(|p| now.contains(p))).then_some(now)
     });

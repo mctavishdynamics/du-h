@@ -120,6 +120,10 @@ pub(crate) fn sandboxed(
         "--symlink",
         "usr/bin",
         "/bin",
+        // Debian and Ubuntu name libraries of FFmpeg through this folder.
+        "--ro-bind-try",
+        "/etc/alternatives",
+        "/etc/alternatives",
         "--proc",
         "/proc",
         "--dev",
