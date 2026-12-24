@@ -2,6 +2,8 @@
 //! file names them by their content, so that a build is repeatable, every
 //! server runs the same, and an update is a commit.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
 use std::process::Command;
@@ -22,22 +24,35 @@ const DATE: &str = "# Images as of ";
 /// After this many days without an update, a deploy says so.
 const OLD_DAYS: u64 = 30;
 
-/// Looks up what each name means today and writes it into the files.
+/// Looks up what each name means today and writes it into the files. Each
+/// name is asked for once, since registries count questions, and no file
+/// changes before all are answered.
 pub fn update(root: &Path) -> Result<(), String> {
     let today = output(Command::new("date").args(["-u", "+%F"]))?;
+    let known = RefCell::new(HashMap::<String, String>::new());
+    let look_up = |name: &str| {
+        if let Some(digest) = known.borrow().get(name) {
+            return Ok(digest.clone());
+        }
+        let digest = output(Command::new("docker").args([
+            "buildx",
+            "imagetools",
+            "inspect",
+            "--format",
+            "{{.Manifest.Digest}}",
+            name,
+        ]))?;
+        known.borrow_mut().insert(name.into(), digest.clone());
+        Ok(digest)
+    };
+    let mut files = Vec::new();
     for file in FILES {
         let path = root.join(file);
         let text = fs::read_to_string(&path).map_err(|e| format!("{file}: {e}"))?;
-        let new = rewrite(&text, &today, |name| {
-            output(Command::new("docker").args([
-                "buildx",
-                "imagetools",
-                "inspect",
-                "--format",
-                "{{.Manifest.Digest}}",
-                name,
-            ]))
-        })?;
+        let new = rewrite(&text, &today, look_up)?;
+        files.push((file, path, text, new));
+    }
+    for (file, path, text, new) in files {
         fs::write(&path, &new).map_err(|e| format!("{file}: {e}"))?;
         for (old, new) in bases(&text).zip(bases(&new)) {
             let state = if old == new { "as before" } else { "NEW" };
