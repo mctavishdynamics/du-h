@@ -62,14 +62,14 @@ export anchor EvidenceStatus:
                 Nothing about integrity. A missing preview never affects the
                 other flags.
     completion:
-        - An upload is complete when it is stored, catalog committed and
-            independently recoverable. Verification and backup continue after
-            completion with their own indicators.
+        - An upload is complete when it is stored and catalog committed.
+            Complete never implies that a version is independently recoverable,
+            verified or backed up. Each of those has its own flag, which follows
+            later.
         - In a deployment profile without an independent path, which the owner
-            accepted explicitly, an upload is complete when it is catalog
-            committed, and it shows as service-dependent.
-        - Waiting for independent coverage shows as a pending state of the
-            transfer, with the lag.
+            accepted explicitly, the version shows as service-dependent.
+        - Until an independent path covers the version, its flag shows as
+            pending, with the lag.
         - Nothing removes a local source file automatically. For irreplaceable
             originals, the client recommends a verified backup and a recovery
             drill before the owner removes a source.

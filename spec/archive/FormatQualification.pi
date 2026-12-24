@@ -16,14 +16,20 @@ export anchor FormatQualification:
             A reviewed framed format on the supported XChaCha20-Poly1305 APIs of
             libsodium, with an independent reader, if age fails a gate.
         signature:
-            Detached Ed25519 signatures over a canonical encoding, subject to
-            protocol review.
+            Detached Ed25519 signatures over a canonical encoding, verified with
+            strict rules: the public key and the point of the signature are
+            canonical encodings and neither is a point of small order, the
+            scalar is below the group order, and the cofactorless equation
+            holds. A reader refuses every other signature. The choice is subject
+            to protocol review.
         encoding:
             A canonical deterministic binary encoding with explicit critical
             flags; the choice is open.
         digest:
-            BLAKE3 for plaintext segment digests, whole-file digests and window
-            hashes, computed on clients only.
+            BLAKE3 for record digests, plaintext segment digests, whole-file
+            digests and window hashes. A digest of plaintext is computed on
+            clients only.
+        algorithmIdentifier: age-v1-x25519;ed25519;blake3
         segmentBytes: 33554432
         windowBytes: 1048576
     gates:
@@ -41,20 +47,21 @@ export anchor FormatQualification:
         frozen:
             Version 1 is frozen for reading, because real archives depend on it.
             Everything written before this date is version 1. Every later reader
-            reads it. It grows only by optional fields that older readers ignore;
-            any other change is version 2.
+            reads it. It grows only by optional fields that older readers
+            ignore; any other change is version 2.
         writer:
             The one production writer is the Rust client core, natively and as
             WebAssembly in the browser, with binary age v1, detached Ed25519
-            signatures, BLAKE3 and the canonical encoding of the format document.
+            signatures, BLAKE3 and the canonical encoding of the format
+            document.
         identicalFixtures:
             Met. The native, browser and Go readers run every case of
             fixtures/manifest.json, and scripts/reader-differential.py compares
             the native and the Go reader on archives with random damage.
         failSafely:
             Met. The damage, history, hostile and names fixtures cover
-            truncation, substitution, reordering and seeking with equal
-            outcomes in every reader.
+            truncation, substitution, reordering and seeking with equal outcomes
+            in every reader.
         assessment:
             Open. Range access, memory bounds and failure behaviour have tests;
             the written assessment of randomness, key handling and the
@@ -63,8 +70,8 @@ export anchor FormatQualification:
             Open. Nobody outside has reviewed the protocol. A finding that needs
             another format leads to version 2 and never to a changed version 1.
     decisionRules:
-        - The fixtures of this date stay unchanged, and a test compares them with
-            their recorded digests and outcomes.
+        - The fixtures of this date stay unchanged, and a test compares them
+            with their recorded digests and outcomes.
         - Readers for every shipped version stay in every reader release.
         - Until the external review is finished, setup and the about view say
             that the protocol has not been reviewed and that irreplaceable files

@@ -1,3 +1,4 @@
+from ../keys/Grants import Grants
 from ./ArchiveRecord import ArchiveRecord
 
 export anchor HeadCheckpoint extends ArchiveRecord:
@@ -7,12 +8,23 @@ export anchor HeadCheckpoint extends ArchiveRecord:
         only record that can support a claim of freshness.
     recordType: checkpoint
     binds:
-        The vault, the revision number and its digest, and the time of signing,
-        under an owner device signature, plus each cosignature by a witness key
-        that a signed catalog revision pinned.
+        The vault, the revision number and its digest, the time of signing and
+        the signer device, under an owner device signature, plus each
+        cosignature by a witness key that a signed catalog revision pinned.
     readableBy: Anyone. It holds no secret.
     rules:
         + {super.rules}
+        - The first signature is the signer device's. A reader refuses a
+            checkpoint whose first signature does not verify.
+        - A checkpoint counts only when its signer device holds the manage
+            capability over the vault scope at the revision that the checkpoint
+            names, under the rules of @{Grants} and at the time that the
+            checkpoint names. A device that was removed later still counts for
+            what it signed before. For a revision above the verified head, the
+            head decides.
+        - Each further signature is a cosignature over the same bytes. A reader
+            counts one only when it verifies, ignores one that does not, and
+            counts each witness key once.
         - A witness cosigns only a checkpoint that extends the last one it
             cosigned for that vault.
         - A checkpoint kept outside the archive, such as a file the owner saved,

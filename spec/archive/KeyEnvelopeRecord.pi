@@ -1,12 +1,19 @@
+from ../keys/Revocation import Revocation
 from ./ArchiveRecord import ArchiveRecord
 
 export anchor KeyEnvelopeRecord extends ArchiveRecord:
     description:
         A supplementary signed envelope that wraps an existing version key or
-        catalog key for another recipient, written by recovery key rotation and
-        access epoch rotation.
+        catalog key for another recipient, written by recovery key rotation
+        only.
     recordType: envelope
     binds:
         The vault, the key's owner record and its digest, the recipient and its
-        epoch, under an owner device signature.
+        epoch, the signer device, under an owner device signature.
     readableBy: The recipient of the envelope.
+    rules:
+        + {super.rules}
+        - The record that owns the key is named by its digest.
+        - An access epoch rotation writes no such record. Its catalog key
+            envelopes travel in the revision that carries the new epoch, as
+            @{Revocation} states.

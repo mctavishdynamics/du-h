@@ -12,6 +12,8 @@ export abstract anchor ArchiveRecord:
             depth of its nesting before it allocates or decodes.
         - A signature covers the exact encoded bytes and a context string of the
             record type, so that a record of one type can never pass as another.
+        - The digest of a record covers all of its bytes, its signatures
+            included.
         - An unknown field marked critical makes the record unreadable with a
             clear unsupported format error. An unknown field that is not
             critical is ignored and kept.

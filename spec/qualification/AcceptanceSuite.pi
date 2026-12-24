@@ -105,7 +105,7 @@ anchor R09 extends AcceptanceScenario:
 anchor R10 extends AcceptanceScenario:
     exercise: Modify the source during a transfer, including same-length edits.
     requiredResult:
-        No mixed-generation version is published; a new version or a snapshot is
+        No mixed-generation version is published; a restart as a new version is
         offered and unrelated progress is kept.
     owners: [@{SourceConsistency}]
 
