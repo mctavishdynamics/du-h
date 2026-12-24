@@ -551,7 +551,7 @@ fn two_devices_pair_through_the_cli() {
 /// is a refusal and nothing more: every key and job stays.
 #[test]
 fn the_word_of_the_service_erases_nothing() {
-    let Some(w) = World::new() else {
+    let Some(mut w) = World::new() else {
         skip("DRIVE_TEST_DATABASE_URL is not set");
         return;
     };
@@ -560,11 +560,16 @@ fn the_word_of_the_service_erases_nothing() {
     desk.ok(&["upload", &file, "/", "--wait"]);
     // The history as the service tells it lacks nothing but an account.
     w.sql("UPDATE vaults SET account = account || 'x'");
-    let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    while std::time::Instant::now() < end {
-        desk.d.cli(&["devices"]);
-        std::thread::sleep(std::time::Duration::from_millis(200));
-    }
+    // It keeps the accounts in memory, so it takes this in with a start.
+    w.service.restart("");
+    until_ok("the refusal", || match desk.d.cli(&["devices"]) {
+        (1, r) if r["error"].as_str().unwrap().contains("nothing matches") => Ok(()),
+        (_, r) => Err(r),
+    });
+    // It reads the history itself, and is refused there too.
+    let r = desk.call(serde_json::json!({ "op": "refresh" }));
+    assert!(r.is_err(), "{r:?}");
+    desk.d.rounds("turn", 1);
     let status = desk.ok(&["status"]);
     assert!(status["vault"].is_string(), "{status}");
     assert_eq!(status["removed"], false);
