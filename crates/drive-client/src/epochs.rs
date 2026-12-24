@@ -21,7 +21,7 @@ use drive_archive::{ArchiveError, Id};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
-use crate::state::{DeviceState, EpochKeys, NextKeys};
+use crate::state::{DeviceState, EpochKeys, NextKeys, Secret};
 use crate::store::Store;
 use crate::Result;
 
@@ -46,13 +46,13 @@ pub struct DeviceKeys {
 #[derive(Serialize, Deserialize)]
 struct Content {
     v: u64,
-    scope: Vec<(u64, String)>,
+    scope: Vec<(u64, Secret)>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    owner: Option<String>,
+    owner: Option<Secret>,
 }
 
-pub(crate) fn secret_text(id: &Identity) -> String {
-    id.secret().expose_secret().to_string()
+pub(crate) fn secret_text(id: &Identity) -> Secret {
+    id.secret().expose_secret().to_string().into()
 }
 
 impl DeviceKeys {
@@ -69,7 +69,7 @@ impl DeviceKeys {
                 .iter()
                 .map(|(n, k)| (*n, secret_text(k)))
                 .collect(),
-            owner: self.owner.as_ref().map(|k| hex::encode(*k.seed())),
+            owner: self.owner.as_ref().map(|k| hex::encode(*k.seed()).into()),
         };
         let text = Zeroizing::new(serde_json::to_vec(&content).expect("keys serialize"));
         crypto::seal(&text, &[to])
@@ -95,7 +95,7 @@ impl DeviceKeys {
         let owner = match c.owner {
             None => None,
             Some(t) => {
-                let seed: [u8; 32] = Zeroizing::new(hex::decode(t).map_err(|_| bad())?)[..]
+                let seed: [u8; 32] = Zeroizing::new(hex::decode(&*t).map_err(|_| bad())?)[..]
                     .try_into()
                     .map_err(|_| bad())?;
                 Some(SigningKey::from_seed(&seed))
@@ -176,7 +176,7 @@ pub(crate) fn new_keys(archive: &Archive, history: &History) -> Result<NextKeys>
         access_epoch: next_epoch(archive, history)?,
         scope_access: secret_text(&Identity::generate()),
         catalog_key: secret_text(&Identity::generate()),
-        owner_seed: hex::encode(*SigningKey::generate().seed()),
+        owner_seed: hex::encode(*SigningKey::generate().seed()).into(),
     })
 }
 
@@ -199,7 +199,13 @@ pub(crate) fn settle(state: &mut DeviceState, archive: &Archive, history: &Histo
             continue;
         };
         if let Some(catalog) = catalog_key(archive, history, k.access_epoch, &scope) {
-            let catalog_key = secret_text(&catalog);
+            let text = secret_text(&catalog);
+            // The same key stays where it is in memory.
+            let catalog_key = if text == k.catalog_key {
+                k.catalog_key.clone()
+            } else {
+                text
+            };
             found.insert(k.access_epoch, EpochKeys { catalog_key, ..k });
         }
     }
@@ -238,17 +244,18 @@ fn lacks(state: &DeviceState, archive: &Archive, history: &History) -> Result<(b
 }
 
 /// Fetches and checks the keys that the history says this device should
-/// have. What does not arrive stays missing: replay then stops there.
+/// have. What does not arrive stays missing: replay then stops there. The
+/// answer is whether the device has everything now.
 pub(crate) fn catch_up(
     store: &dyn Store,
     state: &mut DeviceState,
     archive: &Archive,
     history: &History,
-) -> Result<()> {
+) -> Result<bool> {
     settle(state, archive, history);
     let (epochs, owner) = lacks(state, archive, history)?;
     if !epochs && !owner {
-        return Ok(());
+        return Ok(true);
     }
     let unwrap = Identity::parse(&state.device_unwrap)?;
     for e in store.envelopes(state.vault())? {
@@ -260,12 +267,12 @@ pub(crate) fn catch_up(
         }
         if let (true, Some(key), Some(h)) = (owner, &keys.owner, history.head()) {
             if key.public() == h.state.owner_key {
-                state.keep_owner_seed(hex::encode(*key.seed()));
+                state.keep_owner_seed(hex::encode(*key.seed()).into());
             }
         }
     }
     settle(state, archive, history);
-    Ok(())
+    Ok(lacks(state, archive, history)? == (false, false))
 }
 
 /// The recovery recipients that new keys are wrapped for. They are the ones

@@ -156,6 +156,8 @@ pub struct Daemon {
     /// See `held` for how these change.
     pub(crate) session: Mutex<Option<Arc<Session>>>,
     pub(crate) era: Mutex<Era>,
+    /// What this device keeps of the vault for the next unlock.
+    pub(crate) kept: Mutex<crate::held::Kept>,
     /// The service did not answer the last read of the history.
     pub(crate) away: AtomicBool,
     /// A read of the vault took the place of another, or a lock removed it:
@@ -279,6 +281,7 @@ impl Daemon {
             _alone: alone,
             fence_at: Mutex::new((0, Instant::now())),
             era: Mutex::new(Era::new(1, line.clone())),
+            kept: Mutex::default(),
             away: AtomicBool::new(false),
             freed: AtomicBool::new(false),
             denied: AtomicBool::new(false),
@@ -462,7 +465,7 @@ impl Daemon {
         let settings = self.settings()?;
         let (device, seed) = self.read_keys(|k| {
             let d = &k.contents.device;
-            let seed: [u8; 32] = hex::decode(&d.device_seed)
+            let seed: [u8; 32] = hex::decode(&*d.device_seed)
                 .ok()
                 .and_then(|b| b.try_into().ok())
                 .ok_or("the device seed")?;
@@ -770,6 +773,7 @@ impl Daemon {
                 name,
                 fingerprint,
                 revision: 0,
+                started: folder.as_ref().map(|f| f.1.head().0),
                 folder: folder.map(|f| f.0.hex()),
                 collision: rule.queued(),
             },
@@ -942,6 +946,8 @@ impl Daemon {
                     meta.name = drive_client::view::numbered(&meta.name, &taken);
                 }
             }
+            // The person decided on what the folder holds now.
+            meta.started = Some(s.head().0);
             destination(&s, &meta).map_err(|e| match e {
                 Stop::Blocked(why) | Stop::Failed(why) | Stop::Network(why) => why,
                 Stop::SignedOut | Stop::Interrupted => crate::held::LOCKED.into(),
@@ -1145,6 +1151,7 @@ impl Daemon {
                 unwrap_recipient: keys.unwrap_recipient(),
                 platform: std::env::consts::OS.into(),
                 capabilities,
+                code_version: drive_client::pairing::CODE_VERSION,
             })
             .map_err(|e| e.message)?;
         let (bootstrap, _) = drive_archive::model::Bootstrap::open(&created.bootstrap)
@@ -1246,9 +1253,12 @@ impl Daemon {
             .use_keyring
             .swap(false, Ordering::Relaxed)
             .then(|| self.set_keyring(true).err());
-        self.fresh().map_err(|e| e.message)?;
+        let head = self.fresh().map_err(|e| e.message)?.head().0;
         self.wake();
-        Ok(json!({ "state": "paired", "keyringProblem": problem.flatten() }))
+        Ok(
+            json!({ "state": "paired", "keyringProblem": problem.flatten(), "head": head,
+                   "firstSight": drive_client::pairing::FIRST_SIGHT }),
+        )
     }
 
     /// On a new device: gives up the pairing that it asked for and withdraws
@@ -1285,11 +1295,13 @@ impl Daemon {
 
     pub fn pairings(&self) -> Result<Value, String> {
         self.reading(|s, remote| {
-            let list = remote.list_pairings(s.state.vault()).map_err(|e| e.message)?;
-            Ok(json!({ "pairings": list.iter().map(|p| json!({
-                "request": p.request_id, "device": p.device_id, "platform": p.platform,
-                "capabilities": drive_archive::model::caps::names(p.capabilities), "expiresAt": p.expires_at,
-            })).collect::<Vec<_>>() }))
+            let list = remote
+                .list_pairings(s.state.vault())
+                .map_err(|e| e.message)?;
+            let list = list
+                .iter()
+                .map(|p| drive_remote::pairing_shown(p, (s.clock)()));
+            Ok(json!({ "pairings": list.collect::<Vec<_>>() }))
         })
     }
 
@@ -1426,9 +1438,13 @@ impl Daemon {
 
     /// Proves a saved kit: it must open this vault and restore a probe from
     /// storage by itself. Only then is recovery ready.
+    ///
+    /// The first read goes through the service. With a read path to a storage
+    /// root, another process then reads each root with the kit alone.
     pub fn test_kit(&self, path: &Path, passphrase: Option<SecretString>) -> Result<Value, String> {
         let (kit, _) = read_kit(path, passphrase)?;
-        self.owner_session(|s, _| {
+        let text = zeroize::Zeroizing::new(kit.render(None, None));
+        let probe = self.owner_session(|s, _| {
             s.check_kit(&kit).map_err(|e| e.message)?;
             s.ensure_probe().map_err(|e| e.message)?;
             drive_client::recovery::round_trip(
@@ -1438,8 +1454,21 @@ impl Daemon {
                 &s.probe_bytes(),
             )
             .map_err(|e| e.message)?;
-            s.state.status = drive_client::state::RecoveryStatus::RecoveryReady;
-            Ok(json!({ "recovery": "recovery-ready" }))
+            // What an earlier test read from a root does not count any more.
+            s.state.kit_opened(false);
+            Ok(s.probe_bytes())
+        })?;
+        self.kit_against_roots(&text, &probe)
+    }
+
+    /// Finishes a test of a kit that opened the vault through the service.
+    fn kit_against_roots(&self, kit: &str, probe: &[u8]) -> Result<Value, String> {
+        let alone = self.read_roots(kit, probe)?;
+        self.owner_session(|s, _| {
+            s.state.kit_opened(alone);
+            Ok(json!({ "recovery": "recovery-ready",
+                       "recoveryRead": if alone { "independent" } else { "service" },
+                       "note": drive_client::recovery::kit_text(alone) }))
         })
     }
 
@@ -1510,10 +1539,12 @@ impl Daemon {
             > 0
         {}
         let (kit, _) = read_kit(path, passphrase)?;
-        self.owner_session(|s, _| {
+        let text = zeroize::Zeroizing::new(kit.render(None, None));
+        let probe = self.owner_session(|s, _| {
             s.finish_recovery_change(Some(kit)).map_err(|e| e.message)?;
-            Ok(json!({ "recovery": "recovery-ready" }))
-        })
+            Ok(s.probe_bytes())
+        })?;
+        self.kit_against_roots(&text, &probe)
     }
 
     pub fn cancel_recovery_key(&self) -> Result<Value, String> {
@@ -1618,7 +1649,7 @@ impl Daemon {
             let c = &s.catalog;
             let times = drive_client::view::times(s);
             let list = match &c.nodes[&id] {
-                n if n.kind == NodeKind::File => vec![n],
+                n if n.kind == NodeKind::File => vec![&**n],
                 _ => c.children(id),
             };
             let entries: Vec<Value> = list
@@ -1940,6 +1971,12 @@ impl Daemon {
         let recovery = session
             .as_ref()
             .map(|s| drive_client::view::status_text(s.state.status));
+        let warning = self.warning.lock().expect("warning").clone();
+        let (update, warning) = match warning {
+            Some(w) if w.contains(crate::held::UPDATE) => (Some(w), None),
+            w => (None, w),
+        };
+        let warning = warning.or_else(|| session.as_ref().and_then(|s| s.unchecked()));
         let counts = self.journal.lock().expect("journal").counts()?;
         let counts: HashMap<String, u64> = counts.into_iter().collect();
         Ok(json!({
@@ -1968,7 +2005,9 @@ impl Daemon {
             // Not while a call asks the service about it.
             "pairingCode": self.pairing.try_lock().ok().and_then(|p| Some(p.as_ref()?.code.clone())),
             "pairingExpiresAt": self.pairing.try_lock().ok().and_then(|p| Some(p.as_ref()?.expires_at)),
-            "securityWarning": *self.warning.lock().expect("warning"),
+            "securityWarning": warning,
+            // The vault is as it should be, but this program is too old.
+            "updateNeeded": update,
             "reviewed": false,
             "notice": "the protocol has not been externally reviewed; keep another copy of irreplaceable files",
         }))
@@ -2717,12 +2756,17 @@ impl Daemon {
         let mut attempt = 0;
         loop {
             let (parent, existing) = destination(s, meta)?;
+            let beside = existing.zip(meta.started).and_then(|(id, started)| {
+                let have = drive_client::view::siblings(s, parent);
+                s.conflict_name(id, started, &have.into_iter().map(|x| x.0).collect())
+            });
             let mut op = match existing {
-                Some(id) => Operation::new(OpKind::AddVersion, id),
-                None => {
+                Some(id) if beside.is_none() => Operation::new(OpKind::AddVersion, id),
+                _ => {
                     let mut op = Operation::new(OpKind::CreateFile, Id::random());
                     op.parent_id = Some(parent);
-                    op.name = Some(meta.name.as_bytes().to_vec());
+                    let name = beside.unwrap_or_else(|| meta.name.clone());
+                    op.name = Some(name.into_bytes());
                     op.mtime_ns = Some(meta.fingerprint.mtime_ns);
                     op
                 }
@@ -3106,7 +3150,7 @@ fn destination(s: &Session, meta: &Meta) -> Result<(Id, Option<Id>), Stop> {
         )));
     }
     let name = meta.name.as_bytes();
-    match s.child_map(parent).get(name).copied() {
+    match s.child(parent, &meta.name) {
         Some(id) if s.catalog.nodes[&id].kind == NodeKind::File => {
             if meta.collision == Collision::Version {
                 return Ok((parent, Some(id)));
@@ -3283,6 +3327,7 @@ fn new_download(s: &Session, key: &Identity, f: &PlannedFile) -> Result<NewDownl
         revision: f.version.revision,
         folder: None,
         collision: Collision::default(),
+        started: None,
     };
     Ok(NewDownload {
         meta: Journal::seal(key, &meta),

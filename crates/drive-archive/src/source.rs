@@ -7,6 +7,15 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::OnceLock;
 
 use crate::error::{ArchiveError, Result};
+use crate::Id;
+
+/// A place in the order in which a source got its objects.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Mark {
+    /// Names the source. Another one never has the same.
+    pub of: Id,
+    pub count: usize,
+}
 
 /// A storage root that can be listed and read.
 pub trait Source: Send + Sync {
@@ -21,6 +30,13 @@ pub trait Source: Send + Sync {
     /// for each request says more than one.
     fn parallel(&self) -> usize {
         1
+    }
+    /// Every key that came after `mark`, or every key without one, and the
+    /// place after them. None from a source that cannot tell, or that ever
+    /// lost or changed an object since the mark: only a new list shows that.
+    fn added(&self, mark: Option<Mark>) -> Option<(Vec<String>, Mark)> {
+        let _ = mark;
+        None
     }
 }
 

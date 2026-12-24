@@ -530,6 +530,19 @@ impl Revision {
     /// Decodes a revision and checks that its one signature verifies. The
     /// caller checks that the signer key belongs to the signer device.
     pub fn open(bytes: &[u8]) -> Result<OpenedRevision> {
+        Self::open_as(bytes, |f| f.verify(0))
+    }
+
+    /// Opens bytes whose signature this device verified before, and which
+    /// nobody else can have changed since.
+    pub(crate) fn reopen(bytes: &[u8]) -> Result<OpenedRevision> {
+        Self::open_as(bytes, |f| Ok(f.signatures[0].public_key))
+    }
+
+    fn open_as(
+        bytes: &[u8],
+        signer: impl FnOnce(&record::Frame) -> Result<[u8; 32]>,
+    ) -> Result<OpenedRevision> {
         let frame = record::parse(bytes)?;
         expect_type(&frame, RecordType::Revision)?;
         if frame.signatures.len() != 1 {
@@ -538,7 +551,7 @@ impl Revision {
             ));
         }
         let revision = Self::decode(frame.body)?;
-        let signer_key = frame.verify(0)?;
+        let signer_key = signer(&frame)?;
         Ok(OpenedRevision {
             revision,
             digest: frame.digest,
@@ -877,6 +890,18 @@ impl Manifest {
     }
 
     pub fn open(bytes: &[u8]) -> Result<OpenedManifest> {
+        Self::open_as(bytes, |f| f.verify(0))
+    }
+
+    /// As [`Revision::reopen`].
+    pub(crate) fn reopen(bytes: &[u8]) -> Result<OpenedManifest> {
+        Self::open_as(bytes, |f| Ok(f.signatures[0].public_key))
+    }
+
+    fn open_as(
+        bytes: &[u8],
+        signer: impl FnOnce(&record::Frame) -> Result<[u8; 32]>,
+    ) -> Result<OpenedManifest> {
         let frame = record::parse(bytes)?;
         expect_type(&frame, RecordType::Manifest)?;
         if frame.signatures.len() != 1 {
@@ -928,7 +953,7 @@ impl Manifest {
                 manifest.algorithms
             )));
         }
-        let signer_key = frame.verify(0)?;
+        let signer_key = signer(&frame)?;
         Ok(OpenedManifest {
             manifest,
             digest: frame.digest,

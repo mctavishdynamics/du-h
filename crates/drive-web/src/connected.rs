@@ -19,13 +19,15 @@ use drive_archive::model::{
     SidecarContent,
 };
 use drive_archive::{names, ArchiveError, Digest, Id};
+use drive_client::cache::{Cache, Write};
+use drive_client::conflict::is_conflict;
 use drive_client::media::{outdated, proxy_for, recipe, recipe_for, ProxyIndex};
-use drive_client::pairing::{complete_pairing, fingerprint, PairingKeys, PAIRABLE};
+use drive_client::pairing::{complete_pairing, fingerprint, PairingKeys, CODE_VERSION, PAIRABLE};
 use drive_client::state::{DeviceState, RecoveryStatus};
 use drive_client::view::{
     commit_all, destination, has_caps, labels, node, numbered, siblings, version, Views,
 };
-use drive_client::{seal_segment, Clock, Session, SourceHasher, StagedVersion};
+use drive_client::{seal_segment, Clock, Session, SourceHasher, StagedVersion, Store};
 use drive_protocol as wire;
 use drive_remote::cleanup::Trigger;
 use drive_remote::http::Http;
@@ -85,7 +87,7 @@ impl Connection {
 }
 
 fn state_seed(state: &DeviceState) -> Result<Zeroizing<[u8; 32]>> {
-    hex::decode(&state.device_seed)
+    hex::decode(&*state.device_seed)
         .ok()
         .and_then(|b| b.try_into().ok())
         .map(Zeroizing::new)
@@ -94,18 +96,37 @@ fn state_seed(state: &DeviceState) -> Result<Zeroizing<[u8; 32]>> {
 
 /// Opens the vault of a device state through the service.
 pub fn open_session(c: &Connection, state: DeviceState, clock: Clock) -> Result<Session> {
-    let store = VaultStore {
+    open_kept(c, state, clock, &[]).map(|x| x.0)
+}
+
+/// The same, going on from what the page kept of an earlier session. What is
+/// of no use, or incomplete, only makes it slower.
+pub fn open_kept(
+    c: &Connection,
+    state: DeviceState,
+    clock: Clock,
+    kept: &[u8],
+) -> Result<(Session, Option<Cache>)> {
+    let store: Arc<dyn Store> = Arc::new(VaultStore {
         remote: c.device_remote(state.device(), &*state_seed(&state)?),
         vault: state.vault(),
+    });
+    let new = Cache::new(&state);
+    let before = Cache::open(kept, store.clone(), state.clone(), clock);
+    let source = store.source()?;
+    let session = before.as_ref().map(|o| &o.session);
+    let state = session.map_or(state, |b| b.state.clone());
+    let mut s = Session::open_on(store, source, state, clock, session)?;
+    let cache = match before {
+        Some(o) if o.length == kept.len() => Some(o.cache),
+        _ => new,
     };
-    let source = drive_client::Store::source(&store)?;
-    let mut s = Session::open_on(Arc::new(store), source, state, clock, None)?;
     s.segment_bytes = SEGMENT_BYTES;
     // Another device may wait for its keys. A failure here keeps nobody out;
     // the next page tries it again.
     let remote = c.device_remote(s.state.device(), &*state_seed(&s.state)?);
     let _ = drive_remote::send_missing_keys(&s, &remote);
-    Ok(s)
+    Ok((s, cache))
 }
 
 /// One upload whose segments the page sends.
@@ -118,6 +139,10 @@ struct Upload {
     name: String,
     size: u64,
     mtime_ns: i64,
+    /// The head that this page knew when the upload began. A version that
+    /// another device made after it is a conflict. Uploads that an earlier
+    /// page saved may not have it, and go on top.
+    started: Option<u64>,
     segment_bytes: u64,
     /// The sealed attempt of each segment, and whether it has a receipt.
     segments: Vec<Option<(SegmentRef, SegmentSecret, Id, bool)>>,
@@ -163,7 +188,7 @@ impl Upload {
             "operation": self.operation.hex(), "session": self.session.hex(),
             "version": self.version.hex(), "key": self.key.secret().expose_secret(),
             "folder": self.folder.hex(), "name": self.name, "size": self.size,
-            "mtimeNs": self.mtime_ns.to_string(), "segmentBytes": self.segment_bytes,
+            "started": self.started, "mtimeNs": self.mtime_ns.to_string(), "segmentBytes": self.segment_bytes,
             "segments": self.segments.iter().map(|s| s.as_ref().filter(|s| s.3).map(|(r, p, a, _)| json!([
                 r.object_id.hex(), r.ciphertext_length, r.ciphertext_digest.hex(),
                 p.plaintext_length, p.plaintext_digest.hex(), a.hex(),
@@ -206,6 +231,7 @@ impl Upload {
             folder: id(&v["folder"])?,
             name: v["name"].as_str().ok_or_else(bad)?.into(),
             size: v["size"].as_u64().ok_or_else(bad)?,
+            started: v["started"].as_u64(),
             mtime_ns: v["mtimeNs"]
                 .as_str()
                 .and_then(|t| t.parse().ok())
@@ -241,6 +267,8 @@ pub struct Service {
     views: Views,
     /// The original times of imported versions.
     imported: drive_remote::imported::Labels,
+    /// What the page keeps of the vault for its next unlock.
+    pub cache: Option<Cache>,
     /// Whole files that the page reads back, by a number.
     verifies: HashMap<u64, blake3::Hasher>,
     /// The checked indexes of the streaming copies that the page plays.
@@ -256,6 +284,7 @@ impl Service {
             uploads: BTreeMap::new(),
             views: Views::default(),
             imported: Default::default(),
+            cache: Cache::new(state),
             verifies: HashMap::new(),
             proxies: HashMap::new(),
             counter: 0,
@@ -317,6 +346,7 @@ pub fn pairing_op(
                     } else {
                         PAIRABLE & (caps::READ | caps::CONTRIBUTE | caps::DERIVE)
                     },
+                    code_version: CODE_VERSION,
                 })?;
             let (bootstrap, _) = Bootstrap::open(&created.bootstrap)?;
             let request = Id::parse_hex(&created.request_id)?;
@@ -415,11 +445,15 @@ pub fn dispatch(
         "saving" => json!({ "pending": !svc.remote.head(vault)?.pending.is_empty() }),
         // The refresh without waiting in this module: the page asks for the
         // head itself, and runs `refresh` only when it is another one.
-        "headRequest" => svc.signed(
-            "GET",
-            &RemoteStore::path(&format!("/vaults/{vault}/head")),
-            &Digest::of(&[]),
-        ),
+        "headRequest" => {
+            // Until `headSame` or a refresh, nobody knows how it went.
+            svc.remote.history_unread();
+            svc.signed(
+                "GET",
+                &RemoteStore::path(&format!("/vaults/{vault}/head")),
+                &Digest::of(&[]),
+            )
+        }
         "headSame" => {
             let h: wire::Head = serde_json::from_slice(input)
                 .map_err(|_| ArchiveError::malformed("the head does not parse"))?;
@@ -427,6 +461,11 @@ pub fn dispatch(
             let same = h.pending.is_empty()
                 && h.visible
                     .is_some_and(|v| v.number == n && v.digest == d.hex());
+            if same {
+                // The head that this device verified is still the present one.
+                svc.remote.history_read();
+                s.confirm_head();
+            }
             json!({ "head": n, "same": same })
         }
         "coverageRequest" => svc.signed(
@@ -442,6 +481,25 @@ pub fn dispatch(
         "sealHead" => {
             *output = head_mark(&s.state)?;
             json!({ "head": s.head().0 })
+        }
+        // What the page keeps so that its next unlock asks only for what is
+        // new, sealed for this device. `write` says what to do with the
+        // attachment: "nothing", "whole" when it replaces all chunks that
+        // the page has, or "more" when it follows them.
+        "keepVault" => {
+            let write = svc.cache.as_mut().map(|c| c.write(s));
+            let (what, bytes) = match write {
+                None | Some(Write::Nothing) => ("nothing", Vec::new()),
+                Some(Write::Whole(b)) => ("whole", b),
+                Some(Write::More(b)) => ("more", b),
+            };
+            *output = bytes;
+            json!({ "write": what })
+        }
+        // The page could not store the last answer: the next is whole again.
+        "keepFailed" => {
+            svc.cache = Cache::new(&s.state);
+            json!({})
         }
         // Small texts that the page keeps beside the device, such as which
         // files wait for an upload. Only this device can read them.
@@ -483,6 +541,7 @@ pub fn dispatch(
                 .map(|i| segment_object_bound((size - i * seg).min(seg)))
                 .collect();
             let operation = Id::random();
+            let started = Some(s.head().0);
             let info = svc.remote.start_upload(vault, operation, &bounds)?;
             let id = operation.hex();
             svc.uploads.insert(
@@ -495,6 +554,7 @@ pub fn dispatch(
                     folder,
                     name: name.into(),
                     size,
+                    started,
                     mtime_ns: (req["mtimeMs"].as_f64().unwrap_or(0.0) * 1e6) as i64,
                     segment_bytes: seg,
                     segments: (0..count).map(|_| None).collect(),
@@ -830,7 +890,7 @@ pub fn dispatch(
                 "lacksKeys": d.lacks_keys,
             })).collect::<Vec<_>>() })
         }
-        "pairings" => pairings(&svc.remote.list_pairings(vault)?),
+        "pairings" => pairings(s, &svc.remote.list_pairings(vault)?),
         // The same without waiting in this module: the page asks itself.
         "pairingsRequest" => svc.signed(
             "GET",
@@ -840,7 +900,8 @@ pub fn dispatch(
         "pairingsOpen" => {
             let p: wire::Pairings = serde_json::from_slice(input)
                 .map_err(|_| ArchiveError::malformed("the requests do not parse"))?;
-            pairings(&p.pairings)
+            svc.remote.answered();
+            pairings(s, &p.pairings)
         }
         // The owner types the code that the new device shows; the core
         // compares it with the code of the request it received.
@@ -949,11 +1010,11 @@ fn trigger(req: &Value) -> Trigger {
     }
 }
 
-fn pairings(list: &[wire::PairingInfo]) -> Value {
-    json!({ "pairings": list.iter().map(|p| json!({
-        "request": p.request_id, "platform": p.platform, "device": p.device_id,
-        "capabilities": caps::names(p.capabilities), "expiresAt": p.expires_at,
-    })).collect::<Vec<_>>() })
+fn pairings(s: &Session, list: &[wire::PairingInfo]) -> Value {
+    let list = list
+        .iter()
+        .map(|p| drive_remote::pairing_shown(p, (s.clock)()));
+    json!({ "pairings": list.collect::<Vec<_>>() })
 }
 
 /// An upload whose manifest is stored and that waits for its revision.
@@ -966,6 +1027,7 @@ struct Ready {
     name: String,
     mtime_ns: i64,
     policy: String,
+    started: Option<u64>,
     node: Id,
 }
 
@@ -1028,6 +1090,7 @@ fn ready(svc: &mut Service, s: &Session, at: usize, req: &Value) -> Result<Ready
         name: u.name.clone(),
         mtime_ns: u.mtime_ns,
         policy,
+        started: u.started,
         node: Id::random(),
     };
     let session = u.session;
@@ -1042,23 +1105,28 @@ type Siblings = Vec<(String, Vec<u8>, Id, NodeKind)>;
 
 /// The operation that puts an upload into its folder, where `have` is what
 /// the folder holds and what the same revision adds.
-fn place(u: &Ready, have: &mut Siblings) -> Result<Operation> {
+fn place(s: &Session, u: &Ready, have: &mut Siblings) -> Result<Operation> {
     let key = names::collision_key(&u.name);
     let same = have.iter().find(|x| x.1 == u.name.as_bytes());
     let alike = same.or_else(|| have.iter().find(|x| x.0 == key));
     let mut name = u.name.clone();
+    let keys = || have.iter().map(|x| x.0.clone()).collect();
     match (alike, u.policy.as_str()) {
         (None, _) => {}
         (Some((_, _, id, NodeKind::File)), "newVersion") => {
-            let mut op = Operation::new(OpKind::AddVersion, *id);
-            op.version_id = Some(u.staged.version_id);
-            op.manifest_digest = Some(u.staged.manifest_digest);
-            return Ok(op);
+            let beside = u.started.and_then(|n| s.conflict_name(*id, n, &keys()));
+            let Some(beside) = beside else {
+                let mut op = Operation::new(OpKind::AddVersion, *id);
+                op.version_id = Some(u.staged.version_id);
+                op.manifest_digest = Some(u.staged.manifest_digest);
+                return Ok(op);
+            };
+            name = beside;
         }
         // Names that differ in bytes stay exact.
         (Some(_), "keepBoth") if same.is_none() => {}
         (Some(_), "keepBoth") => {
-            name = numbered(&name, &have.iter().map(|x| x.0.clone()).collect());
+            name = numbered(&name, &keys());
         }
         (Some((_, n, _, _)), _) => {
             return Err(ArchiveError::invalid(format!(
@@ -1126,7 +1194,7 @@ fn finish(svc: &mut Service, s: &mut Session, list: &[Value]) -> Result<Vec<Resu
                 let have = inside
                     .entry(u.folder)
                     .or_insert_with(|| siblings(s, u.folder));
-                place(u, have)
+                place(s, u, have)
             })
             .collect()
     };
@@ -1137,7 +1205,11 @@ fn finish(svc: &mut Service, s: &mut Session, list: &[Value]) -> Result<Vec<Resu
         for (u, op) in std::mem::take(&mut group).into_iter().zip(planned) {
             match op {
                 Ok(_) => left.push(u),
-                Err(e) => answers[u.at] = Some(Err(e)),
+                Err(e) => {
+                    // The person decides on what the folder holds now.
+                    svc.upload(&list[u.at])?.started = Some(s.head().0);
+                    answers[u.at] = Some(Err(e));
+                }
             }
         }
         group = left;
@@ -1207,6 +1279,10 @@ fn finish(svc: &mut Service, s: &mut Session, list: &[Value]) -> Result<Vec<Resu
         answers[u.at] = Some(Ok(json!({
             "revision": revision, "version": u.staged.version_id.hex(),
             "id": node.map(|n| n.0.hex()),
+            // The name, when it went beside the file of another device.
+            "conflict": node
+                .map(|n| String::from_utf8_lossy(&n.1))
+                .filter(|n| *n != u.name && is_conflict(n)),
             "media": node.and_then(|n| recipe_for(&n.1, "")).map(|r| r.id),
         })));
     }

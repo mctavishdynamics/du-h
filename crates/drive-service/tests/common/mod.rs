@@ -638,7 +638,10 @@ pub fn new_vault(w: &World) -> (Session, drive_archive::kit::Kit, Id) {
     let created = create_vault(&w.store("owner"), "test device", clock).expect("vault creation");
     let state = created.state;
     let vault = state.vault();
-    let seed: [u8; 32] = hex::decode(&state.device_seed).unwrap().try_into().unwrap();
+    let seed: [u8; 32] = hex::decode(&*state.device_seed)
+        .unwrap()
+        .try_into()
+        .unwrap();
     let store = VaultStore {
         remote: w.store("owner").with_device(state.device(), &seed),
         vault,
@@ -651,7 +654,7 @@ pub fn new_vault(w: &World) -> (Session, drive_archive::kit::Kit, Id) {
 
 /// A store of the vault's device, for raw requests.
 pub fn device_store(w: &World, session: &Session) -> RemoteStore {
-    let seed: [u8; 32] = hex::decode(&session.state.device_seed)
+    let seed: [u8; 32] = hex::decode(&*session.state.device_seed)
         .unwrap()
         .try_into()
         .unwrap();
@@ -980,7 +983,10 @@ impl Desk {
             .unwrap()
             .contents
             .device;
-        let seed: [u8; 32] = hex::decode(&state.device_seed).unwrap().try_into().unwrap();
+        let seed: [u8; 32] = hex::decode(&*state.device_seed)
+            .unwrap()
+            .try_into()
+            .unwrap();
         let store = VaultStore {
             remote: w.store("owner").with_device(state.device(), &seed),
             vault: state.vault(),
@@ -1225,7 +1231,10 @@ pub fn vault_store(
     state: &drive_client::state::DeviceState,
     subject: &str,
 ) -> VaultStore {
-    let seed: [u8; 32] = hex::decode(&state.device_seed).unwrap().try_into().unwrap();
+    let seed: [u8; 32] = hex::decode(&*state.device_seed)
+        .unwrap()
+        .try_into()
+        .unwrap();
     VaultStore {
         remote: w.store(subject).with_device(state.device(), &seed),
         vault: state.vault(),
@@ -1294,7 +1303,7 @@ pub fn leaving_client(w: &World, path: &'static str) -> String {
 
 /// Another session of the same device, through the service at `url`.
 pub fn session_at(w: &World, session: &Session, url: &str) -> Session {
-    let seed: [u8; 32] = hex::decode(&session.state.device_seed)
+    let seed: [u8; 32] = hex::decode(&*session.state.device_seed)
         .unwrap()
         .try_into()
         .unwrap();

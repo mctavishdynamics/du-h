@@ -217,6 +217,7 @@ impl Guest {
                 unwrap_recipient: keys.unwrap_recipient(),
                 platform: "linux".into(),
                 capabilities: caps::READ | caps::CONTRIBUTE,
+                code_version: drive_client::pairing::CODE_VERSION,
             })
             .unwrap();
         let (bootstrap, _) = Bootstrap::open(&created.bootstrap).unwrap();

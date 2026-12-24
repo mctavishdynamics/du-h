@@ -4,8 +4,9 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
+use drive_archive::archive::Archive;
 use drive_archive::crypto::SigningKey;
-use drive_archive::source::{check_key, Source};
+use drive_archive::source::{check_key, Mark, Source};
 use drive_archive::{layout, ArchiveError, Digest, Id};
 
 use crate::epochs::GrantEnvelope;
@@ -103,6 +104,28 @@ pub trait Store: Send + Sync {
         false
     }
 
+    /// Whether the last read of the history failed, while the store answered
+    /// another request after `since`, in seconds.
+    fn keeps_history_back(&self, since: u64) -> bool {
+        let _ = since;
+        false
+    }
+
+    /// Takes over records that a device kept, by key, in the order in which
+    /// it got them. `archive` holds the same ones, and `head` is the last
+    /// revision. The answer reads them, and what comes after them once
+    /// [`Store::source`] asked for it. None from a store that reads
+    /// everything anyway.
+    fn resume(
+        &self,
+        records: Vec<(String, Arc<Vec<u8>>)>,
+        archive: &Archive,
+        head: (u64, Digest),
+    ) -> Option<(Box<dyn Source>, Mark)> {
+        let _ = (records, archive, head);
+        None
+    }
+
     /// Publishes a revision that was signed for `reservation`, and returns
     /// when the store holds it.
     fn publish(&self, vault: Id, reservation: &Reservation, revision: &[u8]) -> Result<()> {
@@ -173,9 +196,26 @@ impl VersionUpload for DirectUpload<'_> {
 /// to the page; tests use it as a storage root.
 #[derive(Clone, Default)]
 pub struct MemoryStore {
-    objects: Arc<Mutex<BTreeMap<String, Vec<u8>>>>,
+    objects: Arc<Mutex<Objects>>,
     envelopes: Arc<Mutex<Vec<GrantEnvelope>>>,
     location: String,
+}
+
+/// Objects by key, and their keys in the order in which they came.
+struct Objects {
+    of: Id,
+    by_key: BTreeMap<String, Vec<u8>>,
+    order: Vec<String>,
+}
+
+impl Default for Objects {
+    fn default() -> Self {
+        Self {
+            of: Id::random(),
+            by_key: BTreeMap::new(),
+            order: Vec::new(),
+        }
+    }
 }
 
 impl MemoryStore {
@@ -189,7 +229,7 @@ impl MemoryStore {
 
     /// Every object, by key in byte order.
     pub fn objects(&self) -> BTreeMap<String, Vec<u8>> {
-        self.objects.lock().expect("store lock").clone()
+        self.objects.lock().expect("store lock").by_key.clone()
     }
 
     /// Adds objects from another copy of the storage root.
@@ -205,13 +245,14 @@ impl Store for MemoryStore {
     fn put(&self, key: &str, bytes: &[u8]) -> Result<()> {
         check_key(key)?;
         let mut objects = self.objects.lock().expect("store lock");
-        match objects.get(key) {
+        match objects.by_key.get(key) {
             Some(existing) if existing == bytes => Ok(()),
             Some(_) => Err(ArchiveError::invalid(format!(
                 "object {key} exists with other bytes"
             ))),
             None => {
-                objects.insert(key.to_string(), bytes.to_vec());
+                objects.by_key.insert(key.to_string(), bytes.to_vec());
+                objects.order.push(key.to_string());
                 Ok(())
             }
         }
@@ -260,6 +301,7 @@ impl Source for MemoryStore {
         let dir = format!("{}/", prefix.trim_end_matches('/'));
         let objects = self.objects.lock().expect("store lock");
         Ok(objects
+            .by_key
             .range(dir.clone()..)
             .take_while(|(k, _)| k.starts_with(&dir))
             .filter(|(k, _)| {
@@ -273,7 +315,7 @@ impl Source for MemoryStore {
     fn get(&self, key: &str, limit: usize) -> Result<Option<Vec<u8>>> {
         check_key(key)?;
         let objects = self.objects.lock().expect("store lock");
-        match objects.get(key) {
+        match objects.by_key.get(key) {
             None => Ok(None),
             Some(v) if v.len() > limit => Err(ArchiveError::malformed(format!(
                 "object {key} is larger than {limit} bytes"
@@ -281,6 +323,23 @@ impl Source for MemoryStore {
             Some(v) => Ok(Some(v.clone())),
         }
     }
+
+    fn added(&self, mark: Option<Mark>) -> Option<(Vec<String>, Mark)> {
+        let objects = self.objects.lock().expect("store lock");
+        since(objects.of, &objects.order, mark)
+    }
+}
+
+/// The answer of [`Source::added`] from the keys in the order in which they
+/// came. `of` names a list that only grows.
+pub fn since(of: Id, order: &[String], mark: Option<Mark>) -> Option<(Vec<String>, Mark)> {
+    let from = match mark {
+        None => 0,
+        Some(m) if m.of == of => m.count,
+        Some(_) => return None,
+    };
+    let count = order.len();
+    Some((order.get(from..)?.to_vec(), Mark { of, count }))
 }
 
 const PENDING: &str = "Saving recovery record: ";
