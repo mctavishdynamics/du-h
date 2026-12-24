@@ -361,7 +361,7 @@ svg.i { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor;
 /* A line to copy into a terminal or to another device. */
 .command code > span { display: inline-block; max-width: 100%; }
 a.btn, a.nav { color: inherit; text-decoration: none; }
-a:not(.btn) { color: var(--accent); }
+a:not(.btn, .nav) { color: var(--accent); }
 .command { display: flex; align-items: start; gap: 8px; width: 100%; padding: 8px 8px 8px 12px; border-radius: var(--radius); background: var(--sunken); }
 .command code { flex: 1; min-width: 0; padding: 4px 0; font: 0.923rem/1.5 "JetBrains Mono", monospace; overflow-wrap: anywhere; user-select: all; }
 .command .btn { flex: none; }

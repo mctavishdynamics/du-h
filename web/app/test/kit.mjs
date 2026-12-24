@@ -50,6 +50,7 @@ await steps("kit", {}, async (p) => {
   });
   await go(p, "Settings");
   await see(p, "The recovery kit is tested");
+  await shot(p, "k10-tested");
   // A browser reads through the service, and never says more than that.
   await see(p, "The kit opens this vault. Storage was not read independently yet.");
   if (await p.evaluate(() => /recovery is ready/i.test(document.body.innerText))) throw new Error("a browser says that recovery is ready");

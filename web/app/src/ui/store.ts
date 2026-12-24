@@ -255,6 +255,7 @@ function takenUp(): Promise<boolean> {
   });
 }
 tabs?.addEventListener("message", (e) => {
+  if (e.data === "keep nothing") keepsNone = true;
   if (e.data !== "signed in" || !expired() || phase() !== "open") return;
   tabs.postMessage("thanks");
   void resume();
@@ -322,6 +323,7 @@ export function signIn() {
 export function signOut() {
   leave(async () => {
     await auth.signOut(csrf);
+    tabs?.postMessage("keep nothing");
     await dropKept();
     await lock();
   }, "Sign out");
@@ -437,6 +439,8 @@ function keepVault() {
 
 async function keepOnce(mine: Core) {
   const { vaultId, head } = (await mine.call("vault")) as Vault;
+  // A refresh can be ahead of its mark for a moment. The mark comes here again.
+  if (((await device.get())?.head ?? 0) < head) return;
   const there = await kept.meta();
   const ours = !!there && there.writer === followed?.writer && there.chunks === followed.chunks;
   if (!ours) {
@@ -449,6 +453,11 @@ async function keepOnce(mine: Core) {
   if (ok.write === "nothing") return;
   // Locked, signed out or removed meanwhile, here or in another tab.
   if (mine !== core || keepsNone || (await device.get())?.vaultId !== vaultId) return void (followed = null);
+  // The bytes are of a later head than the one compared above.
+  if (((await mine.call("vault")) as Vault).head !== head) {
+    followed = null;
+    return void (await mine.call("keepFailed"));
+  }
   const next = ok.write === "more" && followed ? { ...followed, chunks: followed.chunks + 1 } : { writer: crypto.randomUUID(), chunks: 1 };
   followed = { writer: next.writer, chunks: next.chunks };
   await kept.write({ vaultId, head, ...followed }, data!);
@@ -753,6 +762,7 @@ export async function forgetDevice() {
   const name = vault()?.label ?? (await device.get())?.label;
   if ("caches" in window) await caches.delete("sealed-previews").catch(() => false);
   await device.forget();
+  tabs?.postMessage("keep nothing");
   await dropKept();
   await lock();
   setParting(`This browser forgot its keys. Also remove ${name} in Devices on an owner device; until then it stays in the list.`);

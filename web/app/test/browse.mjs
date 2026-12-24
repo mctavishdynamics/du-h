@@ -146,7 +146,7 @@ await steps("browse", {}, async (p) => {
   await until("the grid", () => p.$(".tile"));
   await sleep(300);
   await audit(p, "the grid");
-  const below = await p.$eval(".tile .strip", (s) => s.getBoundingClientRect().top >= s.parentElement.querySelector(".name").getBoundingClientRect().bottom - 1);
+  const below = await p.$eval(".tile .strip", (s) => s.getBoundingClientRect().top >= s.closest(".tile").querySelector(".name").getBoundingClientRect().bottom - 1);
   if (!below) throw new Error("the marks are beside the name");
   await shot(p, "65-grid");
   await press(p, "Show as list");
