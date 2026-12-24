@@ -339,7 +339,8 @@ pub fn size(n: u64) -> String {
     }
     let mut v = n as f64 / 1024.;
     for unit in ["KiB", "MiB", "GiB"] {
-        if v < 1024. {
+        // 1023.9 is not shown as 1024 of the smaller unit, as in the web app.
+        if v < 1023.5 {
             return if v >= 100. { format!("{v:.0} {unit}") } else { format!("{v:.1} {unit}") };
         }
         v /= 1024.;
@@ -404,6 +405,13 @@ pub fn sentence(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_size_next_to_a_unit_takes_the_larger_one() {
+        assert_eq!(size((1 << 40) - 1), "1.0 TiB");
+        assert_eq!(size(1023 << 30), "1023 GiB");
+        assert_eq!(size(1536), "1.5 KiB");
+    }
 
     #[test]
     fn a_time_is_that_of_this_computer() {
