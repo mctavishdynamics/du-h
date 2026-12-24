@@ -7,7 +7,7 @@ import { createSignal, For, Show } from "solid-js";
 import type { Collision, Entry, Facts } from "../core/types";
 import { Dialog } from "./parts";
 import {
-  attempt, changed, core, enqueue, leaving, onLock, say, setGathering, setLeaving, vault, fail, type Gathering, type Incoming,
+  attempt, changed, core, enqueue, leaving, onLock, say, setGathering, setLeaving, temporary, tooMuch, vault, fail, type Gathering, type Incoming,
 } from "./store";
 import { plain, plural, size, time } from "./format";
 
@@ -188,6 +188,9 @@ async function gather(into: string, read: (go: () => void) => Promise<Chosen>) {
     const { files, dirs, bad } = await read(go);
     go();
     refused.unreadable = bad;
+    const full = files.length ? await tooMuch(files.map((f) => f.file)) : "";
+    go();
+    if (full) return void fail(full);
     // Folders first, so that empty ones are kept and names are checked
     // before anything is sent.
     const made = new Map<string, string | null>([["", into]]);
@@ -358,7 +361,13 @@ export function Asks() {
             <button class="btn primary" onClick={() => setLeaving(null)}>Keep working</button>
           </>
         }>
-          <p>{leaving()!.how === "Lock" ? "Locking" : "Signing out"} stops {leaving()!.count === 1 ? "it" : "them"}. To continue an upload later, unlock the vault and choose the same file again.</p>
+          <Show when={leaving()!.names.length}>
+            <ul class="table">
+              <For each={leaving()!.names.slice(0, 5)}>{(n) => <li class="line over"><span class="cut">{n}</span></li>}</For>
+              <Show when={leaving()!.names.length > 5}><li class="line over dim">and {leaving()!.names.length - 5} more</li></Show>
+            </ul>
+          </Show>
+          <p>{leaving()!.how === "Lock" ? "Locking" : "Signing out"} stops {leaving()!.count === 1 ? "it" : "them"}. {temporary() ? "This browser keeps nothing, so an upload starts again from its beginning." : "To continue an upload later, unlock the vault and choose the same file again."}</p>
         </Dialog>
       </Show>
     </>

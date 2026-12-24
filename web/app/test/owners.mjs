@@ -1,0 +1,110 @@
+// Which devices own the vault, and a browser that keeps nothing.
+//
+//   node test/owners.mjs <page url> <work folder>
+
+import {
+  askToJoin, browser, button, choose, codeOf, field, go, gone, make, newVault, PASS, pattern, png, press, relay, row, see, shot, signIn, step, steps,
+  until, url,
+} from "./lib.mjs";
+
+relay(Number(new URL(url).port), process.env.SERVICE);
+const check = async (p, text) => (await p.waitForSelector(`::-p-xpath(//label[contains(normalize-space(), ${JSON.stringify(text)})]//input)`)).click();
+const allow = async (p, code, name) => {
+  await go(p, "Devices");
+  await press(p, "Enter its code");
+  await field(p, "Code on", code);
+  if (name) await field(p, "Name for the device", name);
+};
+
+await steps("owners", {}, async (p) => {
+  await newVault(p, "Laptop");
+  await go(p, "Devices");
+  await see(p, "Only one device owns this vault");
+  await see(p, "It is this browser");
+  await shot(p, "o1-only-owner");
+  const second = await browser("second-owner");
+  const third = await browser("borrowed");
+  try {
+    // A device joins without owning, and asks for it afterwards.
+    const q = second.p;
+    await signIn(q);
+    await allow(p, await askToJoin(q, "Desk"), "Desk");
+    if (await p.$('.dialog input[type="checkbox"]')) throw new Error("a device that did not ask can be made an owner");
+    await press(p, "Approve");
+    await field(q, "Unlock passphrase", PASS);
+    await field(q, "Repeat it", PASS);
+    await press(q, "Open the vault");
+    await go(q, "Only one owner device");
+    await see(q, "Make this browser an owner too if it is yours alone");
+    await shot(q, "o2-second");
+    await press(q, "Make this one an owner");
+    const code = await codeOf(q);
+    await shot(q, "o3-ask");
+    await see(p, "Desk asks to own the vault too");
+    await allow(p, "ZZZZZ ZZZZZ ZZZZZ ZZZZZ");
+    const off = () => p.evaluate(() => [...document.querySelectorAll(".dialog button")].find((b) => b.textContent === "Approve").disabled);
+    if (!(await off())) throw new Error("the ownership needs no choice of its own");
+    await check(p, "Make it an owner device");
+    await press(p, "Approve");
+    await p.waitForSelector('.dialog [role="alert"]');
+    if (await q.evaluate(() => document.body.innerText.includes("owns the vault now"))) throw new Error("a wrong code made an owner");
+    await field(p, "Code on", code);
+    await shot(p, "o4-approve-owner");
+    await press(p, "Approve");
+    await see(q, "This browser owns the vault now, too.");
+    await gone(p, "Only one device owns this vault");
+    await gone(q, "Only one device owns this vault");
+    await until("two owners", () => q.evaluate(() => (document.body.innerText.match(/Owns the vault/g) ?? []).length === 2));
+    step("a device that was in the vault became its second owner, after the right code and a choice");
+
+    // A computer of somebody else.
+    const r = third.p;
+    await signIn(r);
+    const borrowed = await askToJoin(r, "Library", "Only until I close this tab");
+    await shot(r, "o5-temporary");
+    await allow(p, borrowed, "Library (temporary)");
+    await press(p, "Approve");
+    await see(r, "This folder is empty");
+    make("photo.png", png(300, 200, [200, 80, 40]));
+    make("notes.bin", pattern(100_000, "WEB-PLAINTEXT"));
+    await choose(r, ["photo.png", "notes.bin"]);
+    await row(r, "notes.bin");
+    await r.waitForSelector('[role="option"] img.thumb');
+    await go(r, "Settings");
+    await see(r, "This browser is temporary");
+    await shot(r, "o6-temporary-settings");
+    const left = () =>
+      r.evaluate(async () => {
+        const db = await new Promise((ok) => Object.assign(indexedDB.open("drive"), { onsuccess: (e) => ok(e.target.result) }));
+        let n = 0;
+        for (const s of db.objectStoreNames) n += await new Promise((ok) => (db.transaction(s).objectStore(s).count().onsuccess = (e) => ok(e.target.result)));
+        db.close();
+        return { records: n, caches: await caches.keys() };
+      });
+    const kept = await left();
+    if (kept.records || kept.caches.length) throw new Error(`the temporary browser kept ${JSON.stringify(kept)}`);
+    await r.reload();
+    await see(r, "Set up this browser");
+    step("a temporary browser wrote nothing down, and a reload ended it");
+
+    // The second owner leaves; the first one takes it off the list.
+    await go(q, "Settings");
+    await press(q, "Remove");
+    await see(q, "A browser cannot take itself off the list");
+    await field(q, "Type", "Desk");
+    await press(q, "Remove it");
+    await see(q, "Also remove Desk in Devices on an owner device");
+    await shot(q, "o7-removed");
+    await go(p, "Devices");
+    const remove = await p.waitForSelector('::-p-xpath(//li[contains(., "Desk")]//button[normalize-space()="Remove"])');
+    await remove.click();
+    await (await p.waitForSelector(".dialog .btn.danger")).click();
+    await see(p, "Desk was removed.");
+    await see(p, "Only one device owns this vault");
+    await button(p, "Remove");
+    step("an owner that left was removed, and the vault has one owner again");
+  } finally {
+    await second.b.close();
+    await third.b.close();
+  }
+});

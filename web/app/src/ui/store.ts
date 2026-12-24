@@ -6,10 +6,10 @@ import * as auth from "../core/auth";
 import { Core, CoreError } from "../core/client";
 import { device, persist, savedUploads, type Device, type SavedUpload } from "../core/device";
 import * as streams from "../core/streams";
-import type { Collision, Entry, Facts, Folder, Job, Vault } from "../core/types";
-import { plain, plural } from "./format";
+import type { Collision, Entry, Facts, Folder, Job, Usage, Vault } from "../core/types";
+import { plain, plural, size } from "./format";
 
-export type Phase = "loading" | "unreachable" | "updated" | "signin" | "signedin" | "setup" | "unlock" | "kit" | "open";
+export type Phase = "loading" | "unreachable" | "updated" | "signin" | "signedin" | "setup" | "unlock" | "kit" | "decision" | "open";
 export type View = "files" | "recent" | "transfers" | "trash" | "devices" | "storage" | "settings";
 
 export interface Target {
@@ -30,6 +30,8 @@ export interface Target {
 
 export const [phase, setPhase] = createSignal<Phase>("loading");
 export const [problem, setProblem] = createSignal("");
+/** What to know after the vault closed, such as where else to remove it. */
+export const [parting, setParting] = createSignal("");
 export const [view, setView] = createSignal<View>("files");
 export const [vault, setVault] = createSignal<Vault | null>(null);
 export const [folderId, setFolderId] = createSignal("");
@@ -42,7 +44,7 @@ export const [offline, setOffline] = createSignal(false);
 export const [refreshedAt, setRefreshedAt] = createSignal(0);
 export const [expired, setExpired] = createSignal(false);
 export const [security, setSecurity] = createSignal("");
-export const [coverage, setCoverage] = createSignal<{ head: number; targets: Target[] } | null>(null);
+export const [coverage, setCoverage] = createSignal<{ head: number; targets: Target[]; usage?: Usage } | null>(null);
 /** An upload that did not end when its page closed. */
 export interface Interrupted {
   job: string;
@@ -67,7 +69,7 @@ export const [remade, setRemade] = createStore<Record<string, number>>({});
 /** Counts what the owner opens, also when it is open already. */
 export const [visits, setVisits] = createSignal(0);
 /** Lock or sign out waits for an answer about work that is not finished. */
-export const [leaving, setLeaving] = createSignal<{ go: () => void; count: number; how: "Lock" | "Sign out" } | null>(null);
+export const [leaving, setLeaving] = createSignal<{ go: () => void; count: number; names: string[]; how: "Lock" | "Sign out" } | null>(null);
 /** Versions that this browser read back in this session. */
 export const [checked, setChecked] = createStore<Record<string, { at: number; ok: boolean }>>({});
 /** Which versions have a preview, once asked. */
@@ -89,6 +91,8 @@ export const [limit, setLimit] = createSignal(Number(localStorage.getItem("uploa
 export const [vaults, setVaults] = createSignal(0);
 /** Whether this browser still holds the kit, because it is not tested. */
 export const [kitKept, setKitKept] = createSignal(false);
+/** This browser keeps nothing: the vault is gone from it with the tab. */
+export const [temporary, setTemporary] = createSignal(false);
 /** Why the state of the copies could not be read. */
 export const [coverageError, setCoverageError] = createSignal("");
 /** Counts changes of the vault, for surfaces that load by themselves. */
@@ -140,10 +144,16 @@ export async function attempt<T>(work: () => Promise<T>): Promise<T | undefined>
   }
 }
 
+/** The core refuses a history that does not go on from the verified one. */
+const UNSOUND = /security warning|rolled back|history of this vault forks/;
+
 /** Puts a failure where it belongs: session, network or security. */
 export function note(e: unknown) {
   const m = (e as Error)?.message ?? "";
-  if (/security warning|rolled back|history of this vault forks/.test(m)) setSecurity(m);
+  if (UNSOUND.test(m)) {
+    setSecurity(m);
+    if (phase() === "open") void decide().catch(() => {});
+  }
   else if (/account session/.test(m)) setExpired(true);
   else if ((e as CoreError)?.kind === "network" || /unreachable|no answer from the service/.test(m)) setOffline(true);
 }
@@ -261,8 +271,9 @@ async function lockWhenIdle() {
   if (phase() !== "open") return void (touched = Date.now());
   if (!lockAfter() || Date.now() - touched < lockAfter() * 60_000 || working()) return;
   const minutes = lockAfter();
+  if (temporary()) await auth.signOut(csrf).catch(() => {});
   await lock();
-  setProblem(`Locked after ${minutes < 60 ? plural(minutes, "minute") : plural(minutes / 60, "hour")} without input.`);
+  setParting(`Locked after ${minutes < 60 ? plural(minutes, "minute") : plural(minutes / 60, "hour")} without input.`);
 }
 setInterval(() => void lockWhenIdle(), 5000);
 document.addEventListener("visibilitychange", () => document.visibilityState === "visible" && void lockWhenIdle());
@@ -280,6 +291,16 @@ export function signOut() {
   }, "Sign out");
 }
 
+/** Closes a temporary browser: it forgets the vault and the account. */
+export function close() {
+  leave(async () => {
+    const name = vault()?.label;
+    await auth.signOut(csrf).catch(() => {});
+    await lock();
+    setParting(`This browser kept nothing. Remove ${name} in Devices on an owner device when you no longer use it.`);
+  }, "Lock");
+}
+
 /** What ends when the vault locks: uploads, downloads and changes that are
  *  being saved. */
 export const unfinished = () => active().length + gathering().length + edits().length;
@@ -287,7 +308,7 @@ export const unfinished = () => active().length + gathering().length + edits().l
 /** Leaves the open vault, after a question when that would end work. */
 export function leave(go: () => unknown, how: "Lock" | "Sign out" = "Lock") {
   const count = unfinished();
-  if (count) setLeaving({ go: () => void go(), count, how });
+  if (count) setLeaving({ go: () => void go(), count, names: active().map((j) => j.name), how });
   else void go();
 }
 
@@ -303,7 +324,7 @@ async function untested() {
 let promising = false;
 /** Asks the browser once per page to keep the keys when space is short. */
 function keepStorage() {
-  if (promising || persistent()) return;
+  if (promising || persistent() || temporary()) return;
   promising = true;
   // The person may be asked, and nothing waits for the answer.
   void persist().then(setPersistent, () => setPersistent(false)).finally(() => (promising = false));
@@ -321,23 +342,141 @@ export async function keepDevice(passphrase: string) {
 /** Moves the rollback mark forward with the verified head, and keeps the
  *  recovery status with it. */
 export async function keepMark() {
+  if (temporary()) return;
   const mark = (await core.callWith("sealHead")).data;
   // The sealed state stays as it is: the passphrase may change meanwhile.
   await device.update({ mark, ...(await untested()) });
 }
 
+/** Makes the keys that the next change needs and keeps them first, so that a
+ *  change whose answer is lost loses no keys. */
+export async function prepareKeys() {
+  try {
+    await core.call("prepareKeys");
+  } catch (e) {
+    // An earlier core makes them within the change.
+    if (/unknown op/.test((e as Error).message)) return;
+    throw e;
+  }
+  await keepMark();
+}
+
 export async function unlock(passphrase: string) {
   const d = (await device.get()) as Device;
-  await core.callWith("openVault", { state: d.state, passphrase, ...(d.kit ? { kit: d.kit } : {}) }, d.mark);
+  let warning: string | undefined;
+  try {
+    const { ok } = await core.callWith("openVault", { state: d.state, passphrase, ...(d.kit ? { kit: d.kit } : {}) }, d.mark);
+    warning = ok.warning;
+  } catch (e) {
+    if (UNSOUND.test((e as Error).message) && (await decide(passphrase))) return;
+    throw e;
+  }
   const { recovery } = (await core.call("vault")) as Vault;
   // Setup ended before a kit was saved: it goes on there, once.
   if (d.kit && recovery === "created") setPhase("kit");
   else await enter();
+  if (warning) setSecurity(warning);
+}
+
+// -- a history that needs a decision of the owner --------------------------------------
+
+export interface Head { revision: number; digest: string }
+export interface Way {
+  keep: Head;
+  hasLast?: boolean;
+  revisions?: { revision: number; device: string; createdAt: number; names: string[] }[];
+  abandon: Head[];
+  removes?: { device: string; owner: boolean; label: string | null }[];
+  refused?: string | null;
+  confirm: string;
+}
+export interface Decision {
+  kind: "none" | "lost" | "fork" | "repair";
+  owner: boolean;
+  last: Head;
+  lastVerifiedAt?: number;
+  forkPoint?: number;
+  bad?: Head & { device?: string; label?: string | null; reason?: string };
+  choices?: Way[];
+}
+export const [decision, setDecision] = createSignal<Decision | null>(null);
+/** The passphrase, only while the decision of a locked device is open. */
+let decider: string | undefined;
+
+/** The device that decides: the open one, or the sealed one of a locked page. */
+async function deciding(): Promise<[Record<string, unknown>, Uint8Array | undefined]> {
+  if (decider === undefined) return [{}, undefined];
+  const d = (await device.get()) as Device;
+  return [{ state: d.state, passphrase: decider }, d.mark];
+}
+
+/** Shows what the owner has to decide. Until then nothing of the vault shows.
+ *  False when the history needs no decision. */
+export async function decide(passphrase?: string, again = false): Promise<boolean> {
+  if (!again) decider = passphrase;
+  const [who, mark] = await deciding();
+  const { ok } = await core.callWith("history", who, mark);
+  if (ok.kind === "none") {
+    if (!again) decider = undefined;
+    return false;
+  }
+  batch(() => {
+    setDecision(ok);
+    setPhase("decision");
+  });
+  return true;
+}
+
+/** Looks again whether the service has the missing end back. */
+export async function lookAgain() {
+  if (decider !== undefined) {
+    const pass = decider;
+    await unlock(pass);
+  } else {
+    const { warning } = await core.call("refresh");
+    await enter();
+    setSecurity(warning ?? "");
+  }
+  if (phase() !== "decision") forgetDecision();
+}
+export function forgetDecision() {
+  decider = undefined;
+  setDecision(null);
+}
+
+/** Goes on from one end of the history; the owner typed what it gives up. */
+export async function resolve(keep: Head, confirm: string, lost?: Head) {
+  let [who, mark] = await deciding();
+  const params = { ...who, keep: keep.digest };
+  const store = async (m?: Uint8Array) => {
+    if (temporary() || !m) return;
+    mark = m;
+    // The kit stays as it is: the core of a decision does not hold it.
+    await device.update({ mark: m });
+  };
+  try {
+    await store((await core.callWith("prepareDecision", params, mark)).data);
+  } catch (e) {
+    if (!/unknown op/.test((e as Error).message)) throw e;
+  }
+  await core.callWith("resolveHistory", { ...params, confirm, ...(lost ? { lost } : {}) }, decider === undefined ? undefined : mark);
+  await store((await core.callWith("sealHead")).data);
+  const done = `The vault goes on from revision ${keep.revision}.`;
+  if (temporary()) await enter();
+  else if (decider !== undefined) await unlock(decider);
+  else {
+    await lock();
+    return void setParting(`${done} Unlock it to go on.`);
+  }
+  forgetDecision();
+  setSecurity("");
+  say(done);
 }
 
 export async function enter() {
   const v = (await core.call("vault")) as Vault;
   batch(() => {
+    setParting("");
     setVault(v);
     setFolderId(v.root);
     setView("files");
@@ -350,6 +489,15 @@ export async function enter() {
   await keepMark().catch(() => {});
   void loadAsks();
   void cleanDaily();
+  // Another device may wait for keys that it did not get.
+  if (v.owner) void core.call("sendKeys").catch(() => {});
+}
+
+/** Keeps this browser only while its tab is open. */
+export async function enterForNow() {
+  setTemporary(true);
+  core.post({ t: "keepNothing" });
+  await enter();
 }
 
 /** Reads the requests of new devices, beside the core. */
@@ -403,13 +551,17 @@ export async function lock() {
     setMessages([]);
     setAsks([]);
     setProblem("");
+    setParting("");
     setExpired(false);
     setAnnounced("");
     setForgotten(0);
     setCoverage(null);
     setSecurity("");
+    setDecision(null);
+    setTemporary(false);
     setPhase("loading");
   });
+  decider = undefined;
   for (const l of lockers) l();
   try {
     if (await connect()) setPhase((await device.get()) ? "unlock" : "setup");
@@ -427,9 +579,25 @@ export function onLock(f: () => void) {
 }
 
 export async function forgetDevice() {
+  const name = vault()?.label ?? (await device.get())?.label;
   if ("caches" in window) await caches.delete("sealed-previews").catch(() => false);
   await device.forget();
   await lock();
+  setParting(`This browser forgot its keys. Also remove ${name} in Devices on an owner device; until then it stays in the list.`);
+}
+
+/** The encrypted previews that this browser keeps, and their size. */
+export async function cachedPreviews(): Promise<{ count: number; bytes: number }> {
+  if (!("caches" in window) || !(await caches.has("sealed-previews"))) return { count: 0, bytes: 0 };
+  const all = await (await caches.open("sealed-previews")).matchAll();
+  let bytes = 0;
+  for (const r of all) bytes += (await r.blob()).size;
+  return { count: all.length, bytes };
+}
+export async function clearPreviews() {
+  // The worker holds this cache open, so its entries go and it stays.
+  const c = await caches.open("sealed-previews");
+  await Promise.all((await c.keys()).map((k) => c.delete(k)));
 }
 
 // -- reading ----------------------------------------------------------------------------
@@ -564,6 +732,8 @@ export async function refresh() {
       setOffline(false);
       setRefreshedAt(Date.now());
     });
+    // The vault as it was before a revision that nobody can trust.
+    if (r.warning) setSecurity(r.warning);
     if (r.changed) await changed();
     void loadAsks();
   } catch (e) {
@@ -749,6 +919,22 @@ const jobOf = (u: { file: File; target: string; name: string }, batchId: string,
 /** Files that are written down at once. */
 const NOTED = 200;
 
+/** What is free in the vault, or nothing when the service does not say. */
+export const free = () => {
+  const u = coverage()?.usage;
+  return u && Math.max(0, u.quotaBytes - u.usedBytes - u.reservedBytes);
+};
+/** Why files do not fit, before anything is sent; empty when they do. */
+export async function tooMuch(files: File[]): Promise<string> {
+  await loadCoverage();
+  // Those in the queue have a reservation only once they start.
+  const waiting = Object.values(jobs).reduce((n, j) => n + (j.direction === "upload" && j.state === "queued" ? j.size : 0), 0);
+  const all = files.reduce((n, f) => n + f.size, 0);
+  const left = free();
+  if (left === undefined || all + waiting <= left) return "";
+  return `Nothing was uploaded: ${files.length === 1 ? `${files[0].name} needs` : `${plural(files.length, "file")} need`} ${size(all)}, and the vault has ${size(Math.max(0, left - waiting))} free.`;
+}
+
 /** Queues files. Each is written down for this device before it starts, so
  *  that a page that closes leaves none without a trace. */
 export function enqueue(list: Upload[], batchId: string, jobIds: string[] = []) {
@@ -766,7 +952,7 @@ export function enqueue(list: Upload[], batchId: string, jobIds: string[] = []) 
     const notes = some.map(({ u, job }) => ({
       name: job.name, folder: u.target, path: u.path, collision: u.collision, size: u.file.size, mtimeMs: u.file.lastModified,
     }));
-    void core
+    if (!temporary()) void core
       .call<{ sealed: string[] }>("sealNotes", { notes })
       .then(({ sealed }) => savedUploads.add(some.map(({ job }, n) => ({ job: job.id, vaultId, note: sealed[n] }))))
       .catch(() => {});
@@ -776,6 +962,7 @@ export function enqueue(list: Upload[], batchId: string, jobIds: string[] = []) 
 }
 
 async function loadInterrupted(vaultId: string) {
+  if (temporary()) return;
   const list = (await savedUploads.list()).filter((u) => u.vaultId === vaultId);
   if (!list.length) return void setInterrupted([]);
   const { notes } = await core.call<{ notes: (Omit<Interrupted, "job" | "data"> | null)[] }>("openNotes", {

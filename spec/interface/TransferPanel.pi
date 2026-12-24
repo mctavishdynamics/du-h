@@ -30,7 +30,11 @@ export anchor TransferPanel extends Surface:
     rules:
         - A paused or canceled job gives its place to the next one at once.
         - Locking or signing out by hand while a job is not finished asks first,
-            with going on as the suggestion.
+            with going on as the suggestion, and names the first of those jobs.
+        - Files that need more than the free space of the vault are refused
+            before anything is sent, with both figures.
+        - An upload whose folder was deleted meanwhile keeps what was sent and
+            offers another folder.
     states:
         empty: No transfers, with the hint to drop files anywhere.
         offline: Jobs show waiting for network.

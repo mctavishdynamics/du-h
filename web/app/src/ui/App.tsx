@@ -7,8 +7,8 @@ import { Devices, Settings, Storage, Transfers, Trash } from "./Pages";
 import { Asks } from "./intake";
 import { Icon, IconButton } from "./parts";
 import {
-  active, announced, asks, core, coverage, epoch, expired, folderId, gathering, go, interrupted, jobs, leave, limit, lock, offline, openFolder, messages, phase, refresh,
-  refreshedAt, security, signInAgain, slow, start, title, unsay, vault, view, type Message, type View,
+  active, announced, asks, attempt, close, core, coverage, decide, epoch, expired, folderId, gathering, go, interrupted, jobs, leave, limit, lock, offline, openFolder, messages, phase, refresh,
+  refreshedAt, security, say, signInAgain, slow, start, temporary, title, unsay, vault, view, type Message, type View,
 } from "./store";
 import { plural, size, time } from "./format";
 
@@ -68,6 +68,11 @@ function Tree(p: { onGo: () => void }) {
 
 function Sidebar(p: { open: boolean; onGo: () => void }) {
   const to = (v: View) => (go(v), p.onGo());
+  /** How much of the quota is taken, from 0 to 1. */
+  const filled = () => {
+    const u = coverage()?.usage;
+    return u && u.quotaBytes ? (u.usedBytes + u.reservedBytes) / u.quotaBytes : undefined;
+  };
   const stalled = () => Object.values(jobs).filter((j) => ["blocked", "failed"].includes(j.state)).length;
   const Item = (i: { view: View; icon: string; label: string; count?: string }) => (
     <button class="nav" aria-label={i.count ? `${i.label}, ${i.count}` : i.label} aria-current={view() === i.view ? "page" : undefined} onClick={() => to(i.view)}>
@@ -90,6 +95,12 @@ function Sidebar(p: { open: boolean; onGo: () => void }) {
           Recovery kit not tested
         </button>
       </Show>
+      <Show when={vault()!.ownerDevices === 1 && (!vault()!.owner || vault()!.recovery === "recovery-ready")}>
+        <button class="nav" classList={{ stalled: vault()!.owner }} onClick={() => to("devices")}>
+          <Icon name="warn" />
+          Only one owner device
+        </button>
+      </Show>
       <div class="tree">
         <Tree onGo={p.onGo} />
       </div>
@@ -102,14 +113,20 @@ function Sidebar(p: { open: boolean; onGo: () => void }) {
       />
       <Item view="trash" icon="trash" label="Trash" />
       <div class="foot" />
+      <Show when={(filled() ?? 0) >= 0.8}>
+        <button class="nav stalled" onClick={() => to("storage")}>
+          <Icon name="warn" />
+          {Math.floor(filled()! * 100)}% of the space used
+        </button>
+      </Show>
       <Show when={vault()!.owner}>
         <Item view="storage" icon="storage" label="Storage and copies" />
       </Show>
       <Item view="devices" icon="devices" label="Devices" count={asks().length ? `${asks().length} waiting` : ""} />
       <Item view="settings" icon="settings" label="Settings" />
-      <button class="nav" onClick={() => leave(lock)}>
+      <button class="nav" onClick={() => (temporary() ? close() : leave(lock))}>
         <Icon name="lock" />
-        Lock
+        {temporary() ? "Close the vault" : "Lock"}
       </button>
     </nav>
   );
@@ -127,6 +144,7 @@ function Banners() {
             <b>Security warning.</b> {security().replace(/^security warning: /, "")}. Do not trust this service until you
             know why; your verified history stays as it was.
           </div>
+          <button class="btn" onClick={() => void attempt(async () => { if (!(await decide())) { await refresh(); say("The history is whole again."); } })}>Show it</button>
         </div>
       </Show>
       <Show when={expired()}>
