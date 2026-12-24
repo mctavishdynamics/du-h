@@ -469,6 +469,33 @@ fn many_deletions_are_a_question() {
 }
 
 #[test]
+fn an_approval_ends_with_the_deletion() {
+    let (_, mut a) = one();
+    for i in 0..20 {
+        a.write(&format!("d/{i:02}.txt"), format!("{i}"));
+    }
+    a.synced();
+    fs::remove_dir_all(a.at("d")).unwrap();
+    assert_eq!(a.run().state, "asks");
+    a.engine().approve().unwrap();
+    a.synced();
+    assert!(a.vault.files().is_empty());
+
+    // The person takes them back out of the trash of the vault.
+    a.ops(|s| {
+        let gone = s.catalog.nodes.values().filter(|n| n.trashed.is_some());
+        gone.map(|n| Operation::new(OpKind::RestoreFromTrash, n.id))
+            .collect()
+    });
+    a.synced();
+    assert_eq!(a.read("d/19.txt"), "19");
+    // The same files go missing again, and nobody approved that.
+    fs::remove_dir_all(a.at("d")).unwrap();
+    assert_eq!(a.run().state, "asks");
+    assert_eq!(a.vault.files().len(), 20);
+}
+
+#[test]
 fn a_file_that_is_still_written_is_not_sent() {
     use std::io::Write;
     let (_, mut a) = one();

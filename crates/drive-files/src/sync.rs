@@ -1741,6 +1741,14 @@ impl Engine {
             };
         }
         self.missing.retain(|id, _| there.contains(id));
+        // An approval is for the deletion that was named. Once that is done,
+        // or the files are back, the same files need another one.
+        let mut approved: HashSet<String> = self.base.fact("approved")?.unwrap_or_default();
+        let named = approved.len();
+        approved.retain(|a| there.union(&here).any(|id| id.hex() == *a));
+        if approved.len() != named {
+            self.base.note("approved", &approved)?;
+        }
         let mut unsure: HashSet<Id> = HashSet::new();
         for id in &there {
             let since = *self.missing.entry(*id).or_insert_with(Instant::now);
@@ -1758,7 +1766,6 @@ impl Engine {
             return Ok(false);
         }
 
-        let approved: HashSet<String> = self.base.fact("approved")?.unwrap_or_default();
         let new = |set: &HashSet<Id>| -> Vec<Id> {
             let files = set
                 .iter()
