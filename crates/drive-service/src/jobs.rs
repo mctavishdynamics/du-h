@@ -817,3 +817,97 @@ pub async fn get_sidecars(
     }
     Ok(Json(wire::Sidecars { sidecars }))
 }
+
+/// The role of the fragments of the content index.
+const FRAGMENT: &str = "index";
+/// The fragments of one page, and their bytes.
+const FRAGMENTS: i64 = 200;
+const FRAGMENTS_ANSWER: u64 = 4 << 20;
+
+#[derive(Deserialize)]
+pub struct FragmentQuery {
+    #[serde(default)]
+    after: String,
+}
+
+/// The fragments of the content index of a vault whose signers still hold
+/// derive, in the order in which they came. The service knows them only by
+/// their public role; what they hold is encrypted.
+pub async fn list_fragments(
+    State(state): State<SharedState>,
+    Path(vault): Path<String>,
+    Query(q): Query<FragmentQuery>,
+    method: Method,
+    OriginalUri(uri): OriginalUri,
+    headers: HeaderMap,
+) -> Result<Json<wire::Fragments>> {
+    let vault = parse_id(&vault)?;
+    let (index, _) = vault_auth(&state, vault, &headers, &method, &uri, &[], caps::READ).await?;
+    let (micros, digest) = match q.after.split_once('-') {
+        None if q.after.is_empty() => (0i64, Vec::new()),
+        Some((m, d)) => match (m.parse(), hex::decode(d)) {
+            (Ok(m), Ok(d)) => (m, d),
+            _ => return Err(Problem::bad_request("the position")),
+        },
+        None => return Err(Problem::bad_request("the position")),
+    };
+    let rows = sqlx::query(
+        "SELECT record_key, signer_device, signer_key, digest, length, \
+           (extract(epoch FROM published_at) * 1000000)::bigint AS at, \
+           (extract(epoch FROM now()) * 1000000)::bigint AS now \
+         FROM sidecars WHERE vault_id = $1 AND role = $2 \
+         AND ((extract(epoch FROM published_at) * 1000000)::bigint, digest) > ($3, $4) \
+         ORDER BY at, digest LIMIT $5",
+    )
+    .bind(vault.0.as_slice())
+    .bind(FRAGMENT)
+    .bind(micros)
+    .bind(&digest)
+    .bind(FRAGMENTS)
+    .fetch_all(&state.db)
+    .await?;
+    let whole = rows.len() as i64 == FRAGMENTS;
+    let now = crate::now();
+    let (mut total, mut more, mut next) = (0, whole, q.after.clone());
+    let mut sidecars = Vec::new();
+    for r in rows {
+        let digest = Digest::from_slice(&r.get::<Vec<u8>, _>("digest"))
+            .map_err(|e| Problem::internal(e.message))?;
+        let device = Id::from_slice(&r.get::<Vec<u8>, _>("signer_device"))
+            .map_err(|e| Problem::internal(e.message))?;
+        let key: Vec<u8> = r.get("signer_key");
+        let length = r.get::<Option<i64>, _>("length").unwrap_or(0) as u64;
+        if total > 0 && total + length > FRAGMENTS_ANSWER {
+            more = true;
+            break;
+        }
+        // One that is published at this moment can still come before the last
+        // of these, so the next request looks at the last seconds again.
+        let (at, latest) = (r.get::<i64, _>("at"), r.get::<i64, _>("now") - 10_000_000);
+        if at <= latest {
+            next = format!("{at}-{}", digest.hex());
+        }
+        // A revoked worker's derivatives are never served.
+        if !index
+            .device_keys(device, caps::DERIVE, now)
+            .iter()
+            .any(|k| k.as_slice() == key.as_slice())
+        {
+            continue;
+        }
+        total += length;
+        let record_key: String = r.get("record_key");
+        if let Some(b) = crate::transfer::read_whole(&state, &record_key, &digest).await? {
+            sidecars.push(wire::SidecarBytes { record: b.to_vec() });
+        }
+        // A page of new ones alone would come again and again.
+        if more && at > latest {
+            next = format!("{at}-{}", digest.hex());
+        }
+    }
+    Ok(Json(wire::Fragments {
+        sidecars,
+        next,
+        more,
+    }))
+}

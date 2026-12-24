@@ -110,7 +110,7 @@ fn the_browser_client_works_end_to_end() {
     let home = w.dir.path().join("worker");
     std::fs::write(w.dir.path().join("token"), w.idp.token("owner")).unwrap();
     std::fs::write(w.dir.path().join("pass"), "worker passphrase\n").unwrap();
-    let _worker = DaemonProc::spawn_with(&bin, &home, "", &["--worker"], &[]);
+    let worker = DaemonProc::spawn_with(&bin, &home, "", &["--worker"], &[]);
     let out = Command::new("node")
         .arg(app.join("test/e2e.mjs"))
         .arg(&w.service.url)
@@ -125,6 +125,13 @@ fn the_browser_client_works_end_to_end() {
         String::from_utf8_lossy(&out.stderr)
     );
     println!("{report}");
+    if !out.status.success() {
+        let log = std::fs::read_to_string(home.join("daemon.log")).unwrap_or_default();
+        println!(
+            "the other computer: {log}\n{}",
+            worker.cli(&["index", "--wait"]).1
+        );
+    }
     assert!(out.status.success(), "the browser steps failed, see above");
     // What the browser sent holds no plaintext and no name.
     let stored = every_stored_byte(&w.target);
@@ -133,6 +140,7 @@ fn the_browser_client_works_end_to_end() {
         b"report.txt",
         b"Holiday",
         b"photo.png",
+        b"Marmalade",
     ] {
         assert!(
             !contains(&stored, marker),

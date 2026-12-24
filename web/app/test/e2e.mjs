@@ -459,6 +459,25 @@ try {
   await press(p, "Stop");
   step("played and sought the streaming copy that another computer made");
 
+  // The other computer also reads what a text says; the search here finds
+  // it, and no address holds the query. What was sent is searched afterwards.
+  writeFileSync(join(files, "essay.txt"), "On the Marmaladeworks of the north\n");
+  await choose(p, ["essay.txt"]);
+  await row(p, "essay.txt");
+  const sent = [];
+  const listen = (r) => sent.push(r.url());
+  p.on("request", listen);
+  await p.type('input[type="search"]', "marmalade");
+  await until("the file by its text", async () => (await p.$$eval('[role="option"]', (l) => l.map((e) => e.innerText))).some((t) => t.includes("essay.txt") && t.includes("in its text")), 60000);
+  await shot(p, "20-content");
+  await go(p, "Settings");
+  await until("the state of the index", () => p.evaluate(() => /The content of ([1-9]\d*) of \d+ files is indexed/.test(document.body.innerText)));
+  await press(p, "Build the index again");
+  await until("the whole index", () => p.evaluate(() => { const m = /The content of (\d+) of (\d+) files is indexed/.exec(document.body.innerText); return m && m[1] === m[2]; }), 90000);
+  p.off("request", listen);
+  if (sent.some((s) => /marmal/i.test(s))) throw new Error("the query left the browser");
+  step("found a file by what it says, and built the index again");
+
   if (shots) {
     await go(p, "Holiday");
     await row(p, "photo.png");

@@ -22,6 +22,7 @@ use drive_archive::catalog::VersionEntry;
 use drive_archive::crypto::Identity;
 use drive_archive::model::{caps, Manifest, ManifestSecret, SidecarContent};
 use drive_archive::{Digest, Id};
+use drive_client::content::{extract_for, Extract, Fragment, CONTENT_INDEX, INDEX};
 use drive_client::media::{
     beside_previews, outdated as badly_made, recipe, recipe_for, role_pixels, ProxyIndex, Recipe,
     ScrubSheet, IMAGE_PREVIEWS, PDF_PREVIEWS, PIECE_BYTES, PROXY, PROXY_LOW, PROXY_LOW_PIECE,
@@ -35,7 +36,7 @@ use serde_json::{json, Value};
 use crate::daemon::{free_bytes, Daemon};
 use crate::journal::{Journal, Meta};
 use crate::schedule::JobMeter;
-use crate::{hardware, pdf, proxy, raw, scrub};
+use crate::{extract, hardware, pdf, proxy, raw, scrub};
 
 const BWRAP: &str = "/usr/bin/bwrap";
 const FFMPEG: &str = "/usr/bin/ffmpeg";
@@ -152,6 +153,13 @@ pub(crate) fn start(
         // The driver looks up its chip there.
         cmd.args(["--ro-bind", "/sys", "/sys"]);
     }
+    // This program itself reads some files; it can be anywhere.
+    let program = if program.starts_with("/usr/") {
+        program
+    } else {
+        cmd.args(["--ro-bind", program, "/reader"]);
+        "/reader"
+    };
     cmd.arg("--bind")
         .arg(work)
         .args(["/work", "--chdir", "/work", program])
@@ -197,15 +205,29 @@ const MAX_OUTPUT: u64 = 16 << 20;
 
 /// Waits for a decoder within its time, and gives its output.
 pub(crate) fn finish(
-    mut child: Child,
+    child: Child,
     limits: Limits,
     stop: &dyn Fn() -> bool,
 ) -> Result<Vec<u8>, String> {
+    match gather(child, limits, MAX_OUTPUT, stop)? {
+        (out, false) => Ok(out),
+        (_, true) => Err("the decoder wrote more than it may".into()),
+    }
+}
+
+/// Waits for a decoder within its time, and gives the first `most` bytes of
+/// its output, and whether there was more. One that writes more is ended.
+pub(crate) fn gather(
+    mut child: Child,
+    limits: Limits,
+    most: u64,
+    stop: &dyn Fn() -> bool,
+) -> Result<(Vec<u8>, bool), String> {
     // Read beside it: a full pipe would hold it up for ever.
     let out = child.stdout.take().map(|so| {
         std::thread::spawn(move || {
             let mut out = Vec::new();
-            let _ = so.take(MAX_OUTPUT + 1).read_to_end(&mut out);
+            let _ = so.take(most + 1).read_to_end(&mut out);
             out
         })
     });
@@ -225,14 +247,14 @@ pub(crate) fn finish(
             None => std::thread::sleep(Duration::from_millis(20)),
         }
     };
-    if !status.success() {
+    let mut out = out.and_then(|t| t.join().ok()).unwrap_or_default();
+    // It ends by itself once nobody reads on.
+    let more = out.len() as u64 > most;
+    out.truncate(most as usize);
+    if !status.success() && !more {
         return Err(format!("the decoder failed ({status})"));
     }
-    let out = out.and_then(|t| t.join().ok()).unwrap_or_default();
-    if out.len() as u64 > MAX_OUTPUT {
-        return Err("the decoder wrote more than it may".into());
-    }
-    Ok(out)
+    Ok((out, more))
 }
 
 /// What a decoder left at `path`. The decoder read hostile bytes, so this is
@@ -322,7 +344,10 @@ fn picture(described: &Value) -> Result<(String, bool), String> {
 }
 
 /// Whether this computer has what a recipe needs beside FFmpeg.
-fn can_make(r: Recipe) -> bool {
+fn can_make(r: Recipe, name: &[u8]) -> bool {
+    if r == CONTENT_INDEX {
+        return extract_for(name).is_some_and(extract::able);
+    }
     r != PDF_PREVIEWS || pdf::available()
 }
 
@@ -637,16 +662,26 @@ impl Daemon {
                 return Ok(None);
             };
             let (digest, content_type, size) = s.version_facts(&v).map_err(|e| e.message)?;
-            Ok(recipe_for(&name, &content_type).map(|r| {
-                let derive = has_caps(s, caps::DERIVE);
-                let beside = beside_previews(&name, &content_type);
-                (v, r, beside, digest, size, derive)
-            }))
+            let derive = has_caps(s, caps::DERIVE);
+            let recipe = recipe_for(&name, &content_type);
+            let mut beside = beside_previews(&name, &content_type).to_vec();
+            let mut how = extract_for(&name);
+            // The source of a video is large and stays for its other jobs.
+            if !beside.is_empty() && how.take().is_some() {
+                beside.push(CONTENT_INDEX);
+            }
+            Ok(Some((v, recipe, beside, how, digest, size, derive)))
         })?;
-        let Some((v, r, beside, digest, size, derive)) = found else {
+        let Some((v, recipe, beside, how, digest, size, derive)) = found else {
             return Ok(());
         };
-        let able = media_enabled() && derive && can_make(r);
+        if let Some(how) = how {
+            self.index_after_upload(&v, how, &digest, size, derive, Path::new(&meta.source))?;
+        }
+        let Some(r) = recipe else {
+            return Ok(());
+        };
+        let able = media_enabled() && derive && can_make(r, meta.name.as_bytes());
         let stop = || self.is_locked();
         let (mut made, mut none) = (None, None);
         if able {
@@ -690,7 +725,7 @@ impl Daemon {
                         .map_err(|e| e.message)?;
                 }
             }
-            for p in beside {
+            for p in &beside {
                 remote
                     .request_derivatives(s, &v, *p)
                     .map_err(|e| e.message)?;
@@ -707,6 +742,51 @@ impl Daemon {
             *self.own_work.lock().expect("own work") = Instant::now();
             self.wake();
         }
+        Ok(())
+    }
+
+    /// Extracts the fields of an uploaded file for the search, or leaves that
+    /// to a job when this device cannot.
+    fn index_after_upload(
+        &self,
+        v: &VersionEntry,
+        how: Extract,
+        digest: &Digest,
+        size: u64,
+        derive: bool,
+        source: &Path,
+    ) -> Result<(), String> {
+        let stop = || self.is_locked();
+        let able = media_enabled() && derive && extract::able(how);
+        let made = (|| {
+            if !able {
+                return Err(String::new());
+            }
+            let work = Work::new(&self.scratch())?;
+            self.room_for(CONTENT_INDEX, size, 0)?;
+            if how != Extract::Tags && size > extract::LARGEST {
+                return Ok(Fragment::default());
+            }
+            if !copy_source(source, digest, &work.0.join("in"), &stop)? {
+                return Err("the source changed".into());
+            }
+            extract::fragment(&work.0, how, &stop)
+        })();
+        if stop() {
+            return Err(crate::held::LOCKED.into());
+        }
+        self.reading(|s, remote| {
+            let done = match &made {
+                Ok(f) => {
+                    let key = media_job(v, CONTENT_INDEX).key();
+                    let record = s.seal_sidecar(v, CONTENT_INDEX, INDEX, key, &f.sidecar());
+                    remote.publish_sidecars(s.state.vault(), vec![record])
+                }
+                Err(_) => remote.request_derivatives(s, v, CONTENT_INDEX).map(|_| ()),
+            };
+            done.map_err(|e| e.message)
+        })?;
+        self.index_changed();
         Ok(())
     }
 
@@ -756,7 +836,7 @@ impl Daemon {
         })?;
         // Those of a kind that this computer cannot make are told apart.
         let all = wanted.len();
-        let wanted: Vec<_> = wanted.into_iter().filter(|w| can_make(w.2)).collect();
+        let wanted: Vec<_> = wanted.into_iter().filter(|w| can_make(w.2, &w.0)).collect();
         let (mut done, mut failed, mut asked) = (0, 0, 0);
         for (name, v, r) in &wanted {
             if is_previews(*r) {
@@ -906,6 +986,9 @@ impl Daemon {
                 if let Err(e) = remote.submit_result(&t.job, t.epoch, records, &pieces) {
                     eprintln!("worker: job {}: {}", t.job, e.message);
                 }
+                if t.recipe == CONTENT_INDEX {
+                    self.index_changed();
+                }
             }
             Err(e) => {
                 eprintln!("worker: job {} failed: {e}", t.job);
@@ -998,10 +1081,6 @@ impl Daemon {
                         skip("unknown recipe");
                         continue;
                     };
-                    if !can_make(r) {
-                        skip("it needs pdftoppm, which is not installed");
-                        continue;
-                    }
                     if !others && is_previews(r) {
                         continue;
                     }
@@ -1010,6 +1089,10 @@ impl Daemon {
                         skip("the source version is not in the catalog");
                         continue;
                     };
+                    if !can_make(r, &name) {
+                        skip("it needs poppler-utils, which is not installed");
+                        continue;
+                    }
                     let m = s
                         .archive
                         .version_manifest(&v, &s.history)
@@ -1063,6 +1146,14 @@ impl Daemon {
             VIDEO_PROXY => (proxy::STANDARD, PROXY, PROXY_PIECE),
             _ => (proxy::LOW, PROXY_LOW, PROXY_LOW_PIECE),
         };
+        if t.recipe == CONTENT_INDEX {
+            let how = extract_for(t.name.as_bytes()).ok_or(extract::NO_TEXT)?;
+            let f = extract::fragment(&work.0, how, &stop)?;
+            let record = self.with_session(|s| {
+                Ok(s.seal_sidecar(&t.version, t.recipe, INDEX, t.key, &f.sidecar()))
+            })?;
+            return Ok((vec![record], Vec::new()));
+        }
         if ![VIDEO_PROXY, VIDEO_PROXY_LOW].contains(&t.recipe) {
             let made = if t.recipe == VIDEO_SCRUB {
                 vec![(SCRUB.to_string(), scrub::sheet(&work.0, &stop)?)]
@@ -1160,8 +1251,8 @@ impl Daemon {
         let source = {
             let mut sources = self.sources.lock().expect("sources");
             sources.get(&version).cloned().inspect(|_| {
-                // The low copy is the last job of a video.
-                if t.recipe == VIDEO_PROXY_LOW {
+                // The fields for the search are the last job of a video.
+                if t.recipe == CONTENT_INDEX {
                     sources.remove(&version);
                 }
             })
@@ -1274,7 +1365,7 @@ impl Daemon {
                     None => json!("this kind of file has no preview"),
                     Some(_) => self.note(&Self::without_picture(&v)),
                 };
-                let missing = why.is_null() && recipe.is_some_and(|r| !can_make(r));
+                let missing = why.is_null() && recipe.is_some_and(|r| !can_make(r, b""));
                 if missing {
                     why = json!(pdf::NO_TOOL);
                 }

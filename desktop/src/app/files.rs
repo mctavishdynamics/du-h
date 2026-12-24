@@ -528,7 +528,7 @@ impl Drive {
                 let reading = self.list.found.as_ref().is_some_and(|f| f["reading"] == true);
                 if reading { empty(t, "", "") } else { empty(t, "No files yet", "The newest files of the vault show here, from every device.") }
             } else if self.list.found.is_some() {
-                empty(t, "No name matches", "The search looks at names in the whole vault, not inside files.")
+                empty(t, "Nothing matches", "The search looks at names, at the text of documents and at the tags of pictures, songs and videos, in the whole vault.")
             } else {
                 empty(t, "This folder is empty", "Drop files here, or use Upload. They are encrypted on this computer before they are sent.")
             }.into_any_element()
@@ -587,6 +587,7 @@ impl Drive {
                         cx.notify();
                     })).flex_none()))
                     .when(coverage.is_some_and(|c| c["indexed"] != c["total"]), |d| d.child("Some items are not indexed yet"))
+                    .when(unread(coverage), |d| d.child(div().text_color(t.text_2).child(content_words(&coverage.expect("read")["content"]))))
                     .when(failed, |d| d.child(button(t, "search-again", "Try again", Kind::Plain, true, cx.listener(|this, _, _, cx| { this.run_search(cx); cx.notify() }))))
                     .child(button(t, "clear", "Clear search", Kind::Plain, true, cx.listener(|this, _, w, cx| this.cancel(&Cancel, w, cx)))))
             })
@@ -669,6 +670,7 @@ impl Drive {
                     .child(div().truncate().child(name))
                     .when(e["saving"] == true, |d| d.child(div().text_color(t.text_2).text_size(em(12.)).child("Saving")))
                     .children(self.moving(t, i, e))
+                    .children(e["within"].as_str().map(|w| div().flex_none().text_color(t.text_2).text_size(em(12.)).child(format!("in its {w}"))))
                     .when(self.list.found.is_some(), |d| {
                         let p = text(e, "path");
                         let folder = p.strip_suffix(text(e, "name")).unwrap_or(p);
@@ -946,4 +948,21 @@ mod tests {
         assert_eq!(shorten("IMG_20260704_181500_1532.jpg", 20., wide), "IMG_202607…_1532.jpg");
         assert_eq!(shorten("abcdefghijklmnop", 5., wide), "…mnop");
     }
+}
+
+/// Files whose content could be searched and is not indexed yet.
+fn unread(coverage: Option<&Value>) -> bool {
+    coverage.is_some_and(|c| c["content"]["indexed"].as_u64() < c["content"]["covered"].as_u64())
+}
+
+pub(super) fn content_words(c: &Value) -> String {
+    let n = |k: &str| c[k].as_u64().unwrap_or(0);
+    let cut = if n("cut") > 0 { format!(", of {} of them only the beginning", n("cut")) } else { String::new() };
+    format!("The content of {} of {} files is indexed{cut}", n("indexed"), n("covered"))
+}
+
+/// Whether a search may find more in a moment, as the index still grows.
+pub(super) fn index_moves(found: &Value) -> bool {
+    let i = &found["index"];
+    i["reading"] == true || i["rebuilding"] == true || unread(Some(&found["coverage"]))
 }

@@ -126,6 +126,13 @@ impl Drive {
                         asking = Duration::ZERO;
                         this.load_pairings(cx);
                     }
+                    if this.view == View::Settings {
+                        this.load_index(cx);
+                    }
+                    // Fragments that arrive change the matches on screen.
+                    if this.view == View::Files && this.list.found.as_ref().is_some_and(super::files::index_moves) {
+                        this.search_again(cx);
+                    }
                     if this.view.lists() && this.pictures.is_due(Instant::now()) {
                         cx.notify();
                     }
@@ -302,6 +309,7 @@ impl Drive {
         self.moment = None;
         self.checked.clear();
         self.recovery = Value::Null;
+        self.index = Value::Null;
         self.limit = Value::Null;
         self.old = Default::default();
         self.history = Value::Null;
@@ -639,6 +647,25 @@ impl Drive {
                 }
                 Err(e) => this.search_failed = ui::sentence(&e),
             }
+        });
+    }
+
+    /// The same search once more, without a sign of it, for what the index
+    /// got since.
+    fn search_again(&mut self, cx: &mut Context<Self>) {
+        let q = self.fields.search.read(cx).text();
+        let mut what = json!({"query": q});
+        if self.only_here && self.may_narrow() {
+            what["under"] = json!(self.list.folder);
+        }
+        self.look(Reading::Search, Self::view_change("search", what), cx, move |this, r, cx| {
+            let Ok(v) = r else { return false };
+            if this.fields.search.read(cx).text() != q || this.list.found.as_ref() == Some(&v) {
+                return false;
+            }
+            this.list.matches(v);
+            this.want_all(cx);
+            true
         });
     }
 

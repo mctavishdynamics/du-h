@@ -3,7 +3,7 @@ from ./ArchiveRecord import ArchiveRecord
 export anchor MediaSidecar extends ArchiveRecord:
     description:
         An encrypted derivative of one version, such as a thumbnail, a poster, a
-        playback proxy or, once content is indexed, a search index fragment.
+        playback proxy or a search index fragment.
     recordType: sidecar
     binds:
         The vault, the sidecar identifier, the source version and the digest of

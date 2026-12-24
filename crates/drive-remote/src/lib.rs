@@ -1140,6 +1140,28 @@ impl RemoteStore {
         Ok(s.sidecars.into_iter().map(|s| s.record).collect())
     }
 
+    /// A page of the fragments of the content index, after a position that an
+    /// earlier page gave. An older service has none.
+    pub fn fragments(&self, vault: Id, after: &str) -> Result<wire::Fragments> {
+        let r = self
+            .retrying(|| self.exchange("GET", &Self::fragments_path(vault, after), &[], JSON_LIMIT))
+            .map_err(Failure::into_error);
+        match r {
+            Ok(b) => serde_json::from_slice(&b)
+                .map_err(|_| ArchiveError::malformed("the fragments do not parse")),
+            Err(e) if e.kind == ErrorKind::Missing => Ok(wire::Fragments {
+                sidecars: Vec::new(),
+                next: String::new(),
+                more: false,
+            }),
+            Err(e) => Err(e),
+        }
+    }
+
+    pub fn fragments_path(vault: Id, after: &str) -> String {
+        Self::path(&format!("/vaults/{vault}/fragments?after={after}"))
+    }
+
     pub fn sidecars_path(vault: Id, version: Id, role: Option<&str>) -> String {
         let role = role.map_or(String::new(), |r| format!("&role={r}"));
         Self::path(&format!("/vaults/{vault}/sidecars?version={version}{role}"))

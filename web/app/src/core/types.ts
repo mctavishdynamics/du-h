@@ -15,6 +15,25 @@ export type JobState =
 
 export type Collision = "ask" | "newVersion" | "keepBoth";
 
+/** How much of the content a search looks through: files whose kind is
+ *  covered, those that are indexed, and those of which only the beginning is. */
+export interface ContentCoverage {
+  covered: number;
+  indexed: number;
+  cut: number;
+}
+
+/** The fragments of the content index: being read here, being made on other
+ *  devices, and how many of those are not there yet. */
+export interface IndexState {
+  reading: boolean;
+  waiting: number;
+  /** Counts the times that the search got a newer index. */
+  shown: number;
+  coverage?: { content: ContentCoverage };
+  error: string;
+}
+
 /** A streaming copy of a video: the usual one, or the one for a slow connection. */
 export type Copy = "proxy" | "proxy-low";
 
@@ -60,6 +79,8 @@ export interface Entry {
    *  which device. */
   at?: number;
   device?: string | null;
+  /** Of a match in the content: the field that holds the words. */
+  within?: string | null;
   /** Shown before its change is saved. */
   saving?: boolean;
 }
@@ -149,4 +170,6 @@ export type FromWorker =
   | { t: "asked"; open: 1 | -1 }
   /** This browser made the previews of a version. */
   | { t: "previews"; version: string }
+  /** What the content index of the search is doing. */
+  | { t: "index"; state: IndexState }
   | { t: "changed" };

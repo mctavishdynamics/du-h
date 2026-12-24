@@ -886,3 +886,20 @@ height are those of one small picture, and its payload is this body:
 | 5 | the sheet: the pictures from left to right, row by row | bytes |
 
 A sheet with zero pictures and no bytes says that the video does not tell its length.
+
+### 18.3 Index fragment
+
+An index fragment (recipe `content-index`, role `index`) holds what a device
+extracted from the content of the version, for a search on the clients. Its content
+type is `application/x-drive-index`, its width and height are 0, and its payload is
+this body of at most 262144 bytes:
+
+| Tag | Field | Form |
+| --- | --- | --- |
+| 1 | 1 when the file holds more than the fragment, else 0 | u64 |
+| 2 | the fields, at most 32 | list of field bodies |
+
+A field body has the name of the field as tag 1 and its value as tag 2, both UTF-8.
+The value of the field `text` is the distinct words of the file in the order of their
+first place, with one space between two. A fragment without fields says that nothing
+could be read. A reader of the archive needs none of this and ignores the record.

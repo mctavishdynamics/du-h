@@ -16,8 +16,9 @@ export anchor ProcessingJobs:
             A desktop or headless client; meanwhile original playback where
             supported, with an honest pending status.
         searchIndex:
-            Not in v1. A local endpoint, for the content fields of search;
-            meanwhile search uses names and paths.
+            The uploading desktop client; otherwise an authorized desktop or
+            headless client, since no browser extracts fields. Meanwhile search
+            uses names and paths, and says that the content is not indexed.
         fullVerification:
             An authorized desktop or headless verifier; meanwhile storage
             receipts show separately from a full verification.

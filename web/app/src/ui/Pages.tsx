@@ -10,7 +10,7 @@ import { FolderPicker } from "./Files";
 import { Dialog, FileButton, FilesButton, Icon, IconButton, Loaded, Secret, Setting, Skeleton, Standing, State, type Mark } from "./parts";
 import {
   active, attempt, cachedPreviews, change, clearFinished, clearPreviews, close, decide, prepareKeys, resolve, serviceBuild, temporary, core, coverage, asks, coverageError, dismiss, epoch, forget, forgetDevice, forgotten, interrupted, jobs,
-  keepDevice, kitKept, limit, limitUploads, loadAsks, loadCoverage, lockAfter, lockAfterMinutes, go, offline, openFolder, persistent, resumeSaved, say, setEpoch, setPhase, signOut, vault, verifiedAt,
+  keepDevice, kitKept, limit, limitUploads, loadAsks, loadCoverage, lockAfter, lockAfterMinutes, go, indexing, offline, openFolder, persistent, rebuildIndex, resumeSaved, say, setEpoch, setPhase, signOut, vault, verifiedAt,
   type Ask, type Head, type Interrupted, type DatabaseBackup, type Target,
 } from "./store";
 import { LimitSetting, LimitWaits, type Limit } from "./Limit";
@@ -823,6 +823,19 @@ export function Settings(p: { onMenu: () => void }) {
   const [warned, setWarned] = createSignal(false);
   const [cached, { refetch: again }] = createResource(cachedPreviews);
   const [service] = createResource(() => serviceBuild().catch(() => ""));
+  void core.call("index").catch(() => {});
+  /** How much of the content the search knows. */
+  const contentWords = () => {
+    const { coverage, waiting, reading, error } = indexing();
+    const c = coverage?.content;
+    return [
+      c ? `The content of ${c.indexed} of ${c.covered} files is indexed.` : "",
+      c?.cut ? `Of ${c.cut} of them only the beginning is.` : "",
+      reading ? "The index is being read; the search goes on meanwhile." : "",
+      waiting ? `${plural(waiting, "file waits", "files wait")} for a device that can read them. No browser does it.` : "",
+      error,
+    ].filter(Boolean).join(" ");
+  };
   /** The builds of the page and of the service, where they are known. */
   const versions = () => {
     const short = (c: string) => (/^[0-9a-f]{12,}$/.test(c) ? c.slice(0, 12) : c === "unknown" ? "without a build name" : c);
@@ -887,6 +900,9 @@ export function Settings(p: { onMenu: () => void }) {
           </Setting>
           <Setting title="Account" text="Signing out locks the vault. The keys stay protected in this browser.">
             <button class="btn" onClick={() => void signOut()}>Sign out</button>
+          </Setting>
+          <Setting title="Search in the content of files" text={contentWords()}>
+            <button class="btn" disabled={offline() || indexing().reading} onClick={() => void attempt(async () => { await rebuildIndex(); say("The index is being built. The search goes on meanwhile."); })}>Build the index again</button>
           </Setting>
           <Show when={cached.latest?.count}>
             <Setting title="Cached previews" text={`${size(cached.latest!.bytes)} in this browser, encrypted. They load again when you look at them.`}>

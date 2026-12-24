@@ -234,6 +234,8 @@ pub struct Drive {
     opened: Instant,
     searching: bool,
     search_failed: String,
+    /// How much of the content of files the search knows.
+    index: Value,
     pictures: Pictures<Arc<Image>>,
     /// Why some have none, which waiting does not change.
     unpictured: HashMap<String, String>,
@@ -512,6 +514,7 @@ impl Drive {
             opened: Instant::now(),
             searching: false,
             search_failed: String::new(),
+            index: Value::Null,
             pictures: Pictures::new(),
             unpictured: HashMap::new(),
             sheets: HashMap::new(),

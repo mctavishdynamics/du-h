@@ -494,15 +494,25 @@ pub fn answer(op: &str, v: &Value) -> String {
                     } else {
                         ""
                     };
-                    vec![cell(&r["kind"]), cell(&r["path"]) + gone]
+                    let within = match r["within"].as_str() {
+                        Some("text") => " (in its text)".to_string(),
+                        Some(field) => format!(" (in its {})", clean(field)),
+                        None => String::new(),
+                    };
+                    vec![cell(&r["kind"]), cell(&r["path"]) + &within + gone]
                 },
             );
             let shown = v["results"].as_array().map_or(0, Vec::len) as u64;
             if v["total"].as_u64().is_some_and(|f| f > shown) {
                 t += &format!("{shown} of {} are shown.\n", v["total"]);
             }
+            let c = &v["coverage"]["content"];
+            if c["indexed"] != c["covered"] || v["index"]["reading"] == true {
+                t += &indexed(v);
+            }
             t
         }
+        "index" => indexed(v),
         "jobs" => {
             let mut t = list(
                 &v["jobs"],
@@ -1078,6 +1088,35 @@ fn sentence(op: &str, v: &Value) -> Option<String> {
         ),
         _ => return None,
     })
+}
+
+/// How much of the content a search looks through.
+fn indexed(v: &Value) -> String {
+    let (c, i) = (&v["coverage"]["content"], &v["index"]);
+    let mut t = format!(
+        "The content of {} of {} files that can be searched is indexed.\n",
+        c["indexed"], c["covered"]
+    );
+    if c["cut"].as_u64().is_some_and(|n| n > 0) {
+        t += &format!("Of {} of them only the beginning is.\n", c["cut"]);
+    }
+    if i["rebuilding"] == true {
+        t += "The index is being built. Until it is ready, a search uses the former one.\n";
+    } else if i["reading"] == true {
+        t += "This device is still reading the index.\n";
+    } else if c["indexed"] != c["covered"] {
+        t += "`drive index --rebuild` indexes the rest.\n";
+    }
+    if let Some(n) = i["waiting"].as_u64().filter(|n| *n > 0) {
+        t += &format!("{n} wait for a device that can read them.\n");
+    }
+    if i["failed"].as_u64().is_some_and(|n| n > 0) {
+        t += &format!("{} could not be indexed lately.\n", i["failed"]);
+    }
+    if let Some(e) = i["error"].as_str() {
+        t += &format!("The index could not be read: {}\n", clean(e));
+    }
+    t
 }
 
 fn jobs(n: u64) -> String {

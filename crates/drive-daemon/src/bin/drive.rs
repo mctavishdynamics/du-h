@@ -86,6 +86,9 @@ enum Command {
     /// daemon starts it.
     #[command(hide = true)]
     ReadRoot,
+    /// Reads the text of a file inside the sandbox. The daemon starts it.
+    #[command(hide = true)]
+    Extract { how: String },
     /// Test a saved recovery kit: it must restore a probe. With a read path
     /// to a storage root (see `drive access`) the root is read without the
     /// service; only then is recovery ready.
@@ -351,7 +354,21 @@ enum Command {
         #[arg(long, conflicts_with = "new_version")]
         keep_both: bool,
     },
-    /// Search names and paths on this device; the query never leaves it.
+    /// Say how much of the content of the files the search knows, and what
+    /// is being indexed. It covers plain text, Markdown, CSV, PDF, the
+    /// documents of office programs, and the tags of pictures, songs and
+    /// videos.
+    Index {
+        /// Build the index again: read what every device extracted, and ask
+        /// for what is missing. The search goes on meanwhile.
+        #[arg(long)]
+        rebuild: bool,
+        /// Wait until it is done.
+        #[arg(long)]
+        wait: bool,
+    },
+    /// Search names, paths and the content of files on this device; the
+    /// query never leaves it.
     Search {
         #[arg(required = true)]
         terms: Vec<String>,
@@ -1029,6 +1046,14 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
     if let Command::ReadRoot = cli.command {
         return drive_daemon::access::read_root().map(|()| ExitCode::SUCCESS);
     }
+    if let Command::Extract { how } = &cli.command {
+        use std::io::Write;
+        let made = drive_daemon::extract::inside(how, Path::new("/work/in"))?;
+        return std::io::stdout()
+            .write_all(&made)
+            .map(|()| ExitCode::SUCCESS)
+            .map_err(|e| e.to_string());
+    }
     let paths = Paths::from_env()?;
     let tell = |req: Value| {
         let op = req["op"].as_str().unwrap_or("").to_string();
@@ -1101,7 +1126,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 _ => Err("several vaults start like that; give more of it".into()),
             }
         }
-        Command::ReadRoot => unreachable!("answered before"),
+        Command::ReadRoot | Command::Extract { .. } => unreachable!("answered before"),
         Command::TestKit {
             kit,
             kit_passphrase_file,
@@ -1378,6 +1403,14 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 let path = path.ok_or("give the file to play, or --stop")?;
                 tell(json!({"op": "play", "path": path, "original": original, "low": low}))
             }
+        }
+        Command::Index { rebuild, wait } => {
+            let mut r = ipc::call(&paths, json!({"op": "index", "rebuild": rebuild}))?;
+            while wait && (r["index"]["rebuilding"] == true || r["index"]["reading"] == true) {
+                std::thread::sleep(std::time::Duration::from_millis(500));
+                r = ipc::call(&paths, json!({"op": "index"}))?;
+            }
+            out("index", r)
         }
         Command::Search { terms, trash } => {
             tell(json!({"op": "search", "query": terms.join(" "), "trash": trash}))

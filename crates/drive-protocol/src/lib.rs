@@ -725,6 +725,16 @@ pub struct FailJob {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct Fragments {
+    pub sidecars: Vec<SidecarBytes>,
+    /// Where the next request goes on; the client gives it back as it is.
+    pub next: String,
+    /// Whether there is more now.
+    pub more: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Sidecars {
     pub sidecars: Vec<SidecarBytes>,
 }

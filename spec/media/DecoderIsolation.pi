@@ -1,7 +1,8 @@
 export anchor DecoderIsolation:
     description:
-        How clients run image and video decoders on untrusted content without
-        exposing keys, credentials or the network.
+        How clients run image and video decoders, and what extracts the fields
+        of a file for the search, on untrusted content without exposing keys,
+        credentials or the network.
     rules:
         - Decoders run in a separate process with no network access, without
             storage credentials or key material, receiving only the verified
@@ -14,6 +15,9 @@ export anchor DecoderIsolation:
         - What a decoder leaves is a plain file of bounded size, or it is
             refused. The page that the PDF tool drew is raw pixels, whose size
             is checked against its header before another decoder opens it.
+        - Extraction follows the same rules as a decoder. What it leaves is
+            text of bounded size, which the client reads as data. An archive
+            inside a document is read only up to a limit of decompressed bytes.
         - Temporary output is removed after a crash, at the next start at the
             latest.
         - Job details never contain commands, shell fragments, URLs or file

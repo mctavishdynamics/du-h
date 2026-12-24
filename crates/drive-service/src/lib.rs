@@ -699,6 +699,7 @@ pub fn router(state: SharedState) -> Router {
                 .layer(records()),
         )
         .route("/vaults/{vault}/sidecars/{digest}", get(jobs::get_sidecar))
+        .route("/vaults/{vault}/fragments", get(jobs::list_fragments))
         .route(
             "/vaults/{vault}/derivative-drops",
             post(jobs::drop_derivatives).layer(lists()),

@@ -2,6 +2,11 @@
 
 import { codeOf, worded } from "../core/fault.ts";
 
+/** What a search says of the content that it does not know yet. */
+export function unindexed(c: { covered: number; indexed: number } | undefined) {
+  return !c || c.indexed >= c.covered ? "" : `; the content of ${c.indexed} of ${c.covered} files is indexed`;
+}
+
 export function size(n: number | undefined): string {
   if (n === undefined) return "";
   if (n < 1024) return `${n} B`;

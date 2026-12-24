@@ -30,6 +30,10 @@ export anchor DerivativeRecipes:
         identifier: `video-scrub`
         version: 1
         roles: [`scrub`]
+    contentIndex:
+        identifier: `content-index`
+        version: 1
+        roles: [`index`]
     rules:
         - Every derivative is a @{MediaSidecar} that names the identifier and
             version of one of these recipes and one of its roles.
@@ -45,7 +49,10 @@ export anchor DerivativeRecipes:
             recipe, a PDF gets the PDF previews recipe, and a video gets the
             video poster recipe, the video scrub recipe for a scrub sheet, and the
             video proxy and video proxy low recipes for its copies. Any
-            other file gets no derivative, and its original stays downloadable.
+            other file gets no picture and no copy, and its original stays
+            downloadable.
+        - A file whose kind the content fields of search cover gets the content
+            index recipe beside the others.
         - A derivative of the first version of the image previews recipe still
             shows until a newer one exists. A result of any other older version
             does not.

@@ -118,6 +118,15 @@ cannot read them.
 - **Faster copies.** A computer with a graphics chip that can encode video uses it by itself, after a test.
   Start the daemon with `DRIVE_HARDWARE=off` if you do not want that.
 
+- **Search in what files say.** A search looks at names and folders, at the text of documents and at the
+  tags of pictures, songs and videos. It covers plain text, Markdown, CSV and logs, PDF (the computer needs
+  `poppler-utils`), Word, Excel, PowerPoint and OpenDocument files. The position of a photo is left out. Of a
+  very long file only the beginning is indexed. Your computer reads the files, encrypts what it found for
+  your other devices, and each device searches by itself: nobody else learns what you look for.
+- **Files from before.** New files are indexed by themselves. For the ones that you had already, choose
+  **Settings > Build the index again**, or run `drive index --rebuild`. It works in the background, on a
+  computer or a worker and never in a browser, and `drive index` says how far it is.
+
 ## Once a year: the recovery drill
 
 This takes a quarter of an hour. It proves that you get your files back with the kit, one copy of

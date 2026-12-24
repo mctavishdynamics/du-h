@@ -16,6 +16,7 @@ pub enum Reading {
     Folder,
     Folders,
     Search,
+    Index,
     Coverage,
     Access,
     Trash,

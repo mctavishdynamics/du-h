@@ -21,6 +21,7 @@ use drive_archive::model::{
 use drive_archive::{names, ArchiveError, Digest, Id};
 use drive_client::cache::{Cache, Write};
 use drive_client::conflict::is_conflict;
+use drive_client::content::{extract_for, versions, Added, ContentIndex, CONTENT_INDEX};
 use drive_client::media::{
     beside_previews, outdated, recipe, recipe_for, ProxyIndex, PROXY, PROXY_LOW,
 };
@@ -273,9 +274,13 @@ pub struct Service {
     pub cache: Option<Cache>,
     /// Whole files that the page reads back, by a number.
     verifies: HashMap<u64, blake3::Hasher>,
-    /// The checked indexes of the streaming copies that the page plays.
     /// The opened indexes of streaming copies, by version and role.
     proxies: HashMap<(Id, String), ProxyIndex>,
+    /// The content index while the page reads it: what it has so far, where
+    /// it goes on, and the versions whose fragments it asked for.
+    fragments: ContentIndex,
+    fragments_after: String,
+    fragments_asked: HashSet<Id>,
     counter: u64,
 }
 
@@ -290,6 +295,9 @@ impl Service {
             cache: Cache::new(state),
             verifies: HashMap::new(),
             proxies: HashMap::new(),
+            fragments: ContentIndex::default(),
+            fragments_after: String::new(),
+            fragments_asked: HashSet::new(),
             counter: 0,
         })
     }
@@ -886,16 +894,92 @@ pub fn dispatch(
             svc.remote.publish_sidecars(vault, records)?;
             json!({})
         }
+        "requestIndex" => {
+            let (n, v) = version(s, req)?;
+            if extract_for(&n.name).is_some() {
+                svc.remote.request_derivatives(s, &v, CONTENT_INDEX)?;
+            }
+            json!({})
+        }
         "requestPreviews" => {
             let (n, v) = version(s, req)?;
             if let Some(r) = recipe_for(&n.name, "") {
                 svc.remote.request_derivatives(s, &v, r)?;
+            }
+            if extract_for(&n.name).is_some() {
+                svc.remote.request_derivatives(s, &v, CONTENT_INDEX)?;
             }
             // No browser makes the scrub sheet or the streaming copies of a video.
             for r in beside_previews(&n.name, "") {
                 svc.remote.request_derivatives(s, &v, *r)?;
             }
             json!({})
+        }
+        // -- the content index ----------------------------------------------------
+        // The search uses the former index until `fragmentsShow`.
+        "fragmentsReset" => {
+            svc.fragments = ContentIndex::default();
+            svc.fragments_after = String::new();
+            svc.fragments_asked.clear();
+            json!({})
+        }
+        "fragmentsRequest" => {
+            let after = svc.fragments_after.clone();
+            let mut signed = svc.signed(
+                "GET",
+                &RemoteStore::fragments_path(vault, &after),
+                &Digest::of(&[]),
+            );
+            signed["after"] = json!(after);
+            signed
+        }
+        // One page, as the attachment. `gone` counts records of versions that
+        // were purged since.
+        "fragmentsOpen" => {
+            let page: wire::Fragments = serde_json::from_slice(input)
+                .map_err(|_| ArchiveError::malformed("the fragments do not parse"))?;
+            let all = versions(s);
+            let (mut added, mut gone) = (0, 0);
+            for r in &page.sidecars {
+                match svc.fragments.add(s, &all, &r.record) {
+                    Added::New => added += 1,
+                    Added::Gone => gone += 1,
+                    Added::Older | Added::Refused => {}
+                }
+            }
+            let same = page.next == svc.fragments_after;
+            svc.fragments_after = page.next;
+            json!({ "added": added, "gone": gone, "more": page.more && !same })
+        }
+        "fragmentsShow" => {
+            svc.fragments.retain(&versions(s));
+            svc.views.set_content(svc.fragments.clone());
+            json!({ "coverage": drive_client::view::coverage(&svc.views.search_index(s).coverage()) })
+        }
+        // Asks the other devices for some of the missing fragments; the page
+        // calls it until none is left.
+        "fragmentsAsk" => {
+            if !has_caps(s, caps::CONTRIBUTE) {
+                return Ok(Some(json!({ "left": 0, "waiting": 0 })));
+            }
+            let missing: Vec<VersionEntry> = s
+                .catalog
+                .nodes
+                .values()
+                .filter(|n| !n.purged && !n.is_system() && !s.catalog.in_trash(n.id))
+                .filter(|n| extract_for(&n.name).is_some())
+                .filter_map(|n| n.current_version())
+                .filter(|v| svc.fragments.of(s, v).is_none())
+                .cloned()
+                .collect();
+            let (asked, open): (Vec<_>, Vec<_>) = missing
+                .into_iter()
+                .partition(|v| svc.fragments_asked.contains(&v.version_id));
+            for v in open.iter().take(10) {
+                svc.remote.request_derivatives(s, v, CONTENT_INDEX)?;
+                svc.fragments_asked.insert(v.version_id);
+            }
+            json!({ "left": open.len().saturating_sub(10), "waiting": asked.len() + open.len().min(10) })
         }
         // -- devices --------------------------------------------------------------
         // A device that does not own the vault sees its own grant only,
@@ -1047,7 +1131,8 @@ fn uploaded(s: &Session, version: Id, name: &str) -> Option<Value> {
         Some(
             json!({ "revision": v.revision, "version": version.hex(), "id": n.id.hex(),
                      "conflict": beside(&n.name, name),
-                     "media": recipe_for(&n.name, "").map(|r| r.id) }),
+                     "media": recipe_for(&n.name, "").map(|r| r.id),
+                     "content": extract_for(&n.name).is_some() }),
         )
     })
 }
@@ -1354,6 +1439,7 @@ fn finish(svc: &mut Service, s: &mut Session, list: &[Value]) -> Result<Vec<Resu
             "id": node.map(|n| n.0.hex()),
             "conflict": node.and_then(|n| beside(&n.1, &u.name)),
             "media": node.and_then(|n| recipe_for(&n.1, "")).map(|r| r.id),
+            "content": node.is_some_and(|n| extract_for(&n.1).is_some()),
         })));
     }
     Ok(answers.into_iter().map(|a| a.expect("answered")).collect())

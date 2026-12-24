@@ -12,8 +12,9 @@ use drive_archive::model::{caps, ManifestSecret, OpKind, Operation, FLAG_SYSTEM}
 use drive_archive::{names, ArchiveError, Digest, Id};
 use serde_json::{json, Value};
 
+use crate::content::ContentIndex;
 use crate::media::recipe_for;
-use crate::search::SearchIndex;
+use crate::search::{Coverage, SearchIndex};
 use crate::session::{Session, StagedVersion};
 use crate::state::RecoveryStatus;
 use crate::store::is_pending;
@@ -62,12 +63,24 @@ fn recovery(s: &Session) -> RecoveryStatus {
     }
 }
 
+/// How much of the vault a search looks through, for people and programs.
+pub fn coverage(c: &Coverage) -> Value {
+    json!({ "indexed": c.indexed, "total": c.total, "revision": c.revision,
+            "complete": c.complete(),
+            "content": { "covered": c.content, "indexed": c.content_indexed,
+                         "cut": c.content_cut } })
+}
+
 /// What the views keep in memory: opened manifests and the search index.
 /// A lock drops it.
 #[derive(Default)]
 pub struct Views {
     secrets: HashMap<Digest, (ManifestSecret, Identity)>,
     index: Option<SearchIndex>,
+    /// The verified head that the index was built at.
+    index_at: u64,
+    /// The opened fragments of the content index.
+    content: ContentIndex,
 }
 
 impl Views {
@@ -89,6 +102,29 @@ impl Views {
             Some(v) => Ok(Some(v)),
             None => change(s, op, req),
         }
+    }
+
+    /// The search index at the verified head. The names are always of now;
+    /// the content is what `set_content` gave last.
+    pub fn search_index(&mut self, s: &Session) -> &SearchIndex {
+        let head = s.head().0;
+        if self.index.is_none() || self.index_at != head {
+            let mut index = SearchIndex::build(&s.catalog);
+            index.attach(s, &self.content);
+            (self.index, self.index_at) = (Some(index), head);
+        }
+        self.index.as_ref().expect("built")
+    }
+
+    /// Exchanges the fragments of the content index at once: until then a
+    /// search uses the former ones.
+    pub fn set_content(&mut self, content: ContentIndex) {
+        self.content = content;
+        self.index = None;
+    }
+
+    pub fn content(&self) -> &ContentIndex {
+        &self.content
     }
 
     /// Answers one operation that changes nothing; `Ok(None)` when it is
@@ -244,14 +280,7 @@ impl Views {
                 json!({ "items": out, "size": all })
             }
             "search" => {
-                if self
-                    .index
-                    .as_ref()
-                    .is_none_or(|i| i.coverage().revision != s.catalog.revision)
-                {
-                    self.index = Some(SearchIndex::build(&s.catalog));
-                }
-                let index = self.index.as_ref().expect("built");
+                let index = self.search_index(s);
                 let c = index.coverage();
                 let query = text(req, "query")?;
                 let (hits, total) = match opt_text(req, "under") {
@@ -271,11 +300,12 @@ impl Views {
                     "entries": hits.iter().filter_map(|h| s.catalog.nodes.get(&h.id).map(|n| {
                         let mut e = entry(n, false);
                         e["path"] = json!(h.path);
+                        e["within"] = json!(h.within);
                         e["parent"] = json!(n.parent.hex());
                         e
                     })).collect::<Vec<_>>(),
                     // The list holds the first 200 of them.
-                    "coverage": { "indexed": c.indexed, "total": c.total },
+                    "coverage": coverage(&c),
                 })
             }
             // What an archive of some items holds, in the order of its entries:

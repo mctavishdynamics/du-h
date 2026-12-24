@@ -208,9 +208,9 @@ pub struct Daemon {
     pub(crate) sources: Mutex<HashMap<Id, PathBuf>>,
     /// The verified source of the last job, for the next one of its version.
     pub(crate) kept_source: Mutex<Option<(Id, crate::media::Work)>>,
-    /// The local search index, in memory only, dropped on lock.
-    pub(crate) search: Mutex<Option<drive_client::search::SearchIndex>>,
-    /// Opened manifests for the views of a window, dropped on lock.
+    /// What the content index of the search is doing.
+    pub(crate) indexing: Mutex<crate::index::Indexing>,
+    /// Opened manifests and the search index, dropped on lock.
     pub(crate) views: Mutex<drive_client::view::Views>,
     /// The sign-in that waits for the browser, or how the last one went.
     sign_in: Mutex<crate::account::SignIn>,
@@ -223,7 +223,7 @@ pub struct Daemon {
     /// What the last look at the keyring found, and when.
     keyring: Mutex<(Option<Instant>, Option<crate::keyring::State>)>,
     /// The work beside the scheduler that runs now; see `beside`.
-    beside: Mutex<HashSet<&'static str>>,
+    pub(crate) beside: Mutex<HashSet<&'static str>>,
     /// When due previews are tried again, and when earlier ones are looked
     /// at.
     pub(crate) previews_at: Mutex<Instant>,
@@ -306,7 +306,7 @@ impl Daemon {
             own_work: Mutex::new(Instant::now()),
             sources: Mutex::default(),
             kept_source: Mutex::default(),
-            search: Mutex::new(None),
+            indexing: Mutex::default(),
             views: Mutex::default(),
             player: Mutex::new(None),
             warning: Mutex::new(None),
@@ -1518,6 +1518,9 @@ impl Daemon {
         if op == "versions" {
             self.mark_imported(&mut answer);
         }
+        if op == "search" {
+            answer["index"] = self.indexing();
+        }
         Ok(answer)
     }
 
@@ -1773,30 +1776,27 @@ impl Daemon {
         self.reading(|s, _| Ok(json!({ "head": s.head().0 })))
     }
 
-    /// A local search over names and paths at the verified head. The query
-    /// never leaves this device.
-    pub fn search(&self, query: &str, include_trash: bool) -> Result<Value, String> {
-        let index = self.reading(|s, _| {
-            let mut cached = self.search.lock().expect("search");
-            self.last()?;
-            if cached
-                .as_ref()
-                .is_none_or(|i| i.coverage().revision != s.catalog.revision)
-            {
-                *cached = Some(drive_client::search::SearchIndex::build(&s.catalog));
-            }
-            Ok(cached.clone().expect("built"))
-        })?;
-        let (hits, found) = index.find(query, include_trash, 200);
-        let c = index.coverage();
+    /// A local search over names, paths and extracted content at the verified
+    /// head. The query never leaves this device.
+    pub fn search(self: &Arc<Self>, query: &str, include_trash: bool) -> Result<Value, String> {
+        self.reading(|_, _| Ok(()))?;
+        self.index_settles(Duration::from_secs(5));
+        let (hits, found, c) = {
+            let mut views = self.views.lock().expect("views");
+            let s = self.last()?;
+            let index = views.search_index(&s);
+            let (hits, found) = index.find(query, include_trash, 200);
+            (hits, found, index.coverage())
+        };
         Ok(json!({
             "query": query,
             "results": hits.iter().map(|h| json!({
                 "path": h.path, "kind": if h.folder { "folder" } else { "file" }, "trashed": h.trashed,
+                "within": h.within,
             })).collect::<Vec<_>>(),
             "total": found,
-            "coverage": { "indexed": c.indexed, "total": c.total, "revision": c.revision,
-                          "complete": c.complete() },
+            "coverage": drive_client::view::coverage(&c),
+            "index": self.indexing(),
         }))
     }
 
@@ -3533,6 +3533,7 @@ fn erase_files(paths: &Paths) -> Result<(), String> {
         }
     }
     let _ = fs::remove_dir_all(paths.opened());
+    let _ = fs::remove_dir_all(paths.state.join("index"));
     first.and(keyring)
 }
 

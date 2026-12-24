@@ -106,6 +106,7 @@ pub const RECIPES: &[Recipe] = &[
     VIDEO_PROXY,
     VIDEO_SCRUB,
     VIDEO_PROXY_LOW,
+    crate::content::CONTENT_INDEX,
 ];
 
 /// The payload of a `proxy` sidecar: the pieces of the stream in order. No
@@ -275,7 +276,7 @@ impl Session {
     }
 
     /// Opens a sidecar, which can be from an earlier access epoch.
-    fn sidecar_content(&self, sidecar: &Sidecar) -> Result<SidecarContent> {
+    pub(crate) fn sidecar_content(&self, sidecar: &Sidecar) -> Result<SidecarContent> {
         let mut last = Err(ArchiveError::wrong_key("no key opens the derivative"));
         for key in self.scope_identities() {
             last = sidecar.content(key);
@@ -355,6 +356,13 @@ impl Session {
     /// binding to this version and its manifest, and a current recipe.
     pub fn check_sidecar(&self, bytes: &[u8], version: &VersionEntry) -> Result<OpenedSidecar> {
         let opened = Sidecar::open(bytes)?;
+        self.check_opened(&opened, version)?;
+        Ok(opened)
+    }
+
+    /// The same check for a derivative whose signature was verified before:
+    /// its signer may have lost its rights since.
+    pub fn check_opened(&self, opened: &OpenedSidecar, version: &VersionEntry) -> Result<()> {
         let s = &opened.sidecar;
         if s.vault_id != self.state.vault() {
             return Err(ArchiveError::invalid("the derivative names another vault"));
@@ -393,7 +401,7 @@ impl Session {
             Some(_) => return Err(ArchiveError::invalid("the derivative's recipe is outdated")),
             None => return Err(ArchiveError::invalid("the derivative's recipe is unknown")),
         }
-        Ok(opened)
+        Ok(())
     }
 
     /// The newest shown derivative of a role among `records`.
