@@ -173,6 +173,52 @@ fn away(v: &Value) -> String {
     }
 }
 
+fn compared(v: &Value) -> String {
+    let mut t = String::new();
+    for d in v["differences"].as_array().into_iter().flatten() {
+        let path = cell(&d["path"]);
+        t += &match d["what"].as_str().unwrap_or("") {
+            "onlyHere" => format!("only here:       {path}\n"),
+            "onlyInVault" => format!("only in vault:   {path}\n"),
+            "kind" => format!("file and folder: {path}\n"),
+            "size" => format!(
+                "other size:      {path} ({} here, {} in the vault)\n",
+                bytes(&d["here"]),
+                bytes(&d["vault"])
+            ),
+            "content" => format!("other content:   {path}\n"),
+            "leftOut" => format!("cannot come:     {path}: {}\n", cell(&d["reason"])),
+            _ => format!("unreadable:      {path}: {}\n", cell(&d["reason"])),
+        };
+    }
+    let n = |k: &str| v[k].as_u64().unwrap_or(0);
+    t += &match v["differences"].as_array().map_or(0, Vec::len) as u64 {
+        0 => "No difference. ".to_string(),
+        d => format!("{}. ", count(d, "difference")),
+    };
+    t += &format!(
+        "{} and {} are the same{} ({}).\n",
+        count(n("files"), "file"),
+        count(n("folders"), "folder"),
+        if v["full"] == true {
+            ", byte for byte"
+        } else {
+            " by name and size"
+        },
+        bytes(&v["bytes"])
+    );
+    if v["full"] != true {
+        if n("otherTimes") > 0 {
+            t += &format!("Other time: {}. ", count(n("otherTimes"), "file"));
+        }
+        t += "The content was not compared; --full does that.\n";
+    }
+    if v["transfers"] == true {
+        t += "Transfers are not finished yet: compare again when `drive jobs` shows none.\n";
+    }
+    t
+}
+
 /// How many earlier versions the vault keeps, in words.
 fn rule(r: &Value) -> String {
     let n = r["n"].as_u64().unwrap_or(0);
@@ -388,6 +434,35 @@ pub fn answer(op: &str, v: &Value) -> String {
             );
             t
         }
+        "import" if v["dryRun"] == true => {
+            let mut t = String::new();
+            let n = |k: &str| v[k].as_u64().unwrap_or(0);
+            if n("new") + n("changed") > 0 {
+                t += &list(&v["files"], "", &["", "SIZE", "PATH"], |x| {
+                    vec![cell(&x["what"]), bytes(&x["size"]), cell(&x["path"])]
+                });
+                let shown = v["files"].as_array().map_or(0, Vec::len) as u64;
+                let more = (n("new") + n("changed")).saturating_sub(shown);
+                if more > 0 {
+                    t += &format!("and {}\n", count(more, "more file"));
+                }
+            }
+            t += left_out(v).trim_start();
+            if !t.is_empty() && !t.ends_with('\n') {
+                t.push('\n');
+            }
+            t + &format!(
+                "It would send {} new and {} changed ({}), make {}, and leave out {} that the \
+                 vault has already.\nNothing was changed. Share links and earlier versions of \
+                 the old place do not come along.\n",
+                count(n("new"), "file"),
+                n("changed"),
+                bytes(&v["bytes"]),
+                count(n("folders"), "folder"),
+                count(n("unchanged"), "file"),
+            )
+        }
+        "compare" => compared(v),
         "version-limit" if v["list"].is_array() => {
             let rule = rule(&v["rule"]);
             if v["rule"]["keep"] == "all" {
@@ -513,7 +588,7 @@ fn sentence(op: &str, v: &Value) -> Option<String> {
         "tree" | "restoreItemVersion" | "restore-version" => {
             format!("Done, as revision {} of the vault.", cell(&v["revision"]))
         }
-        "upload" => uploaded(v),
+        "upload" | "import" => uploaded(v),
         "download" => downloaded(v),
         "verify" => {
             let what = format!("{} (revision {})", cell(&v["path"]), cell(&v["revision"]));
@@ -1121,6 +1196,21 @@ mod tests {
                 "folder: {SAFE}\njobs: 1, 2\nskipped:\n  - path: /a\n    reason: a link\n  \
                  - path: /b\n    reason: odd\n"
             )
+        );
+    }
+
+    #[test]
+    fn a_comparison_names_what_differs_and_what_it_did_not_look_at() {
+        let v = json!({"same": false, "full": false, "files": 2, "folders": 1, "bytes": 2048,
+            "otherTimes": 1, "transfers": false, "differences": [
+                {"path": "a.txt", "what": "size", "here": 1024, "vault": 2048},
+                {"path": "Old/", "what": "onlyHere"}]});
+        assert_eq!(
+            answer("compare", &v),
+            "other size:      a.txt (1.0 kB here, 2.0 kB in the vault)\n\
+             only here:       Old/\n\
+             2 differences. 2 files and 1 folder are the same by name and size (2.0 kB).\n\
+             Other time: 1 file. The content was not compared; --full does that.\n"
         );
     }
 }

@@ -1,4 +1,5 @@
 from ../deployment/DeploymentProfiles import DeploymentProfiles
+from ../operations/Migration import Migration
 from ../protocol/DaemonIpc import DaemonIpc
 from ../storage/VersionLimit import VersionLimit
 
@@ -28,6 +29,10 @@ export anchor DesktopCli:
             differs, the content decides, which is compared here and not sent.
             What is on its way already is not queued again. It says how many
             files were left out, and it deletes nothing in the vault.
+        - It imports what a local folder holds into a folder of the vault, says
+            in a dry run what that would do, and compares the two after it, as
+            @{Migration} describes. The comparison ends with status 1 when
+            anything differs and 2 when it could not be made.
         - It lists the versions of a file and the trash, and makes an earlier
             version the current one again.
         - It empties the trash in one revision, after it said how many items and

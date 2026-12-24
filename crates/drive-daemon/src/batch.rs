@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use drive_archive::catalog::NodeKind;
 use drive_archive::model::{OpKind, Operation};
-use drive_archive::{names, Id};
+use drive_archive::{names, Digest, Id};
 use drive_client::view::{numbered, siblings};
 use drive_client::{Session, SourceHasher};
 use serde::{Deserialize, Serialize};
@@ -67,14 +67,17 @@ struct Batch {
     /// The identifier of the vault folder.
     folder: String,
     collision: Collision,
+    /// What the sources hold goes into the folder, and not they themselves.
+    #[serde(default)]
+    contents: bool,
 }
 
 /// A local tree: each folder and file names its parent among the folders.
 #[derive(Default)]
-struct Walk {
-    folders: Vec<(Option<usize>, String, i64, PathBuf)>,
-    files: Vec<(Option<usize>, String, PathBuf, Fingerprint)>,
-    skipped: Vec<(PathBuf, String)>,
+pub(crate) struct Walk {
+    pub folders: Vec<(Option<usize>, String, i64, PathBuf)>,
+    pub files: Vec<(Option<usize>, String, PathBuf, Fingerprint)>,
+    pub skipped: Vec<(PathBuf, String)>,
 }
 
 impl Walk {
@@ -87,6 +90,14 @@ impl Walk {
                 self.skipped.push((path, why));
             }
         }
+    }
+
+    /// Adds what a folder holds, without the folder.
+    pub(crate) fn inside(&mut self, folder: &Path) -> Result<(), String> {
+        for path in below(folder).map_err(|e| format!("{}: {e}", folder.display()))? {
+            self.add(&path);
+        }
+        Ok(())
     }
 
     fn one(
@@ -106,13 +117,7 @@ impl Walk {
         }
         let print = Fingerprint::of(path).map_err(|e| e.to_string())?;
         if kind.is_dir() {
-            let mut below = fs::read_dir(path)
-                .and_then(|d| {
-                    d.map(|e| e.map(|e| e.path()))
-                        .collect::<Result<Vec<_>, _>>()
-                })
-                .map_err(|e| e.to_string())?;
-            below.sort();
+            let below = below(path).map_err(|e| e.to_string())?;
             let me = self.folders.len();
             self.folders
                 .push((parent, name, print.mtime_ns, path.to_path_buf()));
@@ -126,6 +131,33 @@ impl Walk {
         }
         Ok(())
     }
+}
+
+/// The entries of a folder in the order of their names.
+fn below(folder: &Path) -> std::io::Result<Vec<PathBuf>> {
+    let mut all = fs::read_dir(folder)?
+        .map(|e| e.map(|e| e.path()))
+        .collect::<Result<Vec<_>, _>>()?;
+    all.sort();
+    Ok(all)
+}
+
+/// The digest of a local file.
+pub(crate) fn digest_of(path: &Path) -> std::io::Result<Digest> {
+    let mut file = fs::File::open(path)?;
+    let mut hasher = SourceHasher::new(u64::MAX);
+    let mut part = vec![0; 1 << 20];
+    loop {
+        match file.read(&mut part)? {
+            0 => return Ok(hasher.finish().file_digest),
+            n => hasher.update(&part[..n]),
+        }
+    }
+}
+
+/// A browser knows only the milliseconds of a time.
+pub(crate) fn same_time(vault: i64, here: i64) -> bool {
+    vault == here || (vault % 1_000_000 == 0 && vault == here - here.rem_euclid(1_000_000))
 }
 
 /// A file to upload.
@@ -274,24 +306,31 @@ fn same(s: &Session, id: Id, f: &Upload) -> bool {
     if secret.size != f.print.size {
         return false;
     }
-    let (had, has) = (secret.mtime_ns, f.print.mtime_ns);
-    // A browser knows only the milliseconds.
-    if had == has || (had % 1_000_000 == 0 && had == has - has.rem_euclid(1_000_000)) {
+    if same_time(secret.mtime_ns, f.print.mtime_ns) {
         return true;
     }
-    let digest = fs::File::open(&f.source).and_then(|mut file| {
-        let mut hasher = SourceHasher::new(u64::MAX);
-        let mut part = vec![0; 1 << 20];
-        loop {
-            match file.read(&mut part)? {
-                0 => return Ok(hasher.finish().file_digest),
-                n => hasher.update(&part[..n]),
-            }
-        }
-    });
+    let digest = digest_of(&f.source);
     digest.is_ok_and(|d| d == secret.file_digest)
         && Fingerprint::of(&f.source).is_ok_and(|now| now == f.print)
 }
+
+/// What stays behind, and why.
+pub(crate) fn left_out(list: &[(PathBuf, String)]) -> Value {
+    let one = |(path, why): &(PathBuf, String)| json!({ "path": path.display().to_string(), "reason": why });
+    list.iter().map(one).collect()
+}
+
+/// A folder of this computer by its real path.
+pub(crate) fn folder_here(path: &Path) -> Result<PathBuf, String> {
+    let real = fs::canonicalize(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    match real.is_dir() {
+        true => Ok(real),
+        false => Err(format!("{} is not a folder", path.display())),
+    }
+}
+
+/// What tells whether a source is on its way already.
+type Coming = (String, String, u64, i64);
 
 impl Daemon {
     /// Queues files and folders with all that they hold into a vault folder.
@@ -317,10 +356,87 @@ impl Daemon {
                 s.resolve(dest).map_err(|e| e.message)?.hex()
             },
             collision,
+            contents: false,
         };
+        self.start_batch(&batch)
+    }
+
+    /// Brings what a local folder holds into a vault folder, which is made
+    /// when it is missing: only what is new or changed. A dry run says what
+    /// that would do, and changes nothing.
+    pub fn import(&self, source: &Path, dest: &str, dry: bool) -> Result<Value, String> {
+        let source = folder_here(source)?;
+        let s = self.finding(dest)?;
+        let folder = match s.resolve(dest) {
+            Ok(id) if s.catalog.nodes[&id].kind == NodeKind::File => {
+                return Err(format!("{dest} is a file, not a folder"))
+            }
+            Ok(id) => Some(id),
+            Err(_) => None,
+        };
+        if dry {
+            return self.dry_run(&s, &source, folder);
+        }
+        let folder = match folder {
+            Some(id) => id.hex(),
+            None => {
+                let path: Vec<&str> = dest.split('/').filter(|n| !n.is_empty()).collect();
+                let made = self.view("newFolders", &json!({ "id": "", "paths": [path] }))?;
+                let made = &made["folders"][0];
+                let why = || format!("{dest}: {}", made["reason"].as_str().unwrap_or("no folder"));
+                made["id"].as_str().ok_or_else(why)?.to_string()
+            }
+        };
+        self.start_batch(&Batch {
+            sources: vec![source],
+            folder,
+            collision: Collision::Changed,
+            contents: true,
+        })
+    }
+
+    fn dry_run(&self, s: &Session, source: &Path, folder: Option<Id>) -> Result<Value, String> {
+        const LISTED: usize = 1000;
+        let mut walk = Walk::default();
+        walk.inside(source)?;
+        // A folder that is not there yet is an empty one.
+        let top = folder.unwrap_or_else(Id::random);
+        let mut p = plan(s, &walk, top, Collision::Changed);
+        let (mut list, mut new, mut changed, mut bytes) = (Vec::new(), 0, 0, 0);
+        let all = p.files.len();
+        for f in &p.files {
+            if self.is_locked() {
+                return Err(LOCKED.into());
+            }
+            if f.was.is_some_and(|id| same(s, id, f)) {
+                continue;
+            }
+            *(if f.was.is_some() {
+                &mut changed
+            } else {
+                &mut new
+            }) += 1;
+            bytes += f.print.size;
+            if list.len() < LISTED {
+                let path = f.source.strip_prefix(source).unwrap_or(&f.source);
+                list.push(
+                    json!({ "path": path.display().to_string(), "size": f.print.size,
+                                  "what": if f.was.is_some() { "changed" } else { "new" } }),
+                );
+            }
+        }
+        walk.skipped.append(&mut p.skipped);
+        Ok(
+            json!({ "dryRun": true, "folders": p.create.len(), "new": new, "changed": changed,
+                   "unchanged": all - new - changed, "bytes": bytes, "files": list,
+                   "skipped": left_out(&walk.skipped) }),
+        )
+    }
+
+    fn start_batch(&self, batch: &Batch) -> Result<Value, String> {
         let key = self.read_keys(|k| k.journal_key())?;
-        let id = self.journal().add_batch(&Journal::seal(&key, &batch))?;
-        let done = self.run_batch(id, &batch, false);
+        let id = self.journal().add_batch(&Journal::seal(&key, batch))?;
+        let done = self.run_batch(id, batch, false);
         if done.is_err() {
             self.journal().end_batch(id)?;
         }
@@ -357,7 +473,10 @@ impl Daemon {
     fn run_batch(&self, id: i64, batch: &Batch, again: bool) -> Result<Value, String> {
         let mut walk = Walk::default();
         for source in &batch.sources {
-            walk.add(source);
+            match batch.contents {
+                true => walk.inside(source)?,
+                false => walk.add(source),
+            }
         }
         let top = Id::parse_hex(&batch.folder).map_err(|e| e.message)?;
         let live = |s: &Session| {
@@ -408,8 +527,12 @@ impl Daemon {
                 if self.is_locked() {
                     return Err(LOCKED.into());
                 }
-                let queued =
-                    coming.contains(&(f.source.display().to_string(), f.folder.hex(), f.print));
+                let queued = coming.contains(&(
+                    f.source.display().to_string(),
+                    f.folder.hex(),
+                    f.print.size,
+                    f.print.mtime_ns,
+                ));
                 if !queued && !f.was.is_some_and(|id| same(&s, id, &f)) {
                     p.files.push(f);
                 }
@@ -444,15 +567,13 @@ impl Daemon {
         walk.skipped.append(&mut p.skipped);
         Ok(
             json!({ "jobs": jobs, "folders": folders, "bytes": bytes, "unchanged": unchanged,
-                   "skipped": walk.skipped.iter().map(|(path, why)| {
-                       json!({ "path": path.display().to_string(), "reason": why })
-                   }).collect::<Vec<_>>() }),
+                   "skipped": left_out(&walk.skipped) }),
         )
     }
 
     /// The uploads that are on their way: source, folder and state of the
     /// file. The same request again does not queue them twice.
-    fn coming(&self) -> HashSet<(String, String, Fingerprint)> {
+    fn coming(&self) -> HashSet<Coming> {
         let mut going = RESUMABLE.to_vec();
         going.extend(["queued", "paused"]);
         let list = {
@@ -465,7 +586,15 @@ impl Daemon {
         };
         list.iter()
             .filter_map(|j| self.meta(j).ok())
-            .filter_map(|m| Some((m.source.clone(), m.folder.clone()?, m.fingerprint)))
+            .filter_map(|m| {
+                let print = m.fingerprint;
+                Some((
+                    m.source.clone(),
+                    m.folder.clone()?,
+                    print.size,
+                    print.mtime_ns,
+                ))
+            })
             .collect()
     }
 }

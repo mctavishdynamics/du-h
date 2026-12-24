@@ -7,6 +7,7 @@ pub use drive_archive::Id;
 pub mod access;
 pub mod account;
 mod batch;
+mod compare;
 pub mod daemon;
 mod held;
 pub mod hooks;

@@ -223,6 +223,16 @@ fn handle(daemon: &Arc<Daemon>, req: &Value, token: &str) -> Value {
                     Collision::parse(&req["collision"])?,
                 )
             }
+            "import" => daemon.import(
+                Path::new(text(req, "source")?),
+                text(req, "dest")?,
+                req["dryRun"] == true,
+            ),
+            "compare" => daemon.compare(
+                Path::new(text(req, "source")?),
+                text(req, "dest")?,
+                req["full"] == true,
+            ),
             "versions" => daemon.versions(text(req, "path")?),
             "restore-version" => daemon.restore_version(
                 text(req, "path")?,

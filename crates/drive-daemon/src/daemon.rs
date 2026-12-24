@@ -2342,7 +2342,7 @@ impl Daemon {
 
     fn check_source(meta: &Meta) -> Result<(), Stop> {
         match Fingerprint::of(Path::new(&meta.source)) {
-            Ok(f) if f == meta.fingerprint => Ok(()),
+            Ok(f) if meta.fingerprint.is_still(&f, Path::new(&meta.source)) => Ok(()),
             Ok(_) => Err(Self::changed("its size, times or identity differ")),
             Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => Err(Stop::Blocked(
                 format!("denied permission: {}: {e}", meta.source),

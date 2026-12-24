@@ -162,6 +162,31 @@ enum Command {
         #[arg(long)]
         wait: bool,
     },
+    /// Move in from another drive: bring what a local folder holds into a
+    /// vault folder, which is made when it is missing. The folder can be a
+    /// read-only mount. Only what is new or changed is sent, so that the same
+    /// command later brings the last changes. Nothing is deleted on any side.
+    Import {
+        folder: PathBuf,
+        /// The vault folder, such as /Old drive.
+        dest: String,
+        /// Say what it would do, and change nothing.
+        #[arg(long)]
+        dry_run: bool,
+        /// Wait until the jobs end, with the exit status of `drive wait`.
+        #[arg(long, conflicts_with = "dry_run")]
+        wait: bool,
+    },
+    /// Compare what a local folder holds with a vault folder. Exit status: 0
+    /// the same, 1 something differs, 2 the comparison could not be made.
+    Compare {
+        folder: PathBuf,
+        dest: String,
+        /// Read every local file too, and compare the content and not only
+        /// the size.
+        #[arg(long)]
+        full: bool,
+    },
     /// Queue the download of a vault file, or of everything in a vault
     /// folder, into a local folder.
     Download {
@@ -1315,6 +1340,39 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             Ok(ExitCode::SUCCESS)
         }
         Command::EmptyTrash { yes } => out("empty-trash", empty_trash(&paths, yes)?),
+        Command::Import {
+            folder,
+            dest,
+            dry_run,
+            wait,
+        } => {
+            let source = absolute(&folder)?;
+            let r = ipc::call(
+                &paths,
+                json!({"op": "import", "source": source, "dest": dest, "dryRun": dry_run}),
+            )?;
+            print("import", &r, cli.json);
+            match wait {
+                true => wait_all(&paths, &r, cli.json),
+                false => Ok(ExitCode::SUCCESS),
+            }
+        }
+        Command::Compare { folder, dest, full } => {
+            let made = absolute(&folder).and_then(|source| {
+                let req = json!({"op": "compare", "source": source, "dest": dest, "full": full});
+                ipc::call(&paths, req)
+            });
+            match made {
+                Ok(r) => {
+                    print("compare", &r, cli.json);
+                    Ok(ExitCode::from(u8::from(r["same"] != true)))
+                }
+                Err(e) => {
+                    refuse(&e, cli.json);
+                    Ok(ExitCode::from(2))
+                }
+            }
+        }
         Command::VersionLimit { rule, yes } => {
             out("version-limit", version_limit(&paths, rule, yes, cli.json)?)
         }
@@ -1452,17 +1510,22 @@ fn clean_lines(e: &str) -> String {
     e.lines().map(text::clean).collect::<Vec<_>>().join("\n")
 }
 
+/// Says why something was not done.
+fn refuse(why: &str, json_out: bool) {
+    if json_out {
+        println!("{}", json!({"ok": false, "error": why}));
+    } else {
+        eprintln!("drive: {}", clean_lines(&text::refusal(why)));
+    }
+}
+
 fn main() -> ExitCode {
     let cli = Cli::parse();
     let json_out = cli.json;
     match run(cli) {
         Ok(code) => code,
         Err(e) => {
-            if json_out {
-                println!("{}", json!({"ok": false, "error": e}));
-            } else {
-                eprintln!("drive: {}", clean_lines(&text::refusal(&e)));
-            }
+            refuse(&e, json_out);
             ExitCode::from(1)
         }
     }
