@@ -1,6 +1,6 @@
 // The preview panel and the version history of one file.
 
-import { createEffect, createResource, createSignal, For, on, onCleanup, Show } from "solid-js";
+import { createEffect, createMemo, createResource, createSignal, For, on, onCleanup, Show } from "solid-js";
 import type { Entry } from "../core/types";
 import type { CoreError } from "../core/client";
 import * as streams from "../core/streams";
@@ -19,9 +19,12 @@ function Player(p: { entry: Entry }) {
   const [original, setOriginal] = createSignal(false);
   const [playing, setPlaying] = createSignal<{ copy: boolean; has: boolean; plan: streams.Plan }>();
   let release = () => {};
+  // The list gives a new entry for the same file whenever the vault changed.
+  // Only another version starts the player again.
+  const version = createMemo(() => p.entry.version);
   createEffect(
     on(
-      () => [p.entry.version, original()] as const,
+      [version, original],
       async ([version, whole]) => {
         setSrc("");
         release();
@@ -85,7 +88,8 @@ export function Panel(p: {
   const [again, setAgain] = createSignal(0);
   const [playing, setPlaying] = createSignal(false);
   const [verifying, setVerifying] = createSignal(false);
-  createEffect(on(() => p.entry?.version, () => (setPlaying(false), setState(""))));
+  const shown = createMemo(() => p.entry?.version);
+  createEffect(on(shown, () => (setPlaying(false), setState(""))));
   createEffect(() => p.entry && wantFacts([p.entry]));
   // Another device makes the preview, and nothing tells when it is there.
   createEffect(() => {

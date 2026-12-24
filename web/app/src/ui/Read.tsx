@@ -1,7 +1,7 @@
 // What a file says: the beginning of a text, and the pages of a PDF. Both
 // come from verified parts, and nothing in them runs.
 
-import { createEffect, createSignal, For, on, onCleanup, onMount, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, on, onCleanup, onMount, Show } from "solid-js";
 import type { Entry } from "../core/types";
 import type { Pdf } from "./pdf";
 import { core } from "./store";
@@ -16,7 +16,8 @@ const FIRST = 1 << 20;
 export function TextView(p: { entry: Entry }) {
   const [text, setText] = createSignal<string>();
   const [note, setNote] = createSignal("");
-  createEffect(on(() => p.entry.version, async (version) => {
+  const shown = createMemo(() => p.entry.version);
+  createEffect(on(shown, async (version) => {
     let over = false;
     onCleanup(() => (over = true));
     setText();
@@ -80,7 +81,8 @@ export function PdfView(p: { entry: Entry }) {
   const [pdf, setPdf] = createSignal<Pdf>();
   const [note, setNote] = createSignal("Opening…");
   const [at, setAt] = createSignal(1);
-  createEffect(on(() => p.entry.version, async (version) => {
+  const shown = createMemo(() => p.entry.version);
+  createEffect(on(shown, async (version) => {
     let over = false;
     onCleanup(() => {
       over = true;

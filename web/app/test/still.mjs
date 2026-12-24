@@ -3,7 +3,9 @@
 //
 //   node test/still.mjs <page url> <work folder>
 
-import { choose, drop, go, make, newVault, press, relay, row, see, shot, step, steps, until, url } from "./lib.mjs";
+import { execFileSync } from "node:child_process";
+import { join } from "node:path";
+import { choose, drop, files, go, home, make, newVault, pdf, pick, press, relay, row, see, shot, step, steps, until, url } from "./lib.mjs";
 
 const rules = relay(Number(new URL(url).port), process.env.SERVICE);
 const MARK = "WEB-PLAINTEXT";
@@ -80,4 +82,30 @@ await steps("still", {}, async (p) => {
   await p.mouse.move(5, 5);
   await until("its group", async () => (await line("t-10.txt")).group === "Finished");
   step("a transfer that ended stayed under the pointer, and went to the finished ones after it");
+
+  // The vault changes while a video, a text and a PDF are open: none of them
+  // starts again.
+  execFileSync("/usr/bin/ffmpeg", ["-loglevel", "error", "-y", "-f", "lavfi", "-i", "testsrc=size=160x90:rate=10", "-t", "20", "-c:v", "libvpx", join(files, "film.webm")]);
+  make("leaf.pdf", pdf([`${MARK} page one`, `${MARK} page two`]));
+  await home(p);
+  await choose(p, ["film.webm", "leaf.pdf"]);
+  let n = 0;
+  const open = async (name, what, start) => {
+    // The second click opens the preview the first time.
+    await pick(p, name, n ? undefined : { count: 2 });
+    if (start) await press(p, start);
+    await p.waitForSelector(`.panel ${what}`);
+    await p.$eval(`.panel ${what}`, (e) => (e.same = true));
+    const other = `later-${++n}.txt`;
+    make(other, `${MARK} ${other}`);
+    await choose(p, [other]);
+    await row(p, other);
+    await until("the end of its upload", () => p.evaluate(() => !document.querySelector(".tray")));
+    if (!(await p.evaluate((w) => document.querySelector(`.panel ${w}`)?.same === true, what))) throw new Error(`${name} started again when ${other} came`);
+  };
+  await open("film.webm", "video", "Play");
+  await press(p, "Stop");
+  await open("m-12.txt", "pre");
+  await open("leaf.pdf", "canvas");
+  step("a video, a text and a PDF stayed open while the vault changed");
 });
