@@ -2429,8 +2429,9 @@
   "area": "ops"
  },
  "F9-34": {
-  "is": "open",
-  "why": "first run on GitHub, of 27b4114: conformance and images (deploy/backup/test.sh) fail",
+  "is": "fixed",
+  "proof": "GitHub run 51639310623 of b5409c9 is green in all jobs (lint, conformance, images). Run 51630944679 of a branch with one damaged byte in a fixture is red: the_frozen_fixtures_are_unchanged names the file, and reader_conformance fails. That branch is deleted.",
+  "commit": "b5409c9",
   "area": "ops"
  },
  "F9-35": {
