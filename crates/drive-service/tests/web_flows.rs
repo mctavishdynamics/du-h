@@ -83,16 +83,17 @@ fn run_with(script: &str, relayed: bool, limits: &str, mut help: impl FnMut(&mut
         .spawn()
         .unwrap();
     let asked = w.dir.path().join("asked");
-    let status = loop {
+    // Each step of a script has its own end; this is one for all of them.
+    let status = until_within(Duration::from_secs(1200), script, || {
         if let Some(status) = child.try_wait().unwrap() {
-            break status;
+            return Ok(status);
         }
         if let Ok(what) = std::fs::read_to_string(&asked) {
             help(&mut w, &what);
             std::fs::remove_file(&asked).unwrap();
         }
-        std::thread::sleep(Duration::from_millis(100));
-    };
+        Err("it still runs")
+    });
     assert!(status.success(), "{script} failed, see above");
     assert!(
         !contains(&every_stored_byte(&w.target), b"WEB-PLAINTEXT"),
