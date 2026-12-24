@@ -85,6 +85,18 @@ pub trait Store: Send + Sync {
         Ok(Reservation::local())
     }
 
+    /// Reserves the revision that an owner device puts on `predecessor`
+    /// instead of everything after it, up to the end `abandoned`.
+    fn reserve_instead(
+        &self,
+        vault: Id,
+        predecessor: (u64, Digest),
+        abandoned: (u64, Digest),
+    ) -> Result<Reservation> {
+        let _ = abandoned;
+        self.reserve(vault, predecessor.0, predecessor.1, &[])
+    }
+
     /// Publishes a revision that was signed for `reservation`, and returns
     /// when the store holds it.
     fn publish(&self, vault: Id, reservation: &Reservation, revision: &[u8]) -> Result<()> {

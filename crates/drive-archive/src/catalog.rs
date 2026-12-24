@@ -204,7 +204,8 @@ pub fn open_body(rev: &OpenedRevision, keys: &mut CatalogKeys) -> Result<Revisio
         };
         ArchiveError::new(kind, e.message).context(format!("revision {} body", r.number))
     };
-    let plain = crypto::open(&r.body, &[key], crate::encoding::MAX_RECORD_BYTES).map_err(invalid)?;
+    let plain =
+        crypto::open(&r.body, &[key], crate::encoding::MAX_RECORD_BYTES).map_err(invalid)?;
     RevisionBody::decode(&plain).map_err(invalid)
 }
 

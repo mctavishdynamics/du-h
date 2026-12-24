@@ -94,7 +94,8 @@ pub fn open_session(c: &Connection, state: DeviceState, clock: Clock) -> Result<
         remote: c.device_remote(state.device(), &*state_seed(&state)?),
         vault: state.vault(),
     };
-    let mut s = Session::open(Arc::new(store), state, clock)?;
+    let source = drive_client::Store::source(&store)?;
+    let mut s = Session::open_on(Arc::new(store), source, state, clock, None)?;
     s.segment_bytes = SEGMENT_BYTES;
     Ok(s)
 }
@@ -388,8 +389,8 @@ pub fn dispatch(
     let answer = match op {
         "refresh" => {
             let before = s.head().0;
-            s.reload()?;
-            json!({ "head": s.head().0, "changed": s.head().0 != before })
+            s.refresh()?;
+            json!({ "head": s.head().0, "changed": s.head().0 != before, "warning": s.warning() })
         }
         // The refresh without waiting in this module: the page asks for the
         // head itself, and runs `refresh` only when it is another one.
@@ -418,7 +419,7 @@ pub fn dispatch(
         // that, such as the keys of a new access epoch. Only this device can
         // read or make it.
         "sealHead" => {
-            *output = head_mark(s);
+            *output = head_mark(&s.state)?;
             json!({ "head": s.head().0 })
         }
         // Small texts that the page keeps beside the device, such as which
@@ -437,7 +438,7 @@ pub fn dispatch(
         "openNotes" => {
             let open = |v: &Value| -> Option<Value> {
                 let sealed = B64.decode(v.as_str()?).ok()?;
-                let plain = crypto::open(&sealed, &[&s.keys.catalog], NOTE_LIMIT).ok()?;
+                let plain = s.open_with_catalog(&sealed, NOTE_LIMIT).ok()?;
                 serde_json::from_slice(&plain).ok()
             };
             let notes: Vec<Option<Value>> = req["sealed"]
@@ -923,6 +924,14 @@ pub fn dispatch(
             json!({ "state": drive_remote::owner_status(s, &svc.remote, request)? })
         }
         "sendKeys" => json!({ "sent": s.send_keys()? }),
+        // New keys for the change that comes next: revokeDevice or
+        // recoveryKeyFinish. The page keeps the answer of sealHead before it
+        // starts that change, so that a lost answer loses no keys.
+        "prepareKeys" => {
+            s.reload()?;
+            s.prepare_keys()?;
+            json!({ "prepared": true })
+        }
         "revokeDevice" => {
             let n = s.revoke_device(Id::parse_hex(text(req, "device")?)?)?;
             json!({ "revoked": n })
@@ -965,11 +974,13 @@ fn mark_code(state: &DeviceState, text: &str) -> Result<String> {
         .to_string())
 }
 
-fn head_mark(s: &Session) -> Vec<u8> {
-    let text = Zeroizing::new(serde_json::to_string(&s.state).expect("state serializes"));
-    let code = mark_code(&s.state, &text).expect("an open device has a seed");
+/// The state of this device for itself, sealed without the passphrase.
+pub fn head_mark(state: &DeviceState) -> Result<Vec<u8>> {
+    let text = Zeroizing::new(serde_json::to_string(state).expect("state serializes"));
+    let code = mark_code(state, &text)?;
     let mark = Zeroizing::new(json!({ "v": 2, "state": *text, "code": code }).to_string());
-    crypto::seal(mark.as_bytes(), &[&s.keys.device_unwrap.recipient()])
+    let to = state.keys()?.device_unwrap.recipient();
+    Ok(crypto::seal(mark.as_bytes(), &[&to]))
 }
 
 /// Raises a state to a mark that `sealHead` made. The mark of an older page
@@ -993,7 +1004,10 @@ pub fn apply_head_mark(state: &mut DeviceState, sealed: &[u8]) -> Result<()> {
         if marked.vault_id != state.vault_id || marked.device_id != state.device_id {
             return Err(ArchiveError::auth("the head mark is of another vault"));
         }
-        if marked.last_head_number >= state.last_head_number {
+        // A history that an owner resolved can go on from an earlier number.
+        if marked.last_head_number >= state.last_head_number
+            || marked.continuations.len() > state.continuations.len()
+        {
             *state = marked;
         }
         return Ok(());

@@ -55,6 +55,8 @@ pub struct Archive {
     pub revisions: HashMap<Digest, OpenedRevision>,
     pub manifests: HashMap<Digest, OpenedManifest>,
     pub envelopes: Vec<KeyEnvelopeRecord>,
+    /// The key that signed each record of `envelopes`, in the same order.
+    pub envelope_signers: Vec<[u8; 32]>,
     pub checkpoints: Vec<OpenedCheckpoint>,
     pub snapshots: Vec<model::OpenedSnapshot>,
     /// Records of kinds that recovery does not need: snapshots, inventories
@@ -270,6 +272,7 @@ impl Archive {
             revisions: HashMap::new(),
             manifests: HashMap::new(),
             envelopes: Vec::new(),
+            envelope_signers: Vec::new(),
             checkpoints: Vec::new(),
             snapshots: Vec::new(),
             ignored: BTreeMap::new(),
@@ -416,11 +419,12 @@ impl Archive {
                 self.manifests.insert(m.digest, m);
             }
             RecordType::Envelope => {
-                let (env, _key) = KeyEnvelopeRecord::open(bytes)?;
+                let (env, key) = KeyEnvelopeRecord::open(bytes)?;
                 if env.vault_id != vault {
                     return Err(ArchiveError::invalid("envelope names another vault"));
                 }
                 self.envelopes.push(env);
+                self.envelope_signers.push(key);
             }
             RecordType::Checkpoint => {
                 let c = model::Checkpoint::open(bytes)?;

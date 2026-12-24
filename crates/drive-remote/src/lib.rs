@@ -1083,7 +1083,7 @@ pub fn owner_status(s: &mut Session, remote: &RemoteStore, request: Id) -> Resul
 }
 
 /// Hands an approval to the service. When the request ended before it
-/// arrived, the new device can never join with the grant, so the grant is
+/// arrived, the new device can never join with the grant, so that grant is
 /// revoked again.
 pub fn deliver_approval(
     s: &mut Session,
@@ -1109,9 +1109,17 @@ pub fn deliver_approval(
             return Ok(())
         }
         Ok(i) if i.state != "pending" => closed(&i.state),
-        _ => refused,
+        Ok(_) => refused,
+        // The device may have joined, so its access stays until this is known.
+        Err(e) => {
+            return Err(ArchiveError::access(format!(
+                "the service did not say whether it took the approval ({}); if the new device does not join, remove it under Devices and start again",
+                e.message
+            )))
+        }
     };
-    s.revoke_device(asked.device_id).map_err(|e| {
+    // Only what this approval gave: the device can hold access from before.
+    s.revoke_grant(approval.grant_id).map_err(|e| {
         ArchiveError::invalid(format!(
             "{}; the device also could not be removed again ({}), remove it under Devices",
             error.message, e.message

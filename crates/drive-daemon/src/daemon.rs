@@ -124,7 +124,7 @@ pub struct Daemon {
     /// Failed attempts to cancel sessions at the service, and the next one.
     fence_at: Mutex<(u32, Instant)>,
     journal: Mutex<Journal>,
-    pub(crate) keys: Mutex<Option<Unlocked>>,
+    pub(crate) keys: Arc<Mutex<Option<Unlocked>>>,
     /// See `held` for how these change.
     pub(crate) session: Mutex<Option<Arc<Session>>>,
     pub(crate) era: Mutex<Era>,
@@ -239,7 +239,7 @@ impl Daemon {
             sign_in: Mutex::default(),
             paths,
             journal: Mutex::new(journal),
-            keys: Mutex::new(None),
+            keys: Arc::default(),
             session: Mutex::new(None),
             wake: (Mutex::new(false), Condvar::new()),
             segment_bytes,
@@ -1088,7 +1088,8 @@ impl Daemon {
     /// What the owner has to decide on a history that forks or lost its end.
     pub fn history(&self) -> Result<Value, String> {
         let (store, state) = self.unread()?;
-        drive_client::resolve::overview(&store, &state).map_err(|e| e.message)
+        drive_client::resolve::overview(&store, &state, drive_client::system_clock)
+            .map_err(|e| e.message)
     }
 
     /// Signs the decision of the owner, with the words that confirm it.
@@ -1098,7 +1099,10 @@ impl Daemon {
         let lost = Head::of(lost).map_err(|e| e.message)?;
         let clock = drive_client::system_clock;
         let s = self
-            .settled(|store, state| resolve_history(store, state, clock, keep, lost, typed))
+            .settled(|store, state| {
+                let save = Some(self.save_state());
+                resolve_history(store, state, clock, keep, lost, typed, save)
+            })
             .map_err(|e| e.message)?;
         Ok(json!({ "head": s.head().0 }))
     }

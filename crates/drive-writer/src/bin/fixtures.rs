@@ -1642,11 +1642,17 @@ fn authority_cases(l: &mut Later) -> Result<()> {
             past(r);
             r.continuation = abandon(end);
         })?;
-        restore(l, name, 23, &[], if helper {
-            "A removed owner device adds another one on the revision before its removal, and that one abandons the removal: it counts no more than the removed device."
-        } else {
-            "A removed owner device signs a continuation on the revision before its removal that abandons it. It abandons nothing, and the fork stays."
-        });
+        restore(
+            l,
+            name,
+            23,
+            &[],
+            if helper {
+                "A removed owner device adds another one on the revision before its removal, and that one abandons the removal: it counts no more than the removed device."
+            } else {
+                "A removed owner device signs a continuation on the revision before its removal that abandons it. It abandons nothing, and the fork stays."
+            },
+        );
     }
     let name = "continuation-by-new-owner";
     if l.lacks(name) {

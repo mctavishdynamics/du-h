@@ -22,7 +22,7 @@ use crate::epochs::{self, DeviceKeys};
 use crate::session::keyring;
 use crate::state::{DeviceState, RecoveryStatus};
 use crate::store::Store;
-use crate::{Clock, Result, Session, SYSTEM_FOLDER_NAME};
+use crate::{resolve, Clock, Result, Session, SYSTEM_FOLDER_NAME};
 
 /// The lifetime of a pairing request.
 pub const REQUEST_LIFETIME_MINUTES: u64 = 10;
@@ -224,10 +224,19 @@ impl Session {
         if device == self.state.device() {
             return Err(ArchiveError::invalid("a device does not revoke itself"));
         }
+        self.revoke(|g| g.device_id == device)
+    }
+
+    /// Revokes one grant, and leaves the others of its device.
+    pub fn revoke_grant(&mut self, grant: Id) -> Result<usize> {
+        self.revoke(|g| g.grant_id == grant)
+    }
+
+    fn revoke(&mut self, which: impl Fn(&Grant) -> bool) -> Result<usize> {
         let mut attempt = 0;
         let mut count = 0;
         loop {
-            let (changes, owned) = self.revocations(device);
+            let (changes, owned) = self.revocations(&which);
             if changes.is_empty() {
                 // An earlier attempt arrived after all, or another owner
                 // device was first.
@@ -237,16 +246,15 @@ impl Session {
                 return Err(ArchiveError::missing("the device holds no current grant"));
             }
             count = changes.len();
-            let successor = owned.then(SigningKey::generate);
             let recovery = self.recovery.clone();
-            match self.start_epoch(changes, &recovery, successor, None) {
+            match self.start_epoch(changes, &recovery, owned) {
                 Ok(_) => return Ok(count),
                 Err(e) => {
                     attempt += 1;
                     if attempt > 3 || self.reload().is_err() {
                         return Err(e);
                     }
-                    let done = self.revocations(device).0.is_empty();
+                    let done = self.revocations(&which).0.is_empty();
                     if !done && !e.message.contains("staleHead") {
                         return Err(e);
                     }
@@ -255,9 +263,9 @@ impl Session {
         }
     }
 
-    /// The revocations of the current grants of a device, and whether it is
+    /// The revocations of these current grants, and whether one of them is of
     /// an owner device.
-    pub(crate) fn revocations(&self, device: Id) -> (Vec<AuthorityChange>, bool) {
+    fn revocations(&self, which: impl Fn(&Grant) -> bool) -> (Vec<AuthorityChange>, bool) {
         let mut changes = Vec::new();
         let mut owned = false;
         for g in self
@@ -266,7 +274,7 @@ impl Session {
             .iter()
             .flat_map(|h| h.state.grants.values())
         {
-            if g.grant.device_id == device && g.revoked_at.is_none() {
+            if which(&g.grant) && g.revoked_at.is_none() {
                 owned |= g.grant.capabilities & caps::MANAGE != 0;
                 changes.push(AuthorityChange::Revocation {
                     vault_id: self.state.vault(),
@@ -386,6 +394,10 @@ pub fn complete_pairing(
         scope_access: first.scope_access,
         catalog_key: first.catalog_key,
         earlier_epochs: Vec::new(),
+        set_aside: Vec::new(),
+        other_owner_seeds: Vec::new(),
+        next_keys: None,
+        grants: Some(resolve::known_grants(&head.state)),
         recovery_change: None,
         continuations: Vec::new(),
         last_head_number: head.number,
@@ -395,7 +407,7 @@ pub fn complete_pairing(
         probe_node: None,
     };
     for k in proven {
-        state.add_epoch(k);
+        state.set_aside(k);
     }
     // The keys can have changed again after the approval; the service holds
     // an envelope for this grant then. Without it the grant is not current.

@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use drive_archive::{ArchiveError, ErrorKind};
+use drive_client::session::SaveState;
 use drive_client::state::DeviceState;
 use drive_client::Session;
 use drive_remote::http::{Http, Native};
@@ -169,10 +170,10 @@ impl Daemon {
             return read;
         }
         match &read {
-            Ok(_) => {
+            Ok(s) => {
                 self.away.store(false, Ordering::SeqCst);
                 *self.refused.lock().expect("refused") = None;
-                *self.warning.lock().expect("warning") = None;
+                *self.warning.lock().expect("warning") = s.warning();
             }
             Err(e) => {
                 self.away
@@ -212,7 +213,19 @@ impl Daemon {
         let clock = drive_client::system_clock;
         let mut s = Session::open_on(store, source, state, clock, before.as_deref())?;
         s.segment_bytes = self.segment_bytes;
+        s.save = Some(self.save_state());
         Ok(s)
+    }
+
+    /// Saves the device state in the middle of a change: new keys of the
+    /// vault are on the disk before the revision that needs them.
+    pub(crate) fn save_state(&self) -> SaveState {
+        let (keys, path) = (self.keys.clone(), self.paths.keystore());
+        Arc::new(move |state| {
+            let mut keys = keys.lock().expect("keys");
+            let k = keys.as_mut().ok_or(LOCKED).map_err(ArchiveError::invalid)?;
+            k.keep_device(&path, state).map_err(ArchiveError::invalid)
+        })
     }
 
     /// Makes a session the present one and saves its head, unless the device

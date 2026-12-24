@@ -31,7 +31,8 @@ impl GrantState {
             && (self.grant.expiry_time == 0 || time <= self.grant.expiry_time)
     }
 
-    fn owns(&self, device: Id, key: &[u8; 32]) -> bool {
+    /// Whether the grant gives manage to this device and key.
+    pub fn owns(&self, device: Id, key: &[u8; 32]) -> bool {
         self.grant.capabilities & caps::MANAGE != 0
             && self.grant.device_id == device
             && &self.grant.device_signing_key == key
@@ -242,6 +243,9 @@ pub struct History {
     /// The branch that the caller named does not select exactly one of the
     /// remaining heads. Nothing is selected then.
     pub branch_unknown: bool,
+    /// Revisions whose continuation abandons nothing, because the branch
+    /// that it names removed the signer.
+    pub uncounted: Vec<Digest>,
 }
 
 /// The fewest hex digits that name a branch.
@@ -250,6 +254,16 @@ pub const MIN_BRANCH_DIGITS: usize = 8;
 impl History {
     pub fn head(&self) -> Option<&TreeNode> {
         self.chain.last().map(|&i| &self.nodes[i])
+    }
+
+    /// The same history with the chain that ends with this revision, on
+    /// whatever branch it is. The chain is empty when the tree lacks it.
+    pub fn ending_at(mut self, digest: &Digest) -> Self {
+        let end = (1..self.nodes.len()).find(|&i| self.nodes[i].digest == *digest);
+        self.chain = end.map(|i| path(&self.nodes, i)).unwrap_or_default();
+        self.unresolved_fork = false;
+        self.branch_unknown = false;
+        self
     }
 
     /// Whether a continuation that `device` signs on the head of this chain
@@ -380,6 +394,7 @@ pub fn verify(
         .collect();
     // Verification already refused continuations of signers without manage.
     let mut abandoned_digests = Vec::new();
+    let mut uncounted = Vec::new();
     for node in nodes.iter().skip(1) {
         let Some(rev) = revisions.get(&node.digest) else {
             continue;
@@ -391,13 +406,14 @@ pub fn verify(
         let named = leaves
             .iter()
             .find(|&&l| (nodes[l].number, nodes[l].digest) == end);
-        if named.is_some_and(|&l| {
-            let before = node.parent.unwrap_or(0);
-            let device = (rev.revision.signer_device, rev.signer_key);
-            let at = (node.number, rev.revision.created_at);
-            stands(&nodes, revisions, before, l, device, at)
-        }) {
+        let Some(&named) = named else { continue };
+        let before = node.parent.unwrap_or(0);
+        let device = (rev.revision.signer_device, rev.signer_key);
+        let at = (node.number, rev.revision.created_at);
+        if stands(&nodes, revisions, before, named, device, at) {
             abandoned_digests.push(end);
+        } else {
+            uncounted.push(node.digest);
         }
     }
     let mut branches: Vec<Branch> = leaves
@@ -463,6 +479,7 @@ pub fn verify(
         rejected,
         highest_found,
         branch_unknown,
+        uncounted,
     }
 }
 

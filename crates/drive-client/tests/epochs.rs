@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use common::*;
 use drive_archive::model::{caps, AuthorityChange, Grant, SignedAuthority};
-use drive_archive::Id;
+use drive_archive::{ArchiveError, Id};
 use drive_client::pairing::{complete_pairing, PairingKeys, PAIRABLE};
 use drive_client::recovery::{open_clean, read_version};
 use drive_client::*;
@@ -119,7 +119,12 @@ fn a_state_of_an_older_client_opens_as_one_epoch() {
     file(&mut a, root, "a.txt", b"a");
     let mut json = serde_json::to_value(&a.state).unwrap();
     let map = json.as_object_mut().unwrap();
-    for new in ["earlier_epochs", "recovery_change", "continuations"] {
+    for new in [
+        "earlier_epochs",
+        "recovery_change",
+        "continuations",
+        "grants",
+    ] {
         map.remove(new);
     }
     assert_eq!(map.len(), 21, "the fields of the first version");
@@ -278,4 +283,91 @@ fn keys_that_change_during_a_pairing_still_arrive() {
     assert_eq!(complete(&store).unwrap().access_epoch, 2);
     let e = complete(&store.copy()).err().unwrap();
     assert!(e.message.contains("not approved by an owner device"), "{e}");
+}
+
+/// Takes every revision and answers nothing, and loses the envelopes.
+#[derive(Clone)]
+struct Drops(Shared);
+
+impl Store for Drops {
+    fn put(&self, key: &str, bytes: &[u8]) -> Result<()> {
+        self.0.put(key, bytes)
+    }
+    fn begin_version<'a>(&'a self, v: Id, b: &[u64]) -> Result<Box<dyn VersionUpload + 'a>> {
+        self.0.begin_version(v, b)
+    }
+    fn publish(&self, vault: Id, r: &Reservation, revision: &[u8]) -> Result<()> {
+        self.0.publish(vault, r, revision)?;
+        Err(ArchiveError::access("the service is unreachable"))
+    }
+    fn put_envelopes(&self, _: Id, _: &[GrantEnvelope]) -> Result<()> {
+        Ok(())
+    }
+    fn envelopes(&self, _: Id) -> Result<Vec<GrantEnvelope>> {
+        Ok(Vec::new())
+    }
+    fn source(&self) -> Result<Box<dyn drive_archive::source::Source>> {
+        self.0.source()
+    }
+    fn kind(&self) -> &str {
+        "memory"
+    }
+    fn location(&self) -> String {
+        "memory".into()
+    }
+}
+
+#[test]
+fn a_lost_answer_does_not_lose_the_new_keys() {
+    let (store, mut a, _) = vault();
+    let gone = PairingKeys::generate();
+    pair(&store, &mut a, &gone, caps::ALL);
+    let on = |state: &state::DeviceState| {
+        Session::open(Arc::new(Drops(store.clone())), state.clone(), clock).unwrap()
+    };
+    // A state that cannot be saved changes nothing.
+    let mut s = on(&a.state);
+    s.save = Some(Arc::new(|_| Err(ArchiveError::access("the disk is full"))));
+    let records = store.records();
+    let e = s.revoke_device(gone.device_id).unwrap_err();
+    assert!(e.message.contains("nothing was changed"), "{e}");
+    assert_eq!(store.records(), records);
+
+    // The program ends right after the revision left: only the saved state
+    // is there, and nobody else has the keys.
+    let saved = Arc::new(std::sync::Mutex::new(None));
+    let to = saved.clone();
+    let mut s = on(&a.state);
+    s.save = Some(Arc::new(move |state| {
+        *to.lock().unwrap() = Some(state.clone());
+        Ok(())
+    }));
+    let _ = s.revoke_device(gone.device_id);
+    let state = saved.lock().unwrap().clone().expect("saved before");
+    // A caller that prepares the keys saves them the same way.
+    assert!(store.records() > records);
+    let mut again = on(&state);
+    assert!(again.keys.owner.is_some());
+    assert_eq!(again.owner_devices(), [a.state.device()]);
+    let kept = PairingKeys::generate();
+    let kept_state = pair(
+        &store,
+        &mut open(&store, again.state.clone()),
+        &kept,
+        PAIRABLE,
+    );
+    again.reload().unwrap();
+    again.prepare_keys().unwrap();
+    let state = again.state.clone();
+    let _ = again.revoke_device(kept.device_id);
+    let again = on(&state);
+    assert!(!again
+        .history
+        .head()
+        .unwrap()
+        .state
+        .grants
+        .values()
+        .any(|g| { g.grant.device_id == kept.device_id && g.revoked_at.is_none() }));
+    drop(kept_state);
 }

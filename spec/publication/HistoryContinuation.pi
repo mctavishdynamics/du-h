@@ -47,7 +47,7 @@ export anchor HistoryContinuation:
             security warning which device signed which revision.
         - An owner device offers a repair: a continuation on the last good
             revision that abandons everything after it. The device that signed
-            the revision is removed in the next revision, with new keys, unless
+            the revision is removed in the same revision, with new keys, unless
             it is the owner device itself.
         - The service accepts a continuation of an owner device on an earlier
             revision when it abandons the head that the service has. It keeps
@@ -66,9 +66,11 @@ export anchor HistoryContinuation:
     undoneRemovals:
         - A choice that gives up the removal of a device names that device before
             the owner confirms.
-        - The same step removes it again, in the revision after the
-            continuation. When that fails, the owner reads that the device still
-            has access.
+        - The continuation itself removes it again and starts a new access
+            epoch, so that there is no moment in which the device has access.
+        - Two branches can use the same epoch number for different keys. A device
+            decides by the signed revisions of the kept branch which of its keys
+            are the present ones, and keeps the others.
     rules:
         - Only an owner device signs a continuation, and only after the owner
             confirms a text that names the revisions that will be abandoned,
