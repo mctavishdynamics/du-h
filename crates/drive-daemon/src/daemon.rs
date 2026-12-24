@@ -2205,6 +2205,7 @@ impl Daemon {
             "restore": self.restore_state(),
             // The vault as a folder, and what was written there and waits.
             "mount": self.mount_state(),
+            "syncs": self.sync_states(false).unwrap_or_default(),
             "limits": self.line.limits(),
             "mostWorkers": MAX_WORKERS,
             // Not while a call asks the service about it.
@@ -2875,7 +2876,7 @@ impl Daemon {
             }
             return self.finish_upload(job, rev, meta, &job.manifest_digest.expect("checked"));
         }
-        destination(&s, meta)?;
+        placed(&s, meta)?;
         drop(s);
         let segments = self
             .journal
@@ -3007,7 +3008,7 @@ impl Daemon {
     ) -> Result<u64, Stop> {
         let mut attempt = 0;
         loop {
-            let (parent, existing) = destination(s, meta)?;
+            let (parent, existing) = placed(s, meta)?;
             let beside = existing.zip(meta.started).and_then(|(id, started)| {
                 let have = drive_client::view::siblings(s, parent);
                 s.conflict_name(id, started, &have.into_iter().map(|x| x.0).collect())
@@ -3575,6 +3576,14 @@ fn go_on_erasing(paths: &Paths, journal: &mut Journal) -> Result<(), String> {
         erase_files(paths)?;
     }
     Ok(())
+}
+
+/// Where an upload goes. One of a synchronized folder is about an exact state.
+fn placed(s: &Session, meta: &Meta) -> Result<(Id, Option<Id>), Stop> {
+    match meta.origin.as_ref().and_then(|o| o.exact.as_ref()) {
+        Some(exact) => exact.place(s, meta).map_err(Stop::Failed),
+        None => destination(s, meta),
+    }
 }
 
 /// The folder that receives an upload and the file with its name there. The

@@ -34,7 +34,6 @@ export anchor Drive:
         grows from one server to several storage targets without reorganizing a
         tree. v1 serves one owner with several personal devices in a @{Vault}.
     excludes:
-        - Automatic two-way synchronization.
         - Global deduplication.
         - Public upload portals and anonymous links.
         - Custom transport such as UDP, QUIC tuning or channel bonding.

@@ -1,3 +1,4 @@
+from ../desktop/FolderSync import FolderSync
 from ../desktop/KeptVaults import KeptVaults
 from ../desktop/VaultMount import VaultMount
 from ../deployment/DeploymentProfiles import DeploymentProfiles
@@ -42,7 +43,9 @@ export anchor SettingsView extends Surface:
             Only on the desktop: the folder of the @{VaultMount}, with a button
             that chooses an empty folder, or that opens and ends the present one,
             the reason when it is not there, and how many files that were saved
-            in it are not in the vault yet.
+            in it are not in the vault yet. Below it each @{FolderSync} with its
+            state and the ways to pause, end and rejoin it, a dialog that adds
+            one, and its question about deletions with both answers.
         caches: One button that clears the cached previews, with their size.
         independentAccess: The read path and checks of @{DeploymentProfiles}.
         decision:

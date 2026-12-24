@@ -15,6 +15,9 @@ pub enum On {
     /// Goes on top of the file with this name. When another device changed
     /// that one after this revision, both stay.
     Top { started: u64 },
+    /// Makes a new file, or the next version of this file with this version.
+    /// With anything else there, the transfer fails and publishes nothing.
+    Exactly(Option<(Id, Id)>),
 }
 
 /// One file on its way into the vault. The same tag is the same request, and

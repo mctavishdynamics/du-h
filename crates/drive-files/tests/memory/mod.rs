@@ -20,9 +20,20 @@ use drive_files::{Carried, On, Upload, Vault};
 
 pub use store::Shared;
 
+type Print = Option<(u64, u64, i64, i64)>;
+
+/// The daemon compares the same before it publishes.
+fn print(u: &Upload) -> Print {
+    use std::os::unix::fs::MetadataExt;
+    let m = std::fs::metadata(&u.source).ok()?;
+    Some((m.ino(), m.len(), m.mtime(), m.mtime_nsec()))
+}
+
 pub struct Memory {
     pub session: Mutex<Session>,
     pub jobs: Mutex<BTreeMap<String, (Upload, Carried)>>,
+    /// What each source was when it was queued.
+    prints: Mutex<BTreeMap<String, Print>>,
     /// Transfers stay on their way until `let_go`.
     pub hold: AtomicBool,
     /// Transfers are being published: nobody cancels them.
@@ -36,6 +47,7 @@ impl Memory {
         Arc::new(Self {
             session: Mutex::new(session),
             jobs: Mutex::default(),
+            prints: Mutex::default(),
             hold: AtomicBool::new(false),
             publishing: AtomicBool::new(false),
             offline: AtomicBool::new(false),
@@ -65,7 +77,10 @@ impl Memory {
 
     fn publish(s: &mut Session, u: &Upload, staged: &StagedVersion) -> Result<()> {
         view::commit_all(s, std::slice::from_ref(staged), |s| {
-            let On::Top { started } = u.on;
+            let started = match u.on {
+                On::Top { started } => started,
+                On::Exactly(over) => return exactly(s, u, staged, over),
+            };
             let there = s.child(u.folder, &u.name);
             let have = view::siblings(s, u.folder).into_iter().map(|x| x.0);
             let beside = there.and_then(|id| s.conflict_name(id, started, &have.collect()));
@@ -86,6 +101,9 @@ impl Memory {
     }
 
     fn run(&self, u: &Upload) -> Carried {
+        if print(u) != self.prints.lock().unwrap()[&u.tag] {
+            return Carried::Waiting("source changed".into());
+        }
         let data = Self::contents(u);
         assert_eq!(data.len() as u64, u.size);
         let mut s = self.session.lock().unwrap();
@@ -93,6 +111,7 @@ impl Memory {
         let staged = s.stage_bytes(&data, 5, &u.name).unwrap();
         match Self::publish(&mut s, u, &staged) {
             Ok(()) => Carried::Done(staged.version_id),
+            Err(e) if matches!(u.on, On::Exactly(_)) => Carried::Failed(e.message),
             Err(e) => Carried::Waiting(e.message),
         }
     }
@@ -164,6 +183,8 @@ impl Vault for Memory {
         if self.jobs.lock().unwrap().contains_key(&u.tag) {
             return Ok(());
         }
+        let now = print(u);
+        self.prints.lock().unwrap().insert(u.tag.clone(), now);
         let state = match self.hold.load(Ordering::SeqCst) || !self.online() {
             true => Carried::Moving,
             false => self.run(u),
@@ -188,6 +209,36 @@ impl Vault for Memory {
             None => Ok(()),
         }
     }
+}
+
+/// What `On::Exactly` asks for; the daemon has its own copy of this rule.
+fn exactly(
+    s: &Session,
+    u: &Upload,
+    staged: &StagedVersion,
+    over: Option<(Id, Id)>,
+) -> Result<Vec<Operation>> {
+    let mut op = match over {
+        Some((id, version)) => {
+            let n = s.catalog.node(id);
+            let now = n.and_then(|n| n.current_version()).map(|v| v.version_id);
+            if now != Some(version) || s.catalog.in_trash(id) {
+                return Err(ArchiveError::invalid("the file changed in the vault"));
+            }
+            Operation::new(OpKind::AddVersion, id)
+        }
+        None => {
+            view::destination(s, u.folder)?;
+            s.check_name(u.folder, u.name.as_bytes(), None, &[])?;
+            let mut op = Operation::new(OpKind::CreateFile, Id::random());
+            op.parent_id = Some(u.folder);
+            op.name = Some(u.name.clone().into_bytes());
+            op
+        }
+    };
+    op.version_id = Some(staged.version_id);
+    op.manifest_digest = Some(staged.manifest_digest);
+    Ok(vec![op])
 }
 
 /// A vault with small segments and `n` devices that hold it.

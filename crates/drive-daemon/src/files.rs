@@ -11,10 +11,14 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
-use drive_archive::{ArchiveError, ErrorKind};
+use drive_archive::catalog::NodeKind;
+use drive_archive::model::{OpKind, Operation};
+use drive_archive::{ArchiveError, ErrorKind, Id};
 use drive_client::Session;
 use drive_files::mount::Desk;
 use drive_files::sealed::Sealed;
+use drive_files::sync::runner::{Answer, Runner};
+use drive_files::sync::{self, Conf};
 use drive_files::{helper, Carried, On, Upload, Vault};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -40,6 +44,37 @@ pub struct Origin {
     /// The key of a source that is a sealed staging file.
     #[serde(default)]
     pub sealed: Option<String>,
+    /// What has to be at the place when it is published.
+    #[serde(default)]
+    pub exact: Option<Exact>,
+}
+
+/// Nothing with this name, or a file with this version.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Exact {
+    pub over: Option<(String, String)>,
+}
+
+impl Exact {
+    /// The folder and the file, when it is as it has to be.
+    pub(crate) fn place(&self, s: &Session, meta: &Meta) -> Result<(Id, Option<Id>), String> {
+        let other = |_| "the file changed in the vault meanwhile; its folder is compared again";
+        let id = |hex: &str| Id::parse_hex(hex).map_err(other);
+        let Some((file, version)) = &self.over else {
+            let folder = id(meta.folder.as_deref().unwrap_or_default())?;
+            drive_client::view::destination(s, folder).map_err(|e| e.message)?;
+            s.check_name(folder, meta.name.as_bytes(), None, &[])
+                .map_err(|e| e.message)?;
+            return Ok((folder, None));
+        };
+        let file = id(file)?;
+        let node = s.catalog.node(file).filter(|n| {
+            let now = n.current_version().map(|v| v.version_id.hex());
+            !n.purged && !s.catalog.in_trash(file) && now.as_ref() == Some(version)
+        });
+        let node = node.ok_or_else(|| other(ArchiveError::invalid("")))?;
+        Ok((node.parent, Some(file)))
+    }
 }
 
 /// The setting of a mount: it comes back after each unlock.
@@ -51,6 +86,8 @@ struct Mounting {
 /// What the daemon holds of one vault while it is unlocked.
 struct Open {
     desk: Option<Arc<Desk>>,
+    /// The synchronizations that run, by their identifier.
+    syncs: HashMap<String, Runner>,
     /// The jobs that this module made, by their tag.
     jobs: HashMap<String, i64>,
     space: Option<(u64, u64)>,
@@ -73,6 +110,34 @@ fn setting(paths: &Paths, vault: &str) -> PathBuf {
 
 fn mounting(paths: &Paths, vault: &str) -> Option<Mounting> {
     serde_json::from_slice(&fs::read(setting(paths, vault)).ok()?).ok()
+}
+
+fn sync_list(paths: &Paths, vault: &str) -> PathBuf {
+    home(paths, vault).join("syncs.json")
+}
+
+/// The synchronizations of a vault. A list that cannot be read is an error:
+/// an empty one would lose them.
+fn syncs(paths: &Paths, vault: &str) -> Result<Vec<Conf>, String> {
+    let path = sync_list(paths, vault);
+    match fs::read(&path) {
+        Ok(text) => serde_json::from_slice(&text).map_err(|e| format!("{}: {e}", path.display())),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(format!("{}: {e}", path.display())),
+    }
+}
+
+/// One folder is in or around the other.
+fn overlap(a: &Path, b: &Path) -> bool {
+    a.starts_with(b) || b.starts_with(a)
+}
+
+/// The trash of the desktop of this user.
+fn trash() -> Option<PathBuf> {
+    let set = |name| std::env::var_os(name).map(PathBuf::from);
+    let data = set("XDG_DATA_HOME").filter(|p| p.is_absolute());
+    let data = data.or_else(|| Some(set("HOME")?.join(".local/share")))?;
+    Some(data.join("Trash"))
 }
 
 /// Detaches mounts that a crash left dead.
@@ -180,7 +245,13 @@ impl Vault for Held {
             .map_err(unavailable)?
             .catalog
             .display_path(u.folder);
-        let On::Top { started } = u.on;
+        let (started, exact) = match u.on {
+            On::Top { started } => (Some(started), None),
+            On::Exactly(over) => {
+                let over = over.map(|(id, v)| (id.hex(), v.hex()));
+                (None, Some(Exact { over }))
+            }
+        };
         let meta = Meta {
             source: u.source.display().to_string(),
             dest,
@@ -190,7 +261,7 @@ impl Vault for Held {
             revision: 0,
             folder: Some(u.folder.hex()),
             collision: Collision::Version,
-            started: Some(started),
+            started,
             beside: None,
             alike: Vec::new(),
             mapped: None,
@@ -198,6 +269,7 @@ impl Vault for Held {
             origin: Some(Origin {
                 tag: u.tag.clone(),
                 sealed: u.sealed.map(hex::encode),
+                exact,
             }),
         };
         d.queue_again(&meta, u.size).map_err(unavailable)?;
@@ -299,6 +371,7 @@ impl Daemon {
         }
         files.entry(vault.into()).or_insert(Open {
             desk: None,
+            syncs: HashMap::new(),
             jobs,
             space: None,
             looked: None,
@@ -329,7 +402,8 @@ impl Daemon {
             return;
         };
         let dir = home(&self.paths, &vault);
-        if !setting(&self.paths, &vault).exists() && !Desk::has_work(&dir) {
+        let mounts = setting(&self.paths, &vault).exists() || Desk::has_work(&dir);
+        if !mounts && !sync_list(&self.paths, &vault).exists() {
             return;
         }
         self.beside("files", move |d| {
@@ -343,8 +417,13 @@ impl Daemon {
     }
 
     fn serve_files(self: &Arc<Self>, vault: &str) -> Result<(), String> {
-        let desk = self.desk(vault)?;
+        self.open_files(vault)?;
         self.look_around(vault);
+        self.start_syncs(vault)?;
+        if !setting(&self.paths, vault).exists() && !Desk::has_work(&home(&self.paths, vault)) {
+            return Ok(());
+        }
+        let desk = self.desk(vault)?;
         let wanted = mounting(&self.paths, vault).filter(|_| desk.dir().is_none());
         if let Some(m) = wanted {
             let due = |o: &mut Open| o.problem.as_ref().is_none_or(|p| p.1 <= Instant::now());
@@ -397,12 +476,7 @@ impl Daemon {
         }
         let done = (|| {
             let dir = fs::canonicalize(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-            for own in [&self.paths.state, &self.paths.runtime] {
-                let own = fs::canonicalize(own).unwrap_or(own.clone());
-                if dir.starts_with(&own) || own.starts_with(&dir) {
-                    return Err("this folder holds the files of the drive itself".to_string());
-                }
-            }
+            self.apart(&dir, &vault)?;
             if self.files.with(&vault, |o| o.space.is_none()) == Some(true) {
                 self.files.with(&vault, |o| o.looked = None);
                 self.look_around(&vault);
@@ -443,6 +517,269 @@ impl Daemon {
         Ok(json!({ "dir": known.dir, "staged": staged }))
     }
 
+    /// Whether a folder may be mounted or synchronized: it is not in or around
+    /// the files of the daemon, the trash, or another such folder.
+    fn apart(&self, dir: &Path, vault: &str) -> Result<(), String> {
+        for own in [&self.paths.state, &self.paths.runtime] {
+            if overlap(dir, &fs::canonicalize(own).unwrap_or(own.clone())) {
+                return Err("this folder holds the files of the drive itself".into());
+            }
+        }
+        let other = syncs(&self.paths, vault)?;
+        if let Some(c) = other.iter().find(|c| overlap(&c.root, dir)) {
+            let at = c.root.display();
+            return Err(format!(
+                "this folder is in or around {at}, which is synchronized"
+            ));
+        }
+        Ok(())
+    }
+
+    fn start_syncs(self: &Arc<Self>, vault: &str) -> Result<(), String> {
+        for c in syncs(&self.paths, vault)?.into_iter().filter(|c| !c.paused) {
+            let held = Held {
+                daemon: Arc::downgrade(self),
+                vault: vault.into(),
+            };
+            let mut files = self.files.0.lock().expect("files");
+            let o = files.get_mut(vault).ok_or(crate::held::LOCKED)?;
+            let dir = home(&self.paths, vault);
+            o.syncs
+                .entry(c.id.clone())
+                .or_insert_with(|| Runner::start(Arc::new(held), c, &dir, trash()));
+        }
+        Ok(())
+    }
+
+    /// Begins to keep a folder and one of the vault the same.
+    pub fn sync_add(
+        self: &Arc<Self>,
+        dir: &Path,
+        to: &str,
+        ignore: Vec<String>,
+    ) -> Result<Value, String> {
+        let vault = self.vault_id().ok_or(crate::held::NO_VAULT)?;
+        self.open_files(&vault)?;
+        let said = |e: io::Error| format!("{}: {e}", dir.display());
+        if !dir.is_absolute() {
+            return Err(format!("{} is no full path of a folder", dir.display()));
+        }
+        let root = fs::canonicalize(dir).map_err(said)?;
+        if !root.is_dir() {
+            return Err(format!("{} is not a folder", dir.display()));
+        }
+        self.apart(&root, &vault)?;
+        if helper::touches_ours(&root)
+            || mounting(&self.paths, &vault).is_some_and(|m| overlap(&m.dir, &root))
+        {
+            return Err("this folder is in or around the mounted vault".into());
+        }
+        let trash = trash().map(|t| fs::canonicalize(&t).unwrap_or(t));
+        if trash.is_some_and(|t| overlap(&t, &root)) {
+            return Err("this folder is in or around the trash".into());
+        }
+        let mut all = syncs(&self.paths, &vault)?;
+        let folder = self.vault_folder(to, &all)?;
+        let conf = Conf {
+            id: Id::random().hex(),
+            root,
+            folder: folder.hex(),
+            ignore,
+            paused: false,
+        };
+        let held = Held {
+            daemon: Arc::downgrade(self),
+            vault: vault.clone(),
+        };
+        let dir = home(&self.paths, &vault);
+        crate::paths::private_dir(&dir)?;
+        sync::join_folder(&held, &conf, &dir)?;
+        all.push(conf.clone());
+        self.keep_syncs(&vault, &all)?;
+        self.start_syncs(&vault)?;
+        Ok(json!({ "sync": conf.id, "dir": conf.root }))
+    }
+
+    fn keep_syncs(&self, vault: &str, all: &[Conf]) -> Result<(), String> {
+        let text = serde_json::to_vec(all).expect("a list");
+        write_private(&sync_list(&self.paths, vault), &text)
+    }
+
+    /// The folder of the vault with this path, made when it is missing, and
+    /// apart from every other one that is synchronized.
+    fn vault_folder(&self, path: &str, all: &[Conf]) -> Result<Id, String> {
+        let names: Vec<&str> = path.split('/').filter(|n| !n.is_empty()).collect();
+        let others: Vec<Id> = all
+            .iter()
+            .filter_map(|c| Id::parse_hex(&c.folder).ok())
+            .collect();
+        self.changing(|s| {
+            let mut at = s.state.root();
+            let mut new = Vec::new();
+            let mut ops = Vec::new();
+            for name in names {
+                let there = s.child(at, name).filter(|_| new.is_empty());
+                if let Some(id) = there {
+                    if s.catalog
+                        .node(id)
+                        .is_none_or(|n| n.kind != NodeKind::Folder)
+                    {
+                        return Err(ArchiveError::invalid(format!("{name} is not a folder")));
+                    }
+                    at = id;
+                    continue;
+                }
+                if new.is_empty() {
+                    s.check_name(at, name.as_bytes(), None, &[])?;
+                }
+                drive_archive::names::validate(name.as_bytes())?;
+                let id = Id::random();
+                let mut op = Operation::new(OpKind::CreateFolder, id);
+                op.parent_id = Some(at);
+                op.name = Some(name.as_bytes().to_vec());
+                ops.push(op);
+                new.push(id);
+                at = id;
+            }
+            // A new folder can only lie in another one, not around it.
+            let last = ops.first().and_then(|o| o.parent_id).unwrap_or(at);
+            drive_client::view::destination(s, last)?;
+            let near = |o: &Id| {
+                s.catalog.is_ancestor_or_self(*o, last)
+                    || (new.is_empty() && s.catalog.is_ancestor_or_self(at, *o))
+            };
+            if others.iter().any(near) {
+                return Err(ArchiveError::invalid(
+                    "this folder of the vault is in or around another one that is synchronized",
+                ));
+            }
+            if !ops.is_empty() {
+                s.commit(ops, &[])?;
+            }
+            Ok(at)
+        })
+        .map_err(|e: ArchiveError| e.message)
+    }
+
+    /// Finds a synchronization by its identifier or its local folder.
+    fn sync_named(&self, what: &str) -> Result<(String, Vec<Conf>, usize), String> {
+        let vault = self.vault_id().ok_or(crate::held::NO_VAULT)?;
+        let all = syncs(&self.paths, &vault)?;
+        let path = fs::canonicalize(what).unwrap_or_else(|_| what.into());
+        let i = all
+            .iter()
+            .position(|c| c.id == what || c.root == path || c.root == Path::new(what))
+            .ok_or_else(|| format!("{what} is not synchronized"))?;
+        Ok((vault, all, i))
+    }
+
+    /// Ends the runner of a synchronization, without the lock of the list.
+    fn stop_sync(&self, vault: &str, id: &str) {
+        let runner = self.files.with(vault, |o| o.syncs.remove(id)).flatten();
+        drop(runner);
+    }
+
+    pub fn sync_pause(self: &Arc<Self>, what: &str, on: bool) -> Result<Value, String> {
+        let (vault, mut all, i) = self.sync_named(what)?;
+        all[i].paused = on;
+        self.keep_syncs(&vault, &all)?;
+        if on {
+            self.stop_sync(&vault, &all[i].id);
+        } else if !self.is_locked() {
+            self.open_files(&vault)?;
+            self.start_syncs(&vault)?;
+        }
+        Ok(json!({ "dir": all[i].root, "paused": on }))
+    }
+
+    /// Ends a synchronization. The files of both sides stay.
+    pub fn sync_remove(&self, what: &str) -> Result<Value, String> {
+        let (vault, mut all, i) = self.sync_named(what)?;
+        let gone = all.remove(i);
+        self.keep_syncs(&vault, &all)?;
+        self.stop_sync(&vault, &gone.id);
+        sync::leave(&gone, &home(&self.paths, &vault));
+        Ok(json!({ "dir": gone.root }))
+    }
+
+    /// Begins again with the folder that is there now, without any deletion.
+    pub fn sync_rejoin(self: &Arc<Self>, what: &str) -> Result<Value, String> {
+        let (vault, all, i) = self.sync_named(what)?;
+        self.last()?;
+        self.open_files(&vault)?;
+        self.stop_sync(&vault, &all[i].id);
+        let held = Held {
+            daemon: Arc::downgrade(self),
+            vault: vault.clone(),
+        };
+        sync::join_folder(&held, &all[i], &home(&self.paths, &vault))?;
+        self.start_syncs(&vault)?;
+        Ok(json!({ "dir": all[i].root }))
+    }
+
+    /// Answers a question about deletions: the one with this identifier, or
+    /// the present one.
+    pub fn sync_answer(
+        &self,
+        what: &str,
+        answer: Answer,
+        question: Option<&str>,
+    ) -> Result<Value, String> {
+        let (vault, all, i) = self.sync_named(what)?;
+        let done = self.files.with(&vault, |o| {
+            let r = o.syncs.get(&all[i].id)?;
+            let now = r.report().question;
+            let Some(now) = now else {
+                return Some(Err("there is no question about deletions".to_string()));
+            };
+            let files = now.in_vault + now.here;
+            let of = question.unwrap_or(&now.id).to_string();
+            Some(r.answer(answer, &of).map(|()| files))
+        });
+        let files = done
+            .flatten()
+            .ok_or("this synchronization does not run now")??;
+        Ok(json!({ "dir": all[i].root, "files": files }))
+    }
+
+    /// Every synchronization with its state, and with its notes on request.
+    pub(crate) fn sync_states(&self, whole: bool) -> Result<Vec<Value>, String> {
+        let Some(vault) = self.vault_id() else {
+            return Ok(Vec::new());
+        };
+        let s = self.last().ok();
+        let all = syncs(&self.paths, &vault)?.into_iter().map(|c| {
+            let report = self
+                .files
+                .with(&vault, |o| o.syncs.get(&c.id).map(Runner::report))
+                .flatten();
+            let folder = Id::parse_hex(&c.folder).ok();
+            let folder = s.as_ref().zip(folder).map(|(s, id)| s.catalog.display_path(id));
+            let mut v = json!({
+                "sync": c.id,
+                "dir": c.root,
+                // Nobody knows the name of the folder while it is locked.
+                "folder": folder,
+                "ignore": c.ignore,
+                "state": if c.paused { "paused" } else if s.is_none() { "locked" } else { "working" },
+            });
+            if let Some(r) = report {
+                v["state"] = json!(r.state);
+                v["reason"] = json!(r.reason);
+                v["files"] = json!(r.files);
+                v["sending"] = json!(r.sending);
+                v["question"] = json!(r.question);
+                v["problems"] = json!(r.notes.len() + r.more_notes);
+                if whole {
+                    v["notes"] = json!(r.notes);
+                    v["moreNotes"] = json!(r.more_notes);
+                }
+            }
+            v
+        });
+        Ok(all.collect())
+    }
+
     /// The mount as the status names it, and nothing without one.
     pub(crate) fn mount_state(&self) -> Value {
         let Some(vault) = self.vault_id() else {
@@ -470,7 +807,10 @@ impl Daemon {
     pub(crate) fn close_files(&self) -> usize {
         let open = std::mem::take(&mut *self.files.0.lock().expect("files"));
         let mut staged = 0;
-        for desk in open.into_values().filter_map(|o| o.desk) {
+        let (desks, syncs): (Vec<_>, Vec<_>) =
+            open.into_values().map(|o| (o.desk, o.syncs)).unzip();
+        drop(syncs); // Each ends after its present step.
+        for desk in desks.into_iter().flatten() {
             staged += desk.staged();
             if let Err(e) = desk.close() {
                 eprintln!("the mount refuses every request, but its folder stays: {e}");
@@ -503,6 +843,7 @@ mod tests {
         m.origin = Some(Origin {
             tag: "mount:1".into(),
             sealed: Some("00".into()),
+            exact: Some(Exact::default()),
         });
         let again: Meta = serde_json::from_str(&serde_json::to_string(&m).unwrap()).unwrap();
         assert_eq!(again.origin, m.origin);

@@ -120,6 +120,7 @@ impl Drive {
                 vec![(&f.source, true), (&f.endpoint, true), (&f.region, false), (&f.access, true), (&f.secret, true)]
             }
             Some(Modal::AddAccess) => vec![(&f.source, true)],
+            Some(Modal::AddSync) => vec![(&f.source, true), (&f.sync_to, true)],
             Some(Modal::Passphrase) => vec![(&f.present, true), (&f.fresh, true), (&f.repeat, true)],
             Some(Modal::VersionLimit { keep, shown: None }) if keep != "all" => vec![(&f.limit, true)],
             Some(Modal::Limits) => vec![(&f.send, false), (&f.receive, false)],
@@ -168,6 +169,7 @@ impl Drive {
             Modal::Move { .. } => self.move_chosen(cx),
             Modal::Approve { .. } => self.approve(cx),
             Modal::AddAccess => self.add_source(cx),
+            Modal::AddSync => self.add_sync(cx),
             Modal::Passphrase => self.change_passphrase(window, cx),
             Modal::Limits => self.set_limits(cx),
             Modal::VersionLimit { .. } => self.look_at_limit(cx),
@@ -606,6 +608,12 @@ impl Drive {
                 body.push(dim("It is checked at once: this computer reads a sample from there and compares it with the history that it knows."));
                 ("Add a read path".into(), body, vec![cancel("Cancel", cx), ok(if busy { "Adding…" } else { "Add and check" }, cx)])
             }
+            Modal::AddSync => ("Synchronize a folder".into(), vec![
+                self.field(t, "A folder of this computer", &self.fields.source),
+                row().child(button(t, "choose-source", "Choose a folder", Kind::Plain, true, cx.listener(|this, _, _, cx| this.choose_source(cx)))).into_any_element(),
+                self.field(t, "A folder of the vault, which is made when it is missing", &self.fields.sync_to),
+                dim("Both are merged now and kept the same from then on. A deletion on one side becomes a move to the trash on the other."),
+            ], vec![cancel("Cancel", cx), ok(if busy { "Beginning…" } else { "Synchronize" }, cx)]),
             Modal::Passphrase => ("Change the unlock passphrase".into(), vec![
                 self.field(t, "Present passphrase", &self.fields.present),
                 self.field(t, "New passphrase, at least 10 characters", &self.fields.fresh),
@@ -774,6 +782,12 @@ impl Drive {
             Err(_) => {}
         });
         cx.notify();
+    }
+
+    fn add_sync(&mut self, cx: &mut Context<Self>) {
+        let get = |f: &Entity<TextInput>| f.read(cx).text().trim().to_string();
+        let (dir, to) = (get(&self.fields.source), get(&self.fields.sync_to));
+        self.change_in(json!({"op": "sync-add", "dir": dir, "to": to}), "The two folders are kept the same from now on.", cx)
     }
 
     fn choose_source(&mut self, cx: &mut Context<Self>) {

@@ -51,6 +51,7 @@ pub enum Modal {
     Approve { request: String, asks: Vec<String>, known: Option<String>, owner: Option<bool> },
     Revoke { device: String, label: String },
     AddAccess,
+    AddSync,
     /// A new unlock passphrase.
     Passphrase,
     /// A lock would stop work that goes on.

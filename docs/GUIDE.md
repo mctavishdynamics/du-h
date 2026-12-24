@@ -107,6 +107,31 @@ distributions have in a package named `fuse3`.
 - Links, owners and modes are not stored. Do not keep a running database in the folder: its file is
   uploaded only when the program closes it.
 
+## Keep a folder the same on two computers
+
+```sh
+drive sync add ~/Documents /Documents --ignore "*.log"
+drive sync list
+```
+
+Do the same on the other computer. In the desktop app this is in **Settings**, **Synchronized
+folders**. Both sides may hold files already: they are merged, and nothing is deleted by it. From then
+on a change on one side goes to the other while this computer is unlocked.
+
+- If both sides changed a file, both stay. The local one gets a conflict name.
+- A file that you delete here goes to the trash of the vault. One that is deleted in the vault goes to
+  the trash of your desktop, or to `.drive-removed` in the folder.
+- If more than 100 files are deleted within an hour, or 10 and more that are over a quarter of all, it
+  asks first. `drive sync approve FOLDER` deletes them, `drive sync keep FOLDER` brings them back.
+- The folder holds a file `.drive-sync`. Without it, such as when a disk is not mounted, everything
+  stops and nothing is deleted. If the folder is a new one on purpose, say `drive sync rejoin FOLDER`.
+- `drive sync list` names what it leaves alone: links, special files, and names that the other side
+  cannot hold.
+- The files of the folder are not encrypted on this computer, also while it is locked.
+- `drive sync remove FOLDER` ends it and leaves both sides as they are.
+
+Synchronization is no backup: a change goes everywhere. Old versions stay in the vault.
+
 ## Copies of the storage
 
 One disk is one copy. The page **Storage and copies** shows where the vault is stored, whether each

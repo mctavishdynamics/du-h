@@ -15,6 +15,8 @@ use age::secrecy::SecretString;
 use serde_json::{json, Value};
 use zeroize::Zeroizing;
 
+use drive_files::sync::runner::Answer;
+
 use crate::batch::Collision;
 use crate::daemon::Daemon;
 use crate::paths::{write_private, Paths};
@@ -313,6 +315,27 @@ fn handle(daemon: &Arc<Daemon>, req: &Value, token: &str) -> Value {
             ),
             "mount" => daemon.mount(Path::new(text(req, "dir")?)),
             "unmount" => daemon.unmount(),
+            "sync-add" => {
+                let ignore = req["ignore"].as_array().into_iter().flatten();
+                let ignore = ignore.filter_map(|p| p.as_str().map(str::to_string));
+                daemon.sync_add(
+                    Path::new(text(req, "dir")?),
+                    text(req, "to")?,
+                    ignore.collect(),
+                )
+            }
+            "sync-list" => Ok(json!({ "syncs": daemon.sync_states(true)? })),
+            "sync-pause" => daemon.sync_pause(text(req, "sync")?, true),
+            "sync-resume" => daemon.sync_pause(text(req, "sync")?, false),
+            "sync-remove" => daemon.sync_remove(text(req, "sync")?),
+            "sync-rejoin" => daemon.sync_rejoin(text(req, "sync")?),
+            "sync-approve" | "sync-keep" => {
+                let answer = match text(req, "op")? {
+                    "sync-keep" => Answer::Keep,
+                    _ => Answer::Approve,
+                };
+                daemon.sync_answer(text(req, "sync")?, answer, req["question"].as_str())
+            }
             "stop-playing" => {
                 daemon.stop_playing();
                 Ok(serde_json::json!({ "stopped": true }))
@@ -429,6 +452,7 @@ fn patience(req: &Value) -> Option<Duration> {
         "recovery-key",
         "search",
         "service-info",
+        "sync-list",
         "vaults",
         "versions",
     ];

@@ -22,6 +22,39 @@ struct Cli {
 }
 
 #[derive(Subcommand)]
+enum SyncCommand {
+    /// Begin: both sides are merged, and nothing is deleted by it.
+    Add {
+        /// A folder of this computer.
+        folder: PathBuf,
+        /// A folder of the vault, such as /Documents. It is made when it is
+        /// missing.
+        to: String,
+        /// Leave out what fits this pattern, such as "*.log" or "build". It
+        /// can be given more than once.
+        #[arg(long, value_name = "PATTERN")]
+        ignore: Vec<String>,
+    },
+    /// List the synchronized folders with their state.
+    List,
+    /// The same as list.
+    Status,
+    /// Stop for now.
+    Pause { folder: PathBuf },
+    /// Go on after a pause.
+    Resume { folder: PathBuf },
+    /// End it. The files of both sides stay.
+    Remove { folder: PathBuf },
+    /// Let the deletions happen that it asks about.
+    Approve { folder: PathBuf },
+    /// Bring the files back that it asks about, where they were deleted.
+    Keep { folder: PathBuf },
+    /// Begin again with the folder that is there now, after a disk or a folder
+    /// was replaced. Both sides are merged, and nothing is deleted by it.
+    Rejoin { folder: PathBuf },
+}
+
+#[derive(Subcommand)]
 enum Command {
     /// Run the daemon in the foreground.
     Daemon {
@@ -51,6 +84,11 @@ enum Command {
     /// End the mount of the vault. Files that were saved there are still
     /// uploaded.
     Unmount,
+    /// Keep a folder of this computer and one of the vault the same.
+    Sync {
+        #[command(subcommand)]
+        what: SyncCommand,
+    },
     #[command(hide = true)]
     MountHelper { socket: PathBuf, dir: PathBuf },
     /// List the vaults that this computer set aside.
@@ -1108,6 +1146,25 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             tell(json!({"op": "mount", "dir": dir}))
         }
         Command::Unmount => tell(json!({"op": "unmount"})),
+        Command::Sync { what } => {
+            let of = |op: &str, dir: PathBuf| {
+                let dir = std::path::absolute(&dir).map_err(|e| e.to_string())?;
+                tell(json!({"op": op, "sync": dir}))
+            };
+            match what {
+                SyncCommand::Add { folder, to, ignore } => {
+                    let dir = std::path::absolute(&folder).map_err(|e| e.to_string())?;
+                    tell(json!({"op": "sync-add", "dir": dir, "to": to, "ignore": ignore}))
+                }
+                SyncCommand::List | SyncCommand::Status => tell(json!({"op": "sync-list"})),
+                SyncCommand::Pause { folder } => of("sync-pause", folder),
+                SyncCommand::Resume { folder } => of("sync-resume", folder),
+                SyncCommand::Remove { folder } => of("sync-remove", folder),
+                SyncCommand::Approve { folder } => of("sync-approve", folder),
+                SyncCommand::Keep { folder } => of("sync-keep", folder),
+                SyncCommand::Rejoin { folder } => of("sync-rejoin", folder),
+            }
+        }
         Command::MountHelper { socket, dir } => {
             Err(drive_files::helper::become_helper(&socket, &dir))
         }

@@ -1845,3 +1845,54 @@ fn the_vault_as_a_folder_begins_and_ends_in_the_settings(cx: &mut TestAppContext
     assert_eq!(asks(&fake, "unmount").len(), 1);
     assert!(!spots("mount", cx).is_empty());
 }
+
+#[gpui::test]
+fn a_synchronized_folder_is_added_and_its_question_answered(cx: &mut TestAppContext) {
+    let state = Arc::new(Mutex::new(json!([])));
+    let now = state.clone();
+    let fake = Fake::start(move |r| {
+        let mut all = now.lock().unwrap();
+        match text(r, "op") {
+            "sync-add" if text(r, "dir") == "/bad" => return Err("this folder is in or around the trash".into()),
+            "sync-add" => *all = json!([{"sync": "s1", "dir": r["dir"], "folder": r["to"], "state": "asks", "files": 30, "problems": 0,
+                "question": {"id": "q1", "in_vault": 20, "here": 0, "names": ["d/a.txt"]}}]),
+            "sync-approve" => {
+                all[0]["question"] = Value::Null;
+                all[0]["state"] = json!("synced");
+            }
+            "sync-remove" => *all = json!([]),
+            _ => {
+                let mut v = vault(r)?;
+                if text(r, "op") == "status" {
+                    v["syncs"] = all.clone();
+                }
+                return Ok(v);
+            }
+        }
+        Ok(json!({}))
+    });
+    let (drive, cx) = fake.open(cx);
+    opened(&drive, cx);
+    // Tall enough for the whole page.
+    cx.simulate_resize(size(px(1180.), px(2400.)));
+    press("nav-settings", cx);
+    press("add-sync", cx);
+    let fill = |dir: &str, cx: &mut VisualTestContext| drive.update(cx, |d, cx| {
+        d.fields.source.update(cx, |f, cx| f.set(dir, None, cx));
+        d.fields.sync_to.update(cx, |f, cx| f.set("/Documents", None, cx));
+    });
+    fill("/bad", cx);
+    press("modal-ok", cx);
+    until("the refusal", &drive, cx, |d| error(d).contains("trash"));
+    fill("/home/me/Documents", cx);
+    press("modal-ok", cx);
+    until("the folder", &drive, cx, |d| d.dialogs.open().is_none() && d.status["syncs"][0]["state"] == "asks");
+    assert_eq!(asks(&fake, "sync-add")[1]["to"], "/Documents");
+    // The answer names the question that was on screen.
+    press("sync-approve-0", cx);
+    until("the answer", &drive, cx, |d| d.status["syncs"][0]["state"] == "synced");
+    assert_eq!(asks(&fake, "sync-approve")[0]["question"], "q1");
+    assert!(spots("sync-approve-0", cx).is_empty());
+    press("sync-remove-0", cx);
+    until("the end", &drive, cx, |d| d.status["syncs"].as_array().is_some_and(|a| a.is_empty()));
+}
