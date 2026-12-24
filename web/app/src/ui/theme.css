@@ -354,7 +354,7 @@ svg.i { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor;
 .end { display: grid; gap: 10px; padding: 12px 14px; border: 1px solid var(--border); border-radius: var(--radius); }
 /* A line to copy into a terminal or to another device. */
 .command code > span { display: inline-block; max-width: 100%; }
-a.btn { text-decoration: none; }
+a.btn, a.nav { color: inherit; text-decoration: none; }
 a:not(.btn) { color: var(--accent); }
 .command { display: flex; align-items: start; gap: 8px; width: 100%; padding: 8px 8px 8px 12px; border-radius: var(--radius); background: var(--sunken); }
 .command code { flex: 1; min-width: 0; padding: 4px 0; font: 0.923rem/1.5 "JetBrains Mono", monospace; overflow-wrap: anywhere; user-select: all; }
@@ -433,3 +433,19 @@ a:not(.btn) { color: var(--accent); }
 @media (prefers-reduced-motion: reduce) {
   * { transition: none !important; animation: none !important; }
 }
+
+/* The help page, made from the guide: a page to read, not a surface. */
+.brand a { color: var(--accent); }
+.guide { max-width: 76ch; margin: 0 auto; padding: 32px var(--edge) 64px; font-size: 1.077rem; line-height: 1.55; overflow-wrap: break-word; }
+.guide > * + * { margin-top: 12px; }
+.guide h2 { margin-top: 36px; font-size: 1.23rem; scroll-margin-top: 16px; }
+.guide a { color: var(--accent); }
+.guide ol, .guide ul { padding-left: 24px; list-style: disc; }
+.guide ol { list-style: decimal; }
+.guide li + li, .guide li > * + * { margin-top: 8px; }
+.guide nav { padding: 12px var(--edge); background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); }
+.guide nav ul { padding: 0; list-style: none; }
+.guide nav li + li { margin-top: 4px; }
+.guide pre { margin-bottom: 0; padding: 10px 12px; overflow-x: auto; background: var(--sunken); border: 1px solid var(--border); border-radius: var(--radius); }
+.guide table { width: 100%; border-collapse: collapse; }
+.guide th, .guide td { padding: 6px 12px 6px 0; border-bottom: 1px solid var(--border); text-align: left; vertical-align: top; }

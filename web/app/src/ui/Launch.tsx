@@ -17,6 +17,7 @@ function Brand() {
       <Icon name="vault" />
       <b>Drive</b>
       <span class="dim">{location.host}</span>
+      <a href="/help.html" target="_blank" rel="noopener">Help</a>
     </div>
   );
 }
