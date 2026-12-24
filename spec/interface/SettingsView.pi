@@ -46,6 +46,11 @@ export anchor SettingsView extends Surface:
         - A problem in any section, such as a failed access check, also shows as
             a banner at the top of the view with its cause and the action that
             resolves it.
+    storagePage:
+        Storage and copies is a page of its own in the web app. It shows the
+        used, the held and the free space of the quota of the vault, with the
+        copies of the vault and the cleanup. From 80 percent on, every page
+        says how much of the space is used.
     states:
         locked: Only the about section and unlock.
         offline: Local settings editable; vault settings read-only.

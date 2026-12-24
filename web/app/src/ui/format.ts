@@ -6,7 +6,8 @@ export function size(n: number | undefined): string {
   const units = ["KiB", "MiB", "GiB", "TiB"];
   let v = n / 1024;
   let u = 0;
-  while (v >= 1024 && u < units.length - 1) {
+  // 1023.9 is not shown as 1024 of the smaller unit.
+  while (v >= 1023.5 && u < units.length - 1) {
     v /= 1024;
     u++;
   }

@@ -10,7 +10,8 @@ import { Card, Failure } from "./Launch";
 const READER = "/download/recovery-reader.zip";
 
 /** The download of the reader, where the service offers one. */
-export function ReaderLink(p: { primary?: boolean }) {
+/** Whether this service offers the reader; undefined until that is known. */
+export function readerOffered() {
   const [there] = createResource(async () => {
     try {
       const r = await fetch(READER, { method: "HEAD" });
@@ -20,12 +21,12 @@ export function ReaderLink(p: { primary?: boolean }) {
       return false;
     }
   });
-  return (
-    <Show when={there.latest} fallback={<span class="small dim">{there.loading ? "" : "Not offered by this service. Ask its operator for drive-recover."}</span>}>
-      <a class="btn" classList={{ primary: p.primary }} href={READER} download="recovery-reader.zip">Download</a>
-    </Show>
-  );
+  return there;
 }
+export const NO_READER = "This service does not offer it. Ask its operator for drive-recover.";
+export const ReaderLink = (p: { primary?: boolean }) => (
+  <a class="btn" classList={{ primary: p.primary }} href={READER} download="recovery-reader.zip">Download</a>
+);
 
 interface Read { file: string; vault: string; created: string; commands: string[] }
 
@@ -42,6 +43,7 @@ export function readKit(file: string, text: string): Read {
 }
 
 export function KitOnly(p: { onBack: () => void }) {
+  const offered = readerOffered();
   const [kit, setKit] = createSignal<Read | null>(null);
   const [error, setError] = createSignal("");
   const [copied, setCopied] = createSignal("");
@@ -63,12 +65,12 @@ export function KitOnly(p: { onBack: () => void }) {
           <>
             <p role="status">The kit is good. It opens the vault <b class="mono file-name">{k().vault}</b>{k().created ? `, and was made on ${k().created}` : ""}.</p>
             <ol class="way">
-              <li><span>Download the recovery reader and unpack it. Its guide, RESTORE.md, explains each step.</span><ReaderLink primary /></li>
+              <li><span>Download the recovery reader and unpack it. Its guide, RESTORE.md, explains each step.</span><Show when={offered()} fallback={<Show when={offered() === false}><span class="dim">{NO_READER}</span></Show>}><ReaderLink primary /></Show></li>
               <li><span>Get the files of the vault: read-only access to its storage, or a copy of it on a disk. The operator of this service can give you either.</span></li>
               <li>
                 <span>Run the reader in the folder of the kit. Put your own places where the marks are.</span>
                 <For each={k().commands}>
-                  {(line) => <div class="command"><code>{line}</code><button class="btn" onClick={() => void copy(line)}>{copied() === line ? "Copied" : "Copy"}</button></div>}
+                  {(line) => <div class="command"><code><For each={line.split(/(?= --)/)}>{(part) => <><span>{part.trimStart()}</span>{" "}</>}</For></code><button class="btn" onClick={() => void copy(line)}>{copied() === line ? "Copied" : "Copy"}</button></div>}
                 </For>
               </li>
             </ol>

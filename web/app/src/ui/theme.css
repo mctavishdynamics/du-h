@@ -121,7 +121,7 @@ svg.i { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor;
 .input[aria-invalid="true"] { border-color: var(--failure); }
 .error { color: var(--failure); }
 .check { display: flex; gap: 8px; align-items: flex-start; }
-.check input { margin: 2px 0 0; accent-color: var(--accent); }
+.check input { flex: none; margin: 2px 0 0; accent-color: var(--accent); }
 
 /* -- the frame -- */
 .frame { display: grid; grid-template-columns: 18.46rem minmax(0, 1fr); height: 100%; }
@@ -302,6 +302,10 @@ svg.i { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor;
 .job .what { display: grid; justify-items: start; min-width: 0; overflow-wrap: anywhere; }
 .job.ended { min-height: 36px; padding: 3px 0; }
 .job.ended .what { display: flex; align-items: baseline; gap: 10px; }
+/* It has no progress, so its name takes that place. */
+.job.ended .what { grid-column: 2 / 4; }
+.job.ended > span:empty { display: none; }
+.job.ended .what > .small { flex: none; max-width: 60%; }
 .job.ended > svg { color: var(--text-2); }
 .job .btn.icon { color: var(--text-2); }
 .job .btn.quiet { color: var(--text-2); }
@@ -334,7 +338,7 @@ svg.i { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor;
 .brand { display: flex; align-items: center; gap: 8px; width: min(520px, 100%); padding: 0 2px; }
 .brand span { margin-left: auto; }
 .waiting-for { display: flex; align-items: center; gap: 8px; }
-.waiting-for::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--pending); }
+.waiting-for::before { content: ""; flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--pending); }
 .card { width: min(520px, 100%); display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; padding: 28px; background: var(--surface); border: 1px solid var(--border); border-radius: 10px; }
 .steps { display: flex; gap: 5px; }
 .steps i { height: 3px; flex: 1; border-radius: 2px; background: var(--press); }
@@ -349,6 +353,8 @@ svg.i { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor;
 /* One of several ends of a history: a thing to choose, apart from the text. */
 .end { display: grid; gap: 10px; padding: 12px 14px; border: 1px solid var(--border); border-radius: var(--radius); }
 /* A line to copy into a terminal or to another device. */
+.command code > span { display: inline-block; max-width: 100%; }
+a.btn { text-decoration: none; }
 .command { display: flex; align-items: start; gap: 8px; width: 100%; padding: 8px 8px 8px 12px; border-radius: var(--radius); background: var(--sunken); }
 .command code { flex: 1; min-width: 0; padding: 4px 0; font: 0.923rem/1.5 "JetBrains Mono", monospace; overflow-wrap: anywhere; user-select: all; }
 .command .btn { flex: none; }
@@ -391,6 +397,7 @@ svg.i { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor;
   .bar, .bar.tools { flex-wrap: wrap; padding: 6px 8px; }
   .bar h1.grow { flex: 1 0 auto; }
   .standing { flex-wrap: wrap; }
+  .standing .actions:empty { display: none; }
   .standing .grow { flex: 1 1 200px; }
   .standing .actions { flex-wrap: wrap; padding-left: 34px; }
   .inline .field { flex: 1; width: auto; }
@@ -401,6 +408,11 @@ svg.i { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor;
   .label-wide { display: none; }
   .job { grid-template-columns: 16px minmax(0, 1fr) auto; }
   .job .speed, .job.ended > span:empty { display: none; }
+  .job.ended .what { grid-column: auto; }
+  /* What a row adds to its name goes below the name. */
+  .name:has(> .where) { flex-wrap: wrap; align-content: center; column-gap: 8px; row-gap: 0; }
+  .name:has(> .where) > .cut-name { flex: 1 0 calc(100% - 40px); max-width: calc(100% - 40px); }
+  .name > .where { flex: 0 1 auto; max-width: calc(100% - 40px); margin-left: 32px; line-height: 1.1; }
   .job .progress { grid-column: 2 / -1; order: 9; }
 }
 /* Fingers: every control is 44 px high. */

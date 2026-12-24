@@ -4,7 +4,7 @@
 import { createMemo, createResource, createSignal, onCleanup, Show, type JSX } from "solid-js";
 import { change, core, coverage, epoch, keepMark, kitKept, loadCoverage, offline, prepareKeys, say, setPhase, vault } from "./store";
 import { KitFile } from "./Kit";
-import { ReaderLink } from "./KitOnly";
+import { NO_READER, ReaderLink, readerOffered } from "./KitOnly";
 import { Dialog, Secret, Setting, Standing, type Mark } from "./parts";
 import { plain, save } from "./format";
 
@@ -181,6 +181,7 @@ export function Recovery() {
       </>,
     };
   });
+  const offered = readerOffered();
   const replaceable = () => step() === "none" && (state() === "recovery-ready" || kitKept()) && rotation.latest;
   return (
     <section class="section" aria-label="Recovery">
@@ -198,8 +199,8 @@ export function Recovery() {
             <button class="btn" disabled={offline()} onClick={() => setMaking(true)}>Replace</button>
           </Setting>
         </Show>
-        <Setting title="Recovery reader" text="The program that restores the files with the kit, without this service. Keep it beside the kit.">
-          <ReaderLink />
+        <Setting title="Recovery reader" text={`The program that restores the files with the kit, without this service. ${offered() === false ? NO_READER : "Keep it beside the kit."}`}>
+          <Show when={offered()}><ReaderLink /></Show>
         </Setting>
       </ul>
       <Show when={making()}><NewKit onClose={() => setMaking(false)} onDone={() => void refetch()} /></Show>

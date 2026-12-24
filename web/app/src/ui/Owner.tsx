@@ -114,7 +114,7 @@ export function Approve(p: { ask: Ask; known?: string; onClose: () => void }) {
       }}>
         <p>Look at {p.known ?? "the new device"} and type or paste the code that it shows. Never use a code that someone sent you. If you did not start this yourself, reject the request.</p>
         <label class="field">Code on {p.known ?? "the new device"}
-          <input class="input mono" autocomplete="off" spellcheck={false} value={code()} onInput={(e) => setCode(e.currentTarget.value.toUpperCase())} aria-invalid={!!error()} placeholder="XXXXX XXXXX XXXXX XXXXX" />
+          <input class="input mono" autocomplete="off" spellcheck={false} value={code()} onInput={(e) => (setCode(e.currentTarget.value.toUpperCase()), setError(""))} aria-invalid={!!error()} placeholder="XXXXX XXXXX XXXXX XXXXX" />
         </label>
         <Show when={!p.known}>
           <label class="field">Name for the device
