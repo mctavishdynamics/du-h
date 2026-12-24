@@ -740,7 +740,9 @@
   "area": "readers"
  },
  "F4-28": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "a3ff4f5 web_flows kit.mjs: a wrong present passphrase is named, and the old one still unlocks; many.mjs changes it with the right one",
+  "commit": "0d59b8b",
   "area": "keys"
  },
  "F4-29": {
@@ -1548,7 +1550,9 @@
   "area": "web"
  },
  "F7-44": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "web_flows owners.mjs: joins until the tab closes, uploads, IndexedDB holds no record and there is no cache; a reload finds the setup page",
+  "commit": "0d59b8b",
   "area": "web"
  },
  "F7-45": {
@@ -1634,7 +1638,9 @@
   "area": "web"
  },
  "F7-59": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "e4aaff3 web_flows kit.mjs: a browser without a device chooses the kit, sees the vault and the command, and the link to the reader; drive-service download.rs serves the file",
+  "commit": "0d59b8b",
   "area": "web"
  },
  "F7-60": {
@@ -1677,8 +1683,9 @@
   "area": "web"
  },
  "F7-67": {
-  "is": "same",
-  "as": "F9-43",
+  "is": "fixed",
+  "proof": "web/app/test/unit/queue.test.mjs, run by web_flows the_parts_of_the_web_app_that_need_no_browser; fails when a place is not given back",
+  "commit": "1af6d4d",
   "area": "ops"
  },
  "F7-68": {

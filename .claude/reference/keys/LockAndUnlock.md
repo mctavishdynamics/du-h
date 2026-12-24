@@ -21,7 +21,9 @@ How a device keeps its private keys protected, unlocks them, and what a lock rem
 - A browser device keeps its private keys only wrapped by a key derived from a local unlock passphrase, in browser storage. Unlocking gives them only to the dedicated worker that runs the client core; the page never receives them. Locking ends that worker, and its memory with it.
 - Beside the sealed state, the browser keeps the last verified head, encrypted for the device, so that a service that shows an older history after a reload is a rollback. The same record holds the keys that the device received since the state was sealed.
 - The unlock passphrase never leaves the browser and is not the account password. A forgotten unlock passphrase means pairing that browser again.
-- On a shared computer the owner can choose a session device, which keeps nothing after the tab closes and pairs again next time.
+- On a shared computer the owner can choose a session device, which keeps nothing after the tab closes and pairs again next time. It has no passphrase and writes neither keys, notes of uploads nor previews to browser storage. Its name says that it is temporary, it never becomes an owner device, and closing the vault also signs out.
+- Changing the unlock passphrase asks for the present one first.
+- Removing the device from a browser deletes its keys there. A device cannot revoke itself, so the page names the device to remove on an owner device, before and after.
 - Browser storage that the browser evicts loses the device. When it was the only owner device, the administration of the vault is lost with it. So every client shows a lasting notice while a vault has one owner device, a stronger one when that is a browser, which leads to the pairing of a second.
 - A browser locks by itself after a time without input: 15 minutes, 1 hour, 8 hours or never, chosen for that browser, 1 hour at first. It waits for transfers that run and locks when they end.
 - When the account session ends, the vault stays open. The person signs in again in a new tab, and the open page goes on with its transfers.
@@ -31,7 +33,7 @@ How a device keeps its private keys protected, unlocks them, and what a lock rem
 - Lock and status answer at once, also while the service is away or slow. A request that runs at that moment ends, and what it still brings is dropped.
 - Lock evicts decrypted keys, decoded previews, decrypted catalog pages and search indexes from memory, and deletes decrypted temporary files that the client created.
 - Work that needs plaintext or keys pauses in the locked transfer state and resumes after unlock. Ciphertext-only work, such as receipt queries, continues.
-- With background transfers enabled explicitly, the desktop daemon keeps a limited unlock: the version keys and source access of transfers already queued. It cannot browse, decrypt names for display, sign grants or start new transfers while locked.
+- No key stays behind for a transfer. The question before a lock names the transfers that will wait.
 
 ## Distinctions
 
