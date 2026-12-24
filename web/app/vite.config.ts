@@ -3,6 +3,8 @@ import { defineConfig } from "vite";
 
 export default defineConfig({
   plugins: [solid()],
+  // The page says which commit it was built from, when the build knows it.
+  envPrefix: ["VITE_", "DRIVE_COMMIT"],
   worker: { format: "es" },
   build: {
     target: "es2022",

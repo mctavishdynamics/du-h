@@ -149,6 +149,17 @@ export async function signIn(p) {
 
 export const PASS = "correct horse battery";
 
+/** Opens the page of a new device up to the code that it shows. `how` is the
+ *  way in which it joins. */
+export async function askToJoin(p, name, how = "Keep it in this browser") {
+  await field(p, "Name of this device", name);
+  await press(p, "Join an existing vault");
+  await (await p.waitForSelector(`::-p-xpath(//label[contains(normalize-space(), ${JSON.stringify(how)})]//input)`)).click();
+  await press(p, "Show the code");
+  return codeOf(p);
+}
+export const codeOf = async (p) => (await p.waitForSelector(".code", { visible: true })).evaluate((e) => e.textContent.trim());
+
 /** Creates a vault on a new browser and leaves its kit for later. */
 export async function newVault(p, name = "First browser") {
   await signIn(p);
@@ -185,7 +196,8 @@ export const says = (p, name, word, ms) => until(`${name}: ${word}`, async () =>
 /**
  * Stands between the browser and the service. `rules.of(request)` answers
  * null, or what happens to it: `{hang}` holds it for as long as the rule
- * says so, `{drop}` ends the connection, `{status}` answers itself, and
+ * says so, `{drop}` ends the connection, `{status}` answers itself, with a
+ * `{body}` when there is one, and
  * `{rate}` sends the answer at that many bytes per second.
  */
 export function relay(port, target) {
@@ -203,7 +215,7 @@ export function relay(port, target) {
     while ((rule = rules.of(req))?.hang && open) await sleep(50);
     if (!open) return;
     if (rule?.drop) return req.socket.destroy();
-    if (rule?.status) return void res.writeHead(rule.status).end();
+    if (rule?.status) return void res.writeHead(rule.status, rule.body ? { "content-type": "application/zip" } : {}).end(req.method === "HEAD" ? undefined : rule.body);
     const to = new URL(req.url, target);
     const out = http.request(to, { method: req.method, headers: req.headers }, async (r) => {
       res.writeHead(r.statusCode, r.headers);

@@ -18,13 +18,14 @@ export anchor SettingsView extends Surface:
             the surface. A kit file that has a passphrase asks for it once the
             file is chosen, and no other file does.
         unlock:
-            The policy of @{LockAndUnlock}. A new passphrase is typed twice, in
-            its own dialog.
+            The policy of @{LockAndUnlock}. A new passphrase is typed twice, after
+            the present one, in its own dialog.
         transfers: Bandwidth limit, worker count within bounds.
-        caches:
-            One button, Clear cached previews, beside the size that the sealed
-            previews take on this device. They come back when they are looked at.
+        caches: One button that clears the cached previews, with their size.
         independentAccess: The read path and checks of @{DeploymentProfiles}.
+        decision:
+            Another device warns about the history: an owner device takes the end
+            that the other device verified and decides which end the vault keeps.
         account:
             Sign out, and on the desktop use another server, as @{KeptVaults}
             describes.
@@ -34,18 +35,25 @@ export anchor SettingsView extends Surface:
             removed; the dialog leads to the kit instead.
         about:
             Versions, protocol version, and the review status of the protocol.
+            The freshness of @{FreshnessWitness} only when a witness is pinned.
     placement:
         - The sections form one column with a heading each, in the order above.
             The standing of recovery opens the view for an owner device.
             Recovery, unlock and transfers come first, because an owner uses
-            them. Caches and independent access follow under one heading,
-            Advanced, in the same column, so they add no level.
+            them.
         - A line about freshness appears only in a vault with a pinned witness.
             Without one there is nothing that the owner could do about it.
         - Worker count sits below the bandwidth limit as a secondary field.
         - A problem in any section, such as a failed access check, also shows as
             a banner at the top of the view with its cause and the action that
             resolves it.
+    storagePage:
+        Storage and copies is a page of its own in the web app. It shows the
+        used, the held and the free space of the quota of the vault, with the
+        copies of the vault, the free space of each storage target where it is
+        known, and the cleanup. One quiet line says whether the database of the
+        service is backed up and that losing it loses no file. From 80 percent on, every page
+        says how much of the space is used.
     states:
         locked: Only the about section and unlock.
         offline: Local settings editable; vault settings read-only.

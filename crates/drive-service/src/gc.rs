@@ -133,13 +133,16 @@ pub async fn validate(state: &AppState, plan: &DeletionPlan, dry: bool) -> Res<w
     // reference.
     let mut later = BTreeSet::new();
     let mut referenced_by: BTreeMap<Digest, String> = BTreeMap::new();
-    let rows =
-        sqlx::query("SELECT number, bytes FROM revisions WHERE vault_id = $1 AND number > $2")
-            .bind(vault.0.as_slice())
-            .bind(plan.number as i64)
-            .fetch_all(&state.db)
-            .await
-            .map_err(e)?;
+    let rows = sqlx::query(
+        "SELECT number, bytes FROM revisions WHERE vault_id = $1 AND number > $2 \
+             UNION ALL SELECT number, bytes FROM abandoned_revisions \
+             WHERE vault_id = $1 AND number > $2",
+    )
+    .bind(vault.0.as_slice())
+    .bind(plan.number as i64)
+    .fetch_all(&state.db)
+    .await
+    .map_err(e)?;
     for r in rows {
         let n: i64 = r.get(0);
         let opened = Revision::open(&r.get::<Vec<u8>, _>(1)).map_err(|x| x.message)?;
@@ -711,12 +714,30 @@ pub async fn deleted_by_plan(state: &AppState, key: &str) -> Res<bool> {
 #[derive(Default)]
 struct Named {
     upto: i64,
+    /// How many abandoned revisions were taken in. When there are more, the
+    /// numbers after the continuation belong to other revisions.
+    abandoned: usize,
     digests: HashSet<Vec<u8>>,
 }
 
 impl Named {
     /// Takes in the revisions since the last call.
     async fn read_on(&mut self, db: &mut sqlx::PgConnection, vault: Id) -> Res<()> {
+        let given_up: Vec<Vec<u8>> =
+            sqlx::query_scalar("SELECT bytes FROM abandoned_revisions WHERE vault_id = $1")
+                .bind(vault.0.as_slice())
+                .fetch_all(&mut *db)
+                .await
+                .map_err(e)?;
+        if given_up.len() != self.abandoned {
+            self.abandoned = given_up.len();
+            self.upto = 0;
+            for bytes in &given_up {
+                let opened = Revision::open(bytes).map_err(|x| x.message)?;
+                let named = opened.revision.manifest_digests;
+                self.digests.extend(named.iter().map(|d| d.0.to_vec()));
+            }
+        }
         let mut rows = sqlx::query(
             "SELECT number, bytes FROM revisions WHERE vault_id = $1 AND number > $2 ORDER BY number",
         )

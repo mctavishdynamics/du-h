@@ -34,7 +34,8 @@ export anchor CatalogProtocol:
             returns:
                 Signed revision records in order, with their exported state. The
                 branches of a fork that the owner has to resolve come with the
-                state forked.
+                state forked. A page with a continuation also holds the
+                revisions that it gave up.
         getRecords:
             needs:
                 The bootstrap, or identifiers of manifests, snapshots,
@@ -47,7 +48,9 @@ export anchor CatalogProtocol:
         reserve:
             needs:
                 Operation identifier, predecessor revision and digest,
-                referenced version identifiers.
+                referenced version identifiers. An owner device that goes on
+                from an earlier revision also names the present head, which it
+                gives up.
             returns: A reservation identifier and its lifetime.
             errors:
                 staleHead with the current head, reservationBusy with

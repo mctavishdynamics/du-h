@@ -30,6 +30,30 @@ pub struct EpochKeys {
     pub catalog_key: String,
 }
 
+/// Keys that a device makes, and saves, before the revision that needs them.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct NextKeys {
+    /// The number of the epoch that they are for.
+    pub access_epoch: u64,
+    pub scope_access: String,
+    pub catalog_key: String,
+    pub owner_seed: String,
+}
+
+/// A grant of the history that this device verified. With these it knows a
+/// removed device again when the store no longer shows the removal.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KnownGrant {
+    pub grant_id: String,
+    pub device_id: String,
+    /// The grant holds manage.
+    pub owner: bool,
+    pub revoked: bool,
+}
+
+/// The most keys of no present use that a state keeps.
+const SET_ASIDE: usize = 64;
+
 /// A replacement of the recovery key that has not finished.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct RecoveryChange {
@@ -40,6 +64,41 @@ pub struct RecoveryChange {
     pub created_at: u64,
     /// The owner reopened the saved new kit.
     pub tested: bool,
+}
+
+/// A verified head and the time at which this device saw it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SeenHead {
+    pub number: u64,
+    pub digest: String,
+    pub at: u64,
+}
+
+const DAY: u64 = 86400;
+
+impl DeviceState {
+    /// Keeps a head. A day after the newest one was kept, it becomes the
+    /// head of an earlier day.
+    pub(crate) fn see(&mut self, head: SeenHead) {
+        let seen = &mut self.seen_heads;
+        match seen.last() {
+            // The clock was wrong then or is now: the day starts again.
+            Some(last) if head.at < last.at => {
+                seen.pop();
+            }
+            Some(last) if head.at - last.at < DAY => return,
+            _ => {}
+        }
+        seen.push(head);
+        let extra = seen.len().saturating_sub(2);
+        seen.drain(..extra);
+    }
+
+    /// The newest head that this device saw at least a day before `now`.
+    pub fn seen_a_day_ago(&self, now: u64) -> Option<&SeenHead> {
+        let mut seen = self.seen_heads.iter().rev();
+        seen.find(|h| now.saturating_sub(h.at) >= DAY)
+    }
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -66,12 +125,31 @@ pub struct DeviceState {
     /// of an older client has none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub earlier_epochs: Vec<EpochKeys>,
+    /// Keys that no revision of the present history proves: those of a
+    /// revision whose answer was lost, or of a history that was given up.
+    /// They are used again when the history shows them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub set_aside: Vec<EpochKeys>,
+    /// Owner signing keys other than `owner_seed`, for the same reason.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub other_owner_seeds: Vec<String>,
+    /// Keys for the next access epoch, made by [`crate::Session::prepare_keys`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_keys: Option<NextKeys>,
+    /// The grants at the last verified head. A state of an older client has
+    /// none until it verified a head.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grants: Option<Vec<KnownGrant>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recovery_change: Option<RecoveryChange>,
     /// The continuations of the history that this device verified, by the
     /// digest of their revision.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub continuations: Vec<String>,
+    /// Heads that this device verified, at least a day apart: the last one of
+    /// an earlier day and the one that follows it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub seen_heads: Vec<SeenHead>,
     pub last_head_number: u64,
     pub last_head_digest: String,
     pub last_verified_at: u64,
@@ -129,19 +207,63 @@ impl DeviceState {
         all
     }
 
-    /// Adds the keys of an epoch. The highest epoch is the present one.
-    pub fn add_epoch(&mut self, keys: EpochKeys) {
-        let mut all = self.epochs();
-        if all.iter().any(|e| e.access_epoch == keys.access_epoch) {
-            return;
+    /// Keeps the keys of an epoch until a verified history proves them.
+    pub fn set_aside(&mut self, keys: EpochKeys) {
+        if !self.set_aside.contains(&keys) && !self.epochs().contains(&keys) {
+            self.set_aside.push(keys);
         }
-        all.push(keys);
-        all.sort_by_key(|e| e.access_epoch);
-        let last = all.pop().expect("one epoch at least");
-        self.access_epoch = last.access_epoch;
-        self.scope_access = last.scope_access;
-        self.catalog_key = last.catalog_key;
-        self.earlier_epochs = all;
+    }
+
+    /// Puts prepared keys with those that a verified history has to prove. An
+    /// attempt may have used them, so no other one does.
+    pub(crate) fn retire_next_keys(&mut self) {
+        if let Some(next) = self.next_keys.take() {
+            self.keep_owner_seed(next.owner_seed);
+            self.set_aside(EpochKeys {
+                access_epoch: next.access_epoch,
+                scope_access: next.scope_access,
+                catalog_key: next.catalog_key,
+            });
+        }
+    }
+
+    /// Keeps an owner signing key until a verified history names it.
+    pub fn keep_owner_seed(&mut self, seed: String) {
+        if seed != self.owner_seed && !self.other_owner_seeds.contains(&seed) {
+            self.other_owner_seeds.push(seed);
+        }
+    }
+
+    /// Takes over the keys that a verified history proves: the epoch of its
+    /// head is the present one, whatever number another history reached.
+    pub(crate) fn settle_epochs(&mut self, present: EpochKeys, earlier: Vec<EpochKeys>) {
+        let mut rest = std::mem::take(&mut self.set_aside);
+        rest.extend(self.epochs());
+        rest.retain(|k| *k != present && !earlier.contains(k));
+        let excess = rest.len().saturating_sub(SET_ASIDE);
+        rest.drain(..excess);
+        self.set_aside = rest;
+        self.access_epoch = present.access_epoch;
+        self.scope_access = present.scope_access;
+        self.catalog_key = present.catalog_key;
+        self.earlier_epochs = earlier;
+    }
+
+    /// Makes the owner key with this public key the present one, when this
+    /// device has it.
+    pub(crate) fn settle_owner(&mut self, public: [u8; 32]) {
+        let is = |t: &String| seed(t).is_ok_and(|s| SigningKey::from_seed(&s).public() == public);
+        if self.owner_seed.is_empty() || !is(&self.owner_seed) {
+            if let Some(at) = self.other_owner_seeds.iter().position(is) {
+                let found = self.other_owner_seeds.remove(at);
+                let before = std::mem::replace(&mut self.owner_seed, found);
+                if !before.is_empty() {
+                    self.other_owner_seeds.push(before);
+                }
+            }
+        }
+        let excess = self.other_owner_seeds.len().saturating_sub(SET_ASIDE);
+        self.other_owner_seeds.drain(..excess);
     }
 
     pub fn vault(&self) -> Id {
@@ -182,7 +304,7 @@ impl DeviceState {
     }
 }
 
-fn seed(text: &str) -> Result<[u8; 32], ArchiveError> {
+pub(crate) fn seed(text: &str) -> Result<[u8; 32], ArchiveError> {
     let bytes =
         Zeroizing::new(hex::decode(text).map_err(|_| ArchiveError::malformed("bad key seed"))?);
     bytes[..]

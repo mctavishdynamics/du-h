@@ -12,19 +12,20 @@ export function KitFile(p: {
   disabled?: boolean;
   /** A passphrase that was typed for this kit a moment ago. */
   known?: string;
-  use: (kit: string, passphrase?: string) => Promise<unknown>;
+  use: (kit: string, passphrase?: string, file?: string) => Promise<unknown>;
   onError: (text: string) => void;
 }) {
   const [busy, setBusy] = createSignal(false);
   const [asks, setAsks] = createSignal("");
   const [pass, setPass] = createSignal("");
+  let name = "";
   const [error, setError] = createSignal("");
   const run = async (kit: string, passphrase?: string) => {
     setBusy(true);
     setError("");
     p.onError("");
     try {
-      await p.use(kit, passphrase);
+      await p.use(kit, passphrase, name);
       setAsks("");
       setPass("");
     } catch (e) {
@@ -36,6 +37,7 @@ export function KitFile(p: {
   const chosen = async (file: File) => {
     // A kit is a small text; anything large is another file.
     if (file.size > 1_000_000) return p.onError("This file is not a recovery kit.");
+    name = file.name;
     const kit = await file.text();
     if (!/passphrase \(kept apart/.test(kit)) return run(kit);
     if (p.known) return run(kit, p.known);

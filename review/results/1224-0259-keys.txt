@@ -1,0 +1,15 @@
+fixed F10-01 3576938 e516859 fixtures continuation-by-removed-owner and -by-device-of-removed-owner in both readers (the old reader accepts them); drive-client history a_removed_owner_device_cannot_abandon_its_removal, with and without the removal in the store, fails without the check
+fixed F10-07 3576938 a343de0 fixtures epoch-by-contributor and epoch-skipped in both readers; drive-service pairing only_an_owner_device_starts_an_epoch_or_goes_on_from_an_earlier_revision
+fixed F4-06 e516859 a343de0 drive-client history an_owner_repairs_a_head_that_nobody_can_apply; drive-service pairing an_owner_repairs_a_head_through_the_service, also after a restored database; fixtures body-*-repaired in both readers
+fixed F10-02 e516859 drive-client history a_lost_removal_is_made_again_with_the_decision and a_fork_with_two_key_changes_is_resolved_either_way: owner, second owner, other device and kit
+fixed F10-03 e516859 the same test with an owner device as the removed one
+fixed F10-04 e516859 the same test: the overview names the device, and the continuation itself removes it
+fixed F10-09 e516859 drive-client epochs a_lost_answer_does_not_lose_the_new_keys
+fixed F10-10 e516859 drive-client recovery_change a_change_that_another_owner_device_overtook_can_be_forgotten
+fixed F10-11 e516859 drive-client recovery_change envelopes_of_a_device_that_is_no_owner_cover_nothing and an_envelope_with_a_wrong_key_is_made_again
+fixed F10-05 c4db89d drive-client recovery_change a_version_staged_before_a_key_change_is_wrapped_again; drive-service pairing an_upload_of_the_daemon_is_wrapped_again_after_a_removal and the_service_refuses_a_file_for_earlier_keys; browser_core a_browser_uses_a_vault_behind_the_service
+fixed F10-06 e516859 c4db89d drive-service pairing an_expired_owner_request_leaves_the_device_enrolled
+fixed F10-12 e516859 c4db89d browser_core a_browser_uses_a_vault_behind_the_service opens a note from before a removal
+fixed F10-13 e3dd9c5 drive-service pairing an_owner_device_sends_lost_keys_again, by itself after an unlock and with drive send-keys
+fixed F4-18 ffc6d3b drive-service pending, three tests with a stopped exporter: client, new vault and daemon
+fixed F11-01 d00405e crates/drive-remote/tests/cleanup.rs: a false date in storage and an item never seen before stay out of the daily cleanup; pairing.rs sees the service refuse a commit dated 31 days back or ahead; browser_core.rs sees the page wait

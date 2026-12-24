@@ -577,6 +577,15 @@ pub async fn list_devices(
     .bind(vault.0.as_slice())
     .fetch_all(&state.db)
     .await?;
+    // The approval of a device holds the keys up to the epoch of its grant.
+    let epoch = index.authority.access_epoch.unwrap_or(0);
+    let sent: Vec<Vec<u8>> = sqlx::query_scalar(
+        "SELECT DISTINCT grant_id FROM device_envelopes WHERE vault_id = $1 AND access_epoch = $2",
+    )
+    .bind(vault.0.as_slice())
+    .bind(epoch as i64)
+    .fetch_all(&state.db)
+    .await?;
     let last = |d: Id| {
         seen.iter()
             .find(|r| r.get::<Vec<u8>, _>(0) == d.0)
@@ -600,6 +609,9 @@ pub async fn list_devices(
             .into(),
             label: g.grant.label.clone(),
             last_seen: last(g.grant.device_id),
+            lacks_keys: g.revoked_at.is_none()
+                && g.grant.access_epoch < epoch
+                && !sent.iter().any(|s| s[..] == g.grant.grant_id.0),
         })
         .collect();
     Ok(Json(wire::Devices { devices }))

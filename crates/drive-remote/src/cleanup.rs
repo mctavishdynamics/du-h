@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use drive_archive::model::{OpKind, Operation, SegmentRef};
 use drive_archive::{layout, Id};
-use drive_client::view::{above, times, top_items, TRASH_DAYS};
+use drive_client::view::{above, top_items, trash_times, TRASH_DAYS};
 use drive_client::{Result, Session};
 use drive_protocol as wire;
 use drive_protocol::plan::{DeletionPlan, Locator};
@@ -85,20 +85,7 @@ impl Age {
 /// those that go together with a folder among them.
 pub fn expired_trash(s: &Session, age: &Age) -> Vec<Id> {
     let now = (s.clock)();
-    // The device that signed a revision wrote its time. It cannot be earlier
-    // than that of a revision before it, and one in the future says nothing.
-    let mut times: Vec<(u64, u64)> = times(s).into_iter().map(|(n, (at, _))| (n, at)).collect();
-    times.sort_unstable();
-    let mut latest = 0;
-    let times: BTreeMap<u64, u64> = times
-        .into_iter()
-        .map(|(n, at)| {
-            if at <= now {
-                latest = latest.max(at);
-            }
-            (n, latest)
-        })
-        .collect();
+    let times = trash_times(s);
     let old: Vec<Id> = s
         .catalog
         .nodes
@@ -114,6 +101,25 @@ pub fn expired_trash(s: &Session, age: &Age) -> Vec<Id> {
         .map(|(id, _)| id)
         .collect();
     top_items(s, &old)
+}
+
+/// Those that this device also saw in the trash at least a day ago. A date
+/// that another device signed is no reason to purge without a question.
+fn expired_and_seen(s: &Session, age: &Age) -> Vec<Id> {
+    let Some(seen) = s.state.seen_a_day_ago((s.clock)()) else {
+        return Vec::new();
+    };
+    // A head of a history that was given up says nothing about this one.
+    let known = s.history.chain.iter().any(|&i| {
+        let n = &s.history.nodes[i];
+        n.number == seen.number && n.digest.hex() == seen.digest
+    });
+    let mut out = expired_trash(s, age);
+    out.retain(|id| {
+        let trashed = s.catalog.nodes.get(id).and_then(|n| n.trashed.as_ref());
+        known && trashed.is_some_and(|t| t.revision <= seen.number)
+    });
+    out
 }
 
 /// What a cleanup would do now.
@@ -146,12 +152,16 @@ pub enum Trigger {
 }
 
 impl Trigger {
-    fn expired(self, s: &Session, age: &Age) -> Vec<Id> {
+    /// What this cleanup purges from the trash.
+    pub fn expired(self, s: &Session, age: &Age) -> Vec<Id> {
         match self {
             Self::Owner {
                 expire_trash: false,
             } => Vec::new(),
-            _ => expired_trash(s, age),
+            Self::Owner { expire_trash: true } => expired_trash(s, age),
+            // A list of heads says more than a day: when the item was not there.
+            Self::Daily if age.seen.is_some() => expired_trash(s, age),
+            Self::Daily => expired_and_seen(s, age),
         }
     }
 }

@@ -2,7 +2,7 @@
 //
 //   node test/many.mjs <service url> <work folder>
 
-import { choose, field, go, gone, home, make, newVault, press, row, see, shot, step, steps, unlock, until, url } from "./lib.mjs";
+import { PASS, choose, field, go, gone, home, make, newVault, press, row, see, shot, step, steps, unlock, until, url } from "./lib.mjs";
 
 const MARK = "WEB-PLAINTEXT";
 
@@ -37,10 +37,11 @@ await steps("many", {}, async (p) => {
   // A new passphrase stays, whatever the uploads write down meanwhile.
   await go(p, "Settings");
   await press(p, "Change the passphrase");
-  await field(p, "New unlock passphrase", "another good passphrase");
-  await field(p, "Repeat the new passphrase", "another good passphrase");
+  await field(p, "Present passphrase", PASS);
+  await field(p, "New passphrase", "another good passphrase");
+  await field(p, "Repeat it", "another good passphrase");
   await press(p, "Change it");
-  await gone(p, "Repeat the new passphrase");
+  await gone(p, "Present passphrase");
   await home(p);
   await until("all small files", () => p.evaluate(() => document.querySelector('[role="option"]')?.getAttribute("aria-setsize") === "100" && !document.querySelector(".tray")), 90000);
   const load = await p.evaluate(() => {

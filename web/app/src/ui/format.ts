@@ -1,12 +1,15 @@
 // Wording: absolute times with relative hints, and binary units.
 
+import { codeOf, worded } from "../core/fault.ts";
+
 export function size(n: number | undefined): string {
   if (n === undefined) return "";
   if (n < 1024) return `${n} B`;
   const units = ["KiB", "MiB", "GiB", "TiB"];
   let v = n / 1024;
   let u = 0;
-  while (v >= 1024 && u < units.length - 1) {
+  // 1023.9 is not shown as 1024 of the smaller unit.
+  while (v >= 1023.5 && u < units.length - 1) {
     v /= 1024;
     u++;
   }
@@ -43,6 +46,8 @@ export const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n ==
 /** The message of the core without its technical lead. */
 export function plain(e: unknown): string {
   const m = (e as Error)?.message ?? String(e);
+  const known = worded(codeOf(e));
+  if (known) return known;
   return m.replace(/^the service(?: refused)?: (?:\w+: )?/, "").replace(/^\w/, (c) => c.toUpperCase());
 }
 

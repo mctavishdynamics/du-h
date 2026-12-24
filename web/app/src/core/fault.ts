@@ -1,0 +1,49 @@
+// The ways in which a request ends without its answer. Nothing here needs a
+// browser.
+
+export const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/** The service did not answer in time. */
+export class Silent extends Error {
+  kind = "network";
+}
+/** What a refusal of the service means for the person, where its own words
+ *  are for a log. */
+const WORDS: Record<string, string> = {
+  quotaExceeded: "The vault is full. Storage and copies shows what a cleanup frees.",
+  storageFull: "The storage of the service is nearly full. Its operator has to make room; what was sent is kept.",
+  transferBusy: "The service is busy with other transfers. Try again in a moment.",
+  lengthRequired: "Something between this browser and the service changed the upload. Try another connection.",
+  historyForked: "The history of this vault has two ends. An owner device has to decide which one it keeps.",
+  historyIncomplete: "The service lacks a part of the history of this vault, so nothing can be saved now. Its operator has to bring it back.",
+};
+export const worded = (code: string): string | undefined => (Object.hasOwn(WORDS, code) ? WORDS[code] : undefined);
+
+/** The code of a refusal, also of one that came through the core as text. */
+export const codeOf = (e: unknown): string =>
+  e instanceof Refused ? e.code : (/^the service refused: (\w+):/.exec((e as Error)?.message ?? "")?.[1] ?? "");
+
+/** Refusals that need a person: trying again changes nothing. */
+export const NEEDS_YOU = ["quotaExceeded", "storageFull", "historyForked", "historyIncomplete"];
+
+export type Signed = { method: string; url: string; headers: Record<string, string> };
+
+export class Refused extends Error {
+  status: number;
+  code: string;
+  constructor(status: number, code: string, message: string) {
+    super(worded(code) ?? message);
+    this.status = status;
+    this.code = code;
+  }
+}
+
+/** No answer came from the service itself. */
+export const away = (e: unknown) =>
+  e instanceof TypeError ||
+  e instanceof Silent ||
+  (e instanceof Refused && e.code === "http" && e.status >= 502) ||
+  /the service is unreachable/.test((e as Error)?.message ?? "");
+
+export const transient = (e: unknown) => away(e) || 
+  (e instanceof Refused && !NEEDS_YOU.includes(e.code) && (e.status === 429 || e.status >= 500));

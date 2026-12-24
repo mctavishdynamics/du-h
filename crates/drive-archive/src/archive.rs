@@ -58,6 +58,8 @@ pub struct Archive {
     /// signature or digest is wrong.
     named_versions: HashSet<Id>,
     pub envelopes: Vec<KeyEnvelopeRecord>,
+    /// The key that signed each record of `envelopes`, in the same order.
+    pub envelope_signers: Vec<[u8; 32]>,
     pub checkpoints: Vec<OpenedCheckpoint>,
     pub snapshots: Vec<model::OpenedSnapshot>,
     /// The revisions of the snapshot records that are there but damaged.
@@ -276,6 +278,7 @@ impl Archive {
             manifests: HashMap::new(),
             named_versions: HashSet::new(),
             envelopes: Vec::new(),
+            envelope_signers: Vec::new(),
             checkpoints: Vec::new(),
             snapshots: Vec::new(),
             damaged_snapshots: Vec::new(),
@@ -437,11 +440,12 @@ impl Archive {
                 self.manifests.insert(m.digest, m);
             }
             RecordType::Envelope => {
-                let (env, _key) = KeyEnvelopeRecord::open(bytes)?;
+                let (env, key) = KeyEnvelopeRecord::open(bytes)?;
                 if env.vault_id != vault {
                     return Err(ArchiveError::invalid("envelope names another vault"));
                 }
                 self.envelopes.push(env);
+                self.envelope_signers.push(key);
             }
             RecordType::Checkpoint => {
                 let c = model::Checkpoint::open(bytes)?;
@@ -663,8 +667,11 @@ impl Archive {
             }
         }
         for env in self.envelopes.iter().filter(|e| e.owner_digest == m.digest) {
+            // A record that anybody put there can hold a wrong key.
             if let Some(id) = keyring.open(&env.envelope, scope) {
-                return Ok(id);
+                if crypto::open(&m.manifest.secret, &[&id], MAX_RECORD_BYTES).is_ok() {
+                    return Ok(id);
+                }
             }
         }
         let epochs: Vec<u64> = m

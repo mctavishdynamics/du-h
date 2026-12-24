@@ -15,7 +15,16 @@ import argparse, concurrent.futures, os, random, re, shutil, subprocess, sys, te
 
 repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # Each fixture with the options that its reading needs.
-FIXTURES = [("snapshot", []), ("history-fork-continued", []), ("snapshot-bridges-gap", ["--from-snapshot", "6"])]
+FIXTURES = [
+    ("snapshot", []),
+    ("history-fork-continued", []),
+    ("snapshot-bridges-gap", ["--from-snapshot", "6"]),
+    ("continuation-by-device-of-removed-owner", []),
+    ("continuation-over-a-removal", []),
+    ("body-forbidden-operation-repaired", []),
+    ("keys-false-envelopes", []),
+    ("snapshot-of-earlier-epoch", ["--from-snapshot", "3"]),
+]
 
 
 def files_of(store):

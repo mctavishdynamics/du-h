@@ -95,8 +95,13 @@ pub fn open_session(c: &Connection, state: DeviceState, clock: Clock) -> Result<
         remote: c.device_remote(state.device(), &*state_seed(&state)?),
         vault: state.vault(),
     };
-    let mut s = Session::open(Arc::new(store), state, clock)?;
+    let source = drive_client::Store::source(&store)?;
+    let mut s = Session::open_on(Arc::new(store), source, state, clock, None)?;
     s.segment_bytes = SEGMENT_BYTES;
+    // Another device may wait for its keys. A failure here keeps nobody out;
+    // the next page tries it again.
+    let remote = c.device_remote(s.state.device(), &*state_seed(&s.state)?);
+    let _ = drive_remote::send_missing_keys(&s, &remote);
     Ok(s)
 }
 
@@ -118,8 +123,11 @@ struct Upload {
     next: u64,
     /// Whether the service has the manifest.
     stored: bool,
+    /// A commit of it was tried, so the history may hold it already.
+    tried: bool,
     /// The signed manifest, once every segment has a receipt.
-    manifest: Option<(Vec<u8>, Digest)>,
+    /// With the mark of the keys that it is wrapped for.
+    manifest: Option<(Vec<u8>, Digest, Digest)>,
 }
 
 impl Upload {
@@ -207,6 +215,7 @@ impl Upload {
             hasher: Some(SourceHasher::new(window)),
             next: 0,
             stored: false,
+            tried: false,
             manifest: None,
         })
     }
@@ -392,9 +401,12 @@ pub fn dispatch(
     let answer = match op {
         "refresh" => {
             let before = s.head().0;
-            s.reload()?;
-            json!({ "head": s.head().0, "changed": s.head().0 != before })
+            s.refresh()?;
+            json!({ "head": s.head().0, "changed": s.head().0 != before, "warning": s.warning() })
         }
+        // Whether the last change is still on its way into the recovery
+        // storage: until then the page takes no other one.
+        "saving" => json!({ "pending": !svc.remote.head(vault)?.pending.is_empty() }),
         // The refresh without waiting in this module: the page asks for the
         // head itself, and runs `refresh` only when it is another one.
         "headRequest" => svc.signed(
@@ -422,7 +434,7 @@ pub fn dispatch(
         // that, such as the keys of a new access epoch. Only this device can
         // read or make it.
         "sealHead" => {
-            *output = head_mark(s);
+            *output = head_mark(&s.state)?;
             json!({ "head": s.head().0 })
         }
         // Small texts that the page keeps beside the device, such as which
@@ -441,7 +453,7 @@ pub fn dispatch(
         "openNotes" => {
             let open = |v: &Value| -> Option<Value> {
                 let sealed = B64.decode(v.as_str()?).ok()?;
-                let plain = crypto::open(&sealed, &[&s.keys.catalog], NOTE_LIMIT).ok()?;
+                let plain = s.open_with_catalog(&sealed, NOTE_LIMIT).ok()?;
                 serde_json::from_slice(&plain).ok()
             };
             let notes: Vec<Option<Value>> = req["sealed"]
@@ -483,6 +495,7 @@ pub fn dispatch(
                     hasher: Some(SourceHasher::new(s.window_bytes)),
                     next: 0,
                     stored: false,
+                    tried: false,
                     manifest: None,
                 },
             );
@@ -859,6 +872,14 @@ pub fn dispatch(
             json!({ "state": drive_remote::owner_status(s, &svc.remote, request)? })
         }
         "sendKeys" => json!({ "sent": s.send_keys()? }),
+        // New keys for the change that comes next: revokeDevice or
+        // recoveryKeyFinish. The page keeps the answer of sealHead before it
+        // starts that change, so that a lost answer loses no keys.
+        "prepareKeys" => {
+            s.reload()?;
+            s.prepare_keys()?;
+            json!({ "prepared": true })
+        }
         "revokeDevice" => {
             let n = s.revoke_device(Id::parse_hex(text(req, "device")?)?)?;
             json!({ "revoked": n })
@@ -888,6 +909,17 @@ pub fn dispatch(
         _ => return svc.views.answer(s, op, req),
     };
     Ok(Some(answer))
+}
+
+/// The answer for an upload whose version is in the history.
+fn uploaded(s: &Session, version: Id) -> Option<Value> {
+    s.catalog.nodes.values().find_map(|n| {
+        let v = n.versions.iter().find(|v| v.version_id == version)?;
+        Some(
+            json!({ "revision": v.revision, "version": version.hex(), "id": n.id.hex(),
+                     "media": recipe_for(&n.name, "").map(|r| r.id) }),
+        )
+    })
 }
 
 fn trigger(req: &Value) -> Trigger {
@@ -945,7 +977,7 @@ fn ready(svc: &mut Service, s: &Session, at: usize, req: &Value) -> Result<Ready
             .hasher
             .take()
             .ok_or_else(|| ArchiveError::invalid("the upload is finished"))?;
-        u.manifest = Some(s.build_manifest(
+        let (bytes, digest) = s.build_manifest(
             &u.key,
             u.version,
             refs,
@@ -953,15 +985,25 @@ fn ready(svc: &mut Service, s: &Session, at: usize, req: &Value) -> Result<Ready
             hasher.finish(),
             u.mtime_ns,
             &u.name,
-        )?);
+        )?;
+        u.manifest = Some((bytes, digest, s.key_mark()));
     }
-    let (manifest, digest) = u.manifest.clone().expect("built");
+    let (mut manifest, mut digest, keys) = u.manifest.clone().expect("built");
+    // The keys changed after the manifest was made. The segments are stored;
+    // only the manifest is made again.
+    let mark = s.key_mark();
+    if keys != mark {
+        (manifest, digest) = s.rewrap(&manifest, &u.key)?;
+        u.manifest = Some((manifest.clone(), digest, mark));
+        u.stored = false;
+    }
     let ready = Ready {
         at,
         upload,
         staged: StagedVersion {
             version_id: u.version,
             manifest_digest: digest,
+            keys: mark,
         },
         folder: u.folder,
         name: u.name.clone(),
@@ -970,7 +1012,7 @@ fn ready(svc: &mut Service, s: &Session, at: usize, req: &Value) -> Result<Ready
         node: Id::random(),
     };
     let session = u.session;
-    if !std::mem::replace(&mut u.stored, false) {
+    if !u.stored {
         svc.remote.put_manifest(session, &manifest)?;
         svc.upload(req)?.stored = true;
     }
@@ -1029,11 +1071,28 @@ fn finish(svc: &mut Service, s: &mut Session, list: &[Value]) -> Result<Vec<Resu
     let mut group = Vec::new();
     // The keys can have changed since this page last read the head: a version
     // of today belongs to the epoch of today.
-    let build = |r| svc.upload(r).is_ok_and(|u| u.manifest.is_none());
+    let build = |r| svc.upload(r).is_ok_and(|u| u.manifest.is_none() || u.tried);
     if list.iter().any(build) {
         s.reload()?;
     }
     for (at, req) in list.iter().enumerate() {
+        // An earlier attempt whose answer was lost, or said that it is still
+        // being saved, is not made twice.
+        let tried = svc.upload(req).ok().filter(|u| u.tried).map(|u| u.version);
+        if let Some(done) = tried.and_then(|v| uploaded(s, v)) {
+            let revision = done["revision"].as_u64().unwrap_or(0);
+            answers[at] = Some(match svc.remote.is_saved(s.state.vault(), revision) {
+                Ok(true) => {
+                    svc.uploads.remove(text(req, "upload")?);
+                    Ok(done)
+                }
+                Ok(false) => Err(ArchiveError::access(
+                    "Saving recovery record: the service has this file and stores it as soon as it can",
+                )),
+                Err(e) => Err(e),
+            });
+            continue;
+        }
         match ready(svc, s, at, req) {
             Ok(r) => group.push(r),
             Err(e) => answers[at] = Some(Err(e)),
@@ -1052,6 +1111,7 @@ fn finish(svc: &mut Service, s: &mut Session, list: &[Value]) -> Result<Vec<Resu
             })
             .collect()
     };
+    let mut attempt = 0;
     let revision = loop {
         let planned = plan(s, &group);
         let mut left = Vec::new();
@@ -1066,6 +1126,9 @@ fn finish(svc: &mut Service, s: &mut Session, list: &[Value]) -> Result<Vec<Resu
             break 0;
         }
         let staged: Vec<StagedVersion> = group.iter().map(|u| u.staged.clone()).collect();
+        for u in &group {
+            svc.upload(&list[u.at])?.tried = true;
+        }
         // Another device may take a name before the revision is accepted.
         let mut taken = false;
         match commit_all(s, &staged, |s| {
@@ -1075,8 +1138,22 @@ fn finish(svc: &mut Service, s: &mut Session, list: &[Value]) -> Result<Vec<Resu
         }) {
             Ok(n) => break n,
             Err(_) if taken => continue,
+            // The keys changed: `ready` makes the manifests again.
+            Err(e) if e.message.contains("staleKeys") && attempt < 3 => {
+                attempt += 1;
+                for u in std::mem::take(&mut group) {
+                    match ready(svc, s, u.at, &list[u.at]) {
+                        Ok(r) => group.push(r),
+                        Err(e) => answers[u.at] = Some(Err(e)),
+                    }
+                }
+            }
             // One file that the service refuses must not hold the others.
-            Err(e) if group.len() > 1 && !e.message.contains("unreachable") => {
+            Err(e)
+                if group.len() > 1
+                    && !e.message.contains("unreachable")
+                    && !drive_client::store::is_pending(&e) =>
+            {
                 for u in &group {
                     let one = finish(svc, s, std::slice::from_ref(&list[u.at]))?;
                     answers[u.at] = one.into_iter().next();
@@ -1138,11 +1215,13 @@ fn mark_code(state: &DeviceState, text: &str) -> Result<String> {
         .to_string())
 }
 
-fn head_mark(s: &Session) -> Vec<u8> {
-    let text = Zeroizing::new(serde_json::to_string(&s.state).expect("state serializes"));
-    let code = mark_code(&s.state, &text).expect("an open device has a seed");
+/// The state of this device for itself, sealed without the passphrase.
+pub fn head_mark(state: &DeviceState) -> Result<Vec<u8>> {
+    let text = Zeroizing::new(serde_json::to_string(state).expect("state serializes"));
+    let code = mark_code(state, &text)?;
     let mark = Zeroizing::new(json!({ "v": 2, "state": *text, "code": code }).to_string());
-    crypto::seal(mark.as_bytes(), &[&s.keys.device_unwrap.recipient()])
+    let to = state.keys()?.device_unwrap.recipient();
+    Ok(crypto::seal(mark.as_bytes(), &[&to]))
 }
 
 /// Raises a state to a mark that `sealHead` made. The mark of an older page
@@ -1166,7 +1245,10 @@ pub fn apply_head_mark(state: &mut DeviceState, sealed: &[u8]) -> Result<()> {
         if marked.vault_id != state.vault_id || marked.device_id != state.device_id {
             return Err(ArchiveError::auth("the head mark is of another vault"));
         }
-        if marked.last_head_number >= state.last_head_number {
+        // A history that an owner resolved can go on from an earlier number.
+        if marked.last_head_number >= state.last_head_number
+            || marked.continuations.len() > state.continuations.len()
+        {
             *state = marked;
         }
         return Ok(());

@@ -145,9 +145,12 @@ func (a *Archive) LoadManifest(v *Version) (*Manifest, error) {
 	if m.key == nil {
 		for _, er := range a.envelopes[v.Manifest] {
 			if env, err := er.Nested(3); err == nil {
+				// Such a record can hold a wrong key (section 10).
 				if id, err := a.openEnvelope(env); err == nil {
-					m.key = id
-					break
+					if _, err := ageDecrypt(secret, id); err == nil {
+						m.key = id
+						break
+					}
 				}
 			}
 		}

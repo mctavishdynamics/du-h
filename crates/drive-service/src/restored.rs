@@ -20,7 +20,7 @@ use drive_archive::{layout, Digest, Id};
 
 use crate::records::owns_key;
 use crate::storage::StorageAdapter;
-use crate::vaults::VaultIndex;
+use crate::vaults::{give_up, VaultIndex};
 use crate::AppState;
 
 type Res<T> = Result<T, String>;
@@ -94,6 +94,7 @@ async fn list(target: &dyn StorageAdapter, prefix: &str) -> Res<Vec<String>> {
 async fn one_vault(state: &AppState, vault: Id) -> Res<u64> {
     let known: BTreeSet<String> = sqlx::query_scalar(
         "SELECT record_key FROM revisions WHERE vault_id = $1 \
+         UNION SELECT record_key FROM abandoned_revisions WHERE vault_id = $1 \
          UNION SELECT record_key FROM manifests WHERE vault_id = $1 \
          UNION SELECT record_key FROM extra_records WHERE vault_id = $1",
     )
@@ -139,10 +140,33 @@ async fn one_vault(state: &AppState, vault: Id) -> Res<u64> {
     else {
         return Ok(0);
     };
-    let next = follow(state, &index, &mut found).await?;
     let mut hold = None;
     let mut adopted = 0;
-    for digest in next.path {
+    let mut next = follow(state, &index, &mut found).await?;
+    if let Some((from, path)) = next.instead.take() {
+        // The owner gave up the head of the database after the backup.
+        match lacking_of(state, vault, &path, &found).await? {
+            Some(why) => hold = Some(("incomplete", why)),
+            None => {
+                let mut tx = state.db.begin().await.map_err(e)?;
+                give_up(&mut tx, vault, from).await.map_err(e)?;
+                for digest in &path {
+                    let (opened, bytes, key) = &found.revisions[digest];
+                    adopt_manifests(state, &mut tx, vault, opened, &found).await?;
+                    accept(&mut tx, vault, opened, bytes, key).await?;
+                }
+                tx.commit().await.map_err(e)?;
+                adopted += path.len() as u64;
+                index = VaultIndex::load(&state.db, vault)
+                    .await
+                    .map_err(|x| format!("{x:?}"))?
+                    .ok_or("the vault is gone")?;
+                next = follow(state, &index, &mut found).await?;
+            }
+        }
+    }
+    for digest in &next.path {
+        let digest = *digest;
         let (opened, bytes, key) = &found.revisions[&digest];
         let after = match index.after(opened) {
             Ok((after, ..)) => after,
@@ -181,6 +205,7 @@ async fn one_vault(state: &AppState, vault: Id) -> Res<u64> {
             ),
         ));
     }
+    keep_given_up(state, vault, &next.given_up, &found).await?;
     keep_hold(state, vault, &found, hold, &next.branches, next.unresolved).await?;
     adopt_extra(state, vault, &index, &found).await?;
     adopt_sidecars(state, vault, &index).await?;
@@ -197,6 +222,11 @@ struct Next {
     heads: usize,
     /// Whether any fork of this vault still waits for the owner.
     unresolved: bool,
+    /// When the owner gave up the head of the database: the number from which
+    /// other revisions take the place of the accepted ones, and those.
+    instead: Option<(u64, Vec<Digest>)>,
+    /// Revisions of storage that a continuation gave up, with its number.
+    given_up: Vec<(u64, Digest)>,
 }
 
 /// Verifies all that is known with the rules of every reader: a branch that
@@ -206,13 +236,20 @@ async fn follow(state: &AppState, index: &VaultIndex, found: &mut Found) -> Res<
         return Ok(Next::default());
     }
     let mut all: HashMap<Digest, OpenedRevision> = HashMap::new();
-    let kept: Vec<Vec<u8>> = sqlx::query_scalar("SELECT bytes FROM revisions WHERE vault_id = $1")
-        .bind(index.vault.0.as_slice())
-        .fetch_all(&state.db)
-        .await
-        .map_err(e)?;
-    for bytes in kept {
+    let kept: Vec<(Vec<u8>, bool)> = sqlx::query_as(
+        "SELECT bytes, true FROM revisions WHERE vault_id = $1 \
+         UNION ALL SELECT bytes, false FROM abandoned_revisions WHERE vault_id = $1",
+    )
+    .bind(index.vault.0.as_slice())
+    .fetch_all(&state.db)
+    .await
+    .map_err(e)?;
+    let mut accepted = BTreeSet::new();
+    for (bytes, is_accepted) in kept {
         let opened = Revision::open(&bytes).map_err(|x| x.message)?;
+        if is_accepted {
+            accepted.insert(opened.digest);
+        }
         all.insert(opened.digest, opened);
     }
     for (digest, (opened, _, _)) in &found.revisions {
@@ -266,6 +303,21 @@ async fn follow(state: &AppState, index: &VaultIndex, found: &mut Found) -> Res<
             next.branches.extend(&p[shared..]);
         }
     }
+    next.given_up = given_up(&history, &all, found);
+    let mut left = history.branches.iter().filter(|b| !b.abandoned);
+    if let (Some(only), None) = (left.next(), left.next()) {
+        let mut path = after_head(&history, only.head_digest, index.bootstrap_digest)
+            .ok_or("a branch does not begin at the bootstrap")?;
+        let head = index.accepted_digest;
+        let gave_up = history.branches.iter().any(|b| {
+            b.abandoned
+                && (b.head_digest == head || after_head(&history, b.head_digest, head).is_some())
+        });
+        if !path.contains(&head) && gave_up {
+            let shared = path.iter().take_while(|d| accepted.contains(d)).count();
+            next.instead = Some((shared as u64 + 1, path.split_off(shared)));
+        }
+    }
     // An old branch stays in storage for ever; only news are worth a line.
     let taken: BTreeSet<Digest> = history.nodes.iter().map(|n| n.digest).collect();
     for (digest, (opened, _, _)) in &found.revisions {
@@ -277,6 +329,142 @@ async fn follow(state: &AppState, index: &VaultIndex, found: &mut Found) -> Res<
         }
     }
     Ok(next)
+}
+
+/// The revisions of storage on abandoned branches, up to where a remaining
+/// branch leaves them.
+fn given_up(
+    history: &History,
+    all: &HashMap<Digest, OpenedRevision>,
+    found: &Found,
+) -> Vec<(u64, Digest)> {
+    let mut used = BTreeSet::new();
+    for b in history.branches.iter().filter(|b| !b.abandoned) {
+        let mut at = history.nodes.iter().position(|n| n.digest == b.head_digest);
+        while let Some(i) = at {
+            used.insert(i);
+            at = history.nodes[i].parent;
+        }
+    }
+    let mut out = Vec::new();
+    for &i in &used {
+        let digest = history.nodes[i].digest;
+        let continuation = all
+            .get(&digest)
+            .and_then(|r| r.revision.continuation.as_ref());
+        let Some(c) = continuation.filter(|_| !history.uncounted.contains(&digest)) else {
+            continue;
+        };
+        let mut at = history
+            .nodes
+            .iter()
+            .position(|n| n.digest == c.abandoned_digest);
+        while let Some(n) = at.filter(|n| !used.contains(n)) {
+            if found.revisions.contains_key(&history.nodes[n].digest) {
+                out.push((history.nodes[i].number, history.nodes[n].digest));
+            }
+            at = history.nodes[n].parent;
+        }
+    }
+    out
+}
+
+/// Whether the continuation in `new` abandons its branch by the rules of
+/// every reader (format section 7, rule 4).
+pub(crate) async fn counts(state: &AppState, vault: Id, new: &OpenedRevision) -> Res<bool> {
+    let index = VaultIndex::load(&state.db, vault)
+        .await
+        .map_err(|x| format!("{x:?}"))?
+        .ok_or("the vault is gone")?;
+    let known: Vec<Vec<u8>> = sqlx::query_scalar(
+        "SELECT bytes FROM revisions WHERE vault_id = $1 \
+         UNION ALL SELECT bytes FROM fork_revisions WHERE vault_id = $1",
+    )
+    .bind(vault.0.as_slice())
+    .fetch_all(&state.db)
+    .await
+    .map_err(e)?;
+    let mut all = HashMap::from([(new.digest, new.clone())]);
+    for bytes in known {
+        let opened = Revision::open(&bytes).map_err(|x| x.message)?;
+        all.insert(opened.digest, opened);
+    }
+    let h = verify(
+        &index.bootstrap,
+        index.bootstrap_digest,
+        &all,
+        &BranchSelector::None,
+    );
+    Ok(h.nodes.iter().any(|n| n.digest == new.digest) && !h.uncounted.contains(&new.digest))
+}
+
+/// Keeps a revision that the continuation at `by` gave up, for the devices
+/// that ask for it.
+pub(crate) async fn keep_abandoned(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    vault: Id,
+    by: u64,
+    opened: &OpenedRevision,
+    bytes: &[u8],
+    key: &str,
+) -> Res<()> {
+    sqlx::query(
+        "INSERT INTO abandoned_revisions (vault_id, digest, number, by_number, bytes, record_key, \
+         signer_device) VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT DO NOTHING",
+    )
+    .bind(vault.0.as_slice())
+    .bind(opened.digest.0.as_slice())
+    .bind(opened.revision.number as i64)
+    .bind(by as i64)
+    .bind(bytes)
+    .bind(key)
+    .bind(opened.revision.signer_device.0.as_slice())
+    .execute(&mut **tx)
+    .await
+    .map_err(e)?;
+    Ok(())
+}
+
+async fn keep_given_up(
+    state: &AppState,
+    vault: Id,
+    given_up: &[(u64, Digest)],
+    found: &Found,
+) -> Res<()> {
+    let mut tx = state.db.begin().await.map_err(e)?;
+    for (by, digest) in given_up {
+        let (opened, bytes, key) = &found.revisions[digest];
+        if lacking(state, vault, opened, found).await?.is_none() {
+            adopt_manifests(state, &mut tx, vault, opened, found).await?;
+        }
+        keep_abandoned(&mut tx, vault, *by, opened, bytes, key).await?;
+    }
+    tx.commit().await.map_err(e)
+}
+
+/// What is missing for a path of revisions, in words.
+async fn lacking_of(
+    state: &AppState,
+    vault: Id,
+    path: &[Digest],
+    found: &Found,
+) -> Res<Option<String>> {
+    for digest in path {
+        let Some((opened, ..)) = found.revisions.get(digest) else {
+            return Ok(Some(format!(
+                "revision {} is not in storage",
+                digest.short()
+            )));
+        };
+        if let Some(d) = lacking(state, vault, opened, found).await? {
+            return Ok(Some(format!(
+                "revision {} names manifest {}, which no recovery root holds",
+                opened.revision.number,
+                d.short()
+            )));
+        }
+    }
+    Ok(None)
 }
 
 /// The revisions after `from` up to the head `to`, or none when that branch

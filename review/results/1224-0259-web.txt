@@ -1,0 +1,4 @@
+fixed F7-67 1af6d4d web/app/test/unit/queue.test.mjs, run by web_flows the_parts_of_the_web_app_that_need_no_browser; fails when a place is not given back
+fixed F7-44 0d59b8b web_flows owners.mjs: joins until the tab closes, uploads, IndexedDB holds no record and there is no cache; a reload finds the setup page
+fixed F4-28 0d59b8b a3ff4f5 web_flows kit.mjs: a wrong present passphrase is named, and the old one still unlocks; many.mjs changes it with the right one
+fixed F7-59 0d59b8b e4aaff3 web_flows kit.mjs: a browser without a device chooses the kit, sees the vault and the command, and the link to the reader; drive-service download.rs serves the file

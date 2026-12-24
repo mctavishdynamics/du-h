@@ -16,6 +16,7 @@ use crate::media::recipe_for;
 use crate::search::SearchIndex;
 use crate::session::{Session, StagedVersion};
 use crate::state::RecoveryStatus;
+use crate::store::is_pending;
 use crate::Result;
 
 /// The trash period of the retention defaults.
@@ -195,13 +196,13 @@ impl Views {
                 json!({ "id": n.id.hex(), "name": n.name_text(), "versions": out })
             }
             "trashList" => {
-                let times = times(s);
+                let times = trash_times(s);
                 let now = (s.clock)();
                 let mut out: Vec<Value> = Vec::new();
                 let (sizes, all) = trashed_sizes(s);
                 for n in s.catalog.nodes.values().filter(|n| !n.purged) {
                     let Some(t) = &n.trashed else { continue };
-                    let at = times.get(&t.revision).map_or(0, |x| x.0);
+                    let at = times.get(&t.revision).copied().unwrap_or(0);
                     out.push(json!({
                     "id": n.id.hex(), "name": n.name_text(),
                     "kind": if n.kind == NodeKind::Folder { "folder" } else { "file" },
@@ -753,6 +754,27 @@ pub fn times(s: &Session) -> HashMap<u64, (u64, Id)> {
         .collect()
 }
 
+/// The time from which the days in the trash count, for what a revision
+/// moved there: the latest one of the chain up to it. A device that signs an
+/// earlier time than the revisions before it gains nothing.
+pub fn trash_times(s: &Session) -> HashMap<u64, u64> {
+    let now = (s.clock)();
+    let mut latest = 0;
+    s.history
+        .chain
+        .iter()
+        .map(|&i| &s.history.nodes[i])
+        .filter_map(|n| {
+            let r = s.archive.revisions.get(&n.digest)?;
+            // A time in the future says nothing.
+            if r.revision.created_at <= now {
+                latest = latest.max(r.revision.created_at);
+            }
+            Some((n.number, latest))
+        })
+        .collect()
+}
+
 /// The folder in the hidden system folder whose name is that of the vault.
 fn vault_name(s: &Session) -> Option<&Node> {
     s.catalog
@@ -937,6 +959,7 @@ pub fn commit_all(
                 attempt += 1;
                 s.reload()?;
             }
+            Err(e) if is_pending(&e) => return Err(e),
             Err(e) => {
                 // The answer may be lost: the manifest decides.
                 if let Some(m) = staged.first().map(|v| v.manifest_digest) {

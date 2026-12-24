@@ -238,6 +238,8 @@ pub fn start(
     if verified != same {
         return Err("its authority entries are not those of the verified history".into());
     }
+    // The next revision keeps this epoch or starts the one after it.
+    state.access_epoch = Some(s.access_epoch);
     // 3. The signer.
     let bits = state.capabilities(s.signer_device, &opened.signer_key, s.number, s.created_at);
     if bits & caps::MANAGE == 0 {

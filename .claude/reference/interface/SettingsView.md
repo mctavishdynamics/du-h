@@ -2,7 +2,7 @@
 
 ## Description
 
-Settings of a device and a vault: recovery, unlock, transfers, caches, independent access and freshness witnesses.
+Settings of a device and a vault: recovery, unlock, transfers, cached previews and independent access.
 
 ## Entry
 
@@ -17,21 +17,25 @@ Opened from the sidebar.
 ```
 vault: The name of the vault, for an owner device.
 recovery: Kit status, epochs and coverage of [RecoveryKeyRotation](../keys/RecoveryKeyRotation.md#recovery-key-rotation), export a new kit, test a kit offline, renew the storage locations of a saved kit, last recovery drill. The status of the kit is the standing of the surface. A kit file that has a passphrase asks for it once the file is chosen, and no other file does.
-unlock: The policy of [LockAndUnlock](../keys/LockAndUnlock.md#lock-and-unlock), background transfers. A new passphrase is typed twice, in its own dialog.
+unlock: The policy of [LockAndUnlock](../keys/LockAndUnlock.md#lock-and-unlock). A new passphrase is typed twice, after the present one, in its own dialog.
 transfers: Bandwidth limit, worker count within bounds.
-caches: Size and budget of derivative caches, clear.
+caches: One button that clears the cached previews, with their size.
 independentAccess: The read path and checks of [DeploymentProfiles](../deployment/DeploymentProfiles.md#deployment-profiles).
-witnesses: Pinned witness keys and the threshold of [FreshnessWitness](../publication/FreshnessWitness.md#freshness-witness).
+decision: Another device warns about the history: an owner device takes the end that the other device verified and decides which end the vault keeps.
 account: Sign out, and on the desktop use another server, as [KeptVaults](../desktop/KeptVaults.md#kept-vaults) describes.
 removeDevice: Deletes the keys of this device after the owner typed its name. The only owner device of a vault whose recovery kit is not tested is not removed; the dialog leads to the kit instead.
-about: Versions, protocol version, and the review status of the protocol.
+about: Versions, protocol version, and the review status of the protocol. The freshness of [FreshnessWitness](../publication/FreshnessWitness.md#freshness-witness) only when a witness is pinned.
 ```
 
 ## Placement
 
-- The sections form one column with a heading each, in the order above. The standing of recovery opens the view for an owner device. Recovery, unlock and transfers come first, because an owner uses them. Caches, independent access and witnesses follow under one heading, Advanced, in the same column, so they add no level.
+- The sections form one column with a heading each, in the order above. The standing of recovery opens the view for an owner device. Recovery, unlock and transfers come first, because an owner uses them.
 - Worker count sits below the bandwidth limit as a secondary field.
-- A problem in any section, such as a failed access check or a witness disagreement, also shows as a banner at the top of the view with its cause and the action that resolves it.
+- A problem in any section, such as a failed access check, also shows as a banner at the top of the view with its cause and the action that resolves it.
+
+## Storage Page
+
+Storage and copies is a page of its own in the web app. It shows the used, the held and the free space of the quota of the vault, with the copies of the vault, the free space of each storage target where it is known, and the cleanup. One quiet line says whether the database of the service is backed up and that losing it loses no file. From 80 percent on, every page says how much of the space is used.
 
 ## States
 
