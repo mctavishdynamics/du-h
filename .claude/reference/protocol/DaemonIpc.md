@@ -16,6 +16,7 @@ The local interface through which the desktop GUI and the CLI control the per-us
 - Queue uploads and downloads, pause, resume, cancel, set priority and bandwidth limits, pause all, and take ended jobs off the list.
 - Start an upload again whose source changed, as a new job.
 - Download one version, open a private copy of a file with its program, and check every byte of a file without keeping it.
+- An upload from a window names its folder by identifier, so that it goes to the folder that was on screen, wherever the person is by then. The command line names a path.
 - Subscribe to job and state events.
 - Device, recovery and settings actions that an owner device performs.
 

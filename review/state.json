@@ -1500,43 +1500,63 @@
   "area": "ops"
  },
  "F8-01": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "desktop_app.rs opens Version history, presses Delete and 20 Tabs: the file stays (the step fails with the old window); unit test no_key_reaches_the_files_behind_a_dialog",
+  "commit": "cae2732",
   "area": "desktop"
  },
  "F8-02": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "desktop_setup.rs drops a clash and a link, Skip, and picture 25-left-out names the link; unit test what_was_not_uploaded_is_said_after_the_last_collision",
+  "commit": "cae2732",
   "area": "desktop"
  },
  "F8-03": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "unit test escape_names_the_files_that_were_left_out",
+  "commit": "cae2732",
   "area": "desktop"
  },
  "F8-04": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "unit tests two_uploads_in_a_row_are_both_asked_about, a_finished_change_leaves_an_open_dialog_alone",
+  "commit": "cae2732",
   "area": "desktop"
  },
  "F8-05": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "window test files_go_to_the_folder_on_screen with a slow folder reply (it sends destId, no dest); search.rs uploads by destId to a renamed folder and is refused for one that is gone (f7a40aa)",
+  "commit": "cae2732",
   "area": "desktop"
  },
  "F8-06": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "window test nothing_is_added_to_search_results; picture of the search bar",
+  "commit": "cae2732",
   "area": "desktop"
  },
  "F8-07": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "unit test an_action_reaches_only_what_is_in_view",
+  "commit": "cae2732",
   "area": "desktop"
  },
  "F8-08": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "desktop_app.rs uploads late.png with the window open and finds its thumbnail within 30 s without a lock; unit test for asking again",
+  "commit": "cae2732",
   "area": "desktop"
  },
  "F8-09": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "unit test a_long_scroll_keeps_few_pictures_and_hands_back_the_rest (264 of 2000); window test a_lock_leaves_nothing_and_a_late_answer_changes_nothing asks the asset cache",
+  "commit": "cae2732",
   "area": "desktop"
  },
  "F8-10": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "window test a_folder_opens_at_once_while_pictures_are_slow (1 s for each preview, under 300 ms, at most 4 at once)",
+  "commit": "cae2732",
   "area": "desktop"
  },
  "F8-11": {
@@ -1548,11 +1568,15 @@
   "area": "desktop"
  },
  "F8-13": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "pictures with 40 versions: the oldest reached by wheel and by End, Close visible; unit test the_arrows_reach_the_oldest_of_many_versions",
+  "commit": "cae2732",
   "area": "desktop"
  },
  "F8-14": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "desktop_setup.rs pictures 21-small-top and 21-small-end at 560 by 400, looked at",
+  "commit": "cae2732",
   "area": "desktop"
  },
  "F8-15": {
@@ -1564,11 +1588,15 @@
   "area": "desktop"
  },
  "F8-17": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "picture of a folder four levels deep: vault, \"…\", open folder",
+  "commit": "cae2732",
   "area": "desktop"
  },
  "F8-18": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "unit test the_caret_is_always_inside_the_field; picture of a name of about 200 characters with the caret at the end",
+  "commit": "cae2732",
   "area": "desktop"
  },
  "F8-19": {
@@ -1576,7 +1604,9 @@
   "area": "desktop"
  },
  "F8-20": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "unit test undo_goes_back_in_steps_and_redo_returns",
+  "commit": "cae2732",
   "area": "desktop"
  },
  "F8-21": {
@@ -1600,11 +1630,15 @@
   "area": "desktop"
  },
  "F8-26": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "unit test a_long_name_keeps_its_end; picture of the grid with all six marks",
+  "commit": "cae2732",
   "area": "desktop"
  },
  "F8-27": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "unit test the_first_arrow_selects_the_row_under_the_cursor; desktop_app.rs",
+  "commit": "cae2732",
   "area": "desktop"
  },
  "F8-28": {
@@ -1612,7 +1646,9 @@
   "area": "desktop"
  },
  "F8-29": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "window test back_returns_to_the_row_that_was_left; unit test of the trail",
+  "commit": "cae2732",
   "area": "desktop"
  },
  "F8-30": {
@@ -1624,7 +1660,9 @@
   "area": "desktop"
  },
  "F8-32": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "window test undo_puts_moved_files_back",
+  "commit": "cae2732",
   "area": "desktop"
  },
  "F8-33": {
@@ -1632,7 +1670,9 @@
   "area": "desktop"
  },
  "F8-34": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "window test a_failure_stays_and_undo_outlives_its_message (a minute later, Ctrl+Z)",
+  "commit": "cae2732",
   "area": "desktop"
  },
  "F8-35": {
@@ -1661,7 +1701,9 @@
   "area": "desktop"
  },
  "F8-41": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "picture: one field and a chooser, endpoint is gone from Fields; a bucket is added by the command that the dialog shows, so the S3 test asked for in the duplicate F1-31 does not exist",
+  "commit": "cae2732",
   "area": "desktop"
  },
  "F8-42": {
@@ -1689,15 +1731,21 @@
   "area": "desktop"
  },
  "F8-48": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "window test a_lock_leaves_nothing_and_a_late_answer_changes_nothing goes through Fields::all()",
+  "commit": "cae2732",
   "area": "desktop"
  },
  "F8-49": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "the same test delivers a late folder answer; unit test nothing_that_was_asked_before_a_lock_counts_after_it",
+  "commit": "cae2732",
   "area": "desktop"
  },
  "F8-50": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "unit test an_older_reading_does_not_replace_a_newer_one",
+  "commit": "cae2732",
   "area": "desktop"
  },
  "F8-51": {
@@ -1713,11 +1761,15 @@
   "area": "desktop"
  },
  "F8-54": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "window test a_restart_of_the_daemon_takes_nothing_away (simulated daemon)",
+  "commit": "cae2732",
   "area": "desktop"
  },
  "F8-55": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "window test a_daemon_that_does_not_start_says_why",
+  "commit": "cae2732",
   "area": "desktop"
  },
  "F8-56": {
@@ -1733,7 +1785,9 @@
   "area": "desktop"
  },
  "F8-59": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "window test a_wrong_entry_is_said_at_its_field",
+  "commit": "cae2732",
   "area": "desktop"
  },
  "F8-60": {
@@ -1741,7 +1795,9 @@
   "area": "desktop"
  },
  "F8-61": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "window test a_computer_that_asks_shows_on_the_open_page (within 5 s); Refresh is gone",
+  "commit": "cae2732",
   "area": "desktop"
  },
  "F8-62": {
@@ -1757,11 +1813,15 @@
   "area": "desktop"
  },
  "F8-65": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "ten keys cause at most two searches (nothing_is_added_to_search_results); picture of the reason when a search fails",
+  "commit": "cae2732",
   "area": "desktop"
  },
  "F8-66": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "unit test the_tree_of_many_folders_is_fast: 1.5 ms for 5000 folders, measured in a debug build",
+  "commit": "cae2732",
   "area": "desktop"
  },
  "F8-67": {
@@ -1769,7 +1829,9 @@
   "area": "desktop"
  },
  "F8-68": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "window test a_folder_that_cannot_be_read_says_why_and_shows_later (simulated daemon)",
+  "commit": "cae2732",
   "area": "desktop"
  },
  "F8-69": {
@@ -1789,7 +1851,9 @@
   "area": "desktop"
  },
  "F8-73": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "picture of the hover over the third mark with its reason",
+  "commit": "cae2732",
   "area": "desktop"
  },
  "F8-74": {
@@ -1801,11 +1865,15 @@
   "area": "desktop"
  },
  "F8-76": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "38 unit and window tests in desktop/, run by scripts/test-parallel.sh; app.rs has 554 lines, not under 400 as the fix suggests, and controls by name stay open as F9-32",
+  "commit": "cae2732",
   "area": "desktop"
  },
  "F8-77": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "with a wrong DRIVE_TEST_XDOTOOL the script fails and names it; a full run of \"desktop search\" passed",
+  "commit": "fc36909",
   "area": "desktop"
  },
  "F9-01": {

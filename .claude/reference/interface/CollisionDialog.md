@@ -10,6 +10,7 @@ An operation produced a name whose collision key under [NodeNames](../names/Node
 
 ## Rules
 
+- What the same operation could not take, such as links, is named after the last collision.
 - Nothing is chosen by default for a batch; the dialog waits.
 - Files of the batch whose names are free do not wait for an answer. The dialog shows over whatever surface the owner looks at.
 - Closing the dialog, as with Escape, skips the file it asks about and no other. What was skipped is said at the end.
@@ -27,6 +28,7 @@ An operation produced a name whose collision key under [NodeNames](../names/Node
 skip: Leaves the existing item and drops the incoming one.
 keepBoth: Keeps both. Names that differ in bytes stay exact and get the similar names marker; identical names get a space and a number in brackets before the extension.
 newVersion: Adds the incoming file as a new version of the existing file. Not offered for folders.
+cancelTheRest: Drops every incoming item that is not decided yet, as Escape does, and then names them.
 applyToAll: Applies the choice to the rest of the batch, explicitly.
 ```
 
