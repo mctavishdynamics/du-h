@@ -109,7 +109,18 @@ func (a *Archive) CheckFreshness(h *History, savedPath string) {
 			continue
 		}
 		au := head.Auth
-		if len(c.rec.Sigs) == 0 || au.SignerCaps(cp.Device, c.rec.Sigs[0].Key, head.Number, cp.Time)&CapManage == 0 || !c.rec.VerifySig(0) {
+		// The signer counts by its rights at the revision that the checkpoint
+		// names; a later revocation takes nothing from an honest statement.
+		then := au
+		for _, r := range h.Chain {
+			if r.Number <= cp.Number {
+				then = r.Auth
+			}
+		}
+		if h.Start != nil && cp.Number <= h.Start.Number {
+			then = h.Start.Auth
+		}
+		if len(c.rec.Sigs) == 0 || then.SignerCaps(cp.Device, c.rec.Sigs[0].Key, cp.Number, cp.Time)&CapManage == 0 || !c.rec.VerifySig(0) {
 			refuse(c, DamagedCiphertext, "is not signed by an owner device of this history")
 			continue
 		}

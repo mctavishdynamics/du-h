@@ -20,7 +20,11 @@ fn the_recovery_readers_are_served_at_a_fixed_address() {
         eprintln!("skipped: DRIVE_TEST_DATABASE_URL is not set");
         return;
     };
-    let get = |path: &str| ureq::get(&format!("{}{path}", w.service.url)).call();
+    let get = |path: &str| {
+        ureq::get(&format!("{}{path}", w.service.url))
+            .call()
+            .map_err(Box::new)
+    };
 
     // Without a session: a person who lost everything has none.
     let answer = get("/download/recovery-reader.zip").unwrap();
@@ -33,7 +37,7 @@ fn the_recovery_readers_are_served_at_a_fixed_address() {
     assert!(get("/files/some-folder").is_ok());
     for path in ["/download/recovery-reader.zip.sha256", "/download/"] {
         assert!(
-            matches!(get(path), Err(ureq::Error::Status(404, _))),
+            matches!(get(path), Err(e) if matches!(*e, ureq::Error::Status(404, _))),
             "{path} gives something"
         );
     }

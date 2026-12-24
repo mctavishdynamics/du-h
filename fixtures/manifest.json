@@ -1430,6 +1430,159 @@
         "files": {}
       },
       "name": "snapshot-start-not-needed"
+    },
+    {
+      "args": [
+        "--key-file",
+        "archives/history/vault.kit",
+        "--source",
+        "archives/checkpoint-in-archive/store"
+      ],
+      "command": "inspect",
+      "description": "The newest revision is lost, and a checkpoint among the records names it.",
+      "expect": {
+        "exit": 21,
+        "stdoutContains": "they lag or replay an old head"
+      },
+      "name": "checkpoint-in-archive"
+    },
+    {
+      "args": [
+        "--key-file",
+        "archives/checkpoint-before-revocation/vault.kit",
+        "--source",
+        "archives/checkpoint-before-revocation/store",
+        "--checkpoint",
+        "archives/checkpoint-before-revocation/before.checkpoint"
+      ],
+      "command": "inspect",
+      "description": "An owner device signed the checkpoint and was removed after the revision that it names. The checkpoint counts.",
+      "expect": {
+        "exit": 0
+      },
+      "name": "checkpoint-before-revocation"
+    },
+    {
+      "args": [
+        "--key-file",
+        "archives/checkpoint-before-revocation/vault.kit",
+        "--source",
+        "archives/checkpoint-before-revocation/store",
+        "--checkpoint",
+        "archives/checkpoint-before-revocation/after.checkpoint"
+      ],
+      "command": "inspect",
+      "description": "The checkpoint names a revision after the removal of the device that signed it.",
+      "expect": {
+        "exit": 22
+      },
+      "name": "checkpoint-after-revocation"
+    },
+    {
+      "args": [
+        "--key-file",
+        "archives/checkpoint-before-revocation/vault.kit",
+        "--source",
+        "archives/checkpoint-before-revocation/short",
+        "--checkpoint",
+        "archives/checkpoint-before-revocation/above.checkpoint"
+      ],
+      "command": "inspect",
+      "description": "A removed device signed a checkpoint for a revision above the head.",
+      "expect": {
+        "exit": 22
+      },
+      "name": "checkpoint-above-revocation"
+    },
+    {
+      "args": [
+        "--key-file",
+        "archives/damage-manifest-signature/vault.kit",
+        "--source",
+        "archives/damage-manifest-signature/store",
+        "--output",
+        "{output}"
+      ],
+      "command": "restore",
+      "description": "The signature of a manifest is damaged. The record is there, so the version is damaged and not missing.",
+      "expect": {
+        "exit": 22,
+        "files": {
+          "good.txt": "9f8f7ea9be3367359543c8214a18f9228ad60cb860b90cb5d0873a22788d6fae"
+        }
+      },
+      "name": "damage-manifest-signature"
+    },
+    {
+      "args": [
+        "--key-file",
+        "archives/damage-manifest-frame/vault.kit",
+        "--source",
+        "archives/damage-manifest-frame/store",
+        "--output",
+        "{output}"
+      ],
+      "command": "restore",
+      "description": "The body of a manifest cannot be decoded. The damaged record is reported, and the manifest is missing.",
+      "expect": {
+        "exit": 20,
+        "files": {
+          "good.txt": "9f8f7ea9be3367359543c8214a18f9228ad60cb860b90cb5d0873a22788d6fae"
+        }
+      },
+      "name": "damage-manifest-frame"
+    },
+    {
+      "args": [
+        "--key-file",
+        "archives/manifest-other-version/vault.kit",
+        "--source",
+        "archives/manifest-other-version/store",
+        "--output",
+        "{output}"
+      ],
+      "command": "restore",
+      "description": "A faulty writer bound a manifest that names another version. The file is damaged, and everything else restores.",
+      "expect": {
+        "exit": 22,
+        "files": {
+          "good.txt": "9f8f7ea9be3367359543c8214a18f9228ad60cb860b90cb5d0873a22788d6fae"
+        }
+      },
+      "name": "manifest-other-version"
+    },
+    {
+      "args": [
+        "--key-file",
+        "archives/manifest-other-scope/vault.kit",
+        "--source",
+        "archives/manifest-other-scope/store",
+        "--output",
+        "{output}"
+      ],
+      "command": "restore",
+      "description": "A faulty writer bound a manifest of another scope. The file is damaged, and everything else restores.",
+      "expect": {
+        "exit": 22,
+        "files": {
+          "good.txt": "9f8f7ea9be3367359543c8214a18f9228ad60cb860b90cb5d0873a22788d6fae"
+        }
+      },
+      "name": "manifest-other-scope"
+    },
+    {
+      "args": [
+        "--key-file",
+        "archives/history/vault.kit",
+        "--source",
+        "archives/damage-bootstrap-anchor/store"
+      ],
+      "command": "inspect",
+      "description": "One byte of the trust anchor in the bootstrap is damaged. The kit is right, so this is not a wrong key.",
+      "expect": {
+        "exit": 22
+      },
+      "name": "damage-bootstrap-anchor"
     }
   ],
   "format": "drive-reader-fixtures/1",

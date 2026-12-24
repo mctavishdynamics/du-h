@@ -324,13 +324,18 @@ func (a *Archive) openBootstrap(raw []byte, b *Bootstrap) (*wire.Record, error) 
 	if err := errors.Join(errs...); err != nil {
 		return nil, Fail(DamagedCiphertext, "the bootstrap is damaged: %v", err)
 	}
+	// The record vouches for itself first: a damaged one says nothing about
+	// the kit.
+	if len(rec.Sigs) != 1 || !rec.VerifySig(0) {
+		return nil, Fail(DamagedCiphertext, "the bootstrap is damaged: its own signature does not verify")
+	}
 	if b.VaultID != a.Kit.VaultID {
 		return nil, Fail(WrongKey, "the kit does not open this vault: the bootstrap names vault %x", b.VaultID)
 	}
 	if b.TrustAnchor != a.Kit.TrustAnchor {
 		return nil, Fail(WrongKey, "the kit does not open this vault: its trust anchor differs from the bootstrap's")
 	}
-	if len(rec.Sigs) != 1 || rec.Sigs[0].Key != b.TrustAnchor || !rec.VerifySig(0) {
+	if rec.Sigs[0].Key != b.TrustAnchor {
 		return nil, Fail(DamagedCiphertext, "the bootstrap signature by the trust anchor does not verify")
 	}
 	if b.FormatVersion != wire.FormatVersion {

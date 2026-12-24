@@ -921,7 +921,7 @@ pub fn apply_head_mark(state: &mut DeviceState, sealed: &[u8]) -> Result<()> {
 
 fn segment(s: &Session, v: &VersionEntry, index: u64) -> Result<SegmentRef> {
     s.archive
-        .manifest(&v.manifest_digest, &s.history, v.revision)?
+        .version_manifest(v, &s.history)?
         .manifest
         .segments
         .get(index as usize)

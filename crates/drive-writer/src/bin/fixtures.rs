@@ -1448,6 +1448,7 @@ fn later_cases(out: &Path, cases: &mut Vec<Value>) -> Result<()> {
     selection_cases(&mut l)?;
     name_cases(&mut l)?;
     snapshot_start_cases(&mut l)?;
+    same_outcome_cases(&mut l)?;
     Ok(())
 }
 
@@ -2101,5 +2102,191 @@ fn snapshot_start_cases(l: &mut Later) -> Result<()> {
         "The history is whole, so the option is refused.",
     );
     c["expect"]["files"] = json!({});
+    Ok(())
+}
+
+/// Damage and faulty writers that the readers once judged differently.
+fn same_outcome_cases(l: &mut Later) -> Result<()> {
+    if l.lacks("checkpoint-in-archive") {
+        let (dir, vault) = l.history_records("checkpoint-in-archive")?;
+        let store = dir.join("store");
+        let head = fs::read(l.out.join("archives/history/head.checkpoint"))?;
+        fs::write(store.join(layout::new_record_key(&vault)), &head)?;
+        let files = revision_files(&store, &vault)?;
+        let last = files.values().next_back().ok_or("no revisions")?;
+        for path in last {
+            fs::remove_file(path)?;
+        }
+        l.push(
+            "checkpoint-in-archive",
+            "inspect",
+            "history/vault.kit",
+            &["checkpoint-in-archive/store"],
+            &[],
+            21,
+            "The newest revision is lost, and a checkpoint among the records names it.",
+        )["expect"]["stdoutContains"] = json!("they lag or replay an old head");
+    }
+    if l.lacks("checkpoint-before-revocation") {
+        let (dir, mut s) = l.vault("checkpoint-before-revocation")?;
+        // A second owner device that is removed later.
+        let second = SigningKey::generate();
+        let own = s.history.head().ok_or("head")?.state.grants.values().next();
+        let mut grant = own.ok_or("grant")?.grant.clone();
+        grant.grant_id = Id::random();
+        grant.device_id = Id::random();
+        grant.device_signing_key = second.public();
+        let (vault, id, device) = (grant.vault_id, grant.grant_id, grant.device_id);
+        s.commit_authority(vec![AuthorityChange::Grant(grant)])?;
+        let checkpoint = |number: u64, digest| {
+            drive_archive::model::Checkpoint {
+                vault_id: vault,
+                number,
+                digest,
+                time: 1_800_000_000,
+                signer_device: device,
+            }
+            .seal(&second)
+        };
+        let (number, digest) = s.head();
+        fs::write(dir.join("before.checkpoint"), checkpoint(number, digest))?;
+        s.commit_authority(vec![AuthorityChange::Revocation {
+            vault_id: vault,
+            grant_id: id,
+        }])?;
+        let (number, digest) = s.head();
+        fs::write(dir.join("above.checkpoint"), checkpoint(number + 1, digest))?;
+        let root = s.state.root();
+        folder(&mut s, root, b"After")?;
+        let (number, digest) = s.head();
+        fs::write(dir.join("after.checkpoint"), checkpoint(number, digest))?;
+        // Without the last revision, `above` names one above the head.
+        let short = dir.join("short");
+        copy_dir(&dir.join("store"), &short)?;
+        for path in &revision_files(&short, &vault)?[&number] {
+            fs::remove_file(path)?;
+        }
+        for (name, file, store, exit, why) in [
+            ("checkpoint-before-revocation", "before", "store", 0,
+             "An owner device signed the checkpoint and was removed after the revision that it names. The checkpoint counts."),
+            ("checkpoint-after-revocation", "after", "store", 22,
+             "The checkpoint names a revision after the removal of the device that signed it."),
+            ("checkpoint-above-revocation", "above", "short", 22,
+             "A removed device signed a checkpoint for a revision above the head."),
+        ] {
+            l.push(
+                name,
+                "inspect",
+                "checkpoint-before-revocation/vault.kit",
+                &[&format!("checkpoint-before-revocation/{store}")],
+                &["--checkpoint", &format!("archives/checkpoint-before-revocation/{file}.checkpoint")],
+                exit,
+                why,
+            );
+        }
+    }
+    // One damaged byte in the only manifest of a version.
+    for (name, exit, why) in [
+        ("damage-manifest-signature", 22,
+         "The signature of a manifest is damaged. The record is there, so the version is damaged and not missing."),
+        ("damage-manifest-frame", 20,
+         "The body of a manifest cannot be decoded. The damaged record is reported, and the manifest is missing."),
+    ] {
+        if !l.lacks(name) {
+            continue;
+        }
+        let (dir, mut s) = l.vault(name)?;
+        let root = s.state.root();
+        create_file(&mut s, root, b"good.txt", b"good\n", 1_700_000_000)?;
+        create_file(&mut s, root, b"lost.txt", b"lost\n", 1_700_000_000)?;
+        let node = s.catalog.nodes.values().find(|n| n.name == b"lost.txt");
+        let digest = node.ok_or("node")?.versions[0].manifest_digest;
+        let records = dir.join("store").join(layout::records_prefix(&s.state.vault()));
+        for entry in fs::read_dir(records)? {
+            let path = entry?.path();
+            let mut b = fs::read(&path)?;
+            if Digest::of(&b) == digest {
+                // The last byte belongs to the signature; the first tag of
+                // the body follows the header.
+                let body = drive_archive::record::parse(&b)?.body.to_vec();
+                let start = b.windows(body.len()).position(|w| w == body).ok_or("body")?;
+                let at = if name.ends_with("frame") { start } else { b.len() - 1 };
+                b[at] ^= 0x40;
+                fs::write(&path, &b)?;
+            }
+        }
+        let c = l.push(
+            name, "restore", &format!("{name}/vault.kit"), &[&format!("{name}/store")], &[], exit, why,
+        );
+        expect_files(c, &[("good.txt", b"good\n")]);
+    }
+    for (name, why) in [
+        (
+            "manifest-other-version",
+            "A faulty writer bound a manifest that names another version.",
+        ),
+        (
+            "manifest-other-scope",
+            "A faulty writer bound a manifest of another scope.",
+        ),
+    ] {
+        if !l.lacks(name) {
+            continue;
+        }
+        let (dir, mut s) = l.vault(name)?;
+        let root = s.state.root();
+        create_file(&mut s, root, b"good.txt", b"good\n", 1_700_000_000)?;
+        let mut staged = s.stage_bytes(b"odd\n", 1_700_000_000 * 1_000_000_000, "")?;
+        if name == "manifest-other-version" {
+            staged.version_id = Id::random();
+        } else {
+            let vault = s.state.vault();
+            let mut found = None;
+            for entry in fs::read_dir(dir.join("store").join(layout::records_prefix(&vault)))? {
+                let b = fs::read(entry?.path())?;
+                if Digest::of(&b) == staged.manifest_digest {
+                    found = Some(b);
+                }
+            }
+            let mut m = drive_archive::model::Manifest::open(&found.ok_or("manifest")?)?.manifest;
+            m.scope_id = Id::random();
+            let b = m.seal(&s.keys.device);
+            staged.manifest_digest = Digest::of(&b);
+            s.store.put(&layout::new_record_key(&vault), &b)?;
+        }
+        let mut o = op(OpKind::CreateFile, Id::random(), Some(root));
+        o.name = Some(b"odd.txt".to_vec());
+        o.version_id = Some(staged.version_id);
+        o.manifest_digest = Some(staged.manifest_digest);
+        commit_unchecked(&s, vec![o], std::slice::from_ref(&staged))?;
+        let c = l.push(
+            name,
+            "restore",
+            &format!("{name}/vault.kit"),
+            &[&format!("{name}/store")],
+            &[],
+            22,
+            &format!("{why} The file is damaged, and everything else restores."),
+        );
+        expect_files(c, &[("good.txt", b"good\n")]);
+    }
+    if l.lacks("damage-bootstrap-anchor") {
+        let (dir, vault) = l.history_records("damage-bootstrap-anchor")?;
+        let path = dir.join("store/archive/bootstrap").join(vault.hex());
+        let mut b = fs::read(&path)?;
+        let anchor = drive_archive::model::Bootstrap::open(&b)?.0.trust_anchor;
+        let at = b.windows(32).position(|w| w == anchor).ok_or("anchor")?;
+        b[at] ^= 1;
+        fs::write(&path, &b)?;
+        l.push(
+            "damage-bootstrap-anchor",
+            "inspect",
+            "history/vault.kit",
+            &["damage-bootstrap-anchor/store"],
+            &[],
+            22,
+            "One byte of the trust anchor in the bootstrap is damaged. The kit is right, so this is not a wrong key.",
+        );
+    }
     Ok(())
 }

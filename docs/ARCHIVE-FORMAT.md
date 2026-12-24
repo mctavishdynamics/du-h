@@ -386,8 +386,12 @@ A reader rejects a manifest when:
 - the window index length is not 32 × ceil(size / window size).
 
 A manifest is valid only when its signer held a contribute grant at the revision that
-committed it (the revision whose operation created the version). The manifest becomes
-part of history only through a revision that binds its digest.
+committed it (the revision whose operation created the version), when it names the
+version id of that operation, and when its scope is the vault scope. A manifest that
+breaks one of these rules is damaged. The manifest becomes part of history only
+through a revision that binds its digest. When no record has that digest but another
+manifest record that can be decoded names the version, the manifest is damaged; else it
+is a missing object.
 
 ## 9. Data segment (type 2)
 
@@ -420,7 +424,9 @@ device. Recovery key rotation writes them. A wrong envelope can only fail to dec
 
 1 vault id (id), 2 revision number (u64), 3 revision digest (digest), 4 time, Unix
 seconds (u64), 5 signer device (id). The first signature is by an owner device: a
-device whose grant holds manage. Each further signature is a cosignature over the
+device whose grant held manage at the revision that the checkpoint names and at its
+time. For a number above the verified head, the grants at the head decide, with that
+number: a grant revoked at or before the head no longer counts. Each further signature is a cosignature over the
 same message by a witness key that a signed revision pinned. A checkpoint with at
 least t valid cosignatures supports the claim *verified current as of revision R,
 cosigned by k of n at time T*. Fewer show freshness as unverified. A checkpoint
@@ -607,8 +613,9 @@ conventions are part of conformance.
 - `--checkpoint <file>` names a saved head checkpoint (section 11). The owner asked
   for this check, so its failure is an outcome: damaged ciphertext when the
   checkpoint does not verify or is not by an owner device, conflicting histories when
-  it names another vault. Checkpoints that a reader finds in the archive are only
-  mentioned.
+  it names another vault. A reader checks the checkpoints in the archive the same
+  way, but ignores those that do not verify, are not by an owner device or name
+  another vault. The others count: one above the head is a missing revision.
 - The name key version names Unicode 16.0.0. NFC is stable, so the NFC tables of a
   later Unicode version give the same result for every character assigned in 16.0.0.
   Case folding uses the simple (C and S) mappings of CaseFolding.txt of 16.0.0

@@ -382,10 +382,9 @@ pub fn print_skipped_operations(o: &Opened, all: bool) {
 
 fn manifest_secret(
     o: &Opened,
-    digest: &Digest,
-    committed_at: u64,
+    version: &drive_archive::catalog::VersionEntry,
 ) -> Result<ManifestSecret, ArchiveError> {
-    let m = o.archive.manifest(digest, &o.history, committed_at)?;
+    let m = o.archive.version_manifest(version, &o.history)?;
     let key = o.archive.version_key(m, &o.keyring)?;
     m.manifest.open_secret(&key)
 }
@@ -451,12 +450,10 @@ fn list_folder(
             NodeKind::File => {
                 let current = n.current_version();
                 let size = current
-                    .map(
-                        |v| match manifest_secret(o, &v.manifest_digest, v.revision) {
-                            Ok(s) => format!("{} bytes", s.size),
-                            Err(e) => format!("unreadable: {}", e.message),
-                        },
-                    )
+                    .map(|v| match manifest_secret(o, v) {
+                        Ok(s) => format!("{} bytes", s.size),
+                        Err(e) => format!("unreadable: {}", e.message),
+                    })
                     .unwrap_or_default();
                 println!(
                     "{indent}{}  ({size}, revision {}){marker}",
@@ -536,10 +533,7 @@ pub fn verify(o: &mut Opened, path: Option<&str>, full: bool, include_system: bo
             o.catalog.display_path(node.id),
             v.revision
         );
-        let m = match o
-            .archive
-            .manifest(&v.manifest_digest, &o.history, v.revision)
-        {
+        let m = match o.archive.version_manifest(v, &o.history) {
             Ok(m) => m,
             Err(e) => {
                 out.add(kind_outcome(e.kind), format!("{label}: {}", e.message));
@@ -644,7 +638,7 @@ pub fn export_catalog(o: &Opened, output: &Path, include_system: bool) -> Result
             .versions
             .iter()
             .map(|v| {
-                let secret = manifest_secret(o, &v.manifest_digest, v.revision).ok();
+                let secret = manifest_secret(o, v).ok();
                 json!({
                     "versionId": v.version_id.hex(),
                     "manifestDigest": v.manifest_digest.hex(),

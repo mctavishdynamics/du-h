@@ -395,9 +395,7 @@ fn measure<'a>(
                         .is_some_and(|rel| fs::symlink_metadata(opts.output.join(rel)).is_ok());
                     if !done {
                         files += 1;
-                        bytes +=
-                            crate::manifest_secret(o, &version.manifest_digest, version.revision)
-                                .map_or(0, |s| s.size);
+                        bytes += crate::manifest_secret(o, version).map_or(0, |s| s.size);
                     }
                 }
             }
@@ -733,7 +731,7 @@ fn prepare_output(output: &Path) -> Result<(), String> {
 /// Whether the file at `path` is still the restored version. `None` when
 /// the version itself cannot be read.
 fn is_restored(o: &Opened, version: &VersionEntry, path: &Path) -> Option<bool> {
-    let secret = crate::manifest_secret(o, &version.manifest_digest, version.revision).ok()?;
+    let secret = crate::manifest_secret(o, version).ok()?;
     let same = || -> std::io::Result<bool> {
         let meta = fs::symlink_metadata(path)?;
         if !meta.is_file() || meta.len() != secret.size {
@@ -944,7 +942,7 @@ fn write_file(
 ) -> Result<u64, Failure> {
     let m = o
         .archive
-        .manifest(&version.manifest_digest, &o.history, version.revision)
+        .version_manifest(version, &o.history)
         .map_err(|e| fail(crate::kind_outcome(e.kind), e.message))?;
     let vkey = o
         .archive
@@ -1126,10 +1124,7 @@ fn salvage(
     rel: &[String],
     version: &VersionEntry,
 ) -> Option<String> {
-    let m = o
-        .archive
-        .manifest(&version.manifest_digest, &o.history, version.revision)
-        .ok()?;
+    let m = o.archive.version_manifest(version, &o.history).ok()?;
     let vkey = o.archive.version_key(m, &o.keyring).ok()?;
     let secret = m.manifest.open_secret(&vkey).ok()?;
     let mut target = vec![SALVAGE_FOLDER.to_string()];

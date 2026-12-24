@@ -364,7 +364,7 @@ impl Daemon {
         let s = session.as_ref().ok_or("the device is locked")?;
         let m = s
             .archive
-            .manifest(&version.manifest_digest, &s.history, version.revision)
+            .version_manifest(version, &s.history)
             .map_err(|e| e.message)?;
         let key = s
             .archive

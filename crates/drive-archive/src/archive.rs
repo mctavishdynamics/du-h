@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use crate::catalog::{Catalog, CatalogKeys, KeyRing, ReplayStop};
+use crate::catalog::{Catalog, CatalogKeys, KeyRing, ReplayStop, VersionEntry};
 use crate::crypto::{self, Identity};
 use crate::encoding::MAX_RECORD_BYTES;
 use crate::error::{ArchiveError, ErrorKind, Result};
@@ -54,6 +54,9 @@ pub struct Archive {
     pub bootstrap_lost: Option<ArchiveError>,
     pub revisions: HashMap<Digest, OpenedRevision>,
     pub manifests: HashMap<Digest, OpenedManifest>,
+    /// The versions that any decodable manifest record names, also one whose
+    /// signature or digest is wrong.
+    named_versions: HashSet<Id>,
     pub envelopes: Vec<KeyEnvelopeRecord>,
     pub checkpoints: Vec<OpenedCheckpoint>,
     pub snapshots: Vec<model::OpenedSnapshot>,
@@ -269,6 +272,7 @@ impl Archive {
             bootstrap_lost,
             revisions: HashMap::new(),
             manifests: HashMap::new(),
+            named_versions: HashSet::new(),
             envelopes: Vec::new(),
             checkpoints: Vec::new(),
             snapshots: Vec::new(),
@@ -326,6 +330,7 @@ impl Archive {
                         continue;
                     }
                     if let Some(m) = k.manifests.get(&digest) {
+                        self.named_versions.insert(m.manifest.version_id);
                         self.manifests.entry(digest).or_insert_with(|| m.clone());
                         continue;
                     }
@@ -409,6 +414,10 @@ impl Archive {
                 self.revisions.insert(rev.digest, rev);
             }
             RecordType::Manifest => {
+                let body = crate::encoding::decode(frame.body, "manifest");
+                if let Ok(id) = body.and_then(|b| b.id(2)) {
+                    self.named_versions.insert(id);
+                }
                 let m = model::Manifest::open(bytes)?;
                 if m.manifest.vault_id != vault {
                     return Err(ArchiveError::invalid("manifest names another vault"));
@@ -546,6 +555,34 @@ impl Archive {
         known.clone().replay_on(rest, &mut keys)
     }
 
+    /// The manifest of a version of the catalog, as [`Self::manifest`] gives
+    /// it, which must also name that version.
+    pub fn version_manifest(
+        &self,
+        version: &VersionEntry,
+        history: &History,
+    ) -> Result<&OpenedManifest> {
+        if !self.manifests.contains_key(&version.manifest_digest)
+            && self.named_versions.contains(&version.version_id)
+        {
+            // It is there, so nobody should search for a lost object.
+            return Err(ArchiveError::malformed(format!(
+                "the manifest of version {} is damaged: no copy has the digest that the revision names",
+                version.version_id
+            )));
+        }
+        let m = self.manifest(&version.manifest_digest, history, version.revision)?;
+        if m.manifest.version_id != version.version_id {
+            return Err(ArchiveError::auth(format!(
+                "manifest {} names version {} and not version {}",
+                version.manifest_digest.short(),
+                m.manifest.version_id,
+                version.version_id
+            )));
+        }
+        Ok(m)
+    }
+
     /// Opens the manifest of a version and checks its signer: the device
     /// must have held a contribute grant at the revision that committed it.
     pub fn manifest(
@@ -590,6 +627,12 @@ impl Archive {
         }
         if m.manifest.vault_id != self.bootstrap.vault_id {
             return Err(ArchiveError::auth("manifest names another vault"));
+        }
+        if node.state.vault_scope != Some(m.manifest.scope_id) {
+            return Err(ArchiveError::auth(format!(
+                "manifest {} is not in the scope of the vault",
+                digest.short()
+            )));
         }
         Ok(m)
     }

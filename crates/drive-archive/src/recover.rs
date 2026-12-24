@@ -392,7 +392,7 @@ pub fn open(kit: Kit, sources: Vec<Box<dyn Source>>, opts: &Options) -> Result<O
 
     let snapshots = crate::snapshot::verify_all(&archive, &history, &keyring);
     let f = freshness(&archive, &history, opts.checkpoint);
-    if let Some((problem, reason)) = f.problem {
+    for (problem, reason) in f.problems {
         findings.add(
             match problem {
                 CheckpointProblem::Damaged => Finding::DamagedCiphertext,

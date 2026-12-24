@@ -162,9 +162,7 @@ impl Session {
     /// Reads every byte of a version, checking every segment and the
     /// whole-file digest.
     pub fn read_version(&self, version: &VersionEntry) -> Result<Vec<u8>> {
-        let m = self
-            .archive
-            .manifest(&version.manifest_digest, &self.history, version.revision)?;
+        let m = self.archive.version_manifest(version, &self.history)?;
         let keyring = self.device_keyring();
         let key = self.archive.version_key(m, &keyring)?;
         let secret = m.manifest.open_secret(&key)?;
@@ -192,9 +190,7 @@ impl Session {
 
     /// The whole-file digest and content type hint of a version.
     pub fn version_facts(&self, version: &VersionEntry) -> Result<(Digest, String, u64)> {
-        let m = self
-            .archive
-            .manifest(&version.manifest_digest, &self.history, version.revision)?;
+        let m = self.archive.version_manifest(version, &self.history)?;
         let key = self.archive.version_key(m, &self.device_keyring())?;
         let secret = m.manifest.open_secret(&key)?;
         Ok((secret.file_digest, secret.content_type, secret.size))
