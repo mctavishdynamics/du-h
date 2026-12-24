@@ -1,6 +1,8 @@
 //! Runs every case of `fixtures/manifest.json` against the drive-recover
 //! binary. The Go reader runs the same manifest with its own runner.
 
+mod common;
+
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -202,12 +204,9 @@ impl S3Server {
             .stderr(std::process::Stdio::null())
             .spawn()
             .expect("start s3s-fs");
-        for _ in 0..100 {
-            if std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(50));
-        }
+        common::until("the S3 server answers", || {
+            std::net::TcpStream::connect(("127.0.0.1", port)).is_ok()
+        });
         Self { child, port, creds }
     }
 

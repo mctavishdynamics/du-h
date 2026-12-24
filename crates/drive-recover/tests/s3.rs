@@ -1,6 +1,8 @@
 //! The reader against storage that fails: an S3 server that cuts downloads
 //! and answers 503, and a local root with an object that cannot be read.
 
+mod common;
+
 use std::collections::HashMap;
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
@@ -314,7 +316,7 @@ fn a_slow_storage_does_not_make_a_thousand_records_slow() {
         fs::write(records.join(format!("{i:032x}")), b).unwrap();
     }
     let plan: Plan = Arc::new(|_, _| {
-        std::thread::sleep(std::time::Duration::from_millis(20));
+        common::lasts(std::time::Duration::from_millis(20));
         None
     });
     let server = Server::start(root.clone(), plan);
@@ -348,7 +350,7 @@ fn a_restore_reads_up_to_four_segments_ahead() {
                 n.0 += 1;
                 n.1 = n.1.max(n.0);
             }
-            std::thread::sleep(std::time::Duration::from_millis(200));
+            common::lasts(std::time::Duration::from_millis(200));
             seen.lock().unwrap().0 -= 1;
         }
         None

@@ -86,11 +86,9 @@ fn everything_of_another_drive_arrives_or_is_named() {
     assert_eq!(desk.d.expect_exit(), 87);
     desk.d.restart("");
     desk.unlock();
-    let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
-    while desk.d.cli(&["compare", &from, to, "--full"]).0 != 0 {
-        assert!(std::time::Instant::now() < end, "it did not go on");
-        std::thread::sleep(std::time::Duration::from_millis(200));
-    }
+    common::until("the import goes on", || {
+        desk.d.cli(&["compare", &from, to, "--full"]).0 == 0
+    });
     // The same again sends nothing.
     let r = desk.ok(&["import", &from, to]);
     assert_eq!((&r["jobs"], &r["unchanged"]), (&json!([]), &json!(4)));
@@ -199,15 +197,14 @@ fn run(desk: &Desk, args: &[String]) -> (i32, Value) {
 
 /// Waits until the import is in this state.
 fn until(desk: &Desk, state: &str) -> Value {
-    let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
-    loop {
+    until_ok(state, || {
         let r = desk.call(json!({"op": "import-status"})).unwrap();
         if r["state"] == state {
-            return r;
+            Ok(r)
+        } else {
+            Err(r)
         }
-        assert!(std::time::Instant::now() < end, "never {state}: {r}");
-        std::thread::sleep(std::time::Duration::from_millis(50));
-    }
+    })
 }
 
 fn add_version(s: &mut drive_client::Session, path: &str, data: &[u8]) {

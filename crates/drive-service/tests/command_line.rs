@@ -195,21 +195,21 @@ fn a_folder_goes_on_after_a_stop_in_the_middle() {
     assert_eq!(desk.d.expect_exit(), 87);
     desk.d.restart("");
     desk.unlock();
-    let end = Instant::now() + Duration::from_secs(30);
-    loop {
+    until_ok("the three uploads", || {
         let r = desk.ok(&["jobs"]);
         let list = r["jobs"].as_array().unwrap();
-        if list.len() == 3 && list.iter().all(|j| j["state"] == "complete") {
-            break;
+        let done = list.len() == 3 && list.iter().all(|j| j["state"] == "complete");
+        if done {
+            Ok(())
+        } else {
+            Err(r)
         }
-        assert!(Instant::now() < end, "{r}");
-        std::thread::sleep(Duration::from_millis(100));
-    }
+    });
     assert_eq!(names(&desk, "/"), ["album"]);
     assert_eq!(names(&desk, "/album/2024"), ["b.bin", "empty", "may"]);
     desk.d.restart("");
     desk.unlock();
-    std::thread::sleep(Duration::from_secs(3));
+    desk.d.rounds("turn", 2);
     assert_eq!(jobs(&desk), 3);
 }
 
@@ -381,7 +381,8 @@ fn a_wait_ends_with_a_lock_and_a_pause() {
             .unwrap()
     };
     let mut wait = waiting(&[]);
-    std::thread::sleep(Duration::from_millis(500));
+    // It looks at the job several times.
+    lasts(Duration::from_millis(500));
     assert!(wait.try_wait().unwrap().is_none());
     desk.ok(&["pause", &id]);
     assert_eq!(wait.wait().unwrap().code(), Some(7));
@@ -389,7 +390,6 @@ fn a_wait_ends_with_a_lock_and_a_pause() {
     desk.ok(&["resume", &id]);
     desk.wait(id.parse().unwrap(), "transferring");
     let mut wait = waiting(&[]);
-    std::thread::sleep(Duration::from_millis(500));
     desk.ok(&["lock"]);
     let start = Instant::now();
     assert_eq!(wait.wait().unwrap().code(), Some(6));
@@ -433,7 +433,8 @@ fn typed(desk_home: &Path, bin: &Path, args: &[&str], answers: &[&str]) -> (i32,
             shown += &String::from_utf8_lossy(&more);
         }
         seen = shown.len();
-        std::thread::sleep(Duration::from_millis(100));
+        // A person reads before the answer.
+        lasts(Duration::from_millis(100));
         writeln!(input, "{answer}").unwrap();
     }
     while let Ok(more) = heard.recv_timeout(Duration::from_secs(20)) {
@@ -681,11 +682,7 @@ fn the_commands_know_what_another_device_did() {
             .clone()
     };
     let gone = |n: usize| {
-        let end = Instant::now() + Duration::from_secs(20);
-        while pairings().len() != n {
-            assert!(Instant::now() < end, "{:?}", pairings());
-            std::thread::sleep(Duration::from_millis(100));
-        }
+        until("the other requests are gone", || pairings().len() == n);
     };
     // A second request takes the place of the first one.
     assert_eq!(laptop.cli(&pair).0, 0);

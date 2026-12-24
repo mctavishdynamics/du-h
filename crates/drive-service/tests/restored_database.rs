@@ -8,7 +8,6 @@ mod common;
 
 use std::fs;
 use std::path::Path;
-use std::time::{Duration, Instant};
 
 use common::*;
 use drive_archive::layout;
@@ -47,13 +46,6 @@ fn a_restored_service_continues_from_storage_without_a_fork_or_a_loss() {
         assert_eq!(code, 0, "{args:?}: {r}");
         r
     };
-    let until = |what: &str, f: &dyn Fn() -> bool| {
-        let end = Instant::now() + Duration::from_secs(30);
-        while !f() {
-            assert!(Instant::now() < end, "timed out: {what}");
-            std::thread::sleep(Duration::from_millis(50));
-        }
-    };
     let up = |p: &Path| ok(&["upload", &s(p), "/"])["job"].as_i64().unwrap();
     let wait = |job: i64| ok(&["wait", &job.to_string()]);
     ok(&[
@@ -72,7 +64,7 @@ fn a_restored_service_continues_from_storage_without_a_fork_or_a_loss() {
     // The backup is taken in the middle of an upload.
     ok(&["limit", "--upload", "1M", "--workers", "1"]);
     let during = up(&files[1]);
-    until("a part of the upload", &|| {
+    until("a part of the upload", || {
         let jobs = ok(&["jobs"]);
         let jobs = jobs["jobs"].as_array().unwrap();
         let j = jobs.iter().find(|j| j["job"] == during).unwrap();
@@ -95,14 +87,14 @@ fn a_restored_service_continues_from_storage_without_a_fork_or_a_loss() {
     w.restore_database();
     // Unfinished uploads end at once from here on, as after a month.
     let mut config = fs::read_to_string(&w.service.config).unwrap();
-    config += "paused_upload_grace_days = 0\n";
+    config += "paused_upload_grace_days = 0\nstaging_cleanup_seconds = 1\n";
     fs::write(&w.service.config, config).unwrap();
     w.service.restart("");
     let log = fs::read_to_string(&w.service.log).unwrap();
     assert!(log.contains("only storage held"), "{log}");
 
     // The cleanup of staging runs several times over the taken in upload.
-    std::thread::sleep(Duration::from_secs(5));
+    w.service.rounds("staging", 2);
     wait(up(&files[3]));
     let now = ok(&["status"]);
     assert!(now["securityWarning"].is_null(), "{now}");
@@ -239,7 +231,8 @@ fn a_fork_in_storage_stops_only_its_vault_until_the_owner_chose() {
         query(&w, "SELECT string_agg(kind, ',') FROM vault_holds"),
         "fork"
     );
-    std::thread::sleep(Duration::from_millis(2500));
+    // The reservation of the refused change ends.
+    w.sql("UPDATE reservations SET expires_at = now() - interval '1 second'");
 
     let (a, b) = (s.head(), branch.head());
     let lost = Head {
@@ -361,17 +354,10 @@ fn what_was_purged_after_the_backup_is_not_called_lost() {
         let (bytes, sig) = plan.sign(&s.keys.device);
         let dev = device_store(w, &s);
         dev.submit_plan(vault, &bytes, &sig).unwrap();
-        let end = Instant::now() + Duration::from_secs(30);
-        while dev
-            .plans(vault)
-            .unwrap()
-            .plans
-            .iter()
-            .any(|p| p.state != "done")
-        {
-            assert!(Instant::now() < end, "the plan never ran");
-            std::thread::sleep(Duration::from_millis(100));
-        }
+        until("the plan ran", || {
+            let all = dev.plans(vault).unwrap().plans;
+            all.iter().all(|p| p.state == "done")
+        });
     };
     submit(&w);
     w.service.stop();

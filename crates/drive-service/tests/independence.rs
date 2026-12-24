@@ -115,19 +115,15 @@ fn the_daemon_checks_an_independent_read_path() {
         &env,
     );
     assert_eq!(code, 0, "{added}");
-    let deadline = Instant::now() + Duration::from_secs(60);
-    let check = loop {
+    let check = until_ok("the mirror covers the head", || {
         let (code, r) = d.cli(&["access", "check", "mirror"]);
         let c = r["checks"][0]["lastCheck"].clone();
         if code == 0 && c["covered"].as_u64() == Some(head) {
-            break c;
+            Ok(c)
+        } else {
+            Err(r)
         }
-        assert!(
-            Instant::now() < deadline,
-            "the mirror never covered the head: {r}"
-        );
-        std::thread::sleep(Duration::from_millis(200));
-    };
+    });
     assert_eq!(check["passed"], true);
     assert_eq!(check["sampled"], 4, "{check}");
     assert_eq!(check["confirmedTarget"], "s3-mirror", "{check}");
@@ -248,7 +244,7 @@ fn a_silent_read_path_holds_up_nothing_else() {
             }
             let _ = asked.send(());
             std::thread::spawn(move || {
-                std::thread::sleep(Duration::from_secs(10));
+                lasts(Duration::from_secs(10));
                 drop(c);
             });
         }

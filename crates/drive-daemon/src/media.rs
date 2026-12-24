@@ -759,6 +759,13 @@ impl Daemon {
         let Some(t) = self.take_job(every)? else {
             return Ok(false);
         };
+        crate::hooks::done("take");
+        let r = self.work_on(&t);
+        crate::hooks::done("work");
+        r.map(|()| true)
+    }
+
+    fn work_on(&self, t: &Taken) -> Result<(), String> {
         let delay = crate::hook!("DRIVE_WORKER_DELAY_MS")
             .and_then(|v| v.parse().ok())
             .unwrap_or(0u64);
@@ -789,7 +796,7 @@ impl Daemon {
                     }
                 }
             });
-            let made = self.make(&t, &remote, &meter);
+            let made = self.make(t, &remote, &meter);
             over.store(true, Ordering::SeqCst);
             made
         });
@@ -816,7 +823,7 @@ impl Daemon {
                 }
             }
         }
-        Ok(true)
+        Ok(())
     }
 
     /// Claims the first offered job that this device may do.

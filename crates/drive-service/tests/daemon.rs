@@ -99,7 +99,8 @@ fn the_daemon_resumes_uploads_and_reconciles_commits() {
     let job_b = d.cli(&["upload", &s(&b), "/"]).1["job"].as_i64().unwrap();
     assert_eq!(d.expect_exit(), 87);
     b_data[10] ^= 0xff;
-    std::thread::sleep(std::time::Duration::from_millis(20));
+    // The file gets another time.
+    lasts(std::time::Duration::from_millis(20));
     fs::write(&b, &b_data).unwrap();
     d.restart("");
     assert_eq!(d.cli(&["unlock", "--passphrase-file", &s(&pass)]).0, 0);
@@ -170,15 +171,14 @@ fn job_state(d: &DaemonProc, job: i64) -> String {
 }
 
 fn wait_state(d: &DaemonProc, job: i64, state: &str) {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-    while job_state(d, job) != state {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "job {job} never reached {state}: {}",
-            job_state(d, job)
-        );
-        std::thread::sleep(std::time::Duration::from_millis(50));
-    }
+    until_ok(&format!("job {job} is {state}"), || {
+        let now = job_state(d, job);
+        if now == state {
+            Ok(())
+        } else {
+            Err(now)
+        }
+    });
 }
 
 #[test]
@@ -642,7 +642,7 @@ fn the_daemon_is_quiet_and_quick_with_the_real_keystore() {
     let used = cpu();
     for _ in 0..20 {
         desk.ok(&["status"]);
-        std::thread::sleep(std::time::Duration::from_millis(500));
+        lasts(std::time::Duration::from_millis(500));
     }
     assert!(
         cpu() - used < 100,
