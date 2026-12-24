@@ -65,17 +65,21 @@ pub mod b64 {
 // -- Catalog ------------------------------------------------------------------
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct CreateVault {
     pub operation_id: String,
     #[serde(with = "b64")]
+    #[cfg_attr(test, schemars(with = "schema::Base64"))]
     pub bootstrap: Vec<u8>,
     #[serde(with = "b64")]
+    #[cfg_attr(test, schemars(with = "schema::Base64"))]
     pub first_revision: Vec<u8>,
 }
 
 /// Where one storage target is. It never holds a credential.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct StorageLocation {
     /// `local` or `s3`, as the storage roots of a revision name it.
@@ -85,12 +89,14 @@ pub struct StorageLocation {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct Storage {
     pub targets: Vec<StorageLocation>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct CreatedVault {
     pub vault_id: String,
@@ -99,6 +105,7 @@ pub struct CreatedVault {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct RevisionRef {
     pub number: u64,
@@ -107,6 +114,7 @@ pub struct RevisionRef {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct Head {
     /// The latest visible revision.
@@ -116,6 +124,7 @@ pub struct Head {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct RevisionEntry {
     pub number: u64,
@@ -124,10 +133,12 @@ pub struct RevisionEntry {
     pub key: String,
     pub state: String,
     #[serde(with = "b64")]
+    #[cfg_attr(test, schemars(with = "schema::Base64"))]
     pub bytes: Vec<u8>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct RevisionsPage {
     pub revisions: Vec<RevisionEntry>,
@@ -143,6 +154,7 @@ pub struct RevisionsPage {
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct RecordsRequest {
     #[serde(default)]
@@ -153,15 +165,18 @@ pub struct RecordsRequest {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct RecordEntry {
     pub digest: String,
     pub key: String,
     #[serde(with = "b64")]
+    #[cfg_attr(test, schemars(with = "schema::Base64"))]
     pub bytes: Vec<u8>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct Records {
     pub bootstrap: Option<RecordEntry>,
@@ -169,6 +184,7 @@ pub struct Records {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct Reserve {
     pub operation_id: String,
@@ -184,6 +200,7 @@ pub struct Reserve {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct AbandonedHead {
     pub number: u64,
@@ -191,6 +208,7 @@ pub struct AbandonedHead {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct Reserved {
     pub reservation_id: String,
@@ -198,15 +216,18 @@ pub struct Reserved {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct Commit {
     pub reservation_id: String,
     pub operation_id: String,
     #[serde(with = "b64")]
+    #[cfg_attr(test, schemars(with = "schema::Base64"))]
     pub revision: Vec<u8>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct CommitStatus {
     /// unknown, accepted, exported or visible.
@@ -217,6 +238,7 @@ pub struct CommitStatus {
 // -- Transfer -----------------------------------------------------------------
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct StartUpload {
     pub operation_id: String,
@@ -232,6 +254,7 @@ pub struct StartUpload {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct UploadSessionInfo {
     pub session_id: String,
@@ -242,6 +265,7 @@ pub struct UploadSessionInfo {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct Receipt {
     pub segment_index: u64,
@@ -253,6 +277,7 @@ pub struct Receipt {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct ReceiptsPage {
     pub confirmed: Vec<Receipt>,
@@ -262,13 +287,16 @@ pub struct ReceiptsPage {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct PutManifest {
     #[serde(with = "b64")]
+    #[cfg_attr(test, schemars(with = "schema::Base64"))]
     pub manifest: Vec<u8>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct ManifestReceipt {
     pub digest: String,
@@ -277,6 +305,7 @@ pub struct ManifestReceipt {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct CancelUpload {
     pub operation_id: String,
@@ -284,6 +313,7 @@ pub struct CancelUpload {
 
 /// A problem details body.
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct ProblemBody {
     pub code: String,
@@ -298,6 +328,7 @@ pub struct ProblemBody {
 // -- Devices ------------------------------------------------------------------
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct CreatePairing {
     /// The vault, or none for the one vault of the account.
@@ -321,6 +352,7 @@ fn first_code_version() -> u32 {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct PairingCreated {
     pub request_id: String,
@@ -328,6 +360,7 @@ pub struct PairingCreated {
     /// Seconds since the Unix epoch.
     pub expires_at: u64,
     #[serde(with = "b64")]
+    #[cfg_attr(test, schemars(with = "schema::Base64"))]
     pub bootstrap: Vec<u8>,
     /// The version of the request as the service relays it. A service from
     /// before the versions names none, and would lose it.
@@ -336,6 +369,7 @@ pub struct PairingCreated {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct PairingInfo {
     pub request_id: String,
@@ -361,12 +395,14 @@ pub struct PairingInfo {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct Pairings {
     pub pairings: Vec<PairingInfo>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct DecidePairing {
     /// approve or reject, or withdraw from the device that asked.
@@ -381,21 +417,25 @@ pub struct DecidePairing {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct PairingDecided {
     pub state: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct DeviceEnvelope {
     pub grant_id: String,
     pub access_epoch: u64,
     #[serde(with = "b64")]
+    #[cfg_attr(test, schemars(with = "schema::Base64"))]
     pub envelope: Vec<u8>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct Envelopes {
     pub envelopes: Vec<DeviceEnvelope>,
@@ -403,6 +443,7 @@ pub struct Envelopes {
 
 /// A page of the supplementary recovery key envelopes of a vault.
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct KeyEnvelopes {
     pub envelopes: Vec<RecordEntry>,
@@ -411,12 +452,14 @@ pub struct KeyEnvelopes {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct EnvelopesStored {
     pub stored: u64,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct DeviceInfo {
     pub device_id: String,
@@ -428,6 +471,7 @@ pub struct DeviceInfo {
     pub state: String,
     /// The label, encrypted for the catalog key.
     #[serde(with = "b64")]
+    #[cfg_attr(test, schemars(with = "schema::Base64"))]
     pub label: Vec<u8>,
     pub last_seen: Option<u64>,
     /// The service has no keys of the present access epoch for this device.
@@ -437,6 +481,7 @@ pub struct DeviceInfo {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct Devices {
     pub devices: Vec<DeviceInfo>,
@@ -446,6 +491,7 @@ pub struct Devices {
 
 /// A client's confirmation of a root, through its own read path.
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct Confirmation {
     pub number: u64,
@@ -457,6 +503,7 @@ pub struct Confirmation {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct TargetCoverage {
     pub target_id: String,
@@ -515,6 +562,7 @@ pub struct TargetCoverage {
 
 /// The dated result of the tests of a provider.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct TargetReport {
     pub at: u64,
@@ -526,6 +574,7 @@ pub struct TargetReport {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct TargetFlag {
     pub name: String,
@@ -540,6 +589,7 @@ pub struct TargetFlag {
 /// One room at a target: `data` for files and records, `staging` for uploads
 /// that are not finished, `cache` for previews.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct Quota {
     pub kind: String,
@@ -549,6 +599,7 @@ pub struct Quota {
 
 /// The copies of objects and records at a target.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct Stored {
     pub bytes: u64,
@@ -561,6 +612,7 @@ fn active() -> String {
 
 /// How far a target is that is to go.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct Drain {
     /// Everything has its copies elsewhere, and they were read back.
@@ -573,6 +625,7 @@ pub struct Drain {
 
 /// Where the objects of the vault are kept.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct PlacementInfo {
     /// False: every target holds everything. True: each object is at
@@ -585,6 +638,7 @@ pub struct PlacementInfo {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct Space {
     pub total_bytes: u64,
@@ -592,6 +646,7 @@ pub struct Space {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct TargetCheck {
     pub at: u64,
@@ -610,6 +665,7 @@ pub struct TargetCheck {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct Coverage {
     /// The latest visible revision.
@@ -628,6 +684,7 @@ pub struct Coverage {
 
 /// The backup of the database of the service. Losing it never loses files.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct DatabaseBackup {
     /// `good`, `late` when it stood still for a day, `off`, or `unknown`
@@ -643,6 +700,7 @@ pub struct DatabaseBackup {
 
 /// The space of a vault. What is free is the quota less both other numbers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct Usage {
     /// Stored ciphertext, one copy counted.
@@ -653,6 +711,7 @@ pub struct Usage {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct ConfirmCoverage {
     pub target_id: String,
@@ -666,13 +725,16 @@ pub struct ConfirmCoverage {
 /// A signed record other than a revision or manifest: a snapshot or a head
 /// checkpoint of an owner device.
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct PutRecord {
     #[serde(with = "b64")]
+    #[cfg_attr(test, schemars(with = "schema::Base64"))]
     pub record: Vec<u8>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct RecordStored {
     pub digest: String,
@@ -690,15 +752,19 @@ pub mod plan;
 /// A signed deletion plan in transport: the encoded plan and the owner
 /// device's signature over it.
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct SubmitPlan {
     #[serde(with = "b64")]
+    #[cfg_attr(test, schemars(with = "schema::Base64"))]
     pub plan: Vec<u8>,
     #[serde(with = "b64")]
+    #[cfg_attr(test, schemars(with = "schema::Base64"))]
     pub signature: Vec<u8>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct LocatorEntry {
     pub target_id: String,
@@ -711,6 +777,7 @@ pub struct LocatorEntry {
 
 /// What a plan would do now, or did.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct PlanReport {
     pub delete: Vec<LocatorEntry>,
@@ -725,6 +792,7 @@ pub struct PlanReport {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct PlanInfo {
     pub plan_id: String,
@@ -740,6 +808,7 @@ pub struct PlanInfo {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct Plans {
     pub plans: Vec<PlanInfo>,
@@ -750,16 +819,20 @@ pub struct Plans {
 // -- jobs ----------------------------------------------------------------------------
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct CreateJob {
     pub job_key: String,
     #[serde(with = "b64")]
+    #[cfg_attr(test, schemars(with = "schema::Base64"))]
     pub details: Vec<u8>,
     #[serde(with = "b64")]
+    #[cfg_attr(test, schemars(with = "schema::Base64"))]
     pub signature: Vec<u8>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct JobInfo {
     pub job_id: String,
@@ -768,19 +841,23 @@ pub struct JobInfo {
     pub state: String,
     pub creator: String,
     #[serde(with = "b64")]
+    #[cfg_attr(test, schemars(with = "schema::Base64"))]
     pub details: Vec<u8>,
     #[serde(with = "b64")]
+    #[cfg_attr(test, schemars(with = "schema::Base64"))]
     pub signature: Vec<u8>,
     pub attempts: u32,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct Jobs {
     pub jobs: Vec<JobInfo>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct Lease {
     pub job_id: String,
@@ -790,12 +867,14 @@ pub struct Lease {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct LeaseRef {
     pub epoch: u64,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct SubmitResult {
     pub epoch: u64,
@@ -808,22 +887,27 @@ pub struct SubmitResult {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct SidecarBytes {
     #[serde(with = "b64")]
+    #[cfg_attr(test, schemars(with = "schema::Base64"))]
     pub record: Vec<u8>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct FailJob {
     pub epoch: u64,
     /// Encrypted for the scope access key; the service never reads it.
     #[serde(with = "b64")]
+    #[cfg_attr(test, schemars(with = "schema::Base64"))]
     pub reason: Vec<u8>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct Sidecars {
     pub sidecars: Vec<SidecarBytes>,
@@ -831,6 +915,7 @@ pub struct Sidecars {
 
 /// The purged versions whose derivatives go.
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct DropDerivatives {
     pub versions: Vec<String>,
     /// The keys of the jobs that may still wait for these versions. The
@@ -840,6 +925,7 @@ pub struct DropDerivatives {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct DerivativesDropped {
     pub dropped: u64,
 }
@@ -847,7 +933,99 @@ pub struct DerivativesDropped {
 /// Sidecars that a device publishes outside a job, such as the previews
 /// that the uploading client made itself.
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct PublishSidecars {
     pub sidecars: Vec<SidecarBytes>,
 }
+
+// -- what a request asks in its address, and what is asked before a sign-in ----------
+
+/// The protocol versions, and for a signed-in client also which service this
+/// is and how many vaults the account has.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct ProtocolInfo {
+    pub versions: Vec<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vaults: Option<i64>,
+}
+
+/// What a client needs before it signs in.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct ClientConfig {
+    pub versions: Vec<u32>,
+    pub issuer: String,
+    pub audience: String,
+    pub desktop_client_id: Option<String>,
+    pub web_sign_in: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct RevisionsQuery {
+    pub from: Option<u64>,
+    pub limit: Option<u64>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct OffersQuery {
+    /// The last job of the page before.
+    pub after: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct SidecarQuery {
+    pub version: String,
+    /// Only the sidecars of this output role.
+    #[serde(default)]
+    pub role: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct EnvelopesQuery {
+    pub after: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct SegmentQuery {
+    pub attempt: String,
+    pub object: String,
+    pub length: u64,
+    pub digest: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct ReceiptsQuery {
+    pub from: Option<u64>,
+    pub limit: Option<u64>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct ReadQuery {
+    pub version: String,
+    /// The provider version of the object, where the target has versions.
+    #[serde(default)]
+    pub pin: Option<String>,
+    /// Which of the targets that hold the object answers, from 0 in the
+    /// order in which the service tries them. Without it, the first good one.
+    #[serde(default)]
+    pub replica: Option<usize>,
+}
+
+/// The schema of each protocol version as an OpenAPI document. A version
+/// that shipped keeps its file.
+pub const SCHEMAS: &[(u32, &str)] = &[(1, include_str!("../schema/v1.json"))];
+
+#[cfg(test)]
+mod schema;

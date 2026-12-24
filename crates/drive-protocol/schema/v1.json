@@ -1,0 +1,3963 @@
+{
+  "components": {
+    "schemas": {
+      "AbandonedHead": {
+        "properties": {
+          "digest": {
+            "type": "string"
+          },
+          "number": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "number",
+          "digest"
+        ],
+        "type": "object"
+      },
+      "CancelUpload": {
+        "properties": {
+          "operationId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "operationId"
+        ],
+        "type": "object"
+      },
+      "ClientConfig": {
+        "description": "What a client needs before it signs in.",
+        "properties": {
+          "audience": {
+            "type": "string"
+          },
+          "desktopClientId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "issuer": {
+            "type": "string"
+          },
+          "versions": {
+            "items": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "webSignIn": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "versions",
+          "issuer",
+          "audience",
+          "webSignIn"
+        ],
+        "type": "object"
+      },
+      "Commit": {
+        "properties": {
+          "operationId": {
+            "type": "string"
+          },
+          "reservationId": {
+            "type": "string"
+          },
+          "revision": {
+            "contentEncoding": "base64",
+            "type": "string"
+          }
+        },
+        "required": [
+          "reservationId",
+          "operationId",
+          "revision"
+        ],
+        "type": "object"
+      },
+      "CommitStatus": {
+        "properties": {
+          "number": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "state": {
+            "description": "unknown, accepted, exported or visible.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "state"
+        ],
+        "type": "object"
+      },
+      "ConfirmCoverage": {
+        "properties": {
+          "digest": {
+            "type": "string"
+          },
+          "number": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "sampled": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "targetId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "targetId",
+          "number",
+          "digest",
+          "sampled"
+        ],
+        "type": "object"
+      },
+      "Confirmation": {
+        "description": "A client's confirmation of a root, through its own read path.",
+        "properties": {
+          "at": {
+            "description": "Unix seconds.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "device": {
+            "type": "string"
+          },
+          "digest": {
+            "type": "string"
+          },
+          "number": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "sampled": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "number",
+          "digest",
+          "at",
+          "device",
+          "sampled"
+        ],
+        "type": "object"
+      },
+      "Coverage": {
+        "properties": {
+          "databaseBackup": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DatabaseBackup"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Absent in the answer of an older service."
+          },
+          "head": {
+            "description": "The latest visible revision.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "placement": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PlacementInfo"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Absent in the answer of an older service."
+          },
+          "targets": {
+            "items": {
+              "$ref": "#/components/schemas/TargetCoverage"
+            },
+            "type": "array"
+          },
+          "usage": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Usage"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Absent in the answer of an older service."
+          }
+        },
+        "required": [
+          "head",
+          "targets"
+        ],
+        "type": "object"
+      },
+      "CreateJob": {
+        "properties": {
+          "details": {
+            "contentEncoding": "base64",
+            "type": "string"
+          },
+          "jobKey": {
+            "type": "string"
+          },
+          "signature": {
+            "contentEncoding": "base64",
+            "type": "string"
+          }
+        },
+        "required": [
+          "jobKey",
+          "details",
+          "signature"
+        ],
+        "type": "object"
+      },
+      "CreatePairing": {
+        "properties": {
+          "capabilities": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "codeVersion": {
+            "default": 1,
+            "description": "The version of the pairing fingerprint that the new device shows.\nClients from before it named none, which is version 1.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "deviceId": {
+            "type": "string"
+          },
+          "platform": {
+            "type": "string"
+          },
+          "signingKey": {
+            "description": "The Ed25519 signing key of the new device, hex.",
+            "type": "string"
+          },
+          "unwrapRecipient": {
+            "description": "The age recipient of the unwrap key of the new device.",
+            "type": "string"
+          },
+          "vaultId": {
+            "default": null,
+            "description": "The vault, or none for the one vault of the account.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "deviceId",
+          "signingKey",
+          "unwrapRecipient",
+          "platform",
+          "capabilities"
+        ],
+        "type": "object"
+      },
+      "CreateVault": {
+        "properties": {
+          "bootstrap": {
+            "contentEncoding": "base64",
+            "type": "string"
+          },
+          "firstRevision": {
+            "contentEncoding": "base64",
+            "type": "string"
+          },
+          "operationId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "operationId",
+          "bootstrap",
+          "firstRevision"
+        ],
+        "type": "object"
+      },
+      "CreatedVault": {
+        "properties": {
+          "number": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "state": {
+            "type": "string"
+          },
+          "vaultId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "vaultId",
+          "number",
+          "state"
+        ],
+        "type": "object"
+      },
+      "DatabaseBackup": {
+        "description": "The backup of the database of the service. Losing it never loses files.",
+        "properties": {
+          "at": {
+            "description": "When the backup last said so, in Unix seconds.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "state": {
+            "description": "`good`, `late` when it stood still for a day, `off`, or `unknown`\nwhen no backup ever said anything here.",
+            "type": "string"
+          },
+          "testProblem": {
+            "description": "Why that test failed.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "testedAt": {
+            "description": "When the last restore test ended.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "state"
+        ],
+        "type": "object"
+      },
+      "DecidePairing": {
+        "properties": {
+          "accessEpoch": {
+            "default": null,
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "decision": {
+            "description": "approve or reject, or withdraw from the device that asked.",
+            "type": "string"
+          },
+          "envelope": {
+            "default": null,
+            "description": "Base64 of the envelope of the scope access key for the new device.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "grantId": {
+            "default": null,
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "decision"
+        ],
+        "type": "object"
+      },
+      "DerivativesDropped": {
+        "properties": {
+          "dropped": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "dropped"
+        ],
+        "type": "object"
+      },
+      "DeviceEnvelope": {
+        "properties": {
+          "accessEpoch": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "envelope": {
+            "contentEncoding": "base64",
+            "type": "string"
+          },
+          "grantId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "grantId",
+          "accessEpoch",
+          "envelope"
+        ],
+        "type": "object"
+      },
+      "DeviceInfo": {
+        "properties": {
+          "accessEpoch": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "capabilities": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "deviceId": {
+            "type": "string"
+          },
+          "grantId": {
+            "type": "string"
+          },
+          "label": {
+            "contentEncoding": "base64",
+            "description": "The label, encrypted for the catalog key.",
+            "type": "string"
+          },
+          "lacksKeys": {
+            "description": "The service has no keys of the present access epoch for this device.\nAn owner device sends them again.",
+            "type": "boolean"
+          },
+          "lastSeen": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "scopeId": {
+            "type": "string"
+          },
+          "state": {
+            "description": "current or revoked.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "deviceId",
+          "grantId",
+          "scopeId",
+          "capabilities",
+          "accessEpoch",
+          "state",
+          "label"
+        ],
+        "type": "object"
+      },
+      "Devices": {
+        "properties": {
+          "devices": {
+            "items": {
+              "$ref": "#/components/schemas/DeviceInfo"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "devices"
+        ],
+        "type": "object"
+      },
+      "Drain": {
+        "description": "How far a target is that is to go.",
+        "properties": {
+          "done": {
+            "description": "Everything has its copies elsewhere, and they were read back.",
+            "type": "boolean"
+          },
+          "leftObjects": {
+            "description": "Objects that have too few copies elsewhere, at the last look.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "why": {
+            "description": "What it waits for.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "done"
+        ],
+        "type": "object"
+      },
+      "DropDerivatives": {
+        "description": "The purged versions whose derivatives go.",
+        "properties": {
+          "jobs": {
+            "description": "The keys of the jobs that may still wait for these versions. The\nservice cannot read which version a job is for.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "versions": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "versions"
+        ],
+        "type": "object"
+      },
+      "Envelopes": {
+        "properties": {
+          "envelopes": {
+            "items": {
+              "$ref": "#/components/schemas/DeviceEnvelope"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "envelopes"
+        ],
+        "type": "object"
+      },
+      "EnvelopesStored": {
+        "properties": {
+          "stored": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "stored"
+        ],
+        "type": "object"
+      },
+      "FailJob": {
+        "properties": {
+          "epoch": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "reason": {
+            "contentEncoding": "base64",
+            "description": "Encrypted for the scope access key; the service never reads it.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "epoch",
+          "reason"
+        ],
+        "type": "object"
+      },
+      "Head": {
+        "properties": {
+          "pending": {
+            "description": "Accepted revisions that are still being exported.",
+            "items": {
+              "$ref": "#/components/schemas/RevisionRef"
+            },
+            "type": "array"
+          },
+          "visible": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RevisionRef"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The latest visible revision."
+          }
+        },
+        "required": [
+          "pending"
+        ],
+        "type": "object"
+      },
+      "JobInfo": {
+        "properties": {
+          "attempts": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "creator": {
+            "type": "string"
+          },
+          "details": {
+            "contentEncoding": "base64",
+            "type": "string"
+          },
+          "jobId": {
+            "type": "string"
+          },
+          "jobKey": {
+            "type": "string"
+          },
+          "signature": {
+            "contentEncoding": "base64",
+            "type": "string"
+          },
+          "state": {
+            "description": "`open`, `leased`, `done` or `failed`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "jobId",
+          "jobKey",
+          "state",
+          "creator",
+          "details",
+          "signature",
+          "attempts"
+        ],
+        "type": "object"
+      },
+      "Jobs": {
+        "properties": {
+          "jobs": {
+            "items": {
+              "$ref": "#/components/schemas/JobInfo"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "jobs"
+        ],
+        "type": "object"
+      },
+      "KeyEnvelopes": {
+        "description": "A page of the supplementary recovery key envelopes of a vault.",
+        "properties": {
+          "envelopes": {
+            "items": {
+              "$ref": "#/components/schemas/RecordEntry"
+            },
+            "type": "array"
+          },
+          "next": {
+            "description": "The key to ask for more after.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "envelopes"
+        ],
+        "type": "object"
+      },
+      "Lease": {
+        "properties": {
+          "epoch": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "expiresAt": {
+            "description": "Unix seconds.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "jobId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "jobId",
+          "epoch",
+          "expiresAt"
+        ],
+        "type": "object"
+      },
+      "LeaseRef": {
+        "properties": {
+          "epoch": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "epoch"
+        ],
+        "type": "object"
+      },
+      "LocatorEntry": {
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "length": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "reason": {
+            "description": "Why it is kept, for a locator that the plan cannot delete.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "targetId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "targetId",
+          "key",
+          "length"
+        ],
+        "type": "object"
+      },
+      "ManifestReceipt": {
+        "properties": {
+          "digest": {
+            "type": "string"
+          },
+          "key": {
+            "type": "string"
+          },
+          "versionId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "digest",
+          "versionId",
+          "key"
+        ],
+        "type": "object"
+      },
+      "PairingCreated": {
+        "properties": {
+          "bootstrap": {
+            "contentEncoding": "base64",
+            "type": "string"
+          },
+          "codeVersion": {
+            "default": 1,
+            "description": "The version of the request as the service relays it. A service from\nbefore the versions names none, and would lose it.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "expiresAt": {
+            "description": "Seconds since the Unix epoch.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "requestId": {
+            "type": "string"
+          },
+          "vaultId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "requestId",
+          "vaultId",
+          "expiresAt",
+          "bootstrap"
+        ],
+        "type": "object"
+      },
+      "PairingDecided": {
+        "properties": {
+          "state": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "state"
+        ],
+        "type": "object"
+      },
+      "PairingInfo": {
+        "properties": {
+          "accessEpoch": {
+            "default": null,
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "capabilities": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "codeVersion": {
+            "default": 1,
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "deviceId": {
+            "type": "string"
+          },
+          "envelope": {
+            "default": null,
+            "description": "Base64 of the envelope, for the new device after approval.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "expiresAt": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "grantId": {
+            "default": null,
+            "description": "For the new device after approval.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "platform": {
+            "type": "string"
+          },
+          "requestId": {
+            "type": "string"
+          },
+          "signingKey": {
+            "type": "string"
+          },
+          "state": {
+            "description": "pending, approved, rejected or expired.",
+            "type": "string"
+          },
+          "unwrapRecipient": {
+            "type": "string"
+          },
+          "vaultId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "requestId",
+          "vaultId",
+          "deviceId",
+          "signingKey",
+          "unwrapRecipient",
+          "platform",
+          "capabilities",
+          "state",
+          "expiresAt"
+        ],
+        "type": "object"
+      },
+      "Pairings": {
+        "properties": {
+          "pairings": {
+            "items": {
+              "$ref": "#/components/schemas/PairingInfo"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "pairings"
+        ],
+        "type": "object"
+      },
+      "PlacementInfo": {
+        "description": "Where the objects of the vault are kept.",
+        "properties": {
+          "copies": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "shortBytes": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "shortObjects": {
+            "description": "Objects with fewer good copies than that.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "spread": {
+            "description": "False: every target holds everything. True: each object is at\n`copies` targets, and a restore needs all of them together.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "spread",
+          "copies",
+          "shortObjects",
+          "shortBytes"
+        ],
+        "type": "object"
+      },
+      "PlanInfo": {
+        "properties": {
+          "deleted": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "executeAfter": {
+            "description": "Unix seconds: the end of the deletion grace.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "planId": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "report": {
+            "$ref": "#/components/schemas/PlanReport",
+            "description": "The dry run at submission, or the result of the execution."
+          },
+          "revision": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "state": {
+            "description": "`pending`, `executing`, `done`, `stale` or `canceled`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "planId",
+          "revision",
+          "state",
+          "reason",
+          "executeAfter",
+          "report",
+          "deleted"
+        ],
+        "type": "object"
+      },
+      "PlanReport": {
+        "description": "What a plan would do now, or did.",
+        "properties": {
+          "bytes": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "delete": {
+            "items": {
+              "$ref": "#/components/schemas/LocatorEntry"
+            },
+            "type": "array"
+          },
+          "keep": {
+            "items": {
+              "$ref": "#/components/schemas/LocatorEntry"
+            },
+            "type": "array"
+          },
+          "stale": {
+            "description": "Why the plan is stale: it then deletes nothing, and no plan of the\nvault runs until the owner cancels it.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "waiting": {
+            "description": "Why the plan waits, such as a replica that does not cover its\nrevision yet.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "delete",
+          "keep",
+          "bytes"
+        ],
+        "type": "object"
+      },
+      "Plans": {
+        "properties": {
+          "halted": {
+            "description": "Why deletion is halted for the vault, if it is.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "plans": {
+            "items": {
+              "$ref": "#/components/schemas/PlanInfo"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "plans"
+        ],
+        "type": "object"
+      },
+      "ProblemBody": {
+        "additionalProperties": true,
+        "description": "A problem details body.",
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "retryAfter": {
+            "default": null,
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "status": {
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "title",
+          "status"
+        ],
+        "type": "object"
+      },
+      "ProtocolInfo": {
+        "description": "The protocol versions, and for a signed-in client also which service this\nis and how many vaults the account has.",
+        "properties": {
+          "service": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "vaults": {
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "versions": {
+            "items": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "versions"
+        ],
+        "type": "object"
+      },
+      "PublishSidecars": {
+        "description": "Sidecars that a device publishes outside a job, such as the previews\nthat the uploading client made itself.",
+        "properties": {
+          "sidecars": {
+            "items": {
+              "$ref": "#/components/schemas/SidecarBytes"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "sidecars"
+        ],
+        "type": "object"
+      },
+      "PutManifest": {
+        "properties": {
+          "manifest": {
+            "contentEncoding": "base64",
+            "type": "string"
+          }
+        },
+        "required": [
+          "manifest"
+        ],
+        "type": "object"
+      },
+      "PutRecord": {
+        "description": "A signed record other than a revision or manifest: a snapshot or a head\ncheckpoint of an owner device.",
+        "properties": {
+          "record": {
+            "contentEncoding": "base64",
+            "type": "string"
+          }
+        },
+        "required": [
+          "record"
+        ],
+        "type": "object"
+      },
+      "Quota": {
+        "description": "One room at a target: `data` for files and records, `staging` for uploads\nthat are not finished, `cache` for previews.",
+        "properties": {
+          "kind": {
+            "type": "string"
+          },
+          "limitBytes": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "usedBytes": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "kind",
+          "usedBytes",
+          "limitBytes"
+        ],
+        "type": "object"
+      },
+      "Receipt": {
+        "properties": {
+          "attemptId": {
+            "type": "string"
+          },
+          "digest": {
+            "type": "string"
+          },
+          "length": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "objectId": {
+            "type": "string"
+          },
+          "segmentIndex": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "targetId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "segmentIndex",
+          "attemptId",
+          "objectId",
+          "length",
+          "digest",
+          "targetId"
+        ],
+        "type": "object"
+      },
+      "ReceiptsPage": {
+        "properties": {
+          "confirmed": {
+            "items": {
+              "$ref": "#/components/schemas/Receipt"
+            },
+            "type": "array"
+          },
+          "missing": {
+            "description": "Ranges of segment indexes without a receipt, end exclusive.",
+            "items": {
+              "items": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "maxItems": 2,
+              "minItems": 2,
+              "type": "array"
+            },
+            "type": "array"
+          },
+          "next": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "confirmed",
+          "missing"
+        ],
+        "type": "object"
+      },
+      "RecordEntry": {
+        "properties": {
+          "bytes": {
+            "contentEncoding": "base64",
+            "type": "string"
+          },
+          "digest": {
+            "type": "string"
+          },
+          "key": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "digest",
+          "key",
+          "bytes"
+        ],
+        "type": "object"
+      },
+      "RecordStored": {
+        "properties": {
+          "digest": {
+            "type": "string"
+          },
+          "key": {
+            "type": "string"
+          },
+          "kind": {
+            "description": "`snapshot` or `checkpoint`.",
+            "type": "string"
+          },
+          "number": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "digest",
+          "key",
+          "kind",
+          "number"
+        ],
+        "type": "object"
+      },
+      "Records": {
+        "properties": {
+          "bootstrap": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RecordEntry"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "manifests": {
+            "items": {
+              "$ref": "#/components/schemas/RecordEntry"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "manifests"
+        ],
+        "type": "object"
+      },
+      "RecordsRequest": {
+        "properties": {
+          "bootstrap": {
+            "default": false,
+            "type": "boolean"
+          },
+          "manifests": {
+            "default": [],
+            "description": "Manifest digests.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
+      "Reserve": {
+        "properties": {
+          "abandoned": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AbandonedHead"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The present head, when the change is a continuation that gives up\neverything after its predecessor."
+          },
+          "operationId": {
+            "type": "string"
+          },
+          "predecessorDigest": {
+            "type": "string"
+          },
+          "predecessorNumber": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "versions": {
+            "default": [],
+            "description": "The version identifiers that the change references.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "operationId",
+          "predecessorNumber",
+          "predecessorDigest"
+        ],
+        "type": "object"
+      },
+      "Reserved": {
+        "properties": {
+          "lifetimeSeconds": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "reservationId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "reservationId",
+          "lifetimeSeconds"
+        ],
+        "type": "object"
+      },
+      "RevisionEntry": {
+        "properties": {
+          "bytes": {
+            "contentEncoding": "base64",
+            "type": "string"
+          },
+          "digest": {
+            "type": "string"
+          },
+          "key": {
+            "description": "The key of the record in the recovery roots.",
+            "type": "string"
+          },
+          "number": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "state": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "number",
+          "digest",
+          "key",
+          "state",
+          "bytes"
+        ],
+        "type": "object"
+      },
+      "RevisionRef": {
+        "properties": {
+          "digest": {
+            "type": "string"
+          },
+          "number": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "state": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "number",
+          "digest",
+          "state"
+        ],
+        "type": "object"
+      },
+      "RevisionsPage": {
+        "properties": {
+          "abandoned": {
+            "description": "Revisions that an owner gave up in a continuation of this page.",
+            "items": {
+              "$ref": "#/components/schemas/RevisionEntry"
+            },
+            "type": "array"
+          },
+          "next": {
+            "description": "The starting number of the next page.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "revisions": {
+            "items": {
+              "$ref": "#/components/schemas/RevisionEntry"
+            },
+            "type": "array"
+          },
+          "revokedAt": {
+            "description": "The revision that removed the device that asks, when one did. The\nhistory that the device can read ends there.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "revisions"
+        ],
+        "type": "object"
+      },
+      "SidecarBytes": {
+        "properties": {
+          "record": {
+            "contentEncoding": "base64",
+            "type": "string"
+          }
+        },
+        "required": [
+          "record"
+        ],
+        "type": "object"
+      },
+      "Sidecars": {
+        "properties": {
+          "sidecars": {
+            "items": {
+              "$ref": "#/components/schemas/SidecarBytes"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "sidecars"
+        ],
+        "type": "object"
+      },
+      "Space": {
+        "properties": {
+          "freeBytes": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "totalBytes": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "totalBytes",
+          "freeBytes"
+        ],
+        "type": "object"
+      },
+      "StartUpload": {
+        "properties": {
+          "bounds": {
+            "description": "The largest object length of each segment.",
+            "items": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "operationId": {
+            "type": "string"
+          },
+          "route": {
+            "description": "Always `relay`; direct transfers are deferred.",
+            "type": "string"
+          },
+          "targets": {
+            "description": "The targets that the version should go to, in the order of\npreference. The service takes another one where these have no room or\nare not there, and ignores this where every target holds everything.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "operationId",
+          "bounds",
+          "route"
+        ],
+        "type": "object"
+      },
+      "Storage": {
+        "properties": {
+          "targets": {
+            "items": {
+              "$ref": "#/components/schemas/StorageLocation"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "targets"
+        ],
+        "type": "object"
+      },
+      "StorageLocation": {
+        "description": "Where one storage target is. It never holds a credential.",
+        "properties": {
+          "kind": {
+            "description": "`local` or `s3`, as the storage roots of a revision name it.",
+            "type": "string"
+          },
+          "location": {
+            "description": "The location hint of the archive format, section 12.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "location"
+        ],
+        "type": "object"
+      },
+      "Stored": {
+        "description": "The copies of objects and records at a target.",
+        "properties": {
+          "bytes": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "objects": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "bytes",
+          "objects"
+        ],
+        "type": "object"
+      },
+      "SubmitPlan": {
+        "description": "A signed deletion plan in transport: the encoded plan and the owner\ndevice's signature over it.",
+        "properties": {
+          "plan": {
+            "contentEncoding": "base64",
+            "type": "string"
+          },
+          "signature": {
+            "contentEncoding": "base64",
+            "type": "string"
+          }
+        },
+        "required": [
+          "plan",
+          "signature"
+        ],
+        "type": "object"
+      },
+      "SubmitResult": {
+        "properties": {
+          "epoch": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "pieces": {
+            "default": [],
+            "description": "The digests of the published pieces that the result names. Other\npieces of the same version are left over from work that stopped.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "sidecars": {
+            "description": "Signed sidecar records.",
+            "items": {
+              "$ref": "#/components/schemas/SidecarBytes"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "epoch",
+          "sidecars"
+        ],
+        "type": "object"
+      },
+      "TargetCheck": {
+        "properties": {
+          "at": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "checked": {
+            "description": "The objects and records of all vaults of the service on the target.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "copied": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "lost": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "repaired": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "unexplained": {
+            "default": 0,
+            "description": "Objects of all vaults that were missing everywhere after the database\nwas restored, and that no cleanup plan explained yet.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "unreadable": {
+            "default": 0,
+            "description": "What the check could neither read nor repair.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "at",
+          "checked",
+          "copied",
+          "repaired",
+          "lost"
+        ],
+        "type": "object"
+      },
+      "TargetCoverage": {
+        "properties": {
+          "check": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TargetCheck"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "The last complete comparison of the target with its digests."
+          },
+          "confirmed": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Confirmation"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "covered": {
+            "description": "The highest revision whose records and objects the target holds.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "drain": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Drain"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How far a target is that is to go."
+          },
+          "extraError": {
+            "default": null,
+            "description": "Why previews or snapshots were not copied to the target.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "failingSince": {
+            "default": null,
+            "description": "Since when the target does not answer the service, in seconds.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "kind": {
+            "type": "string"
+          },
+          "lag": {
+            "description": "Visible revisions that the target does not cover yet.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "lastError": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "location": {
+            "type": "string"
+          },
+          "missing": {
+            "default": 0,
+            "description": "Objects that this target lacks and no other can give.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "partial": {
+            "description": "The target lacks objects because they are kept elsewhere: alone it\ndoes not restore the vault.",
+            "type": "boolean"
+          },
+          "pendingBytes": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "pendingObjects": {
+            "description": "Objects of visible revisions that are still to copy.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "provisional": {
+            "description": "True until a client confirmed coverage through its own read path.",
+            "type": "boolean"
+          },
+          "quotas": {
+            "description": "The separate rooms on a disk of the server, where the operator set\nthem.",
+            "items": {
+              "$ref": "#/components/schemas/Quota"
+            },
+            "type": "array"
+          },
+          "report": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TargetReport"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What the tests of the provider found, where the operator ran them."
+          },
+          "role": {
+            "description": "`primary`, `root` (a recovery root of publication) or `replica`.",
+            "type": "string"
+          },
+          "space": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Space"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "The disk or the set capacity of the target, where one is known."
+          },
+          "state": {
+            "default": "active",
+            "description": "What the target is used for: `active`, `read-only`, `draining` or\n`retired`.",
+            "type": "string"
+          },
+          "stored": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Stored"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What the target holds, of all vaults of the service."
+          },
+          "targetId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "targetId",
+          "role",
+          "kind",
+          "location",
+          "covered",
+          "lag",
+          "pendingObjects",
+          "pendingBytes",
+          "provisional"
+        ],
+        "type": "object"
+      },
+      "TargetFlag": {
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "needed": {
+            "description": "The service relies on it.",
+            "type": "boolean"
+          },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "result": {
+            "description": "`yes`, `no` or `untested`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "result",
+          "needed"
+        ],
+        "type": "object"
+      },
+      "TargetReport": {
+        "description": "The dated result of the tests of a provider.",
+        "properties": {
+          "at": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "fit": {
+            "description": "Everything that the service needs was found.",
+            "type": "boolean"
+          },
+          "flags": {
+            "items": {
+              "$ref": "#/components/schemas/TargetFlag"
+            },
+            "type": "array"
+          },
+          "service": {
+            "description": "The commit of the service that tested.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "at",
+          "service",
+          "fit",
+          "flags"
+        ],
+        "type": "object"
+      },
+      "UploadSessionInfo": {
+        "properties": {
+          "confirmed": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "operationId": {
+            "type": "string"
+          },
+          "segmentCount": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "sessionId": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "sessionId",
+          "operationId",
+          "segmentCount",
+          "state",
+          "confirmed"
+        ],
+        "type": "object"
+      },
+      "Usage": {
+        "description": "The space of a vault. What is free is the quota less both other numbers.",
+        "properties": {
+          "quotaBytes": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "reservedBytes": {
+            "description": "What uploads that are not finished may still store.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "usedBytes": {
+            "description": "Stored ciphertext, one copy counted.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "usedBytes",
+          "reservedBytes",
+          "quotaBytes"
+        ],
+        "type": "object"
+      }
+    },
+    "securitySchemes": {
+      "device": {
+        "in": "header",
+        "name": "drive-device",
+        "type": "apiKey"
+      },
+      "nonce": {
+        "in": "header",
+        "name": "drive-nonce",
+        "type": "apiKey"
+      },
+      "session": {
+        "scheme": "bearer",
+        "type": "http"
+      },
+      "signature": {
+        "in": "header",
+        "name": "drive-signature",
+        "type": "apiKey"
+      },
+      "time": {
+        "in": "header",
+        "name": "drive-time",
+        "type": "apiKey"
+      }
+    }
+  },
+  "info": {
+    "description": "Ciphertext bodies are raw bytes, record bytes inside JSON are base64, identifiers and digests are lowercase hex. A field that is not required can be missing, as in an answer of an earlier service. A client ignores fields that it does not know. A request that acts for a device is signed over its method, path with query, body digest, device, time and nonce.",
+    "title": "Drive protocol",
+    "version": "1"
+  },
+  "openapi": "3.1.0",
+  "paths": {
+    "/v1/client-config": {
+      "get": {
+        "parameters": [],
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientConfig"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "A refusal with its code."
+          }
+        },
+        "security": [],
+        "summary": "What a client needs before it signs in"
+      }
+    },
+    "/v1/jobs/{job}/fail": {
+      "post": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "job",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FailJob"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobInfo"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "A refusal with its code."
+          }
+        },
+        "summary": "Give a job back"
+      }
+    },
+    "/v1/jobs/{job}/lease": {
+      "post": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "job",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {}
+          },
+          "required": false
+        },
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Lease"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "A refusal with its code."
+          }
+        },
+        "summary": "Take a job"
+      }
+    },
+    "/v1/jobs/{job}/lease/renew": {
+      "post": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "job",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LeaseRef"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Lease"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "A refusal with its code."
+          }
+        },
+        "summary": "Keep a job"
+      }
+    },
+    "/v1/jobs/{job}/result": {
+      "post": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "job",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SubmitResult"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobInfo"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "A refusal with its code."
+          }
+        },
+        "summary": "Hand in the result of a job"
+      }
+    },
+    "/v1/pairings": {
+      "post": {
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreatePairing"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PairingCreated"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "A refusal with its code."
+          }
+        },
+        "summary": "Ask for the pairing of a device"
+      }
+    },
+    "/v1/pairings/{request}": {
+      "get": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "request",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PairingInfo"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "A refusal with its code."
+          }
+        },
+        "summary": "What became of a pairing"
+      }
+    },
+    "/v1/pairings/{request}/decision": {
+      "post": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "request",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DecidePairing"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PairingDecided"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "A refusal with its code."
+          }
+        },
+        "summary": "Approve or refuse a pairing"
+      }
+    },
+    "/v1/protocol": {
+      "get": {
+        "parameters": [],
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProtocolInfo"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "A refusal with its code."
+          }
+        },
+        "security": [],
+        "summary": "The protocol versions of the service"
+      }
+    },
+    "/v1/schema": {
+      "get": {
+        "parameters": [],
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {}
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "A refusal with its code."
+          }
+        },
+        "security": [],
+        "summary": "This document"
+      }
+    },
+    "/v1/storage": {
+      "get": {
+        "parameters": [],
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Storage"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "A refusal with its code."
+          }
+        },
+        "summary": "Where the service keeps vaults"
+      }
+    },
+    "/v1/uploads/{session}/cancel": {
+      "post": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CancelUpload"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UploadSessionInfo"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "A refusal with its code."
+          }
+        },
+        "summary": "End an upload"
+      }
+    },
+    "/v1/uploads/{session}/manifest": {
+      "post": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PutManifest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ManifestReceipt"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "A refusal with its code."
+          }
+        },
+        "summary": "Store the manifest of an upload"
+      }
+    },
+    "/v1/uploads/{session}/receipts": {
+      "get": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "from",
+            "required": false,
+            "schema": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReceiptsPage"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "A refusal with its code."
+          }
+        },
+        "summary": "Which segments are stored"
+      }
+    },
+    "/v1/uploads/{session}/segments/{index}": {
+      "put": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "index",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "attempt",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "digest",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "length",
+            "required": true,
+            "schema": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "object",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/octet-stream": {}
+          },
+          "required": true
+        },
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Receipt"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "A refusal with its code."
+          }
+        },
+        "summary": "Send a segment"
+      }
+    },
+    "/v1/vaults": {
+      "post": {
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateVault"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreatedVault"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "A refusal with its code."
+          }
+        },
+        "summary": "Create a vault"
+      }
+    },
+    "/v1/vaults/{vault}/commits": {
+      "post": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "vault",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Commit"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CommitStatus"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "A refusal with its code."
+          }
+        },
+        "summary": "Publish a revision"
+      }
+    },
+    "/v1/vaults/{vault}/commits/{operation}": {
+      "get": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "vault",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "operation",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CommitStatus"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "A refusal with its code."
+          }
+        },
+        "summary": "What became of a commit"
+      }
+    },
+    "/v1/vaults/{vault}/coverage": {
+      "get": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "vault",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Coverage"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "A refusal with its code."
+          }
+        },
+        "summary": "What each storage holds"
+      }
+    },
+    "/v1/vaults/{vault}/coverage/confirmations": {
+      "post": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "vault",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConfirmCoverage"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Coverage"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "A refusal with its code."
+          }
+        },
+        "summary": "Tell what an independent check found"
+      }
+    },
+    "/v1/vaults/{vault}/deletion-plans": {
+      "get": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "vault",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Plans"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "A refusal with its code."
+          }
+        },
+        "summary": "Deletion plans"
+      },
+      "post": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "vault",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SubmitPlan"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlanInfo"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "A refusal with its code."
+          }
+        },
+        "summary": "Submit a deletion plan"
+      }
+    },
+    "/v1/vaults/{vault}/deletion-plans/{plan}/cancel": {
+      "post": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "vault",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "plan",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {}
+          },
+          "required": false
+        },
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlanInfo"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "A refusal with its code."
+          }
+        },
+        "summary": "Cancel a deletion plan"
+      }
+    },
+    "/v1/vaults/{vault}/derivative-drops": {
+      "post": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "vault",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DropDerivatives"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DerivativesDropped"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "A refusal with its code."
+          }
+        },
+        "summary": "Delete derivatives"
+      }
+    },
+    "/v1/vaults/{vault}/devices": {
+      "get": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "vault",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Devices"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "A refusal with its code."
+          }
+        },
+        "summary": "The devices of the vault"
+      }
+    },
+    "/v1/vaults/{vault}/envelopes": {
+      "get": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "vault",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Envelopes"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "A refusal with its code."
+          }
+        },
+        "summary": "Key envelopes of this device"
+      },
+      "post": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "vault",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Envelopes"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnvelopesStored"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "A refusal with its code."
+          }
+        },
+        "summary": "Store key envelopes for devices"
+      }
+    },
+    "/v1/vaults/{vault}/head": {
+      "get": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "vault",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Head"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "A refusal with its code."
+          }
+        },
+        "summary": "The newest revisions"
+      }
+    },
+    "/v1/vaults/{vault}/jobs": {
+      "post": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "vault",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateJob"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobInfo"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "A refusal with its code."
+          }
+        },
+        "summary": "Ask for a derivative"
+      }
+    },
+    "/v1/vaults/{vault}/jobs/offers": {
+      "get": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "vault",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "after",
+            "required": false,
+            "schema": {
+              "description": "The last job of the page before.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Jobs"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "A refusal with its code."
+          }
+        },
+        "summary": "Jobs that wait for a device"
+      }
+    },
+    "/v1/vaults/{vault}/key-envelopes": {
+      "get": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "vault",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "after",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KeyEnvelopes"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "A refusal with its code."
+          }
+        },
+        "summary": "Recovery key envelopes"
+      }
+    },
+    "/v1/vaults/{vault}/objects/{object}": {
+      "get": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "vault",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "object",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "pin",
+            "required": false,
+            "schema": {
+              "default": null,
+              "description": "The provider version of the object, where the target has versions.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "in": "query",
+            "name": "replica",
+            "required": false,
+            "schema": {
+              "default": null,
+              "description": "Which of the targets that hold the object answers, from 0 in the\norder in which the service tries them. Without it, the first good one.",
+              "format": "uint",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            }
+          },
+          {
+            "in": "query",
+            "name": "version",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/octet-stream": {}
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "A refusal with its code."
+          }
+        },
+        "summary": "Read an object"
+      }
+    },
+    "/v1/vaults/{vault}/pairings": {
+      "get": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "vault",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Pairings"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "A refusal with its code."
+          }
+        },
+        "summary": "Pairings that wait"
+      }
+    },
+    "/v1/vaults/{vault}/record-uploads": {
+      "post": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "vault",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PutRecord"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecordStored"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "A refusal with its code."
+          }
+        },
+        "summary": "Store a signed record"
+      }
+    },
+    "/v1/vaults/{vault}/records": {
+      "post": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "vault",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RecordsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Records"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "A refusal with its code."
+          }
+        },
+        "summary": "The bootstrap record and manifests"
+      }
+    },
+    "/v1/vaults/{vault}/reservations": {
+      "post": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "vault",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Reserve"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Reserved"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "A refusal with its code."
+          }
+        },
+        "summary": "Reserve the next revision"
+      }
+    },
+    "/v1/vaults/{vault}/revisions": {
+      "get": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "vault",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "from",
+            "required": false,
+            "schema": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RevisionsPage"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "A refusal with its code."
+          }
+        },
+        "summary": "Revisions in their order"
+      }
+    },
+    "/v1/vaults/{vault}/sidecars": {
+      "get": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "vault",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "role",
+            "required": false,
+            "schema": {
+              "default": null,
+              "description": "Only the sidecars of this output role.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "in": "query",
+            "name": "version",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Sidecars"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "A refusal with its code."
+          }
+        },
+        "summary": "The derivatives of a version"
+      },
+      "post": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "vault",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PublishSidecars"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Sidecars"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "A refusal with its code."
+          }
+        },
+        "summary": "Store derivatives"
+      }
+    },
+    "/v1/vaults/{vault}/sidecars/{digest}": {
+      "get": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "vault",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "digest",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/octet-stream": {}
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "A refusal with its code."
+          }
+        },
+        "summary": "One derivative"
+      }
+    },
+    "/v1/vaults/{vault}/uploads": {
+      "post": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "vault",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StartUpload"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UploadSessionInfo"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "A refusal with its code."
+          }
+        },
+        "summary": "Start an upload"
+      }
+    },
+    "/v1/vaults/{vault}/usage": {
+      "get": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "vault",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Usage"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "A refusal with its code."
+          }
+        },
+        "summary": "The space that the vault uses"
+      }
+    }
+  },
+  "security": [
+    {
+      "device": [],
+      "nonce": [],
+      "session": [],
+      "signature": [],
+      "time": []
+    }
+  ]
+}

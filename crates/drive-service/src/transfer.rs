@@ -15,7 +15,6 @@ use drive_archive::record::{self, RecordType};
 use drive_archive::{layout, Digest, Id};
 use drive_protocol as wire;
 use futures::StreamExt;
-use serde::Deserialize;
 use serde_json::json;
 use sqlx::Row;
 
@@ -438,14 +437,6 @@ fn body_within(bytes: Bytes, share: tokio::sync::OwnedSemaphorePermit) -> Body {
 
 // -- putSegment ---------------------------------------------------------------------
 
-#[derive(Deserialize)]
-pub struct SegmentQuery {
-    attempt: String,
-    object: String,
-    length: u64,
-    digest: String,
-}
-
 fn receipt_of(row: &sqlx::postgres::PgRow, index: u64) -> wire::Receipt {
     wire::Receipt {
         segment_index: index,
@@ -460,7 +451,7 @@ fn receipt_of(row: &sqlx::postgres::PgRow, index: u64) -> wire::Receipt {
 pub async fn put_segment(
     State(state): State<SharedState>,
     Path((session, index)): Path<(String, u64)>,
-    Query(q): Query<SegmentQuery>,
+    Query(q): Query<wire::SegmentQuery>,
     method: Method,
     OriginalUri(uri): OriginalUri,
     headers: HeaderMap,
@@ -687,16 +678,10 @@ pub async fn put_segment(
 
 // -- queryReceipts --------------------------------------------------------------------
 
-#[derive(Deserialize)]
-pub struct ReceiptsQuery {
-    from: Option<u64>,
-    limit: Option<u64>,
-}
-
 pub async fn query_receipts(
     State(state): State<SharedState>,
     Path(session): Path<String>,
-    Query(q): Query<ReceiptsQuery>,
+    Query(q): Query<wire::ReceiptsQuery>,
     method: Method,
     OriginalUri(uri): OriginalUri,
     headers: HeaderMap,
@@ -918,18 +903,6 @@ pub async fn cancel_upload(
 
 // -- readRange ---------------------------------------------------------------------------------
 
-#[derive(Deserialize)]
-pub struct ReadQuery {
-    version: String,
-    /// The provider version of the object, where the target has versions.
-    #[serde(default)]
-    pin: Option<String>,
-    /// Which of the targets that hold the object answers, from 0 in the
-    /// order in which the service tries them. Without it, the first good one.
-    #[serde(default)]
-    replica: Option<usize>,
-}
-
 fn parse_range(value: &str, len: u64) -> Option<(u64, u64)> {
     let spec = value.strip_prefix("bytes=")?;
     if spec.contains(',') {
@@ -957,7 +930,7 @@ fn parse_range(value: &str, len: u64) -> Option<(u64, u64)> {
 pub async fn read_range(
     State(state): State<SharedState>,
     Path((vault, object)): Path<(String, String)>,
-    Query(q): Query<ReadQuery>,
+    Query(q): Query<wire::ReadQuery>,
     method: Method,
     OriginalUri(uri): OriginalUri,
     headers: HeaderMap,

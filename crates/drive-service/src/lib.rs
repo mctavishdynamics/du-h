@@ -655,20 +655,30 @@ pub const COMMIT: &str = match option_env!("DRIVE_COMMIT") {
 async fn protocol(
     State(state): State<SharedState>,
     headers: axum::http::HeaderMap,
-) -> Json<serde_json::Value> {
-    let mut body = serde_json::json!({ "versions": drive_protocol::PROTOCOL_VERSIONS });
+) -> Json<drive_protocol::ProtocolInfo> {
+    let mut info = drive_protocol::ProtocolInfo {
+        versions: drive_protocol::PROTOCOL_VERSIONS.to_vec(),
+        service: None,
+        vaults: None,
+    };
     if let Ok(account) = state.oidc.account(&headers).await {
-        body["service"] = COMMIT.into();
-        let vaults: Result<i64, _> =
-            sqlx::query_scalar("SELECT count(*) FROM vaults WHERE account = $1")
-                .bind(&account.key)
-                .fetch_one(&state.db)
-                .await;
-        if let Ok(n) = vaults {
-            body["vaults"] = n.into();
-        }
+        info.service = Some(COMMIT.into());
+        info.vaults = sqlx::query_scalar("SELECT count(*) FROM vaults WHERE account = $1")
+            .bind(&account.key)
+            .fetch_one(&state.db)
+            .await
+            .ok();
     }
-    Json(body)
+    Json(info)
+}
+
+/// The schema of the version of this prefix, for programs that speak it.
+async fn schema() -> impl IntoResponse {
+    let text = drive_protocol::SCHEMAS
+        .iter()
+        .find(|(v, _)| *v == 1)
+        .map_or("", |(_, text)| *text);
+    ([("content-type", "application/json")], text)
 }
 
 async fn database_answers(state: &AppState) -> bool {
@@ -841,6 +851,7 @@ pub fn router(state: SharedState) -> Router {
     let v1 = Router::new()
         .merge(web::routes())
         .route("/protocol", get(protocol))
+        .route("/schema", get(schema))
         // Asked before the vault and its first device exist. It checks the
         // account itself, and it has no body.
         .route("/storage", get(catalog::get_storage))

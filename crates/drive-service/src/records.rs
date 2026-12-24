@@ -15,7 +15,6 @@ use drive_archive::model::{caps, Checkpoint, KeyEnvelopeRecord, RecipientKind, S
 use drive_archive::record::{self, RecordType};
 use drive_archive::{layout, Digest, Id};
 use drive_protocol as wire;
-use serde::Deserialize;
 use sqlx::Row;
 
 use crate::problem::{Problem, Result};
@@ -215,16 +214,11 @@ pub async fn owns_key(state: &AppState, vault: Id, digest: &Digest) -> Result<bo
     Ok(found > 0)
 }
 
-#[derive(Deserialize)]
-pub struct EnvelopesQuery {
-    after: Option<String>,
-}
-
 /// One page of the supplementary recovery key envelopes, by record key.
 pub async fn get_key_envelopes(
     State(state): State<SharedState>,
     Path(vault): Path<String>,
-    Query(q): Query<EnvelopesQuery>,
+    Query(q): Query<wire::EnvelopesQuery>,
     method: Method,
     OriginalUri(uri): OriginalUri,
     headers: HeaderMap,

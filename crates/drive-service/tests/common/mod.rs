@@ -9,6 +9,8 @@
 pub mod desk;
 pub mod screen;
 
+pub mod schema;
+
 use std::fs;
 use std::net::TcpListener as StdListener;
 use std::path::{Path, PathBuf};
@@ -570,6 +572,15 @@ impl World {
         Self::build(extra, None, limits)
     }
 
+    /// The same, with everything that clients and the service say kept.
+    /// Every client reaches the service through what keeps it.
+    pub fn watched(limits: &str) -> Option<(Self, schema::Seen)> {
+        admin_url()?;
+        let port = free_port();
+        let (url, seen) = schema::watch(format!("http://127.0.0.1:{port}"));
+        Some((Self::build_at("", None, limits, port, url)?, seen))
+    }
+
     /// A world with exactly these targets; `primary` is the directory that
     /// holds the primary root, for tests that look at its files.
     pub fn custom(targets: &str, primary: PathBuf) -> Option<Self> {
@@ -577,6 +588,18 @@ impl World {
     }
 
     fn build(extra: &str, primary: Option<PathBuf>, limits: &str) -> Option<Self> {
+        let port = free_port();
+        let url = format!("http://127.0.0.1:{port}");
+        Self::build_at(extra, primary, limits, port, url)
+    }
+
+    fn build_at(
+        extra: &str,
+        primary: Option<PathBuf>,
+        limits: &str,
+        port: u16,
+        url: String,
+    ) -> Option<Self> {
         let admin = admin_url()?;
         let rt = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
@@ -587,8 +610,6 @@ impl World {
         let idp = Idp::start(&rt);
         let dir = tempfile::tempdir().unwrap();
         let target = dir.path().join("target");
-        let port = free_port();
-        let url = format!("http://127.0.0.1:{port}");
         let config = dir.path().join("service.toml");
         let (text, target) = match primary {
             Some(p) => (

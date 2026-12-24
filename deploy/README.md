@@ -107,6 +107,8 @@ then shows the result with its date. Run it before you take a new provider into 
 a year. If it says `no` to conditional writes, leave `conditional_writes` at `false`. A run
 that was cut short leaves that folder, which you may delete.
 
+`/v1/schema` gives the protocol as an OpenAPI document, for whoever writes another client.
+
 The table `[metrics]` switches on numbers for a monitoring such as Prometheus: what each
 target holds, how far it is behind, its free space and last check, waiting jobs, the time to
 a preview and the restore tests. They are at `http://127.0.0.1:9464/metrics` by default. In a
