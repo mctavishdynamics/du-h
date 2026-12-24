@@ -19,7 +19,7 @@ use sqlx::Row;
 
 use crate::auth::Account;
 use crate::problem::{Problem, Result};
-use crate::vaults::{authorize, give_up, index_of, VaultIndex};
+use crate::vaults::{authorize, authorize_history, give_up, index_of, VaultIndex};
 use crate::{fault, parse_id, path_and_query, AppState, SharedState};
 
 fn parse_json<T: serde::de::DeserializeOwned>(body: &[u8]) -> Result<T> {
@@ -301,6 +301,24 @@ pub(crate) async fn reader(
     Ok(index)
 }
 
+/// Authorizes a read of the signed history, which a removed device may
+/// read up to its own revocation. It returns the number of that revision.
+async fn history_reader(
+    state: &AppState,
+    vault: Id,
+    method: &Method,
+    uri: &Uri,
+    headers: &HeaderMap,
+    body: &[u8],
+) -> Result<Option<u64>> {
+    let slot = state.vaults.slot(vault);
+    let index = {
+        let mut slot = slot.lock().await;
+        index_of(state, &mut slot, vault).await?
+    };
+    authorize_history(state, &index, headers, method, &path_and_query(uri), body).await
+}
+
 pub async fn get_head(
     State(state): State<SharedState>,
     Path(vault): Path<String>,
@@ -353,18 +371,19 @@ pub async fn get_revisions(
     headers: HeaderMap,
 ) -> Result<Json<wire::RevisionsPage>> {
     let vault = parse_id(&vault)?;
-    reader(&state, vault, &method, &uri, &headers, &[], caps::READ).await?;
+    let revoked_at = history_reader(&state, vault, &method, &uri, &headers, &[]).await?;
     let from = q.from.unwrap_or(1).max(1);
     let limit = q.limit.unwrap_or(100).clamp(1, 500);
     let rows = sqlx::query(
         "SELECT number, digest, record_key, state, bytes FROM revisions \
-           WHERE vault_id = $1 AND number >= $2 \
+           WHERE vault_id = $1 AND number >= $2 AND number <= $4 \
          UNION ALL SELECT number, digest, record_key, 'forked', bytes FROM fork_revisions \
-           WHERE vault_id = $1 AND number >= $2 ORDER BY 1, 4, 2 LIMIT $3",
+           WHERE vault_id = $1 AND number >= $2 AND number <= $4 ORDER BY 1, 4, 2 LIMIT $3",
     )
     .bind(vault.0.as_slice())
     .bind(from as i64)
     .bind(limit as i64 + 1)
+    .bind(revoked_at.map_or(i64::MAX, |n| n as i64))
     .fetch_all(&state.db)
     .await?;
     let mut revisions: Vec<wire::RevisionEntry> = rows
@@ -405,6 +424,7 @@ pub async fn get_revisions(
         revisions,
         abandoned,
         next,
+        revoked_at,
     }))
 }
 
@@ -417,8 +437,16 @@ pub async fn get_records(
     body: Bytes,
 ) -> Result<Json<wire::Records>> {
     let vault = parse_id(&vault)?;
-    reader(&state, vault, &method, &uri, &headers, &body, caps::READ).await?;
+    let revoked_at = history_reader(&state, vault, &method, &uri, &headers, &body).await?;
     let req: wire::RecordsRequest = parse_json(&body)?;
+    // A removed device verifies the revisions with the bootstrap alone.
+    if revoked_at.is_some() && !req.manifests.is_empty() {
+        return Err(Problem::new(
+            StatusCode::FORBIDDEN,
+            "grantDenied",
+            "this device holds no current grant for the operation",
+        ));
+    }
     if req.manifests.len() > 1000 {
         return Err(Problem::bad_request("at most 1000 records in one request"));
     }

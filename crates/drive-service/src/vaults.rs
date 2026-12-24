@@ -61,6 +61,24 @@ impl VaultIndex {
         Ok((next, caps))
     }
 
+    /// The revision that removed `device`, and the keys that it signed with
+    /// while it could read. None when it still holds any grant.
+    pub fn removed(&self, device: Id) -> Option<(u64, Vec<[u8; 32]>)> {
+        let mut at = 0;
+        let mut keys = Vec::new();
+        for g in self.authority.grants.values() {
+            if g.grant.device_id != device {
+                continue;
+            }
+            at = at.max(g.revoked_at?);
+            if g.grant.capabilities & caps::READ != 0 && !keys.contains(&g.grant.device_signing_key)
+            {
+                keys.push(g.grant.device_signing_key);
+            }
+        }
+        (!keys.is_empty()).then_some((at, keys))
+    }
+
     /// Checks a continuation on an earlier accepted revision that gives up
     /// the present head, and returns the index after it. Its signer is an
     /// owner device on both sides: on the kept part, and at the head that it
@@ -287,6 +305,57 @@ pub async fn authorize(
                     device: claim.device,
                 });
             }
+            Err(e) => last = e,
+        }
+    }
+    Err(last)
+}
+
+/// Authorizes a read of the signed history. A device that a revision
+/// removed may still read up to that revision, so that it learns of its
+/// removal from the history and not from the word of the service: the
+/// answer is then the number of that revision.
+pub async fn authorize_history(
+    state: &AppState,
+    index: &VaultIndex,
+    headers: &HeaderMap,
+    method: &Method,
+    path_and_query: &str,
+    body: &[u8],
+) -> Result<Option<u64>> {
+    let device = DeviceClaim::from_headers(headers).map(|c| c.device);
+    let Some((at, keys)) = device.ok().and_then(|d| index.removed(d)) else {
+        authorize(
+            state,
+            index,
+            headers,
+            method,
+            path_and_query,
+            body,
+            caps::READ,
+        )
+        .await?;
+        return Ok(None);
+    };
+    if state.oidc.account(headers).await?.key != index.account {
+        return Err(Problem::not_found());
+    }
+    let claim = DeviceClaim::from_headers(headers)?;
+    let mut last = Problem::unauthorized("the device signature does not verify");
+    for key in keys {
+        match claim
+            .verify(
+                &state.db,
+                &key,
+                method,
+                path_and_query,
+                body,
+                crate::now(),
+                state.limits.signature_skew_seconds,
+            )
+            .await
+        {
+            Ok(()) => return Ok(Some(at)),
             Err(e) => last = e,
         }
     }
