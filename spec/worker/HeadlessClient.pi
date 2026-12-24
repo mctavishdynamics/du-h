@@ -13,6 +13,20 @@ export anchor HeadlessClient:
             take jobs while it is idle. The guide has a service file for it.
         - It runs under an operating-system account of its own with its own
             protected state, and only makes outbound connections to the service.
+        - There is a container profile for it as well, apart from the one of the
+            service: another project with an image, a network and a state volume
+            of its own, and nothing of the service in it. The container runs
+            without privileges under a user of its own, with a root that it
+            cannot write, limits for memory, processor, programs and logs, and
+            no open port.
+        - In the container each decoder still runs in a sandbox of its own
+            without a network. The profile allows the system calls that make
+            this sandbox and no more than the container default otherwise. Where
+            a sandbox cannot have its own view of the running programs, it has
+            none, and never that of the container. Where no sandbox can be made
+            at all, the worker makes no previews and says so in its log.
+        - A worker in a container waits after a restart until it is unlocked,
+            like every worker.
     enrolment:
         - It generates its identity locally and asks to be paired like every
             device; an owner device completes @{DevicePairing} and names it.

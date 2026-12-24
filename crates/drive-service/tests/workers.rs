@@ -368,3 +368,177 @@ fn nobody_but_an_owner_device_gives_orders() {
     send_report(&worker, &theirs, &report).unwrap_err();
     send_order(&owner, &remote, me, &json!({"mode": "run"})).unwrap_err();
 }
+
+/// The compose project of the container test, removed with all it made.
+struct Container {
+    files: [String; 2],
+    project: String,
+}
+
+impl Container {
+    fn compose(&self, args: &[&str]) -> std::process::Output {
+        Command::new("docker")
+            .args(["compose", "-p", &self.project])
+            .args(["-f", &self.files[0], "-f", &self.files[1]])
+            .args(args)
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap()
+    }
+
+    fn done(&self, args: &[&str]) -> String {
+        let out = self.compose(args);
+        let text = String::from_utf8_lossy(&out.stdout).to_string();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{args:?}: {text}{err}");
+        text
+    }
+
+    fn drive(&self, args: &[&str]) -> Value {
+        let text = self.done(&[&["exec", "-T", "worker", "drive", "--json"], args].concat());
+        serde_json::from_str(text.lines().last().unwrap_or("null")).unwrap_or(Value::Null)
+    }
+
+    fn shell(&self, script: &str) -> String {
+        self.done(&["exec", "-T", "worker", "sh", "-c", script])
+    }
+}
+
+impl Drop for Container {
+    fn drop(&mut self) {
+        self.compose(&["down", "--volumes", "--timeout", "5"]);
+    }
+}
+
+/// The container profile of deploy/worker with an image that was built from
+/// it: `DRIVE_TEST_WORKER_IMAGE` names the image, since a build takes long.
+#[test]
+fn a_worker_runs_in_its_container() {
+    let Ok(image) = std::env::var("DRIVE_TEST_WORKER_IMAGE") else {
+        eprintln!("skipped: DRIVE_TEST_WORKER_IMAGE names no image");
+        return;
+    };
+    let Some(t) = Setup::new() else { return };
+    let owner = t.owner(&[("DRIVE_MEDIA", "off")]);
+    let over = t.path("over.yaml");
+    // The service of this test listens only on this computer.
+    fs::write(
+        &over,
+        format!(
+            "services:\n  worker:\n    image: {image}\n    pull_policy: never\n    \
+             build: !reset null\n    networks: !reset null\n    network_mode: host\n    \
+             restart: !override \"no\"\n"
+        ),
+    )
+    .unwrap();
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let c = Container {
+        files: [s(&root.join("deploy/worker/compose.yaml")), s(&over)],
+        project: format!("drive-worker-test-{}", std::process::id()),
+    };
+    c.done(&["up", "-d"]);
+    let up = || {
+        until_ok("the daemon in the container", || {
+            let out = c.compose(&["exec", "-T", "worker", "drive", "status"]);
+            out.status
+                .success()
+                .then_some(())
+                .ok_or_else(|| String::from_utf8_lossy(&out.stderr).to_string())
+        })
+    };
+    up();
+    // Its own user, no privilege, and a root that it cannot write.
+    let status = c.shell("id -u; grep -E 'CapEff|CapBnd|NoNewPrivs' /proc/self/status");
+    assert!(status.starts_with("10002\n"), "{status}");
+    assert_eq!(status.matches("0000000000000000").count(), 2, "{status}");
+    assert!(status.contains("NoNewPrivs:\t1"), "{status}");
+    assert!(!c
+        .compose(&["exec", "-T", "worker", "touch", "/usr/x"])
+        .status
+        .success());
+
+    let token = fs::read_to_string(t.path("token")).unwrap();
+    c.shell(&format!(
+        "umask 077; echo '{token}' >token; echo 'content passphrase' >pass"
+    ));
+    let asked = c.drive(&[
+        "pair",
+        "--service",
+        &t.w.service.url,
+        "--token-file",
+        "token",
+        "--passphrase-file",
+        "pass",
+        "--label",
+        "box",
+        "--capabilities",
+        "read,derive",
+    ]);
+    ok(
+        &owner,
+        &[
+            "approve",
+            asked["request"].as_str().unwrap(),
+            "--code",
+            asked["fingerprint"].as_str().unwrap(),
+            "--label",
+            "box",
+            "--capabilities",
+            "read,derive",
+        ],
+    );
+    c.drive(&["pair-wait", "--timeout", "30"]);
+
+    // A picture, a video and the text of a document, each through a
+    // sandboxed decoder inside the container.
+    let work = |n: usize| {
+        let text = t.path(&format!("n{n}.txt"));
+        fs::write(&text, format!("a kingfisher {n}")).unwrap();
+        let video = t.path(&format!("v{n}.mkv"));
+        let st = Command::new("/usr/bin/ffmpeg")
+            .args(["-loglevel", "error", "-y", "-f", "lavfi", "-i"])
+            .args(["testsrc=size=320x180:rate=10:duration=3", &s(&video)])
+            .status()
+            .unwrap();
+        assert!(st.success());
+        let from = [picture(&t, &format!("p{n}.png")), s(&text), s(&video)];
+        for f in &from {
+            ok(&owner, &["upload", f, "/", "--wait"]);
+        }
+        let end = Instant::now() + Duration::from_secs(90);
+        let count = || {
+            query(
+                &t.w,
+                "SELECT count(*)::text FROM sidecars WHERE role IN ('thumbnail', 'index', 'proxy')",
+            )
+            .parse::<usize>()
+            .unwrap()
+        };
+        while count() < 6 * n {
+            assert!(
+                Instant::now() < end,
+                "{} of {}\n{}\n{}",
+                count(),
+                6 * n,
+                query(
+                    &t.w,
+                    "SELECT coalesce(string_agg(state, ' '), '') FROM jobs"
+                ),
+                c.done(&["logs"])
+            );
+            lasts(Duration::from_millis(300));
+        }
+    };
+    work(1);
+    // A restart locks it; its state stays in the volume.
+    c.done(&["restart", "--timeout", "10"]);
+    up();
+    c.drive(&["unlock", "--passphrase-file", "pass"]);
+    work(2);
+    let log = c.done(&["logs"]);
+    assert!(!log.contains("no sandbox"), "{log}");
+    assert!(
+        !log.contains("kingfisher") && !log.contains("p1.png"),
+        "{log}"
+    );
+}

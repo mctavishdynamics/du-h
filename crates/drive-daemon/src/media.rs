@@ -14,7 +14,7 @@ use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use drive_archive::archive::Archive;
@@ -79,8 +79,54 @@ pub fn media_enabled() -> bool {
     std::env::var("DRIVE_MEDIA")
         .map(|v| v != "off")
         .unwrap_or(true)
-        && Path::new(BWRAP).exists()
         && Path::new(FFMPEG).exists()
+        && sandbox().is_some()
+}
+
+/// Whether a sandbox can be made here, and whether it has a /proc of its own.
+/// A container hides parts of /proc, and then the system lets nobody mount
+/// another one; the decoders do without it. The answer yes stays; a no is
+/// asked again after a minute, so that a job never fails for want of it.
+fn sandbox() -> Option<bool> {
+    static WORKS: OnceLock<bool> = OnceLock::new();
+    static FAILED: Mutex<Option<Instant>> = Mutex::new(None);
+    if let Some(proc) = WORKS.get() {
+        return Some(*proc);
+    }
+    if !Path::new(BWRAP).exists() {
+        return None;
+    }
+    let mut failed = FAILED.lock().expect("sandbox");
+    if failed.is_some_and(|t| t.elapsed() < Duration::from_secs(60)) {
+        return None;
+    }
+    let works = |proc: bool| {
+        Command::new(BWRAP)
+            .args(["--unshare-all", "--die-with-parent", "--clearenv"])
+            .args(["--ro-bind", "/usr", "/usr"])
+            .args(["--symlink", "usr/lib", "/lib"])
+            .args(["--symlink", "usr/lib64", "/lib64"])
+            .args(["--dev", "/dev"])
+            .args(if proc { &["--proc", "/proc"][..] } else { &[] })
+            .arg("/usr/bin/true")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+    };
+    match [true, false].into_iter().find(|p| works(*p)) {
+        Some(proc) => Some(*WORKS.get_or_init(|| proc)),
+        None => {
+            if failed.is_none() {
+                eprintln!(
+                    "worker: no sandbox can be made here, so this computer makes no previews"
+                );
+            }
+            *failed = Some(Instant::now());
+            None
+        }
+    }
 }
 
 /// The scratch folder of decoders. It is emptied at every start, so that
@@ -139,13 +185,19 @@ pub(crate) fn start(
         "--symlink",
         "usr/bin",
         "/bin",
-        "--proc",
-        "/proc",
+        // Only links, by which Debian and Ubuntu find some libraries of
+        // FFmpeg.
+        "--ro-bind-try",
+        "/etc/alternatives",
+        "/etc/alternatives",
         "--dev",
         "/dev",
         "--tmpfs",
         "/tmp",
     ]);
+    if sandbox() == Some(true) {
+        cmd.args(["--proc", "/proc"]);
+    }
     for d in chip.into_iter().flatten() {
         cmd.args(["--dev-bind", d, d]);
     }
