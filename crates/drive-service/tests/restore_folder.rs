@@ -366,3 +366,54 @@ fn an_incomplete_restore_goes_on_with_another_copy() {
         .refused(&["restore-recovered", "resume"])
         .contains("no restore"));
 }
+
+/// The credentials of a bucket are never on the disk: after a restart the
+/// daemon asks for them.
+#[test]
+fn a_restore_from_a_bucket_asks_for_its_credentials_after_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let Some(s3) = S3Server::start(dir.path()) else {
+        skip("DRIVE_TEST_S3FS is not set");
+        return;
+    };
+    let copied = Command::new("cp")
+        .arg("-r")
+        .arg(archives().join("history/store"))
+        .arg(s3.bucket("old").join("vault"))
+        .status();
+    assert!(copied.unwrap().success());
+    let mut desk = empty_desk(dir.path(), "");
+    let out = dir.path().join("restored").display().to_string();
+    let kit = archives().join("history/vault.kit").display().to_string();
+    let storage = [
+        "--source",
+        "s3://old/vault",
+        "--endpoint",
+        &s3.endpoint,
+        "--region",
+        "us-east-1",
+        "--profile",
+        "drill",
+    ];
+    let envs = [
+        ("AWS_SHARED_CREDENTIALS_FILE", &s3.credentials as &Path),
+        ("AWS_CONFIG_FILE", Path::new("/nonexistent")),
+    ];
+    let start = ["restore-recovered", "start", "--kit", &kit, "--check"];
+    let (code, r) = desk.d.cli_env(&[&start[..], &storage].concat(), &envs);
+    assert_eq!((code, &r["state"]), (0, &json!("checked")), "{r}");
+    assert!(desk
+        .refused(&["restore-recovered", "resume"])
+        .contains("folder"));
+    let kept = every_stored_byte(&dir.path().join("device/state"));
+    assert!(contains(&kept, b"old/vault") && !contains(&kept, S3_SECRET.as_bytes()));
+    desk.d.restart("");
+    until(&desk, "needsKeys");
+    let resume = ["restore-recovered", "resume", "--output", &out];
+    assert!(desk.refused(&resume).contains("credentials"));
+    let (code, r) = desk
+        .d
+        .cli_env(&[&resume[..], &storage, &["--wait"]].concat(), &envs);
+    assert_eq!((code, &r["state"]), (0, &json!("complete")), "{r}");
+    assert_eq!(r["filesDone"], r["files"]);
+}

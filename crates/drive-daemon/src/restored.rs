@@ -111,6 +111,9 @@ pub(crate) struct Restore {
     old: Option<Arc<Opened>>,
     /// What the vault holds, as the answer gives it.
     holds: Value,
+    /// Free bytes at the destination, as the last look or run found them. An
+    /// answer never waits for a disk.
+    free: Option<u64>,
     branches: Value,
     result: Option<Verdict>,
     /// Files and bytes that are done, and all.
@@ -349,7 +352,7 @@ impl Daemon {
             "state": r.kept.state, "reason": r.kept.reason, "active": r.active(),
             "kit": q.place.kit.display().to_string(), "kitProtected": q.place.protected,
             "destination": q.destination.as_ref().map(|d| d.display().to_string()),
-            "free": q.destination.as_deref().and_then(free_at),
+            "free": r.free,
             "holds": r.holds, "branches": r.branches,
             "files": all.0, "filesDone": done.0, "bytes": all.1, "bytesDone": done.1,
             "bytesPerSecond": speed,
@@ -391,34 +394,47 @@ impl Daemon {
         req: &Value,
         passphrase: Option<SecretString>,
     ) -> Result<Value, String> {
+        // The kit and the disks are looked at without the lock: a protected
+        // kit takes a second, and a disk that is away much longer.
+        let (mut q, known, opened, state) = {
+            let r = self.active_restore()?;
+            let q = r.kept.request.clone().expect("active");
+            (
+                q,
+                r.passphrase.clone(),
+                r.old.is_some(),
+                r.kept.state.clone(),
+            )
+        };
+        let given = passphrase.or(known);
+        let changed = q.place.change(req)?;
+        if q.place.needs_keys() {
+            return Err(NEEDS_KEYS.into());
+        }
+        if let Some(d) = req["destination"].as_str().map(PathBuf::from) {
+            if q.began && q.destination.as_ref() != Some(&d) {
+                return Err("the restore began in another folder; cancel it first".into());
+            }
+            q.destination = Some(d);
+        }
+        q.ignore_space |= req["ignoreSpace"] == true;
+        match &q.destination {
+            None => return Err("name the folder to restore into".into()),
+            Some(d) if !q.began => may_begin(d, &q.place)?,
+            Some(_) => {}
+        }
+        // An incomplete one reads the storage again: it may be whole now.
+        let again = changed || state == "incomplete";
+        if again || !opened {
+            read_kit(&q.place.kit, given.clone())?;
+        }
         {
             let mut r = self.active_restore()?;
-            let mut q = r.kept.request.clone().expect("active");
-            let given = passphrase.or(r.passphrase.clone());
-            let changed = q.place.change(req)?;
-            if q.place.needs_keys() {
-                return Err(NEEDS_KEYS.into());
-            }
-            if let Some(d) = req["destination"].as_str().map(PathBuf::from) {
-                if q.began && q.destination.as_ref() != Some(&d) {
-                    return Err("the restore began in another folder; cancel it first".into());
-                }
-                q.destination = Some(d);
-            }
-            if req["ignoreSpace"] == true {
-                q.ignore_space = true;
-            }
-            match &q.destination {
-                None => return Err("name the folder to restore into".into()),
-                Some(d) if !q.began => may_begin(d, &q.place)?,
-                Some(_) => {}
-            }
-            // An incomplete one reads the storage again: it may be whole now.
-            let again = changed || r.kept.state == "incomplete";
-            if again || r.old.is_none() {
-                read_kit(&q.place.kit, given.clone())?;
+            if r.kept.state != state {
+                return Err("the restore went on meanwhile; look at its state".into());
             }
             q.check = false;
+            q.began = r.kept.request.as_ref().is_some_and(|q| q.began);
             r.kept.request = Some(q);
             r.passphrase = given;
             r.retry = None;
@@ -656,6 +672,8 @@ impl Daemon {
             }
         };
         let options = q.options();
+        let free = q.destination.as_deref().and_then(free_at);
+        self.restore_with(run, |r| r.free = free)?;
         if q.check || old.history.unresolved_fork || old.history.branch_unknown {
             let (look, more) = look(&old, &options);
             let mut out = Outcomes {

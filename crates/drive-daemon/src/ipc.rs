@@ -413,7 +413,7 @@ fn patience(req: &Value) -> Option<Duration> {
         "versions",
     ];
     let seconds = match req["op"].as_str()? {
-        "status" | "jobs" | "upload-progress" | "import-status" => 10,
+        "status" | "jobs" | "upload-progress" | "import-status" | "restore-status" => 10,
         "view" if crate::daemon::VIEW_READS.contains(&req["view"].as_str()?) => 60,
         op if READS.contains(&op) => 60,
         _ => return None,

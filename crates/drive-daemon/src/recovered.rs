@@ -659,18 +659,22 @@ impl Daemon {
         req: &Value,
         passphrase: Option<SecretString>,
     ) -> Result<Value, String> {
+        // A protected kit takes a second to open: not with the lock.
+        let (mut place, known, opened) = {
+            let i = self.active_import()?;
+            let place = i.kept.request.as_ref().expect("active").place.clone();
+            (place, i.passphrase.clone(), i.old.is_some())
+        };
+        let given = passphrase.or(known);
+        let changed = place.change(req)?;
+        if place.needs_keys() {
+            return Err(NEEDS_KEYS.into());
+        }
+        if changed || !opened {
+            read_kit(&place.kit, given.clone())?;
+        }
         {
             let mut i = self.active_import()?;
-            let given = passphrase.or(i.passphrase.clone());
-            let r = i.kept.request.as_mut().expect("active");
-            let mut place = r.place.clone();
-            let changed = place.change(req)?;
-            if place.needs_keys() {
-                return Err(NEEDS_KEYS.into());
-            }
-            if changed || i.old.is_none() {
-                read_kit(&place.kit, given.clone())?;
-            }
             let r = i.kept.request.as_mut().expect("active");
             r.place = place;
             r.check = false;

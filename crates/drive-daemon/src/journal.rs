@@ -213,6 +213,9 @@ impl Fingerprint {
 }
 
 fn served_by_program(path: &Path) -> bool {
+    if let Some(mount) = crate::hook!("DRIVE_TEST_PROGRAM_MOUNT") {
+        return path.starts_with(mount);
+    }
     use std::os::unix::ffi::OsStrExt;
     let Ok(c) = std::ffi::CString::new(path.as_os_str().as_bytes()) else {
         return false;

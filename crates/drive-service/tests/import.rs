@@ -8,6 +8,7 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
+use base64::Engine;
 use common::*;
 use serde_json::{json, Value};
 
@@ -383,6 +384,19 @@ fn an_import_waits_for_the_new_vault_and_names_what_is_damaged() {
     assert_eq!((code, &r["state"]), (0, &json!("waitingForVault")), "{r}");
     assert_eq!(desk.ok(&["status"])["import"], "waitingForVault");
 
+    // It is still there when the daemon ended before there is a vault, and
+    // nothing secret is on the disk for it.
+    desk.d.restart("import-after-folders");
+    until(&desk, "needsPassphrase");
+    let kept = every_stored_byte(&desk.dir.join("device/state"));
+    let phrase = fs::read_to_string(&pass).unwrap();
+    assert!(contains(&kept, b"needsPassphrase") || contains(&kept, b"waitingForVault"));
+    assert!(!contains(&kept, phrase.trim().as_bytes()));
+    assert!(!contains(&kept, b"AGE-SECRET-KEY"));
+    let resume = ["import-recovered", "resume", "--kit-passphrase-file"];
+    desk.ok(&[&resume[..], &[&pass]].concat());
+    until(&desk, "waitingForVault");
+
     // The keys of the old vault are gone with the lock.
     let state = |desk: &Desk| until(desk, "needsPassphrase");
     desk.ok(&[
@@ -419,6 +433,28 @@ fn an_import_waits_for_the_new_vault_and_names_what_is_damaged() {
             .len(),
         2
     );
+    // The browser says of the same version when it was written.
+    let s = desk.session(&w);
+    let id = s.resolve("/Documents/notes.md").unwrap().hex();
+    let sealed = s.state.seal("words".to_string().into(), Some(10));
+    let browser = |req: Value| -> Value {
+        let (text, _) = drive_web::call_with(&req.to_string(), &[], clock);
+        let v: Value = serde_json::from_str(&text).unwrap();
+        assert!(v["error"].is_null(), "{req}: {v}");
+        v["ok"].clone()
+    };
+    let token = w.idp.token("owner");
+    browser(json!({"op": "connect", "base": w.service.url, "token": token}));
+    let state_text = base64::engine::general_purpose::STANDARD.encode(sealed);
+    browser(json!({"op": "openVault", "state": state_text, "passphrase": "words"}));
+    let theirs = browser(json!({"op": "versions", "id": id}));
+    let ours = desk.ok(&["versions", "/Documents/notes.md"]);
+    for n in 0..2 {
+        let at = |v: &Value| v["versions"][n]["imported"].clone();
+        assert!(at(&theirs)["at"].as_u64().unwrap() > 0, "{theirs}");
+        assert_eq!(at(&theirs), at(&ours));
+    }
+
     // Another copy has the object: the same import brings what is missing.
     let whole = archives.join("history/store").display().to_string();
     let more = ["--source", &whole, "--kit-passphrase-file", &pass, "--wait"];
@@ -559,4 +595,52 @@ fn an_import_from_a_bucket_stops_and_goes_on() {
         r["reason"].as_str().unwrap().contains("another vault"),
         "{r}"
     );
+}
+
+/// A mount of a program gives a file another inode at any time: the size and
+/// the time stand for it there. Elsewhere it is another file.
+#[test]
+fn a_file_with_a_new_inode_goes_on_only_on_a_mount_of_a_program() {
+    let Some(w) = world() else { return };
+    let mut desk = Desk::new(&w);
+    let mount = desk.folder("mount");
+    let (bin, home) = (desk.d.bin.clone(), desk.d.home.clone());
+    // The same bytes and times under a new inode, as after a new mount.
+    let again = |path: &str| {
+        use std::os::unix::fs::MetadataExt;
+        let at = fs::metadata(path).unwrap();
+        let copy = format!("{path}.new");
+        fs::copy(path, &copy).unwrap();
+        let f = fs::File::options().write(true).open(&copy).unwrap();
+        f.set_modified(at.modified().unwrap()).unwrap();
+        fs::rename(&copy, path).unwrap();
+        let now = fs::metadata(path).unwrap();
+        assert_ne!(now.ino(), at.ino());
+        assert_eq!(now.mtime_nsec(), at.mtime_nsec());
+    };
+    let inside = desk.file("mount/a.bin", &sample(2_500_000, "a"));
+    let outside = desk.file("b.bin", &sample(2_500_000, "b"));
+    let other = desk.file("mount/c.bin", &sample(2_500_000, "c"));
+    desk.ok(&["pause"]);
+    let jobs = [&inside, &outside, &other].map(|f| {
+        let r = desk.ok(&["upload", f, "/"]);
+        r["job"].as_i64().unwrap()
+    });
+    let _ = desk.d.child.kill();
+    let _ = desk.d.child.wait();
+    again(&inside);
+    again(&outside);
+    fs::write(&other, sample(2_500_000, "d")).unwrap();
+    let envs = [("DRIVE_TEST_PROGRAM_MOUNT", &mount[..])];
+    desk.d = DaemonProc::spawn_with(&bin, &home, "", &[], &envs);
+    desk.unlock();
+    desk.ok(&["resume"]);
+    desk.wait(jobs[0], "complete");
+    for blocked in &jobs[1..] {
+        let j = desk.wait(*blocked, "blocked");
+        assert!(
+            j["reason"].as_str().unwrap().contains("source changed"),
+            "{j}"
+        );
+    }
 }
