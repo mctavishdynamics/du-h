@@ -16,7 +16,7 @@ Opened from the sidebar on an owner device; other devices see their own grant on
 
 - Each device with its label, kind, last seen, scope, capabilities, unlock behaviour and cache size. A [HeadlessClient](../worker/HeadlessClient.md#headless-client) is one of them and shows that it makes previews.
 - Pending pairing requests. The fingerprint shows only on the device that asks, and is typed here.
-- While the vault has one owner device, that fact as the standing of the surface, with the way to a second one, and stronger when the one is a browser. The sidebar says it too.
+- While the vault has one owner device, that fact as the standing of the surface, with the way to a second one, and stronger when the one is a browser. The sidebar and the settings say it too, and the files of a browser in one quiet line that can be put away there.
 - On an owner device every surface says that a request waits, in the sidebar and in a banner that leads here.
 
 ## Actions

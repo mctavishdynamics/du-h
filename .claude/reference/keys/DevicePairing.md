@@ -30,6 +30,7 @@ fingerprintVersion: 2
 - The envelope holds the scope access keys of every epoch, because the new device reads the whole retained history.
 - A hostile service can choose keys on both sides, so what it needs is two inputs with the same fingerprint and not one that matches a given one. That takes about 2^50 tries, and scrypt makes each try fill 32 MiB of memory. Version 1 was a fast hash, with which the same number of tries was within reach of a large attacker.
 - An owner device approves only a request with the present version of the fingerprint. It marks another one in the list and says on which device the app needs an update, whatever code is typed. A service that names a false version gains nothing by it. An owner device from before the versions computes the first fingerprint and says that the codes did not match. A new device stops when the service is too old to relay the version, and says that the service needs the update first.
+- In a browser the page is the app: when it is the older of the two, its list offers to reload the page instead of an approval.
 - An owner device also counts the lifetime by its own clock, from the moment it first saw the request. So a service cannot stretch the time in which it searches.
 - A pairing request expires after its lifetime and is consumed by one approval or one rejection. A second approval of the same request fails.
 - A new device that gives up withdraws its request and forgets its keys. A lost connection does not end the waiting before the request expires.

@@ -36,6 +36,7 @@ An unlocked vault is open.
 - The menu key and Shift+F10 open the menu of the row that the keyboard is on.
 - The folders of a drop are made in one signed revision.
 - A file on its way shows in its folder from the start, dimmed, with its state or reason and how much has arrived. It cannot be selected.
+- No row moves away under the pointer because an upload ends. While the pointer is over the list, a file that arrived takes the place that got free among the files on their way, or follows the last row. When the pointer has left, all are in their order. A finger counts as the pointer while it touches the list and a moment longer.
 - A folder, or more than one item, downloads as one ZIP file without compression, with its empty folders and times. Every file is compared with its whole-file digest while the archive is sent, and one that differs breaks the download off.
 - Dragging items onto a folder moves them as [CatalogMutation](../catalog/CatalogMutation.md#catalog-mutation) describes; a move to another scope asks for confirmation. A folder in the list, in the tree and in the path takes them. Only a folder that can take them is marked, and a folded one in the tree unfolds when the pointer rests on it.
 - The tree is one stop of the keyboard: up and down move, right unfolds, left folds or goes to the folder above, and Enter opens.
@@ -46,7 +47,7 @@ An unlocked vault is open.
 - Name collisions open the [CollisionDialog](./CollisionDialog.md#collision-dialog).
 - Rename edits the name in place; invalid names explain the rule.
 - Downloads ask for a destination and a collision policy and show the space needed.
-- Items with siblings of the same collision key show the similar names marker; conflict siblings show a conflict marker.
+- Items with siblings of the same collision key show the similar names marker; conflict siblings show a conflict marker until they are renamed or deleted, and the preview says what to do.
 - The layout adapts down to a single column. Below 900 pixels the preview is an overlay on the list. Below 760 pixels the sidebar opens from a button, and the new folder is in the menu of the upload. The list then leaves out the modified time first and the size next, so that a name always has at least 160 pixels.
 - A file that is on its way into the open folder shows there below the folders, with its state and the reason when it stopped, and without evidence.
 

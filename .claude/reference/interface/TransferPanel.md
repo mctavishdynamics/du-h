@@ -15,6 +15,7 @@ Opened from the sidebar, or automatically as a compact tray when a transfer star
 - Locking or signing out by hand while a job is not finished asks first, with going on as the suggestion, and names the first of those jobs.
 - Files that need more than the free space of the vault are refused before anything is sent, with both figures.
 - An upload whose folder was deleted meanwhile keeps what was sent and offers another folder.
+- An upload that went beside the file of another device, as a conflict of CatalogMutation, says so with the name that it has there, in its row and in a message at its end.
 - An interrupted upload whose note the browser cannot read is listed without a name, with the advice to upload its file again.
 
 ## Shows

@@ -806,8 +806,8 @@
  },
  "F4-31": {
   "is": "fixed",
-  "proof": "crates/drive-service/tests/unlock.rs a_history_that_is_kept_back_for_a_day_is_a_warning (moved clock, failing history, cleared by a refresh)",
-  "commit": "95cb8b0",
+  "proof": "the web part, with c217292: crates/drive-service/tests/web_flows.rs a_history_that_is_kept_back_is_a_security_warning (web/app/test/unread.mjs: moved clock, refused head and history, cleared by a good look)",
+  "commit": "82a5345",
   "area": "keys"
  },
  "F5-01": {
