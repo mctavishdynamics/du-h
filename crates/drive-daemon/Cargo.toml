@@ -22,6 +22,7 @@ clap.workspace = true
 hex.workspace = true
 libc = "0.2"
 secret-service = { version = "6", features = ["crypto-rust"] }
+rpassword.workspace = true
 rusqlite = { version = "0.41", features = ["bundled"] }
 serde.workspace = true
 sha2 = "0.10"

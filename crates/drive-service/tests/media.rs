@@ -219,7 +219,7 @@ fn derivatives_with_the_worker_absent_slow_present_and_revoked() {
         (fast, fast_id)
     };
     drop(other);
-    assert_eq!(owner.cli(&["revoke", &signer]).0, 0);
+    assert_eq!(owner.cli(&["revoke", &signer, "--yes"]).0, 0);
     let (_, r) = owner.cli(&["preview", "/photo.png", "--out", &s(&thumb)]);
     assert_eq!(
         r["state"], "pending",

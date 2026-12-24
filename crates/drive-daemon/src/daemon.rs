@@ -22,6 +22,7 @@ use drive_remote::{Backoff, RemoteStore, VaultStore};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+use crate::batch::Collision;
 use crate::held::{unauthorized, Era};
 use crate::journal::{Fingerprint, Forget, Job, Journal, Meta, NewDownload, TERMINAL};
 use crate::keystore::{Opener, Unlocked};
@@ -184,6 +185,8 @@ pub struct Daemon {
     /// at.
     pub(crate) previews_at: Mutex<Instant>,
     pub(crate) remake_at: Mutex<Instant>,
+    /// Requests to upload that a stop cut in two; see `batch`.
+    pub(crate) batches: Mutex<Vec<(i64, Vec<u8>)>>,
     /// Failed renewals of the account session, and the time of the next try.
     pub(crate) renew_at: Mutex<(u32, Instant)>,
     /// When the next automatic cleanup is due, in Unix seconds.
@@ -221,6 +224,7 @@ impl Daemon {
         // blocked jobs keep their state.
         journal.after_restart()?;
         journal.forget(Forget::Old)?;
+        let batches = journal.batches()?;
         let segment_bytes = std::env::var("DRIVE_SEGMENT_BYTES")
             .ok()
             .and_then(|v| v.parse().ok())
@@ -268,6 +272,7 @@ impl Daemon {
             keyring: Mutex::default(),
             leaving: AtomicBool::new(false),
             beside: Mutex::default(),
+            batches: Mutex::new(batches),
             previews_at: Mutex::new(Instant::now()),
             remake_at: Mutex::new(Instant::now()),
             renew_at: Mutex::new((0, Instant::now())),
@@ -302,6 +307,10 @@ impl Daemon {
             .unwrap_or_default()
             .iter()
             .any(|(s, _)| states.contains(&s.as_str()))
+    }
+
+    pub(crate) fn fault(&self, name: &str) {
+        self.faults.point(name);
     }
 
     pub(crate) fn journal(&self) -> std::sync::MutexGuard<'_, Journal> {
@@ -616,33 +625,19 @@ impl Daemon {
         Ok(s.catalog.display_path(id))
     }
 
-    /// Queues an upload under another name when the folder already holds
-    /// this one: `name (2).ext`.
-    pub fn upload_beside(&self, source: &Path, dest: &str) -> Result<Value, String> {
-        let name = source
-            .file_name()
-            .and_then(|n| n.to_str())
-            .ok_or("the file name is not UTF-8")?
-            .to_string();
-        let free = {
-            let s = self.last()?;
-            let folder = s.resolve(dest).map_err(|e| e.message)?;
-            let have = drive_client::view::siblings(&s, folder);
-            if have.iter().any(|x| x.1 == name.as_bytes()) {
-                let taken = have.into_iter().map(|x| x.0).collect();
-                drive_client::view::numbered(&name, &taken)
-            } else {
-                name
-            }
-        };
-        self.upload_as(source, dest, Some(free))
+    /// Queues the upload of one file. When the folder has its name already,
+    /// `rule` says what happens.
+    pub fn upload(&self, source: &Path, dest: &str, rule: Collision) -> Result<Value, String> {
+        self.upload_as(source, dest, None, rule)
     }
 
-    pub fn upload(&self, source: &Path, dest: &str) -> Result<Value, String> {
-        self.upload_as(source, dest, None)
-    }
-
-    fn upload_as(&self, source: &Path, dest: &str, name: Option<String>) -> Result<Value, String> {
+    fn upload_as(
+        &self,
+        source: &Path,
+        dest: &str,
+        name: Option<String>,
+        rule: Collision,
+    ) -> Result<Value, String> {
         let journal_key = {
             let keys = self.keys.lock().expect("keys");
             keys.as_ref()
@@ -654,7 +649,7 @@ impl Daemon {
         if !meta.is_file() {
             return Err(format!("{} is not a regular file", source.display()));
         }
-        let name = match name {
+        let mut name = match name {
             Some(n) => n,
             None => source
                 .file_name()
@@ -668,8 +663,38 @@ impl Daemon {
                 p.text()
             )
         })?;
+        let folder = self
+            .last()
+            .ok()
+            .and_then(|s| Some((s.resolve(dest).ok()?, s)));
+        if let Some((folder, s)) = &folder {
+            let have = drive_client::view::siblings(s, *folder);
+            let taken = have
+                .iter()
+                .any(|x| x.1 == name.as_bytes() && x.3 == NodeKind::File);
+            match rule {
+                Collision::KeepBoth if have.iter().any(|x| x.1 == name.as_bytes()) => {
+                    let taken = have.into_iter().map(|x| x.0).collect();
+                    name = drive_client::view::numbered(&name, &taken);
+                }
+                Collision::Ask if taken => {
+                    return Err(format!(
+                        "{}{name} is in {dest} already; choose a new version, to keep both, \
+                         or to skip",
+                        crate::batch::COLLISION
+                    ));
+                }
+                Collision::Skip if taken => {
+                    return Ok(json!({ "job": null, "skipped": [{
+                        "path": source.display().to_string(),
+                        "reason": "the folder has this name already",
+                    }] }));
+                }
+                _ => {}
+            }
+        }
         let fingerprint = Fingerprint::of(&source).map_err(|e| e.to_string())?;
-        let sealed = Journal::seal_meta(
+        let sealed = Journal::seal(
             &journal_key,
             &Meta {
                 source: source.display().to_string(),
@@ -677,20 +702,13 @@ impl Daemon {
                 name,
                 fingerprint,
                 revision: 0,
-                folder: self
-                    .last()
-                    .ok()
-                    .and_then(|s| s.resolve(dest).ok())
-                    .map(|f| f.hex()),
+                folder: folder.map(|f| f.0.hex()),
+                collision: rule.queued(),
             },
         );
-        let id =
-            self.journal
-                .lock()
-                .expect("journal")
-                .add_upload(Id::random(), &sealed, meta.len())?;
+        let jobs = self.journal().add_uploads(&[(sealed, meta.len())], None)?;
         self.wake();
-        Ok(json!({ "job": id }))
+        Ok(json!({ "job": jobs[0] }))
     }
 
     /// Queues the download of a file, of one version of it, or of everything
@@ -806,7 +824,13 @@ impl Daemon {
     /// Gives a job that waits for the person another folder or another name,
     /// and lets it go on with what is transferred already. The folder is in
     /// the vault for an upload and on this computer for a download.
-    pub fn redirect(&self, id: i64, to: Option<&str>, name: Option<&str>) -> Result<Value, String> {
+    pub fn redirect(
+        &self,
+        id: i64,
+        to: Option<&str>,
+        name: Option<&str>,
+        new_version: bool,
+    ) -> Result<Value, String> {
         let job = self.find_job(id)?;
         if job.state != "blocked" {
             return Err(format!(
@@ -814,13 +838,16 @@ impl Daemon {
                 job.state
             ));
         }
-        if to.is_none() && name.is_none() {
-            return Err("name another folder, another name, or both".into());
+        if to.is_none() && name.is_none() && !new_version {
+            return Err("name another folder or name, or make it a new version".into());
         }
         let old = self.meta(&job).map_err(|_| crate::held::LOCKED)?;
         let mut meta = Meta::clone(&old);
         if let Some(name) = name {
             meta.name = name.into();
+        }
+        if new_version {
+            meta.collision = Collision::Version;
         }
         let mut again = false;
         if job.direction == "upload" {
@@ -860,7 +887,7 @@ impl Daemon {
                 again = true;
             }
         }
-        let sealed = Journal::seal_meta(&self.read_keys(|k| k.journal_key())?, &meta);
+        let sealed = Journal::seal(&self.read_keys(|k| k.journal_key())?, &meta);
         {
             let mut metas = self.metas.lock().expect("metas");
             if !self.journal().redirect(id, &sealed, again)? {
@@ -979,7 +1006,12 @@ impl Daemon {
                 Some(f) => self.last()?.catalog.display_path(f),
                 None => meta.dest.clone(),
             };
-            return self.upload_as(Path::new(&meta.source), &to, Some(meta.name.clone()));
+            return self.upload_as(
+                Path::new(&meta.source),
+                &to,
+                Some(meta.name.clone()),
+                meta.collision,
+            );
         }
         let version = job.version_id.ok_or("no pinned version")?;
         let s = self.last()?;
@@ -1185,13 +1217,14 @@ impl Daemon {
         let request = Id::parse_hex(request).map_err(|e| e.message)?;
         self.owner_session(|s, remote| {
             let caps = (capabilities != 0).then_some(capabilities);
-            let device = remote
-                .get_pairing(request)
-                .map_err(|e| e.message)?
-                .device_id;
+            let info = remote.get_pairing(request).map_err(|e| e.message)?;
+            let given = caps.unwrap_or(info.capabilities & drive_client::pairing::PAIRABLE);
             let grant = drive_remote::approve_pairing(s, remote, request, code, label, caps)
                 .map_err(|e| e.message)?;
-            Ok(json!({ "state": "approved", "device": device, "grant": grant.hex() }))
+            Ok(
+                json!({ "state": "approved", "device": info.device_id, "grant": grant.hex(),
+                       "capabilities": drive_archive::model::caps::names(given) }),
+            )
         })
     }
 
@@ -1468,6 +1501,7 @@ impl Daemon {
         self.reading(|s, _| {
             let id = s.resolve(path).map_err(|e| e.message)?;
             let c = &s.catalog;
+            let times = drive_client::view::times(s);
             let entries: Vec<Value> = c
                 .children(id)
                 .into_iter()
@@ -1479,11 +1513,30 @@ impl Daemon {
                         "kind": if n.kind == NodeKind::Folder { "folder" } else { "file" },
                         "versions": n.versions.iter().filter(|v| !v.purged).count(),
                         "currentRevision": cur.map(|v| v.revision),
+                        "size": cur.and_then(|v| s.version_facts(v).ok()).map(|f| f.2),
+                        "at": times.get(&cur.map_or(n.created_revision, |v| v.revision)).map(|t| t.0),
                     })
                 })
                 .collect();
             Ok(json!({ "path": path, "revision": s.head().0, "entries": entries }))
         })
+    }
+
+    /// The versions of a file, or a change that makes an earlier one current
+    /// again, for a client that knows a path and a revision.
+    pub fn versions(&self, path: &str) -> Result<Value, String> {
+        let id = self.last()?.resolve(path).map_err(|e| e.message)?;
+        self.view("versions", &json!({ "id": id.hex() }))
+    }
+
+    pub fn restore_version(&self, path: &str, revision: u64) -> Result<Value, String> {
+        let request = {
+            let s = self.last()?;
+            let node = item(&s, &json!({ "path": path }))?;
+            let v = version_of(node, &json!(revision))?;
+            json!({ "id": node.id.hex(), "version": v.version_id.hex() })
+        };
+        self.view("restoreItemVersion", &request)
     }
 
     /// On an owner device: writes a snapshot of the head and a head
@@ -1795,6 +1848,7 @@ impl Daemon {
             self.try_new_token();
             let busy = self.schedule();
             self.announce();
+            self.batches_due();
             self.previews_due();
             if !busy {
                 self.look_for_work();
@@ -2140,7 +2194,7 @@ impl Daemon {
         let key = self
             .read_keys(|k| k.journal_key())
             .map_err(|_| Stop::Interrupted)?;
-        let meta = Arc::new(Journal::open_meta(&key, &job.meta).map_err(Stop::Failed)?);
+        let meta = Arc::new(Journal::unseal::<Meta>(&key, &job.meta).map_err(Stop::Failed)?);
         metas.insert(job.id, meta.clone());
         Ok(meta)
     }
@@ -2860,7 +2914,16 @@ fn destination(s: &Session, meta: &Meta) -> Result<(Id, Option<Id>), Stop> {
     }
     let name = meta.name.as_bytes();
     match s.child_map(parent).get(name).copied() {
-        Some(id) if s.catalog.nodes[&id].kind == NodeKind::File => Ok((parent, Some(id))),
+        Some(id) if s.catalog.nodes[&id].kind == NodeKind::File => {
+            if meta.collision == Collision::Version {
+                return Ok((parent, Some(id)));
+            }
+            Err(Stop::Blocked(format!(
+                "name collision: {} came into the folder meanwhile; give this one another \
+                 name or make it a new version",
+                meta.name
+            )))
+        }
         Some(_) => Err(Stop::Blocked(format!(
             "name collision: {} is a folder",
             meta.name
@@ -3005,9 +3068,10 @@ fn new_download(s: &Session, key: &Identity, f: &PlannedFile) -> Result<NewDownl
         fingerprint: Fingerprint::default(),
         revision: f.version.revision,
         folder: None,
+        collision: Collision::default(),
     };
     Ok(NewDownload {
-        meta: Journal::seal_meta(key, &meta),
+        meta: Journal::seal(key, &meta),
         size: secret.size,
         version: f.version.version_id,
         manifest: f.version.manifest_digest,

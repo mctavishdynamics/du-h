@@ -906,6 +906,7 @@ dependencies = [
  "futures-util",
  "hex",
  "libc",
+ "rpassword",
  "rusqlite",
  "secret-service",
  "serde",

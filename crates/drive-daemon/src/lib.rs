@@ -6,6 +6,7 @@ pub use drive_archive::Id;
 
 pub mod access;
 pub mod account;
+mod batch;
 pub mod daemon;
 mod held;
 pub mod hooks;
@@ -22,3 +23,4 @@ pub mod place;
 pub mod player;
 pub mod proxy;
 pub mod schedule;
+pub mod text;

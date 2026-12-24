@@ -12,7 +12,8 @@ export anchor DaemonIpc:
     operations:
         - Status, lock, unlock and the evidence of a vault.
         - Browse decrypted folders, search the local index and read previews.
-        - Queue uploads and downloads, pause, resume, cancel, set priority and
+        - Queue uploads of files and whole folders, with the choice for names
+            that are taken, and downloads, pause, resume, cancel, set priority and
             bandwidth limits, pause all, and take ended jobs off the list.
         - Start an upload again whose source changed, as a new job.
         - Give a job that waits for the person another folder or name. It goes on

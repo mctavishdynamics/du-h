@@ -477,7 +477,7 @@ impl Daemon {
             while let Some((job, manifest, sealed)) = due(me) {
                 let made = me
                     .read_keys(|k| k.journal_key())
-                    .and_then(|key| Journal::open_meta(&key, &sealed))
+                    .and_then(|key| Journal::unseal::<Meta>(&key, &sealed))
                     .and_then(|meta| me.derivatives_after_upload(&manifest, &meta));
                 if let Err(e) = &made {
                     eprintln!("previews of job {job}: {e}");

@@ -14,6 +14,7 @@ use age::secrecy::SecretString;
 use serde_json::{json, Value};
 use zeroize::Zeroizing;
 
+use crate::batch::Collision;
 use crate::daemon::Daemon;
 use crate::paths::{write_private, Paths};
 
@@ -177,9 +178,6 @@ fn handle(daemon: &Arc<Daemon>, req: &Value, token: &str) -> Value {
             "unlock-keyring" => daemon.unlock_with_keyring(),
             "keyring" => daemon.set_keyring(req["on"] == true),
             "lock" => daemon.lock(),
-            "upload" if req["collision"] == "keepBoth" => {
-                daemon.upload_beside(Path::new(text(req, "source")?), &destination(daemon, req)?)
-            }
             "coverage" => daemon.coverage(),
             "sign-in" => daemon.sign_in(text(req, "service")?),
             "sign-out" => daemon.sign_out(),
@@ -210,7 +208,28 @@ fn handle(daemon: &Arc<Daemon>, req: &Value, token: &str) -> Value {
                 text(req, "path")?,
                 req["role"].as_str().unwrap_or("thumbnail"),
             ),
-            "upload" => daemon.upload(Path::new(text(req, "source")?), &destination(daemon, req)?),
+            "upload" => daemon.upload(
+                Path::new(text(req, "source")?),
+                &destination(daemon, req)?,
+                Collision::parse(&req["collision"])?,
+            ),
+            "upload-tree" => {
+                let sources: Vec<std::path::PathBuf> =
+                    serde_json::from_value(req["sources"].clone())
+                        .map_err(|_| "the request needs sources")?;
+                daemon.upload_all(
+                    &sources,
+                    &destination(daemon, req)?,
+                    Collision::parse(&req["collision"])?,
+                )
+            }
+            "versions" => daemon.versions(text(req, "path")?),
+            "restore-version" => daemon.restore_version(
+                text(req, "path")?,
+                req["revision"]
+                    .as_u64()
+                    .ok_or("the request needs revision")?,
+            ),
             "download" => daemon.download(req, Path::new(text(req, "dest")?)),
             "open" => daemon.open_file(req),
             "verify" => daemon.verify(req),
@@ -249,6 +268,7 @@ fn handle(daemon: &Arc<Daemon>, req: &Value, token: &str) -> Value {
                 req["job"].as_i64().ok_or("the request needs job")?,
                 req["to"].as_str(),
                 req["name"].as_str(),
+                req["newVersion"] == true,
             ),
             "stop-playing" => {
                 daemon.stop_playing();
@@ -315,6 +335,7 @@ fn code_of(error: &str) -> Option<&'static str> {
         crate::daemon::KIT_PROTECTED => Some("kitProtected"),
         crate::held::LOCKED => Some("locked"),
         crate::held::AWAY => Some("offline"),
+        e if e.starts_with(crate::batch::COLLISION) => Some("collision"),
         _ => None,
     }
 }
@@ -322,7 +343,7 @@ fn code_of(error: &str) -> Option<&'static str> {
 /// Why the daemon did not do something.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Refusal {
-    /// `kitProtected`, `locked` or `offline`, for those that have a name.
+    /// `kitProtected`, `locked`, `offline` or `collision`, for those that have a name.
     pub code: Option<String>,
     pub text: String,
 }
