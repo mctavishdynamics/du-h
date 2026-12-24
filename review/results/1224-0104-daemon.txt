@@ -1,0 +1,27 @@
+fixed F5-42 2ac5382 unit test a_segment_waits_as_long_as_the_service_asks in drive-remote
+fixed F5-01 11d6724 daemon.rs the_daemon_is_quiet_and_quick_with_the_real_keystore (fails with the old binary) and keystore.rs unit tests: 20 saves under 1 s, first form still opens
+fixed F5-02 11d6724 daemon.rs the_daemon_is_quiet_and_quick_with_the_real_keystore, fails with the old binary
+fixed F5-46 11d6724 the test the_daemon_is_quiet_and_quick_with_the_real_keystore exists; it failed with a binary built before de5225e, which did not change the daemon
+fixed F5-03 11d6724 daemon_care.rs lock_and_status_answer_at_once_while_the_service_hangs
+fixed F5-04 11d6724 daemon_care.rs lock_and_status_answer_at_once_while_the_service_hangs (lock during the opening)
+fixed F5-23 11d6724 daemon_care.rs one_waiting_download_leaves_the_vault_online (one unreadable object, ten rounds), fails with the old binary
+fixed F5-05 11d6724 daemon_care.rs downloads_can_be_canceled_and_leave_nothing, fails with the old binary
+fixed F5-06 11d6724 daemon_care.rs downloads_can_be_canceled_and_leave_nothing, fails with the old binary
+fixed F5-19 11d6724 daemon_care.rs downloads_can_be_canceled_and_leave_nothing (alone) and a_folder_arrives_without_what_cannot_be_read (in a folder)
+fixed F5-07 11d6724 daemon_care.rs an_upload_follows_its_folder_and_can_be_canceled_without_one, fails with the old binary
+fixed F5-09 11d6724 daemon_care.rs a_transfer_outlives_an_ended_account_session, fails with the old binary
+fixed F5-10 11d6724 sign_in.rs: the provider answers invalid_grant with a description, the account is signed out with "sign in again"
+fixed F5-12 11d6724 sign_in.rs: two sign-ins, the second completed, no error from the first
+fixed F5-13 11d6724 sign_in.rs: sign-in at another service refused, account.token unchanged
+fixed F5-14 11d6724 sign_in.rs: after sign-out the provider refuses the old refresh token
+fixed F5-15 11d6724 unit test in account.rs
+fixed F5-16 11d6724 daemon_care.rs a_second_daemon_touches_nothing, fails with the old binary
+fixed F5-20 11d6724 daemon_care.rs a_name_never_leads_out_of_the_chosen_folder (it also passes with the old binary, which knows no download by id, so it does not show the old fault)
+fixed F5-21 11d6724 media.rs the_uploading_client_makes_its_own_previews: pic.jpg and pic.tmp keep their content
+fixed F5-22 11d6724 daemon_care.rs a_kit_that_cannot_be_written_makes_no_vault, fails with the old binary
+fixed F5-26 11d6724 daemon_care.rs a_changed_source_starts_again_as_a_new_job
+fixed F5-27 11d6724 daemon_care.rs ten_thousand_ended_jobs_cost_nothing, fails with the old binary
+fixed F5-28 11d6724 daemon_care.rs a_folder_arrives_without_what_cannot_be_read; journal.rs a_folder_of_downloads_is_noted_whole_or_not_at_all
+fixed F5-41 11d6724 daemon_care.rs a_cancel_without_the_service_reaches_it_later
+fixed F5-44 11d6724 daemon_care.rs a_panic_ends_the_daemon_and_the_next_one_goes_on, fails with the old binary
+fixed F5-17 11d6724 unit tests of drive-daemon place.rs for hard link, exclusive rename and copy, each refusing an existing file; a real exFAT disk was not tried

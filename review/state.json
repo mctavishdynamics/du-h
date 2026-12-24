@@ -634,31 +634,45 @@
   "area": "keys"
  },
  "F5-01": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "daemon.rs the_daemon_is_quiet_and_quick_with_the_real_keystore (fails with the old binary) and keystore.rs unit tests: 20 saves under 1 s, first form still opens",
+  "commit": "11d6724",
   "area": "daemon"
  },
  "F5-02": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "daemon.rs the_daemon_is_quiet_and_quick_with_the_real_keystore, fails with the old binary",
+  "commit": "11d6724",
   "area": "daemon"
  },
  "F5-03": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "daemon_care.rs lock_and_status_answer_at_once_while_the_service_hangs",
+  "commit": "11d6724",
   "area": "daemon"
  },
  "F5-04": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "daemon_care.rs lock_and_status_answer_at_once_while_the_service_hangs (lock during the opening)",
+  "commit": "11d6724",
   "area": "daemon"
  },
  "F5-05": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "daemon_care.rs downloads_can_be_canceled_and_leave_nothing, fails with the old binary",
+  "commit": "11d6724",
   "area": "daemon"
  },
  "F5-06": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "daemon_care.rs downloads_can_be_canceled_and_leave_nothing, fails with the old binary",
+  "commit": "11d6724",
   "area": "daemon"
  },
  "F5-07": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "daemon_care.rs an_upload_follows_its_folder_and_can_be_canceled_without_one, fails with the old binary",
+  "commit": "11d6724",
   "area": "daemon"
  },
  "F5-08": {
@@ -666,11 +680,15 @@
   "area": "daemon"
  },
  "F5-09": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "daemon_care.rs a_transfer_outlives_an_ended_account_session, fails with the old binary",
+  "commit": "11d6724",
   "area": "daemon"
  },
  "F5-10": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "sign_in.rs: the provider answers invalid_grant with a description, the account is signed out with \"sign in again\"",
+  "commit": "11d6724",
   "area": "daemon"
  },
  "F5-11": {
@@ -678,27 +696,39 @@
   "area": "daemon"
  },
  "F5-12": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "sign_in.rs: two sign-ins, the second completed, no error from the first",
+  "commit": "11d6724",
   "area": "daemon"
  },
  "F5-13": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "sign_in.rs: sign-in at another service refused, account.token unchanged",
+  "commit": "11d6724",
   "area": "daemon"
  },
  "F5-14": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "sign_in.rs: after sign-out the provider refuses the old refresh token",
+  "commit": "11d6724",
   "area": "daemon"
  },
  "F5-15": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "unit test in account.rs",
+  "commit": "11d6724",
   "area": "daemon"
  },
  "F5-16": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "daemon_care.rs a_second_daemon_touches_nothing, fails with the old binary",
+  "commit": "11d6724",
   "area": "daemon"
  },
  "F5-17": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "unit tests of drive-daemon place.rs for hard link, exclusive rename and copy, each refusing an existing file; a real exFAT disk was not tried",
+  "commit": "11d6724",
   "area": "daemon"
  },
  "F5-18": {
@@ -706,23 +736,33 @@
   "area": "daemon"
  },
  "F5-19": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "daemon_care.rs downloads_can_be_canceled_and_leave_nothing (alone) and a_folder_arrives_without_what_cannot_be_read (in a folder)",
+  "commit": "11d6724",
   "area": "daemon"
  },
  "F5-20": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "daemon_care.rs a_name_never_leads_out_of_the_chosen_folder (it also passes with the old binary, which knows no download by id, so it does not show the old fault)",
+  "commit": "11d6724",
   "area": "daemon"
  },
  "F5-21": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "media.rs the_uploading_client_makes_its_own_previews: pic.jpg and pic.tmp keep their content",
+  "commit": "11d6724",
   "area": "daemon"
  },
  "F5-22": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "daemon_care.rs a_kit_that_cannot_be_written_makes_no_vault, fails with the old binary",
+  "commit": "11d6724",
   "area": "daemon"
  },
  "F5-23": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "daemon_care.rs one_waiting_download_leaves_the_vault_online (one unreadable object, ten rounds), fails with the old binary",
+  "commit": "11d6724",
   "area": "daemon"
  },
  "F5-24": {
@@ -734,15 +774,21 @@
   "area": "daemon"
  },
  "F5-26": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "daemon_care.rs a_changed_source_starts_again_as_a_new_job",
+  "commit": "11d6724",
   "area": "daemon"
  },
  "F5-27": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "daemon_care.rs ten_thousand_ended_jobs_cost_nothing, fails with the old binary",
+  "commit": "11d6724",
   "area": "daemon"
  },
  "F5-28": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "daemon_care.rs a_folder_arrives_without_what_cannot_be_read; journal.rs a_folder_of_downloads_is_noted_whole_or_not_at_all",
+  "commit": "11d6724",
   "area": "daemon"
  },
  "F5-29": {
@@ -794,11 +840,15 @@
   "area": "daemon"
  },
  "F5-41": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "daemon_care.rs a_cancel_without_the_service_reaches_it_later",
+  "commit": "11d6724",
   "area": "daemon"
  },
  "F5-42": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "unit test a_segment_waits_as_long_as_the_service_asks in drive-remote",
+  "commit": "2ac5382",
   "area": "daemon"
  },
  "F5-43": {
@@ -806,7 +856,9 @@
   "area": "daemon"
  },
  "F5-44": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "daemon_care.rs a_panic_ends_the_daemon_and_the_next_one_goes_on, fails with the old binary",
+  "commit": "11d6724",
   "area": "daemon"
  },
  "F5-45": {
@@ -814,7 +866,9 @@
   "area": "daemon"
  },
  "F5-46": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "the test the_daemon_is_quiet_and_quick_with_the_real_keystore exists; it failed with a binary built before de5225e, which did not change the daemon",
+  "commit": "11d6724",
   "area": "daemon"
  },
  "F6-01": {

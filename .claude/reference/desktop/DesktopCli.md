@@ -11,6 +11,7 @@ The command-line client of the desktop daemon, which exposes the same operations
 - It sets the limits for sending and receiving and the priority of a job.
 - It downloads a file or a folder with all that it holds.
 - Output can be human-readable or JSON lines.
+- It takes ended jobs off the list and changes the unlock passphrase.
 - It signs in to the account of a service through the system browser and signs out; scripts can name a file with an account session instead.
 - It tests a saved recovery kit, which must restore the probe from storage by itself before recovery counts as ready.
 - It lists the vaults set aside on this computer, sets the present one aside and goes back to another.

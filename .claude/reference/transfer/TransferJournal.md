@@ -19,5 +19,6 @@ writers: One writer, with grouped checkpoints.
 - A state change of a job is visible to the interface only after the journal recorded it.
 - Source paths, names and other local metadata in the journal are encrypted with a device-local key from the keystore, and the journal file is readable by the user only.
 - The journal never holds a private key, a recovery kit or a storage grant URL.
+- A job that ended keeps no segment records, and leaves the list 30 days after its end or when the owner clears the list.
 - The durability behaviour on each supported file system is covered by crash tests.
 - A browser keeps session metadata in IndexedDB under the same rules, knowing that the browser can evict it.

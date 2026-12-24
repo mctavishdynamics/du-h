@@ -6,8 +6,10 @@ How a device keeps its private keys protected, unlocks them, and what a lock rem
 
 ## Native Device
 
-- Private keys of [KeyRoles](./KeyRoles.md#key-roles) are kept in a file encrypted with a key derived from a local unlock passphrase. The passphrase always unlocks.
-- The platform keystore can unlock instead of the person. On Linux this is the Secret Service of the desktop session. It holds a random key, and a second file holds the passphrase sealed for that key. Neither the files nor the keystore entry open the keys alone.
+- Private keys of [KeyRoles](./KeyRoles.md#key-roles) are kept in a file sealed for a random key, and that key is sealed in the same file with a key derived from a local unlock passphrase. The slow derivation runs only at the creation, at an unlock and at a change of the passphrase. The passphrase always unlocks.
+- The owner can change the unlock passphrase after typing the present one. The change makes a new random key, so that an older copy of the file with the former passphrase does not open the new one.
+- The file is written only when something in it changed. Reading the vault or asking for the status never writes it.
+- The platform keystore can unlock instead of the person. On Linux this is the Secret Service of the desktop session. It holds a random key, and a second file holds the key of the first file sealed for that key. Neither the files nor the keystore entry open the keys alone, and the passphrase itself is kept nowhere.
 - The owner turns this on or off at any time while the device is unlocked. The setup in the window offers it, turned on, when the session has a keystore. A command line turns it on only when asked.
 - The daemon proves that the keystore gives the key back before it relies on it. A keystore that is missing, locked or changed leaves the passphrase as the way to unlock.
 - The daemon never makes the keystore ask the person anything unless the person just asked to unlock or to turn this on.
@@ -24,6 +26,7 @@ How a device keeps its private keys protected, unlocks them, and what a lock rem
 
 ## Lock Effects
 
+- Lock and status answer at once, also while the service is away or slow. A request that runs at that moment ends, and what it still brings is dropped.
 - Lock evicts decrypted keys, decoded previews, decrypted catalog pages and search indexes from memory, and deletes decrypted temporary files that the client created.
 - Work that needs plaintext or keys pauses in the locked transfer state and resumes after unlock. Ciphertext-only work, such as receipt queries, continues.
 - With background transfers enabled explicitly, the desktop daemon keeps a limited unlock: the version keys and source access of transfers already queued. It cannot browse, decrypt names for display, sign grants or start new transfers while locked.

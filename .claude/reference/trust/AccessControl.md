@@ -24,6 +24,8 @@ desktopRefreshDays: 90
 
 - Every network path uses TLS.
 - Every operation checks vault, scope, action, device, version and object as [CapabilityMatrix](./CapabilityMatrix.md#capability-matrix) allows; anything else is denied.
+- The desktop uses encrypted connections only for the service and the identity provider, except to an address of the same computer. Its sign-out also ends the refresh token at the provider, and says so when the provider did not confirm.
+- A computer with a vault never takes the account session of another service.
 - Sign-out ends the session on the service; removing a device revokes its grant as well.
 - The local interface of the desktop daemon is authenticated; no other user's process can use it.
 - An account reset, an identity-provider change or an administrator action never yields keys, grants or device enrolment.
