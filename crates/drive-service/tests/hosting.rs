@@ -11,9 +11,11 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use common::*;
+use drive_archive::model::{OpKind, Operation};
 use drive_archive::{layout, Id};
 use drive_client::Session;
 use drive_protocol as wire;
+use drive_remote::cleanup::Trigger;
 use serde_json::{json, Value};
 
 const LIMITS: &str =
@@ -271,9 +273,27 @@ fn the_service_never_deletes_at_a_customer() {
     assert_eq!(set(&w, "guest", place(&s3, "mirror", "theirs")).0, 200);
     let (mut s, kit, vault) = vault_of(&w, "guest");
     add_file(&mut s, "a", &sample(200_000, "a"));
+    add_file(&mut s, "gone", &sample(100_000, "gone"));
     covers(&w, &s);
     let bucket = s3.root.join("theirs/vault");
+    // A cleanup frees the storage of the operator and none of the customer.
+    let dead = device(&w, &s).cleanup_outlook(&s, Trigger::Owner { expire_trash: true });
+    assert!(dead.unwrap().is_empty());
+    let mut op = Operation::new(OpKind::Purge, s.resolve("/gone").unwrap());
+    op.version_id = None;
+    s.commit(vec![op], &[]).unwrap();
+    covers(&w, &s);
     let files = || every_stored_byte(&bucket).len();
+    let had = files();
+    let operator = || every_stored_byte(&w.target).len();
+    let there = operator();
+    let (_, plans) = device(&w, &s)
+        .clean_up(&mut s, Trigger::Owner { expire_trash: true })
+        .unwrap();
+    assert_eq!(plans.len(), 1);
+    until("the operator deleted it", || operator() + 90_000 < there);
+    covers(&w, &s);
+    assert_eq!(files(), had);
     let before = files();
 
     // The same folder is not given to another account.

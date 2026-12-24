@@ -22,13 +22,23 @@ export async function session(): Promise<{ csrf: string; vaults: number } | null
   return r.json();
 }
 
-/** Leaves for the identity provider; the way back ends on this page. */
-export function signIn() {
+/** Leaves for the identity provider; the way back ends on the first page. The
+ *  console asks to go on from there. */
+export function signIn(then = "") {
+  sessionStorage.removeItem("after-sign-in");
+  if (then) sessionStorage.setItem("after-sign-in", then);
   location.assign("/auth/sign-in");
 }
 
 export async function signOut(csrf: string) {
   await fetch("/auth/sign-out", { method: "POST", headers: { "drive-csrf": csrf } });
+}
+
+/** Where the sign-in was asked for, once. */
+export function cameFrom(): string {
+  const to = sessionStorage.getItem("after-sign-in") ?? "";
+  sessionStorage.removeItem("after-sign-in");
+  return to;
 }
 
 const WORDS: Record<string, string> = {

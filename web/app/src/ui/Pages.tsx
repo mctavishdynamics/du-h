@@ -11,13 +11,14 @@ import { Dialog, evidence, FileButton, FilesButton, Icon, IconButton, Loaded, pu
 import {
   active, attempt, cachedPreviews, change, clearFinished, clearPreviews, close, decide, prepareKeys, resolve, serviceBuild, temporary, core, coverage, asks, coverageError, dismiss, epoch, forget, forgetDevice, forgotten, interrupted, jobs,
   keepDevice, kitKept, limit, limitUploads, loadAsks, loadCoverage, lockAfter, lockAfterMinutes, go, indexing, offline, openFolder, persistent, rebuildIndex, resumeSaved, say, setEpoch, setPhase, signOut, vault, verifiedAt,
-  type Ask, type Head, type Interrupted, type DatabaseBackup, type Target,
+  type Ask, type Head, type Interrupted, type DatabaseBackup, type Placement, type Target,
 } from "./store";
 import { DeploymentSetting } from "./Deployment";
 import { LimitSetting, LimitWaits, type Limit } from "./Limit";
 import { isWorker, Worker, WorkerLimits, type WorkerState } from "./Worker";
 import { left, plain, plural, size, when } from "./format";
-import { flags, holding, provider, rooms, standing } from "./copies";
+import { AccountSetting, readAccount } from "./Account";
+import { called, flags, holding, provider, rooms, standing } from "./copies";
 import { SHARED } from "../core/place";
 
 export function Page(p: ParentProps<{ title: string; onMenu: () => void; actions?: any }>) {
@@ -528,6 +529,8 @@ export function Devices(p: { onMenu: () => void }) {
 
 /** What the last complete comparison of a target found. */
 function checkNote(t: Target): string {
+  // The service reads each copy there back once, when it writes it.
+  if (t.role === "customer") return "The service read back what it wrote there. The desktop app checks it again through your own access";
   const c = t.check;
   if (!c?.checked) return "Not checked as a whole yet";
   const found = [
@@ -539,7 +542,7 @@ function checkNote(t: Target): string {
   return `Checked ${when(c.at * 1000)}: ${plural(c.checked, "object")}, ${found.join("; ") || "all intact"}`;
 }
 
-const ROLE: Record<string, string> = { primary: "main copy", root: "recovery root", replica: "second copy" };
+const ROLE: Record<string, string> = { primary: "main copy", root: "recovery root", replica: "second copy", customer: "a copy of yours" };
 const KIND: Record<string, string> = { "server-local": "on the server", s3: "S3 storage" };
 
 /** The backup of the database of the service, in one line. */
@@ -593,6 +596,8 @@ export function Storage(p: { onMenu: () => void }) {
     () => core.call<Limit>("versionLimit").catch(() => null),
   );
   void loadCoverage();
+  const [account] = createResource(epoch, () => readAccount().catch(() => null));
+  const now = (c: { targets: Target[]; placement?: Placement }) => standing(c.targets, c.placement, !!account.latest?.hosted && !SHARED);
   return (
     <Page title="Storage and copies" onMenu={p.onMenu}>
       <DeploymentSetting waiting />
@@ -604,7 +609,7 @@ export function Storage(p: { onMenu: () => void }) {
       }>
         {(c) => (
           <>
-            <Standing flag="backedUp" mark={standing(c().targets, c().placement).mark} title={standing(c().targets, c().placement).title}>{standing(c().targets, c().placement).text}</Standing>
+            <Standing flag="backedUp" mark={now(c()).mark} title={now(c()).title}>{now(c()).text}</Standing>
             <Show when={c().usage}>{(u) => <Space usage={u()} />}</Show>
             <section class="section">
               <h2>Where the vault is stored</h2>
@@ -613,7 +618,7 @@ export function Storage(p: { onMenu: () => void }) {
                   {(t) => (
                     <li class="line">
                       <span class="grow">
-                        <span class="lead">{t.targetId}</span> <span class="dim">({ROLE[t.role] ?? t.role}, {KIND[t.kind] ?? t.kind})</span><br />
+                        <span class="lead">{called(t)}</span> <span class="dim">({ROLE[t.role] ?? t.role}, {KIND[t.kind] ?? t.kind})</span><br />
                         <Show when={t.failingSince}>{(since) => <><span class="small failedText">The service cannot reach it since {when(since() * 1000)}</span><br /></>}</Show>
                         <span class="small" classList={{ dim: !t.lastError, failedText: !!t.lastError }}>
                           {holding(t)}
@@ -623,7 +628,7 @@ export function Storage(p: { onMenu: () => void }) {
                         <Show when={t.missing}>{(n) => <><span class="small failedText">Lacks {plural(n(), "object")} that no other place can give</span><br /></>}</Show>
                         <Show when={t.extraError}>{(why) => <><span class="small stalled">Previews were not copied here: {why()}</span><br /></>}</Show>
                         <Show when={t.stored}>{(s) => <><span class="small dim">{size(s().bytes)} in {plural(s().objects, "object")}</span><br /></>}</Show>
-                        <Show when={t.report} fallback={<><span class="small dim">{provider(t, when)}</span><br /></>}>
+                        <Show when={t.report} fallback={<Show when={t.role !== "customer"}><span class="small dim">{provider(t, when)}</span><br /></Show>}>
                           {(r) => (
                             <details class="small" classList={{ dim: r().fit, failedText: !r().fit }}>
                               <summary>{provider(t, when)}</summary>
@@ -951,6 +956,7 @@ export function Settings(p: { onMenu: () => void }) {
           </Show>
         </ul>
       </section>
+      <Show when={!SHARED}><AccountSetting /></Show>
       <section class="section">
         <h2>About</h2>
         <dl class="facts">

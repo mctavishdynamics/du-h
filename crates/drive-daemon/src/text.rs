@@ -412,7 +412,7 @@ impl Watched {
 fn account(v: &Value) -> String {
     let hosted = v["hosted"] == true;
     let mut out = match v["state"].as_str() {
-        Some("none") => {
+        Some("none") if hosted => {
             return "This account has no storage at the service. With the code of an invitation, \
                     `drive account accept` opens it. A shared folder needs none.\n"
                 .into()
@@ -2273,6 +2273,34 @@ mod tests {
         );
         let away = says("ls", json!({"away": true, "revision": 9, "entries": []}));
         assert!(away.starts_with("The service is not reachable. This is revision 9"));
+    }
+
+    #[test]
+    fn an_account_says_its_state_and_what_it_depends_on() {
+        let mut v = json!({"hosted": false, "state": "none", "usedBytes": 0, "vaults": []});
+        // A deployment of one owner asks for no invitation.
+        assert!(!answer("account", &v).contains("invitation"));
+        v["hosted"] = json!(true);
+        assert!(answer("account", &v).contains("drive account accept"));
+        v["state"] = json!("suspended");
+        v["storageOffered"] = json!(true);
+        let t = answer("account", &v);
+        assert!(
+            t.contains("suspended") && t.contains("Only the provider"),
+            "{t}"
+        );
+        v["state"] = json!("closing");
+        v["closing"] = json!({"after": 951782400, "since": 1, "by": "account"});
+        v["storage"] = json!({"kind": "mirror", "whole": true, "bucket": "b", "prefix": "p",
+            "endpoint": "https://s3.example.com", "lag": 2, "pendingBytes": 3000,
+            "failingSince": 951782400, "problem": BAD});
+        let t = answer("account", &v);
+        assert!(t.contains("closes after 2000-02-29"), "{t}");
+        assert!(
+            t.contains("2 revisions and 3.0 kB are still to be copied"),
+            "{t}"
+        );
+        assert!(t.contains("WARNING") && !t.contains(BAD), "{t}");
     }
 
     #[test]

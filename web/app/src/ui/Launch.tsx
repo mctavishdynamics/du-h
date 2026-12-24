@@ -10,6 +10,7 @@ import { KitFile } from "./Kit";
 import { KitOnly, ReaderOffer } from "./KitOnly";
 import { Icon, Secret } from "./parts";
 import { plain, save, when } from "./format";
+import { acceptAccount, readAccount, StorageDialog, type Account } from "./Account";
 import { SHARED } from "../core/place";
 import { FirstJoin, SharesPage, Shut } from "./Shares";
 import { unlocked } from "./shares";
@@ -133,7 +134,7 @@ const HOWS: [How, string, string][] = [
   ["now", "Only until I close this tab", "For a computer that is not yours. This browser keeps nothing."],
 ];
 
-type Step = "choose" | "sees" | "pass" | "kit" | "test" | "how" | "join" | "joinpass" | "kitonly" | "share";
+type Step = "choose" | "code" | "sees" | "pass" | "kit" | "test" | "how" | "join" | "joinpass" | "kitonly" | "share";
 
 export function Setup(p: { at?: Step }) {
   const [step, setStep] = createSignal<Step>(p.at ?? "choose");
@@ -166,13 +167,25 @@ export function Setup(p: { at?: Step }) {
     if (document.activeElement === document.body && from?.isConnected) from.focus();
   };
 
-  /** The page before a new vault, with what its service offers. */
+  const [account, setAccount] = createSignal<Account | null>(null);
+  const [code, setCode] = createSignal("");
+  const [naming, setNaming] = createSignal(false);
+  /** The page before a new vault, with what its service offers. A service
+   *  with several accounts first asks for an invitation. */
   const sees = () => {
-    setStep("sees");
+    setOffer(null);
     void run(async () => {
+      // An older service says nothing about accounts.
+      const a = await readAccount().catch(() => null);
+      setAccount(a);
+      if (a?.hosted && a.state === "none") return void setStep("code");
+      setStep("sees");
       const o = await core.call<Offer>("profiles");
       setOffer(o);
-      setDeployed(deployed() || (o.suggested ?? ""));
+      // What was chosen before may not fit a storage that came since.
+      const fits = o.choices.some((c) => c.fits && c.id === deployed());
+      if (!fits) setAgreed(false);
+      setDeployed(fits ? deployed() : (o.suggested ?? ""));
     });
   };
 
@@ -243,6 +256,27 @@ export function Setup(p: { at?: Step }) {
           </div>
         </Card>
       </Match>
+      <Match when={step() === "code"}>
+        <Card title="An invitation for this service">
+          <p>Your account has no storage here yet. The administrator of the service gives you a code, which works once. To join a shared folder you need none.</p>
+          <form class="section" onSubmit={(e) => {
+            e.preventDefault();
+            void run(async () => {
+              await acceptAccount(code());
+              setCode("");
+              sees();
+            });
+          }}>
+            <Secret label="Code of the invitation" autocomplete="off" value={code()} onInput={setCode} autofocus />
+            <Failure text={error()} />
+            <div class="actions">
+              <button class="btn primary" disabled={busy() || !code().trim()}>{busy() ? "Asking…" : "Continue"}</button>
+              <button type="button" class="btn" onClick={() => (setError(""), setStep("choose"))}>Back</button>
+            </div>
+          </form>
+          <Show when={account()?.administrator}><p class="dim">You are an administrator of this service. <a href="/console">Open the console</a></p></Show>
+        </Card>
+      </Match>
       <Match when={step() === "share"}>
         <FirstJoin onBack={() => setStep("choose")} />
       </Match>
@@ -288,6 +322,12 @@ export function Setup(p: { at?: Step }) {
           <Show when={error()}><div><button class="btn" disabled={busy()} onClick={sees}>Try again</button></div></Show>
           <Show when={offer()}>
             {(o) => <DeploymentChoice offer={o()} chosen={deployed()} agreed={agreed()} onChoose={(id) => { setDeployed(id); setAgreed(false); }} onAgree={setAgreed} />}
+          </Show>
+          <Show when={offer() && account()?.hosted && account()?.storageOffered}>
+            <div><button class="btn" onClick={() => setNaming(true)}>{account()!.storage ? "Change your own storage" : "Use a storage of your own"}</button></div>
+          </Show>
+          <Show when={naming()}>
+            <StorageDialog now={account()!.storage} onClose={() => setNaming(false)} onDone={() => { setNaming(false); sees(); }} />
           </Show>
           <div class="actions">
             <button class="btn primary" disabled={!agreed()} onClick={() => setStep("pass")}>

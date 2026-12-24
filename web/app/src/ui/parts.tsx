@@ -6,7 +6,7 @@ import { normalizeProps, useMachine } from "@zag-js/solid";
 import { createMemo, createSignal, createUniqueId, For, onMount, Show, type JSX, type ParentProps, type Resource } from "solid-js";
 import { Portal } from "solid-js/web";
 import type { Entry } from "../core/types";
-import { takesNew } from "./copies";
+import { called, takesNew } from "./copies";
 import { checked, coverage, previewed } from "./store";
 import { isPdf, isText } from "./Read";
 import { plain, when } from "./format";
@@ -309,7 +309,7 @@ export function evidence(e: Entry): Flag[] {
   const known = checked[`${e.id}/${e.version}`];
   const copies = c?.targets.filter((t) => t.role !== "primary" && takesNew(t)) ?? [];
   const confirmed = c?.targets
-    .map((t) => t.confirmed && { ...t.confirmed, target: t.targetId })
+    .map((t) => t.confirmed && { ...t.confirmed, target: called(t) })
     .filter((x) => x && x.number >= e.revision)[0];
   const covered = copies.filter((t) => t.covered >= e.revision);
   const lagging = copies.filter((t) => t.covered < e.revision);
@@ -351,8 +351,8 @@ export function evidence(e: Entry): Flag[] {
       text: !copies.length
         ? "There is no second storage place."
         : covered.length
-          ? `The service reports a copy at ${covered.map((t) => t.targetId).join(", ")}. That is its own statement until a desktop checks the copy.`
-          : `Copying to ${lagging.map((t) => t.targetId).join(", ")}: ${lagging[0].lag} ${lagging[0].lag === 1 ? "revision" : "revisions"} behind.`,
+          ? `The service reports a copy at ${covered.map(called).join(", ")}. That is its own statement until a desktop checks the copy.`
+          : `Copying to ${lagging.map(called).join(", ")}: ${lagging[0].lag} ${lagging[0].lag === 1 ? "revision" : "revisions"} behind.`,
     },
     {
       id: "preview",

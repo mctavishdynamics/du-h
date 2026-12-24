@@ -12,6 +12,13 @@ use serde_json::{json, Value};
 
 use crate::{Failure, RemoteStore, JSON_LIMIT};
 
+/// The code of a new invitation, and the digest of its secret for the service.
+pub fn new_code() -> (String, Digest) {
+    let secret = [Id::random().0, Id::random().0].concat();
+    let code = format!("{}{}", wire::account::ACCOUNT_CODE, hex::encode(&secret));
+    (code, Digest::of(&secret))
+}
+
 /// The kind of storage in the words of [`crate::profile`], for each
 /// arrangement that a service with several accounts names.
 pub fn kind_of(arrangement: &str) -> String {
@@ -150,6 +157,9 @@ pub fn losses(a: &AccountInfo, name: impl Fn(&str) -> Option<String>) -> Vec<Str
             n => format!(", and {n} other people lose access to it"),
         };
         let left = match &v.independent {
+            None if a.storage.is_some() => {
+                "No device of yours checked the copy in your own storage, so check it before".into()
+            }
             None => {
                 "No copy outside the service is known, so nothing of it is left afterwards".into()
             }
@@ -213,6 +223,14 @@ mod tests {
     }
 
     #[test]
+    fn a_new_code_is_the_one_that_is_accepted() {
+        let (code, digest) = new_code();
+        let secret = hex::decode(secret_of(&code).unwrap()).unwrap();
+        assert_eq!((secret.len(), Digest::of(&secret)), (32, digest));
+        assert_ne!(new_code().0, code);
+    }
+
+    #[test]
     fn a_closure_names_each_loss() {
         let vault = |id: &str, shared, people, reaches: Option<u64>| AccountVault {
             vault_id: id.into(),
@@ -242,6 +260,17 @@ mod tests {
                 vault("cccccccccccc", true, 1, Some(9)),
             ],
         };
+        let mut mirrored = a.clone();
+        mirrored.storage = Some(
+            serde_json::from_value(json!({
+                "targetId": "t", "kind": "mirror", "endpoint": "", "region": "", "bucket": "b",
+                "prefix": "", "whole": true, "lag": 0, "pendingObjects": 0, "pendingBytes": 0
+            }))
+            .unwrap(),
+        );
+        let l = losses(&mirrored, |_| None);
+        assert!(l[0].contains("check it before"), "{}", l[0]);
+        assert!(l[3].contains("Your own storage keeps"), "{}", l[3]);
         let l = losses(&a, |id| id.starts_with('b').then(|| "Trip".into()));
         assert!(l[0].contains("aaaaaaaa is deleted. No copy"), "{}", l[0]);
         assert!(l[1].contains("Trip") && l[1].contains("2 other people"));

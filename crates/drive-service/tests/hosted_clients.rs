@@ -352,7 +352,7 @@ fn a_suspended_and_a_closing_account_on_the_command_line() {
             .as_array()
             .unwrap()
             .iter()
-            .find(|j| j["job"].to_string() == job);
+            .find(|j| j["job"] == job.parse::<u64>().unwrap());
         j.is_some_and(|j| j["state"] == "blocked" && j.to_string().contains("accountSuspended"))
     });
     fs::create_dir(c.at("back")).unwrap();

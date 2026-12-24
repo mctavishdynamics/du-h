@@ -2,6 +2,7 @@
 
 import { createEffect, createMemo, createResource, createSignal, ErrorBoundary, For, Match, onCleanup, onMount, Show, Switch } from "solid-js";
 import { Files } from "./Files";
+import { Console, CONSOLE } from "./Console";
 import { Launch } from "./Launch";
 import { Devices, Settings, Storage, Transfers, Trash } from "./Pages";
 import { Asks } from "./intake";
@@ -413,6 +414,10 @@ const TITLES: Record<View, string> = {
 };
 
 export function App() {
+  return <Show when={CONSOLE} fallback={<Drive />}><Console /></Show>;
+}
+
+function Drive() {
   onMount(() => void start());
   // The browser keeps titles in its history, so no name of the vault or of
   // a file is in them.
