@@ -19,9 +19,12 @@ await steps("unread", {}, async (p) => {
   await newFolder(p, "Known");
   // The head is confirmed at a time that is 25 hours ago.
   await go(p, "Settings");
+  // The content index looks at the history too. A look of its own, after the
+  // clock is right again, would be an honest check.
+  const noIndex = (of) => (r) => (/\/fragments\?/.test(r.url) ? { status: 404 } : of(r));
   let asked = false;
   let wait = true;
-  rules.of = (r) => (/\/head$/.test(r.url) && wait ? ((asked = true), { hang: true }) : null);
+  rules.of = noIndex((r) => (/\/head$/.test(r.url) && wait ? ((asked = true), { hang: true }) : null));
   await look(p);
   await until("the question for the head", () => asked);
   await setBack(p, 25);
@@ -32,7 +35,7 @@ await steps("unread", {}, async (p) => {
 
   // From now on it refuses the history and answers the rest.
   let history = 0;
-  rules.of = (r) => (/\/head$/.test(r.url) ? { status: 500 } : /\/revisions\?/.test(r.url) ? (history++, { status: 500 }) : null);
+  rules.of = noIndex((r) => (/\/head$/.test(r.url) ? { status: 500 } : /\/revisions\?/.test(r.url) ? (history++, { status: 500 }) : null));
   await look(p);
   await p.waitForSelector(".banner.security", { visible: true, timeout: 60_000 });
   await see(p, "could not be checked since");

@@ -43,19 +43,22 @@ export function DeploymentChoice(p: { offer: Offer; chosen: string; agreed: bool
   );
 }
 
-/** The deployment of a vault that exists. */
-export function DeploymentSetting() {
+/** The deployment of a vault that exists. What waits for the owner stands at
+ *  the top of the page. The rest comes at its end, since it loads a moment
+ *  later and would move what a person is about to press. */
+export function DeploymentSetting(p: { waiting?: boolean }) {
   const [now, { refetch }] = createResource(
     () => vault()?.owner && epoch() + 1,
     () => core.call<Deployment>("profile").catch(() => null),
   );
   const [open, setOpen] = createSignal(false);
+  const mine = () => (now.latest && !!p.waiting === (now.latest.waits || now.latest.differs) ? now.latest : null);
   const button = () => <button class="btn" disabled={offline()} onClick={() => setOpen(true)}>Choose</button>;
   return (
-    <Show when={now.latest}>
+    <Show when={mine()}>
       {(d) => (
         <>
-          <Show when={d().waits || d().differs} fallback={
+          <Show when={p.waiting} fallback={
             <section class="section">
               <h2>How the vault is deployed</h2>
               <ul class="table">
