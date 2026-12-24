@@ -64,6 +64,8 @@ pub struct Options<'a> {
     pub branch: Option<String>,
     /// The catalog at this revision instead of the head.
     pub revision: Option<u64>,
+    /// Start at the snapshot of this revision, for a history with a gap.
+    pub from_snapshot: Option<u64>,
     /// A saved head checkpoint.
     pub checkpoint: Option<&'a [u8]>,
 }
@@ -79,6 +81,65 @@ pub struct Opened {
     pub findings: Findings,
     /// Every snapshot, verified against the replay.
     pub snapshots: Vec<crate::snapshot::SnapshotReport>,
+}
+
+/// The usable snapshot of revision `number` (format section 17.1).
+fn snapshot_start(
+    archive: &Archive,
+    history: &History,
+    keyring: &KeyRing,
+    number: u64,
+) -> Result<crate::snapshot::Start, Findings> {
+    let fail = |finding, reason: String| {
+        let mut f = Findings::default();
+        f.add(finding, reason);
+        Err(f)
+    };
+    let head = history.head_number();
+    if number <= head {
+        return fail(
+            Finding::Usage,
+            format!("the history verifies to revision {head}, so no snapshot is needed; --revision {number} shows that state"),
+        );
+    }
+    let mut found: Option<crate::snapshot::Start> = None;
+    let mut refused = archive
+        .damaged_snapshots
+        .contains(&number)
+        .then(|| "the record is damaged".to_string());
+    let mut snapshots: Vec<_> = archive.snapshots.iter().collect();
+    snapshots.sort_by_key(|s| s.digest);
+    for s in snapshots
+        .into_iter()
+        .filter(|s| s.snapshot.number == number)
+    {
+        match crate::snapshot::start(archive, history, keyring, s) {
+            Err(e) => refused = Some(e),
+            Ok(s) => match &found {
+                Some(f)
+                    if f.node.digest != s.node.digest || f.catalog.image() != s.catalog.image() =>
+                {
+                    return fail(
+                        Finding::ConflictingHistories,
+                        format!("owner devices signed different snapshots of revision {number}"),
+                    )
+                }
+                Some(_) => {}
+                None => found = Some(s),
+            },
+        }
+    }
+    match (found, refused) {
+        (Some(s), _) => Ok(s),
+        (None, Some(e)) => fail(
+            Finding::DamagedCiphertext,
+            format!("the snapshot of revision {number} cannot be used: {e}"),
+        ),
+        (None, None) => fail(
+            Finding::Usage,
+            format!("no source holds a snapshot of revision {number}"),
+        ),
+    }
 }
 
 /// Opens a vault with a kit. A failure that leaves nothing to read returns
@@ -138,7 +199,41 @@ pub fn open(kit: Kit, sources: Vec<Box<dyn Source>>, opts: &Options) -> Result<O
         Some(prefix) => BranchSelector::Digest(prefix.clone()),
         None => BranchSelector::None,
     };
-    let history = archive.history(&selector);
+    let mut keyring = KeyRing::default();
+    keyring
+        .recovery
+        .push((kit.recovery_epoch, kit.recovery_identity.clone_identity()));
+    let mut history = archive.history(&selector);
+    let mut start = None;
+    if let Some(n) = opts.from_snapshot {
+        let plain = archive.history(&BranchSelector::None);
+        if plain.unresolved_fork {
+            findings.add(
+                Finding::Usage,
+                "the history forks, and a snapshot does not resolve a fork; select a branch without --from-snapshot",
+            );
+            return Err(findings);
+        }
+        let s = snapshot_start(&archive, &plain, &keyring, n)?;
+        history = archive.history_from(&s, &selector);
+        start = Some(s);
+        findings.add(
+            Finding::MissingRevision,
+            format!("restored from the snapshot of revision {n}; history incomplete"),
+        );
+    } else if !history.unresolved_fork && !history.branch_unknown {
+        for n in crate::snapshot::above_head(&archive, &history) {
+            if snapshot_start(&archive, &history, &keyring, n).is_ok() {
+                findings.add(
+                    Finding::MissingRevision,
+                    format!(
+                        "the history verifies only to revision {}, and an owner device signed a snapshot of revision {n}; add --from-snapshot {n} to start there",
+                        history.head_number()
+                    ),
+                );
+            }
+        }
+    }
 
     // The kit must open its recovery epoch: its recipient is the one that
     // the history pins for that epoch.
@@ -221,7 +316,7 @@ pub fn open(kit: Kit, sources: Vec<Box<dyn Source>>, opts: &Options) -> Result<O
                     .iter()
                     .map(|b| b.head_number)
                     .max()
-                    .unwrap_or(0)
+                    .unwrap_or(history.base)
             ),
         );
     }
@@ -245,10 +340,16 @@ pub fn open(kit: Kit, sources: Vec<Box<dyn Source>>, opts: &Options) -> Result<O
         }
     }
 
-    let mut keyring = KeyRing::default();
-    keyring
-        .recovery
-        .push((kit.recovery_epoch, kit.recovery_identity.clone_identity()));
+    if opts.revision.is_some_and(|r| r < history.base) {
+        findings.add(
+            Finding::Usage,
+            format!(
+                "the snapshot starts at revision {}; --revision cannot go before it",
+                history.base
+            ),
+        );
+        return Err(findings);
+    }
     if let Some(upto) = opts.revision {
         // Never another state than the one that the owner asked for.
         let head = history.head_number();
@@ -272,7 +373,10 @@ pub fn open(kit: Kit, sources: Vec<Box<dyn Source>>, opts: &Options) -> Result<O
             return Err(findings);
         }
     }
-    let (catalog, stop) = archive.catalog(&history, &keyring, opts.revision);
+    let (catalog, stop) = match &start {
+        Some(s) => archive.catalog_from(s, &history, &keyring, opts.revision),
+        None => archive.catalog(&history, &keyring, opts.revision),
+    };
     if let Some(stop) = stop {
         let o = match stop.error.kind {
             ErrorKind::WrongKey => Finding::WrongKey,
@@ -291,7 +395,7 @@ pub fn open(kit: Kit, sources: Vec<Box<dyn Source>>, opts: &Options) -> Result<O
 
     let snapshots = crate::snapshot::verify_all(&archive, &history, &keyring);
     let f = freshness(&archive, &history, opts.checkpoint);
-    if let Some((problem, reason)) = f.problem {
+    for (problem, reason) in f.problems {
         findings.add(
             match problem {
                 CheckpointProblem::Damaged => Finding::DamagedCiphertext,

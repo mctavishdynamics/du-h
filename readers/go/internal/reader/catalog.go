@@ -61,6 +61,12 @@ func (a *Archive) Replay(h *History, upTo uint64) (*Catalog, error) {
 		if r.BodyErr != nil {
 			return nil, Fail(WrongKey, "revision %d cannot be read with this kit: %v", r.Number, r.BodyErr)
 		}
+		if r.image != nil {
+			var err error
+			if c, err = catalogOfImage(r); err != nil {
+				return nil, Fail(DamagedCiphertext, "the snapshot image: %v", err)
+			}
+		}
 		c.At = r
 		for i, op := range r.Ops {
 			if err := c.apply(r, op); err != nil {

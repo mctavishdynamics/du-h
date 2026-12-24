@@ -22,5 +22,10 @@ export anchor Placement:
             the scheduler respects both.
         - The coordinator and relay run near the primary bucket. Free internal
             traffic is verified on the actual route at deployment.
+        - While one target takes every new version, nothing is routed
+            elsewhere. Below a reserve of free space the service refuses new
+            uploads with a clear reason, and still takes the changes that need
+            no new objects, so that the owner can purge and the database on the
+            same disk goes on.
     thresholds:
         capacityAlertPercent: 80

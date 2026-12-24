@@ -4,6 +4,11 @@
 !LICENSE
 !crates
 !deploy/licenses
+!readers/go
+!docs/RESTORE.md
+!docs/ARCHIVE-FORMAT.md
+!fixtures/archives/history
+!scripts/recovery-bundle.sh
 !web/drive.mjs
 !web/drive.d.mts
 !web/app

@@ -7,9 +7,10 @@
 use std::time::{Duration, Instant};
 
 use drive_archive::{layout, Id};
+use drive_protocol as wire;
 use sqlx::Row;
 
-use crate::storage::{StorageAdapter, MARK_KEY};
+use crate::storage::{Space, StorageAdapter, MARK_KEY};
 use crate::{Alerts, AppState, SharedState};
 
 type Res<T> = std::result::Result<T, String>;
@@ -126,39 +127,135 @@ async fn shows_a_vault(state: &AppState, target: &dyn StorageAdapter) -> Res<boo
     Ok(false)
 }
 
+/// The room of a target: its disk, or the capacity that the operator set
+/// less what the service stored there.
+async fn space(state: &AppState, at: usize) -> Res<Option<Space>> {
+    let target = &state.targets[at];
+    let Some(total) = state.capacity[at] else {
+        return target.space().await.map_err(e);
+    };
+    let used: i64 = if at == 0 {
+        sqlx::query_scalar("SELECT coalesce(sum(stored_bytes), 0)::bigint FROM vault_usage")
+            .fetch_one(&state.db)
+            .await
+    } else {
+        sqlx::query_scalar(
+            "SELECT coalesce(sum(length), 0)::bigint FROM replicas WHERE target_id = $1",
+        )
+        .bind(target.target_id())
+        .fetch_one(&state.db)
+        .await
+    }
+    .map_err(e)?;
+    Ok(Some(Space {
+        total,
+        free: total.saturating_sub(used as u64),
+    }))
+}
+
+/// Refuses an upload that would leave less than the reserve free at the main
+/// storage. What is already uploaded can still be published.
+pub(crate) async fn has_room(state: &AppState, bytes: u64) -> crate::problem::Result<()> {
+    let space = match space(state, 0).await {
+        Ok(Some(s)) => s,
+        // The upload itself finds out that the storage is away.
+        Ok(None) | Err(_) => return Ok(()),
+    };
+    if space.free.saturating_sub(bytes) >= state.limits.disk_reserve_bytes {
+        return Ok(());
+    }
+    Err(crate::problem::Problem::new(
+        axum::http::StatusCode::INSUFFICIENT_STORAGE,
+        "storageFull",
+        "the storage of the service is nearly full; it takes no new upload of this size",
+    )
+    .with(serde_json::json!({ "freeBytes": space.free })))
+}
+
+/// The alerts about a disk that fills: one early, one shortly before uploads
+/// stop.
+fn filling(out: &mut Vec<Problem>, key: &str, what: &str, total: i64, free: i64, percent: u64) {
+    let used = 100.0 * (total - free) as f64 / total.max(1) as f64;
+    let gib = free as f64 / f64::from(1 << 30);
+    if used >= percent as f64 {
+        out.push(Problem {
+            key: format!("full:{key}"),
+            text: format!("The disk of {what} is nearly full: {used:.0} percent are used."),
+            after: 0.0,
+        });
+    }
+    if used >= 95.0_f64.max(percent as f64) {
+        out.push(Problem {
+            key: format!("very-full:{key}"),
+            text: format!(
+                "The disk of {what} has only {gib:.1} GiB left. Make room now: a full disk stops the drive."
+            ),
+            after: 0.0,
+        });
+    }
+}
+
+/// The state of the database backup, as its container wrote it.
+pub(crate) async fn database_backup(
+    db: &mut sqlx::PgConnection,
+) -> std::result::Result<wire::DatabaseBackup, sqlx::Error> {
+    let row = sqlx::query(
+        "SELECT CASE WHEN b.state = 'off' THEN 'off' WHEN b.at < now() - interval '1 day' THEN 'late' \
+             ELSE coalesce(b.state, 'unknown') END, \
+           extract(epoch FROM b.at)::bigint, extract(epoch FROM t.finished_at)::bigint, t.problem \
+         FROM (SELECT 1) one LEFT JOIN backup_state b ON true \
+         LEFT JOIN (SELECT finished_at, problem FROM backup_tests WHERE finished_at IS NOT NULL \
+           ORDER BY finished_at DESC LIMIT 1) t ON true",
+    )
+    .fetch_one(db)
+    .await?;
+    Ok(wire::DatabaseBackup {
+        state: row.get(0),
+        at: row.get::<Option<i64>, _>(1).map(|s| s as u64),
+        tested_at: row.get::<Option<i64>, _>(2).map(|s| s as u64),
+        test_problem: row.get(3),
+    })
+}
+
 /// Asks every target for an answer, all at once, and keeps the results.
 pub async fn probe(state: &AppState) -> Res<()> {
     let ask = |at: usize| async move {
         let target = &state.marked[at];
         let asked = async {
             take_into_use(state, at).await?;
-            target.probe().await.map_err(e)
+            target.probe().await.map_err(e)?;
+            space(state, at).await
         };
         match tokio::time::timeout(Duration::from_secs(20), asked).await {
-            Ok(r) => r.err(),
-            Err(_) => Some("no answer within 20 seconds".into()),
+            Ok(Ok(space)) => (None, space),
+            Ok(Err(x)) => (Some(x), None),
+            Err(_) => (Some("no answer within 20 seconds".to_string()), None),
         }
     };
     let answers = futures::future::join_all((0..state.marked.len()).map(ask)).await;
-    for (t, error) in state.targets.iter().zip(&answers) {
+    for (t, (error, _)) in state.targets.iter().zip(&answers) {
         state.answers.lock().expect("answers").insert(
             t.target_id().into(),
             (std::time::Instant::now(), error.clone()),
         );
     }
-    for (t, error) in state.targets.iter().zip(answers) {
+    for (t, (error, space)) in state.targets.iter().zip(answers) {
         sqlx::query(
-            "INSERT INTO target_health (target_id, answered_at, failing_since, error) \
+            "INSERT INTO target_health (target_id, answered_at, failing_since, error, total_bytes, free_bytes) \
              VALUES ($1, CASE WHEN $2::text IS NULL THEN now() END, \
-                     CASE WHEN $2::text IS NOT NULL THEN now() END, $2) \
+                     CASE WHEN $2::text IS NOT NULL THEN now() END, $2, $3, $4) \
              ON CONFLICT (target_id) DO UPDATE SET \
                answered_at = coalesce(EXCLUDED.answered_at, target_health.answered_at), \
                failing_since = CASE WHEN $2::text IS NOT NULL \
                  THEN coalesce(target_health.failing_since, now()) END, \
-               error = $2",
+               error = $2, \
+               total_bytes = CASE WHEN $2::text IS NULL THEN $3 ELSE target_health.total_bytes END, \
+               free_bytes = CASE WHEN $2::text IS NULL THEN $4 ELSE target_health.free_bytes END",
         )
         .bind(t.target_id())
         .bind(error)
+        .bind(space.map(|s| s.total as i64))
+        .bind(space.map(|s| s.free as i64))
         .execute(&state.db)
         .await
         .map_err(e)?;
@@ -168,6 +265,7 @@ pub async fn probe(state: &AppState) -> Res<()> {
 
 async fn problems(state: &AppState) -> Res<Vec<Problem>> {
     let away = state.alerts.as_ref().map_or(600.0, |a| a.after);
+    let percent = state.limits.disk_alert_percent;
     let mut out = Vec::new();
     for (i, t) in state.targets.iter().enumerate() {
         let id = t.target_id();
@@ -176,7 +274,12 @@ async fn problems(state: &AppState) -> Res<Vec<Problem>> {
                extract(epoch FROM now() - coalesce(c.finished_at, h.first_seen))::float8 / 86400, \
                EXISTS (SELECT 1 FROM replica_progress p WHERE p.target_id = $1 \
                  AND p.last_error IS NOT NULL), \
-               coalesce(c.unreadable, 0) \
+               coalesce(c.unreadable, 0), h.total_bytes, h.free_bytes, \
+               (SELECT count(*) FROM missing_objects m WHERE m.target_id = $1 \
+                 AND NOT EXISTS (SELECT 1 FROM unexplained_objects u WHERE u.key = m.key)), \
+               EXISTS (SELECT 1 FROM missing_objects m WHERE m.target_id = $1), \
+               EXISTS (SELECT 1 FROM replica_progress p WHERE p.target_id = $1 \
+                 AND p.extra_error IS NOT NULL) \
              FROM (SELECT 1) one LEFT JOIN target_health h ON h.target_id = $1 \
              LEFT JOIN target_checks c ON c.target_id = $1",
         )
@@ -200,11 +303,42 @@ async fn problems(state: &AppState) -> Res<Vec<Problem>> {
                 after: away,
             });
         } else if i > 0 && row.get::<bool, _>(3) {
+            // Objects that no cleanup explained yet have their own message.
+            let (missing, known): (i64, bool) = (row.get(7), row.get(8));
+            if missing > 0 {
+                out.push(Problem {
+                    key: format!("incomplete:{id}"),
+                    text: format!(
+                        "The copy at the storage {id} is not complete: {missing} missing object{} that \
+                         no storage has. Everything else is copied.",
+                        if missing == 1 { "" } else { "s" }
+                    ),
+                    after: away * 6.0,
+                });
+            } else if !known {
+                out.push(Problem {
+                    key: format!("behind:{id}"),
+                    text: format!("New files are not copied to the storage {id}."),
+                    after: away * 6.0,
+                });
+            }
+        }
+        if !failing && i > 0 && row.get::<bool, _>(9) {
             out.push(Problem {
-                key: format!("behind:{id}"),
-                text: format!("New files are not copied to the storage {id}."),
+                key: format!("extra:{id}"),
+                text: format!("Previews or snapshots are not copied to the storage {id}."),
                 after: away * 6.0,
             });
+        }
+        if let (Some(total), Some(free)) = (row.get(5), row.get(6)) {
+            filling(
+                &mut out,
+                id,
+                &format!("the storage {id}"),
+                total,
+                free,
+                percent,
+            );
         }
         if lost > 0 {
             out.push(Problem {
@@ -268,6 +402,42 @@ async fn problems(state: &AppState) -> Res<Vec<Problem>> {
                 after,
             });
         }
+    }
+    let (backup, unexplained, held) = sqlx::query_as::<_, (Option<Vec<i64>>, i64, i64)>(
+        "SELECT (SELECT ARRAY[total_bytes, free_bytes] FROM backup_state \
+             WHERE total_bytes IS NOT NULL AND free_bytes IS NOT NULL), \
+           (SELECT count(*) FROM unexplained_objects u WHERE NOT EXISTS (SELECT 1 FROM deletion_log d \
+             WHERE d.key = u.key AND d.result IN ('deleted', 'absent'))), \
+           (SELECT count(*) FROM vault_holds)",
+    )
+    .fetch_one(&state.db)
+    .await
+    .map_err(e)?;
+    if let Some([total, free]) = backup.as_deref() {
+        let what = "the database backups";
+        filling(&mut out, "backups", what, *total, *free, percent);
+    }
+    if unexplained > 0 {
+        out.push(Problem {
+            key: "unexplained".into(),
+            text: format!(
+                "{unexplained} stored objects are missing since the database was restored. Files that were \
+                 deleted for good after the backup are among them: a new cleanup clears those. What stays \
+                 after it is lost."
+            ),
+            after: 0.0,
+        });
+    }
+    if held > 0 {
+        out.push(Problem {
+            key: "held".into(),
+            text: format!(
+                "{held} vault{} no change: the history in the storage forks or is not complete. Open the \
+                 drive on an owner device; the log of the service says more.",
+                if held == 1 { " takes" } else { "s take" }
+            ),
+            after: 0.0,
+        });
     }
     for name in state.stalled() {
         out.push(Problem {

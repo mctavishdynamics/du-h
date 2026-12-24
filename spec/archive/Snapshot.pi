@@ -21,8 +21,15 @@ export anchor Snapshot extends ArchiveRecord:
             snapshot alone only when older revisions were pruned.
         - Recovery works when no snapshot exists. v1 keeps the full signed
             history and prunes nothing, so a v1 reader verifies each snapshot
-            against its replay and reports whether it matches; a snapshot never
-            changes what it restores or its outcome.
+            against its replay and reports whether it matches.
+        - A lost revision makes every later one unreachable. For that case the
+            owner can name a snapshot above the verified head as the start of a
+            restore. The reader never chooses one by itself, names those that
+            can be used, checks the authority chain of the snapshot from the
+            trust anchor of the kit, its signer and its image, follows the
+            revisions after it, and always reports an incomplete history.
+        - A snapshot carries its catalog key wrapped for the recovery recipient,
+            so that it opens without the revision that introduced the key.
         - The image holds every node that is not purged, with its parent, name,
             flags, modification time, versions that are not purged, the current
             version, trash state and placement policy, in one canonical

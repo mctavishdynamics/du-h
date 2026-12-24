@@ -154,6 +154,41 @@ docker compose run --rm --no-deps duh-service check-target ID
 Then put its table first in `service.toml`, without `replica = true`, and run
 `docker compose up -d`. A target that you take out keeps its files.
 
+The service does not start with another main storage that was not checked. When the former one
+is destroyed and the server still runs, accept the copy as it is, and check it afterwards:
+
+```sh
+docker compose run --rm --no-deps duh-service accept-new-primary ID
+```
+
+## Pocket ID is lost
+
+A vault belongs to an account: the issuer, which is the address of Pocket ID, and the subject
+of the user there. Without its backup, set Pocket ID up again, create a user, and put the new
+subject into `service.toml` as `owner_subject`. The same helps when the address of Pocket ID
+changes. Then move the vaults. The database and the files stay as they are:
+
+```sh
+docker compose stop duh-service
+docker compose run --rm --no-deps duh-service move-account \
+  --from 'https://<old address>|<old subject>' --to 'https://<new address>|<new subject>'
+docker compose up -d
+```
+
+With a wrong `--from`, the command names the accounts that have vaults.
+
+## The database and its backups are lost
+
+The files and their signed history are in the storage. Start the service once with an empty
+database: its log names each vault that it does not know. Take it in for your account. Your
+devices then work as before:
+
+```sh
+docker compose stop duh-service
+docker compose run --rm --no-deps duh-service adopt-vault VAULT --account SUBJECT
+docker compose up -d
+```
+
 ## Alerts
 
 The service can tell you when a storage target does not answer, stays behind, or holds

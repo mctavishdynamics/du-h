@@ -3,13 +3,51 @@
 //! only purged versions use, signs a plan for every locator of them, and
 //! the service runs it as a dry run first.
 
+use std::sync::Arc;
+
 use drive_archive::catalog::NodeKind;
-use drive_archive::model::{OpKind, Operation};
+use drive_archive::model::{caps, OpKind, Operation};
+use drive_archive::Id;
+use drive_client::view::{times, TRASH_DAYS};
+use drive_client::Session;
 pub use drive_remote::cleanup::unreferenced;
-use drive_remote::cleanup::Trigger;
+use drive_remote::cleanup::{Age, Trigger};
 use serde_json::{json, Value};
 
 use crate::daemon::Daemon;
+
+/// How often an owner device cleans up by itself.
+const CLEANUP_EVERY: u64 = 86400;
+/// The next try after a cleanup that did not come to its end.
+const CLEANUP_RETRY: u64 = 3600;
+/// The trash period and the time between two cleanups, in seconds.
+fn periods() -> (u64, u64) {
+    let given = crate::hook!("DRIVE_TEST_PERIODS").and_then(|v| {
+        let (trash, every) = v.split_once(',')?;
+        Some((trash.parse().ok()?, every.parse().ok()?))
+    });
+    given.unwrap_or((TRASH_DAYS * 86400, CLEANUP_EVERY))
+}
+
+fn age(seen: Option<Vec<(u64, u64)>>) -> Age {
+    Age {
+        period: periods().0,
+        seen,
+    }
+}
+
+/// The bytes of every retained version at and below a node.
+fn bytes_below(s: &Session, id: Id) -> u64 {
+    let mut open = vec![id];
+    let mut sum = 0;
+    while let Some(id) = open.pop() {
+        open.extend(s.catalog.children(id).iter().map(|n| n.id));
+        for v in s.catalog.nodes[&id].versions.iter().filter(|v| !v.purged) {
+            sum += s.version_facts(v).map_or(0, |(_, _, size)| size);
+        }
+    }
+    sum
+}
 
 impl Daemon {
     /// Purges an item of the trash with its history, or one version
@@ -57,19 +95,129 @@ impl Daemon {
         })
     }
 
+    /// What [`Self::gc_plan`] would do now, and changes nothing: what it
+    /// would purge from the trash, and what is ready to be deleted.
+    pub fn gc_preview(&self, expire_trash: bool) -> Result<Value, String> {
+        let trigger = Trigger::Owner { expire_trash };
+        self.reading(|s, remote| {
+            let o = remote
+                .cleanup_outlook_at(s, trigger, &age(None))
+                .map_err(|e| e.message)?;
+            let times = times(s);
+            let list: Vec<Value> = o
+                .expired
+                .iter()
+                .map(|id| {
+                    let n = &s.catalog.nodes[id];
+                    let t = n.trashed.as_ref();
+                    let folder = t
+                        .map(|t| s.catalog.display_path(t.original_parent))
+                        .unwrap_or_default();
+                    json!({
+                        "id": id.hex(), "bytes": bytes_below(s, *id),
+                        "at": t.and_then(|t| times.get(&t.revision)).map(|t| t.0),
+                        "path": format!("{}/{}", folder.trim_end_matches('/'), n.name_text()),
+                        "kind": if n.kind == NodeKind::Folder { "folder" } else { "file" },
+                    })
+                })
+                .collect();
+            // What the storage gives back, also that of the listed items.
+            Ok(
+                json!({ "preview": true, "expiring": list, "objects": o.objects.len(),
+                       "bytes": o.bytes() }),
+            )
+        })
+    }
+
     /// Computes, signs and submits a deletion plan for every object that
     /// only purged versions use; with `expire_trash`, first purges what has
     /// been in trash longer than the trash period. The answer is the dry run.
     pub fn gc_plan(&self, expire_trash: bool) -> Result<Value, String> {
+        self.clean(Trigger::Owner { expire_trash }, &age(None))
+    }
+
+    /// Cleans up once a day, beside the scheduler, which calls it when idle.
+    pub(crate) fn cleanup_due(self: &Arc<Self>) {
+        let due = *self.cleanup_at.lock().expect("cleanup");
+        if drive_client::system_clock() < due || self.last().is_err() {
+            return;
+        }
+        self.beside("cleanup", |me| {
+            let now = drive_client::system_clock();
+            let last = me.note("cleanup")["at"].as_u64().unwrap_or(0);
+            let every = periods().1;
+            // A clock that was set back does not stop the cleanup for long.
+            let next = if last <= now && now < last + every {
+                last + every
+            } else {
+                match me.clean_by_itself(now) {
+                    Ok(None) => now + every,
+                    Ok(Some(mut done)) => {
+                        done["at"] = json!(now);
+                        let _ = me.set_note("cleanup", &done);
+                        now + every
+                    }
+                    Err(e) => {
+                        eprintln!("the daily cleanup did not run: {e}");
+                        now + CLEANUP_RETRY.min(every)
+                    }
+                }
+            };
+            *me.cleanup_at.lock().expect("cleanup") = next;
+        });
+    }
+
+    /// One daily cleanup: nothing on a device that is no owner device, and
+    /// nothing while a plan waits, runs or halts the deletion.
+    fn clean_by_itself(&self, now: u64) -> Result<Option<Value>, String> {
+        let seen = self.reading(|s, remote| {
+            if s.keys.owner.is_none() || !drive_client::view::has_caps(s, caps::MANAGE) {
+                return Ok(None);
+            }
+            let p = remote.plans(s.state.vault()).map_err(|e| e.message)?;
+            let open = p
+                .plans
+                .iter()
+                .any(|p| matches!(p.state.as_str(), "pending" | "executing" | "stale"));
+            let heads = self.note("heads");
+            let mut heads: Vec<(u64, u64)> = serde_json::from_value(heads).unwrap_or_default();
+            let age = age(Some(heads.clone()));
+            let work = !remote
+                .cleanup_outlook_at(s, Trigger::Daily, &age)
+                .map_err(|e| e.message)?
+                .is_empty();
+            heads.push((s.head().0, now));
+            // The newest one from before the trash period is enough.
+            let old = heads.partition_point(|(_, at)| now.saturating_sub(*at) > periods().0);
+            heads.drain(..old.saturating_sub(1));
+            self.set_note("heads", &json!(heads))?;
+            Ok(Some((
+                p.halted.or(open.then(|| "a plan is open".into())),
+                work,
+                age,
+            )))
+        })?;
+        Ok(match seen {
+            None => None,
+            Some((Some(why), true, _)) => Some(json!({ "waits": why })),
+            Some((None, true, age)) => {
+                let r = self.clean(Trigger::Daily, &age)?;
+                Some(json!({ "expiredFromTrash": r["expiredFromTrash"],
+                             "plan": r["plan"]["planId"] }))
+            }
+            Some((_, false, _)) => Some(json!({ "expiredFromTrash": 0, "plan": null })),
+        })
+    }
+
+    fn clean(&self, trigger: Trigger, age: &Age) -> Result<Value, String> {
         self.owner_session(|s, remote| {
-            let (outlook, plans) = remote
-                .clean_up(s, Trigger::Owner { expire_trash })
-                .map_err(|e| e.message)?;
+            let (outlook, plans) = remote.clean_up_at(s, trigger, age).map_err(|e| e.message)?;
             let expired = outlook.expired.len();
             Ok(match plans.first() {
                 None => json!({ "plan": null, "expiredFromTrash": expired,
                                 "message": "no object is unreferenced; nothing to delete" }),
-                Some(info) => json!({ "plan": info, "expiredFromTrash": expired }),
+                Some(info) => json!({ "plan": info, "plans": plans.len(),
+                                      "expiredFromTrash": expired }),
             })
         })
     }
@@ -77,7 +225,8 @@ impl Daemon {
     pub fn gc_list(&self) -> Result<Value, String> {
         self.reading(|s, remote| {
             let p = remote.plans(s.state.vault()).map_err(|e| e.message)?;
-            Ok(json!({ "plans": p.plans, "halted": p.halted }))
+            // `automatic` is the last daily cleanup of this computer.
+            Ok(json!({ "plans": p.plans, "halted": p.halted, "automatic": self.note("cleanup") }))
         })
     }
 

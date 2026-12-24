@@ -74,6 +74,22 @@ pub struct CreateVault {
     pub first_revision: Vec<u8>,
 }
 
+/// Where one storage target is. It never holds a credential.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StorageLocation {
+    /// `local` or `s3`, as the storage roots of a revision name it.
+    pub kind: String,
+    /// The location hint of the archive format, section 12.
+    pub location: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Storage {
+    pub targets: Vec<StorageLocation>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CreatedVault {
@@ -145,23 +161,12 @@ pub struct Records {
     pub manifests: Vec<RecordEntry>,
 }
 
-/// The version that a writer expects a node to have now. The node is an
-/// opaque identifier; the service sees no names.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ExpectedVersion {
-    pub node: String,
-    pub version: Option<String>,
-}
-
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Reserve {
     pub operation_id: String,
     pub predecessor_number: u64,
     pub predecessor_digest: String,
-    #[serde(default)]
-    pub expected_versions: Vec<ExpectedVersion>,
     /// The version identifiers that the change references.
     #[serde(default)]
     pub versions: Vec<String>,
@@ -327,7 +332,7 @@ pub struct Pairings {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DecidePairing {
-    /// approve or reject.
+    /// approve or reject, or withdraw from the device that asked.
     pub decision: String,
     #[serde(default)]
     pub grant_id: Option<String>,
@@ -435,6 +440,22 @@ pub struct TargetCoverage {
     /// The last complete comparison of the target with its digests.
     #[serde(default)]
     pub check: Option<TargetCheck>,
+    /// Objects that this target lacks and no other can give.
+    #[serde(default)]
+    pub missing: u64,
+    /// Why previews or snapshots were not copied to the target.
+    #[serde(default)]
+    pub extra_error: Option<String>,
+    /// The disk or the set capacity of the target, where one is known.
+    #[serde(default)]
+    pub space: Option<Space>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Space {
+    pub total_bytes: u64,
+    pub free_bytes: u64,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -449,6 +470,10 @@ pub struct TargetCheck {
     /// What the check could neither read nor repair.
     #[serde(default)]
     pub unreadable: u64,
+    /// Objects of all vaults that were missing everywhere after the database
+    /// was restored, and that no cleanup plan explained yet.
+    #[serde(default)]
+    pub unexplained: u64,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -460,6 +485,24 @@ pub struct Coverage {
     /// Absent in the answer of an older service.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage: Option<Usage>,
+    /// Absent in the answer of an older service.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub database_backup: Option<DatabaseBackup>,
+}
+
+/// The backup of the database of the service. Losing it never loses files.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DatabaseBackup {
+    /// `good`, `late` when it stood still for a day, `off`, or `unknown`
+    /// when no backup ever said anything here.
+    pub state: String,
+    /// When the backup last said so, in Unix seconds.
+    pub at: Option<u64>,
+    /// When the last restore test ended.
+    pub tested_at: Option<u64>,
+    /// Why that test failed.
+    pub test_problem: Option<String>,
 }
 
 /// The space of a vault. What is free is the quota less both other numbers.

@@ -60,6 +60,7 @@ function flags(args) {
       case "--source": f.sources.push(next()); break;
       case "--branch": f.branch = next(); break;
       case "--revision": f.revision = Number(next()); break;
+      case "--from-snapshot": f.fromSnapshot = Number(next()); break;
       case "--checkpoint": f.checkpoint = next(); break;
       case "--path": f.path = next(); break;
       case "--output": next(); break;
@@ -89,6 +90,7 @@ function runCase(c) {
   if (f.passphrase) req.passphrase = readFileSync(at(f.passphrase), "utf8").split(/\r?\n/)[0];
   if (f.branch) req.branch = f.branch;
   if (f.revision) req.revision = f.revision;
+  if (f.fromSnapshot) req.fromSnapshot = f.fromSnapshot;
   if (f.checkpoint) req.checkpoint = toBase64(readFileSync(at(f.checkpoint)));
   const r = call(req);
 

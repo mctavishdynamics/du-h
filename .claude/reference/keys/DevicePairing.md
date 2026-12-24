@@ -28,6 +28,7 @@ fingerprintCharacters: 20
 - A device gets the owner signing key only by that choice, which is never the default. A request that did not ask for it cannot be approved with it, and the new device uses the key only when it is the owner key of the verified history.
 - The envelope holds the scope access keys of every epoch, because the new device reads the whole retained history.
 - A pairing request expires after its lifetime and is consumed by one approval or one rejection. A second approval of the same request fails.
+- A new device that gives up withdraws its request and forgets its keys. A lost connection does not end the waiting before the request expires.
 - The owner device publishes no grant for a request that already ended. When the request ends after the grant was published and before the service took the approval, the owner device revokes the grant again and says that the request ended.
 - The owner device refuses a request whose keys do not produce the fingerprint that the owner confirmed, and shows a pairing failed message that says the codes did not match.
 - The new device refuses a grant whose device keys differ from its own, whose chain does not reach the trust anchor in its fingerprint, or for whose scope it does not have the keys of the current epoch, and shows that the pairing was not approved by an owner device.

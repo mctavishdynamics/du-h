@@ -20,7 +20,7 @@ independentlyRecoverable:
   clearedBy: A failed or expired access check, a missing object, or a covered revision that falls behind the version.
   shows: Latest covered revision, last access check and last recovery drill.
 verified:
-  setBy: An authorized client read the whole version back from a named replica, authenticated it and matched the whole-file digest that it computed from the source.
+  setBy: An authorized client read the whole version back from a named replica, authenticated it and matched the whole-file digest that it computed from the source. A finished download of the version counts as such a check.
   clearedBy: Loss of that replica's copy or a failed re-check. A check fails only when what the storage holds is missing or does not match; a check that a lost connection, an ended session or a lock cut short changes nothing.
   shows: Verification time and replica.
 backedUp:

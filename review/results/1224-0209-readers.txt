@@ -1,0 +1,19 @@
+fixed F6-05 6c106eb kit unit test the_header_says_where_the_files_are (also with a passphrase, and hostile hints); tests/independence.rs: Rust inspect and a wrong --source print the hints; Go printed the same for both by hand
+fixed F6-06 6c106eb tests/independence.rs: the first kit made through the service holds the local and the S3 target and not the service URL; restored_database.rs: a renewed kit holds the target
+fixed F6-18 05d1a52 9 fixture cases (snapshot-bridges-gap, -without-key, -offered-for-a-gap, 4 refused forgeries, 2 usage) in the Rust, Go and browser readers
+fixed F4-09 c084e6c the fixture tree-root-operations holds a SetPlacement on the root; all readers skip it with the same count
+fixed F6-07 0e38be9 scripts/restore-guide-test.py runs all 9 commands of RESTORE.md against s3s-fs, both readers restore the history fixture; tests/credentials.rs
+fixed F6-04 0e38be9 the zip built by the image stage restores the sample on Alpine without Rust or Go; tests/download.rs; the links in the pages are the work of web
+fixed F6-31 c8f341e fixtures checkpoint-before-revocation, -after-, -above- in the Rust, Go and browser readers
+fixed F4-27 c8f341e the same fixtures: 22 after the removal in every reader
+fixed F6-32 c8f341e fixture checkpoint-in-archive: exit 21 in all three readers
+fixed F6-33 c8f341e fixtures damage-manifest-signature (22) and damage-manifest-frame (20) in all three readers
+fixed F6-34 c8f341e fixture damage-bootstrap-anchor: 22 in all three readers
+fixed F6-42 c8f341e fixtures manifest-other-version and manifest-other-scope: 22 in all three readers
+fixed F4-24 03f9c0c crypto test (2^18 opens, 2^23 and 2^40 say not tried); fixture kit-passphrase-work: 12 in the Rust and Go readers
+fixed F6-38 03f9c0c passphrase_linux_test.go types the passphrase on a pseudo-terminal
+fixed F6-39 03f9c0c fixture kit-passphrase-lines: 0 in the Rust and Go readers
+fixed F6-19 0ccea59 tests/s3.rs: 1,000 records with 20 ms delay under 3 s with the output of a local copy; 2 to 4 segments at a time
+fixed F6-43 6acf4b4 30,000 mutations of 5 seeds without a disagreement; with the F6-01 report removed, 12 of 500 fail
+fixed F6-44 6acf4b4 the_frozen_fixtures_are_unchanged checks 1,292 files and outcomes; the assessment and external review stay open gates
+fixed F6-29 fdb814d tests/scale.rs in memory: 10,000 to 20,000 revisions and folders 2.17 times, 20,000 to 40,000 2.06 times (load 7 to 20)

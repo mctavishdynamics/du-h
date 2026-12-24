@@ -188,7 +188,16 @@ fn operator_loss_drill() {
     fs::write(&big, &v2).unwrap();
     d.restart("after-receipts=2");
     ok(&d, &["unlock", "--passphrase-file", &s(&pass)]);
-    let job = ok(&d, &["upload", &s(&big), "/Projects 2026"])["job"]
+    let job = ok(
+        &d,
+        &[
+            "upload",
+            &s(&big),
+            "/Projects 2026",
+            "--on-collision",
+            "version",
+        ],
+    )["job"]
         .as_i64()
         .unwrap();
     assert_eq!(d.expect_exit(), 87, "the daemon stops after two receipts");

@@ -417,13 +417,9 @@ fn dispatch(web: &mut Option<Web>, req: &Value, clock: Clock) -> Result<Value> {
             let pass = || secret(req, "passphrase");
             let protected = matches!(Kit::parse(text(req, "kit")?)?, KitFile::Protected(_));
             let kit = parse_kit(text(req, "kit")?, pass())?;
-            let locations = req["locations"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|l| l.as_str().map(str::to_string))
-                .collect();
-            let kit = session(web)?.refresh_kit(kit, locations)?;
+            let s = session(web)?;
+            let locations = s.store.locations()?.into_iter().map(|(_, hint)| hint);
+            let kit = s.refresh_kit(kit, locations.collect())?;
             // A protected kit stays protected, with the same passphrase.
             let pass = if protected { pass() } else { None };
             Ok(json!({ "kit": kit.render(pass, work_factor(req)) }))
@@ -668,6 +664,7 @@ fn read(req: &Value) -> Result<Value> {
             // A kit that does not parse or unlock is a wrong key.
             let f = match e.kind {
                 ErrorKind::Access => Finding::InsufficientAccess,
+                ErrorKind::Unsupported => Finding::UnsupportedFormat,
                 _ => Finding::WrongKey,
             };
             return Ok(json!({ "findings": [finding(f, e.message)], "files": [] }));
@@ -696,6 +693,7 @@ fn read(req: &Value) -> Result<Value> {
     let options = Options {
         branch: opt_text(req, "branch").map(str::to_string),
         revision: req["revision"].as_u64(),
+        from_snapshot: req["fromSnapshot"].as_u64(),
         checkpoint: checkpoint.as_deref(),
     };
     let r = match recover::open(kit, sources, &options) {

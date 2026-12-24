@@ -1,0 +1,26 @@
+fixed F9-36 0e7ddde cargo tree -i quick-xml shows 0.42.0; replication.rs passes against the S3 test server
+fixed F3-13 0e7ddde storage unit test a_page_costs_no_more_requests_than_it_needs
+fixed F3-14 0e7ddde storage unit tests the_provider_says_whether_a_range_is_wrong and a_wrong_range_is_told_from_an_outage_by_the_status
+fixed F3-25 0e7ddde storage unit test the_folder_above_each_new_folder_is_synced
+fixed F9-04 21e2555 restored_database.rs a_vault_without_a_database_is_adopted_for_its_owner
+fixed F9-05 21e2555 sign_in.rs an_operator_moves_the_vaults_to_a_new_account; guide in deploy/shared/README.md
+fixed F3-10 21e2555 service_care.rs a_lost_object_does_not_keep_later_files_from_the_copy
+fixed F10-08 21e2555 restored_database.rs a_fork_in_storage_stops_only_its_vault_until_the_owner_chose (open fork, second vault, continuation, and a backup from before the resolved fork)
+fixed F3-22 21e2555 service_care.rs another_main_storage_needs_a_check_or_a_clear_word
+fixed F3-17 21e2555 restored_database.rs what_was_purged_after_the_backup_is_not_called_lost
+fixed F3-19 21e2555 service_care.rs transfers_stay_within_their_memory (20 segments of 16 MiB, budget 64 MiB, peak below 250 MiB; and a budget below one segment)
+fixed F2-22 21e2555 service_care.rs a_read_asks_the_storage_once_and_falls_back_to_a_copy (counting proxy before S3)
+fixed F9-11 21e2555 the same test: 50 calls of /healthz as a stranger, no request to the storage and no names
+fixed F3-15 21e2555 service_care.rs a_preview_that_is_not_copied_is_told
+fixed F2-25 21e2555 service_care.rs a_failed_job_runs_again_when_it_is_asked_for_later
+fixed F2-27 21e2555 service_care.rs a_read_asks_the_storage_once_and_falls_back_to_a_copy (preview from the copy, 503 with all storages away)
+fixed F2-09 21e2555 service_care.rs previews_are_stored_once_and_count_in_the_quota
+fixed F2-29 21e2555 the same test: eight parallel sends and a repeat leave one object
+fixed F2-15 21e2555 unit test vaults::tests::unknown_vaults_leave_nothing
+fixed F2-30 21e2555 service_care.rs a_cancel_waits_for_the_write_and_nothing_is_left_of_it (segments; the manifest takes the same path and has no test of its own)
+fixed F2-33 21e2555 service_care.rs what_ended_is_forgotten_and_what_a_crash_left_is_removed
+fixed F2-34 21e2555 service_care.rs an_older_client_that_names_expected_versions_still_reserves
+fixed F3-23 21e2555 service_care.rs what_ended_is_forgotten_and_what_a_crash_left_is_removed
+fixed F3-26 21e2555 maintenance.rs a_long_plan_lets_changes_through (a change passes between batches; a revision cannot name a marked object, so the plan does not turn stale from it)
+wrong F2-08 - start_upload already locks the row of the vault before it sums; new test uploads_that_start_at_once_share_the_quota in 21e2555 shows one of ten accepted
+wrong F3-24 - delete_given_up already keeps an object until every target answered; new test leftovers_at_a_storage_that_is_away_are_removed_later in 21e2555

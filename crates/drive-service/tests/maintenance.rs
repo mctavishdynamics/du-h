@@ -417,15 +417,22 @@ fn a_plan_also_covers_a_target_that_was_added_after_it() {
 
 /// The used bytes that the service answers, checked against the receipts.
 fn used(w: &World, dev: &drive_remote::RemoteStore, vault: Id) -> wire::Usage {
-    let usage = dev.usage(vault).unwrap();
-    assert_eq!(dev.coverage(vault).unwrap().usage, Some(usage));
-    assert_eq!(
-        query(
-            w,
-            "SELECT coalesce(sum(length), 0) FROM receipts WHERE deleted_at IS NULL"
-        ),
-        usage.used_bytes.to_string()
-    );
+    let read = || {
+        let usage = dev.usage(vault).unwrap();
+        let shown = dev.coverage(vault).unwrap().usage;
+        let sum = "SELECT coalesce(sum(length), 0) FROM receipts WHERE deleted_at IS NULL";
+        (
+            usage,
+            shown == Some(usage) && query(w, sum) == usage.used_bytes.to_string(),
+        )
+    };
+    // A cleanup between the three answers makes them differ once.
+    let (usage, same) = read();
+    if same {
+        return usage;
+    }
+    let (usage, same) = read();
+    assert!(same, "{usage:?}");
     usage
 }
 
@@ -650,4 +657,41 @@ fn a_dry_run_of_thousands_of_objects_is_quick() {
     let refused = through.submit_plan(other, &bytes, &sig).unwrap_err();
     assert!(refused.message.contains("operationConflict"), "{refused:?}");
     assert!(took < Duration::from_secs(2), "{took:?}");
+}
+
+/// A plan of many objects lets changes through between its batches, looks at
+/// them, and never deletes what it does not own.
+#[test]
+fn a_long_plan_lets_changes_through() {
+    let Some(mut w) = World::configured("", LIMITS) else {
+        skip("DRIVE_TEST_DATABASE_URL is not set");
+        return;
+    };
+    let (mut s, _kit, vault) = new_vault(&w);
+    s.segment_bytes = 1000;
+    s.window_bytes = 1000;
+    add_file(&mut s, "long.bin", &sample(130_000, "long"));
+    s.segment_bytes = 1 << 20;
+    s.window_bytes = 1 << 16;
+    w.service.restart("between-batches");
+    let dev = device_store(&w, &s);
+    let old = purge_version(&mut s, "/long.bin", 0);
+    let plan = submit(&dev, &s, &["local-1"]);
+    let all = object_files(&w.target, vault).len();
+    assert!(all > 100, "{all} objects");
+    let deadline = Instant::now() + Duration::from_secs(40);
+    while object_files(&w.target, vault).len() == all {
+        assert!(Instant::now() < deadline, "the plan never began");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    add_file(&mut s, "between.txt", b"between");
+    // What the plan has marked cannot come back.
+    let (n, head) = s.head();
+    let refused = dev.reserve(vault, n, head, &[old.version_id]);
+    assert!(refused.is_err(), "a deleted version was reserved");
+    let (info, _) = plan_state(&dev, vault, &plan.plan_id);
+    assert_eq!(info.state, "executing", "the change came through between");
+    let done = wait_state(&dev, vault, &plan.plan_id, "done");
+    assert_eq!(done.deleted as usize, all);
+    assert_eq!(object_files(&w.target, vault).len(), 1);
 }
