@@ -22,8 +22,14 @@ export anchor CatalogMutation:
             version this writer started from, both are kept. The later version
             becomes a sibling named with the base name, a space, the words
             conflict from, the device label and the date in brackets, before the
-            extension, and the client shows a conflict marker. No version is
+            extension, as in report (conflict from laptop 2026-12-24).txt. A
+            number follows when that name is taken. The client shows a conflict
+            marker beside it until somebody renames or deletes it. No version is
             overwritten silently.
+        - An upload starts from the head that its device knew when the person
+            gave it the file, and keeps that head until it ends, also over a
+            restart. When the person decides again where it goes, it starts from
+            the head of that moment.
         - A move that would make a folder its own descendant is refused.
         - A move into another scope checks the capabilities of the writer in
             both scopes before the source is retired.

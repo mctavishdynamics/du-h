@@ -356,6 +356,7 @@ impl Daemon {
                         revision: 0,
                         folder: Some(folder.hex()),
                         collision,
+                        started: Some(s.head().0),
                     };
                     (Journal::seal(&key, &meta), fingerprint.size)
                 })

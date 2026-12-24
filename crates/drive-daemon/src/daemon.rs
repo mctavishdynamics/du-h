@@ -741,6 +741,7 @@ impl Daemon {
                 name,
                 fingerprint,
                 revision: 0,
+                started: folder.as_ref().map(|f| f.1.head().0),
                 folder: folder.map(|f| f.0.hex()),
                 collision: rule.queued(),
             },
@@ -897,6 +898,8 @@ impl Daemon {
                 meta.folder = Some(s.resolve(to).map_err(|e| e.message)?.hex());
                 meta.dest = to.into();
             }
+            // The person decided on what the folder holds now.
+            meta.started = Some(s.head().0);
             destination(&s, &meta).map_err(|e| match e {
                 Stop::Blocked(why) | Stop::Failed(why) | Stop::Network(why) => why,
                 Stop::SignedOut | Stop::Interrupted => crate::held::LOCKED.into(),
@@ -2616,12 +2619,17 @@ impl Daemon {
         let mut attempt = 0;
         loop {
             let (parent, existing) = destination(s, meta)?;
+            let beside = existing.zip(meta.started).and_then(|(id, started)| {
+                let have = drive_client::view::siblings(s, parent);
+                s.conflict_name(id, started, &have.into_iter().map(|x| x.0).collect())
+            });
             let mut op = match existing {
-                Some(id) => Operation::new(OpKind::AddVersion, id),
-                None => {
+                Some(id) if beside.is_none() => Operation::new(OpKind::AddVersion, id),
+                _ => {
                     let mut op = Operation::new(OpKind::CreateFile, Id::random());
                     op.parent_id = Some(parent);
-                    op.name = Some(meta.name.as_bytes().to_vec());
+                    let name = beside.unwrap_or_else(|| meta.name.clone());
+                    op.name = Some(name.into_bytes());
                     op.mtime_ns = Some(meta.fingerprint.mtime_ns);
                     op
                 }
@@ -3157,6 +3165,7 @@ fn new_download(s: &Session, key: &Identity, f: &PlannedFile) -> Result<NewDownl
         revision: f.version.revision,
         folder: None,
         collision: Collision::default(),
+        started: None,
     };
     Ok(NewDownload {
         meta: Journal::seal(key, &meta),

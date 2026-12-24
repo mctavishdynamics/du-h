@@ -19,6 +19,7 @@ use drive_archive::model::{
     SidecarContent,
 };
 use drive_archive::{names, ArchiveError, Digest, Id};
+use drive_client::conflict::is_conflict;
 use drive_client::media::{outdated, proxy_for, recipe, recipe_for, ProxyIndex};
 use drive_client::pairing::{complete_pairing, fingerprint, PairingKeys, PAIRABLE};
 use drive_client::state::{DeviceState, RecoveryStatus};
@@ -115,6 +116,10 @@ struct Upload {
     name: String,
     size: u64,
     mtime_ns: i64,
+    /// The head that this page knew when the upload began. A version that
+    /// another device made after it is a conflict. Uploads that an earlier
+    /// page saved may not have it, and go on top.
+    started: Option<u64>,
     segment_bytes: u64,
     /// The sealed attempt of each segment, and whether it has a receipt.
     segments: Vec<Option<(SegmentRef, SegmentSecret, Id, bool)>>,
@@ -160,7 +165,7 @@ impl Upload {
             "operation": self.operation.hex(), "session": self.session.hex(),
             "version": self.version.hex(), "key": self.key.secret().expose_secret(),
             "folder": self.folder.hex(), "name": self.name, "size": self.size,
-            "mtimeNs": self.mtime_ns.to_string(), "segmentBytes": self.segment_bytes,
+            "started": self.started, "mtimeNs": self.mtime_ns.to_string(), "segmentBytes": self.segment_bytes,
             "segments": self.segments.iter().map(|s| s.as_ref().filter(|s| s.3).map(|(r, p, a, _)| json!([
                 r.object_id.hex(), r.ciphertext_length, r.ciphertext_digest.hex(),
                 p.plaintext_length, p.plaintext_digest.hex(), a.hex(),
@@ -203,6 +208,7 @@ impl Upload {
             folder: id(&v["folder"])?,
             name: v["name"].as_str().ok_or_else(bad)?.into(),
             size: v["size"].as_u64().ok_or_else(bad)?,
+            started: v["started"].as_u64(),
             mtime_ns: v["mtimeNs"]
                 .as_str()
                 .and_then(|t| t.parse().ok())
@@ -477,6 +483,7 @@ pub fn dispatch(
                 .map(|i| segment_object_bound((size - i * seg).min(seg)))
                 .collect();
             let operation = Id::random();
+            let started = Some(s.head().0);
             let info = svc.remote.start_upload(vault, operation, &bounds)?;
             let id = operation.hex();
             svc.uploads.insert(
@@ -489,6 +496,7 @@ pub fn dispatch(
                     folder,
                     name: name.into(),
                     size,
+                    started,
                     mtime_ns: (req["mtimeMs"].as_f64().unwrap_or(0.0) * 1e6) as i64,
                     segment_bytes: seg,
                     segments: (0..count).map(|_| None).collect(),
@@ -947,6 +955,7 @@ struct Ready {
     name: String,
     mtime_ns: i64,
     policy: String,
+    started: Option<u64>,
     node: Id,
 }
 
@@ -1009,6 +1018,7 @@ fn ready(svc: &mut Service, s: &Session, at: usize, req: &Value) -> Result<Ready
         name: u.name.clone(),
         mtime_ns: u.mtime_ns,
         policy,
+        started: u.started,
         node: Id::random(),
     };
     let session = u.session;
@@ -1023,23 +1033,28 @@ type Siblings = Vec<(String, Vec<u8>, Id, NodeKind)>;
 
 /// The operation that puts an upload into its folder, where `have` is what
 /// the folder holds and what the same revision adds.
-fn place(u: &Ready, have: &mut Siblings) -> Result<Operation> {
+fn place(s: &Session, u: &Ready, have: &mut Siblings) -> Result<Operation> {
     let key = names::collision_key(&u.name);
     let same = have.iter().find(|x| x.1 == u.name.as_bytes());
     let alike = same.or_else(|| have.iter().find(|x| x.0 == key));
     let mut name = u.name.clone();
+    let keys = || have.iter().map(|x| x.0.clone()).collect();
     match (alike, u.policy.as_str()) {
         (None, _) => {}
         (Some((_, _, id, NodeKind::File)), "newVersion") => {
-            let mut op = Operation::new(OpKind::AddVersion, *id);
-            op.version_id = Some(u.staged.version_id);
-            op.manifest_digest = Some(u.staged.manifest_digest);
-            return Ok(op);
+            let beside = u.started.and_then(|n| s.conflict_name(*id, n, &keys()));
+            let Some(beside) = beside else {
+                let mut op = Operation::new(OpKind::AddVersion, *id);
+                op.version_id = Some(u.staged.version_id);
+                op.manifest_digest = Some(u.staged.manifest_digest);
+                return Ok(op);
+            };
+            name = beside;
         }
         // Names that differ in bytes stay exact.
         (Some(_), "keepBoth") if same.is_none() => {}
         (Some(_), "keepBoth") => {
-            name = numbered(&name, &have.iter().map(|x| x.0.clone()).collect());
+            name = numbered(&name, &keys());
         }
         (Some((_, n, _, _)), _) => {
             return Err(ArchiveError::invalid(format!(
@@ -1107,7 +1122,7 @@ fn finish(svc: &mut Service, s: &mut Session, list: &[Value]) -> Result<Vec<Resu
                 let have = inside
                     .entry(u.folder)
                     .or_insert_with(|| siblings(s, u.folder));
-                place(u, have)
+                place(s, u, have)
             })
             .collect()
     };
@@ -1118,7 +1133,11 @@ fn finish(svc: &mut Service, s: &mut Session, list: &[Value]) -> Result<Vec<Resu
         for (u, op) in std::mem::take(&mut group).into_iter().zip(planned) {
             match op {
                 Ok(_) => left.push(u),
-                Err(e) => answers[u.at] = Some(Err(e)),
+                Err(e) => {
+                    // The person decides on what the folder holds now.
+                    svc.upload(&list[u.at])?.started = Some(s.head().0);
+                    answers[u.at] = Some(Err(e));
+                }
             }
         }
         group = left;
@@ -1188,6 +1207,10 @@ fn finish(svc: &mut Service, s: &mut Session, list: &[Value]) -> Result<Vec<Resu
         answers[u.at] = Some(Ok(json!({
             "revision": revision, "version": u.staged.version_id.hex(),
             "id": node.map(|n| n.0.hex()),
+            // The name, when it went beside the file of another device.
+            "conflict": node
+                .map(|n| String::from_utf8_lossy(&n.1))
+                .filter(|n| *n != u.name && is_conflict(n)),
             "media": node.and_then(|n| recipe_for(&n.1, "")).map(|r| r.id),
         })));
     }

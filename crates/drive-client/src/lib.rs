@@ -7,6 +7,7 @@
 
 pub mod access;
 pub mod cache;
+pub mod conflict;
 pub mod epochs;
 pub mod media;
 pub mod pairing;

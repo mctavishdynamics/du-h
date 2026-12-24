@@ -924,6 +924,7 @@ pub fn entry(n: &Node, similar: bool) -> Value {
         "revision": v.map(|v| v.revision).unwrap_or(n.created_revision),
         "versions": n.versions.iter().filter(|v| !v.purged).count(),
         "similar": similar,
+        "conflict": crate::conflict::is_conflict(&n.name_text()),
         "media": v.and_then(|_| recipe_for(&n.name, "")).map(|r| r.id),
     })
 }
