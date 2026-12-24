@@ -124,8 +124,62 @@ pub struct Meta {
     pub collision: Collision,
 }
 
+/// Stand for the names of a job in a reason: the paths and names themselves
+/// are never in the journal in the clear.
+const SOURCE: &str = "\u{1}s\u{1}";
+const DEST: &str = "\u{1}d\u{1}";
+const NAME: &str = "\u{1}n\u{1}";
+
+impl Meta {
+    /// A reason as the journal keeps it. What stands before the first colon
+    /// says the kind of the problem and holds no name.
+    pub fn veil(&self, why: &str) -> String {
+        let kind = kind(why);
+        let mut rest = why.strip_prefix(kind).unwrap_or(why).to_string();
+        for (name, mark) in [
+            (&self.source, SOURCE),
+            (&self.dest, DEST),
+            (&self.name, NAME),
+        ] {
+            // A mark is one character between two others, so that no short
+            // name is found in one.
+            if !name.is_empty() && !matches!(name.as_str(), "/" | "s" | "d" | "n" | "\u{1}") {
+                rest = rest.replace(name.as_str(), mark);
+            }
+        }
+        format!("{kind}{rest}")
+    }
+
+    pub fn unveil(&self, why: &str) -> String {
+        why.replace(SOURCE, &self.source)
+            .replace(DEST, &self.dest)
+            .replace(NAME, &self.name)
+    }
+}
+
+/// The part of a reason that says its kind, or nothing when it begins with
+/// a path.
+pub fn kind(why: &str) -> &str {
+    let kind = why.split(": ").next().unwrap_or_default();
+    if kind.contains('/') {
+        ""
+    } else {
+        kind
+    }
+}
+
+/// A veiled reason for somebody who may not see the names: its kind.
+pub fn kind_of(why: &str) -> &str {
+    match (why.contains('\u{1}'), kind(why)) {
+        (false, _) => why,
+        // It begins with a name.
+        (true, kind) if kind.contains('\u{1}') => "",
+        (true, kind) => kind,
+    }
+}
+
 /// The identity of a source file as Linux gives it.
-#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq, Hash)]
 pub struct Fingerprint {
     pub dev: u64,
     pub ino: u64,
@@ -253,6 +307,11 @@ fn digest(b: Option<Vec<u8>>) -> Option<Digest> {
 type Sql<T> = Result<T, String>;
 
 fn sql(e: rusqlite::Error) -> String {
+    if e.sqlite_error_code() == Some(rusqlite::ErrorCode::DiskFull) {
+        return "full disk: there is no space left for the list of transfers of the drive; \
+                free some and try again"
+            .into();
+    }
     format!("journal: {e}")
 }
 
@@ -320,6 +379,19 @@ impl Journal {
             }
         }
         conn.execute_batch(ENDED).map_err(sql)?;
+        // Before, a reason could hold a path or a name in the clear.
+        conn.execute_batch(
+            "PRAGMA secure_delete = ON;
+             UPDATE jobs SET reason = substr(reason, 1, instr(reason, ': ') - 1)
+                 WHERE NOT EXISTS (SELECT 1 FROM notes WHERE name = 'veiled')
+                 AND (reason LIKE 'missing destination: %' OR reason LIKE 'name collision: %'
+                     OR reason LIKE 'full disk: %' OR reason LIKE 'denied permission: %');
+             UPDATE jobs SET reason = 'missing destination'
+                 WHERE NOT EXISTS (SELECT 1 FROM notes WHERE name = 'veiled')
+                 AND reason LIKE '/%';
+             INSERT OR IGNORE INTO notes (name, value) VALUES ('veiled', 'true');",
+        )
+        .map_err(sql)?;
         let checks = {
             let mut st = conn
                 .prepare("SELECT version_id, at, problem FROM checks")
@@ -1016,6 +1088,75 @@ mod tests {
         assert_eq!(j.forget(Forget::One(3)).unwrap(), 1);
         let meta = r#"{"source":"/a","dest":"/","name":"a","fingerprint":{"dev":1,"ino":1,"size":1,"mtime_ns":1,"ctime_ns":1}}"#;
         assert_eq!(serde_json::from_str::<Meta>(meta).unwrap().folder, None);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_reason_holds_no_name() {
+        let meta: Meta = serde_json::from_value(serde_json::json!({
+            "source": "/home/me/tax/secret.pdf", "dest": "/Tax papers", "name": "secret.pdf",
+            "fingerprint": Fingerprint::default()}))
+        .unwrap();
+        for (why, kind) in [
+            (
+                "missing destination: /Tax papers is gone",
+                "missing destination",
+            ),
+            (
+                "denied permission: /home/me/tax/secret.pdf: no",
+                "denied permission",
+            ),
+            ("name collision: secret.pdf is a folder", "name collision"),
+            ("/Tax papers is odd", ""),
+            ("a segment has no receipt", "a segment has no receipt"),
+        ] {
+            let kept = meta.veil(why);
+            assert!(!kept.contains("Tax") && !kept.contains("secret"), "{kept}");
+            assert_eq!((meta.unveil(&kept).as_str(), kind_of(&kept)), (why, kind));
+        }
+
+        // The rows of an earlier version lose their names, once.
+        let dir = std::env::temp_dir().join(format!("drive-journal-{}", Id::random()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("journal.sqlite");
+        drop(Journal::open(&file).unwrap());
+        let old = Connection::open(&file).unwrap();
+        old.execute_batch(
+            "DELETE FROM notes WHERE name = 'veiled';
+             INSERT INTO jobs (operation_id, direction, state, reason, meta, size, created_at,
+                updated_at) VALUES
+                (randomblob(16), 'upload', 'blocked', 'missing destination: /Tax is gone', x'',
+                    1, 1, 1),
+                (randomblob(16), 'upload', 'blocked', '/Tax is not a folder', x'', 1, 1, 1),
+                (randomblob(16), 'upload', 'paused', 'paused by the user', x'', 1, 1, 1);",
+        )
+        .unwrap();
+        drop(old);
+        let mut j = Journal::open(&file).unwrap();
+        let reasons = |j: &Journal| -> Vec<String> {
+            j.jobs(10, None)
+                .unwrap()
+                .into_iter()
+                .map(|j| j.reason)
+                .collect()
+        };
+        let clean = [
+            "missing destination",
+            "missing destination",
+            "paused by the user",
+        ];
+        assert_eq!(reasons(&j), clean);
+        assert!(j
+            .transition(3, &["paused"], "blocked", "full disk: \u{1}d\u{1}")
+            .unwrap());
+        drop(j);
+        let j = Journal::open(&file).unwrap();
+        assert_eq!(reasons(&j)[2], "full disk: \u{1}d\u{1}");
+        drop(j);
+        for name in ["journal.sqlite", "journal.sqlite-wal"] {
+            let raw = std::fs::read(dir.join(name)).unwrap_or_default();
+            assert!(!raw.windows(4).any(|w| w == b"/Tax"), "{name}");
+        }
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

@@ -83,6 +83,14 @@ impl Daemon {
             };
             let mut op = Operation::new(OpKind::Purge, id);
             if let Some(rev) = version {
+                // Without a current version a file is in the vault but no
+                // download holds it, and nobody would notice.
+                if node.current_version().is_some_and(|v| v.revision == rev) {
+                    return Err(format!(
+                        "revision {rev} is the current version of {path}. Make another one the \
+                         current one first, or delete the file"
+                    ));
+                }
                 let v = s.catalog.nodes[&id]
                     .versions
                     .iter()
@@ -91,7 +99,10 @@ impl Daemon {
                 op.version_id = Some(v.version_id);
             }
             s.commit(vec![op], &[]).map_err(|e| e.message)?;
-            Ok(json!({ "revision": s.head().0, "path": path, "kind": kind, "was": place }))
+            Ok(
+                json!({ "revision": s.head().0, "path": path, "kind": kind, "was": place,
+                       "version": version }),
+            )
         })
     }
 

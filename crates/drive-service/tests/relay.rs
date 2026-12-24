@@ -544,7 +544,11 @@ fn a_change_of_thousands_of_files_is_quick() {
     dev.publish(vault, &reservation, &bytes).unwrap();
     let took = reserved + start.elapsed();
     eprintln!("5000 files: {took:?}");
+<<<<<<< HEAD
     // Far below what a query for each file takes, also on a busy computer.
+=======
+    // Half a second alone; the machine of the tests has other work too.
+>>>>>>> milestone-4-web
     assert!(took < Duration::from_secs(2), "{took:?}");
 }
 

@@ -132,7 +132,7 @@ impl Daemon {
     fn what(&self, job: i64) -> String {
         let named = self.find_job(job).and_then(|j| {
             let meta = self.meta(&j).map_err(|_| crate::held::LOCKED)?;
-            Ok(format!("{}: {}", meta.name, j.reason))
+            Ok(format!("{}: {}", meta.name, meta.unveil(&j.reason)))
         });
         named.unwrap_or_else(|_| OPEN.into())
     }

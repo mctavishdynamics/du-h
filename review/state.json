@@ -67,7 +67,9 @@
   "area": "daemon"
  },
  "F1-14": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "command_line::a_folder_that_is_uploaded_again_sends_only_what_changed: 20 files, one changed and one touched, --changed gives one new version, 19 unchanged and only the segments of one file at the service; a repeat during the upload queues nothing. The desktop leaves out equal files by itself already (CollisionDialog)",
+  "commit": "de6883c",
   "area": "daemon"
  },
  "F1-15": {
@@ -110,7 +112,9 @@
   "area": "daemon"
  },
  "F1-23": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "media::a_raw_file_shows_the_picture_that_the_camera_put_inside (DNG turned by its orientation, CR3, a NEF without a picture) and the unit tests of raw.rs with a hostile file; a bounded scan in safe Rust finds the JPEG, only that JPEG goes to FFmpeg in the sandbox",
+  "commit": "b30a0ec",
   "area": "daemon"
  },
  "F1-24": {
@@ -386,7 +390,9 @@
   "area": "service"
  },
  "F2-26": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "service_care::a_job_that_ends_its_worker_is_given_up",
+  "commit": "df1c7b2",
   "area": "daemon"
  },
  "F2-27": {
@@ -396,7 +402,9 @@
   "area": "service"
  },
  "F2-28": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "service_care::many_previews_of_one_version_make_a_bounded_answer",
+  "commit": "df1c7b2",
   "area": "daemon"
  },
  "F2-29": {
@@ -963,7 +971,9 @@
   "area": "daemon"
  },
  "F5-34": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "command_line::passphrases_are_typed_and_never_shown: create-vault asks for a kit passphrase, says what the kit opens and names drive test-kit, which then needs the passphrase",
+  "commit": "de6883c",
   "area": "daemon"
  },
  "F5-35": {

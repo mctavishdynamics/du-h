@@ -24,14 +24,14 @@ submitResult:
   returns: Published, or stale when the lease, the recipe, the source version or the device grant no longer allows it.
 failJob:
   needs: Job, lease epoch and an encrypted reason.
-  returns: Released for another device or marked failed after its attempts.
+  returns: Released for another device or marked failed after its attempts. A lease that ran out counts as an attempt, so that a job that ends its worker is not offered for ever.
 publishSidecars:
   needs: Sidecars that the uploading client made itself, signed by a device that holds derive, each bound to a stored version.
   returns: The sidecars stored in the derivative area of their version. A repeat stores nothing more.
   errors: quotaExceeded.
 getSidecars:
   needs: A source version.
-  returns: Its sidecars whose signer still holds derive. A revoked worker's sidecars are never served. They come from any target that has them.
+  returns: Its sidecars whose signer still holds derive. A revoked worker's sidecars are never served. They come from any target that has them. The newest of each output role comes first, and one answer holds at most 64 MiB; what does not fit is left out.
   errors: targetUnavailable when a target failed and no other had the bytes, so that a preview is never called missing by mistake.
 ```
 
