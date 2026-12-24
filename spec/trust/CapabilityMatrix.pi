@@ -71,9 +71,8 @@ export anchor CapabilityMatrix:
             metadata list. No name, path, plaintext digest, key, preview or
             search text.
         change:
-            Quotas, accounts and storage targets. It can
-            suppress, delay or roll back, which clients detect as far as the
-            history rules allow.
+            Quotas, accounts and storage targets. It can suppress, delay or roll
+            back, which clients detect as far as the history rules allow.
         grant:
             Accounts and service sessions only. A session never unlocks a vault
             and an operator approval never enrols a device.

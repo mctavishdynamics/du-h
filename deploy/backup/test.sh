@@ -2,13 +2,14 @@
 # Backs up and restores a throwaway database with the real Compose file:
 # everything, a point in time, and from the remote copy after the server is
 # lost, also when a new server ran first. It takes about five minutes and
-# touches only the project drive-backup-test. Needs Docker.
+# touches only the project drive-backup-test, or the one that BACKUP_TEST names.
+# Needs Docker.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 tmp="$(mktemp -d)"
-export DRIVE_HOST=test.invalid COMPOSE_PROJECT_NAME=drive-backup-test
+image="${BACKUP_TEST:-drive-backup-test}"
+export DRIVE_HOST=test.invalid COMPOSE_PROJECT_NAME="$image"
 export COMPOSE_FILE="$PWD/compose.yaml:$tmp/test.yaml"
-image=drive-backup-test
 printf 'first password' >"$tmp/password"
 chmod 644 "$tmp/password"
 docker build -q --network host -t $image -f backup/Containerfile backup >/dev/null
@@ -61,8 +62,8 @@ up() { c up -d --no-build database backup 2>/dev/null; until_ok "the database" '
 logs() { c logs --no-log-prefix backup; }
 
 # The remote folder of the test belongs to the user of the container.
-docker volume create --label com.docker.compose.project=drive-backup-test --label com.docker.compose.volume=remote drive-backup-test_remote >/dev/null
-docker run --rm -u 0 --entrypoint chown -v drive-backup-test_remote:/remote $image postgres /remote
+docker volume create --label com.docker.compose.project=$image --label com.docker.compose.volume=remote ${image}_remote >/dev/null
+docker run --rm -u 0 --entrypoint chown -v ${image}_remote:/remote $image postgres /remote
 c up -d --no-build database backup 2>/dev/null
 until_ok "the first base backup" 'c exec -T backup test -f /backups/last-round 2>/dev/null'
 until_ok "health" 'c exec -T backup backup.sh healthy'
@@ -154,7 +155,7 @@ until_ok "the end of its restore test" '[ "$(c exec -T backup sh -c "ls /remote/
 is "the log of every kept backup stays" "$(c exec -T backup bash -c 'cd /backups; for b in $(ls base | head -n -1); do f="${b#*_}"; [ -e "wal/${f%%.*}.zst.age" ] || echo "$f"; done')" ""
 is "old base backups go, here and there" "$(c exec -T backup sh -c 'ls /backups/base | wc -l; ls /remote/base | wc -l' | xargs)" "3 3"
 # A second place that takes nothing: the test fails and says why.
-own() { docker run --rm -u 0 --entrypoint chown -v drive-backup-test_remote:/remote $image "$@"; }
+own() { docker run --rm -u 0 --entrypoint chown -v ${image}_remote:/remote $image "$@"; }
 own root /remote /remote/base /remote/wal
 c exec -T backup rm /backups/last-base
 until_ok "a failed test" '[ "$(tested)" = "the backup cannot be copied to its second place" ]'
@@ -184,7 +185,7 @@ echo "ok   backups that are off say so"
 # The server is lost: only the remote copy is left.
 lose() {
   c down -t 5 2>/dev/null
-  for v in database backups backup-log before-restore; do docker volume rm -f "drive-backup-test_$v" >/dev/null; done
+  for v in database backups backup-log before-restore; do docker volume rm -f "${image}_$v" >/dev/null; done
 }
 lose
 or_say restore <"$tmp/key" >/dev/null
@@ -194,10 +195,10 @@ until_ok "backups after it" 'c exec -T backup sh -c "ls /remote/base | grep -q _
 
 # The new server ran first: its empty database makes backups of its own, whose
 # log files have the names of the lost ones.
-remote_files() { docker run --rm --entrypoint sh -v drive-backup-test_remote:/remote:ro $image -c 'cd /remote && find . -type f -exec sha256sum {} + | sort'; }
+remote_files() { docker run --rm --entrypoint sh -v ${image}_remote:/remote:ro $image -c 'cd /remote && find . -type f -exec sha256sum {} + | sort'; }
 for mark in with without; do
   lose
-  [ $mark = with ] || docker run --rm --entrypoint rm -v drive-backup-test_remote:/remote $image /remote/cluster
+  [ $mark = with ] || docker run --rm --entrypoint rm -v ${image}_remote:/remote $image /remote/cluster
   want="$(remote_files)"
   up
   until_ok "the refusal" 'logs | grep -q "NOTHING IS COPIED"'
@@ -212,7 +213,7 @@ for mark in with without; do
 done
 
 # Only the database was lost: the backups beside it are not written over.
-c down -t 5 2>/dev/null; docker volume rm drive-backup-test_database >/dev/null
+c down -t 5 2>/dev/null; docker volume rm ${image}_database >/dev/null
 digests() { inside 'find /backups/base /backups/wal -type f -exec sha256sum {} + | sort | sha256sum'; }
 want="$(digests)"
 up; until_ok "the refusal" 'logs | grep -q "NO BACKUPS: this server holds the backups of another"'

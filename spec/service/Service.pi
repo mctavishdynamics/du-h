@@ -30,8 +30,7 @@ export anchor Service:
     responsibilities:
         - @{Publication} and its export jobs.
         - Relay of ciphertext and receipts through @{StorageAdapter}.
-        - @{Replication} and execution of @{GarbageCollection}
-            plans.
+        - @{Replication} and execution of @{GarbageCollection} plans.
         - Background work in the same process at first.
     operations:
         - @{Installation}, @{Observability} and @{DatabaseOperations}.

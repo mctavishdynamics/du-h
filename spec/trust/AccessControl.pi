@@ -10,10 +10,10 @@ export anchor AccessControl:
     accounts:
         - Sign-in goes through an OpenID Connect identity provider that the
             deployment configures. v1 has no built-in password accounts.
-        - A self-hosted deployment has one owner account and no administrator role.
-            Who runs the server works on the server itself. Where
-            the configuration names no owner, the first account that creates a
-            vault is the owner, and no other account can create one.
+        - A self-hosted deployment has one owner account and no administrator
+            role. Who runs the server works on the server itself. Where the
+            configuration names no owner, the first account that creates a vault
+            is the owner, and no other account can create one.
         - In the managed-hosting phase, accounts gain a full lifecycle:
             invitation, suspension, closure and data export, and an
             administrator role opens the @{OwnerConsole}.
@@ -47,7 +47,9 @@ export anchor AccessControl:
             its grant as well.
         - The local interface of the desktop daemon is authenticated; no other
             user's process can use it.
-        - An account reset, an identity-provider change or an action
-            of the operator never yields keys, grants or device enrolment.
+        - An account reset, an identity-provider change or an action of the
+            operator never yields keys, grants or device enrolment.
     level: The session lifetimes are author defaults.
-    phases: The account lifecycle and the administrator role belong to {Phases.managedHosting}.
+    phases:
+        The account lifecycle and the administrator role belong to
+        {Phases.managedHosting}.
