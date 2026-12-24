@@ -103,6 +103,9 @@ function runCase(c) {
       (!f["current-only"] || v.current) &&
       (f.version === undefined || v.revision === f.version),
   );
+  // An entry of the trash needs the option for the trash.
+  if (c.command === "restore" && f.path && !f["include-trash"] && selected.length && selected.every((v) => v.trashed))
+    codes.push(EXIT.usage);
   // The commands refuse a version that the file does not have, or no file.
   if (f.version !== undefined && (!f.path || !selected.length)) codes.push(EXIT.usage);
   if (reads) for (const v of selected) if (v.error) codes.push(EXIT[v.error.finding]);
