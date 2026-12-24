@@ -3,10 +3,12 @@
 
 import { createSignal, For, Match, onCleanup, Show, Switch, type JSX, type ParentProps } from "solid-js";
 import { device } from "../core/device";
-import { core, enter, forgetDevice, keepDevice, keepMark, phase, problem, proceed, say, signIn, start, unlock, vaults, config } from "./store";
+import { core, enter, enterForNow, forgetDevice, keepDevice, keepMark, parting, phase, problem, proceed, say, signIn, start, unlock, vaults, config } from "./store";
+import { Decide } from "./Decide";
 import { KitFile } from "./Kit";
+import { KitOnly, ReaderOffer } from "./KitOnly";
 import { Icon, Secret } from "./parts";
-import { plain, save } from "./format";
+import { plain, save, when } from "./format";
 
 /** The product and the server, on every page before the vault opens. */
 function Brand() {
@@ -28,7 +30,7 @@ function guess() {
   return os ? `${app} on ${os}` : app;
 }
 
-function Card(p: ParentProps<{ title: string; step?: number; of?: number }>) {
+export function Card(p: ParentProps<{ title: string; step?: number; of?: number }>) {
   return (
     <main class="gate">
       <Brand />
@@ -45,7 +47,7 @@ function Card(p: ParentProps<{ title: string; step?: number; of?: number }>) {
   );
 }
 
-function Failure(p: { text: string }) {
+export function Failure(p: { text: string }) {
   return (
     <Show when={p.text}>
       <p class="error" role="alert">
@@ -99,7 +101,18 @@ const SEES = [
   ["Can do", "Withhold or delete data. It cannot read it or change it unnoticed, and a second copy on other storage protects you from loss."],
 ];
 
-type Step = "choose" | "sees" | "pass" | "kit" | "test" | "join" | "joinpass";
+/** What the page before this one left to say. */
+const Parting = () => <Show when={parting()}><p role="status">{parting()}</p></Show>;
+
+/** How a browser joins a vault. */
+type How = "keep" | "own" | "now";
+const HOWS: [How, string, string][] = [
+  ["keep", "Keep it in this browser", "A passphrase protects its keys here."],
+  ["own", "Keep it, and let it own the vault too", "It can then also add and remove devices. Only for a device of your own."],
+  ["now", "Only until I close this tab", "For a computer that is not yours. This browser keeps nothing."],
+];
+
+type Step = "choose" | "sees" | "pass" | "kit" | "test" | "how" | "join" | "joinpass" | "kitonly";
 
 export function Setup(p: { at?: Step }) {
   const [step, setStep] = createSignal<Step>(p.at ?? "choose");
@@ -107,6 +120,7 @@ export function Setup(p: { at?: Step }) {
   const [label, setLabel] = createSignal(guess());
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal("");
+  const [how, setHow] = createSignal<How>("keep");
   const [saved, setSaved] = createSignal("");
   const [kitPass, setKitPass] = createSignal("");
   const [protect, setProtect] = createSignal(false);
@@ -139,7 +153,7 @@ export function Setup(p: { at?: Step }) {
 
   const join = () =>
     run(async () => {
-      const p = await core.call("pair", { label: label() });
+      const p = await core.call("pair", { label: how() === "now" ? `${label().trim()} (temporary)` : label().trim(), owner: how() === "own" });
       setPairing(p);
       setStep("join");
       clearInterval(poll);
@@ -148,7 +162,7 @@ export function Setup(p: { at?: Step }) {
           const r = await core.call("pairStatus");
           if (r.state === "pending") return;
           clearInterval(poll);
-          if (r.state === "paired") setStep("joinpass");
+          if (r.state === "paired") await (how() === "now" ? enterForNow() : setStep("joinpass"));
           else {
             setPairing(null);
             setError(r.state === "rejected" ? "The owner device rejected this browser." : "The request expired.");
@@ -165,6 +179,7 @@ export function Setup(p: { at?: Step }) {
     <Switch>
       <Match when={step() === "choose"}>
         <Card title="Set up this browser">
+          <Parting />
           <p class="dim">
             {vaults()
               ? "Your account has a vault already. Join it to see your files here."
@@ -179,9 +194,32 @@ export function Setup(p: { at?: Step }) {
             <button class="btn" classList={{ primary: vaults() === 0}} disabled={busy() || !label().trim()} onClick={() => setStep("sees")}>
               Create a new vault
             </button>
-            <button class="btn" classList={{ primary: vaults() > 0 }} disabled={busy() || !label().trim()} onClick={() => void join()}>
+            <button class="btn" classList={{ primary: vaults() > 0 }} disabled={busy() || !label().trim()} onClick={() => setStep("how")}>
               Join an existing vault
             </button>
+          </div>
+          <div><button class="btn quiet low" onClick={() => setStep("kitonly")}>I have only my recovery kit</button></div>
+        </Card>
+      </Match>
+      <Match when={step() === "kitonly"}>
+        <KitOnly onBack={() => setStep("choose")} />
+      </Match>
+      <Match when={step() === "how"}>
+        <Card title="Join your vault">
+          <div class="ways" role="radiogroup" aria-label="How this browser joins">
+            <For each={HOWS}>
+              {([id, name, text]) => (
+                <label class="check">
+                  <input type="radio" name="how" checked={how() === id} onChange={() => setHow(id)} />
+                  <span>{name}<br /><span class="dim">{text}</span></span>
+                </label>
+              )}
+            </For>
+          </div>
+          <Failure text={error()} />
+          <div class="actions">
+            <button class="btn primary" disabled={busy()} onClick={() => void join()}>{busy() ? "Asking…" : "Show the code"}</button>
+            <button class="btn" onClick={() => (setError(""), setStep("choose"))}>Back</button>
           </div>
         </Card>
       </Match>
@@ -242,7 +280,7 @@ export function Setup(p: { at?: Step }) {
             <input type="checkbox" checked={protect()} onChange={(e) => setProtect(e.currentTarget.checked)} />
             <span>
               Protect the kit with a passphrase of its own. A forgotten kit passphrase makes the kit useless, so keep it
-              apart from the kit.
+              apart from the kit. Where the files are stored stays readable without it.
             </span>
           </label>
           <Show when={protect()}>
@@ -251,6 +289,7 @@ export function Setup(p: { at?: Step }) {
           <Failure text={error()} />
           <Show when={saved()}>
             <p role="status">The kit is in the downloads of this browser, as <span class="mono file-name">{saved()}</span>. Move it to a safe place, then go on.</p>
+            <ReaderOffer />
           </Show>
           <div class="actions">
             <button
@@ -308,9 +347,7 @@ export function Setup(p: { at?: Step }) {
         <Card title="Join your vault">
           <Show
             when={pairing()}
-            fallback={
-<Failure text={error()} />
-            }
+            fallback={<Failure text={error()} />}
           >
             <p>On a device that owns the vault, open Devices and enter this code there.</p>
             <div class="code" aria-label="Pairing code">
@@ -319,14 +356,20 @@ export function Setup(p: { at?: Step }) {
             <p class="dim">
               The code proves that the service did not put another key in between, so copy it only from this screen.
             </p>
-            <p class="waiting-for" role="status">Waiting for the owner device…</p>
+            <Show when={how() === "own"}>
+              <p class="dim">Choose there to make it an owner device. Without that choice it joins as a device that owns nothing.</p>
+            </Show>
+            <Show when={how() === "now"}>
+              <p class="dim">When the tab closes, this browser has kept nothing. Remove it in Devices afterwards.</p>
+            </Show>
+            <p class="waiting-for" role="status">Waiting for the owner device. The request ends {when(pairing()!.expiresAt * 1000)}.</p>
             <Failure text={error()} />
           </Show>
           <div class="actions">
             <Show when={pairing()} fallback={<button class="btn primary" onClick={() => void join()}>Ask again</button>}>
               <button class="btn primary" onClick={() => void copyCode()}>{copied() ? "Copied" : "Copy the code"}</button>
             </Show>
-            <button class="btn" onClick={() => (clearInterval(poll), setPairing(null), setStep("choose"))}>Cancel</button>
+            <button class="btn" onClick={() => (clearInterval(poll), setPairing(null), setError(""), setStep("how"))}>Cancel</button>
           </div>
         </Card>
       </Match>
@@ -351,12 +394,14 @@ export function Unlock() {
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal("");
   const [forget, setForget] = createSignal(false);
+  const [kitOnly, setKitOnly] = createSignal(false);
   const [label, setLabel] = createSignal("");
   const [typed, setTyped] = createSignal("");
   void device.get().then((d) => setLabel(d?.label ?? ""));
   return (
+    <Show when={!kitOnly()} fallback={<KitOnly onBack={() => setKitOnly(false)} />}>
     <Card title="Unlock">
-      <Show when={problem()}><p class="dim" role="status">{problem()}</p></Show>
+      <Parting />
       <form
         class="section"
         onSubmit={async (e) => {
@@ -387,9 +432,10 @@ export function Unlock() {
       </form>
       <Show when={forget()}>
         <p>
-          Remove this device from the browser and pair it again from an owner device. If this browser is your only
-          device, keep it: without another device or the recovery kit, the files are lost.
+          Nobody can replace it. With another device, remove this one from the browser and join again. Without one, the
+          recovery kit restores your files. Without both, keep this browser: the files are lost if you do not remember.
         </p>
+        <div><button class="btn" onClick={() => setKitOnly(true)}>I have only my recovery kit</button></div>
         <label class="field">
           <span>Type <b>{label()}</b> to remove it</span>
           <input class="input" autocomplete="off" spellcheck={false} value={typed()} onInput={(e) => setTyped(e.currentTarget.value)} />
@@ -400,6 +446,7 @@ export function Unlock() {
         </div>
       </Show>
     </Card>
+    </Show>
   );
 }
 
@@ -433,6 +480,7 @@ export function Launch() {
             Signing in at {config ? new URL(config.issuer).host : "your identity provider"} identifies your account. It
             does not unlock your files.
           </p>
+          <Parting />
           <Failure text={problem()} />
           <div class="actions"><button class="btn primary" onClick={() => void signIn()}>Sign in</button></div>
         </Card>
@@ -451,6 +499,9 @@ export function Launch() {
       </Match>
       <Match when={phase() === "unlock"}>
         <Unlock />
+      </Match>
+      <Match when={phase() === "decision"}>
+        <Decide />
       </Match>
     </Switch>
   );

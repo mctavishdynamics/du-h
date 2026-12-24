@@ -670,6 +670,8 @@ fn a_second_owner_page_takes_over_and_replaces_the_recovery_key() {
     let shown = d.call(json!({"op": "folder", "id": root}));
     assert_eq!(names(&shown), ["a.txt"]);
     assert_eq!(d.call(json!({"op": "history"}))["kind"], "none");
+    // The saved kit is tested again later, as any other.
+    d.call(json!({"op": "verifyKit", "kit": kit}));
     let saved = match Kit::parse(kit.as_str().unwrap()).unwrap() {
         KitFile::Open(k) => k,
         KitFile::Protected(_) => panic!("protected"),

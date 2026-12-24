@@ -6,12 +6,19 @@ mod common;
 
 use std::path::Path;
 use std::process::Command;
+use std::time::Duration;
 
 use common::*;
 
 /// Runs a script. With `relayed`, the browser reaches the service through a
 /// relay in the script, which can hold, slow down and refuse requests.
 fn run(script: &str, relayed: bool) {
+    run_with(script, relayed, "", |_| {});
+}
+
+/// Runs a script on a service with these limits. While it waits for the file
+/// `asked` in its folder to go, `help` does what a page cannot do.
+fn run_with(script: &str, relayed: bool, limits: &str, mut help: impl FnMut(&mut World)) {
     let app = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../web/app");
     let dist = app.join("dist");
     if !dist.join("index.html").exists() || !app.join("node_modules/puppeteer-core").exists() {
@@ -28,27 +35,33 @@ fn run(script: &str, relayed: bool) {
         "{url}".into()
     };
     let web = format!(
-        "pairing_seconds = 120\n\n[web]\nroot = \"{}\"\npublic_url = \"{page}\"\nclient_id = \"drive-web\"\nclient_secret = \"web secret\"\n",
+        "pairing_seconds = 120\n{limits}\n[web]\nroot = \"{}\"\npublic_url = \"{page}\"\nclient_id = \"drive-web\"\nclient_secret = \"web secret\"\n",
         dist.canonicalize().unwrap().display()
     );
-    let Some(w) = World::configured("", &format!("\n{web}")) else {
+    let Some(mut w) = World::configured("", &format!("\n{web}")) else {
         skip("DRIVE_TEST_DATABASE_URL is not set");
         return;
     };
-    let out = Command::new("node")
+    let mut child = Command::new("node")
         .arg(app.join("test").join(script))
         .arg(page.replace("{url}", &w.service.url))
         .arg(w.dir.path())
         .env("SERVICE", &w.service.url)
         .env("TARGET", &w.target)
-        .output()
+        .spawn()
         .unwrap();
-    println!(
-        "{}{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    );
-    assert!(out.status.success(), "{script} failed, see above");
+    let asked = w.dir.path().join("asked");
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        if asked.exists() {
+            help(&mut w);
+            std::fs::remove_file(&asked).unwrap();
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    assert!(status.success(), "{script} failed, see above");
     assert!(
         !contains(&every_stored_byte(&w.target), b"WEB-PLAINTEXT"),
         "the storage holds plaintext"
@@ -103,4 +116,56 @@ fn a_folder_downloads_as_one_checked_archive() {
 #[test]
 fn an_open_vault_outlives_its_session_and_locks_when_left() {
     run("session.mjs", true);
+}
+
+#[test]
+fn a_kit_is_replaced_and_what_does_not_fit_is_said_before() {
+    run_with("kit.mjs", true, "quota_bytes = 8000000\n", |_| {});
+}
+
+#[test]
+fn a_second_owner_and_a_browser_that_keeps_nothing() {
+    run("owners.mjs", true);
+}
+
+/// The newest revision is lost, in the database and in the storage, as after
+/// a restore from an old backup.
+#[test]
+fn a_lost_end_of_the_history_is_decided_by_its_owner() {
+    run_with("history.mjs", false, "", |w| {
+        w.service.stop();
+        w._rt.block_on(async {
+            let pool = sqlx::PgPool::connect(&w.db).await.unwrap();
+            sqlx::query("DELETE FROM reservations")
+                .execute(&pool)
+                .await
+                .unwrap();
+            let key: String = sqlx::query_scalar(
+                "DELETE FROM revisions WHERE number = (SELECT max(number) FROM revisions) \
+                 RETURNING record_key",
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            std::fs::remove_file(w.target.join(key)).unwrap();
+        });
+        w.service.restart("");
+        w.service.wait_ready();
+    });
+}
+
+/// The queue of uploads, the service worker and the words, without a browser.
+#[test]
+fn the_parts_of_the_web_app_that_need_no_browser() {
+    let app = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../web/app");
+    let Ok(out) = Command::new("node")
+        .args(["--test", "test/unit/"])
+        .current_dir(app)
+        .output()
+    else {
+        skip("Node is missing");
+        return;
+    };
+    println!("{}", String::from_utf8_lossy(&out.stdout));
+    assert!(out.status.success(), "the unit tests failed, see above");
 }

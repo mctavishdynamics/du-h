@@ -165,8 +165,18 @@ export function Loaded(p: ParentProps<{ of: Resource<unknown>; retry: () => void
   );
 }
 
+/** One setting: what it is, and the button that changes it. */
+export function Setting(p: ParentProps<{ title: JSX.Element; text: string }>) {
+  return (
+    <li class="line">
+      <span class="grow"><span class="lead">{p.title}</span><br /><span class="small dim">{p.text}</span></span>
+      {p.children}
+    </li>
+  );
+}
+
 /** The one fact that a surface about safety opens with. */
-export function Standing(p: ParentProps<{ flag: Flag["id"]; mark: Mark; title: string; actions?: JSX.Element }>) {
+export function Standing(p: ParentProps<{ flag: Flag["id"]; mark: Mark; title: JSX.Element; actions?: JSX.Element }>) {
   return (
     <div class="standing" data-mark={p.mark}>
       <span class="strip full"><svg viewBox="0 0 12 12" class={`c-${p.flag}`} aria-hidden="true"><path class={`ev ${p.mark}`} d={SHAPES[p.flag]} /></svg></span>

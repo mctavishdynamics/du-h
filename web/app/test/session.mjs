@@ -60,6 +60,7 @@ await steps("session", {}, async (p) => {
     await signIn(second.p);
     await field(second.p, "Name of this device", "Second");
     await press(second.p, "Join an existing vault");
+    await press(second.p, "Show the code");
     await second.p.waitForSelector(".code");
     const from = Date.now();
     await p.waitForFunction(() => document.body.innerText.includes("A new device asks") && document.querySelector('.nav[aria-label="Devices, 1 waiting"]'), { timeout: 35_000 });

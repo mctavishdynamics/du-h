@@ -36,7 +36,9 @@ try {
   const suggested = (x) => x.$eval(".btn.primary", (e) => e.textContent.trim());
   if ((await suggested(p)) !== "Create a new vault") throw new Error("the wrong choice is suggested");
   await press(p, "Join an existing vault");
+  await press(p, "Show the code");
   await see(p, "This account has no vault yet; create one first");
+  await press(p, "Back");
   await press(p, "Create a new vault");
   await see(p, "What this server sees");
   await shot(p, "02-operator");
@@ -234,6 +236,8 @@ try {
   await signIn(q);
   await field(q, "Name of this device", "Second browser");
   await press(q, "Join an existing vault");
+  await shot(q, "12-join-how");
+  await press(q, "Show the code");
   const code = await (await q.waitForSelector(".code")).evaluate((e) => e.textContent.trim());
   await q.evaluate(async () => void (await document.fonts.ready));
   await shot(q, "13-join");
@@ -269,10 +273,14 @@ try {
   // The new passphrase is typed twice.
   await go(p, "Settings");
   await press(p, "Change the passphrase");
-  await field(p, "New unlock passphrase", "another good passphrase");
-  await field(p, "Repeat the new passphrase", "another good passphrasf");
+  await field(p, "Present passphrase", "not the present one");
+  await field(p, "New passphrase", "another good passphrase");
+  await field(p, "Repeat it", "another good passphrasf");
   await press(p, "Change it");
   await see(p, "The two entries differ.");
+  await field(p, "Repeat it", "another good passphrase");
+  await press(p, "Change it");
+  await see(p, "This is not the present passphrase.");
   await shot(p, "22-passphrase");
   await press(p, "Cancel");
   // The owner names the vault; the second browser reads the name.
@@ -288,7 +296,7 @@ try {
   await button(p, "Change the passphrase");
   const [, renewIn] = await p.$$('input[type="file"]');
   await renewIn.uploadFile(join(downloads, kit));
-  await see(p, "The new kit was saved");
+  await see(p, "The new file was saved");
   const renewed = await until("the renewed kit", () => readdirSync(downloads).find((f) => f.endsWith("-renewed.txt")));
   const [testIn] = await p.$$('input[type="file"]');
   await testIn.uploadFile(join(downloads, renewed));
@@ -330,6 +338,7 @@ try {
   if ((await suggested(m)) !== "Join an existing vault") throw new Error("the wrong choice is suggested");
   await field(m, "Name of this device", "Phone");
   await press(m, "Join an existing vault");
+  await press(m, "Show the code");
   const phoneCode = await (await m.waitForSelector(".code")).evaluate((e) => e.textContent.trim());
   await go(p, "Devices");
   await press(p, "Enter its code");
