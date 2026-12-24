@@ -1,0 +1,42 @@
+from ../archive/MediaSidecar import MediaSidecar
+from ../archive/VersionManifest import VersionManifest
+from ./MediaDefaults import MediaDefaults
+
+export anchor DerivativeRecipes:
+    description:
+        The fixed set of recipes that every client makes derivatives from, with
+        the identifier, version and output roles of each.
+    imagePreviews:
+        identifier: `image-previews`
+        version: 2
+        roles: [`placeholder`, `thumbnail`, `preview`]
+    videoPoster:
+        identifier: `video-poster`
+        version: 1
+        roles: [`placeholder`, `thumbnail`, `poster`]
+    pdfPreviews:
+        identifier: `pdf-previews`
+        version: 1
+        roles: [`placeholder`, `thumbnail`, `preview`]
+    videoProxy:
+        identifier: `video-proxy`
+        version: 1
+        roles: [`proxy`, `proxy-piece`]
+    rules:
+        - Every derivative is a @{MediaSidecar} that names the identifier and
+            version of one of these recipes and one of its roles.
+        - The placeholder, thumbnail, preview and poster roles are pictures
+            whose longer edge is the size of the role, and a picture smaller
+            than its role size is never enlarged. The placeholder role has
+            {MediaDefaults.placeholderPixels} pixels, the thumbnail role
+            {MediaDefaults.thumbnailPixels}, and the preview and poster roles
+            {MediaDefaults.previewPixels}.
+        - The file name decides the recipe, and the content type hint in
+            @{VersionManifest} where the name says nothing. A picture, also one
+            of a phone or the RAW file of a camera, gets the image previews
+            recipe, a PDF gets the PDF previews recipe, and a video gets the
+            video poster recipe, and the video proxy recipe for a proxy. Any
+            other file gets no derivative, and its original stays downloadable.
+        - A derivative of the first version of the image previews recipe still
+            shows until a newer one exists. A result of any other older version
+            does not.

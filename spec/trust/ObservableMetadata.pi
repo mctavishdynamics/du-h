@@ -17,14 +17,24 @@ export anchor ObservableMetadata:
             Account identifier, identity-provider subject and contact address,
             for sign-in, quotas and notices.
         devices:
-            Device identifier, public keys, last-seen time and network address,
-            for authentication and pairing. The device label is encrypted.
+            Device identifier, public keys, platform, the capabilities that a
+            pairing request asks for, last-seen time and network address, for
+            authentication and pairing. The device label is encrypted.
         opaqueIdentifiers:
             Vault, node, version, scope, object, session, operation and job
             identifiers, for coordination, receipts and preconditions.
         grantMembership:
-            Which device holds a grant on which opaque scope, its epoch and its
-            expiry, for authorization.
+            Which device holds a grant on which opaque scope, its capabilities,
+            its epoch and its expiry, for authorization.
+        keyEnvelopes:
+            Opaque envelopes with the scope access keys for each grant, with the
+            grant identifier and the access epoch, for delivery to its device.
+            The service cannot open one. Their number shows how often the access
+            epoch rotated.
+        bootstrap:
+            The bootstrap record of each vault, with the public trust anchor and
+            the public key of the recovery recipient, for creation, pairing and
+            copies to every root.
         sizesAndCounts:
             Ciphertext lengths, segment counts, object counts and encrypted page
             sizes, for quotas, receipts and placement. They reveal approximate
@@ -36,8 +46,7 @@ export anchor ObservableMetadata:
             Revision numbers, predecessor digests, signer device identifiers and
             commit times, for publication.
         storageLocators:
-            Target, object key and provider version of each object, for reads
-            and replication.
+            Target and object key of each object, for reads and replication.
         activity:
             Times, network addresses and request patterns, for operation and
             abuse control.
@@ -45,9 +54,18 @@ export anchor ObservableMetadata:
             Job identifier, scope, lease holder, state and the sizes of outputs.
             The kind of job and its recipe are encrypted, but the existence of a
             playback proxy reveals that a version is a video.
+        derivatives:
+            The output role of each published derivative, its source version,
+            its signer device and its size, for delivery of the one that a
+            client asks for. The role reveals whether a file is a picture or a
+            video.
         coverage:
             Which revisions each replica and each recovery root covers, for
             evidence and lag.
+        deletionPlans:
+            The object keys that a signed deletion plan names, its revision and
+            the short reason text that the owner device wrote in it, for
+            execution and its report.
     visibleToStorage:
         objects:
             Opaque random object keys, ciphertext lengths, write and read times,
@@ -62,4 +80,5 @@ export anchor ObservableMetadata:
     residualLeakage:
         Sizes, object counts, timing, network addresses, opaque group
         relationships between scopes and devices, and access patterns stay
-        observable. The product does not conceal them.
+        observable. A derivative reveals the kind of its file. The product does
+        not conceal them.

@@ -1,4 +1,5 @@
 from ../conventions/Conventions import Phases
+from ../protocol/CatalogProtocol import CatalogProtocol
 
 export anchor DeploymentProfiles:
     description:
@@ -9,11 +10,27 @@ export anchor DeploymentProfiles:
         - The owner gives the desktop daemon a read path that does not go
             through the service, such as read-only S3 credentials or a mounted
             copy of a store. The daemon keeps it in the local keystore and never
-            sends it to the service.
+            sends it to the service. It refuses a read path that does not open.
         - Every 7 days, and on request, the daemon lists the recovery root
             through that path, reads the latest exported revision and a sample
             of objects, and verifies them. The result and time feed the
             independently recoverable flag.
+        - The check verifies the history of the root from the trust anchor and
+            requires its head to be the revision that this device verified. A
+            fork, another revision at that number, or an object that does not
+            authenticate fails the check.
+        - The covered revision is the highest revision up to which the root
+            holds the manifest and every object of each version that the device
+            retains. A manifest or an object that the root lacks does not fail
+            the check by itself; it puts the covered revision before the version
+            that lacks it. A check that covers no revision fails.
+        - After a passed check, the daemon confirms the covered revision, its
+            digest and the count of objects that it sampled to the service for
+            the storage target that the root copies, as the `confirmCoverage`
+            operation of @{CatalogProtocol} describes. The target is the one
+            that the owner named for the read path, or the one whose location is
+            the location of the root.
+        - The daemon keeps the last check of each read path.
         - A check older than 14 days, or a failed one, clears that flag.
     profiles:
         selfHostedOwnerS3:
