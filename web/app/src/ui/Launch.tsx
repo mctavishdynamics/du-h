@@ -1,7 +1,7 @@
 // First launch and unlock: sign in, what the operator sees, create or
 // join, the recovery kit with its test, and the unlock passphrase.
 
-import { createSignal, For, Match, onCleanup, Show, Switch, type JSX, type ParentProps } from "solid-js";
+import { createSignal, For, Match, onCleanup, onMount, Show, Switch, type JSX, type ParentProps } from "solid-js";
 import { device } from "../core/device";
 import { change, core, enter, enterForNow, forgetDevice, hold, holdHere, keepDevice, keepMark, made, parting, phase, problem, proceed, say, signIn, start, storing, unlock, untilStored, vaults, config } from "./store";
 import { Decide } from "./Decide";
@@ -30,7 +30,16 @@ function guess() {
   return os ? `${app} on ${os}` : app;
 }
 
+/** Whether a page of this kind was there already. */
+let follows = false;
 export function Card(p: ParentProps<{ title: string; step?: number; of?: number }>) {
+  let title!: HTMLHeadingElement;
+  // The button that led here is gone, and the keyboard would start anywhere.
+  // A reader of the screen hears the new title.
+  onMount(() => {
+    if (follows) requestAnimationFrame(() => document.activeElement === document.body && title.focus());
+    follows = true;
+  });
   return (
     <main class="gate">
       <Brand />
@@ -40,7 +49,7 @@ export function Card(p: ParentProps<{ title: string; step?: number; of?: number 
             <For each={Array.from({ length: p.of! })}>{(_, i) => <i classList={{ on: i() < p.step! }} />}</For>
           </div>
         </Show>
-        <h1>{p.title}</h1>
+        <h1 ref={title} tabIndex={-1}>{p.title}</h1>
         {p.children}
       </div>
     </main>
@@ -136,6 +145,7 @@ export function Setup(p: { at?: Step }) {
   onCleanup(() => clearInterval(poll));
 
   const run = async (work: () => Promise<void>) => {
+    const from = document.activeElement as HTMLElement | null;
     setBusy(true);
     setError("");
     try {
@@ -144,6 +154,8 @@ export function Setup(p: { at?: Step }) {
       setError(plain(e));
     }
     setBusy(false);
+    // A button that was off for a moment lost the keyboard.
+    if (document.activeElement === document.body && from?.isConnected) from.focus();
   };
 
   const [copied, setCopied] = createSignal(false);

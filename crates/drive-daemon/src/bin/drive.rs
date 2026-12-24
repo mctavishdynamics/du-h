@@ -340,6 +340,9 @@ enum Command {
         #[arg(long)]
         yes: bool,
     },
+    /// Show how much space is used and free, whether every storage has the
+    /// newest revision, and the state of the database backup.
+    Storage,
     /// On an owner device: deletion plans for the objects that only purged
     /// versions use. Every plan runs as a dry run first and executes only
     /// after the deletion grace.
@@ -881,6 +884,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             Ok(ExitCode::SUCCESS)
         }
         Command::Status => tell(json!({"op": "status"})),
+        Command::Storage => tell(json!({"op": "coverage"})),
         Command::CreateVault {
             service,
             token_file,

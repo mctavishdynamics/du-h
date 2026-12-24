@@ -7,6 +7,7 @@ import { createMemo, createSignal, createUniqueId, For, onMount, Show, type JSX,
 import { Portal } from "solid-js/web";
 import type { Entry } from "../core/types";
 import { checked, coverage, previewed } from "./store";
+import { isPdf, isText } from "./Read";
 import { plain, when } from "./format";
 
 /** Follows a media query. */
@@ -358,7 +359,9 @@ export function evidence(e: Entry): Flag[] {
         ? "An encrypted preview exists. It says nothing about integrity."
         : e.media
           ? "No preview yet. The file itself is not affected."
-          : "This kind of file has no preview.",
+          : isPdf(e.name) || isText(e.name)
+            ? "This kind of file has no stored preview. The browser opens the file itself."
+            : "This kind of file has no preview.",
     },
   ];
 }

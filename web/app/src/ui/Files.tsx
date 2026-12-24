@@ -854,6 +854,14 @@ export function Files(p: { onMenu: () => void; recent?: boolean }) {
                     aria-multiselectable="true"
                     aria-label={p.recent && !query().trim() ? "Recent files" : found() ? "Search results" : "Files"}
                     aria-activedescendant={`row-${focus()}`}
+                    onContextMenu={(x) => {
+                      // The menu key and Shift+F10 name the list, not the row.
+                      const at = x.target === list && x.button !== 2 && document.getElementById(`row-${focus()}`);
+                      if (!at) return;
+                      const { left, bottom } = at.getBoundingClientRect();
+                      common(entries()[focus()], focus()).onContextMenu(new MouseEvent("contextmenu", { clientX: left + 40, clientY: bottom }));
+                      x.preventDefault();
+                    }}
                   >
                     <For each={ids()}>
                       {(id) => {

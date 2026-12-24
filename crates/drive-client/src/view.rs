@@ -226,7 +226,11 @@ impl Views {
                     "size": sizes.get(&n.id).copied().unwrap_or(0),
                 }));
                 }
-                out.sort_by_key(|v| std::cmp::Reverse(v["at"].as_u64()));
+                // What went there together stands by name.
+                out.sort_by_cached_key(|v| {
+                    let name = v["name"].as_str().unwrap_or_default().to_lowercase();
+                    (std::cmp::Reverse(v["at"].as_u64()), name)
+                });
                 json!({ "items": out, "size": all })
             }
             "search" => {

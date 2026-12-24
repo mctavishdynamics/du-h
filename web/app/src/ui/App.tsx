@@ -257,7 +257,16 @@ for (const t of ["dragover", "drop"] as const) addEventListener(t, refuseDrops);
 
 function Frame() {
   const [open, setOpen] = createSignal(false);
-  const key = (e: KeyboardEvent) => e.key === "Escape" && setOpen(false);
+  const key = (e: KeyboardEvent) => {
+    if (e.key === "Escape") setOpen(false);
+    // Undo while its message shows; in a field the browser has its own.
+    if (e.key.toLowerCase() !== "z" || !(e.ctrlKey || e.metaKey) || e.shiftKey || (e.target as Element).closest?.("input, textarea, [role=dialog]")) return;
+    const last = messages().filter((m) => m.undo).at(-1);
+    if (!last) return;
+    e.preventDefault();
+    unsay(last.id);
+    last.undo!();
+  };
   addEventListener("keydown", key);
   onCleanup(() => removeEventListener("keydown", key));
   return (

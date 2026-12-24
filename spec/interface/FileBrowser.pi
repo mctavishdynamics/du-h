@@ -56,7 +56,9 @@ export anchor FileBrowser extends Surface:
         - An action reaches only selected items that are in view. Another query
             or folder clears the selection.
         - A moved item goes back with Undo in the message when all came from one
-            folder.
+            folder. Ctrl+Z does the same while the message shows.
+        - The menu key and Shift+F10 open the menu of the row that the keyboard
+            is on.
         - The folders of a drop are made in one signed revision.
         - A file on its way shows in its folder from the start, dimmed, with its
             state or reason and how much has arrived. It cannot be selected.
