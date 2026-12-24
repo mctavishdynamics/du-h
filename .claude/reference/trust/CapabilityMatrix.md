@@ -69,7 +69,7 @@ delete: Nothing.
 
 ```
 read: Ciphertext, opaque identifiers and the fields of the observable metadata list. No name, path, plaintext digest, key, preview or search text.
-change: Quotas, accounts, storage targets and placement policy. It can suppress, delay or roll back, which clients detect as far as the history rules allow.
+change: Quotas, accounts and storage targets. It can suppress, delay or roll back, which clients detect as far as the history rules allow.
 grant: Accounts and service sessions only. A session never unlocks a vault and an operator approval never enrols a device.
 recover: Operational restore of the database. Never content decryption.
 maintain: Ciphertext copying, checksum comparison, capacity and transfer coordination.

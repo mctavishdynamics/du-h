@@ -202,7 +202,9 @@
   "area": "web"
  },
  "F1-38": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "tests/guide.rs runs the drill commands as written against a vault, checks that every drive command of the guide exists, and opens Help in Firefox before the sign-in and in an open vault, light and dark, with axe",
+  "commit": "dae7671",
   "area": "ops"
  },
  "F1-39": {
@@ -237,7 +239,9 @@
   "area": "ops"
  },
  "F1-45": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "OwnerConsole and the administrator role stand in the managed hosting phase, nothing of the first version refers to them; piton check with the coverage map: no problems",
+  "commit": "db55f26",
   "area": "ops"
  },
  "F1-46": {
@@ -247,7 +251,9 @@
   "area": "web"
  },
  "F1-47": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "Placement is deferred except the capacity warning, the operation and its fixtures stay; all fixtures pass in the Rust, Go and browser readers (105 of 105); piton check: no problems",
+  "commit": "db55f26",
   "area": "ops"
  },
  "F1-48": {
@@ -2403,11 +2409,15 @@
   "area": "ops"
  },
  "F9-34": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "actionlint passes; one changed byte in a fixture object fails the Rust, Go and browser readers here. The first push has to show: check.yml with lint, conformance and images green, dependencies.yml with rust, web and go green; and once, on a branch, a changed byte in fixtures/ makes conformance red",
+  "commit": "c0e6a77",
   "area": "ops"
  },
  "F9-35": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "deny.toml (advisories, licences, sources) for both workspaces, npm audit and govulncheck in .github/workflows/dependencies.yml on push and weekly; all pass here; without RUSTSEC-2026-0620 in deny.toml the check exits 1; chrono replaced by jiff in 448025d; actionlint passes. The first real run comes with the next push, the weekly one only once the file is on main",
+  "commit": "c0e6a77",
   "area": "ops"
  },
  "F9-36": {
@@ -2447,7 +2457,9 @@
   "area": "ops"
  },
  "F9-42": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "the backup test is a job of check.yml and xtask deploy runs it when the backups changed (unit test of that decision); a full run passes here, and with a broken line in deploy/restore.sh it exits 1. The first real run on GitHub comes with the next push",
+  "commit": "c0e6a77",
   "area": "ops"
  },
  "F9-43": {

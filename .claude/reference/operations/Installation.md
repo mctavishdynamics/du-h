@@ -20,4 +20,4 @@ How the service is installed and configured for self-hosting, and the privileges
 
 - The service holds only the storage credentials its tasks need. The deletion identity is separate and used only by plan execution.
 - Database backup keys are kept apart from application secrets.
-- The service disables live writes and cleanup when required metadata is inconsistent, and says why in the owner console.
+- The service disables live writes and cleanup when required metadata is inconsistent, and says why in its log and its health.

@@ -24,7 +24,7 @@ packaging: Docker Compose
 
 - [Publication](../publication/Publication.md#publication) and its export jobs.
 - Relay of ciphertext and receipts through [StorageAdapter](../protocol/StorageAdapter.md#storage-adapter).
-- [Placement](../storage/Placement.md#placement), [Replication](../storage/Replication.md#replication) and execution of [GarbageCollection](../storage/GarbageCollection.md#garbage-collection) plans.
+- [Replication](../storage/Replication.md#replication) and execution of [GarbageCollection](../storage/GarbageCollection.md#garbage-collection) plans.
 - Background work in the same process at first.
 
 ## Operations

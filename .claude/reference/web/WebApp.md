@@ -16,7 +16,11 @@ core: [ClientCore](../client/ClientCore.md#client-core) built to WebAssembly, in
 
 ## Surfaces
 
-- [FirstLaunch](../interface/FirstLaunch.md#first-launch), [FileBrowser](../interface/FileBrowser.md#file-browser), [TransferPanel](../interface/TransferPanel.md#transfer-panel), [SearchView](../interface/SearchView.md#search-view), [VersionHistory](../interface/VersionHistory.md#version-history), [TrashView](../interface/TrashView.md#trash-view), [DevicesView](../interface/DevicesView.md#devices-view), [SettingsView](../interface/SettingsView.md#settings-view) and [OwnerConsole](../interface/OwnerConsole.md#owner-console), in the look of [Theme](../design/Theme.md#theme).
+- [FirstLaunch](../interface/FirstLaunch.md#first-launch), [FileBrowser](../interface/FileBrowser.md#file-browser), [TransferPanel](../interface/TransferPanel.md#transfer-panel), [SearchView](../interface/SearchView.md#search-view), [VersionHistory](../interface/VersionHistory.md#version-history), [TrashView](../interface/TrashView.md#trash-view), [DevicesView](../interface/DevicesView.md#devices-view) and [SettingsView](../interface/SettingsView.md#settings-view), in the look of [Theme](../design/Theme.md#theme).
+
+## Help
+
+A Help link in the sidebar, and on every page before the vault opens, leads to the guide for the owner in a tab of its own. That page is made from the guide in the repository at the build. It has no script, needs no sign-in, and has the look of [Theme](../design/Theme.md#theme).
 
 ## Rules
 
