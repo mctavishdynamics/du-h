@@ -24,7 +24,7 @@ await steps("kit", {}, async (p) => {
   await newVault(p);
   const READER = Buffer.from("the reader");
   const offered = (r) =>
-    r.url.startsWith("/download/") ? { status: 200, body: READER } : r.url === "/v1/protocol" ? { status: 200, body: Buffer.from('{"versions":[1],"service":"0123456789abcdef0123"}') } : null;
+    r.url.startsWith("/download/") ? { status: 200, body: READER } : null;
   rules.of = offered;
   // Setup ended without a kit: a saved one is tested, and then lost.
   await go(p, "Settings");
@@ -50,7 +50,7 @@ await steps("kit", {}, async (p) => {
   await go(p, "Settings");
   await see(p, "The recovery kit works");
   await p.waitForSelector('[aria-label="Recovery"] a[href="/download/recovery-reader.zip"]', { visible: true });
-  await see(p, "service 0123456789ab");
+  await see(p, `service ${process.env.SERVICE_COMMIT === "unknown" ? "without a build name" : process.env.SERVICE_COMMIT.slice(0, 12)}`);
   if ((await p.evaluate(() => window.places.size)) !== 1) throw new Error(`the settings move: ${await p.evaluate(() => [...window.places])}`);
   await press(p, "Replace");
   await shot(p, "k1-replace");

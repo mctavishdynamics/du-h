@@ -6,7 +6,7 @@
 import { execFileSync } from "node:child_process";
 import { statSync } from "node:fs";
 import { join } from "node:path";
-import { choose, files, go, home, job, make, newVault, pattern, pick, says, see, shot, step, steps, unlock, until, url } from "./lib.mjs";
+import { choose, files, go, home, job, make, newFolder, newVault, pattern, pick, press, says, see, shot, step, steps, unlock, until, url } from "./lib.mjs";
 
 await steps("earlier", {}, async (p) => {
   await newVault(p);
@@ -56,4 +56,45 @@ await steps("earlier", {}, async (p) => {
   await p.select("select", "0");
   await says(p, "old.bin", "Complete", 60000);
   step("an upload that an earlier version left goes on with its receipts");
+
+  // A note that this browser cannot read any more, and a second tab whose
+  // view of the vault is older.
+  await p.goto(url);
+  await p.waitForSelector("input");
+  await p.evaluate(() => new Promise((done) => {
+    const r = indexedDB.open("drive", 1);
+    r.onsuccess = () => {
+      const tx = r.result.transaction(["uploads", "device"], "readwrite");
+      tx.objectStore("device").get("current").onsuccess = (e) => tx.objectStore("uploads").put({ job: "x", vaultId: e.target.result.vaultId, note: "AAAA" });
+      tx.oncomplete = () => (r.result.close(), done());
+    };
+  }));
+  await unlock(p);
+  await go(p, "Transfers");
+  await see(p, "One more upload was interrupted");
+  await see(p, "This browser can no longer read which file it was.");
+  if (await p.$('.line input[type="file"]')) throw new Error("the page asks for a file that it does not know");
+  await shot(p, "61-unreadable");
+  await press(p, "Forget it");
+  await see(p, "No transfers");
+  step("an upload whose note cannot be read is told and forgotten");
+
+  const head = () => p.evaluate(() => new Promise((done) => {
+    const r = indexedDB.open("drive", 1);
+    r.onsuccess = () => (r.result.transaction("device").objectStore("device").get("current").onsuccess = (e) => (r.result.close(), done(e.target.result.head)));
+  }));
+  await until("the present mark", async () => (await head()) > 1);
+  const now = await head();
+  await p.evaluate((n) => new Promise((done) => {
+    const r = indexedDB.open("drive", 1);
+    r.onsuccess = () => {
+      const tx = r.result.transaction("device", "readwrite");
+      const s = tx.objectStore("device");
+      s.get("current").onsuccess = (e) => s.put({ ...e.target.result, head: n, mark: new Uint8Array([1]) }, "current");
+      tx.oncomplete = () => (r.result.close(), done());
+    };
+  }), now + 5);
+  await newFolder(p, "From the older tab");
+  if ((await head()) !== now + 5) throw new Error("a tab with an older view took the mark of a later revision away");
+  step("a tab with an older view of the vault keeps the later mark of another one");
 });

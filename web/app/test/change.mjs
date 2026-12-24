@@ -23,10 +23,19 @@ await steps("change", { "ui.primaryPointerCapabilities": process.env.TOUCH ? 1 :
   await p.keyboard.press("Delete");
   await see(p, "three.txt is in the trash.");
   await shot(p, "70-messages");
-  for (let i = 0; i < 2; i++) await press(p, "Undo");
+  await press(p, "Undo");
   await row(p, "two.txt");
+  // The other by keyboard, and the menu of its row then.
+  await p.keyboard.down("Control");
+  await p.keyboard.press("z");
+  await p.keyboard.up("Control");
   await row(p, "three.txt");
   step("two quick deletes were both taken back");
+  await pick(p, "two.txt");
+  await p.$eval('[role="listbox"]', (l) => (l.focus(), l.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }))));
+  await until("the menu", () => p.evaluate(() => !!document.activeElement.closest('[role="menu"]')));
+  await p.keyboard.press("Escape");
+  await until("no menu", async () => !(await p.evaluate(() => document.querySelector('[role="menu"]')?.checkVisibility())));
 
   // A move with one taken name asks, and is one revision.
   const start = await revision(p);

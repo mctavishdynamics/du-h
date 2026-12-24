@@ -1335,6 +1335,7 @@ impl Daemon {
     pub fn devices(&self) -> Result<Value, String> {
         self.reading(|s, remote| {
             let list = remote.devices(s.state.vault()).map_err(|e| e.message)?;
+            let list = drive_remote::one_per_device(list);
             Ok(json!({ "devices": list.iter().map(|d| {
                 let label = s.open_with_catalog(&d.label, 4096)
                     .ok()

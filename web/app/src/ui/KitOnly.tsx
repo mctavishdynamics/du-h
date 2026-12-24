@@ -68,11 +68,11 @@ export function KitOnly(p: { onBack: () => void }) {
   return (
     <Card title="I have only my recovery kit">
       <Show when={kit()} fallback={
-        <p>Your files are not lost. The kit opens the vault without any of your devices, through a small program on a computer. Choose the kit to see how. It is only read here and never sent.</p>
+        <p>Your files are not lost. The kit restores them into a folder without any of your devices, through a small program on a computer. Choose the kit to see how. It is only read here and never sent.</p>
       }>
         {(k) => (
           <>
-            <p role="status">The kit is good. It opens the vault <b class="mono file-name">{k().vault}</b>{k().created ? `, and was made on ${k().created}` : ""}.</p>
+            <p role="status">The kit is good. It restores the files of the vault <b class="mono file-name">{k().vault}</b>{k().created ? `, and was made on ${k().created}` : ""}.</p>
             <ol class="way">
               <li><span>Download the recovery reader and unpack it. Its guide, RESTORE.md, explains each step.</span><Show when={offered()} fallback={<Show when={offered() === false}><span class="dim">{NO_READER}</span></Show>}><ReaderLink primary /></Show></li>
               <li><span>Get the files of the vault: read-only access to its storage, or a copy of it on a disk. The operator of this service can give you either.</span></li>
@@ -84,6 +84,7 @@ export function KitOnly(p: { onBack: () => void }) {
               </li>
             </ol>
             <p class="dim">Afterwards you can create a new vault and upload the restored files.</p>
+            <p class="dim">The desktop app brings a command that does more: <span class="mono">drive restore-recovered</span> restores into a folder as well, and <span class="mono">drive import-recovered</span> brings the old vault into a new one with the earlier versions of its files.</p>
           </>
         )}
       </Show>

@@ -2,8 +2,10 @@
 //
 //   node test/owners.mjs <page url> <work folder>
 
+import { readdirSync } from "node:fs";
+import { join } from "node:path";
 import {
-  askToJoin, browser, button, choose, codeOf, field, go, gone, make, newVault, PASS, pattern, png, press, relay, row, see, shot, signIn, step, steps,
+  askToJoin, browser, button, choose, codeOf, downloads, field, go, gone, make, newVault, PASS, pattern, png, press, relay, row, see, shot, signIn, step, steps,
   until, url,
 } from "./lib.mjs";
 
@@ -55,6 +57,8 @@ await steps("owners", {}, async (p) => {
     await gone(p, "Only one device owns this vault");
     await gone(q, "Only one device owns this vault");
     await until("two owners", () => q.evaluate(() => (document.body.innerText.match(/Owns the vault/g) ?? []).length === 2));
+    const lines = await p.$$eval("main li", (l) => l.filter((x) => x.innerText.includes("Desk")).length);
+    if (lines !== 1) throw new Error(`the device has ${lines} lines`);
     step("a device that was in the vault became its second owner, after the right code and a choice");
 
     // A computer of somebody else.
@@ -86,6 +90,43 @@ await steps("owners", {}, async (p) => {
     await r.reload();
     await see(r, "Set up this browser");
     step("a temporary browser wrote nothing down, and a reload ended it");
+
+    // Both owners replace the kit, and the first of them is overtaken.
+    await go(q, "Settings");
+    // Nobody tested a kit yet, and an owner that joined does not claim it.
+    await see(q, "The recovery kit is not tested");
+    await press(q, "Make a kit");
+    await press(q, "Save the new kit");
+    await see(q, "The new kit was not opened yet");
+    const kits = () => readdirSync(downloads).filter((f) => f.includes("-key-") && !f.endsWith(".part"));
+    const ours = await until("the kit of the second owner", () => kits()[0]);
+    await go(p, "Settings");
+    await press(p, "Save the kit");
+    await see(p, "Save the recovery kit");
+    await press(p, "Save the kit");
+    const first = await until("the first kit", () => readdirSync(downloads).find((f) => /recovery-kit-\w+\.txt$/.test(f)));
+    await press(p, "Continue");
+    await (await p.waitForSelector('.card input[type="file"]')).uploadFile(join(downloads, first));
+    await see(p, "The kit works.");
+    await go(p, "Settings");
+    await press(p, "Replace");
+    await press(p, "Save the new kit");
+    const counts = await until("the kit of the first owner", () => kits().find((f) => f !== ours));
+    await see(p, "The new kit was not opened yet");
+    await (await p.waitForSelector('.standing input[type="file"]')).uploadFile(join(downloads, counts));
+    await see(p, "The new kit opens everything");
+    await q.evaluate(() => void dispatchEvent(new Event("online")));
+    await see(q, "Another owner device made a newer kit");
+    await shot(q, "o8-overtaken");
+    await press(q, "Forget the one made here");
+    await see(q, "Delete the kit file that was made here.");
+    await gone(q, "Another owner device made a newer kit");
+    step("a kit that another owner overtook was named and forgotten");
+
+    await go(p, "Devices");
+    await press(p, "Send the keys again");
+    await see(p, "The keys were sent.");
+    await shot(p, "o9-devices");
 
     // The second owner leaves; the first one takes it off the list.
     await go(q, "Settings");

@@ -1,9 +1,9 @@
 // First launch and unlock: sign in, what the operator sees, create or
 // join, the recovery kit with its test, and the unlock passphrase.
 
-import { createSignal, For, Match, onCleanup, Show, Switch, type JSX, type ParentProps } from "solid-js";
+import { createSignal, For, Match, onCleanup, onMount, Show, Switch, type JSX, type ParentProps } from "solid-js";
 import { device } from "../core/device";
-import { core, enter, enterForNow, forgetDevice, keepDevice, keepMark, parting, phase, problem, proceed, say, signIn, start, unlock, vaults, config } from "./store";
+import { change, core, enter, enterForNow, forgetDevice, hold, holdHere, keepDevice, keepMark, made, parting, phase, problem, proceed, say, signIn, start, storing, unlock, untilStored, vaults, config } from "./store";
 import { Decide } from "./Decide";
 import { KitFile } from "./Kit";
 import { KitOnly, ReaderOffer } from "./KitOnly";
@@ -30,7 +30,16 @@ function guess() {
   return os ? `${app} on ${os}` : app;
 }
 
+/** Whether a page of this kind was there already. */
+let follows = false;
 export function Card(p: ParentProps<{ title: string; step?: number; of?: number }>) {
+  let title!: HTMLHeadingElement;
+  // The button that led here is gone, and the keyboard would start anywhere.
+  // A reader of the screen hears the new title.
+  onMount(() => {
+    if (follows) requestAnimationFrame(() => document.activeElement === document.body && title.focus());
+    follows = true;
+  });
   return (
     <main class="gate">
       <Brand />
@@ -40,7 +49,7 @@ export function Card(p: ParentProps<{ title: string; step?: number; of?: number 
             <For each={Array.from({ length: p.of! })}>{(_, i) => <i classList={{ on: i() < p.step! }} />}</For>
           </div>
         </Show>
-        <h1>{p.title}</h1>
+        <h1 ref={title} tabIndex={-1}>{p.title}</h1>
         {p.children}
       </div>
     </main>
@@ -101,6 +110,13 @@ const SEES = [
   ["Can do", "Withhold or delete data. It cannot read it or change it unnoticed, and a second copy on other storage protects you from loss."],
 ];
 
+/** The keys of an approved device are only in this page until its
+ *  passphrase protects them. */
+function Holding() {
+  holdHere();
+  return null;
+}
+
 /** What the page before this one left to say. */
 const Parting = () => <Show when={parting()}><p role="status">{parting()}</p></Show>;
 
@@ -129,6 +145,7 @@ export function Setup(p: { at?: Step }) {
   onCleanup(() => clearInterval(poll));
 
   const run = async (work: () => Promise<void>) => {
+    const from = document.activeElement as HTMLElement | null;
     setBusy(true);
     setError("");
     try {
@@ -137,6 +154,8 @@ export function Setup(p: { at?: Step }) {
       setError(plain(e));
     }
     setBusy(false);
+    // A button that was off for a moment lost the keyboard.
+    if (document.activeElement === document.body && from?.isConnected) from.focus();
   };
 
   const [copied, setCopied] = createSignal(false);
@@ -255,10 +274,15 @@ export function Setup(p: { at?: Step }) {
             button="Create the vault"
             forgotten="If you forget it and have no other device, only the recovery kit of the next step brings your files back."
             onDone={async (p) => {
-              await core.call("createVault", { label: label().trim() });
-              await keepDevice(p);
+              // Until they are kept, the only keys of the new vault are in this page.
+              const { pending } = await hold(async () => {
+                const made = await core.call("createVault", { label: label().trim() });
+                await keepDevice(p);
+                return made;
+              });
+              if (pending) await untilStored();
               // The vault works without a name; Settings can give it later.
-              if (name().trim()) await core.call("nameVault", { name: name().trim() }).catch(() => {});
+              if (name().trim()) await change("nameVault", { name: name().trim() }).catch(() => {});
               setStep("kit");
             }}
           >
@@ -266,13 +290,14 @@ export function Setup(p: { at?: Step }) {
               Name of the vault
               <input class="input" value={name()} onInput={(e) => setName(e.currentTarget.value)} />
             </label>
+            <Show when={storing()}><p role="status">The vault is made, and its keys are safe in this browser. The service is still storing it; this page goes on by itself.</p></Show>
           </Passphrase>
         </Card>
       </Match>
       <Match when={step() === "kit"}>
         <Card title="Save the recovery kit" step={3} of={4}>
           <p>
-            The kit is one text file. It opens the vault when all your devices are gone. Without it and
+            The kit is one text file. When all your devices are gone, it restores your files into a folder, through a small program, the recovery reader. Without it and
             without a device, nobody can restore your files, not the operator and not support. Whoever has it can read
             them, so keep it like a key.
           </p>
@@ -288,7 +313,7 @@ export function Setup(p: { at?: Step }) {
           </Show>
           <Failure text={error()} />
           <Show when={saved()}>
-            <p role="status">The kit is in the downloads of this browser, as <span class="mono file-name">{saved()}</span>. Move it to a safe place, then go on.</p>
+            <p role="status">Look in the downloads of this browser for <span class="mono file-name">{saved()}</span>. Move it to a safe place, then go on; the next step opens it from there.</p>
             <ReaderOffer />
           </Show>
           <div class="actions">
@@ -330,7 +355,7 @@ export function Setup(p: { at?: Step }) {
           <div class="actions">
             <KitFile label="Choose the saved kit" busy="Restoring a test file…" primary known={protect() ? kitPass() : undefined} onError={setError}
               use={async (kit, passphrase) => {
-                await core.call("verifyKit", { kit, ...(passphrase ? { passphrase } : {}) });
+                await made(() => core.call("verifyKit", { kit, ...(passphrase ? { passphrase } : {}) }), true);
                 await enter();
                 say("The kit works. Your vault is ready.");
               }} />
@@ -375,6 +400,7 @@ export function Setup(p: { at?: Step }) {
       </Match>
       <Match when={step() === "joinpass"}>
         <Card title="Protect this device">
+          <Holding />
           <Passphrase
             button="Open the vault"
             forgotten="If you forget it, you join this browser again from your other device."

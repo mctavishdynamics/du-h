@@ -7,7 +7,7 @@ import { createSignal, For, Show } from "solid-js";
 import type { Collision, Entry, Facts } from "../core/types";
 import { Dialog } from "./parts";
 import {
-  attempt, changed, core, enqueue, leaving, onLock, say, setGathering, setLeaving, temporary, tooMuch, vault, fail, type Gathering, type Incoming,
+  attempt, changed, core, enqueue, leaving, made as saved, onLock, say, setGathering, setLeaving, temporary, tooMuch, vault, fail, type Gathering, type Incoming,
 } from "./store";
 import { plain, plural, size, time } from "./format";
 
@@ -180,7 +180,6 @@ async function gather(into: string, read: (go: () => void) => Promise<Chosen>) {
   let queued = 0;
   let equal = 0;
   const skipped: string[] = [];
-  let folders = false;
   show({});
   // The tray shows before the core has work.
   await new Promise((r) => setTimeout(r));
@@ -201,8 +200,8 @@ async function gather(into: string, read: (go: () => void) => Promise<Chosen>) {
     const paths = [...all.values()];
     if (paths.length) {
       const before = vault()?.head;
-      const r = await core.call<{ folders: { id?: string; reason?: string }[]; revision: number }>("newFolders", { id: into, paths });
-      folders = r.revision !== before;
+      // Asked again, it answers with the folders that are there.
+      const r = (await saved(() => core.call<{ folders: { id?: string; reason?: string }[]; revision: number }>("newFolders", { id: into, paths }), true))!;
       go();
       r.folders.forEach((f, i) => {
         const path = paths[i].join("/");
@@ -211,6 +210,8 @@ async function gather(into: string, read: (go: () => void) => Promise<Chosen>) {
         if (f.reason && made.get(paths[i].slice(0, -1).join("/")) !== null) refused.invalid.push({ name: path, reason: f.reason });
       });
       show({ made: paths.length });
+      // They are in the vault, whatever becomes of the questions below.
+      if (r.revision !== before) void attempt(changed);
     }
     const groups = new Map<string, Incoming[]>();
     for (const f of files) {
@@ -289,7 +290,6 @@ async function gather(into: string, read: (go: () => void) => Promise<Chosen>) {
     equal ? `${plural(equal, "file")} ${equal === 1 ? "is" : "are"} in the vault already.` : "",
   ].filter(Boolean);
   if (left.length && !stopped) say([queued ? `Uploading ${plural(queued, "file")}.` : "", ...left].filter(Boolean).join(" "));
-  if (folders) await attempt(changed);
 }
 
 // -- what it asks and says, over every surface -----------------------------------------

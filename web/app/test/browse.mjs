@@ -76,6 +76,8 @@ await steps("browse", {}, async (p) => {
   make("sea.png", png(600, 900, [30, 90, 200]));
   await choose(p, ["notes.md", "no-text.txt", "large.log", long, "logo.png", "red.png", "sea.png"]);
   for (const n of ["notes.md", "no-text.txt", "large.log", "logo.png", "red.png", "sea.png"]) await row(p, n);
+  // The rows move up when the files on their way above them have arrived.
+  await until("the uploads", async () => !(await p.$(".tray")));
   await pick(p, "and ends with final 2.pdf");
   const cut = await p.evaluate(() => [...document.querySelectorAll(".item")].find((e) => e.textContent.includes("A very long")).querySelector(".cut-name").textContent.endsWith("inal 2.pdf"));
   if (!cut) throw new Error("the end of a long name is cut off");

@@ -53,6 +53,13 @@ export anchor LockAndUnlock:
             encrypted for the device, so that a service that shows an older
             history after a reload is a rollback. The same record holds the keys
             that the device received since the state was sealed.
+        - A page says that a change is saved, or an upload complete, only after
+            the browser kept the head that holds it. Of two tabs, the one with
+            the older head never replaces the later one. When the browser cannot
+            keep it, the page says so.
+        - While a page holds the only copy of keys, such as those of a vault
+            that is being made or of a device that was approved a moment ago,
+            closing its tab asks first.
         - The unlock passphrase never leaves the browser and is not the account
             password. A forgotten unlock passphrase means pairing that browser
             again.
