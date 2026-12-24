@@ -15,6 +15,8 @@ pub struct Clash {
     pub existing: String,
     pub same: bool,
     pub folder: bool,
+    /// Size and time of what is there and of what comes in.
+    pub facts: [String; 2],
 }
 
 #[derive(Debug, PartialEq)]
@@ -230,7 +232,7 @@ mod tests {
     use super::*;
 
     fn clash(name: &str) -> Clash {
-        Clash { path: name.into(), dest: "f".into(), existing: name.into(), same: true, folder: false }
+        Clash { path: name.into(), dest: "f".into(), existing: name.into(), same: true, folder: false, facts: Default::default() }
     }
 
     fn clashes(names: &[&str], problems: &[&str]) -> Modal {

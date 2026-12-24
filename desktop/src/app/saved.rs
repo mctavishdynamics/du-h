@@ -18,7 +18,23 @@ pub struct Saved {
     pub maximized: bool,
 }
 
-pub fn read(state: &Path) -> Saved {
+/// What is read once before the window opens, so that no disk holds it up.
+pub struct First {
+    pub shape: Saved,
+    /// What this computer calls itself.
+    pub host: String,
+    /// The daemon is a service of the session.
+    pub unit: bool,
+    /// The program that starts it otherwise.
+    pub program: PathBuf,
+}
+
+pub fn read(state: &Path) -> First {
+    let host = std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or_default();
+    First { shape: shape(state), host: host.trim().into(), unit: setup::has_unit(), program: setup::program() }
+}
+
+fn shape(state: &Path) -> Saved {
     let v: Value = std::fs::read(state.join("window.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or(Value::Null);
     let by = match text(&v, "sort") { "size" => By::Size, "time" => By::Time, _ => By::Name };
     let n: Vec<f32> = v["bounds"].as_array().into_iter().flatten().filter_map(|n| Some(n.as_f64()? as f32)).collect();
@@ -31,6 +47,10 @@ pub fn read(state: &Path) -> Saved {
     }
 }
 
+/// The number of the newest shape that was written, so that a slow disk
+/// never puts an older one over it.
+pub(super) type Newest = Arc<std::sync::Mutex<usize>>;
+
 fn write(state: &Path, s: &Saved) -> std::io::Result<()> {
     let by = match s.sort.0 { By::Name => "name", By::Size => "size", By::Time => "time" };
     let v = json!({"grid": s.grid, "sort": by, "down": s.sort.1, "panel": s.panel, "bounds": s.bounds, "maximized": s.maximized});
@@ -42,10 +62,9 @@ fn write(state: &Path, s: &Saved) -> std::io::Result<()> {
 impl Drive {
     /// Writes the shape of the window. The next start may lose it, so a
     /// failure is only noted.
-    pub(super) fn keep(&mut self, window: &Window) {
-        if !self.paths.state.is_dir() {
-            return;
-        }
+    pub(super) fn keep(&mut self, window: &Window, cx: &mut Context<Self>) -> gpui::Task<()> {
+        self.moved += 1;
+        let (mine, newest, paths) = (self.moved, self.newest.clone(), self.paths.clone());
         let whole = window.window_bounds();
         let b = whole.get_bounds();
         let s = Saved {
@@ -55,9 +74,16 @@ impl Drive {
             bounds: Some([b.origin.x, b.origin.y, b.size.width, b.size.height].map(f32::from)),
             maximized: window.is_maximized(),
         };
-        if let Err(e) = write(&self.paths.state, &s) {
-            eprintln!("the shape of the window was not kept: {e}");
-        }
+        cx.background_spawn(async move {
+            let mut newest = newest.lock().unwrap_or_else(|e| e.into_inner());
+            if *newest > mine || !paths.state.is_dir() {
+                return;
+            }
+            *newest = mine;
+            if let Err(e) = write(&paths.state, &s) {
+                eprintln!("the shape of the window was not kept: {e}");
+            }
+        })
     }
 
     /// Writes it once the window has stayed as it is for a moment.
@@ -66,14 +92,28 @@ impl Drive {
         let mine = self.moved;
         cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(Duration::from_millis(500)).await;
-            this.update_in(cx, |this, window, _| {
+            this.update_in(cx, |this, window, cx| {
                 if this.moved == mine {
-                    this.keep(window);
+                    this.keep(window, cx).detach();
                 }
             })
             .ok();
         })
         .detach();
+    }
+
+    /// Closes the window once its shape is written. A disk that does not
+    /// answer holds it up for a second and no longer.
+    pub(super) fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let kept = self.keep(window, cx);
+        let wait = cx.background_executor().timer(Duration::from_secs(1));
+        for over in [kept, wait] {
+            cx.spawn_in(window, async move |this, cx| {
+                over.await;
+                this.update_in(cx, |_, window, _| window.remove_window()).ok();
+            })
+            .detach();
+        }
     }
 }
 
@@ -143,15 +183,15 @@ mod tests {
     fn the_shape_survives_and_an_older_file_still_reads() {
         let dir = std::env::temp_dir().join(format!("drive-saved-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        assert_eq!(read(&dir), Saved { grid: false, sort: (By::Name, false), panel: false, bounds: None, maximized: false });
+        assert_eq!(shape(&dir), Saved { grid: false, sort: (By::Name, false), panel: false, bounds: None, maximized: false });
         std::fs::write(dir.join("window.json"), r#"{"grid":true}"#).unwrap();
-        assert!(read(&dir).grid);
+        assert!(shape(&dir).grid);
         let s = Saved { grid: true, sort: (By::Time, true), panel: true, bounds: Some([5., 6., 900., 700.]), maximized: false };
         write(&dir, &s).unwrap();
-        assert_eq!(read(&dir), s);
+        assert_eq!(shape(&dir), s);
         // A size that no window has is not taken.
         std::fs::write(dir.join("window.json"), r#"{"bounds":[0,0,10,10]}"#).unwrap();
-        assert_eq!(read(&dir).bounds, None);
+        assert_eq!(shape(&dir).bounds, None);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

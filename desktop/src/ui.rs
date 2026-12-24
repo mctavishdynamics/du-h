@@ -152,16 +152,16 @@ pub fn unless(d: Stateful<gpui::Div>, enabled: bool, why: &'static str) -> State
     d.when(!enabled, |d| d.aria_description(why).tooltip(tip(why)))
 }
 
-/// A choice that is on or off.
 /// A box to tick with its words beside it.
 pub fn check(
     t: Theme,
     id: &'static str,
-    label: &'static str,
+    label: impl Into<SharedString>,
     on: bool,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<gpui::Div> {
-    tick(t, id, label, on, on_click).child(label)
+    let label = label.into();
+    tick(t, id, label.clone(), on, on_click).child(div().flex_1().min_w(px(0.)).child(label))
 }
 
 /// The box alone; only assistive technology reads the label.
@@ -340,6 +340,11 @@ pub fn when(seconds: i64) -> String {
 
 pub fn plural(n: usize, one: &str) -> String {
     if n == 1 { format!("1 {one}") } else { format!("{n} {one}s") }
+}
+
+/// "1 file is" or "3 files are".
+pub fn are(n: usize, one: &str) -> String {
+    format!("{} {}", plural(n, one), if n == 1 { "is" } else { "are" })
 }
 
 pub fn text<'a>(v: &'a Value, key: &str) -> &'a str {

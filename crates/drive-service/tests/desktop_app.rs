@@ -12,6 +12,7 @@ use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
 
+use common::desk::drop_files;
 use common::screen::{until, Screen};
 use common::*;
 
@@ -40,7 +41,9 @@ fn the_window_unlocks_browses_and_changes_the_vault() {
     let (token, pass) = (w.dir.path().join("token"), w.dir.path().join("pass"));
     fs::write(&token, w.idp.token("owner")).unwrap();
     fs::write(&pass, "window passphrase\n").unwrap();
-    let d = DaemonProc::spawn(&drive, &home, "");
+    let hold = w.dir.path().join("hold");
+    let fault = format!("hold-after-walk={}", hold.display());
+    let d = DaemonProc::spawn(&drive, &home, &fault);
     let ok = |args: &[&str]| {
         let (code, r) = d.cli(args);
         assert_eq!(code, 0, "{args:?}: {r}");
@@ -362,6 +365,27 @@ fn the_window_unlocks_browses_and_changes_the_vault() {
         .status();
     assert!(st.unwrap().success());
     v.wait_for("clear-finished");
+
+    // A large folder says how far it is, and stops before anything is sent.
+    let much = files.join("much");
+    fs::create_dir_all(&much).unwrap();
+    for n in 0..3000 {
+        fs::write(much.join(format!("{n}.txt")), b"small").unwrap();
+    }
+    v.press("root");
+    let at = v.wait_for("files");
+    let (jobs, before) = (view_op("jobs"), names("/"));
+    drop_files(&v.display, (at.x as i16, at.y as i16), &[&much]);
+    until("the walk", || hold.exists());
+    v.wait_for("Preparing 3000 files in 1 folder");
+    v.picture("08-preparing");
+    v.press("stop-gather");
+    std::thread::sleep(Duration::from_millis(500));
+    fs::remove_file(&hold).unwrap();
+    v.wait_gone("gather");
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(names("/"), before);
+    assert_eq!(view_op("jobs")["jobs"], jobs["jobs"]);
     v.press("nav-settings");
 
     // Another server: the vault is set aside, and comes back locked.

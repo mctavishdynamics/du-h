@@ -173,16 +173,23 @@ impl Drive {
 
     /// Opens the new kit from where it was saved, or asks for it.
     fn finish_kit(&mut self, cx: &mut Context<Self>) {
-        match self.new_kit.clone().filter(|p| p.is_file()) {
-            Some(path) => self.open_kit(KitUse::Finish, path, None, cx),
-            None => self.choose_kit(KitUse::Finish, cx),
-        }
+        let Some(path) = self.new_kit.clone() else { return self.choose_kit(KitUse::Finish, cx) };
+        let at = path.clone();
+        let there = cx.background_spawn(async move { at.is_file() });
+        cx.spawn(async move |this, cx| {
+            let there = there.await;
+            this.update(cx, |this, cx| if there { this.open_kit(KitUse::Finish, path, None, cx) } else { this.choose_kit(KitUse::Finish, cx) }).ok();
+        })
+        .detach();
     }
 
     /// The standing of recovery and what can be done about it.
     pub(super) fn recovery_section(&self, t: Theme, cx: &mut Context<Self>) -> Vec<El> {
         let step = text(&self.recovery, "step");
         let finishing = self.runs("finish-kit");
+        if self.runs(setup::FIRST) {
+            return vec![standing(t, 2, Mark::Pending, "The vault is not in the storage yet".into(), "The service has it and stores its first revision as soon as it can. Then this window tests the kit by itself. Until then, do not rely on it.".into(), Vec::new())];
+        }
         let calm = |on: bool| if on { Kind::Primary } else { Kind::Plain };
         if finishing || matches!(step, "test" | "cover") {
             let (title, words) = if finishing {

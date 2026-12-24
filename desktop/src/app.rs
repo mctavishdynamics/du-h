@@ -54,7 +54,7 @@ use files::SKELETON;
 use dialogs::{Clash, Dialogs, KitUse, Modal};
 use list::{By, Change, Folders, List, is_folder, is_job, key};
 use parts::*;
-pub use saved::{Start, read, start};
+pub use saved::{First, Start, read, start};
 use pictures::Pictures;
 use requests::{Link, Reading, Requests};
 use transfers::moves;
@@ -127,16 +127,19 @@ struct Fields {
     secret: Entity<TextInput>,
     end: Entity<TextInput>,
     confirm: Entity<TextInput>,
+    kit_pass: Entity<TextInput>,
+    kit_again: Entity<TextInput>,
 }
 
 impl Fields {
     /// Every field, so that a lock leaves no text behind.
-    fn all(&self) -> [&Entity<TextInput>; 24] {
+    fn all(&self) -> [&Entity<TextInput>; 26] {
         let f = self;
         [
             &f.unlock, &f.search, &f.name, &f.code, &f.label, &f.service, &f.device, &f.pass, &f.again, &f.source,
             &f.vault, &f.send, &f.receive, &f.filter, &f.present, &f.fresh, &f.repeat, &f.kit, &f.endpoint,
             &f.region, &f.access, &f.secret, &f.end, &f.confirm,
+            &f.kit_pass, &f.kit_again,
         ]
     }
 
@@ -178,6 +181,13 @@ pub struct Drive {
     setup_busy: bool,
     /// Setting up lets the keyring of the session unlock this computer.
     keyring: bool,
+    /// The kit of a new vault gets a passphrase of its own.
+    protect: bool,
+    /// The person wants another service than the one of the session.
+    elsewhere: bool,
+    /// What the service says of itself and of the account.
+    service: Value,
+    service_asked: Option<Instant>,
 
     // What the daemon said.
     status: Value,
@@ -221,6 +231,8 @@ pub struct Drive {
     checked: HashMap<String, Value>,
     /// Downloads that this window started and that have not all ended.
     batches: Vec<transfers::Batch>,
+    /// Uploads whose files are being read.
+    gathering: Vec<uploads::Gathering>,
     /// Where the transfers are scrolled to.
     transfer_rows: ListState,
     /// The folder of the tree that the pointer rests on with items.
@@ -251,6 +263,9 @@ pub struct Drive {
     only_here: bool,
     /// How often the window changed its shape.
     moved: usize,
+    newest: saved::Newest,
+    /// What this computer calls itself.
+    host: String,
     #[cfg(test)]
     frames: usize,
 
@@ -286,15 +301,12 @@ pub struct Drive {
 }
 
 impl Drive {
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let paths = paths();
-        let mut this = Self::at(paths, window, cx);
-        this.unit = setup::has_unit();
-        this
+    pub fn new(first: First, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self::at(paths(), first, window, cx)
     }
 
     /// The window of the daemon at `paths`.
-    fn at(paths: Paths, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn at(paths: Paths, first: First, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let field = |label: &str, hint: &str, hidden, cx: &mut Context<Self>| {
             cx.new(|cx| TextInput::new(label, hint, hidden, cx))
         };
@@ -323,16 +335,21 @@ impl Drive {
             secret: field("Secret key", "", true, cx),
             end: field("The end that the other device shows", "Revision and digest", false, cx),
             confirm: field("Words that confirm it", "", false, cx),
+            kit_pass: field("Kit passphrase", "", true, cx),
+            kit_again: field("Repeat the kit passphrase", "", true, cx),
         };
         for (f, submit) in [
             (&fields.unlock, Self::unlock as fn(&mut Self, &mut Window, &mut Context<Self>)),
             (&fields.device, |this, window, cx| { let f = this.fields.clone(); this.next_field(&[&f.pass, &f.again], window, cx) }),
             (&fields.pass, |this, window, cx| { let f = this.fields.clone(); this.next_field(&[&f.again], window, cx) }),
-            (&fields.again, |this, window, cx| this.enroll(this.setup == Setup::Create, window, cx)),
-            (&fields.service, |this, _, cx| {
-                let service = this.fields.service.read(cx).text().trim().to_string();
-                this.sign_in(service, cx);
+            (&fields.again, |this, window, cx| if this.protect && this.setup == Setup::Create {
+                { let f = this.fields.clone(); this.next_field(&[&f.kit_pass, &f.kit_again], window, cx) }
+            } else {
+                this.enroll(this.setup == Setup::Create, window, cx)
             }),
+            (&fields.kit_pass, |this, window, cx| { let f = this.fields.clone(); this.next_field(&[&f.kit_again], window, cx) }),
+            (&fields.kit_again, |this, window, cx| this.enroll(true, window, cx)),
+            (&fields.service, |this, window, cx| this.go_to_service(window, cx)),
             (&fields.name, |this, window, cx| this.enter(&this.fields.name.clone(), window, cx)),
             (&fields.code, |this, window, cx| this.enter(&this.fields.code.clone(), window, cx)),
             (&fields.label, |this, window, cx| this.enter(&this.fields.label.clone(), window, cx)),
@@ -383,7 +400,7 @@ impl Drive {
         cx.observe_window_bounds(window, |this, window, cx| this.keep_later(window, cx)).detach();
         // Words such as "5 min ago" go on while nothing else does.
         cx.observe_window_activation(window, |_, _, cx| cx.notify()).detach();
-        let kept = saved::read(&paths.state);
+        let kept = first.shape;
         let mut list = List::default();
         list.sort = kept.sort;
         let mut this = Self {
@@ -394,15 +411,19 @@ impl Drive {
             moving: None,
             locking: false,
             lock_failed: String::new(),
-            unit: false,
+            unit: first.unit,
             session: setup::uses_session(),
-            program: setup::program(),
+            program: first.program,
             starting: None,
             start_failed: String::new(),
             setup: Setup::Choose,
             setup_error: String::new(),
             setup_busy: false,
             keyring: true,
+            protect: false,
+            elsewhere: false,
+            service: Value::Null,
+            service_asked: None,
             status: Value::Null,
             online: false,
             head: 0,
@@ -437,6 +458,7 @@ impl Drive {
             drawer: false,
             checked: HashMap::new(),
             batches: Vec::new(),
+            gathering: Vec::new(),
             transfer_rows: ListState::new(0, gpui::ListAlignment::Top, px(300.)),
             hovered: None,
             jobs_seen: String::new(),
@@ -449,6 +471,8 @@ impl Drive {
             rejoin: false,
             shape: (kept.grid, kept.sort, kept.panel),
             moved: 0,
+            newest: Default::default(),
+            host: first.host,
             #[cfg(test)]
             frames: 0,
             menu: None,
@@ -646,6 +670,13 @@ impl Drive {
         let failing = self.access.iter().find(|a| a["lastCheck"]["passed"] == false);
         let ended = self.status["sessionRefused"] == true || (!self.online && self.status["account"]["signedIn"] != true);
         let service = text(&self.status, "service").to_string();
+        if self.link.hangs() {
+            let starting = self.starting.is_some();
+            let words = "The drive on this computer does not answer. This is what it said last.";
+            return Some(div().id("banner").role(Role::Alert).aria_label(words).flex().items_center().gap(px(10.)).px(px(16.)).py(px(8.)).bg(t.failure.opacity(0.12)).border_b_1().border_color(t.border)
+                .child(icon("warn", t.failure)).child(div().flex_1().min_w(px(0.)).child(words))
+                .child(button(t, "restart-daemon", if starting { "Restarting…" } else { "Restart" }, Kind::Plain, !starting, cx.listener(|this, _, _, cx| this.start_daemon(true, cx)))).into_any_element());
+        }
         if self.link.is_silent() {
             let words = "Connecting again to the background service of this computer.";
             return Some(div().id("banner").role(Role::Status).aria_label(words).px(px(16.)).py(px(8.)).text_color(t.text_2).border_b_1().border_color(t.border).child(words).into_any_element());
@@ -705,7 +736,7 @@ impl Render for Drive {
                 View::Settings => self.settings_page(t, cx),
             };
             div().size_full().flex().when(!self.slim(), |d| d.child(self.sidebar(t, cx)))
-                .child(div().flex_1().min_w(px(0.)).h_full().flex().flex_col().children(self.banner(t, cx)).children(self.asks_banner(t, cx)).child(view))
+                .child(div().flex_1().min_w(px(0.)).h_full().flex().flex_col().children(self.banner(t, cx)).children(self.asks_banner(t, cx)).children(self.gather_bar(t, cx)).child(view))
                 .when(self.drawer, |d| d.child(
                     div().id("drawer-room").occlude().absolute().inset_0().bg(gpui::black().opacity(0.3))
                         .on_mouse_down(gpui::MouseButton::Left, cx.listener(|this, _, _, cx| {
@@ -742,11 +773,17 @@ impl Render for Drive {
                 }
             }))
             .on_action(cx.listener(Self::cancel))
+            .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
+                // Enter with no control in hand is for the suggested one.
+                if e.keystroke.key == "enter" && !e.keystroke.modifiers.modified() && this.root.is_focused(window)
+                    && let Some(step) = this.suggested()
+                {
+                    this.begin(step, window, cx);
+                }
+            }))
             .on_action(cx.listener(|this, _: &Back, window, cx| this.travel(true, window, cx)))
             .on_action(cx.listener(|this, _: &Close, window, cx| {
-                this.keep(window);
-                window.remove_window();
-                cx.notify();
+                this.close(window, cx);
             }))
             .on_action(cx.listener(|this, _: &LockNow, window, cx| if this.phase == Phase::Open { this.lock(window, cx) }))
             .on_action(cx.listener(|this, _: &ReadAgain, _, cx| this.read_again(cx)))

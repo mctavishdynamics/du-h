@@ -214,6 +214,8 @@ pub struct Daemon {
     pub(crate) remake_at: Mutex<Instant>,
     /// Requests to upload that a stop cut in two; see `batch`.
     pub(crate) batches: Mutex<Vec<(i64, Vec<u8>)>>,
+    /// The requests to upload that are being read, by the name of the caller.
+    pub(crate) gathering: Mutex<HashMap<String, Arc<crate::batch::Gather>>>,
     /// Failed renewals of the account session, and the time of the next try.
     pub(crate) renew_at: Mutex<(u32, Instant)>,
     /// When the next automatic cleanup is due, in Unix seconds.
@@ -300,6 +302,7 @@ impl Daemon {
             leaving: AtomicBool::new(false),
             beside: Mutex::default(),
             batches: Mutex::new(batches),
+            gathering: Mutex::default(),
             previews_at: Mutex::new(Instant::now()),
             remake_at: Mutex::new(Instant::now()),
             renew_at: Mutex::new((0, Instant::now())),
@@ -1318,18 +1321,6 @@ impl Daemon {
     /// shows it. A read answers from the verified catalog at once; a change
     /// reads the head first and saves the device state after.
     pub fn view(&self, op: &str, req: &Value) -> Result<Value, String> {
-        const READS: &[&str] = &[
-            "vault",
-            "folder",
-            "facts",
-            "folders",
-            "versions",
-            "trashList",
-            "search",
-            "recent",
-            "treePlan",
-            "preflight",
-        ];
         const CHANGES: &[&str] = &[
             "newFolder",
             "newFolders",
@@ -1351,7 +1342,7 @@ impl Daemon {
                 known(drive_client::view::Views::default().answer(s, op, req))
             });
         }
-        if !READS.contains(&op) {
+        if !VIEW_READS.contains(&op) {
             return Err(format!("unknown view {op}"));
         }
         // In this order a lock that comes now still drops what this keeps.
@@ -3293,6 +3284,20 @@ fn plain_lengths(size: u64, segment: u64) -> Vec<u64> {
         .map(|i| (size - i * segment).min(segment))
         .collect()
 }
+
+/// The shared views that only read.
+pub(crate) const VIEW_READS: &[&str] = &[
+    "vault",
+    "folder",
+    "facts",
+    "folders",
+    "versions",
+    "trashList",
+    "search",
+    "recent",
+    "treePlan",
+    "preflight",
+];
 
 /// The refusal of a protected kit without a passphrase; its code on the
 /// local interface is `kitProtected`.

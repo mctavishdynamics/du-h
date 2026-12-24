@@ -416,12 +416,16 @@ impl Drive {
                 let pick = |id: &'static str, label: &'static str, how: &'static str, cx: &mut Context<Self>| button(t, id, label, Kind::Plain, true, cx.listener(move |this, _, _, cx| this.resolve_clash(how, cx))).into_any_element();
                 let mut buttons = vec![cancel(if more > 0 { "Cancel the rest" } else { "Cancel" }, cx), pick("skip", "Skip", "skip", cx), pick("both", "Keep both", "keepBoth", cx)];
                 if !c.folder {
-                    buttons.push(pick("version", "Add as new version", "newVersion", cx));
+                    buttons.push(pick("version", "Add as new version", "version", cx));
                 }
                 (if c.same { "This name is taken" } else { "These names look alike" }.into(), vec![
-                    facts(t, vec![("In the vault", c.existing.clone()), ("Incoming", c.path.display().to_string())]).into_any_element(),
-                    dim(if c.same { "The names are the same." } else { "The names differ only in case or in how accents are written." }),
-                    div().when(more > 0, |d| d.child(button(t, "all", format!("{} Do the same for {}", if all { "☑" } else { "☐" }, ui::plural(more, "more collision")), Kind::Quiet, true, cx.listener(|this, _, _, cx| {
+                    facts(t, {
+                        let one = |name: String, more: &str| if more.is_empty() { name } else { format!("{name}, {more}") };
+                        let name = c.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                        vec![("In the vault", one(c.existing.clone(), if c.folder { "a folder" } else { &c.facts[0] })), ("Incoming", one(name, &c.facts[1])), ("From", c.path.parent().map(|p| p.display().to_string()).unwrap_or_default())]
+                    }).into_any_element(),
+                    div().when(!c.same, |d| d.child(dim("The names differ only in case or in how accents are written. Some systems cannot keep both in one folder."))).into_any_element(),
+                    div().when(more > 0, |d| d.child(ui::check(t, "all", format!("Do the same for {}", ui::plural(more, "more collision")), all, cx.listener(|this, _, _, cx| {
                         if let Some(dialogs::Open { modal: Modal::Clashes { all, .. }, .. }) = this.dialogs.open_mut() { *all = !*all }
                         cx.notify();
                     })))).into_any_element(),

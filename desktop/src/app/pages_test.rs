@@ -192,7 +192,6 @@ fn a_forgotten_passphrase_has_a_way_on(cx: &mut TestAppContext) {
     press("forgot", cx);
     press("modal-ok", cx);
     until("the setup", &drive, cx, |d| d.phase == Phase::NoVault && d.setup == Setup::Join);
-    press("back", cx);
     assert_eq!(spot("kept-0", cx).label, "Go back to it");
     press("kept-0", cx);
     until("the way back", &drive, cx, |_| asks(&fake, "switch-vault").len() == 2);
@@ -468,7 +467,7 @@ fn the_grid_is_sorted_and_stays_so(cx: &mut TestAppContext) {
     drive.read_with(cx, |d, _| assert!(d.grid && d.list.sort.0 == By::Time));
     let sort = drive.read_with(cx, |d, _| d.list.sort);
     pause(cx, 700);
-    let kept = read(&fake.paths.state);
+    let kept = read(&fake.paths.state).shape;
     assert!(kept.grid && kept.sort == sort, "{kept:?}");
 }
 
@@ -878,4 +877,83 @@ fn a_notice_leads_to_the_transfers(cx: &mut TestAppContext) {
     press("root", cx);
     drive.update(cx, |d, cx| d.open_page("transfers", cx));
     drive.read_with(cx, |d, _| assert!(d.view == View::Transfers));
+}
+
+#[gpui::test]
+fn files_dropped_on_a_folder_go_into_it(cx: &mut TestAppContext) {
+    let fake = Fake::start(vault);
+    let (drive, cx) = fake.open(cx);
+    opened(&drive, cx);
+    let drop_on = |name: &str, cx: &mut VisualTestContext| {
+        let position = spot(name, cx).at.center();
+        let paths = gpui::ExternalPaths(vec![std::path::PathBuf::from("/tmp/letter.txt")].into());
+        cx.simulate_event(gpui::FileDropEvent::Entered { position, paths });
+        cx.simulate_event(gpui::FileDropEvent::Pending { position });
+        cx.simulate_event(gpui::FileDropEvent::Submit { position });
+        cx.run_until_parked();
+    };
+    for (n, (name, folder)) in [("row-0", "dir"), ("folder-0", "dir"), ("row-1", "top"), ("root", "top")].into_iter().enumerate() {
+        drop_on(name, cx);
+        until("the upload", &drive, cx, |_| asks(&fake, "upload-tree").len() == n + 1);
+        assert_eq!(asks(&fake, "upload-tree")[n]["destId"], folder, "{name}");
+        until("the files again", &drive, cx, |d| d.list.rows.len() == 3);
+    }
+}
+
+#[gpui::test]
+fn a_long_reading_shows_how_far_it_is_and_stops(cx: &mut TestAppContext) {
+    let stop = Arc::new(AtomicU32::new(0));
+    let stopped = stop.clone();
+    let fake = Fake::start(move |r| match text(r, "op") {
+        "upload-tree" => {
+            while stopped.load(Ordering::SeqCst) == 0 {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Err("stopped".into())
+        }
+        "upload-progress" => {
+            if r["stop"] == true {
+                stopped.store(1, Ordering::SeqCst);
+            }
+            Ok(json!({"files": 1200, "folders": 3}))
+        }
+        _ => vault(r),
+    });
+    let (drive, cx) = fake.open(cx);
+    opened(&drive, cx);
+    assert!(spots("gather", cx).is_empty());
+    drive.update(cx, |d, cx| d.upload(vec!["/tmp/much".into()], "top".into(), cx));
+    until("how far it is", &drive, cx, |d| d.gather_words().is_some());
+    assert_eq!(spot("gather", cx).label, "Preparing 1200 files in 3 folders");
+    press("stop-gather", cx);
+    until("the end", &drive, cx, |d| d.toast == "Stopped. No file was uploaded.");
+    assert!(spots("gather", cx).is_empty());
+    let (watch, asked) = (asks(&fake, "upload-tree")[0]["watch"].clone(), asks(&fake, "upload-progress"));
+    assert!(!watch.is_null() && asked.iter().all(|r| r["watch"] == watch));
+}
+
+#[gpui::test]
+fn a_taken_name_is_asked_about_with_both_sides(cx: &mut TestAppContext) {
+    let fake = Fake::start(|r| match (text(r, "op"), text(r, "collision")) {
+        ("upload-tree", "ask") => {
+            let one = |name: &str| json!({"path": format!("/tmp/{name}"), "folder": "top", "same": true, "size": 2000, "mtimeMs": 1000, "existing": {"name": name, "folder": false, "size": 7, "mtimeMs": 1000}});
+            Ok(json!({"jobs": [5], "unchanged": 1, "skipped": [], "asked": [one("a.txt"), one("b.txt")]}))
+        }
+        ("upload-tree", _) => Ok(json!({"jobs": [6, 7], "unchanged": 0, "skipped": [], "asked": []})),
+        _ => vault(r),
+    });
+    let (drive, cx) = fake.open(cx);
+    opened(&drive, cx);
+    drive.update(cx, |d, cx| d.upload(vec!["/tmp/a.txt".into(), "/tmp/b.txt".into(), "/tmp/c.txt".into()], "top".into(), cx));
+    until("the question", &drive, cx, |d| d.dialogs.is_open());
+    drive.read_with(cx, |d, _| {
+        assert_eq!(d.toast, "Uploading 1 file. 1 file is in the vault already.");
+        let Modal::Clashes { list, .. } = &d.dialogs.open().unwrap().modal else { panic!() };
+        assert!(list[0].facts[0].starts_with("7 B, ") && list[0].facts[1].starts_with("2"), "{:?}", list[0].facts);
+    });
+    press("all", cx);
+    press("both", cx);
+    until("the answer", &drive, cx, |_| asks(&fake, "upload-tree").len() == 2);
+    let second = &asks(&fake, "upload-tree")[1];
+    assert_eq!((&second["sources"], &second["collision"], &second["destId"]), (&json!(["/tmp/a.txt", "/tmp/b.txt"]), &json!("keepBoth"), &json!("top")));
 }

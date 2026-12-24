@@ -92,19 +92,32 @@ impl Computer {
             .unwrap_or_default()
     }
 
-    /// From the start to the filled form of creating or joining.
-    fn fill(&self, service: &str, tabs: usize, passphrase: &str) {
+    /// From the start to the sent form of creating or joining. Enter alone
+    /// takes the way that fits the account.
+    fn fill(&self, service: &str, passphrase: &str, kit: Option<&str>) {
         let v = &self.v;
         v.picture("20-no-daemon");
         v.keys(&["Tab", "Return"]);
         until("the daemon", || self.cli(&["status"])["protocol"] == 1);
-        std::thread::sleep(Duration::from_millis(1500));
-        v.picture("21-choose");
-        for _ in 0..tabs {
-            v.keys(&["Tab"]);
-        }
+        v.wait_for("sign-in");
+        v.picture("21-sign-in");
+        // The address has the focus; Enter there signs in.
+        v.write(service);
         v.keys(&["Return"]);
-        if tabs == 1 {
+        until("the sign-in", || {
+            self.cli(&["status"])["account"]["signedIn"] == true
+        });
+        v.wait_for("join");
+        // The service says how many vaults the account has.
+        std::thread::sleep(Duration::from_millis(1500));
+        v.picture(if kit.is_some() {
+            "21-choose-create"
+        } else {
+            "21-choose-join"
+        });
+        v.keys(&["Return"]);
+        v.wait_for("go");
+        if kit.is_some() {
             // The smallest window: the form scrolls to its button.
             v.resize(560, 400);
             v.picture("21-small-top");
@@ -112,20 +125,31 @@ impl Computer {
             v.picture("21-small-end");
             v.resize(1180, 760);
         }
-        // The address has the focus; Enter there signs in.
-        v.write(service);
-        v.keys(&["Return"]);
-        until("the sign-in", || {
-            self.cli(&["status"])["account"]["signedIn"] == true
-        });
-        std::thread::sleep(Duration::from_millis(1500));
         // The names are filled in already.
         v.press("Unlock passphrase");
         v.write(passphrase);
         v.keys(&["Return"]);
         v.write(passphrase);
+        if let Some(words) = kit {
+            v.press("protect");
+            v.write(words);
+            v.keys(&["Return"]);
+            v.write(words);
+        }
         v.picture("22-form");
         v.keys(&["Return"]);
+    }
+
+    fn pid(&self) -> String {
+        fs::read_to_string(self.home.join("pid"))
+            .unwrap()
+            .trim()
+            .into()
+    }
+
+    fn signal(&self, name: &str) {
+        let st = Command::new("kill").args([name, &self.pid()]).status();
+        assert!(st.unwrap().success());
     }
 }
 
@@ -168,7 +192,7 @@ fn a_new_computer_sets_up_and_moves_files_through_the_window() {
     let a = Computer::new(&w, "first", &bin, &tool, &bus);
     let kit = dir("safe").join("my kit.txt");
     portal.pick(&[]);
-    a.fill(&w.service.url, 1, "first passphrase");
+    a.fill(&w.service.url, "first passphrase", Some("kit words"));
     // Cancel in the dialog keeps the form; the second try goes through.
     let q = portal.asked(&mut seen);
     assert!(q.save && q.name.as_deref() == Some("drive-recovery-kit.txt"));
@@ -179,6 +203,14 @@ fn a_new_computer_sets_up_and_moves_files_through_the_window() {
     portal.asked(&mut seen);
     until("the vault", || !a.cli(&["status"])["vault"].is_null());
     assert!(fs::read_to_string(&kit).unwrap().len() > 100);
+    // The kit opens only with the passphrase that the form asked for.
+    let kit_path = kit.display().to_string();
+    let words = put(dir("safe").join("words"), "kit words\n");
+    let refused = a.cli(&["test-kit", &kit_path]);
+    assert_eq!(refused["ok"], false, "{refused}");
+    let words = words.display().to_string();
+    let proved = a.cli(&["test-kit", &kit_path, "--kit-passphrase-file", &words]);
+    assert_eq!(proved["recovery"], "recovery-ready", "{proved}");
     std::thread::sleep(Duration::from_secs(4));
     a.v.picture("23-ready");
     // The window offers the keyring, turned on.
@@ -285,9 +317,34 @@ fn a_new_computer_sets_up_and_moves_files_through_the_window() {
     until("the unlock", || !locked());
     a.v.wait_for("row-0");
 
+    // A daemon that hangs is said within twelve seconds, and the word goes
+    // when it answers again.
+    a.signal("-STOP");
+    let start = std::time::Instant::now();
+    a.v.wait_for("restart-daemon");
+    assert!(start.elapsed() < Duration::from_secs(13));
+    a.v.picture("26-hangs");
+    a.signal("-CONT");
+    a.v.wait_gone("restart-daemon");
+    a.v.wait_for("row-0");
+    // The button ends one that never answers and starts another.
+    let before = a.pid();
+    a.signal("-STOP");
+    a.v.press("restart-daemon");
+    until("another daemon", || a.pid() != before);
+    until("its answer", || a.cli(&["status"])["protocol"] == 1);
+    std::thread::sleep(Duration::from_secs(3));
+    if locked() {
+        a.v.wait_for("Unlock passphrase");
+        a.v.write("a later passphrase");
+        a.v.keys(&["Return"]);
+        until("the unlock", || !locked());
+    }
+    a.v.wait_for("row-0");
+
     // The daemon that the button started leads a session of its own, so
     // nothing that ends the window or its group reaches it.
-    let pid = fs::read_to_string(a.home.join("pid")).unwrap();
+    let pid = a.pid();
     let stat = fs::read_to_string(format!("/proc/{}/stat", pid.trim())).unwrap();
     let after = stat.rsplit_once(") ").unwrap().1;
     let ids: Vec<&str> = after.split(' ').skip(2).take(2).collect();
@@ -305,7 +362,7 @@ fn a_new_computer_sets_up_and_moves_files_through_the_window() {
 
     // A second computer joins with its code, typed on the first.
     let b = Computer::new(&w, "second", &bin, &tool, &bus);
-    b.fill(&w.service.url, 2, "second passphrase");
+    b.fill(&w.service.url, "second passphrase", None);
     until("the request", || {
         a.cli(&["pairings"])["pairings"]
             .as_array()

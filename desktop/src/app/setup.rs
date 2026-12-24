@@ -5,16 +5,22 @@ use super::*;
 
 /// Runs the service of the session, or the program itself. An error is what
 /// it said when it ended at once.
-fn run_daemon(unit: bool, session: bool, again: bool, program: &Path, folder: &Path, log: &Path) -> Result<(), String> {
+fn run_daemon(unit: bool, session: bool, again: bool, program: &Path, paths: &Paths, log: &Path) -> Result<(), String> {
     use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
     use std::process::{Command, Stdio};
     if program.is_absolute() && !program.exists() {
         return Err(format!("{}: there is no such file. Is the drive command installed?", program.display()));
     }
+    let systemctl = |what: &[&str]| Command::new("systemctl").arg("--user").args(what).output();
+    // One that a window started before has a transient unit of that name.
+    let unit = unit || again && session && systemctl(&["is-active", "--quiet", UNIT]).is_ok_and(|o| o.status.success());
     if unit {
         let what = if again { "restart" } else { "start" };
-        let out = Command::new("systemctl").args(["--user", what, UNIT]).output().map_err(|e| format!("systemctl: {e}"))?;
+        let out = systemctl(&[what, UNIT]).map_err(|e| format!("systemctl: {e}"))?;
         return if out.status.success() { Ok(()) } else { Err(String::from_utf8_lossy(&out.stderr).trim().to_string()) };
+    }
+    if again {
+        ipc::stop(paths)?;
     }
     // Without the unit it still gets a place of its own in the session, so
     // that what ends the window does not end it.
@@ -26,6 +32,7 @@ fn run_daemon(unit: bool, session: bool, again: bool, program: &Path, folder: &P
             return Ok(());
         }
     }
+    let folder = &paths.state;
     std::fs::DirBuilder::new().recursive(true).mode(0o700).create(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
     let file = std::fs::OpenOptions::new().create(true).write(true).truncate(true).mode(0o600).open(log).map_err(|e| format!("{}: {e}", log.display()))?;
     let more = file.try_clone().map_err(|e| e.to_string())?;
@@ -50,6 +57,27 @@ fn last_words(log: &Path) -> String {
 /// drive with a home of its own stays out of it, and so does every test.
 pub(super) fn uses_session() -> bool {
     !cfg!(test) && std::env::var_os("DRIVE_HOME").is_none()
+}
+
+/// The mark in `running` while the storage does not have the first revision.
+pub(super) const FIRST: &str = "first-revision";
+
+/// A vault that this window made, until its kit has proved itself.
+struct NewVault {
+    kit: PathBuf,
+    pass: Option<String>,
+    /// Why the keyring does not unlock this computer, though it was asked to.
+    ring: Option<String>,
+}
+
+impl NewVault {
+    fn test(&self) -> Value {
+        let mut request = json!({"op": "test-kit", "path": self.kit});
+        if let Some(p) = &self.pass {
+            request["passphrase"] = json!(p);
+        }
+        request
+    }
 }
 
 const UNIT: &str = "drive-daemon.service";
@@ -94,6 +122,59 @@ impl Drive {
         a["signedIn"] == true && text(a, "service") == service.trim_end_matches('/')
     }
 
+    /// Whether the setup is still at its first page: the server, and who
+    /// signs in there.
+    pub(super) fn signing(&self) -> bool {
+        self.elsewhere || self.status["account"]["signedIn"] != true
+    }
+
+    /// The main button of the first page, and Enter in the address.
+    pub(super) fn go_to_service(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let service = self.fields.service.read(cx).text().trim().to_string();
+        if self.signed_in(&service) {
+            self.signed_in_now(window, cx);
+        } else {
+            self.sign_in(service, cx);
+        }
+    }
+
+    /// On to the choice, with the keyboard on what is suggested there.
+    pub(super) fn signed_in_now(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.elsewhere = false;
+        self.setup_error.clear();
+        self.service = Value::Null;
+        self.service_asked = None;
+        match self.setup.clone() {
+            // What was begun before the session ended goes on.
+            step @ (Setup::Create | Setup::Join) => self.begin(step, window, cx),
+            _ => window.focus(&self.root.clone(), cx),
+        }
+        cx.notify();
+    }
+
+    /// How many vaults the account has decides what is suggested. The
+    /// service may be slow or away, so the choice never waits for it.
+    pub(super) fn ask_service(&mut self, cx: &mut Context<Self>) {
+        let soon = self.service_asked.is_some_and(|at| at.elapsed() < Duration::from_secs(10));
+        if !self.service.is_null() || soon || self.status["account"]["signedIn"] != true {
+            return;
+        }
+        self.service_asked = Some(Instant::now());
+        self.read(Reading::Service, json!({"op": "service-info"}), cx, |this, r, _| {
+            if let Ok(v) = r {
+                this.service = v;
+            }
+        });
+    }
+
+    /// To create while the account has no vault, and to join when it has one.
+    pub(super) fn suggested(&self) -> Option<Setup> {
+        if self.phase != Phase::NoVault || self.setup != Setup::Choose || self.signing() || self.dialogs.is_open() {
+            return None;
+        }
+        self.service["vaults"].as_u64().map(|n| if n == 0 { Setup::Create } else { Setup::Join })
+    }
+
     /// Signs in through the system browser; the daemon takes the answer.
     pub(super) fn sign_in(&mut self, service: String, cx: &mut Context<Self>) {
         if service.is_empty() {
@@ -119,11 +200,11 @@ impl Drive {
         self.starting = Some(Instant::now());
         self.start_failed.clear();
         let (unit, session, program, said) = (self.unit, self.session, self.program.clone(), self.paths.state.join("start.log"));
-        let folder = self.paths.state.clone();
+        let paths = self.paths.clone();
         let (tx, ended) = futures_channel::oneshot::channel();
         let log = said.clone();
         let _ = std::thread::Builder::new().name("start".into()).spawn(move || {
-            let _ = tx.send(run_daemon(unit, session, again, &program, &folder, &log));
+            let _ = tx.send(run_daemon(unit, session, again, &program, &paths, &log));
         });
         cx.spawn(async move |this, cx| {
             if let Ok(Err(why)) = ended.await {
@@ -149,6 +230,8 @@ impl Drive {
         self.starting = None;
         if matches!(self.phase, Phase::NoDaemon(_)) {
             self.start_failed = why;
+        } else if self.link.is_silent() {
+            self.fail(&why, cx);
         }
         cx.notify();
     }
@@ -158,8 +241,11 @@ impl Drive {
     fn no_daemon(&self, t: Theme, why: &str, cx: &mut Context<Self>) -> El {
         let line = |s: &str| div().text_color(t.text_2).child(s.to_string()).into_any_element();
         let other = why.contains("different versions");
+        let hangs = why == ipc::SILENT;
         let starting = self.starting.is_some();
-        let mut body = if other {
+        let mut body = if hangs {
+            vec![line("Its background service runs, but it hangs. Starting it again loses nothing; transfers go on afterwards.")]
+        } else if other {
             vec![line("One of them was updated and the other still runs as before. Starting the background service again brings them together; transfers go on afterwards.")]
         } else {
             vec![line("The background service of this computer keeps your keys and transfers. This window only controls it.")]
@@ -170,54 +256,57 @@ impl Drive {
                 .child(div().text_color(t.failure).child("It did not start. This is what it said:"))
                 .child(div().p(px(10.)).rounded(px(6.)).bg(t.sunken).font_family("JetBrains Mono").text_size(px(12.)).child(why)).into_any_element());
         }
-        let label = match (starting, other) { (true, _) => "Starting…", (_, true) => "Start it again", _ => "Start it" };
+        let again = other || hangs;
+        let label = match (starting, again) { (true, _) => "Starting…", (_, true) => "Restart", _ => "Start it" };
         let copied = self.start_failed.clone();
         body.push(row()
-            .when(!other || self.unit, |d| d.child(button(t, "start", label, Kind::Primary, !starting, cx.listener(move |this, _, _, cx| this.start_daemon(other, cx)))))
+            .child(button(t, "start", label, Kind::Primary, !starting, cx.listener(move |this, _, _, cx| this.start_daemon(again, cx))))
             .when(!copied.is_empty(), |d| d.child(button(t, "copy-start", "Copy the message", Kind::Plain, true, cx.listener(move |this, _, _, cx| {
                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(copied.clone()));
                 this.say("The message is copied.", cx);
             }))))
-            .when(other && !self.unit, |d| d.child(line("Stop the running drive daemon, then start it from this page.")))
             .into_any_element());
-        self.card(t, if other { "The window and the drive have different versions" } else { "The drive is not running" }, body)
+        self.card(t, if hangs { "The drive on this computer does not answer" } else if other { "The window and the drive have different versions" } else { "The drive is not running" }, body)
     }
 
     /// Starts creating or joining with what is known already filled in.
     pub(super) fn begin(&mut self, step: Setup, window: &mut Window, cx: &mut Context<Self>) {
         self.setup = step;
         self.setup_error.clear();
-        let service = text(&self.status["account"], "service").to_string();
-        let name = std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or_default();
-        for (f, value) in [(&self.fields.service, service.as_str()), (&self.fields.device, name.trim()), (&self.fields.vault, "My files")] {
+        for (f, value) in [(&self.fields.device, self.host.as_str()), (&self.fields.vault, "My files")] {
             f.update(cx, |f, cx| {
                 if f.text().is_empty() && !value.is_empty() {
                     f.set(value, None, cx)
                 }
             });
         }
-        let f = self.fields.service.read(cx).focus_handle_of();
-        window.focus(&f, cx);
+        let f = if self.setup == Setup::Create { &self.fields.vault } else { &self.fields.device };
+        let to = f.read(cx).focus_handle_of();
+        window.focus(&to, cx);
         cx.notify();
     }
 
     pub(super) fn enroll(&mut self, create: bool, window: &mut Window, cx: &mut Context<Self>) {
         let get = |f: &Entity<TextInput>| f.read(cx).text().trim().to_string();
-        let (service, label) = (get(&self.fields.service), get(&self.fields.device));
+        let (service, label) = (text(&self.status["account"], "service").to_string(), get(&self.fields.device));
         let pass = self.fields.pass.read(cx).text();
+        let kit_pass = Some(self.fields.kit_pass.read(cx).text()).filter(|_| create && self.protect);
+        if self.setup_busy {
+            return;
+        }
         self.setup_error.clear();
         // Each reason stands under its field, which gets the keyboard.
         let f = &self.fields;
-        let wrong = if service.is_empty() {
-            Some((&f.service, "Enter the address of the service."))
-        } else if !self.signed_in(&service) {
-            Some((&f.service, "Sign in to the service first."))
-        } else if label.is_empty() {
+        let wrong = if label.is_empty() {
             Some((&f.device, "Give this computer a name."))
         } else if pass.chars().count() < 10 {
             Some((&f.pass, "Use at least 10 characters."))
         } else if pass != f.again.read(cx).text() {
             Some((&f.again, "The two passphrases differ."))
+        } else if kit_pass.as_ref().is_some_and(|p| p.chars().count() < 8) {
+            Some((&f.kit_pass, "Use at least 8 characters."))
+        } else if kit_pass.as_ref().is_some_and(|p| *p != f.kit_again.read(cx).text()) {
+            Some((&f.kit_again, "The two passphrases differ."))
         } else {
             None
         };
@@ -269,8 +358,11 @@ impl Drive {
                 let mut request = base;
                 request["op"] = json!("create-vault");
                 request["kitOut"] = json!(kit);
+                if let Some(p) = &kit_pass {
+                    request["kitPassphrase"] = json!(p);
+                }
                 this.ask_across(request, cx, move |this, r, cx| match r {
-                    Ok(_) => {
+                    Ok(v) => {
                         // The vault works without its name as well.
                         if !vault.is_empty() {
                             this.ask_across(Self::view_change("nameVault", json!({"name": vault})), cx, |this, r, cx| {
@@ -279,7 +371,17 @@ impl Drive {
                                 }
                             });
                         }
-                        this.prove_kit(kit, cx)
+                        let ring = v["keyringProblem"].as_str().map(|why| format!("The keyring does not unlock this computer: {why}. The passphrase does."));
+                        let new = NewVault { kit, pass: kit_pass, ring };
+                        if v["pending"] == true {
+                            this.leave_setup(cx);
+                            this.setup_busy = false;
+                            this.running.insert(FIRST.into());
+                            this.say("The vault is made, but its first revision is not in the storage yet. This window waits for it and then tests the kit.", cx);
+                            this.wait_for_first(new, cx);
+                        } else {
+                            this.prove_kit(new, cx)
+                        }
                     }
                     Err(e) => {
                         this.setup_busy = false;
@@ -301,36 +403,65 @@ impl Drive {
     /// passphrase stays in the window.
     pub(super) fn leave_setup(&mut self, cx: &mut Context<Self>) {
         self.setup = Setup::Choose;
+        self.protect = false;
         self.refocus = true;
         self.wipe_passphrases(cx);
     }
 
     fn wipe_passphrases(&mut self, cx: &mut Context<Self>) {
-        for f in [&self.fields.pass, &self.fields.again] {
+        for f in [&self.fields.pass, &self.fields.again, &self.fields.kit_pass, &self.fields.kit_again] {
             f.update(cx, |f, cx| f.clear(cx));
         }
     }
 
+    /// The service has the new vault, but not yet in the storage. The kit
+    /// cannot prove itself before that, so this looks again until it is.
+    fn wait_for_first(&mut self, new: NewVault, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_secs(5)).await;
+                // A lock ends the wait; the kit is then tested in the settings.
+                let Ok(Some(answer)) = this.update(cx, |t, _| t.runs(FIRST).then(|| t.call(new.test(), |r| r))) else { return };
+                if let Ok(r @ Ok(_)) = answer.await {
+                    this.update(cx, |this, cx| {
+                        if this.running.remove(FIRST) {
+                            this.kit_proved(new, r, cx);
+                        }
+                        cx.notify();
+                    })
+                    .ok();
+                    return;
+                }
+            }
+        })
+        .detach();
+    }
+
     /// Reopens the new kit from where it was saved: it must restore a
     /// probe from storage by itself.
-    pub(super) fn prove_kit(&mut self, kit: PathBuf, cx: &mut Context<Self>) {
+    fn prove_kit(&mut self, new: NewVault, cx: &mut Context<Self>) {
         self.leave_setup(cx);
-        self.ask_across(json!({"op": "test-kit", "path": kit}), cx, move |this, r, cx| {
+        self.ask_across(new.test(), cx, move |this, r, cx| {
             this.setup_busy = false;
-            let (title, proof) = match r {
-                Ok(_) => ("The vault is ready", "The kit was opened again and restored a test file from storage by itself.".to_string()),
-                Err(e) => ("The vault exists, but its kit did not pass", format!("{} Test it again under Settings before you rely on it.", ui::sentence(&e))),
-            };
-            this.dialogs.show(Modal::Note {
-                title: title.into(),
-                lines: vec![
-                    format!("The recovery kit is at {}.", kit.display()),
-                    proof,
-                    "Keep it apart from this computer, with a second copy elsewhere. Without the kit and without an enrolled device nobody can restore the files, not the operator and not support.".into(),
-                ],
-            });
-            this.load(cx);
+            this.kit_proved(new, r, cx);
         });
+    }
+
+    fn kit_proved(&mut self, new: NewVault, r: Reply, cx: &mut Context<Self>) {
+        let (title, proof) = match r {
+            Ok(_) => ("The vault is ready", "The kit was opened again and restored a test file from storage by itself.".to_string()),
+            Err(e) => ("The vault exists, but its kit did not pass", format!("{} Test it again under Settings before you rely on it.", ui::sentence(&e))),
+        };
+        let guard = if new.pass.is_some() {
+            "The kit opens only with its passphrase. Keep the two apart, and both apart from this computer. Without the kit and without an enrolled device nobody can restore the files, not the operator and not support."
+        } else {
+            "Whoever has this file can read your files. Keep it like a key, apart from this computer, with a second copy elsewhere. Without it and without an enrolled device nobody can restore the files, not the operator and not support."
+        };
+        self.dialogs.show(Modal::Note {
+            title: title.into(),
+            lines: [format!("The recovery kit is at {}.", new.kit.display()), proof, guard.into()].into_iter().chain(new.ring).collect(),
+        });
+        self.load(cx);
     }
 
     /// Asks for the answer of the owner device until there is one. A fault
@@ -448,15 +579,29 @@ impl Drive {
                     .into_any_element(),
             ]),
             _ => match self.setup.clone() {
-                Setup::Choose => self.card(t, "Set up this computer", [vec![
-                    line("Create a vault, or join the one you already have."),
-                    line("The operator of the service sees your account, addresses, times and sizes. It never sees names, content, previews or keys."),
-                    line("The protocol has not had its external review. Keep another copy of files you cannot replace."),
-                    row()
-                        .child(button(t, "create", "Create a new vault", Kind::Primary, true, cx.listener(|this, _, w, cx| this.begin(Setup::Create, w, cx))))
-                        .child(button(t, "join", "Join an existing vault", Kind::Plain, true, cx.listener(|this, _, w, cx| this.begin(Setup::Join, w, cx))))
-                        .into_any_element(),
-                ], self.kept(t, cx)].into_iter().flatten().collect()),
+                Setup::Choose | Setup::Create | Setup::Join if self.signing() => self.first_page(t, cx),
+                Setup::Choose => {
+                    let has = self.service["vaults"].as_u64();
+                    let kind = |mine: bool| if mine { Kind::Primary } else { Kind::Plain };
+                    self.card(t, "Set up this computer", [vec![
+                        line(match has {
+                            Some(0) => "A vault holds your files, locked with keys that only your devices have. Create your first one here.",
+                            Some(_) => "Your account has a vault already. Join it to see your files here.",
+                            None => "Create a vault, or join the one you already have.",
+                        }),
+                        row()
+                            .child(button(t, "create", "Create a new vault", kind(has == Some(0)), true, cx.listener(|this, _, w, cx| this.begin(Setup::Create, w, cx))))
+                            .child(button(t, "join", "Join an existing vault", kind(has.is_some_and(|n| n > 0)), true, cx.listener(|this, _, w, cx| this.begin(Setup::Join, w, cx))))
+                            .into_any_element(),
+                        row().child(button(t, "elsewhere", "Use another service", Kind::Quiet, true, cx.listener(|this, _, w, cx| {
+                            this.elsewhere = true;
+                            this.setup_error.clear();
+                            let f = this.fields.service.read(cx).focus_handle_of();
+                            w.focus(&f, cx);
+                            cx.notify();
+                        })).px(px(0.))).into_any_element(),
+                    ], self.kept(t, cx)].into_iter().flatten().collect())
+                }
                 Setup::Waiting { code } => self.card(t, "Join your vault", vec![
                     line("On a device that owns the vault, open Devices and enter this code there."),
                     div().id("code").role(Role::Label).aria_label(code.clone()).py(px(14.)).rounded(px(6.)).bg(t.sunken).flex().justify_center()
@@ -483,21 +628,7 @@ impl Drive {
                 step => {
                     let create = step == Setup::Create;
                     let f = &self.fields;
-                    let service = f.service.read(cx).text().trim().to_string();
-                    let account = self.status["account"].clone();
-                    let words = if self.signed_in(&service) {
-                        "You are signed in.".to_string()
-                    } else if account["waiting"] == true {
-                        "Waiting for the browser.".into()
-                    } else {
-                        account["error"].as_str().map(ui::sentence).unwrap_or_else(|| "Signing in opens your browser. It identifies your account and never unlocks your files.".into())
-                    };
-                    self.card(t, if create { "Create a vault" } else { "Join your vault" }, vec![
-                        self.field(t, "Address of the service", &f.service),
-                        row()
-                            .child(button(t, "sign-in", "Sign in", Kind::Plain, true, cx.listener(move |this, _, _, cx| this.sign_in(service.clone(), cx))))
-                            .child(div().flex_1().min_w(px(220.)).text_color(t.text_2).child(words))
-                            .into_any_element(),
+                    self.card(t, if create { "Your new vault" } else { "Join your vault" }, vec![
                         div().when(create, |d| d.child(self.field(t, "Name of the vault", &f.vault))).into_any_element(),
                         self.field(t, "Name of this computer", &f.device),
                         self.field(t, "Unlock passphrase for this computer, at least 10 characters", &f.pass),
@@ -507,6 +638,18 @@ impl Drive {
                             this.keyring = !this.keyring;
                             cx.notify();
                         })))).into_any_element(),
+                        div().when(create, |d| d.child(ui::check(t, "protect", "Protect the recovery kit with a passphrase of its own", self.protect, cx.listener(|this, _, w, cx| {
+                            this.protect = !this.protect;
+                            if this.protect {
+                                let f = this.fields.kit_pass.read(cx).focus_handle_of();
+                                w.focus(&f, cx);
+                            }
+                            cx.notify();
+                        })))).into_any_element(),
+                        div().when(create && self.protect, |d| d.flex().flex_col().gap(px(14.))
+                            .child(self.field(t, "Kit passphrase, at least 8 characters", &f.kit_pass))
+                            .child(self.field(t, "Repeat the kit passphrase", &f.kit_again))
+                            .child(line("A forgotten kit passphrase makes the kit useless, so keep it apart from the kit."))).into_any_element(),
                         line(if create { "Next you choose where to save the recovery kit. The new vault is then restored once with the kit alone to prove that it works." } else { "This computer then shows a code for you to type on the owner device." }),
                         row()
                             .child(button(t, "go", if self.setup_busy { "Working…" } else if create { "Save the kit and create" } else { "Show the code" }, Kind::Primary, !self.setup_busy, cx.listener(move |this, _, w, cx| this.enroll(create, w, cx))))
@@ -516,6 +659,29 @@ impl Drive {
                 }
             },
         }
+    }
+
+    /// The server and the sign-in, before anything else.
+    fn first_page(&self, t: Theme, cx: &mut Context<Self>) -> El {
+        let line = |s: &str| div().text_color(t.text_2).child(s.to_string()).into_any_element();
+        let account = &self.status["account"];
+        let waits = account["waiting"] == true;
+        let words = if waits {
+            "Waiting for the browser. This page goes on by itself.".to_string()
+        } else {
+            account["error"].as_str().map(ui::sentence).unwrap_or_else(|| "Signing in opens your browser. It identifies your account. It does not unlock your files.".into())
+        };
+        self.card(t, "Sign in", [vec![
+            div().child("Private storage for your files. Only your own devices can read them; the server cannot.").into_any_element(),
+            self.field(t, "Address of the service", &self.fields.service),
+            line(&words),
+            row()
+                .child(button(t, "sign-in", if waits { "Sign in again" } else { "Sign in" }, Kind::Primary, true, cx.listener(|this, _, w, cx| this.go_to_service(w, cx))))
+                .when(self.elsewhere, |d| d.child(button(t, "back", "Back", Kind::Plain, true, cx.listener(|this, _, w, cx| this.signed_in_now(w, cx)))))
+                .into_any_element(),
+            line("The operator of the service sees your account, addresses, times and sizes. It never sees names, content, previews or keys."),
+            line("The protocol has not had its external review. Keep another copy of files you cannot replace."),
+        ], self.kept(t, cx)].into_iter().flatten().collect())
     }
 
     /// The vaults set aside, each with a way back.

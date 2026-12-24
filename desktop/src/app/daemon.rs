@@ -94,7 +94,11 @@ impl Drive {
                     let paths = t.paths.clone();
                     let ticket = t.requests.ticket(Some(Reading::Status));
                     let jobs = json!({"op": "jobs", "since": t.jobs_seen});
-                    (ticket, t.call(json!({"op": "status"}), move |s| (s, ipc::call(&paths, jobs))))
+                    (ticket, t.call(json!({"op": "status"}), move |s| {
+                        // One silence is enough to wait for.
+                        let jobs = if s.is_ok() { ipc::call(&paths, jobs) } else { Err(String::new()) };
+                        (s, jobs)
+                    }))
                 }) else {
                     return;
                 };
@@ -142,8 +146,17 @@ impl Drive {
     pub(super) fn absorb(&mut self, status: Reply, jobs: Reply, window: &mut Window, cx: &mut Context<Self>) {
         let was = self.phase.clone();
         let mut changed = self.link.is_silent();
+        let mut arrived = false;
         match status {
             Err(_) if self.moving.is_some_and(|at| at.elapsed() < Duration::from_secs(15)) => self.phase = Phase::Asking,
+            // A daemon that hangs keeps the page, and the banner offers to
+            // start it again.
+            Err(e) if e == ipc::SILENT && !matches!(was, Phase::Asking | Phase::NoDaemon(_)) => {
+                if !self.link.hangs() {
+                    cx.notify();
+                }
+                return self.link.hung(Instant::now());
+            }
             // Nothing is lost by a pause, as when the daemon is updated.
             Err(_) if !self.link.failed(Instant::now()) && !matches!(was, Phase::Asking | Phase::NoDaemon(_)) => {
                 // The banner says it once.
@@ -172,7 +185,14 @@ impl Drive {
                 let moved = head != self.head;
                 self.head = head;
                 changed |= self.status != s;
-                self.status = s;
+                let old = std::mem::replace(&mut self.status, s);
+                if self.phase == Phase::NoVault {
+                    let account = |s: &Value| (s["account"]["signedIn"] == true, s["account"]["waiting"] == true);
+                    let (before, now) = (account(&old), account(&self.status));
+                    if was != Phase::NoVault || !before.0 && now.0 || before.1 && !now.1 && now.0 {
+                        arrived = true;
+                    }
+                }
                 // A window that opens while this computer joins goes on.
                 let code = text(&self.status, "pairingCode").to_string();
                 if self.phase == Phase::NoVault && !code.is_empty() && was == Phase::Asking {
@@ -230,8 +250,28 @@ impl Drive {
                 }
             }
         }
+        if arrived {
+            self.arrive(window, cx);
+        }
+        if self.phase == Phase::NoVault {
+            self.ask_service(cx);
+        }
         if changed {
             cx.notify();
+        }
+    }
+
+    /// Setting up begins, or the sign-in ended: the field that is needed
+    /// next has the keyboard.
+    fn arrive(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let service = text(&self.status["account"], "service").to_string();
+        self.fields.service.update(cx, |f, cx| if f.text().is_empty() && !service.is_empty() { f.set(&service, None, cx) });
+        let typed = self.fields.service.read(cx).text();
+        if self.status["account"]["signedIn"] == true && (!self.elsewhere || self.signed_in(typed.trim())) {
+            self.signed_in_now(window, cx);
+        } else if !matches!(self.setup, Setup::Waiting { .. }) {
+            let f = self.fields.service.read(cx).focus_handle_of();
+            window.focus(&f, cx);
         }
     }
 
@@ -251,6 +291,7 @@ impl Drive {
         self.jobs.clear();
         self.jobs_seen.clear();
         self.batches.clear();
+        self.gathering.clear();
         self.checked.clear();
         self.recovery = Value::Null;
         self.history = Value::Null;

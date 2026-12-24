@@ -2,6 +2,17 @@
 
 use super::*;
 
+/// An upload whose files the daemon is reading.
+pub(super) struct Gathering {
+    watch: String,
+    /// What it found so far; nothing until it takes longer than a moment.
+    found: Option<(u64, u64)>,
+    stopping: bool,
+}
+
+/// How often the window asks how far it is.
+const LOOK: Duration = Duration::from_millis(250);
+
 impl Drive {
     pub(super) fn upload_dialog(&mut self, folders: bool, cx: &mut Context<Self>) {
         // The files go where the person was when they asked, also when they
@@ -56,119 +67,145 @@ impl Drive {
         }
     }
 
-    /// Checks every name first, makes the folders, queues what is free and
-    /// asks about the rest.
+    /// Hands files and folders to the daemon, which walks them, makes the
+    /// folders and queues what is free. A closed window stops nothing of it.
+    /// What has a taken name comes back as a question.
     pub(super) fn upload(&mut self, chosen: Vec<PathBuf>, folder: String, cx: &mut Context<Self>) {
-        let paths = self.paths.clone();
-        let ticket = self.requests.ticket(None);
-        cx.spawn(async move |this, cx| {
-            let (queued, clashes, problems) = cx
-                .background_executor()
-                .spawn(async move { queue(&paths, chosen, folder) })
-                .await;
-            this.update(cx, |this, cx| {
-                if !this.requests.accept(ticket) {
-                    return;
-                }
-                if queued > 0 {
-                    this.say(format!("{} queued.", ui::plural(queued, "upload")), cx);
-                }
-                if let Some(modal) = Modal::after_upload(clashes, problems) {
-                    this.dialogs.show(modal);
-                }
-                this.load(cx);
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
+        let watch = drive_daemon::Id::random().hex();
+        self.gathering.push(Gathering { watch: watch.clone(), found: None, stopping: false });
+        self.follow(watch.clone(), cx);
+        let request = json!({"op": "upload-tree", "sources": chosen, "destId": folder, "collision": "ask", "each": true, "watch": watch});
+        self.ask(request, cx, move |this, r, cx| {
+            let stopped = this.gathering.iter().any(|g| g.watch == watch && g.stopping);
+            this.gathering.retain(|g| g.watch != watch);
+            this.uploaded(r, &chosen, stopped, cx);
+        });
         cx.notify();
     }
 
-    pub(super) fn resolve_clash(&mut self, choice: &'static str, cx: &mut Context<Self>) {
-        let now = self.dialogs.decide(choice == "newVersion");
-        if choice != "skip" {
-            for c in now {
-                let mut r = json!({"op": "upload", "source": c.path, "destId": c.dest});
-                if choice == "keepBoth" {
-                    r["collision"] = json!("keepBoth");
-                }
-                self.ask(r, cx, |this, r, cx| {
-                    if let Err(e) = r {
-                        this.fail(&e, cx);
-                    }
+    /// What became of a request to upload.
+    fn uploaded(&mut self, r: Reply, chosen: &[PathBuf], stopped: bool, cx: &mut Context<Self>) {
+        let v = match r {
+            Ok(v) => v,
+            Err(_) if stopped => {
+                self.load(cx);
+                return self.say("Stopped. No file was uploaded.", cx);
+            }
+            Err(e) => return self.fail(&e, cx),
+        };
+        let list = |key: &str| v[key].as_array().cloned().unwrap_or_default();
+        let (queued, same) = (list("jobs").len(), v["unchanged"].as_u64().unwrap_or(0) as usize);
+        let mut words = Vec::new();
+        if stopped {
+            words.push(format!("It was too late to stop: {} in the queue.", ui::are(queued, "file")));
+        } else if queued > 0 {
+            words.push(format!("Uploading {}.", ui::plural(queued, "file")));
+        }
+        if same > 0 {
+            words.push(format!("{} in the vault already.", ui::are(same, "file")));
+        }
+        if !words.is_empty() {
+            self.say(words.join(" "), cx);
+        }
+        let problems = list("skipped").iter().map(|x| format!("{}: {}", below(text(x, "path"), chosen), text(x, "reason"))).collect();
+        let clashes = list("asked").iter().map(|x| {
+            let there = &x["existing"];
+            Clash {
+                path: text(x, "path").into(),
+                dest: text(x, "folder").into(),
+                existing: text(there, "name").into(),
+                same: x["same"] == true,
+                folder: there["folder"] == true,
+                facts: [facts_of(there), facts_of(x)],
+            }
+        }).collect();
+        if let Some(modal) = Modal::after_upload(clashes, problems) {
+            self.dialogs.show(modal);
+        }
+        self.load(cx);
+    }
+
+    /// Asks how far the reading is until the answer to the upload is there.
+    fn follow(&mut self, watch: String, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(LOOK).await;
+                let asked = this.update(cx, |this, _| {
+                    let g = this.gathering.iter().find(|g| g.watch == watch)?;
+                    Some(this.call(json!({"op": "upload-progress", "watch": watch, "stop": g.stopping}), |r| r))
                 });
+                let Ok(Some(answer)) = asked else { return };
+                let Ok(Ok(v)) = answer.await else { continue };
+                this.update(cx, |this, cx| {
+                    let Some(g) = this.gathering.iter_mut().find(|g| g.watch == watch) else { return };
+                    let found = Some((v["files"].as_u64().unwrap_or(0), v["folders"].as_u64().unwrap_or(0)));
+                    if v["over"] != true && g.found != found {
+                        g.found = found;
+                        cx.notify();
+                    }
+                })
+                .ok();
+            }
+        })
+        .detach();
+    }
+
+    /// How far the reading of an upload is, once it takes a moment.
+    pub(super) fn gather_words(&self) -> Option<String> {
+        let (files, folders) = self.gathering.iter().find_map(|g| g.found)?;
+        let mut words = if files + folders == 0 { "Reading what you chose".to_string() } else { format!("Preparing {}", ui::plural(files as usize, "file")) };
+        if folders > 0 {
+            words += &format!(" in {}", ui::plural(folders as usize, "folder"));
+        }
+        Some(words)
+    }
+
+    /// The bar over the page while the files of an upload are read.
+    pub(super) fn gather_bar(&self, t: Theme, cx: &mut Context<Self>) -> Option<El> {
+        let words = self.gather_words()?;
+        let g = self.gathering.iter().find(|g| g.found.is_some())?;
+        let watch = g.watch.clone();
+        Some(map::spot(div().id("gather"), "gather", words.clone()).role(Role::Status).aria_label(words.clone()).flex().items_center().gap(px(10.)).px(px(16.)).py(px(8.)).bg(t.surface).border_b_1().border_color(t.border)
+            .child(icon("upload", t.text_2)).child(div().flex_1().min_w(px(0.)).child(words))
+            .child(button(t, "stop-gather", if g.stopping { "Stopping…" } else { "Stop" }, Kind::Plain, !g.stopping, cx.listener(move |this, _, _, cx| {
+                if let Some(g) = this.gathering.iter_mut().find(|g| g.watch == watch) {
+                    g.stopping = true;
+                }
+                // At once, and not with the next look.
+                this.ask(json!({"op": "upload-progress", "watch": watch, "stop": true}), cx, |_, _, _| {});
+                cx.notify();
+            }))).into_any_element())
+    }
+
+    pub(super) fn resolve_clash(&mut self, choice: &'static str, cx: &mut Context<Self>) {
+        let now = self.dialogs.decide(choice == "version");
+        if choice != "skip" {
+            let mut by_folder: Vec<(String, Vec<PathBuf>)> = Vec::new();
+            for c in now {
+                match by_folder.iter_mut().find(|x| x.0 == c.dest) {
+                    Some(x) => x.1.push(c.path),
+                    None => by_folder.push((c.dest, vec![c.path])),
+                }
+            }
+            for (folder, chosen) in by_folder {
+                let request = json!({"op": "upload-tree", "sources": chosen, "destId": folder, "collision": choice});
+                self.ask(request, cx, move |this, r, cx| this.uploaded(r, &chosen, false, cx));
             }
         }
         cx.notify();
     }
 }
 
-/// Queues chosen files and folders below a vault folder. Folders are made
-/// first, so that empty ones are kept; links and special files are named.
-fn queue(paths: &Paths, chosen: Vec<PathBuf>, id: String) -> (usize, Vec<Clash>, Vec<String>) {
-    let view = |name: &str, params: Value| ipc::call(paths, json!({"op": "view", "view": name, "params": params}));
-    let (mut queued, mut clashes, mut problems) = (0, Vec::new(), Vec::new());
-    let mut work = vec![(chosen, id)];
-    while let Some((items, id)) = work.pop() {
-        let mut named: Vec<(PathBuf, String)> = Vec::new();
-        for p in items {
-            match p.file_name().and_then(|n| n.to_str()) {
-                Some(n) => named.push((p.clone(), n.to_string())),
-                None => problems.push(format!("{}: the name is not valid text", p.display())),
-            }
-        }
-        let names: Vec<&str> = named.iter().map(|(_, n)| n.as_str()).collect();
-        let checked = match view("preflight", json!({"id": id, "names": names})) {
-            Ok(v) => v["names"].as_array().cloned().unwrap_or_default(),
-            Err(e) => {
-                problems.push(ui::sentence(&e));
-                continue;
-            }
-        };
-        for ((path, name), c) in named.into_iter().zip(checked) {
-            let meta = match std::fs::symlink_metadata(&path) {
-                Ok(m) => m,
-                Err(e) => {
-                    problems.push(format!("{name}: {e}"));
-                    continue;
-                }
-            };
-            let state = text(&c, "state");
-            let there = &c["existing"];
-            match state {
-                "invalid" => problems.push(format!("{name}: {}", text(&c, "reason"))),
-                "duplicate" => problems.push(format!("{name}: another chosen item has this name")),
-                _ if meta.is_dir() => {
-                    let inner = if state == "ok" {
-                        view("newFolder", json!({"id": id, "name": name})).map(|v| text(&v, "id").to_string())
-                    } else if state == "identical" && there["kind"] == "folder" {
-                        Ok(text(there, "id").to_string())
-                    } else {
-                        Err(format!("{} is in the way", text(there, "name")))
-                    };
-                    let list: Result<Vec<PathBuf>, String> = std::fs::read_dir(&path)
-                        .map_err(|e| e.to_string())
-                        .and_then(|d| d.map(|e| e.map(|e| e.path()).map_err(|e| e.to_string())).collect());
-                    match (inner, list) {
-                        (Ok(inner), Ok(list)) => work.push((list, inner)),
-                        (Err(e), _) | (_, Err(e)) => problems.push(format!("{name}: {e}")),
-                    }
-                }
-                _ if !meta.is_file() => problems.push(format!("{name}: a link or a special file is not uploaded")),
-                "ok" => match ipc::call(paths, json!({"op": "upload", "source": path, "destId": id})) {
-                    Ok(_) => queued += 1,
-                    Err(e) => problems.push(format!("{name}: {e}")),
-                },
-                _ => clashes.push(Clash {
-                    path,
-                    dest: id.clone(),
-                    existing: text(there, "name").into(),
-                    same: state == "identical",
-                    folder: there["kind"] == "folder",
-                }),
-            }
-        }
-    }
-    (queued, clashes, problems)
+/// Size and time, as far as they are known.
+fn facts_of(x: &Value) -> String {
+    let size = x["size"].as_u64().map(ui::size);
+    let time = x["mtimeMs"].as_i64().map(|ms| ui::time(ms / 1000));
+    [size, time].into_iter().flatten().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(", ")
+}
+
+/// The path from the item that was chosen on.
+fn below(path: &str, chosen: &[PathBuf]) -> String {
+    let at = Path::new(path);
+    let inner = chosen.iter().filter_map(|c| at.strip_prefix(c.parent()?).ok()).find(|p| !p.as_os_str().is_empty());
+    inner.unwrap_or(at).display().to_string()
 }

@@ -9,6 +9,7 @@ use std::os::unix::io::AsRawFd;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use age::secrecy::SecretString;
 use serde_json::{json, Value};
@@ -21,7 +22,7 @@ use crate::paths::{write_private, Paths};
 /// The IPC protocol version.
 pub const IPC_VERSION: u64 = 1;
 
-fn peer_uid(stream: &UnixStream) -> Option<u32> {
+fn peer(stream: &UnixStream) -> Option<libc::ucred> {
     let mut cred = libc::ucred {
         pid: 0,
         uid: 0,
@@ -38,7 +39,7 @@ fn peer_uid(stream: &UnixStream) -> Option<u32> {
             &mut len,
         )
     };
-    (r == 0).then_some(cred.uid)
+    (r == 0).then_some(cred)
 }
 
 pub(crate) fn my_uid() -> u32 {
@@ -77,7 +78,7 @@ pub fn serve(daemon: Arc<Daemon>) -> Result<(), String> {
     eprintln!("drive daemon: serving {}", socket.display());
     for stream in listener.incoming() {
         let Ok(stream) = stream else { continue };
-        if peer_uid(&stream) != Some(my_uid()) {
+        if peer(&stream).map(|p| p.uid) != Some(my_uid()) {
             continue;
         }
         let daemon = daemon.clone();
@@ -181,6 +182,7 @@ fn handle(daemon: &Arc<Daemon>, req: &Value, token: &str) -> Value {
             "coverage" => daemon.coverage(),
             "sign-in" => daemon.sign_in(text(req, "service")?),
             "sign-out" => daemon.sign_out(),
+            "service-info" => daemon.service_info(),
             "vaults" => Ok(json!({ "vaults": crate::kept::list(&daemon.paths) })),
             "switch-vault" => daemon.switch(req["to"].as_str()),
             "history" => daemon.history(),
@@ -221,8 +223,11 @@ fn handle(daemon: &Arc<Daemon>, req: &Value, token: &str) -> Value {
                     &sources,
                     &destination(daemon, req)?,
                     Collision::parse(&req["collision"])?,
+                    req["each"] == true,
+                    req["watch"].as_str(),
                 )
             }
+            "upload-progress" => daemon.upload_progress(text(req, "watch")?, req["stop"] == true),
             "versions" => daemon.versions(text(req, "path")?),
             "restore-version" => daemon.restore_version(
                 text(req, "path")?,
@@ -336,6 +341,7 @@ fn code_of(error: &str) -> Option<&'static str> {
         crate::daemon::KIT_PROTECTED => Some("kitProtected"),
         crate::held::LOCKED => Some("locked"),
         crate::held::AWAY => Some("offline"),
+        crate::batch::STOPPED => Some("stopped"),
         e if e.starts_with(crate::batch::COLLISION) => Some("collision"),
         _ => None,
     }
@@ -344,7 +350,9 @@ fn code_of(error: &str) -> Option<&'static str> {
 /// Why the daemon did not do something.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Refusal {
-    /// `kitProtected`, `locked`, `offline` or `collision`, for those that have a name.
+    /// `kitProtected`, `locked`, `offline`, `stopped` or `collision`, for those that
+    /// have a name. `silent` is the word of the client itself: the daemon
+    /// runs and did not answer in time.
     pub code: Option<String>,
     pub text: String,
 }
@@ -353,6 +361,67 @@ impl From<String> for Refusal {
     fn from(text: String) -> Self {
         Self { code: None, text }
     }
+}
+
+/// What a client says of a daemon that runs and does not answer.
+pub const SILENT: &str = "the drive on this computer does not answer";
+
+/// How long a client waits for the answer. A state comes at once, and a
+/// reading may wait for the service. What changes something, or reads
+/// whole files, takes as long as it takes.
+fn patience(req: &Value) -> Option<Duration> {
+    const READS: &[&str] = &[
+        "access-list",
+        "coverage",
+        "devices",
+        "gc-list",
+        "history",
+        "job",
+        "ls",
+        "owner-status",
+        "pair-status",
+        "pairings",
+        "preview-data",
+        "recovery-key",
+        "search",
+        "service-info",
+        "vaults",
+        "versions",
+    ];
+    let seconds = match req["op"].as_str()? {
+        "status" | "jobs" | "upload-progress" => 10,
+        "view" if crate::daemon::VIEW_READS.contains(&req["view"].as_str()?) => 60,
+        op if READS.contains(&op) => 60,
+        _ => return None,
+    };
+    Some(Duration::from_secs(seconds))
+}
+
+/// Ends the daemon that holds the socket, also one that hangs. The journal
+/// lets the next one go on. Whoever calls this starts that next one.
+pub fn stop(paths: &Paths) -> Result<(), String> {
+    let Ok(stream) = UnixStream::connect(paths.socket()) else {
+        return Ok(()); // Nobody holds it.
+    };
+    let Some(peer) = peer(&stream).filter(|p| p.uid == my_uid() && p.pid > 1) else {
+        return Err("the daemon belongs to another user".into());
+    };
+    if peer.pid as u32 == std::process::id() {
+        return Err("the daemon is this program".into());
+    }
+    // SAFETY: a signal to a process of the same user has no preconditions.
+    let send = |signal| unsafe { libc::kill(peer.pid, signal) } == 0;
+    for (signal, patience) in [(libc::SIGTERM, 3), (libc::SIGKILL, 5)] {
+        send(signal);
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(patience) {
+            if UnixStream::connect(paths.socket()).is_err() {
+                return Ok(());
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+    Err("the daemon does not end".into())
 }
 
 /// Sends one request to the daemon and returns its answer.
@@ -372,11 +441,22 @@ pub fn ask(paths: &Paths, mut request: Value) -> Result<Value, Refusal> {
             paths.socket().display()
         )
     })?;
+    let patience = patience(&request);
+    let silent = |e: std::io::Error| match e.kind() {
+        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut => Refusal {
+            code: Some("silent".into()),
+            text: SILENT.into(),
+        },
+        _ => e.to_string().into(),
+    };
+    for set in [UnixStream::set_read_timeout, UnixStream::set_write_timeout] {
+        set(&stream, patience).map_err(|e| e.to_string())?;
+    }
     // A request may carry a passphrase: its text is overwritten after use.
     let mut line = Zeroizing::new(Vec::with_capacity(16 * 1024));
     serde_json::to_writer(&mut *line, &request).map_err(|e| e.to_string())?;
     line.push(b'\n');
-    stream.write_all(&line).map_err(|e| e.to_string())?;
+    stream.write_all(&line).map_err(silent)?;
     for key in ["passphrase", "newPassphrase", "kitPassphrase"] {
         if let Some(Value::String(s)) = request.get_mut(key).map(Value::take) {
             drop(Zeroizing::new(s));
@@ -385,7 +465,7 @@ pub fn ask(paths: &Paths, mut request: Value) -> Result<Value, Refusal> {
     let mut line = String::new();
     BufReader::new(stream)
         .read_line(&mut line)
-        .map_err(|e| e.to_string())?;
+        .map_err(silent)?;
     let reply: Value =
         serde_json::from_str(&line).map_err(|e| format!("the daemon answer: {e}"))?;
     if reply["ok"].as_bool() == Some(true) {

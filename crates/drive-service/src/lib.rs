@@ -491,14 +491,22 @@ pub const COMMIT: &str = match option_env!("DRIVE_COMMIT") {
 };
 
 /// The protocol versions, and for a signed-in client also which service this
-/// is.
+/// is and how many vaults the account has.
 async fn protocol(
     State(state): State<SharedState>,
     headers: axum::http::HeaderMap,
 ) -> Json<serde_json::Value> {
     let mut body = serde_json::json!({ "versions": drive_protocol::PROTOCOL_VERSIONS });
-    if state.oidc.account(&headers).await.is_ok() {
+    if let Ok(account) = state.oidc.account(&headers).await {
         body["service"] = COMMIT.into();
+        let vaults: Result<i64, _> =
+            sqlx::query_scalar("SELECT count(*) FROM vaults WHERE account = $1")
+                .bind(&account.key)
+                .fetch_one(&state.db)
+                .await;
+        if let Ok(n) = vaults {
+            body["vaults"] = n.into();
+        }
     }
     Json(body)
 }
