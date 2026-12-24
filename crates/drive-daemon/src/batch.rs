@@ -728,6 +728,7 @@ impl Daemon {
                         alike: f.alike,
                         mapped: None,
                         moved_from: None,
+                        origin: None,
                     };
                     (Journal::seal(&key, &meta), f.print.size)
                 })

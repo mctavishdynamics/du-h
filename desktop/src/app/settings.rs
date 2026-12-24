@@ -131,6 +131,8 @@ impl Drive {
                     cx.notify();
                 }))).into_any_element(),
         ]);
+        body.extend(self.mount_section(t, cx));
+        body.extend(self.sync_section(t, cx));
         if !shared {
             body.push(section("When something went wrong").into_any_element());
             body.push(line(t).child(two(t, "Restore from a kit".into(), "Another vault, from its kit and its storage: into a folder, or into this vault while it is empty.".into()))

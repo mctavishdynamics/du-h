@@ -1,6 +1,6 @@
 //! Shared folders beside the own vault.
 
-use gpui::{TestAppContext, VisualTestContext};
+use gpui::{TestAppContext, VisualTestContext, size};
 
 use super::tests::{Fake, file, opened, press, rows, spots, until, vault};
 use super::*;
@@ -64,6 +64,46 @@ fn a_shared_folder_stands_beside_the_own_files(cx: &mut TestAppContext) {
     press("own", cx);
     opened(&drive, cx);
     drive.read_with(cx, |d, _| assert!(d.shared.is_none() && d.title() == "Files"));
+}
+
+#[gpui::test]
+fn the_files_of_this_computer_are_those_of_the_folder_on_screen(cx: &mut TestAppContext) {
+    let mut trip = share(TRIP, "Trip", "contribute");
+    trip["mount"] = json!({"dir": "/home/me/Trip", "mounted": true, "staged": 0, "problem": null});
+    let mut read = share("bb02", "Read", "read");
+    read["mount"] = Value::Null;
+    let s = state(json!([read, trip]));
+    s.lock().unwrap()["mount"] = json!({"dir": "/home/me/Own", "mounted": true, "staged": 0, "problem": null});
+    let now = s.clone();
+    let fake = beside(s.clone(), move |r| match text(r, "op") {
+        "share-told" => {
+            now.lock().unwrap()["shared"][1]["told"] = json!(true);
+            Some(Ok(json!({})))
+        }
+        "unmount" => Some(Ok(json!({}))),
+        _ => None,
+    });
+    let (drive, cx) = fake.open(cx);
+    opened(&drive, cx);
+    cx.simulate_resize(size(px(1180.), px(2400.)));
+    press("share-1", cx);
+    until("the shared folder", &drive, cx, |d| rows(d) == ["aa01.txt"]);
+    drive.read_with(cx, |d, _| assert_eq!(d.status["mount"]["dir"], "/home/me/Trip"));
+    press("nav-settings", cx);
+    // First who can read what goes in by itself.
+    assert!(spots("unmount", cx).is_empty() && spots("add-sync", cx).is_empty());
+    press("told-files", cx);
+    until("the buttons", &drive, cx, |d| !d.untold(Some(TRIP)));
+    assert_eq!(spots("add-sync", cx).len(), 1);
+    press("unmount", cx);
+    until("the end", &drive, cx, |_| asks(&fake, "unmount").len() == 1);
+    assert_eq!(asks(&fake, "unmount")[0]["vault"], TRIP);
+    // Who may only read mounts, and is offered no synchronization.
+    press("share-0", cx);
+    until("the other folder", &drive, cx, |d| rows(d) == ["bb02.txt"]);
+    press("nav-settings", cx);
+    assert_eq!(spots("mount", cx).len(), 1);
+    assert!(spots("add-sync", cx).is_empty() && spots("told-files", cx).is_empty());
 }
 
 #[gpui::test]

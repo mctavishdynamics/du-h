@@ -400,9 +400,10 @@ impl Daemon {
         for d in self.shares.daemons() {
             let one = d.lock();
             if let (Ok(all), Ok(one)) = (&mut r, &one) {
-                let sum =
-                    all["waiting"].as_u64().unwrap_or(0) + one["waiting"].as_u64().unwrap_or(0);
-                all["waiting"] = sum.into();
+                for k in ["waiting", "staged"] {
+                    let sum = all[k].as_u64().unwrap_or(0) + one[k].as_u64().unwrap_or(0);
+                    all[k] = sum.into();
+                }
             }
             if r.is_ok() && one.is_err() {
                 r = one;
@@ -958,6 +959,9 @@ impl Daemon {
                     "online": s.is_some() && !d.away.load(Ordering::SeqCst),
                     "head": s.as_ref().map(|s| s.head().0),
                     "jobs": counts,
+                    // The files of this computer that belong to the folder.
+                    "mount": d.mount_state(),
+                    "syncs": d.sync_states(false).unwrap_or_default(),
                     "fingerprint": asked.as_ref().map(|a| a.0.clone()),
                     "expiresAt": asked.map(|a| a.1),
                     "problem": share.said.lock().expect("said").clone(),

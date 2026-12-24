@@ -1,3 +1,5 @@
+from ../desktop/FolderSync import FolderSync
+from ../desktop/VaultMount import VaultMount
 from ../recovery/RecoveredImport import RecoveredImport
 from ../recovery/RecoveredRestore import RecoveredRestore
 
@@ -38,6 +40,11 @@ export anchor DaemonIpc:
             while this computer has no vault, and its state.
         - Look, start, pause, resume and cancel a @{RecoveredRestore}, also
             while this computer has no vault or is locked, and its state.
+        - Begin and end the @{VaultMount}. The status names its folder, whether
+            it is there, why not, and how many staging files wait.
+        - Begin, list, pause, resume, end and rejoin a @{FolderSync}, and answer
+            its question about deletions. An answer names the question that the
+            person saw, and one that changed meanwhile is refused.
         - Read the state of the jobs and of the vault, once or as events. A
             client may also ask for it at short intervals.
         - Device actions: list the devices, pair, approve and reject a request,
@@ -57,6 +64,8 @@ export anchor DaemonIpc:
             hold the state when it changed, and of the jobs those that changed
             and the numbers of those that left the list. A client that connects
             again has therefore missed nothing.
+        - The state names the @{VaultMount} and each @{FolderSync} with its
+            question about deletions. A change of either is told at once.
         - An event holds what the same client could ask for at that moment and
             nothing else. After a lock the names are gone from the jobs.
         - Changes that come close together are one event. What has no moment of

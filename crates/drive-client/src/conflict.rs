@@ -35,16 +35,17 @@ impl Session {
         if !newer.into_iter().any(|v| foreign(v.revision)) {
             return None;
         }
-        let name = named(
-            &node.name_text(),
-            &self.state.device_label,
-            &format_date((self.clock)()),
-        );
-        Some(if taken.contains(&collision_key(&name)) {
+        Some(self.name_beside(&node.name_text(), taken))
+    }
+
+    /// A conflict name of this device for a file with this name.
+    pub fn name_beside(&self, name: &str, taken: &HashSet<String>) -> String {
+        let name = named(name, &self.state.device_label, &format_date((self.clock)()));
+        if taken.contains(&collision_key(&name)) {
             numbered(&name, taken)
         } else {
             name
-        })
+        }
     }
 }
 

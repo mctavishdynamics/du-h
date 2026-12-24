@@ -756,13 +756,17 @@ impl Daemon {
         let Some((v, recipe, beside, how, digest, size, derive)) = found else {
             return Ok(());
         };
+        // A staging file of the mount is sealed and goes. The device that finds
+        // the request makes these then, which may be this one.
+        let plain = !meta.is_sealed();
         if let Some(how) = how {
-            self.index_after_upload(&v, how, &digest, size, derive, Path::new(&meta.source))?;
+            let own = derive && plain;
+            self.index_after_upload(&v, how, &digest, size, own, Path::new(&meta.source))?;
         }
         let Some(r) = recipe else {
             return Ok(());
         };
-        let able = media_enabled() && derive && can_make(r, meta.name.as_bytes());
+        let able = media_enabled() && derive && plain && can_make(r, meta.name.as_bytes());
         let stop = || self.is_locked();
         let (mut made, mut none) = (None, None);
         if able {

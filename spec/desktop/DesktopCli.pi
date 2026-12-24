@@ -12,6 +12,8 @@ from ../recovery/RecoveredRestore import RecoveredRestore
 from ../storage/GarbageCollection import GarbageCollection
 from ../storage/VersionLimit import VersionLimit
 from ../worker/HeadlessClient import HeadlessClient
+from ./FolderSync import FolderSync
+from ./VaultMount import VaultMount
 
 export anchor DesktopCli:
     description:
@@ -122,6 +124,10 @@ export anchor DesktopCli:
             @{DeploymentProfiles}. Credentials for a read path are copied from a
             local credential profile into the daemon, never given as
             command-line text.
+        - It shows the vault as a folder and ends that, as @{VaultMount}
+            describes.
+        - It begins, lists, pauses, answers and ends a synchronized folder, as
+            @{FolderSync} describes.
     interface:
         - With JSON output, each answer is one JSON object on a line.
         - `wait`, and `upload`, `import` or `download` when they wait, exit with

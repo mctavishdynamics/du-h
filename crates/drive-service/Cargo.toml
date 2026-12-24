@@ -43,6 +43,8 @@ drive-client = { path = "../drive-client" }
 drive-remote = { path = "../drive-remote" }
 drive-recover = { path = "../drive-recover" }
 drive-daemon = { path = "../drive-daemon" }
+drive-files = { path = "../drive-files" }
+rustix = { version = "1", features = ["fs", "thread"] }
 drive-web = { path = "../drive-web" }
 tempfile = "3"
 ureq = "2"

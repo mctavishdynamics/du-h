@@ -7,7 +7,7 @@ use super::*;
 /// The daemon asks for the unlock passphrase before the first shared folder.
 pub(super) const NEEDS_PASSPHRASE: &str = "the first shared folder needs the unlock passphrase";
 /// What a person knows before they put something into a shared folder.
-const TELL: &str = "The owner of this folder can recover and read everything that is put into it, also later and without this service.";
+pub(super) const TELL: &str = "The owner of this folder can recover and read everything that is put into it, also later and without this service.";
 
 const ROLES: [(&str, &str, &str); 3] = [
     ("read", "Can look", "Opens and downloads the files."),
@@ -79,7 +79,7 @@ impl Drive {
                 let f = f.clone();
                 s["vault"] = f["vault"].clone();
                 s["locked"] = json!(false);
-                for k in ["online", "head", "securityWarning"] {
+                for k in ["online", "head", "securityWarning", "mount", "syncs"] {
                     s[k] = f[k].clone();
                 }
                 // These are about the own vault.

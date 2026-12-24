@@ -1175,11 +1175,41 @@ fn sentence(op: &str, v: &Value) -> Option<String> {
             Some(why) => format!("The device is unlocked, but: {}.", clean(&refusal(why))),
             None => "The device is unlocked.".into(),
         },
-        "lock" => match v["waiting"].as_u64().unwrap_or(0) {
-            0 => "The device is locked. No transfer waits.".into(),
-            1 => "The device is locked. 1 transfer waits until you unlock it.".into(),
-            n => format!("The device is locked. {n} transfers wait until you unlock it."),
-        },
+        "lock" => {
+            let mut t = match v["waiting"].as_u64().unwrap_or(0) {
+                0 => "The device is locked. No transfer waits.".to_string(),
+                1 => "The device is locked. 1 transfer waits until you unlock it.".into(),
+                n => format!("The device is locked. {n} transfers wait until you unlock it."),
+            };
+            t += &staged(v, "are sent after the unlock");
+            t
+        }
+        "mount" => format!(
+            "The vault is in {} now, and will be there after each unlock.",
+            cell(&v["dir"])
+        ),
+        "sync-add" => format!(
+            "{} and the folder of the vault are kept the same from now on. See `drive sync list`.",
+            cell(&v["dir"])
+        ),
+        "sync-pause" => format!("{} is paused.", cell(&v["dir"])),
+        "sync-resume" => format!("{} goes on.", cell(&v["dir"])),
+        "sync-remove" => format!(
+            "{} is not synchronized any more. The files of both sides stay.",
+            cell(&v["dir"])
+        ),
+        "sync-rejoin" => format!(
+            "{} begins again. Both sides are merged, and nothing is deleted by it.",
+            cell(&v["dir"])
+        ),
+        "sync-approve" => format!("The files go to the trash: {}.", v["files"]),
+        "sync-keep" => format!("The files come back: {}.", v["files"]),
+        "sync-list" => syncs(v),
+        "unmount" => format!(
+            "The vault is not in {} any more.{}",
+            cell(&v["dir"]),
+            staged(v, "are still sent")
+        ),
         "change-passphrase" => keyring("The unlock passphrase is changed.".into()),
         "keyring" if v["keyring"] == true => "The keyring unlocks this device from now on.".into(),
         "screen-lock" if v["screenLock"] == true => {
@@ -1551,6 +1581,71 @@ fn left_out(v: &Value) -> String {
         .collect()
 }
 
+/// The synchronized folders, with what each of them needs from the person.
+fn syncs(v: &Value) -> String {
+    let all = v["syncs"].as_array().map_or(&[][..], Vec::as_slice);
+    if all.is_empty() {
+        return "No folder is synchronized. `drive sync add FOLDER /VAULT-FOLDER` begins one."
+            .into();
+    }
+    let mut out = String::new();
+    for s in all {
+        let dir = cell(&s["dir"]);
+        out += &match s["folder"].as_str() {
+            Some(f) => format!("{dir} and {} in the vault\n", clean(f)),
+            None => format!("{dir}\n"),
+        };
+        out += &match s["state"].as_str().unwrap_or("") {
+            "synced" => format!("  The same on both sides, with {} files.", s["files"]),
+            "asks" => "  It waits for an answer.".into(),
+            "paused" => format!("  Paused. `drive sync resume {dir}` goes on."),
+            "locked" => "  It goes on after the unlock.".into(),
+            "away" => format!("  It waits: {}.", cell(&s["reason"])),
+            "stopped" => format!("  STOPPED: {}.", cell(&s["reason"])),
+            _ => match s["sending"].as_u64().unwrap_or(0) {
+                0 => "  It is being compared.".to_string(),
+                n => format!("  It is being compared; uploads on their way: {n}."),
+            },
+        };
+        out.push('\n');
+        let q = &s["question"];
+        if q.is_object() {
+            let (there, here) = (&q["in_vault"], &q["here"]);
+            if there != 0 {
+                out += &format!(
+                    "  Files that are deleted here and would go to the trash of the vault: {there}\n"
+                );
+            }
+            if here != 0 {
+                out += &format!(
+                    "  Files that are deleted in the vault and would go to the trash here: {here}\n"
+                );
+            }
+            for n in q["names"].as_array().into_iter().flatten().take(10) {
+                out += &format!("    {}\n", cell(n));
+            }
+            out += &format!(
+                "  `drive sync approve {dir}` deletes them, `drive sync keep {dir}` brings them back.\n"
+            );
+        }
+        for n in s["notes"].as_array().into_iter().flatten() {
+            out += &format!("  {}: {}\n", cell(&n["path"]), cell(&n["why"]));
+        }
+        if let Some(n) = s["moreNotes"].as_u64().filter(|n| *n > 0) {
+            out += &format!("  and {n} more\n");
+        }
+    }
+    out
+}
+
+/// What programs saved into the mount and the vault does not have yet.
+fn staged(v: &Value, then: &str) -> String {
+    match v["staged"].as_u64().unwrap_or(0) {
+        0 => String::new(),
+        n => format!("\nFiles saved in the mounted folder that {then}, and wait encrypted on this computer: {n}."),
+    }
+}
+
 fn uploaded(v: &Value) -> String {
     let one = v["job"].as_i64();
     let n = one.map_or(v["jobs"].as_array().map_or(0, Vec::len) as u64, |_| 1);
@@ -1660,6 +1755,41 @@ fn share_state(f: &Value) -> String {
     }
 }
 
+/// The mount of a vault, and the synchronized folders that need the person.
+fn local_files(v: &Value, what: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut say = |line: String| out.push(line);
+    let m = &v["mount"];
+    if let Some(dir) = m["dir"].as_str().map(clean) {
+        say(match (&m["mounted"], m["problem"].as_str()) {
+            (Value::Bool(true), _) => format!("{what} is in the folder {dir}."),
+            (_, Some(why)) => format!("{what} is not in {dir}: {}.", clean(why)),
+            _ if v["locked"] == true => {
+                format!("{what} is in the folder {dir} after the unlock.")
+            }
+            _ => format!("{what} comes into the folder {dir} in a moment."),
+        });
+    }
+    if let Some(n) = m["staged"].as_u64().filter(|n| *n > 0) {
+        say(format!(
+            "Files saved in the mounted folder that are not uploaded yet: {n}."
+        ));
+    }
+    for s in v["syncs"].as_array().into_iter().flatten() {
+        let dir = cell(&s["dir"]);
+        match s["state"].as_str() {
+            Some("stopped") => say(format!(
+                "The folder {dir} is not synchronized: see `drive sync list`."
+            )),
+            Some("asks") => say(format!(
+                "The folder {dir} waits for an answer: see `drive sync list`."
+            )),
+            _ => {}
+        }
+    }
+    out
+}
+
 fn status(v: &Value) -> String {
     let mut out = String::new();
     let mut say = |line: String| {
@@ -1752,6 +1882,14 @@ fn status(v: &Value) -> String {
     });
     if v["jobs"]["blocked"].as_u64().is_some_and(|n| n > 0) {
         say("A blocked job waits for you: see `drive jobs`.".into());
+    }
+    for line in local_files(v, "The vault") {
+        say(line);
+    }
+    for f in v["shared"].as_array().into_iter().flatten() {
+        for line in local_files(f, &format!("The shared folder {}", cell(&f["name"]))) {
+            say(line);
+        }
     }
     say(limits(&v["limits"]));
     if let Some(n) = v["notice"].as_str() {
