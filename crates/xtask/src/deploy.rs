@@ -55,6 +55,8 @@ const BUILDER: &str = "drive";
 
 #[derive(Default)]
 pub struct Options {
+    /// The version that the trial starts from.
+    pub from: Option<String>,
     /// Bring the images and files to a new server and start nothing.
     pub prepare: bool,
     /// Update also when the old version cannot use the database afterwards.
@@ -265,11 +267,29 @@ fn build(source: &Source, version: &str) -> Result<(), String> {
 }
 
 /// Tries the committed version on this computer, as it goes to a server.
-pub fn test(root: &Path) -> Result<(), String> {
+/// `from` is the version that the server has now; without it the newest other
+/// one on this computer counts as that.
+pub fn test(root: &Path, from: Option<&str>) -> Result<(), String> {
+    let from = match from {
+        Some(from) => {
+            let from = output(git(root, &["rev-parse", "--short=12", from]))?;
+            for (image, _, _) in IMAGES {
+                let tag = format!("{image}:{from}");
+                output(Command::new("docker").args(["image", "inspect", "-f", "{{.Id}}", &tag]))
+                    .map_err(|_| format!("this computer has no image {tag}"))?;
+            }
+            Some(from)
+        }
+        None => None,
+    };
     let version = output(git(root, &["rev-parse", "--short=12", "HEAD"]))?;
     let source = Source::of_commit(root, &version)?;
     build(&source, &version)?;
-    try_out(root, &source, &version, &Options::default())
+    let options = Options {
+        from,
+        ..Options::default()
+    };
+    try_out(root, &source, &version, &options)
 }
 
 /// Installs the version before, updates it to this one, and lets another
@@ -295,7 +315,11 @@ fn try_out(root: &Path, source: &Source, version: &str, options: &Options) -> Re
     let mut drive_before = drive.clone();
     let before = source.folder.join("before");
     fs::create_dir(&before).map_err(|e| format!("{}: {e}", before.display()))?;
-    let old = match version_before(root, version) {
+    let old = match options
+        .from
+        .clone()
+        .or_else(|| version_before(root, version))
+    {
         Some(old) => {
             for file in FILES {
                 // The version before may have fewer files.
