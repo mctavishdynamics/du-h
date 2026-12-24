@@ -138,8 +138,8 @@
   "area": "daemon"
  },
  "F1-31": {
-  "is": "same",
-  "as": "F8-41",
+  "is": "open",
+  "why": "F8-41 closed with a command to copy; the fields in the window that this item asks for do not exist",
   "area": "desktop"
  },
  "F1-32": {
