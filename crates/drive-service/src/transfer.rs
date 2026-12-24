@@ -99,10 +99,13 @@ pub async fn start_upload(
         }
         return Ok((StatusCode::OK, Json(info.0)));
     }
+    if req.targets.len() > 16 || req.targets.iter().any(|t| t.len() > 64) {
+        return Err(Problem::bad_request("too many or too long targets"));
+    }
     let requested: u64 = req.bounds.iter().sum();
     let session = Id::random();
     let bounds: Vec<i64> = req.bounds.iter().map(|&b| b as i64).collect();
-    let landing = crate::placement::land(&state, &req.bounds).await?;
+    let landing = crate::placement::land(&state, &req.bounds, &req.targets).await?;
     // The device may have been removed since the first look. No commit comes
     // in between now.
     let slot = state.vaults.slot(vault);
@@ -131,7 +134,7 @@ pub async fn start_upload(
     }
     let new = sqlx::query(
         "INSERT INTO upload_sessions (session_id, vault_id, operation_id, device_id, bounds, \
-         target_id, state) VALUES ($1, $2, $3, $4, $5, $6, 'open') \
+         target_id, wanted, state) VALUES ($1, $2, $3, $4, $5, $6, $7, 'open') \
          ON CONFLICT (vault_id, operation_id) DO NOTHING",
     )
     .bind(session.0.as_slice())
@@ -140,6 +143,7 @@ pub async fn start_upload(
     .bind(who.device.0.as_slice())
     .bind(&bounds)
     .bind(state.targets[landing[0].2].target_id())
+    .bind(&req.targets)
     .execute(&mut *tx)
     .await?;
     if new.rows_affected() == 1 {

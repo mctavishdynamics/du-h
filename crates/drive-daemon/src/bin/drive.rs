@@ -363,6 +363,17 @@ enum Command {
     },
     /// Create a vault folder.
     Mkdir { path: String },
+    /// Show or choose the storage for the new files of a folder, when the
+    /// service spreads the files over several storages.
+    Placement {
+        path: String,
+        /// The storage for new files; give it again for a second choice.
+        #[arg(long)]
+        storage: Vec<String>,
+        /// Use the choice of the folder above again.
+        #[arg(long, conflicts_with = "storage")]
+        inherit: bool,
+    },
     /// Rename a vault file or folder.
     Rename { path: String, name: String },
     /// Move a vault file or folder into another folder.
@@ -1380,6 +1391,17 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
         }
         Command::Ls { path } => tell(json!({"op": "ls", "path": path})),
         Command::Mkdir { path } => tell(json!({"op": "tree", "change": "mkdir", "path": path})),
+        Command::Placement {
+            path,
+            storage,
+            inherit,
+        } => {
+            let mut ask = json!({"op": "folder-placement", "path": path});
+            if inherit || !storage.is_empty() {
+                ask["targets"] = json!(storage);
+            }
+            tell(ask)
+        }
         Command::Rename { path, name } => {
             tell(json!({"op": "tree", "change": "rename", "path": path, "arg": name}))
         }

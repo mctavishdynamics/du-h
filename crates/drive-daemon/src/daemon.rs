@@ -1528,6 +1528,7 @@ impl Daemon {
             "untrashItem",
             "purgeItem",
             "restoreItemVersion",
+            "placeFolder",
         ];
         let known = |r: Result<Option<Value>, ArchiveError>| {
             r.map_err(|e| e.message)?
@@ -2645,12 +2646,24 @@ impl Daemon {
             let key = self.version_key(&job)?;
             let _ = key;
             let remote = self.metered_remote(meter.clone()).map_err(Stop::Network)?;
-            let (vault, bounds, lens) = {
+            let (vault, bounds, lens, wanted) = {
                 let s = self.opened()?;
                 let lens = plain_lengths(job.size, s.segment_bytes as u64);
-                (s.state.vault(), s.segment_bounds(job.size), lens)
+                // The storage that the folder names. A folder that is gone
+                // has its own answer at the commit.
+                let folder = match &meta.folder {
+                    Some(id) => Id::parse_hex(id).ok(),
+                    None => s.resolve(&meta.dest).ok(),
+                };
+                let wanted = folder.map(|f| drive_client::placement::of(&s, f).0);
+                (
+                    s.state.vault(),
+                    s.segment_bounds(job.size),
+                    lens,
+                    wanted.unwrap_or_default(),
+                )
             };
-            let info = remote.start_upload(vault, job.operation_id, &bounds)?;
+            let info = remote.start_upload_at(vault, job.operation_id, &bounds, &wanted)?;
             if info.state != "open" {
                 return Err(Stop::Failed(format!(
                     "the upload session is {}",
@@ -3984,6 +3997,7 @@ pub(crate) const VIEW_READS: &[&str] = &[
     "recent",
     "treePlan",
     "preflight",
+    "folderPlacement",
 ];
 
 /// The refusal of a protected kit without a passphrase; its code on the

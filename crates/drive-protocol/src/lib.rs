@@ -224,6 +224,11 @@ pub struct StartUpload {
     pub bounds: Vec<u64>,
     /// Always `relay`; direct transfers are deferred.
     pub route: String,
+    /// The targets that the version should go to, in the order of
+    /// preference. The service takes another one where these have no room or
+    /// are not there, and ignores this where every target holds everything.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub targets: Vec<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

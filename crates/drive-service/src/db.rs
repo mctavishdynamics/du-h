@@ -577,6 +577,11 @@ CREATE TABLE upload_places (
     r#"
 ALTER TABLE target_checks ADD COLUMN started_at TIMESTAMPTZ;
 "#,
+    // 13: the targets that the folder of an upload names, for the copies that
+    // are made later too.
+    r#"
+ALTER TABLE upload_sessions ADD COLUMN wanted TEXT[] NOT NULL DEFAULT '{}';
+"#,
 ];
 
 /// Runs at every start: marks what a service without step 2 left unmarked,

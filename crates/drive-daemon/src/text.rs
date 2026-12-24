@@ -486,6 +486,28 @@ pub fn answer(op: &str, v: &Value) -> String {
     match op {
         "status" => status(v),
         "coverage" => storage(v),
+        "folder-placement" => {
+            let list = |v: &Value| {
+                let ids = v.as_array().into_iter().flatten().map(cell);
+                ids.collect::<Vec<_>>().join(", then ")
+            };
+            let mut out = match (list(&v["targets"]), v["from"].as_str()) {
+                (l, _) if l.is_empty() => {
+                    "New files go where the service has room; no folder names a storage.\n".into()
+                }
+                (l, Some(from)) => {
+                    format!("New files go to {l}, as the folder {} says.\n", clean(from))
+                }
+                (l, None) => format!("New files go to {l}.\n"),
+            };
+            out += match v["spread"].as_bool() {
+                Some(false) => {
+                    "This has no effect now: the service keeps every file at every storage.\n"
+                }
+                _ => "Files that are there stay where they are. A storage that is full gives way to another.\n",
+            };
+            out
+        }
         "ls" => {
             away(v)
                 + &list(

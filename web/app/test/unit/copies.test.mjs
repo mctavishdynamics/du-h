@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { holding, standing } from "../../src/ui/copies.ts";
+import { goesTo, holding, standing } from "../../src/ui/copies.ts";
 
 const place = (targetId, more = {}) => ({ targetId, role: "replica", covered: 5, lag: 0, pendingObjects: 0, pendingBytes: 0, lastError: null, failingSince: null, check: null, ...more });
 const all = { spread: false, copies: 2, shortObjects: 0, shortBytes: 0 };
@@ -35,4 +35,10 @@ test("a place that goes says when it can, and one that is only read counts as no
   assert.match(holding(goes(true)), /can retire it/);
   const read = place("r", { state: "read-only", lag: 9, partial: true });
   assert.equal(standing([place("a"), place("b"), read], all).title, "2 places hold the whole vault");
+});
+
+test("the storage of a folder says from where it comes and when it has no effect", () => {
+  assert.equal(goesTo({ own: [], targets: [], from: null }, true), "New files go where the service has room.");
+  assert.equal(goesTo({ own: [], targets: ["b", "a"], from: "/Photos" }, true), "New files go to b, then a, as the folder /Photos says.");
+  assert.match(goesTo({ own: ["b"], targets: ["b"], from: null }, false), /no effect now/);
 });

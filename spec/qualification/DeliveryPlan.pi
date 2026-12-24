@@ -51,8 +51,6 @@ export anchor DeliveryPlan:
             confirmation of a weaker guarantee, as @{DeploymentProfiles.rules}
             requires.
         - The metrics that @{Observability.metrics} names.
-        - The placement policy of a folder, which a client sets and new versions
-            follow, as @{Placement.rules} requires.
         - The option to lock the vault with the screen lock, as
             @{LockAndUnlock.nativeDevice} describes.
         - The evidence strip in the rows of @{TransferPanel}. The row of the

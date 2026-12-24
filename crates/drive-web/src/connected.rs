@@ -546,7 +546,11 @@ pub fn dispatch(
                 .collect();
             let operation = Id::random();
             let started = Some(s.head().0);
-            let info = svc.remote.start_upload(vault, operation, &bounds)?;
+            let info = {
+                let wanted = drive_client::placement::of(s, folder).0;
+                svc.remote
+                    .start_upload_at(vault, operation, &bounds, &wanted)?
+            };
             let id = operation.hex();
             svc.uploads.insert(
                 id.clone(),

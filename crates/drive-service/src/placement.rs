@@ -529,9 +529,11 @@ pub(crate) type Landing = Vec<(usize, usize, usize)>;
 
 /// Chooses where a new version lands: whole at the first storage below its
 /// capacity warning, then whole at any with room, then in parts.
-pub(crate) async fn land(state: &AppState, bounds: &[u64]) -> Result<Landing> {
+/// The targets that are `wanted` come before the others at each step.
+pub(crate) async fn land(state: &AppState, bounds: &[u64], wanted: &[String]) -> Result<Landing> {
     let all: i64 = bounds.iter().sum::<u64>() as i64;
-    let rooms = rooms(state).await?;
+    let mut rooms = rooms(state).await?;
+    prefer(state, &mut rooms, wanted);
     if rooms.is_empty() {
         return Err(Problem::unavailable(
             "targetUnavailable",
@@ -552,6 +554,14 @@ pub(crate) async fn land(state: &AppState, bounds: &[u64]) -> Result<Landing> {
             .with(serde_json::json!({ "freeBytes": free.max(0) })))
         }
     }
+}
+
+/// Puts the rooms at the wanted targets first, in the order they are wanted.
+fn prefer(state: &AppState, rooms: &mut [Room], wanted: &[String]) {
+    rooms.sort_by_key(|r| {
+        let id = state.targets[r.at].target_id();
+        wanted.iter().position(|w| w == id).unwrap_or(usize::MAX)
+    });
 }
 
 fn choose(rooms: &[Room], bounds: &[u64]) -> Option<Landing> {
@@ -602,9 +612,9 @@ pub(crate) async fn landing_of(
     if !state.placement.spread {
         return Ok(0);
     }
-    let chosen: String = sqlx::query_scalar(
+    let (chosen, wanted): (String, Vec<String>) = sqlx::query_as(
         "SELECT coalesce((SELECT p.target_id FROM upload_places p WHERE p.session_id = s.session_id \
-           AND $2 >= p.first_segment AND $2 < p.end_segment), s.target_id) \
+           AND $2 >= p.first_segment AND $2 < p.end_segment), s.target_id), s.wanted \
          FROM upload_sessions s WHERE s.session_id = $1",
     )
     .bind(session.0.as_slice())
@@ -614,7 +624,7 @@ pub(crate) async fn landing_of(
     let at = state.targets.iter().position(|t| t.target_id() == chosen);
     match at.filter(|&at| state.takes(at)) {
         Some(at) => Ok(at),
-        None => Ok(land(state, &[length]).await?[0].2),
+        None => Ok(land(state, &[length], &wanted).await?[0].2),
     }
 }
 
@@ -743,7 +753,7 @@ pub(crate) async fn fill(state: &AppState, pace: &mut Pace) -> Res<()> {
         let looked = Instant::now();
         let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
             "SELECT s.session_id, c.segment_index, s.vault_id, c.object_id, c.length, c.digest, \
-               ARRAY(SELECT target_id FROM replicas r WHERE r.key = {} AND r.target_id = ANY($1)) \
+               ARRAY(SELECT target_id FROM replicas r WHERE r.key = {} AND r.target_id = ANY($1)), s.wanted \
              FROM receipts c JOIN upload_sessions s ON s.session_id = c.session_id \
              WHERE c.deleted_at IS NULL AND (s.state = 'committed' OR $2 AND s.state = 'open') \
                AND (s.session_id, c.segment_index) > ($3, $4) AND {short} \
@@ -768,6 +778,7 @@ pub(crate) async fn fill(state: &AppState, pace: &mut Pace) -> Res<()> {
                 length: r.get::<i64, _>(4) as u64,
                 digest: Digest::from_slice(&r.get::<Vec<u8>, _>(5)).map_err(|x| x.message)?,
                 held: r.get(6),
+                wanted: r.get(7),
             });
         }
         for objects in versions.into_values() {
@@ -801,6 +812,7 @@ struct Short {
     length: u64,
     digest: Digest,
     held: Vec<String>,
+    wanted: Vec<String>,
 }
 
 /// Gives the objects of one version their copies. Returns how many still
@@ -821,6 +833,9 @@ async fn fill_version(
         }));
     } else {
         rooms.extend(self::rooms(state).await.map_err(|x| x.message)?);
+        if let Some(o) = objects.first() {
+            prefer(state, &mut rooms, &o.wanted);
+        }
         // A stable sort: the order of the configuration decides the rest.
         rooms.sort_by_key(|r| (r.early < all, r.most < all));
     }

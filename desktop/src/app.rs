@@ -25,6 +25,7 @@ mod dialogs;
 mod list;
 mod pictures;
 mod requests;
+mod routing;
 mod trail;
 // The surfaces.
 mod browse;

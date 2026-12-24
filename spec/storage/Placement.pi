@@ -20,8 +20,8 @@ export anchor Placement:
             target, and says until then what is missing where.
     rules:
         - A folder can name a target policy or inherit one. The client turns the
-            policy into an opaque routing instruction for each upload; paths are
-            never object keys.
+            policy into a routing instruction for each upload, which is opaque
+            as to the folder; paths are never object keys.
         - At the capacity warning of @{Observability}, counting retained
             versions, trash and in-flight reservations, the service routes new
             versions to another configured target. This needs spread objects;
@@ -44,6 +44,18 @@ export anchor Placement:
             the scheduler respects both.
         - The coordinator and relay run near the primary bucket. Free internal
             traffic is verified on the actual route at deployment.
-    format:
-        The archive format keeps the operation that sets the policy of a folder,
-        with its fixtures, and every reader reads it. No client of v1 writes it.
+    folders:
+        - An owner device names the targets for the new versions of a folder, in
+            the order of preference, in the browser, the window or on the
+            command line. A folder that names none follows the one above it, and
+            the top folder names none.
+        - The policy is a signed operation of the archive format. Every reader
+            reads it, and no restore needs it.
+        - A client sends the identifiers of these targets with each upload and
+            nothing about the folder.
+        - The policy is a preference. At the capacity warning or without the
+            target the version goes to another one, and an upload never fails
+            for it.
+        - Versions that exist stay where they are.
+        - Where every target holds everything the policy has no effect, and the
+            clients say so.

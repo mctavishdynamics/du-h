@@ -1077,8 +1077,8 @@ impl Desk {
     }
 }
 
-/// The same with the second reader, or none when Go is missing.
-pub fn restore_all_with_go(w: &World, kit_path: &Path) -> Option<PathBuf> {
+/// The second reader, or none when Go is missing.
+pub fn go_reader(w: &World) -> Option<PathBuf> {
     let go = w.dir.path().join("drive-recover-go");
     if !go.exists() {
         let readers = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../readers/go");
@@ -1094,6 +1094,12 @@ pub fn restore_all_with_go(w: &World, kit_path: &Path) -> Option<PathBuf> {
         };
         assert!(built.success());
     }
+    Some(go)
+}
+
+/// The same with the second reader, or none when Go is missing.
+pub fn restore_all_with_go(w: &World, kit_path: &Path) -> Option<PathBuf> {
+    let go = go_reader(w)?;
     let out = w.dir.path().join(format!("go-{}", Id::random().hex()));
     let r = Command::new(&go)
         .arg("restore")

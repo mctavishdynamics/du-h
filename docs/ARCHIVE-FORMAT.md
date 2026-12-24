@@ -300,6 +300,13 @@ An operation:
 | 10 | purge a node with every version and every descendant, or one version when a version is given | node, version? | manage |
 | 11 | set the placement policy of a folder | node, placement | manage |
 
+A placement policy names storage targets for the new versions in the folder and below
+it. It is UTF-8 text: 1 to 16 target identifiers in the order of preference, each at most
+64 bytes, without white space or control characters, and each followed by one line feed. A
+single line feed is a policy that names none: the folder follows the one above it. Bytes
+of another form name none either. The policy is for clients that write; a reader keeps the
+bytes and restores the same without it.
+
 Purging the current version leaves the file without a current version. A purged
 node is gone: no later operation may name it, and it never restores.
 

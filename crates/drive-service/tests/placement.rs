@@ -434,3 +434,86 @@ fn spread_objects_come_together_again_and_a_restored_database_finds_them() {
         assert_eq!(fs::read(out.join("new.bin")).unwrap(), new);
     }
 }
+
+/// A folder names a storage, those in it inherit, and a storage without
+/// room or without that name never stops an upload.
+#[test]
+fn new_files_go_to_the_storage_that_their_folder_names() {
+    let tmp = tempfile::tempdir().unwrap();
+    let Some(s3) = S3Server::start(tmp.path()) else {
+        skip("DRIVE_TEST_S3FS is not set");
+        return;
+    };
+    let bucket = |id: &str| s3.target(id, id, "", id != "one") + "capacity_bytes = 1000000\n\n";
+    let targets = [bucket("one"), bucket("two"), spread(1)].concat();
+    let Some(mut w) = World::custom(&targets, s3.root.join("one")) else {
+        skip("DRIVE_TEST_DATABASE_URL is not set");
+        return;
+    };
+    w.service.stop();
+    change_config(&w, "[limits]\n", "[limits]\ndisk_reserve_bytes = 1000\n");
+    w.service.restart("");
+    let desk = Desk::new(&w);
+    let session = desk.session(&w);
+    let vault = session.state.vault();
+    let (one, two) = (s3.root.join("one"), s3.root.join("two"));
+    desk.ok(&["mkdir", "/Photos"]);
+    desk.ok(&["mkdir", "/Photos/2024"]);
+    let r = desk.ok(&["placement", "/Photos/2024"]);
+    assert_eq!(
+        (&r["targets"], &r["from"]),
+        (&serde_json::json!([]), &serde_json::Value::Null)
+    );
+    let why = desk.refused(&["placement", "/Photos", "--storage", "three"]);
+    assert!(why.contains("there are: one, two"), "{why}");
+    assert!(desk
+        .refused(&["placement", "/", "--storage", "two"])
+        .contains("top folder"));
+    desk.ok(&["placement", "/Photos", "--storage", "two"]);
+    let r = desk.ok(&["placement", "/Photos/2024"]);
+    assert_eq!(
+        (&r["targets"], &r["from"], &r["spread"]),
+        (&serde_json::json!(["two"]), &"/Photos".into(), &true.into()),
+        "{r}"
+    );
+    let count = |root: &Path| objects(root, vault).len();
+    let send = |name: &str, bytes: usize, to: &str| {
+        let before = (count(&one), count(&two));
+        desk.ok(&[
+            "upload",
+            &desk.file(name, &sample(bytes, name)),
+            to,
+            "--wait",
+        ]);
+        (count(&one) - before.0, count(&two) - before.1)
+    };
+    assert_eq!(send("a.jpg", 100_000, "/Photos/2024"), (0, 1));
+    assert_eq!(send("b.txt", 1000, "/"), (1, 0));
+    assert_eq!(send("large.jpg", 600_000, "/Photos"), (0, 1));
+    // At its warning the storage of the folder gives way.
+    assert_eq!(send("c.jpg", 100_000, "/Photos/2024"), (1, 0));
+    desk.ok(&["placement", "/Photos", "--inherit"]);
+    assert_eq!(send("d.jpg", 1000, "/Photos"), (1, 0));
+
+    // The service got identifiers of storages and nothing of the folder.
+    let wanted =
+        "SELECT string_agg(DISTINCT array_to_string(wanted, ' '), '|') FROM upload_sessions \
+         WHERE wanted <> '{}'";
+    assert_eq!(query(&w, wanted), "two");
+    let kit = desk.at("kit");
+    for tool in [Some(reader()), go_reader(&w)].into_iter().flatten() {
+        let out = w.dir.path().join(format!("restore-{}", Id::random().hex()));
+        let r = Command::new(tool)
+            .args(["restore", "--key-file", &kit, "--source"])
+            .arg(&one)
+            .arg("--source")
+            .arg(&two)
+            .arg("--output")
+            .arg(&out)
+            .output()
+            .unwrap();
+        assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
+        let back = fs::read(out.join("Photos/2024/a.jpg")).unwrap();
+        assert_eq!(back, sample(100_000, "a.jpg"));
+    }
+}

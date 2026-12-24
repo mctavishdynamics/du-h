@@ -36,3 +36,10 @@ export function standing(all: Target[], placement?: Placement): { mark: Mark; ti
   if (behind) return { mark: "pending", title: `${behind.targetId} is catching up`, text: `${plural(behind.lag, "revision")} and ${size(behind.pendingBytes)} are still to be copied.` };
   return { mark: "filled", title: `${all.length} places hold the whole vault`, text: "This is what the service says. A desktop app can check each copy through its own access." };
 }
+
+/** Where the new files of a folder go. */
+export function goesTo(r: { own: string[]; targets: string[]; from: string | null }, spread: boolean): string {
+  const said = !r.targets.length ? "New files go where the service has room."
+    : `New files go to ${r.targets.join(", then ")}${r.from ? `, as the folder ${r.from} says` : ""}.`;
+  return spread ? said : `${said} This has no effect now: the service keeps every file at every storage.`;
+}

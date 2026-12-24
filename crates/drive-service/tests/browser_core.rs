@@ -158,12 +158,22 @@ fn a_browser_uses_a_vault_behind_the_service() {
         .as_str()
         .unwrap()
         .to_string();
+    // The storage that the folder names goes along with its uploads.
+    call(json!({"op": "placeFolder", "id": docs, "targets": ["second", "local-1"]}));
+    let place = call(json!({"op": "folderPlacement", "id": docs}));
+    assert_eq!(place["targets"], json!(["second", "local-1"]), "{place}");
+    assert_eq!(place["mayChange"], true);
+    let top = json!({"op": "placeFolder", "targets": ["second"]});
+    assert!(try_call(top, &[]).unwrap_err().contains("top folder"));
     let big = sample(SEG + 300_000, "BROWSER-PLAINTEXT");
     let u = call(
         json!({"op": "uploadStart", "id": docs, "name": "big.bin", "size": big.len(), "mtimeMs": 1700000000000.0}),
     );
     let id = u["upload"].as_str().unwrap();
     assert_eq!(u["segments"], 2);
+    let wanted = "SELECT array_to_string(wanted, ' ') FROM upload_sessions \
+        WHERE array_length(wanted, 1) > 0";
+    assert_eq!(query(&w, wanted), "second local-1");
     let saved = seal_and_send(id, 0, &big[..SEG]);
     assert!(!contains(&saved, b"big.bin"), "a saved upload is encrypted");
     let state =

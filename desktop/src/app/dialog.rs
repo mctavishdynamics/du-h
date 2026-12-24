@@ -171,6 +171,7 @@ impl Drive {
             Modal::Passphrase => self.change_passphrase(window, cx),
             Modal::Limits => self.set_limits(cx),
             Modal::VersionLimit { .. } => self.look_at_limit(cx),
+            Modal::Place { .. } => self.set_routing(cx),
             Modal::NewKit => self.make_kit(window, cx),
             Modal::KitPass { .. } => self.kit_with_passphrase(cx),
             _ => {}
@@ -643,6 +644,7 @@ impl Drive {
                 self.field(t, "Most to receive, in MB per second", &self.fields.receive),
                 dim("An empty field is no limit."),
             ], vec![cancel("Cancel", cx), ok("Set", cx)]),
+            Modal::Place { name, now, to, .. } => self.routing_dialog(t, name, now, to.as_deref(), busy, cx),
             Modal::VersionLimit { keep, shown } => self.limit_dialog(t, keep, shown.as_ref(), busy, cx),
             Modal::Keys => ("Keys".into(), {
                 // Two columns, so that all show at once; one where there is no room.

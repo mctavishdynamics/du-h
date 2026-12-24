@@ -288,6 +288,16 @@ fn handle(daemon: &Arc<Daemon>, req: &Value, token: &str) -> Value {
                 req["arg"].as_str(),
                 req["keepBoth"] == true,
             ),
+            "folder-placement" => daemon.folder_placement(
+                text(req, "path")?,
+                match &req["targets"] {
+                    serde_json::Value::Null => None,
+                    list => Some(
+                        serde_json::from_value(list.clone())
+                            .map_err(|_| "targets is a list of storages")?,
+                    ),
+                },
+            ),
             "ls" => daemon.ls(text(req, "path")?),
             "view" => daemon.view(text(req, "view")?, &req["params"]),
             "refresh" => daemon.refresh(),

@@ -1109,6 +1109,31 @@ fn the_space_and_the_backup_show(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_menu_of_a_folder_chooses_its_storage(cx: &mut TestAppContext) {
+    let fake = Fake::start(|r| match (text(r, "op"), text(r, "view")) {
+        ("coverage", _) => Ok(json!({"targets": [
+            {"targetId": "a", "role": "primary", "state": "active"}, {"targetId": "b", "role": "replica", "state": "active"},
+            {"targetId": "old", "role": "replica", "state": "draining"}],
+            "placement": {"spread": true, "copies": 1, "shortObjects": 0, "shortBytes": 0}})),
+        ("view", "folderPlacement") => Ok(json!({"own": [], "targets": ["a"], "from": "/", "mayChange": true})),
+        ("view", "placeFolder") => Ok(json!({"revision": 9})),
+        _ => vault(r),
+    });
+    let (drive, cx) = fake.open(cx);
+    opened(&drive, cx);
+    until("the places", &drive, cx, |d| d.coverage["placement"]["spread"] == true);
+    let folder = drive.read_with(cx, |d, _| d.list.rows.iter().find(|e| list::is_folder(e)).unwrap().clone());
+    drive.update(cx, |d, cx| d.show_routing(&folder, cx));
+    until("the dialog", &drive, cx, |d| d.dialogs.is_open());
+    press("place-2", cx);
+    press("modal-ok", cx);
+    until("the choice", &drive, cx, |d| !d.dialogs.is_open());
+    let sent = asks(&fake, "view").into_iter().find(|r| r["view"] == "placeFolder").unwrap();
+    assert_eq!(sent["params"]["targets"], json!(["b"]));
+    assert_eq!(sent["params"]["id"], folder["id"]);
+}
+
+#[gpui::test]
 fn spread_storage_is_not_called_a_whole_vault(cx: &mut TestAppContext) {
     let fake = Fake::start(|r| match text(r, "op") {
         "coverage" => Ok(json!({"targets": [
