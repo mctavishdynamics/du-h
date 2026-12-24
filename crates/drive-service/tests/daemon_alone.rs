@@ -16,14 +16,6 @@ use serde_json::{json, Value};
 
 const LIMITS: &str = "deletion_grace_seconds = 2\n";
 
-fn until(what: &str, mut f: impl FnMut() -> bool) {
-    let end = Instant::now() + Duration::from_secs(30);
-    while !f() {
-        assert!(Instant::now() < end, "never: {what}");
-        std::thread::sleep(Duration::from_millis(50));
-    }
-}
-
 fn plans(desk: &Desk) -> Vec<Value> {
     let r = desk.ok(&["gc", "list"]);
     r["plans"].as_array().unwrap().clone()
@@ -53,7 +45,8 @@ fn a_cleanup_shows_first_and_ends_with_nothing_left() {
     let f = desk.file("a.bin", &sample(300_000, "old"));
     desk.ok(&["upload", &f, "/Old", "--wait"]);
     desk.ok(&["trash", "/Old/a.bin"]);
-    std::thread::sleep(Duration::from_millis(2100));
+    // The time in the trash is over, by the second.
+    lasts(Duration::from_millis(2100));
     let head = desk.ok(&["status"])["head"].clone();
     let r = desk.ok(&["gc", "plan", "--expire-trash"]);
     let item = &r["expiring"][0];
@@ -95,7 +88,7 @@ fn an_owner_device_cleans_up_by_itself() {
         plans(&desk).first().is_some_and(|p| p["state"] == "done")
     });
     // More rounds find nothing.
-    std::thread::sleep(Duration::from_secs(4));
+    desk.d.rounds("cleanup", 2);
     assert_eq!(plans(&desk).len(), 1);
     assert!(desk.ok(&["gc", "list"])["automatic"]["at"].is_u64());
 
@@ -154,7 +147,7 @@ fn a_blocked_batch_is_announced_once_and_a_short_one_never() {
     );
     let f = desk.file("short.txt", b"short");
     desk.ok(&["upload", &f, "/", "--wait"]);
-    std::thread::sleep(Duration::from_secs(3));
+    desk.d.rounds("turn", 2);
     assert_eq!(notices.all(), []);
 
     // Three files in one batch; two of them need the person.
@@ -173,7 +166,7 @@ fn a_blocked_batch_is_announced_once_and_a_short_one_never() {
     desk.wait(b, "blocked");
     desk.wait(long, "complete");
     until("both notices", || notices.all().len() >= 2);
-    std::thread::sleep(Duration::from_secs(3));
+    desk.d.rounds("turn", 2);
     let all = notices.all();
     let titles: Vec<&str> = all.iter().map(|n| n.1.as_str()).collect();
     assert_eq!(all.len(), 2, "{titles:?}");
@@ -197,7 +190,7 @@ fn a_file_that_nobody_plays_is_not_served() {
     while start.elapsed() < Duration::from_secs(3) {
         let r = ureq::get(url).call().unwrap();
         assert_eq!(r.status(), 200);
-        std::thread::sleep(Duration::from_millis(500));
+        lasts(Duration::from_millis(500));
     }
     let at = url.trim_start_matches("http://").split('/').next().unwrap();
     until("the port is closed", || TcpStream::connect(at).is_err());

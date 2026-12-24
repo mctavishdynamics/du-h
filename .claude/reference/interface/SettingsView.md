@@ -36,7 +36,7 @@ oldVault: The desktop page for an old vault, from here, from the first launch an
 
 ## Storage Page
 
-Storage and copies is a page of its own in the web app. It shows the used, the held and the free space of the quota of the vault, with the copies of the vault, the free space of each storage target where it is known, and the cleanup. An owner device sets the [VersionLimit](../storage/VersionLimit.md#version-limit) there: a choice of all, the last N or N days, then the list of what would go with its size and a button that confirms it. A rule that waits for that is named at the top of the page. One quiet line says whether the database of the service is backed up and that losing it loses no file. From 80 percent on, every page says how much of the space is used.
+Storage and copies is a page of its own in the web app. It shows the used, the held and the free space of the quota of the vault, with the copies of the vault, the free space of each storage target where it is known, the plans of the cleanup, and the cleanup itself. An owner device sets the [VersionLimit](../storage/VersionLimit.md#version-limit) there: a choice of all, the last N or N days, then the list of what would go with its size and a button that confirms it. A rule that waits for that is named at the top of the page. One quiet line says whether the database of the service is backed up and that losing it loses no file. From 80 percent on, every page says how much of the space is used.
 
 ## States
 

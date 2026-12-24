@@ -480,7 +480,7 @@ impl Drive {
                         return false;
                     }
                     let mut problem = String::new();
-                    let over = this.join_ends > 0 && chrono::Local::now().timestamp() > this.join_ends;
+                    let over = this.join_ends > 0 && crate::ui::now() > this.join_ends;
                     let state = r.as_ref().map(|v| text(v, "state").to_string());
                     let waits = match state.as_deref() {
                         Ok("pending") => {

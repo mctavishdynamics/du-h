@@ -3,7 +3,6 @@ from ../design/Theme import Theme
 from ../interface/DevicesView import DevicesView
 from ../interface/FileBrowser import FileBrowser
 from ../interface/FirstLaunch import FirstLaunch
-from ../interface/OwnerConsole import OwnerConsole
 from ../interface/SearchView import SearchView
 from ../interface/SettingsView import SettingsView
 from ../interface/TransferPanel import TransferPanel
@@ -27,8 +26,13 @@ export anchor WebApp:
         core: @{ClientCore} built to WebAssembly, in workers
     surfaces:
         - @{FirstLaunch}, @{FileBrowser}, @{TransferPanel}, @{SearchView},
-            @{VersionHistory}, @{TrashView}, @{DevicesView}, @{SettingsView} and
-            @{OwnerConsole}, in the look of @{Theme}.
+            @{VersionHistory}, @{TrashView}, @{DevicesView} and @{SettingsView},
+            in the look of @{Theme}.
+    help:
+        A Help link in the sidebar, and on every page before the vault opens,
+        leads to the guide for the owner in a tab of its own. That page is made
+        from the guide in the repository at the build. It has no script, needs no
+        sign-in, and has the look of @{Theme}.
     rules:
         - The program files are served compressed. Files whose name holds their
             digest are kept by the browser for good; the page itself is always

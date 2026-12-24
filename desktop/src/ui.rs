@@ -347,17 +347,20 @@ pub fn size(n: u64) -> String {
     format!("{v:.1} TiB")
 }
 
+/// The seconds of this computer's clock since 1970.
+pub fn now() -> i64 {
+    jiff::Timestamp::now().as_second()
+}
+
 pub fn time(seconds: i64) -> String {
-    use chrono::TimeZone;
-    match chrono::Local.timestamp_opt(seconds, 0) {
-        chrono::LocalResult::Single(t) if seconds > 0 => t.format("%-d %b %Y, %H:%M").to_string(),
-        _ => String::new(),
-    }
+    let at = jiff::Timestamp::from_second(seconds).ok().filter(|_| seconds > 0);
+    let here = at.map(|t| t.to_zoned(jiff::tz::TimeZone::system()));
+    here.map_or(String::new(), |t| t.strftime("%-d %b %Y, %H:%M").to_string())
 }
 
 /// How long ago it was, or how soon it is.
 pub fn ago(seconds: i64) -> String {
-    let d = chrono::Local::now().timestamp() - seconds;
+    let d = now() - seconds;
     match d {
         i64::MIN..=-86400 => format!("in {}", plural((-d / 86400) as usize, "day")),
         -86399..=-3600 => format!("in {} h", -d / 3600),
@@ -403,8 +406,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_time_is_that_of_this_computer() {
+        let date = |at: i64| {
+            let out = std::process::Command::new("date")
+                .env("LC_ALL", "C")
+                .args(["-d", &format!("@{at}"), "+%-d %b %Y, %H:%M"])
+                .output();
+            String::from_utf8(out.unwrap().stdout).unwrap().trim().to_string()
+        };
+        // In winter and in summer.
+        for at in [1_736_000_000, 1_751_500_000] {
+            assert_eq!(time(at), date(at));
+        }
+        assert_eq!(time(0), "");
+    }
+
+    #[test]
     fn a_time_to_come_is_told_in_its_own_unit() {
-        let now = chrono::Local::now().timestamp() + 30;
+        let now = now() + 30;
         assert_eq!(ago(now + 5 * 60), "in 5 min");
         assert_eq!(ago(now + 7 * 3600), "in 7 h");
         assert_eq!(ago(now + 5 * 86400), "in 5 days");

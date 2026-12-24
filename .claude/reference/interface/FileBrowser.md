@@ -37,7 +37,7 @@ An unlocked vault is open.
 - The folders of a drop are made in one signed revision.
 - A file on its way shows in its folder from the start, dimmed, with its state or reason and how much has arrived. It cannot be selected.
 - A folder, or more than one item, downloads as one ZIP file without compression, with its empty folders and times. Every file is compared with its whole-file digest while the archive is sent, and one that differs breaks the download off.
-- Dragging items onto a folder moves them as [CatalogMutation](../catalog/CatalogMutation.md#catalog-mutation) describes; a move to another scope or storage placement asks for confirmation. A folder in the list, in the tree and in the path takes them. Only a folder that can take them is marked, and a folded one in the tree unfolds when the pointer rests on it.
+- Dragging items onto a folder moves them as [CatalogMutation](../catalog/CatalogMutation.md#catalog-mutation) describes; a move to another scope asks for confirmation. A folder in the list, in the tree and in the path takes them. Only a folder that can take them is marked, and a folded one in the tree unfolds when the pointer rests on it.
 - The tree is one stop of the keyboard: up and down move, right unfolds, left folds or goes to the folder above, and Enter opens.
 - A move through the dialog names its folder first: a click or an arrow key chooses, and one button that names the folder moves. The folder that already holds the items cannot be chosen for them.
 - Enter or a double click opens a folder. On the desktop it opens a file as a read-only copy in the program that the system has for it; in a browser it shows the preview. Space shows the preview in both. Nothing that is changed in the copy comes back to the vault.
@@ -46,7 +46,7 @@ An unlocked vault is open.
 - Name collisions open the [CollisionDialog](./CollisionDialog.md#collision-dialog).
 - Rename edits the name in place; invalid names explain the rule.
 - Downloads ask for a destination and a collision policy and show the space needed.
-- Items with siblings of the same collision key show the similar names marker; conflict siblings show a conflict marker.
+- Items with siblings of the same collision key show the similar names marker; conflict siblings show a conflict marker until they are renamed or deleted, with words for a screen reader.
 - The layout adapts down to a single column. Below 900 pixels the preview is an overlay on the list. Below 760 pixels the sidebar opens from a button, and the new folder is in the menu of the upload. The list then leaves out the modified time first and the size next, so that a name always has at least 160 pixels.
 - A file that is on its way into the open folder shows there below the folders, with its state and the reason when it stopped, and without evidence.
 

@@ -7,7 +7,6 @@ mod common;
 use std::fs;
 use std::path::Path;
 use std::process::Command;
-use std::time::{Duration, Instant};
 
 use common::*;
 use drive_client::media::{Recipe, IMAGE_PREVIEWS};
@@ -44,17 +43,17 @@ fn ffmpeg(args: &[&str]) -> Vec<u8> {
 
 /// Waits for the thumbnail of a file that `is` what the test wants.
 fn thumbnail(desk: &Desk, path: &str, is: impl Fn(&Value) -> bool) -> (Value, String) {
-    let end = Instant::now() + Duration::from_secs(60);
     let out = desk.at("shown.jpg");
-    loop {
+    let r = until_ok(&format!("a thumbnail of {path}"), || {
         let _ = fs::remove_file(&out);
         let r = desk.ok(&["preview", path, "--out", &out]);
         if r["state"] == "ready" && is(&r) {
-            return (r, out);
+            Ok(r)
+        } else {
+            Err(r)
         }
-        assert!(Instant::now() < end, "no thumbnail of {path}: {r}");
-        std::thread::sleep(Duration::from_millis(200));
-    }
+    });
+    (r, out)
 }
 
 /// The colours in the corners of a picture.
@@ -95,11 +94,9 @@ fn a_blocked_job_goes_on_at_another_place() {
     let data = sample(5 << 20, "long");
     let f = desk.file("long.bin", &data);
     let up = desk.ok(&["upload", &f, "/Gone"])["job"].as_i64().unwrap();
-    let end = Instant::now() + Duration::from_secs(30);
-    while desk.job(up)["segmentsSent"].as_u64().unwrap() < 2 {
-        assert!(Instant::now() < end);
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    until("two segments are sent", || {
+        desk.job(up)["segmentsSent"].as_u64().unwrap() >= 2
+    });
     desk.ok(&["trash", "/Gone"]);
     desk.wait(up, "blocked");
     let sent = desk.job(up)["segmentsSent"].as_u64().unwrap();
@@ -273,17 +270,13 @@ fn a_black_preview_is_made_again_on_white() {
     assert_eq!(corners(&shown), ["000"; 4], "{r}");
     desk.d.restart("");
     desk.unlock();
-    let end = Instant::now() + Duration::from_secs(60);
-    loop {
+    let now = until_ok("it is black no more", || {
         let (_, shown) = thumbnail(&desk, "/clear.png", |_| true);
-        let now = corners(&shown);
-        if now != ["000"; 4] {
-            assert_eq!(now, ["100", "111", "100", "111"]);
-            break;
-        }
-        assert!(Instant::now() < end, "it stays black");
-        std::thread::sleep(Duration::from_millis(300));
-    }
+        Some(corners(&shown))
+            .filter(|c| c != &["000"; 4])
+            .ok_or("black")
+    });
+    assert_eq!(now, ["100", "111", "100", "111"]);
     // The job of before is done, with the recipe of now.
     let (_, shown) = thumbnail(&desk, "/waits.png", |_| true);
     assert_eq!(corners(&shown), ["100", "111", "100", "111"]);
@@ -303,11 +296,7 @@ fn a_lock_ends_the_work_on_previews() {
     desk.ok(&["upload", &big, "/", "--wait"]);
     let scratch = desk.d.home.join("state/scratch");
     let left = || fs::read_dir(&scratch).unwrap().count();
-    let end = Instant::now() + Duration::from_secs(20);
-    while left() == 0 {
-        assert!(Instant::now() < end, "no work on previews");
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    until("the work on previews", || left() > 0);
     desk.ok(&["lock"]);
     assert_eq!(left(), 0);
     desk.unlock();
@@ -331,11 +320,7 @@ fn transfers_wait_for_the_unlock() {
     let up = desk.ok(&["upload", &desk.file("second.bin", &second), "/"])["job"]
         .as_i64()
         .unwrap();
-    let end = Instant::now() + Duration::from_secs(30);
-    while desk.entries("to").is_empty() {
-        assert!(Instant::now() < end, "the download never began");
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    until("the download begins", || !desk.entries("to").is_empty());
     assert_eq!(desk.ok(&["lock"])["waiting"], 2);
     for job in [down, up] {
         desk.wait(job, "locked");
@@ -344,9 +329,10 @@ fn transfers_wait_for_the_unlock() {
         let size = |f: &String| fs::metadata(desk.dir.join("to").join(f)).unwrap().len();
         desk.entries("to").iter().map(size).sum::<u64>()
     };
-    std::thread::sleep(Duration::from_secs(1));
+    // Whatever ran at the lock has ended, and then nothing begins.
+    desk.d.rounds("turn", 1);
     let before = moved();
-    std::thread::sleep(Duration::from_secs(2));
+    desk.d.rounds("turn", 2);
     assert_eq!(moved(), before, "a locked device moves no content");
     for job in [down, up] {
         assert_eq!(desk.job(job)["state"], "locked");

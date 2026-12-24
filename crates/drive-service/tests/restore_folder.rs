@@ -8,7 +8,6 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::{Duration, Instant};
 
 use common::*;
 use serde_json::{json, Value};
@@ -217,15 +216,14 @@ fn a_restore_of_the_daemon_is_that_of_the_reader() {
 }
 
 fn until(desk: &Desk, state: &str) -> Value {
-    let end = Instant::now() + Duration::from_secs(60);
-    loop {
+    until_ok(state, || {
         let r = desk.call(json!({"op": "restore-status"})).unwrap();
         if r["state"] == state {
-            return r;
+            Ok(r)
+        } else {
+            Err(r)
         }
-        assert!(Instant::now() < end, "never {state}: {r}");
-        std::thread::sleep(Duration::from_millis(30));
-    }
+    })
 }
 
 /// The daemon ends in the middle of a file and between two files; a lock,
@@ -369,18 +367,12 @@ fn an_incomplete_restore_goes_on_with_another_copy() {
         .restart(&format!("hold-restore-in-a-file={}", hold.display()));
     let (code, r) = drive(&desk, "start", &args(&case, &out, "--kit"));
     assert_eq!(code, 0, "{r}");
-    let end = Instant::now() + Duration::from_secs(30);
-    while !hold.exists() {
-        assert!(Instant::now() < end, "it never began");
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    common::until("the restore begins", || hold.exists());
     assert!(restored(&out).keys().any(|k| k.contains(".drive-partial-")));
     desk.ok(&["restore-recovered", "cancel"]);
     fs::remove_file(&hold).unwrap();
-    while restored(&out).keys().any(|k| k.contains(".drive-partial-")) {
-        assert!(Instant::now() < end, "a part stays");
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    let part = || restored(&out).keys().any(|k| k.contains(".drive-partial-"));
+    common::until("no part is left", || !part());
     assert!(desk
         .refused(&["restore-recovered", "resume"])
         .contains("no restore"));

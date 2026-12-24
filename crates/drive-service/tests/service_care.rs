@@ -46,14 +46,6 @@ fn files_in(dir: &Path) -> Vec<std::path::PathBuf> {
     out
 }
 
-fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(40);
-    while !done() {
-        assert!(Instant::now() < deadline, "timed out: {what}");
-        std::thread::sleep(Duration::from_millis(100));
-    }
-}
-
 #[test]
 fn a_failed_job_runs_again_when_it_is_asked_for_later() {
     let Some(w) = World::new() else {
@@ -215,7 +207,7 @@ fn a_cancel_waits_for_the_write_and_nothing_is_left_of_it() {
                 &sealed.object,
             )
         });
-        wait_for("the attempt", || {
+        until("the attempt", || {
             query(&w, "SELECT count(*) FROM segment_attempts") == "1"
         });
         let other = device_store(&w, &s);
@@ -341,7 +333,7 @@ fn a_read_asks_the_storage_once_and_falls_back_to_a_copy() {
     let v = version_of(&s, "/video.bin");
     let made = preview(&s, &v, 5000, "thumb");
     dev.publish_sidecars(vault, vec![made.clone()]).unwrap();
-    wait_for("the copy", || {
+    until("the copy", || {
         let c = dev.coverage(vault).unwrap();
         c.targets[1].lag == 0
             && c.targets.iter().all(|t| t.check.is_some())
@@ -351,7 +343,8 @@ fn a_read_asks_the_storage_once_and_falls_back_to_a_copy() {
     let object = Id::parse_hex(file.file_name().unwrap().to_str().unwrap()).unwrap();
     let whole = fs::read(&file).unwrap();
 
-    std::thread::sleep(Duration::from_millis(500));
+    // What the copy and its check still ask for is over.
+    w.service.rounds("replicate", 2);
     let before = asked.load(Ordering::SeqCst);
     for i in 0..10usize {
         let r = format!("bytes={}-{}", i * 1000, i * 1000 + 99);
@@ -455,7 +448,7 @@ fn what_ended_is_forgotten_and_what_a_crash_left_is_removed() {
            ('\\x01', 'a', 'a', now() - interval '9 hours'), ('\\x02', 'a', 'a', now())",
     );
     w.service.restart("");
-    wait_for("the cleanup", || {
+    until("the cleanup", || {
         tmp() == [fresh.clone()] && query(&w, "SELECT count(*) FROM reservations") == "0"
     });
     assert_eq!(
@@ -509,7 +502,7 @@ fn a_lost_object_does_not_keep_later_files_from_the_copy() {
     let dev = device_store(&w, &s);
     let of_copy = || dev.coverage(vault).unwrap().targets.remove(1);
     add_file(&mut s, "first.bin", &sample(1000, "1"));
-    wait_for("the copy", || of_copy().lag == 0);
+    until("the copy", || of_copy().lag == 0);
     let covered = of_copy().covered;
     let there = |dir: &Path| files_in(&dir.join("archive/objects")).len();
     let kept = files_in(&w.target.join("archive/objects"));
@@ -528,14 +521,14 @@ fn a_lost_object_does_not_keep_later_files_from_the_copy() {
     for n in ["3", "4"] {
         add_file(&mut s, n, &sample(1000, n));
     }
-    wait_for("the later files", || {
+    until("the later files", || {
         there(&copy) == 3 && of_copy().missing == 1
     });
     assert_eq!(of_copy().covered, covered);
-    wait_for("the alert", || alerts(&w).contains("1 missing object that"));
+    until("the alert", || alerts(&w).contains("1 missing object that"));
 
     fs::write(&lost, bytes).unwrap();
-    wait_for("a complete copy", || {
+    until("a complete copy", || {
         let c = of_copy();
         c.lag == 0 && c.missing == 0
     });
@@ -554,24 +547,24 @@ fn a_preview_that_is_not_copied_is_told() {
     let dev = device_store(&w, &s);
     let of_copy = || dev.coverage(vault).unwrap().targets.remove(1);
     add_file(&mut s, "photo.jpg", b"a photo");
-    wait_for("the copy", || of_copy().lag == 0);
+    until("the copy", || of_copy().lag == 0);
     let folder = copy.join("archive/derivatives");
     fs::create_dir_all(&folder).unwrap();
     set_mode(&folder, 0o555);
     let made = preview(&s, &version_of(&s, "/photo.jpg"), 1000, "p");
     dev.publish_sidecars(vault, vec![made]).unwrap();
-    wait_for("the reason", || of_copy().extra_error.is_some());
-    wait_for("the alert", || {
+    until("the reason", || of_copy().extra_error.is_some());
+    until("the alert", || {
         alerts(&w).contains("Previews or snapshots are not copied to the storage copy")
     });
     // The pause between tries grows.
     let tries = "SELECT extra_attempts FROM replica_progress WHERE target_id = 'copy'";
-    std::thread::sleep(Duration::from_secs(4));
+    w.service.rounds("replicate", 2);
     let n: u32 = query(&w, tries).parse().unwrap();
     assert!((1..=4).contains(&n), "{n} tries");
     set_mode(&folder, 0o755);
     w.sql("UPDATE replica_progress SET extra_after = NULL");
-    wait_for("the copy of the preview", || {
+    until("the copy of the preview", || {
         of_copy().extra_error.is_none() && files_in(&folder).len() == 1
     });
 }
@@ -588,7 +581,7 @@ fn another_main_storage_needs_a_check_or_a_clear_word() {
     let dev = device_store(&w, &s);
     let lag = || dev.coverage(vault).unwrap().targets[1].lag;
     add_file(&mut s, "a.txt", b"a");
-    wait_for("the copy", || lag() == 0);
+    until("the copy", || lag() == 0);
     w.service.stop();
     let old = fs::read_to_string(&w.service.config).unwrap();
     let main = format!("root = \"{}\"", w.target.display());
@@ -656,7 +649,7 @@ fn leftovers_at_a_storage_that_is_away_are_removed_later() {
     let (mut s, _kit, vault) = new_vault(&w);
     let dev = device_store(&w, &s);
     add_file(&mut s, "a.txt", b"a");
-    wait_for("the copy", || {
+    until("the copy", || {
         dev.coverage(vault).unwrap().targets[1].lag == 0
     });
     let operation = Id::random();
@@ -672,13 +665,13 @@ fn leftovers_at_a_storage_that_is_away_are_removed_later() {
     let objects = copy.join("archive/objects").join(vault.hex());
     set_mode(&objects, 0o000);
     dev.cancel_upload(sid, operation).unwrap();
-    wait_for("the cleanup of the main storage", || {
+    until("the cleanup of the main storage", || {
         !w.target.join(&key).exists()
     });
-    std::thread::sleep(Duration::from_secs(2));
+    w.service.rounds("staging", 2);
     set_mode(&objects, 0o755);
     assert!(copy.join(&key).exists());
-    wait_for("the cleanup of the copy", || !copy.join(&key).exists());
+    until("the cleanup of the copy", || !copy.join(&key).exists());
 }
 
 /// Clients from before the field left the protocol still send it.

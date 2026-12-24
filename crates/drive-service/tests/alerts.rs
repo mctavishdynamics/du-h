@@ -10,7 +10,7 @@ use std::net::TcpListener;
 use std::os::unix::fs::PermissionsExt;
 use std::process::Command;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use common::*;
 
@@ -28,7 +28,7 @@ fn an_owner_without_these_backups_can_say_so() {
     new_vault(&w);
     w.sql("UPDATE vaults SET created_at = now() - interval '2 days'");
     w.sql("INSERT INTO backup_state (state) VALUES ('off')");
-    std::thread::sleep(Duration::from_secs(4));
+    w.service.rounds("health", 4);
     assert!(got.lock().unwrap().is_empty());
 }
 
@@ -80,14 +80,6 @@ fn receiver(refuse: usize) -> (String, Messages) {
     (url, got)
 }
 
-fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(40);
-    while !done() {
-        assert!(Instant::now() < deadline, "timed out: {what}");
-        std::thread::sleep(Duration::from_millis(100));
-    }
-}
-
 #[test]
 fn the_owner_hears_of_an_absent_target_once_and_of_its_return() {
     let tmp = tempfile::tempdir().unwrap();
@@ -113,7 +105,7 @@ fn the_owner_hears_of_an_absent_target_once_and_of_its_return() {
             .find(|t| t.target_id == "copy")
             .unwrap()
     };
-    wait_for("the copy is complete and was checked", || {
+    until("the copy is complete and was checked", || {
         let t = copy_of(&dev);
         t.lag == 0 && t.check.as_ref().is_some_and(|c| c.lost == 0)
     });
@@ -124,20 +116,20 @@ fn the_owner_hears_of_an_absent_target_once_and_of_its_return() {
             .filter(|(ok, text)| *ok && text.contains(word))
             .count()
     };
-    std::thread::sleep(Duration::from_secs(3));
+    w.service.rounds("health", 3);
     let early = got.lock().unwrap().clone();
     assert!(early.is_empty(), "nothing is wrong yet: {early:?}");
 
     // The copy goes away. The first message is refused and comes again.
     fs::set_permissions(&copy, fs::Permissions::from_mode(0o000)).unwrap();
-    wait_for("the alert", || count("copy does not answer") == 1);
+    until("the alert", || count("copy does not answer") == 1);
     assert!(!got.lock().unwrap()[0].0, "the first one was refused");
     assert!(copy_of(&dev).failing_since.is_some());
-    std::thread::sleep(Duration::from_secs(3));
+    w.service.rounds("health", 3);
     assert_eq!(count("needs attention"), 1, "one problem, one message");
 
     fs::set_permissions(&copy, fs::Permissions::from_mode(0o755)).unwrap();
-    wait_for("the end of the alert", || count("No longer the case") == 1);
+    until("the end of the alert", || count("No longer the case") == 1);
     assert!(copy_of(&dev).failing_since.is_none());
 
     // Damage that the check repairs is told once.
@@ -168,8 +160,8 @@ fn the_owner_hears_of_an_absent_target_once_and_of_its_return() {
     run(&["test-alert"]);
     assert_eq!(count("Alerts of the drive arrive here"), 1);
     w.service.restart("");
-    wait_for("the repair is told", || count("1 damaged objects") == 1);
-    std::thread::sleep(Duration::from_secs(2));
+    until("the repair is told", || count("1 damaged objects") == 1);
+    w.service.rounds("health", 2);
     assert_eq!(count("1 damaged objects"), 1);
     assert_eq!(copy_of(&dev).check.unwrap().repaired, 1);
     assert_eq!(count("missing objects"), 0, "the first copy is no message");
@@ -180,18 +172,18 @@ fn the_owner_hears_of_an_absent_target_once_and_of_its_return() {
     fs::remove_file(main.join(object.file_name().unwrap())).unwrap();
     run(&["check-target", "local-1"]);
     w.service.restart("");
-    wait_for("the restore is told", || {
+    until("the restore is told", || {
         count("1 missing objects at the storage local-1") == 1
     });
 
     // The restore test of the database backup, as the backup container
     // writes it: a failure is told, and so is the next good one.
     w.sql("INSERT INTO backup_tests (mark, finished_at, problem) VALUES ('a', now(), 'the log is gone')");
-    wait_for("the failed restore test", || count("the log is gone") == 1);
+    until("the failed restore test", || count("the log is gone") == 1);
     w.sql("INSERT INTO backup_tests (mark, finished_at) VALUES ('b', now() + interval '1 second')");
-    wait_for("a good restore test", || count("the log is gone") == 2);
+    until("a good restore test", || count("the log is gone") == 2);
     w.sql("UPDATE backup_tests SET started_at = now() - interval '3 days', finished_at = now() - interval '3 days', problem = NULL");
-    wait_for("no restore test for days", || {
+    until("no restore test for days", || {
         count("has passed for two days") == 1
     });
 
@@ -200,11 +192,11 @@ fn the_owner_hears_of_an_absent_target_once_and_of_its_return() {
     assert_eq!(count("never backed up"), 0);
     w.sql("UPDATE vaults SET created_at = now() - interval '2 days'");
     w.sql("INSERT INTO alerts (key, text, since) VALUES ('backup-never', '', now() - interval '2 hours')");
-    wait_for("backups that never ran", || count("never backed up") == 1);
+    until("backups that never ran", || count("never backed up") == 1);
     w.sql("INSERT INTO backup_state (state) VALUES ('good')");
-    wait_for("a good round", || count("never backed up") == 2);
+    until("a good round", || count("never backed up") == 2);
     w.sql("UPDATE backup_state SET state = 'off'");
-    wait_for("backups are off", || count("switched off") == 1);
+    until("backups are off", || count("switched off") == 1);
 
     for (_, text) in got.lock().unwrap().iter() {
         assert!(
@@ -249,16 +241,16 @@ fn an_empty_folder_is_not_the_main_disk() {
     assert!(!w.target.exists(), "nothing is made below the mount point");
     fs::create_dir_all(w.target.join("archive")).unwrap();
     assert!(s.stage_bytes(b"new", 0, "b.txt").is_err());
-    wait_for("the health", || health(&w, "/healthz").0 == 503);
+    until("the health", || health(&w, "/healthz").0 == 503);
     assert_eq!(health(&w, "/healthz").1["targets"]["local-1"], false);
     assert_eq!(health(&w, "/readyz").0, 200, "a restart helps no disk");
-    wait_for("the alert", || count("local-1 does not answer") == 1);
+    until("the alert", || count("local-1 does not answer") == 1);
     assert_eq!(fs::read_dir(w.target.join("archive")).unwrap().count(), 0);
 
     fs::remove_dir_all(&w.target).unwrap();
     fs::rename(&aside, &w.target).unwrap();
-    wait_for("the health", || health(&w, "/healthz").0 == 200);
-    wait_for("the end of the alert", || count("No longer the case") == 1);
+    until("the health", || health(&w, "/healthz").0 == 200);
+    until("the end of the alert", || count("No longer the case") == 1);
     add_file(&mut s, "b.txt", b"new");
     assert_eq!(restore_from_root(&w, &kit, "a.txt"), b"on the disk");
 
@@ -304,9 +296,9 @@ fn a_copy_that_was_never_checked_is_told() {
         return;
     };
     let told = |word: &str| got.lock().unwrap().iter().any(|(_, t)| t.contains(word));
-    wait_for("the health", || health(&w, "/healthz").0 == 200);
+    until("the health", || health(&w, "/healthz").0 == 200);
     fs::set_permissions(&copy, fs::Permissions::from_mode(0o000)).unwrap();
-    wait_for("the copy is named", || {
+    until("the copy is named", || {
         health(&w, "/healthz").1["degraded"] == serde_json::json!(["copy"])
     });
     assert_eq!(health(&w, "/healthz").0, 200);
@@ -317,11 +309,11 @@ fn a_copy_that_was_never_checked_is_told() {
     w.sql(
         "UPDATE target_health SET first_seen = now() - interval '10 days' WHERE target_id = 'copy'",
     );
-    wait_for("the alert", || {
+    until("the alert", || {
         told("check of the storage copy does not finish")
     });
     w.sql("INSERT INTO target_checks (target_id, checked, copied, repaired, lost, unreadable) VALUES ('copy', 9, 0, 0, 0, 2)");
-    wait_for("the unreadable objects", || {
+    until("the unreadable objects", || {
         told("2 stored objects at copy could not be read")
     });
 }
@@ -347,8 +339,8 @@ fn a_database_that_refuses_changes_is_told() {
         "ALTER DATABASE {name} SET default_transaction_read_only = on"
     )]);
     w.sql(connections);
-    wait_for("the alert", || count("does not accept changes") == 1);
-    std::thread::sleep(Duration::from_secs(3));
+    until("the alert", || count("does not accept changes") == 1);
+    w.service.rounds("health", 3);
     assert_eq!(
         count("does not accept changes"),
         1,
@@ -358,7 +350,7 @@ fn a_database_that_refuses_changes_is_told() {
         "ALTER DATABASE {name} RESET default_transaction_read_only"
     )]);
     w.sql(connections);
-    wait_for("its end", || count("No longer the case: The database") == 1);
+    until("its end", || count("No longer the case: The database") == 1);
 
     w.service.stop();
     let config = fs::read_to_string(&w.service.config)
@@ -397,15 +389,15 @@ fn the_silence_of_the_server_is_a_message() {
     let count = || beats.lock().unwrap().iter().filter(|(ok, _)| *ok).count();
     // Until no more arrive: a round that began before may still send one.
     let silence = |what: &str| {
-        wait_for(what, || {
+        until(what, || {
             let before = count();
-            std::thread::sleep(Duration::from_secs(4));
+            w.service.rounds("health", 2);
             count() == before
         });
     };
     let more = |what: &str| {
         let before = count();
-        wait_for(what, || count() >= before + 2);
+        until(what, || count() >= before + 2);
     };
     more("the signs of life");
     assert!(beats.lock().unwrap()[0].1.starts_with("GET "));
@@ -450,7 +442,7 @@ fn a_disk_that_fills_is_told_and_takes_no_new_upload() {
     let (mut s, _kit, vault) = new_vault(&w);
     let dev = device_store(&w, &s);
     add_file(&mut s, "a.txt", b"a");
-    wait_for("the alert", || {
+    until("the alert", || {
         count("The disk of the storage local-1 is nearly full") == 1
     });
     let space = dev.coverage(vault).unwrap().targets[0].space.unwrap();
@@ -458,7 +450,7 @@ fn a_disk_that_fills_is_told_and_takes_no_new_upload() {
 
     // The backup container notes its own disk.
     w.sql("INSERT INTO backup_state (state, total_bytes, free_bytes) VALUES ('good', 1000, 40)");
-    wait_for("the disk of the backups", || {
+    until("the disk of the backups", || {
         count("The disk of the database backups has only") == 1
     });
 
@@ -469,7 +461,7 @@ fn a_disk_that_fills_is_told_and_takes_no_new_upload() {
         "disk_alert_percent = 100\ndisk_reserve_bytes = 4611686018427387904\n",
     );
     w.service.restart("");
-    wait_for("the end of the alert", || {
+    until("the end of the alert", || {
         count("No longer the case: The disk of the storage local-1") == 1
     });
     let full = s.stage_bytes(b"b", 0, "b.txt").expect_err("a full disk");

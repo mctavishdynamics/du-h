@@ -1,4 +1,5 @@
 from ../names/NodeNames import NodeNames
+from ../storage/Placement import Placement
 from ./FileVersion import FileVersion
 
 export anchor Node:
@@ -14,8 +15,8 @@ export anchor Node:
         currentVersion: For a file, the current @{FileVersion}.
         retainedVersions: For a file, earlier versions that retention keeps.
         placementPolicy:
-            For a folder, an optional storage target policy; otherwise
-            inherited.
+            For a folder, an optional storage target policy of the deferred
+            @{Placement}. v1 reads it and never sets it.
         trashed:
             The revision and the original parent when it was moved to trash.
         sourceTimes:

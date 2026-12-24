@@ -26,6 +26,66 @@ use serde_json::json;
 
 pub const AUDIENCE: &str = "drive-test";
 
+/// How long a test waits for what has to happen. A busy computer takes its
+/// time, and a wait that succeeds ends at once.
+const PATIENCE: Duration = Duration::from_secs(90);
+
+/// Waits until something is so. Between an action and its check no other wait
+/// is right: a fixed time is too short on a busy computer and lost on a free
+/// one. `scripts/conformance.sh` finds a sleep in any other place.
+#[track_caller]
+pub fn until(what: &str, mut done: impl FnMut() -> bool) {
+    until_ok(what, || if done() { Ok(()) } else { Err("") })
+}
+
+/// Waits for a value. The panic shows the last error, which says what there
+/// was instead.
+#[track_caller]
+pub fn until_ok<T, E: std::fmt::Display>(what: &str, look: impl FnMut() -> Result<T, E>) -> T {
+    until_within(PATIENCE, what, look)
+}
+
+/// As `until_ok`, for work that takes a computer longer.
+#[track_caller]
+pub fn until_within<T, E: std::fmt::Display>(
+    patience: Duration,
+    what: &str,
+    mut look: impl FnMut() -> Result<T, E>,
+) -> T {
+    let end = Instant::now() + patience;
+    loop {
+        match look() {
+            Ok(found) => return found,
+            Err(e) if Instant::now() > end => panic!("never: {what}: {e}"),
+            Err(_) => std::thread::sleep(Duration::from_millis(25)),
+        }
+    }
+}
+
+/// Lets time pass that is itself part of a test: what a slow server or a
+/// person takes, or the time over which something is measured. It is no wait
+/// for something to happen, nor a proof that nothing did.
+pub fn lasts(time: Duration) {
+    std::thread::sleep(time);
+}
+
+/// How often the work `name` of a service or a daemon was noted in `file`.
+fn noted(file: &Path, name: &str) -> usize {
+    let text = fs::read_to_string(file).unwrap_or_default();
+    text.lines().filter(|l| *l == name).count()
+}
+
+/// Waits until this many whole rounds began and ended from now on. A test
+/// that nothing happens needs it: else it also passes when nothing ran.
+#[track_caller]
+fn whole_rounds(file: &Path, name: &str, rounds: usize) {
+    // The next note can end a round that runs already.
+    let want = noted(file, name) + rounds + 1;
+    until(&format!("{rounds} rounds of {name}"), || {
+        noted(file, name) >= want
+    });
+}
+
 /// A test that lacks what it needs did not pass. It fails and says why;
 /// only `DRIVE_TEST_ALLOW_SKIP=1` leaves it out, and `scripts/test-parallel.sh`
 /// shows the line.
@@ -369,6 +429,7 @@ impl Service {
             .arg("--config")
             .arg(config)
             .env("DRIVE_FAULT_POINTS", faults)
+            .env("DRIVE_TEST_ROUNDS", log.with_extension("rounds"))
             .env("RUST_LOG", "warn")
             .stdout(Stdio::null())
             .stderr(out)
@@ -397,6 +458,12 @@ impl Service {
         }
         s.wait_ready();
         s
+    }
+
+    /// Waits for whole rounds of a background loop, such as "health".
+    #[track_caller]
+    pub fn rounds(&self, name: &str, rounds: usize) {
+        whole_rounds(&self.log.with_extension("rounds"), name, rounds);
     }
 
     pub fn wait_ready(&self) {
@@ -801,6 +868,7 @@ impl DaemonProc {
             .env("DRIVE_TEST_KDF_LOG_N", "10")
             .env("DRIVE_BACKOFF_MS", "50")
             .env("DRIVE_DAEMON_FAULT", faults)
+            .env("DRIVE_TEST_ROUNDS", home.join("rounds"))
             // Never the session of the person who runs the tests.
             .env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent")
             .envs(envs.iter().copied())
@@ -841,6 +909,18 @@ impl DaemonProc {
             out.status.code().unwrap_or(-1),
             serde_json::from_str(last).unwrap_or(serde_json::Value::Null),
         )
+    }
+
+    /// Waits for whole rounds of work in the background: a "turn" of the
+    /// scheduler, a "job", a "cleanup" or a look at the "keyring".
+    #[track_caller]
+    pub fn rounds(&self, name: &str, rounds: usize) {
+        whole_rounds(&self.home.join("rounds"), name, rounds);
+    }
+
+    /// How often this work was done since the daemon has its home.
+    pub fn noted(&self, name: &str) -> usize {
+        noted(&self.home.join("rounds"), name)
     }
 
     pub fn expect_exit(&mut self) -> i32 {

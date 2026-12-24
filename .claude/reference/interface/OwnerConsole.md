@@ -2,7 +2,7 @@
 
 ## Description
 
-The web console for running the service: accounts, storage, workers, coverage, maintenance and redacted diagnostics, without any way to browse a library.
+The web console for running the service: accounts, storage, workers, coverage, maintenance and redacted diagnostics, without any way to browse a library. In v1 an owner device sees what the one owner needs of it on the page Storage and copies of the web app.
 
 ## Entry
 
@@ -11,6 +11,10 @@ A signed-in account with the administrator role opens it in the web client.
 ## Rules
 
 - The console never shows a name, path, preview or plaintext digest, because the service has none.
+
+## Phase
+
+managed-hosting
 
 ## Sections
 

@@ -1,3 +1,4 @@
+from ../conventions/Conventions import Phases
 from ../operations/Observability import Observability
 from ../storage/GarbageCollection import GarbageCollection
 from ../storage/Placement import Placement
@@ -8,7 +9,9 @@ export anchor OwnerConsole extends Surface:
     description:
         The web console for running the service: accounts, storage, workers,
         coverage, maintenance and redacted diagnostics, without any way to
-        browse a library.
+        browse a library. In v1 an owner device sees what the one owner needs of
+        it on the page Storage and copies of the web app.
+    phase: {Phases.managedHosting}
     entry:
         A signed-in account with the administrator role opens it in the web
         client.

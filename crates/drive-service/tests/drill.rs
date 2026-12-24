@@ -16,7 +16,6 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::{Duration, Instant};
 
 use common::*;
 
@@ -236,20 +235,16 @@ fn operator_loss_drill() {
         &env,
     );
     assert_eq!(code, 0, "{r}");
-    let deadline = Instant::now() + Duration::from_secs(90);
-    loop {
+    let check = until_ok("the backup covers the head", || {
         let (code, r) = d.cli(&["access", "check", "backup"]);
-        let c = &r["checks"][0]["lastCheck"];
+        let c = r["checks"][0]["lastCheck"].clone();
         if code == 0 && c["covered"].as_u64() == Some(head) {
-            assert_eq!(c["confirmedTarget"], "backup", "{c}");
-            break;
+            Ok(c)
+        } else {
+            Err(r)
         }
-        assert!(
-            Instant::now() < deadline,
-            "the backup never covered the head: {r}"
-        );
-        std::thread::sleep(Duration::from_millis(250));
-    }
+    });
+    assert_eq!(check["confirmedTarget"], "backup", "{check}");
     assert_eq!(
         ok(&d, &["status"])["independent"]["covered"].as_u64(),
         Some(head)

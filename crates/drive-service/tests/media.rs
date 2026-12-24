@@ -55,7 +55,7 @@ fn wait_preview(
             }
             panic!("the {role} of {path} never became {want}: {r}\n{logs}");
         }
-        std::thread::sleep(Duration::from_millis(250));
+        lasts(Duration::from_millis(250));
     }
 }
 
@@ -178,9 +178,9 @@ fn derivatives_with_the_worker_absent_slow_present_and_revoked() {
         (d, id)
     };
     let (slow, slow_id) = pair("slow-worker", &[("DRIVE_WORKER_DELAY_MS", "6000")]);
-    std::thread::sleep(Duration::from_millis(1500));
-    // The slow worker has claimed a job; a fast one takes it after the
-    // lease expires, and the slow result is discarded.
+    // The slow worker claims a job; a fast one takes it after the lease
+    // expires, and the slow result is discarded.
+    until("the slow worker has a job", || slow.noted("take") > 0);
     let (fast, fast_id) = pair("fast-worker", &[]);
     let ready = wait_preview(&owner, "/photo.png", "thumbnail", &thumb, "ready");
     let bytes = fs::read(&thumb).unwrap();
@@ -199,7 +199,9 @@ fn derivatives_with_the_worker_absent_slow_present_and_revoked() {
     assert!(ph["width"].as_u64().unwrap() <= 32);
     // Both jobs ended with exactly one result each: whoever made them, the
     // slow worker never published after losing its lease.
-    std::thread::sleep(Duration::from_secs(7));
+    until("the slow worker gave up its job", || {
+        slow.noted("work") == slow.noted("take")
+    });
     let r = wait_preview(&owner, "/photo.png", "thumbnail", &thumb, "ready");
     let signer = r["signer"].as_str().unwrap().to_string();
     assert!(signer == fast_id || signer == slow_id);

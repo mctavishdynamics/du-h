@@ -7,8 +7,8 @@ How people and devices authenticate to the service and how each operation is aut
 ## Accounts
 
 - Sign-in goes through an OpenID Connect identity provider that the deployment configures. v1 has no built-in password accounts.
-- A self-hosted deployment has one owner account and an administrator role for infrastructure, which may belong to the same person. Where the configuration names no owner, the first account that creates a vault is the owner, and no other account can create one.
-- In the managed-hosting phase, accounts gain a full lifecycle: invitation, suspension, closure and data export.
+- A self-hosted deployment has one owner account and no administrator role. Who runs the server works on the server itself. Where the configuration names no owner, the first account that creates a vault is the owner, and no other account can create one.
+- In the managed-hosting phase, accounts gain a full lifecycle: invitation, suspension, closure and data export, and an administrator role opens the [OwnerConsole](../interface/OwnerConsole.md#owner-console).
 
 ## Sessions
 
@@ -29,7 +29,7 @@ desktopRefreshDays: 90
 - A computer with a vault never takes the account session of another service.
 - Sign-out ends the session on the service; removing a device revokes its grant as well.
 - The local interface of the desktop daemon is authenticated; no other user's process can use it.
-- An account reset, an identity-provider change or an administrator action never yields keys, grants or device enrolment.
+- An account reset, an identity-provider change or an action of the operator never yields keys, grants or device enrolment.
 
 ## Level
 
@@ -37,4 +37,4 @@ The session lifetimes are author defaults.
 
 ## Phases
 
-The account lifecycle belongs to managed-hosting.
+The account lifecycle and the administrator role belong to managed-hosting.

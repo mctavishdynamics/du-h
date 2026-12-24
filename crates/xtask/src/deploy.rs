@@ -317,6 +317,13 @@ fn try_out(root: &Path, source: &Source, version: &str, options: &Options) -> Re
             version.to_string()
         }
     };
+    if backups_changed(root, &old, version) {
+        println!("The backups changed since {old}, so they are tried too, which takes about five minutes");
+        run(&mut Command::new(
+            source.folder.join("deploy/backup/test.sh"),
+        ))
+        .map_err(|e| format!("the backups do not work here, so nothing goes to a server: {e}"))?;
+    }
     println!("Trying the update from {old} to {version} on this computer");
     let update = source.folder.join("crates/xtask/src/update.sh");
     run(
@@ -329,6 +336,14 @@ fn try_out(root: &Path, source: &Source, version: &str, options: &Options) -> Re
             .env("ALLOW", options.words()),
     )
     .map_err(|e| format!("the version does not work here, so it goes nowhere: {e}"))
+}
+
+/// Whether what makes or restores backups differs between two commits.
+fn backups_changed(root: &Path, old: &str, version: &str) -> bool {
+    let mut diff = git(root, &["diff", "--quiet", old, version, "--"]);
+    diff.args(["deploy/backup", "deploy/restore.sh"]);
+    // Without an answer they are tried.
+    !diff.status().is_ok_and(|s| s.success())
 }
 
 /// The newest other version whose images are on this computer.
@@ -505,6 +520,26 @@ mod tests {
         // An older commit was deployed again.
         assert_eq!(old_tags(tags, "aaaaaaa"), ["bbbbbbb"]);
         assert!(old_tags("latest\nccccccc\n", "ccccccc").is_empty());
+    }
+
+    #[test]
+    fn a_change_of_the_backups_is_seen() {
+        let dir = std::env::temp_dir().join(format!("xtask-backups-{}", std::process::id()));
+        fs::create_dir_all(dir.join("deploy/backup")).unwrap();
+        sh(
+            &dir,
+            "git init -q; git config user.name t; git config user.email t@example.com
+             commit() { git add -A; git -c commit.gpgsign=false commit -qm x; git tag \"$1\"; }
+             echo 1 >deploy/backup/run.sh; echo 1 >deploy/restore.sh; commit a
+             echo 1 >other; commit b
+             echo 2 >deploy/restore.sh; commit c
+             echo 2 >deploy/backup/run.sh; commit d",
+        );
+        assert!(!backups_changed(&dir, "a", "b"));
+        assert!(backups_changed(&dir, "b", "c"));
+        assert!(backups_changed(&dir, "c", "d"));
+        assert!(backups_changed(&dir, "unknown", "d"));
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     fn sh(dir: &Path, script: &str) -> String {

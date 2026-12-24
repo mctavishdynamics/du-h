@@ -201,7 +201,9 @@ impl Daemon {
             let next = if last <= now && now < last + every {
                 last + every
             } else {
-                match me.clean_by_itself(now) {
+                let cleaned = me.clean_by_itself(now);
+                crate::hooks::done("cleanup");
+                match cleaned {
                     Ok(None) => now + every,
                     Ok(Some(mut done)) => {
                         done["at"] = json!(now);

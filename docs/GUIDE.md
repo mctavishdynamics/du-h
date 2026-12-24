@@ -1,0 +1,230 @@
+# The guide for the owner
+
+The drive keeps your files on a server that cannot read them. Only your own devices hold the
+keys. This guide says what to do at the start, once a year, and on a bad day.
+
+Three things keep your files safe. Set them up on the first day:
+
+1. **A tested recovery kit**, in two places, apart from your computers.
+2. **A second owner device**, so that one broken computer changes nothing.
+3. **A second copy of the storage**, with another provider or on another disk.
+
+Words that this guide uses:
+
+| Word | What it is |
+| --- | --- |
+| Vault | All your files and folders, with their earlier versions |
+| Recovery kit | One text file that opens the vault when all devices are gone |
+| Owner device | A device that can also add and remove devices and delete for good |
+| Unlock passphrase | Opens the vault on one device. The server never gets it |
+| Account password | Signs you in at the sign-in page. It opens no file |
+
+The examples use `https://drive.example.org` for the address of your drive. Commands that start
+with `drive` need the desktop app on a Linux computer; the operator of the server finds its
+installation in `deploy/README.md`.
+
+## First setup
+
+1. Open the address of your drive in a browser, or open the desktop app, and sign in.
+2. Create a vault. Choose an unlock passphrase with at least 10 characters.
+3. Save the recovery kit. You can give it a passphrase of its own. Keep that apart from the
+   kit: without it the kit is useless.
+4. Choose the saved kit once more when the app asks. It restores a small test file with the
+   kit alone. Until this worked, the app says that the kit is not tested.
+5. Put the kit in two safe places, such as a printout in a drawer and a USB stick with somebody
+   you trust. **Whoever has the kit can read your files.**
+6. The page that saves the kit offers the recovery reader, `recovery-reader.zip`. Keep it with
+   the kit. It works without the server.
+
+## A second owner device
+
+1. Open the drive on the other device, sign in, and choose to join the vault.
+2. In a browser, choose **Keep it, and let it own the vault too**.
+3. The device shows a code. On your first device open **Devices** and type that code there. Type
+   it from the screen of the new device, never from a message: the code proves that nobody put
+   another key in between.
+4. Make it an owner device when you approve it. A browser that joined without that asks later, in
+   **Devices**, with **Make this one an owner**.
+
+On the command line, the new computer asks like this:
+
+```sh
+drive sign-in --service https://drive.example.org
+drive pair --service https://drive.example.org --label laptop
+drive pair-wait
+drive become-owner
+```
+
+The first device lists the requests with `drive pairings` and approves each one with its code. The
+second request, to own the vault, needs `--capabilities owner`:
+
+```sh
+drive approve REQUEST --code CODE --label laptop
+drive approve REQUEST --code CODE --label laptop --capabilities owner
+```
+
+A computer that is not yours joins with **Only until I close this tab**. Remove it in **Devices**
+afterwards.
+
+## Move your files in
+
+In the browser and in the desktop app, drag files and folders into the list. For a whole disk or
+another drive, use the command line. The first command only says what would happen:
+
+```sh
+drive import /mnt/old "/Old drive" --dry-run
+drive import /mnt/old "/Old drive" --wait
+drive compare /mnt/old "/Old drive" --full
+```
+
+`import` sends what is new or changed and deletes nothing. If it stops, or the old place changed,
+run it again. `compare` reads both sides and names each difference. Keep the old place until
+`compare` finds none and your storage has a second copy.
+
+## Copies of the storage
+
+One disk is one copy. The page **Storage and copies** shows where the vault is stored, whether each
+place holds everything, and what to do when it does not.
+
+- **Add a second place.** The operator adds it to `service.toml`, as `deploy/README.md` says. The
+  service then copies everything by itself and checks every place once a week.
+- **Check it without the server.** Give a computer its own way to read the copy. Use an access key
+  that can only read:
+
+  ```sh
+  drive access add copy --source s3://my-bucket/vault --endpoint https://s3.example.com --region eu-1 --profile copy
+  drive access check
+  ```
+
+  `copy` after `--profile` is a section of `~/.aws/credentials`. For a disk, `--source /path/to/copy`
+  is enough.
+- **Keep the keys of the storage.** On a bad day you need to reach the bucket without the server.
+  Write down with the kit where the copy is and how you sign in at its provider.
+
+A copy is not a backup against your own mistakes: a file that you delete for good goes from every
+place. Deleted files stay in the trash for 30 days first.
+
+## Once a year: the recovery drill
+
+This takes a quarter of an hour. It proves that you get your files back with the kit, one copy of
+the storage and the reader, and with nothing else. It changes nothing in the vault.
+
+1. Take the kit and `recovery-reader.zip` from the place where you keep them, not from your
+   computer. That is part of the test.
+2. Unpack the zip and open a terminal in its folder `recovery-reader`. Copy the kit there, as
+   `vault.kit`.
+3. Read every stored file once. It must end with `outcome: complete`:
+
+   ```sh
+   linux-x86_64/drive-recover verify --full --key-file vault.kit --source /path/to/copy
+   ```
+
+4. Restore one folder. Put one of yours in the place of `Photos`:
+
+   ```sh
+   linux-x86_64/drive-recover restore --key-file vault.kit --source /path/to/copy --path /Photos --current-only --output drill
+   ```
+
+5. Compare it with the vault, on a computer where the vault is open. It must find no difference:
+
+   ```sh
+   drive compare drill/Photos /Photos --full
+   ```
+
+6. Delete the restored folder and the copy of the kit. Neither is encrypted:
+
+   ```sh
+   rm -r drill vault.kit
+   ```
+
+For a bucket, `RESTORE.md` in the same folder says what to put after `--source`, and what each
+outcome means. It also has the way for macOS and Windows.
+
+Then look at four more things:
+
+- Is the second copy of the kit still where you think it is?
+- Does **Devices** list only devices that you still have? Remove the others.
+- Do you have at least two owner devices?
+- Does the operator still have the key of the database backup? `deploy/README.md` says how to try it.
+
+## I lost a device
+
+1. On an owner device, open **Devices** and remove the lost one, or run `drive revoke NAME`. It
+   loses its access at once. What it had on its own disk stays there, behind its passphrase.
+2. If the account was signed in there, change the account password too.
+3. If the recovery kit was on it, make a new kit, as the next part says.
+4. Join the new device as at the start. Make it an owner device if the lost one was one.
+
+## I lost the recovery kit, or somebody saw it
+
+You need an owner device. In the browser, open **Settings** and choose
+**Replace a lost kit**. On the command line:
+
+```sh
+drive recovery-key begin --out /media/usb/new-kit.txt
+drive recovery-key finish /media/usb/new-kit.txt
+```
+
+The new kit opens all files, the old ones too. The old kit opens nothing that comes after. It still
+opens what it covered before, so keep it from strangers as far as you can. If only one of two copies
+was lost and nobody has it, copy the other one.
+
+If you lost the kit and all devices, nobody can restore the files. Not the operator, and not support.
+
+## I lost all my devices
+
+You need the kit and one copy of the storage. You do not need the server or your account. Take your
+time: nothing here changes the storage.
+
+**You only want the files.** Any of these three ways gives them back:
+
+- **With the recovery reader.** Follow `RESTORE.md` in `recovery-reader.zip`. This also works when
+  the drive does not exist any more.
+- **With the desktop app.** Before there is a vault on the computer, its window offers
+  **I lost all my devices**. The command line does the same:
+
+  ```sh
+  drive restore-recovered start --kit kit.txt --source /path/to/copy --output restored --check
+  drive restore-recovered resume --wait
+  ```
+
+  The first command only looks. The second one restores.
+- **With a browser.** While the server still runs, a browser that has no vault, or whose passphrase
+  you forgot, offers **I have only my recovery kit**: the reader and its commands.
+
+**You want to go on with the drive.** Create a new vault, with a new kit, and bring the old one in
+with all its versions. The old storage is only read:
+
+```sh
+drive sign-in --service https://drive.example.org
+drive create-vault --service https://drive.example.org --kit-out new-kit.txt
+drive test-kit new-kit.txt
+drive import-recovered start --kit old-kit.txt --source /path/to/copy --wait
+drive import-recovered status
+```
+
+The last command names what could not come. The trash of the old vault stays behind. Keep the old
+kit and the old storage until you have opened some files in the new vault.
+
+## The server is lost
+
+Your files are not. Your devices keep their keys, and the copy of the storage has everything.
+
+- **You need a file now.** Use the reader with the kit and the copy, as in the last part.
+- **The server comes back.** The operator restores the database from its backup, or starts with an
+  empty one and takes the vault in again from the storage. `deploy/shared/README.md` has both ways,
+  step by step. Your devices then work as before. If one of them warns about the history, open the
+  drive on an owner device, which decides.
+- **There will be no server again.** Restore everything with the reader, and keep the storage until
+  you have opened some of the files.
+
+## I changed or forgot my account password
+
+The account password only says who you are. A new one changes nothing in the vault: no file, no key,
+no device. Sign in again where the app asks for it. An operator who resets it cannot open your files
+that way.
+
+**The unlock passphrase is another thing.** Change it in **Settings** or with
+`drive change-passphrase`, on each device for itself. Nobody can reset one that you forgot. Then
+remove that device and join it again from another one. Without another device you need the
+recovery kit.

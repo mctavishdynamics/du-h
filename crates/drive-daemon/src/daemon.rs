@@ -638,12 +638,14 @@ impl Daemon {
     pub fn follow_keyring(&self) {
         loop {
             if self.keys.lock().expect("keys").is_some() || self.paths.held().exists() {
+                crate::hooks::done("keyring");
                 return;
             }
             if self.paths.keyring().exists() {
                 let era = self.era();
                 if let Ok(p) = crate::keyring::opener(&self.paths.keyring(), false) {
                     if self.paths.held().exists() {
+                        crate::hooks::done("keyring");
                         return;
                     }
                     if let Err(e) = self.unlock_with(era, p) {
@@ -652,6 +654,7 @@ impl Daemon {
                     return;
                 }
             }
+            crate::hooks::done("keyring");
             std::thread::sleep(Duration::from_secs(5));
         }
     }
@@ -2057,6 +2060,7 @@ impl Daemon {
                 self.cleanup_due();
                 self.remake_due();
             }
+            crate::hooks::done("turn");
             let now = Instant::now();
             let wait = self
                 .retry
@@ -2133,6 +2137,7 @@ impl Daemon {
                     impl Drop for Ended {
                         fn drop(&mut self) {
                             self.0.running.lock().expect("running").remove(&self.1);
+                            crate::hooks::done("job");
                             self.0.wake();
                         }
                     }

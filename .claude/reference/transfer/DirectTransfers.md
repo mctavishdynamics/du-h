@@ -34,4 +34,4 @@ confirmDirect:
 ## Rules
 
 - Receipts and confirmed segments carry over when the route changes, and a transfer falls back to the relay when a grant expires or fails.
-- They are enabled only by capability flags from provider contract tests, and the owner console shows capability warnings first.
+- They are enabled only by capability flags from provider contract tests, and the operator sees capability warnings first.

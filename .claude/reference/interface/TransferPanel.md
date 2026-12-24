@@ -23,6 +23,7 @@ Opened from the sidebar, or automatically as a compact tray when a transfer star
 - Details of a job, opened from its row: speed, retries when there were any, the route when there is more than one, verified bytes, retry traffic separate from progress, pause reason, what a restart will do, pending catalog and replica status, and the full error.
 - Jobs in three groups, each only when it has jobs: those that need the owner, those in progress, and those that ended. Only a job that has not ended shows a progress bar, so that the accent marks what moves.
 - Global controls: pause all, bandwidth limit, clear what ended. A failure stays until the owner dismisses it.
+- The name that a finished upload got when another device had changed the file meanwhile, as [CatalogMutation](../catalog/CatalogMutation.md#catalog-mutation) states, and why.
 - The local folder of a finished download, with a way to show the file there. When the last download ends, a message says where the files are, with the same way.
 
 ## Actions

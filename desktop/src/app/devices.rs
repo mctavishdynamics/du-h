@@ -60,7 +60,7 @@ impl Drive {
                     if *request != mine {
                         return false;
                     }
-                    let (number, over) = (o.number, *expires > 0 && chrono::Local::now().timestamp() > *expires);
+                    let (number, over) = (o.number, *expires > 0 && crate::ui::now() > *expires);
                     let state = r.as_ref().map(|v| text(v, "state").to_string());
                     let why = match state.as_deref() {
                         Ok("pending") if !over => return true,
