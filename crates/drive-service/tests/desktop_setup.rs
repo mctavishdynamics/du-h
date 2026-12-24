@@ -349,12 +349,13 @@ fn a_new_computer_sets_up_and_moves_files_through_the_window() {
     until("the unlock", || !locked());
     a.v.wait_for("row-0");
 
-    // A daemon that hangs is said within twelve seconds, and the word goes
-    // when it answers again.
+    // A daemon that hangs is said after the ten seconds of a question, which
+    // a window without the focus asks every five. The word goes when it
+    // answers again.
     a.signal("-STOP");
     let start = std::time::Instant::now();
     a.v.wait_for("restart-daemon");
-    assert!(start.elapsed() < Duration::from_secs(13));
+    assert!(start.elapsed() < Duration::from_secs(18));
     a.v.picture("26-hangs");
     a.signal("-CONT");
     a.v.wait_gone("restart-daemon");

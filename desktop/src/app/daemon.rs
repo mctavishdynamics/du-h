@@ -250,7 +250,17 @@ impl Drive {
             changed = true;
             match self.phase {
                 Phase::Locked => {
+                    // While a computer joins, its keys are there a moment
+                    // before the vault is open. What joining had to say is
+                    // said once and must not go with that.
+                    let said = match self.dialogs.open().map(|o| &o.modal) {
+                        Some(Modal::Note { title, lines }) if was == Phase::NoVault => Some(Modal::Note { title: title.clone(), lines: lines.clone() }),
+                        _ => None,
+                    };
                     self.forget(cx);
+                    if let Some(note) = said {
+                        self.dialogs.show(note);
+                    }
                     let f = self.fields.unlock.read(cx).focus_handle_of();
                     window.focus(&f, cx);
                 }

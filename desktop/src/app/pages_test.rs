@@ -1727,12 +1727,20 @@ fn an_older_vault_asks_for_its_deployment(cx: &mut TestAppContext) {
 #[gpui::test]
 fn joining_says_once_what_nobody_could_check(cx: &mut TestAppContext) {
     let joined = Arc::new(AtomicU32::new(0));
-    let now = joined.clone();
+    let (now, seen) = (joined.clone(), AtomicU32::new(0));
     let fake = Fake::start(move |r| match (text(r, "op"), now.load(Ordering::SeqCst)) {
         ("status", 0) => Ok(json!({"vault": null, "pairingCode": "ABCD", "pairingExpiresAt": 4_000_000_000_u64})),
         ("pair-status", _) => {
             now.store(1, Ordering::SeqCst);
             Ok(json!({"state": "paired", "keyringProblem": null, "head": 41, "firstSight": "This device sees the vault for the first time."}))
+        }
+        // The keys are there, and the vault opens a moment later.
+        ("status", 1) => {
+            seen.fetch_add(1, Ordering::SeqCst);
+            if seen.load(Ordering::SeqCst) > 1 {
+                now.store(2, Ordering::SeqCst);
+            }
+            Ok(json!({"vault": "v", "locked": true}))
         }
         _ => vault(r),
     });
