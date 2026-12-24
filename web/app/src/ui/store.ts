@@ -904,15 +904,34 @@ export async function refresh() {
     });
     // The vault as it was before a revision that nobody can trust. An answer
     // without a warning goes on from everything that this browser verified.
-    if (security() && !r.warning) fail("The history of the vault was not whole for a while and is again. If that repeats, ask the operator of the service.");
+    if (security() && !r.warning)
+      fail(`The history of the vault ${UNCHECKED.test(security()) ? "could not be checked for a while and was checked now" : "was not whole for a while and is again"}. If that repeats, ask the operator of the service.`);
     setSecurity(r.warning ?? "");
     if (r.changed) await changed();
     void loadAsks();
   } catch (e) {
     note(e);
+    if (removed(e)) void dropKept();
+    await unchecked().catch(() => {});
   } finally {
     refreshing = false;
   }
+}
+
+const UNCHECKED = /could not be checked/;
+/** The history could not be read. After a day of that, and when the service
+ *  answers something else, it may hold changes back: a security warning. */
+async function unchecked() {
+  const v = vault();
+  if (!v) return;
+  // Without this an open page asks for nothing else.
+  if (Date.now() / 1000 - v.verifiedAt > 86_400) await loadCoverage();
+  took(await core.call("vault"));
+}
+function took(v: Vault) {
+  if (phase() !== "open") return;
+  setVault(v);
+  if (v.historyWarning) setSecurity(v.historyWarning);
 }
 
 /** After an upload of this browser ended. While others run, the list is
@@ -960,7 +979,7 @@ export async function changed() {
     keepMarkOrSay(),
     loadFolder(),
     loadCoverage(),
-    core.call("vault").then((v) => setVault(v)),
+    core.call("vault").then(took),
   ]);
 }
 

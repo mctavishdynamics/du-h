@@ -141,7 +141,7 @@ function Banners() {
         <div class="banner security" role="alert">
           <Icon name="warn" />
           <div class="grow">
-            <b>Security warning.</b> {security().replace(/^security warning: /, "")}. Do not trust this service until you
+            <b>Security warning.</b> {security().replace(/^security warning: /, "").replace(/^./, (c) => c.toUpperCase())}. Do not trust this service until you
             know why; your verified history stays as it was.
           </div>
           <button class="btn" onClick={() => void attempt(async () => { if (!(await decide())) await refresh(); })}>Show it</button>

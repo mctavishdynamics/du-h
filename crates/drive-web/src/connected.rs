@@ -468,6 +468,11 @@ pub fn dispatch(
             }
             json!({ "head": n, "same": same })
         }
+        // The service answered a request that the page sent itself.
+        "answered" => {
+            svc.remote.answered();
+            json!({})
+        }
         "coverageRequest" => svc.signed(
             "GET",
             &RemoteStore::path(&format!("/vaults/{vault}/coverage")),
