@@ -88,6 +88,8 @@ export anchor InteractionModel:
             before the dialog closes.
         - A change that fails is taken back in view, with the reason. A window
             does not close silently while a change is being saved.
+        - A change that succeeded shows a short message. Where the change can be
+            taken back, the message carries Undo, as a move to trash can.
         - A list keeps its rows while it is read again.
     contextMenu:
         The secondary mouse button opens the actions of the selection where the
@@ -117,8 +119,8 @@ export anchor InteractionModel:
             only in a message that goes away.
     navigation:
         - In a browser, Back and Forward move between the surfaces and folders
-            that were open, and close a preview that covers the list. Leaving the
-            page locks the vault, so Back never leaves it by surprise. The
+            that were open, and close a preview that covers the list. Leaving
+            the page locks the vault, so Back never leaves it by surprise. The
             address and the title of the page name nothing of the vault.
         - Every surface has one left edge, which its title, its headings and its
             rows share.
@@ -149,6 +151,9 @@ export anchor InteractionModel:
             Shift extends a selection, Control or Command toggles an item, Enter
             opens, Space previews, F2 renames, Delete moves to trash, Control or
             Command F searches, and Escape closes the innermost panel or dialog.
+            Home and End move to the first and last item of a list, PageUp and
+            PageDown move by a page, Control or Command A selects every item,
+            and Backspace moves to the folder above.
         - Focus is visible, follows a logical order, and returns to the control
             that opened a dialog when it closes.
     accessibility:

@@ -1,3 +1,5 @@
+from ../archive/VaultReading import VaultReading
+
 export anchor StorageAdapter:
     description:
         The small internal interface of the service to every storage target,
@@ -18,7 +20,9 @@ export anchor StorageAdapter:
         listForRecovery:
             Lists a prefix page by page. A prefix ends at a directory boundary,
             the keys below it come in order, and a page starts after the last
-            key of the previous one.
+            key of the previous one. A server-local target lists only files, and
+            it omits an entry whose name starts with a dot, as a server-local
+            source of @{VaultReading} does.
         deleteExactReplica:
             Deletes one object at one locator and provider version, only for an
             executed deletion plan.
@@ -29,7 +33,8 @@ export anchor StorageAdapter:
     localDisk:
         A server-local target writes a temporary file in the same directory,
         syncs it, renames it into place, and syncs the directory. These steps
-        are implemented and fault-tested explicitly.
+        are implemented and fault-tested explicitly. An exact deletion removes
+        the file and syncs its directory.
     rules:
         - No other storage operation exists. Nothing overwrites a published
             object.

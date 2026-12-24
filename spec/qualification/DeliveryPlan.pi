@@ -1,3 +1,6 @@
+from ../client/LocalStore import LocalStore
+from ../client/LocalWriter import LocalWriter
+
 export anchor DeliveryPlan:
     description:
         The order of implementation after the specification is approved. Each
@@ -5,10 +8,11 @@ export anchor DeliveryPlan:
         and repeatable commands.
     milestones:
         formatAndRecovery:
-            Client-only writer, kit, bootstrap, standalone reader, local store,
-            native and browser fixtures. Exit when both directions read across
-            implementations, paths and versions recover from empty state, damage
-            fails safely, and a production format is chosen before migration.
+            The client-only writer @{LocalWriter} and its store @{LocalStore},
+            the kit, the bootstrap, the standalone reader, native and browser
+            fixtures. Exit when both directions read across implementations,
+            paths and versions recover from empty state, damage fails safely,
+            and a production format is chosen before migration.
         serviceAndTransfers:
             Relay, publication, S3 adapter, daemon journal, CLI and pairing.
             Exit when process death and network failure in both directions

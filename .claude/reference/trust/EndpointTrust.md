@@ -8,6 +8,9 @@ What protects the code that sees plaintext: the native clients, the web applicat
 
 - Native releases are signed, updates are verified before they install, dependencies are pinned, and reproducible build instructions are published.
 - The unlocked web application has a strict content security policy, loads no third-party script, and does cryptography and media work in isolated workers.
+- The service sends the content security policy with every answer of the web client. The page loads script, style, font, image, media, connection, worker and manifest only from its own origin, compiles WebAssembly for the core, reads images and media from blob addresses, and has no base address, submits no form and is never framed.
+- The page is isolated: no other page shares its opener, it embeds no content, it asks browsers to sniff no type, and it sends no referrer.
+- The service worker that serves verified plaintext answers with a type that the browser must not sniff, a policy that runs nothing, and a cache instruction that keeps no copy, so that a vault file never runs as a page of the origin.
 - Owners may host the web assets themselves, pinned to a version.
 - Because a compromised web origin can change the code it serves, setup and the help text recommend separately obtained, signed native tools for recovery and for high-assurance use.
 - A headless client on the same host as the service shares the trust of that host's administrator; its setup says so.

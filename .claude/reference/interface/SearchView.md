@@ -14,7 +14,7 @@ The search field has a query.
 
 ## Shows
 
-- Matches with their folder path, and the index coverage of the scope.
+- Matches with their folder path, and the index coverage of the scope. The view says how many matches it has, and how many items of the scope are not indexed yet.
 
 ## Behaviour
 

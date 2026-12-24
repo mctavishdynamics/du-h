@@ -12,7 +12,7 @@ staged:
   advancedBy: The uploading client.
   meaning: Nothing is visible and nothing is a restore point.
 reserved:
-  record: A reservation row in PostgreSQL with the vault, the predecessor revision, the expected current versions, the operation identifier and a short lifetime.
+  record: A reservation row in PostgreSQL with the vault, the predecessor revision and its digest, the expected current versions, the referenced version identifiers, the operation, the device that asked and a short lifetime.
   advancedBy: The service, at the request of a writer that authenticated the current head. One reservation per vault is active at a time.
   meaning: The writer may sign. Data transfer never happens inside a reservation.
 authorized:

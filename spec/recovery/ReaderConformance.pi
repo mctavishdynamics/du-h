@@ -1,4 +1,5 @@
 from ../archive/ArchiveFormat import ArchiveFormat
+from ./FixtureCorpus import FixtureCorpus
 
 export anchor ReaderConformance:
     description:
@@ -18,13 +19,28 @@ export anchor ReaderConformance:
         - It is written in Go, using the Go reference age implementation if age
             is selected, so that it shares no code with the Rust reader.
     fixtures:
-        - Archives written by native and browser writers, read by every reader.
+        - The corpus of @{FixtureCorpus} holds archives written by the native
+            and the browser writer, and every reader reads each of them.
         - Damage fixtures: a changed byte, a truncated segment, reordered and
-            substituted segments, a missing object, a missing revision, a
-            replayed old head, a fork and a tampered signed name.
+            substituted segments, a missing object, and a damaged copy beside a
+            good copy in another source.
+        - History fixtures: a missing revision, a replayed old head with and
+            without a saved checkpoint, a root that lags another, a fork, a fork
+            that the owner selects, a fork that an owner continuation abandons,
+            a continuation by a device that may contribute but not manage, a
+            tampered signed name, a revision signed by a device without a grant,
+            a grant signed by another key, and a record of a newer format
+            version.
         - Name fixtures of the vault name rules.
-        - One manifest of cases that every reader runs with the same command
-            names and the same arguments.
+        - Snapshot fixtures: a snapshot of the head and of an older revision
+            that match the replay, one whose image differs from the replay, and
+            one signed by a device without manage.
+        - Kit fixtures: a kit of another vault, a mistyped kit, a protected kit,
+            and the wrong passphrase of that kit.
         - Hostile path fixtures: traversal, absolute names and symbolic link
             escapes.
+        - Known-answer fixtures of the encoding, of one bootstrap record and of
+            the bytes that a signature covers.
+        - One manifest of cases that every reader runs with the same arguments;
+            a reader that has a command line gives them the same command names.
     level: The language of the second reader is an author default.

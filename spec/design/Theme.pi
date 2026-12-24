@@ -74,4 +74,5 @@ export anchor Theme:
     contrast:
         Text and evidence marks meet WCAG 2.2 AA contrast on their surfaces in
         both colour schemes, also on a selected row. Clients darken or lift the
-        evidence and problem values where a surface needs it. Evidence is never shown by colour alone.
+        evidence and problem values where a surface needs it. Evidence is never
+        shown by colour alone.

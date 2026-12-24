@@ -23,6 +23,7 @@ destinationProblem: 31
 ## Meanings
 
 ```
+usage: The command line cannot be used, a file that it names cannot be read, or a named vault path does not exist.
 wrongKey: The kit does not open this vault or this recovery epoch.
 insufficientAccess: The credentials cannot list or read the source.
 unsupportedFormat: A record needs a newer reader; the message names the version.

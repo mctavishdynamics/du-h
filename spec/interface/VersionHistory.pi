@@ -11,6 +11,8 @@ export anchor VersionHistory extends Surface:
             revision and time, and its evidence strip; restored versions name
             the version they came from.
         - The list runs from the newest version to the oldest.
+        - A version that this browser read back in full and matched with its
+            whole-file digest shows as verified.
     actions:
         - Restore makes the version current through a new revision; the text
             says that history is kept.

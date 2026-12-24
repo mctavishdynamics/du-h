@@ -75,6 +75,8 @@ export anchor ServiceConfiguration:
             - Where the service tells the owner what needs attention, as
                 @{Observability} states: the address of the channel, and how
                 long a problem must last before it becomes a message.
+            - Without a value, a problem must last 600 seconds before it becomes
+                a message.
             - The address is a secret. Without this setting the service sends no
                 message.
     secrets:

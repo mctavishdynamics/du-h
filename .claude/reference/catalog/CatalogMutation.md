@@ -8,14 +8,21 @@ How clients change the tree under encrypted names: each change is a predecessor-
 
 - Create a folder, add a file version, rename, move, move to trash, restore from trash, restore a version, purge and change a folder's placement policy.
 
+## Capabilities
+
+- Creating a folder or a file, adding a version, renaming, moving, moving to trash, restoring from trash and restoring a version need the contribute capability.
+- Creating the root, purging and setting a placement policy need the manage capability.
+
 ## Rules
 
 - A writer authenticates the latest head that it can see, applies the operation to decrypted state, checks the rules of [NodeNames](../names/NodeNames.md#node-names) and [Node](./Node.md#node), and submits it against that head with a fresh operation identifier.
 - When the head moved, the writer fetches and verifies the new revisions, applies its operation again to the new state and resubmits. It surfaces only real conflicts.
+- When a change that carries a new version fails to commit, the writer reloads and looks for the manifest digest of that version in the verified catalog. A version with that digest means that the change was published, and the writer reports the revision that committed it instead of the failure.
 - When another device committed a new version of the same file since the version this writer started from, both are kept. The later version becomes a sibling named with the base name, a space, the words conflict from, the device label and the date in brackets, before the extension, and the client shows a conflict marker. No version is overwritten silently.
 - A move that would make a folder its own descendant is refused.
 - A move into another scope checks the capabilities of the writer in both scopes before the source is retired.
 - A move into a folder with another storage placement changes the catalog at once. Existing objects stay where they are until placement moves them; new versions use the new placement.
 - Compatible operations of one writer can go into one revision.
 - Before it signs, a writer checks that its own grant holds the capability of every operation of the revision. The service cannot see operations, and every reader stops at a revision whose signer lacked one, so an unauthorized operation is refused on the device and never published.
+- A reader rebuilds the tree from the verified revisions as [CatalogReplay](./CatalogReplay.md#catalog-replay) states.
 - The service enforces only opaque preconditions: the predecessor revision, the expected current version of a node and grants. It cannot sort or compare names.

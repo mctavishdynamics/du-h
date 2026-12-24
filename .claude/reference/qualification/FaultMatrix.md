@@ -20,3 +20,7 @@ The faults that the transfer, publication and recovery tests inject.
 ## Soak
 
 An interrupted 1 TiB round trip runs only after disk, traffic and cost budgets are checked. At 100 Mbit/s one direction takes at least 24.4 hours. It has not run.
+
+## Kill Points
+
+- A test names, in the environment of a process, the kill points that it arms. The process ends at once when it reaches an armed point, as a killed process does. Production arms none.

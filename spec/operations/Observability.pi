@@ -26,9 +26,10 @@ export anchor Observability:
         - A problem must last before it becomes a message. A target that does
             not answer must fail for the time that the operator sets, and a copy
             that stays behind for six times that time. An object with no good
-            copy and the check that does not finish are told at once. A repair
-            needs no action, but it is told at once, once for each check that
-            repaired an object.
+            copy, the check that does not finish, and a restore test that failed
+            or that has not passed for two days are told at once. A repair needs
+            no action, but it is told at once, once for each check that repaired
+            an object.
         - A message repeats once a day while the problem lasts, and another one
             says that it is over. A problem is said to be over only when the
             owner was told of it. A message counts as sent only when it was
@@ -51,6 +52,9 @@ export anchor Observability:
             previews, plaintext digests or keys.
         - Failed transfers are identified by opaque session and operation
             identifiers.
+        - The TLS proxy of a self-hosted deployment keeps session cookies,
+            authorization and signature headers, and the code and state of a
+            sign-in, out of its access log.
     rules:
         - A test checks that logs and outbound storage requests expose only the
             permitted metadata and ciphertext.

@@ -21,7 +21,11 @@ lastActivity: The time of the last request.
 
 - A receipt is written only after the service verified the exact winning ciphertext: its length and digest through a qualified provider checksum or a read back. An ETag is opaque unless the provider contract proves otherwise.
 - A repeated write of an already confirmed segment returns its receipt. Different bytes for a confirmed index are rejected.
+- A segment body is a segment record of age ciphertext and carries no signature. Any other body is refused.
+- A session reserves the sum of the bounds of its geometry against the quota of the vault, and the confirmed segments of the vault count by their ciphertext length. A start that does not fit is refused with quotaExceeded.
 - Receipts are queried by pages of missing ranges, so a client learns what to send without listing every segment.
+- A manifest is stored under a new key and read back before its receipt. It counts only when it names the vault of the session, is signed by the device of the session while that device holds contribute, has one segment for each part of the geometry, and matches every receipt. A refusal names the segments that have no receipt.
+- A manifest that is already stored answers with its receipt again, also when its session is fenced.
 - A session expires after the paused upload grace of [TransferDefaults](./TransferDefaults.md#transfer-defaults) without activity; the client warns before. Expiry releases the reservation of capacity and marks its objects for staging cleanup.
 - Cancel and revocation fence the session: no new attempt is accepted, and outstanding writes settle before capacity is released.
 - Receipts survive a change of route; they name objects, not routes.

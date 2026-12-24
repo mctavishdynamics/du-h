@@ -19,6 +19,7 @@ publish: The client checks coverage, lengths and order, writes the [VersionManif
 
 - The client keeps sealed ciphertext of unconfirmed segments in a bounded encrypted spool on disk, so an uncertain send can resend identical bytes. It never keeps a second plaintext copy.
 - After a restart it rebuilds the hash state by reading the source again from disk, without any network transfer.
+- One upload has one version key. It is made when the job first prepares, is kept in the device keystore of [LockAndUnlock](../keys/LockAndUnlock.md#lock-and-unlock) under the operation identifier, is used by every attempt and after every restart of that job, and is removed from the keystore when the job completes or is canceled.
 
 ## Retries
 

@@ -44,9 +44,16 @@ export anchor RecoveryReader:
             the passphrase of a protected kit is asked on the terminal when no
             file holds it.
         - Credentials for an S3 source come only from the local credential
-            profile. The reader reads no credential from an environment
-            variable, asks no instance metadata endpoint, and follows no
-            redirect to another host.
+            profile, whose file the AWS-compatible environment variable or the
+            home directory of the user names. The reader reads no credential
+            value from an environment variable, asks no instance metadata
+            endpoint, and follows no redirect to another host. A session token
+            that the profile holds travels with the request.
+        - The reader signs its own requests to an S3 source with AWS Signature
+            Version 4 and needs no cloud SDK for it. It only lists keys and gets
+            objects, and it retries a listing or a get that fails with a server
+            or transport error a few times before it reports the source as
+            inaccessible.
         - With a complete archive, the kit and read access are sufficient to
             restore every readable retained version. An unavailable object
             cannot be rebuilt from its digest; the reader reports it.

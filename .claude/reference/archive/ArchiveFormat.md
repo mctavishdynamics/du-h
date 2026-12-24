@@ -18,7 +18,7 @@ The one portable representation of a vault in storage. It is the normative contr
 
 ## Layout
 
-- Each storage root holds a stable discovery prefix with one bootstrap object per vault, a records area and an objects area. The exact prefix names are part of the published format and freeze with it.
+- Each storage root holds a stable discovery prefix with one bootstrap object per vault, a records area, an objects area and a derivatives area keyed by vault and source version. The exact prefix names are part of the published format and freeze with it.
 - Object keys are random and opaque, unique per write attempt, and never derived from names, paths, extensions or plaintext digests.
 - Every target that holds objects of a vault is a recovery root of
 - it: it receives the bootstrap and every exported revision,

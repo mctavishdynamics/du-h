@@ -37,6 +37,11 @@ export anchor DevicePairing:
         - A pairing request expires after its lifetime and is consumed by one
             approval or one rejection. A second approval of the same request
             fails.
+        - The new device holds the pairing in progress only while its daemon
+            runs, and holds one at a time: a second request replaces the first.
+            After a restart of the daemon the person starts the pairing again,
+            and the request that the pairing abandoned stays at the service
+            until it expires or an owner device decides it.
         - The owner device publishes no grant for a request that already ended.
             When the request ends after the grant was published and before the
             service took the approval, the owner device revokes the grant again

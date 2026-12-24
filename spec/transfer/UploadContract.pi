@@ -1,5 +1,6 @@
 from ../archive/DataSegment import DataSegment
 from ../archive/VersionManifest import VersionManifest
+from ../keys/LockAndUnlock import LockAndUnlock
 from ../publication/Publication import Publication
 from ./SourceConsistency import SourceConsistency
 from ./TransferJob import TransferJob
@@ -42,6 +43,11 @@ export anchor UploadContract:
             identical bytes. It never keeps a second plaintext copy.
         - After a restart it rebuilds the hash state by reading the source again
             from disk, without any network transfer.
+        - One upload has one version key. It is made when the job first
+            prepares, is kept in the device keystore of @{LockAndUnlock} under
+            the operation identifier, is used by every attempt and after every
+            restart of that job, and is removed from the keystore when the job
+            completes or is canceled.
     retries:
         - Identical sealed bytes are safe to resend to the same object key.
         - When sealed bytes were lost before confirmation, the attempt is

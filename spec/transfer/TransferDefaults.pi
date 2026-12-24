@@ -18,10 +18,14 @@ export anchor TransferDefaults:
     integrityRetriesPerSegment: 2
     previewBandwidthSharePercent: 20
     serviceTransferBudgetMiB: 1024
+    concurrentJobs: 3
+    lowestLimitBytesPerSecond: 32768
+    segmentSecondsAtLimit: 20
     authorDefaults:
         The expiry warning, grant lifetime, reservation lifetime, backoff
-        values, integrity retries, preview share and service budget are author
-        defaults; the rest come from the architecture brief.
+        values, integrity retries, preview share, service budget, concurrent
+        jobs, lowest limit and segment seconds at a limit are author defaults;
+        the rest come from the architecture brief.
     illustrations:
         - A 32 MiB retry costs about 2.68 seconds at 100 Mbit/s before overhead.
         - At 1 Gbit/s and 200 ms round-trip time, about 25 MB must be in flight

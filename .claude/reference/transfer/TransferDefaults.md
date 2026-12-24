@@ -56,9 +56,21 @@ starting default
 
 1024
 
+## Concurrent Jobs
+
+3
+
+## Lowest Limit Bytes Per Second
+
+32768
+
+## Segment Seconds At Limit
+
+20
+
 ## Author Defaults
 
-The expiry warning, grant lifetime, reservation lifetime, backoff values, integrity retries, preview share and service budget are author defaults; the rest come from the architecture brief.
+The expiry warning, grant lifetime, reservation lifetime, backoff values, integrity retries, preview share, service budget, concurrent jobs, lowest limit and segment seconds at a limit are author defaults; the rest come from the architecture brief.
 
 ## Illustrations
 

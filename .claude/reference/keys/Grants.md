@@ -32,6 +32,8 @@ verify: Read back versions for full verification and publish verification report
 ## Rules
 
 - A grant takes effect at the catalog revision that records it, and a revocation at the revision that records the revocation. A record signed by a device is valid only between those revisions, and only for its capabilities and scope.
+- A grant with an expiry in revisions is valid through that revision, and one with an expiry time through that time. A device that holds several grants has the capabilities of all of them.
+- A catalog revision that records a grant with a capability that is not in the list, a second grant with the same identifier, or a revocation of a grant that no earlier revision recorded, is invalid.
 - A client accepts a grant only when its signature chain reaches the owner trust anchor that the client pinned, its device keys equal the keys that pairing verified, and its epoch is the current epoch of its scope. It refuses any other grant and shows the device as not authorized.
 - An approval by the operator, a service flag or an account role is never a grant.
 - A grant wraps only the scope access keys that its scope needs, for the device unwrapping key of the grant.

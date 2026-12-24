@@ -32,6 +32,10 @@ starting default
 
 2
 
+## Proxy Audio Kbit
+
+128
+
 ## Desktop Derivative Cache Mi B
 
 2048
@@ -46,7 +50,7 @@ starting default
 
 ## Author Defaults
 
-The placeholder size, keyframe interval and cache budgets are author defaults; the image sizes, the proxy ceiling and the bitrate come from the brief.
+The placeholder size, keyframe interval, audio bitrate and cache budgets are author defaults; the image sizes, the proxy ceiling and the bitrate come from the brief.
 
 ## Illustration
 

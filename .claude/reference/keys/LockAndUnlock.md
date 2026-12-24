@@ -7,6 +7,7 @@ How a device keeps its private keys protected, unlocks them, and what a lock rem
 ## Native Device
 
 - Private keys of [KeyRoles](./KeyRoles.md#key-roles) are kept in a file encrypted with a key derived from a local unlock passphrase. The passphrase always unlocks.
+- The file that holds the keys and the second file of the platform keystore are readable by the user of the computer only, and the folders that hold them are closed to other users.
 - The platform keystore can unlock instead of the person. On Linux this is the Secret Service of the desktop session. It holds a random key, and a second file holds the passphrase sealed for that key. Neither the files nor the keystore entry open the keys alone.
 - The owner turns this on or off at any time while the device is unlocked. The setup in the window offers it, turned on, when the session has a keystore. A command line turns it on only when asked.
 - The daemon proves that the keystore gives the key back before it relies on it. A keystore that is missing, locked or changed leaves the passphrase as the way to unlock.
@@ -18,7 +19,7 @@ How a device keeps its private keys protected, unlocks them, and what a lock rem
 
 - A browser device keeps its private keys only wrapped by a key derived from a local unlock passphrase, in browser storage. Unlocking gives them only to the dedicated worker that runs the client core; the page never receives them. Locking ends that worker, and its memory with it.
 - Beside the sealed state, the browser keeps the last verified head, encrypted for the device, so that a service that shows an older history after a reload is a rollback.
-- The unlock passphrase never leaves the browser and is not the account password. A forgotten unlock passphrase means pairing that browser again.
+- The unlock passphrase never leaves the browser and is not the account password. A forgotten unlock passphrase means pairing that browser again. The page asks for the passphrase twice when it sets or changes it, and refuses a new one shorter than 10 characters.
 - On a shared computer the owner can choose a session device, which keeps nothing after the tab closes and pairs again next time.
 - Browser storage that the browser evicts loses the device. Nothing else is lost, because no browser holds the only copy of a key.
 

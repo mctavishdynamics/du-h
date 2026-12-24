@@ -1,3 +1,4 @@
+from ../operations/DatabaseOperations import DatabaseOperations
 from ../operations/Observability import Observability
 from ../protocol/JobProtocol import JobProtocol
 from ../protocol/ProtocolMessages import ProtocolMessages
@@ -116,9 +117,10 @@ export anchor ServiceSchema:
         deletionPlans:
             Each signed plan of @{GarbageCollection} with its vault, revision
             number, signer, short reason, exact bytes and signature, state, the
-            end of its grace, the report of its dry run or result, the count of
-            objects that it deleted, the lease of its execution and the times it
-            was created and finished.
+            end of its grace, the time before which a waiting plan is not taken
+            again, the report of its dry run or result, the count of objects
+            that it deleted, the lease of its execution and the times it was
+            created and finished.
         deletionLog:
             Each attempt of a plan at one object, with the plan, the vault, the
             target, the key, the result and the time, indexed by key, so that a
@@ -129,3 +131,8 @@ export anchor ServiceSchema:
         serviceState:
             Facts about this database by name, such as the timeline of its last
             start, which the service compares after a restore.
+        backupTests:
+            The restore tests of the database backup: the mark that was written
+            after the base backup, when the test started and finished, and the
+            reason it failed, as the restore test of @{DatabaseOperations}
+            describes.

@@ -42,7 +42,8 @@ export anchor LockAndUnlock:
             history after a reload is a rollback.
         - The unlock passphrase never leaves the browser and is not the account
             password. A forgotten unlock passphrase means pairing that browser
-            again.
+            again. The page asks for the passphrase twice when it sets or
+            changes it, and refuses a new one shorter than 10 characters.
         - On a shared computer the owner can choose a session device, which
             keeps nothing after the tab closes and pairs again next time.
         - Browser storage that the browser evicts loses the device. Nothing else

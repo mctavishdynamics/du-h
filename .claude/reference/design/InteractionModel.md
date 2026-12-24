@@ -48,6 +48,7 @@ A file with an active or stalled transfer shows its state of [TransferStates](..
 - A new folder, a rename, a move and a move to trash show at once, while the signed change is saved behind them. Until it is saved the item shows as being saved, and nothing says that it is committed.
 - What the device can check by itself, such as a taken name, is checked before the dialog closes.
 - A change that fails is taken back in view, with the reason. A window does not close silently while a change is being saved.
+- A change that succeeded shows a short message. Where the change can be taken back, the message carries Undo, as a move to trash can.
 - A list keeps its rows while it is read again.
 
 ## Context Menu
@@ -95,7 +96,7 @@ failed: The error in plain words, its code in the details, and a retry where ret
 
 ## Keyboard
 
-- Every action is reachable by keyboard. Arrow keys move the focus, Shift extends a selection, Control or Command toggles an item, Enter opens, Space previews, F2 renames, Delete moves to trash, Control or Command F searches, and Escape closes the innermost panel or dialog.
+- Every action is reachable by keyboard. Arrow keys move the focus, Shift extends a selection, Control or Command toggles an item, Enter opens, Space previews, F2 renames, Delete moves to trash, Control or Command F searches, and Escape closes the innermost panel or dialog. Home and End move to the first and last item of a list, PageUp and PageDown move by a page, Control or Command A selects every item, and Backspace moves to the folder above.
 - Focus is visible, follows a logical order, and returns to the control that opened a dialog when it closes.
 
 ## Accessibility

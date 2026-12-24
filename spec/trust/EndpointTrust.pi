@@ -18,6 +18,10 @@ export anchor EndpointTrust:
         - The page is isolated: no other page shares its opener, it embeds no
             content, it asks browsers to sniff no type, and it sends no
             referrer.
+        - The service worker that serves verified plaintext answers with a type
+            that the browser must not sniff, a policy that runs nothing, and a
+            cache instruction that keeps no copy, so that a vault file never
+            runs as a page of the origin.
         - Owners may host the web assets themselves, pinned to a version.
         - Because a compromised web origin can change the code it serves, setup
             and the help text recommend separately obtained, signed native tools

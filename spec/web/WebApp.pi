@@ -11,7 +11,10 @@ from ../interface/TrashView import TrashView
 from ../interface/VersionHistory import VersionHistory
 from ../trust/AccessControl import AccessControl
 from ../trust/EndpointTrust import EndpointTrust
+from ./BrowserCore import BrowserCore
 from ./BrowserLimits import BrowserLimits
+from ./BrowserLoader import BrowserLoader
+from ./BrowserWriter import BrowserWriter
 
 export anchor WebApp:
     description:
@@ -51,7 +54,18 @@ export anchor WebApp:
             the service reports and which device confirmed it.
         - The service signs the browser in at the identity provider and keeps
             the session of @{AccessControl} in the cookie. The page never
-            receives a token of the account.
+            receives a token of the account. A sign-in that fails returns to the
+            page with its reason, which the page shows once and then clears from
+            the address.
+        - The page asks the service for the head again every half minute while
+            it is visible, when it becomes visible again and when the network
+            returns.
+        - On first launch the page proposes a name for this device, taken from
+            its own browser and operating system.
         - Delivery follows @{EndpointTrust}.
         - Its limits are those of @{BrowserLimits}.
+        - The page reaches the core only through @{BrowserCore}, which
+            @{BrowserLoader} loads into a dedicated worker.
+        - A browser can also create and write a vault with no service at all,
+            through @{BrowserWriter}.
         - The layout responds from phone width to large screens.

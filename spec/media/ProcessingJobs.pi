@@ -36,15 +36,24 @@ export anchor ProcessingJobs:
             gives one job.
         - Job details are encrypted and signed by the creating device. An
             executor decrypts them, checks that the signer was authorized, that
-            the input version is committed or pending as stated, and that the
-            job is in its own scope, before it takes the lease.
+            its own grant holds read and derive, that the input version is
+            committed or pending as stated, and that the job is in its own
+            scope, before it takes the lease.
         - Executors download only the encrypted ranges they need and decode
             under @{DecoderIsolation}.
         - The service offers waiting jobs in pages, and finished jobs never take
             the place of waiting ones, so every executor reaches every job that
             it may do.
         - Leases are renewed during work; an expired lease can be claimed by
-            another device.
+            another device. An executor stops the work and removes its plaintext
+            when its lease runs out or the device locks.
+        - A desktop client takes waiting jobs only for the streaming copy of a
+            video that it uploaded. When the owner asks for the copies of a
+            folder, it also takes the waiting work of other devices until none
+            is left. A headless client takes every waiting job that it may do.
+        - A job that fails is reported to the service with its reason, encrypted
+            to the vault. A job that the transfer meter of the device stopped is
+            not reported as failed.
         - Each output is a @{MediaSidecar} signed by a device holding derive
             under @{Grants}, bound to its source version and recipe version.
         - A result is refused when its lease epoch is stale, its recipe is older

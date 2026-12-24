@@ -1,4 +1,5 @@
 from ../keys/Grants import Grants
+from ../media/ProcessingJobs import ProcessingJobs
 from ./RetentionDefaults import RetentionDefaults
 
 export anchor GarbageCollection:
@@ -23,10 +24,20 @@ export anchor GarbageCollection:
             with the length and the digest of the locator. Any other locator is
             kept, with the reason that the report gives, and deletes nothing.
         - Every plan runs first as a dry run that reports what it would delete.
-        - In v1 a plan names the objects that only purged versions use. Trash
-            expiry first purges what has been in trash longer than the trash
-            days, in a signed revision, so that a plan never names an object of
-            a node that can still be restored.
+            A plan whose dry run finds it stale is stored as stale, and it halts
+            every plan of its vault at once.
+        - In v1 a plan names the objects that only purged versions use. An
+            object that a version which is not purged also uses is not named.
+            Trash expiry first purges what has been in trash longer than the
+            trash days, in a signed revision, so that a plan never names an
+            object of a node that can still be restored.
+        - A device that builds a plan can first expire the trash of its vault.
+            The request for the plan says whether it does.
+        - The previews, streaming copies and jobs of a purged version go with
+            the purge, as @{ProcessingJobs} describes, and wait for no plan and
+            no grace, because the purge is already signed and final. Before it
+            signs a plan, the device has the service delete any that are still
+            there for a purged version of the vault.
     maxPlanLocators: 100000
     states:
         pending: Signed and waiting for its grace or for what it waits for.

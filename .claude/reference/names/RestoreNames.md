@@ -26,7 +26,8 @@ How a restore or a download writes vault names onto a destination file system wi
 
 ## Name Map
 
-- Every entry written under another name appears in a name map file at the root of the output, with the original name bytes in base64, the original name as text, the written path and the reason.
+- Every entry written under another name appears in the name map file `restore-name-map.json` at the root of the output, with the original name bytes in base64, the original name as text, the written path and the reason.
+- A restore into an output keeps the entries that earlier restores into the same output recorded.
 - The name map is the only source for reversing a mapping. A written name is never decoded by guessing from its characters, so a real fullwidth colon stays a real fullwidth colon.
 - An import of restored files back into a vault reads the name map and restores the original names.
 

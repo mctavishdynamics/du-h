@@ -13,9 +13,10 @@ open qualification
 ```
 container: Binary age v1, one fresh encryption operation per segment, with the version identity as an age recipient and the scope and recovery recipients wrapping it. The Rust age crate is pre-1.0 and documented as beta.
 fallbackContainer: A reviewed framed format on the supported XChaCha20-Poly1305 APIs of libsodium, with an independent reader, if age fails a gate.
-signature: Detached Ed25519 signatures over a canonical encoding, subject to protocol review.
+signature: Detached Ed25519 signatures over a canonical encoding, verified with strict rules: the public key and the point of the signature are canonical encodings and neither is a point of small order, the scalar is below the group order, and the cofactorless equation holds. A reader refuses every other signature. The choice is subject to protocol review.
 encoding: A canonical deterministic binary encoding with explicit critical flags; the choice is open.
-digest: BLAKE3 for plaintext segment digests, whole-file digests and window hashes, computed on clients only.
+digest: BLAKE3 for record digests, plaintext segment digests, whole-file digests and window hashes. A digest of plaintext is computed on clients only.
+algorithmIdentifier: age-v1-x25519;ed25519;blake3
 segmentBytes: 33554432
 windowBytes: 1048576
 ```

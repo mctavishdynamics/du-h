@@ -7,7 +7,7 @@ One immutable content state of a file, described by a signed version manifest. E
 ## Fields
 
 ```
-versionId: Random opaque identifier.
+versionId: Random opaque identifier, used once in the vault.
 nodeId: The file that it belongs to.
 manifest: The [VersionManifest](../archive/VersionManifest.md#version-manifest) that reconstructs it.
 size: The original size in bytes. Encrypted in the manifest; the service sees only ciphertext lengths.
@@ -27,5 +27,6 @@ purged: A signed deletion plan removed its objects. The history still names it a
 ## Rules
 
 - A version restore is a new catalog revision that makes an earlier version current again. It copies no data and never moves the head back.
+- Adding a version to a file makes it the current version and keeps the earlier current version retained. A purge of the current version leaves the file without a current version.
 - An empty file is a version with zero segments, size zero and the digest of empty input.
 - A staged version that no committed revision names never becomes a restore point.

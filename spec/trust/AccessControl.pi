@@ -72,8 +72,10 @@ export anchor AccessControl:
                 binds it to the browser that started it, as webSignIn states.
             - The page reads the CSRF proof of its session from the service, and
                 sends it with every request that carries the cookie. The answer
-                of the proof is never cached, and the proof is derived from the
-                session and reveals nothing of it.
+                also gives the number of vaults that the account has, so that a
+                first launch can suggest whether to create a vault or to join
+                one. The answer of the proof is never cached, and the proof is
+                derived from the session and reveals nothing of it.
         webIdleHours: 8
         webAbsoluteDays: 30
         desktopRefreshDays: 90

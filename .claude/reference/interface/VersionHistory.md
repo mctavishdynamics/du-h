@@ -15,6 +15,8 @@ Opened from a file's preview panel or context menu.
 ## Shows
 
 - Each [FileVersion](../catalog/FileVersion.md#file-version) with its size, the device that wrote it, its revision and time, and its evidence strip; restored versions name the version they came from.
+- The list runs from the newest version to the oldest.
+- A version that this browser read back in full and matched with its whole-file digest shows as verified.
 
 ## Actions
 

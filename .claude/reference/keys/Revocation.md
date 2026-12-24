@@ -4,6 +4,11 @@
 
 How the owner removes a device or a worker, what stops at once, what stays usable until it expires, and what the removed device keeps.
 
+## Revoking
+
+- One catalog revision revokes every current grant of the device.
+- A device that holds no current grant cannot be revoked, and a device never revokes itself.
+
 ## Stops At Once
 
 - The owner device signs a revocation of the [Grants](./Grants.md#grants) entry and publishes it in a catalog revision. No record signed by the device after that revision is valid.

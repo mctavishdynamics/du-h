@@ -97,7 +97,7 @@ export anchor CatalogProtocol:
             needs: A pending or stale plan.
             returns:
                 The canceled plan. Canceling a stale plan ends its halt. A plan
-                that is done or already canceled answers as it is.
+                that is executing, done or already canceled answers as it is.
         getCoverage:
             returns:
                 The latest visible revision. For each storage target, its role,

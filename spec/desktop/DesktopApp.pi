@@ -1,13 +1,17 @@
 from ../client/ClientCore import ClientCore
+from ../design/InteractionModel import InteractionModel
 from ../design/Theme import Theme
 from ../interface/DevicesView import DevicesView
 from ../interface/FileBrowser import FileBrowser
 from ../interface/FirstLaunch import FirstLaunch
 from ../interface/SearchView import SearchView
 from ../interface/SettingsView import SettingsView
+from ../interface/StorageCopies import StorageCopies
 from ../interface/TransferPanel import TransferPanel
 from ../interface/TrashView import TrashView
 from ../interface/VersionHistory import VersionHistory
+from ../operations/DesktopInstall import DesktopInstall
+from ../operations/Tasks import Tasks
 from ../recovery/RecoveryReader import RecoveryReader
 from ./DesktopCli import DesktopCli
 from ./TransferDaemon import TransferDaemon
@@ -32,8 +36,35 @@ export anchor DesktopApp:
         - @{RecoveryReader}, bundled for setup checks and offline restores.
     surfaces:
         - @{FirstLaunch}, @{FileBrowser}, @{TransferPanel}, @{SearchView},
-            @{VersionHistory}, @{TrashView}, @{DevicesView} and @{SettingsView},
-            in the look of @{Theme}.
+            @{VersionHistory}, @{TrashView}, @{DevicesView}, @{StorageCopies}
+            and @{SettingsView}, in the look of @{Theme}.
+    window:
+        - One window, named Drive, of at least 560 by 400 pixels. Closing it
+            quits the client, and @{TransferDaemon} with its transfers outlives
+            it.
+        - The window holds no key. A lock drops every decrypted name, listing,
+            preview, folder and reply that it showed.
+    startup:
+        - The window opens on one card that says in which state the computer is.
+            When the daemon does not answer, the card names it and offers a
+            button that starts it. When the device is locked, the card holds the
+            unlock passphrase and, where the daemon offers one, the unlock with
+            the keyring. Otherwise the card is the flow of @{FirstLaunch}.
+    watch:
+        - The window asks the daemon for its status and its jobs once a second,
+            asks it to look for changes from other devices every 30 seconds
+            while a vault is open, and reads the open view again whenever the
+            verified head changes.
+    keys:
+        - The keys are those of @{InteractionModel.keyboard}. A page of the list
+            is fifteen items, and the Menu key or Shift+F10 opens the actions of
+            the selection.
+        - The rename and new folder dialogs open with the name of the file
+            without its extension selected.
+    message:
+        - The message of @{InteractionModel.changes} stands at the foot of the
+            window, names the last change or the reason of one that failed, and
+            clears after 6 seconds.
     linux:
         - Keys use the Secret Service of the session; transfers keep running
             with the window closed, and a status icon shows transfer state where
@@ -42,6 +73,10 @@ export anchor DesktopApp:
             exposes accessibility through the platform's accessibility
             interface.
         - File dialogs use the desktop portal.
+    installation:
+        - The task of @{Tasks} builds the client and installs it for the user
+            who runs it, with its user service and its menu entry, as
+            @{DesktopInstall} describes.
     rules:
         - The GUI never holds a transfer; closing it never stops one.
         - Explicit uploads and downloads only. Two-way synchronization and

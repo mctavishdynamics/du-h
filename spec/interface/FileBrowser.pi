@@ -12,7 +12,10 @@ export anchor FileBrowser extends Surface:
     layout:
         - A sidebar with vaults, the folder tree, transfers and trash at the
             top, and storage, devices, settings and lock at its foot, which an
-            owner opens rarely; a recovery marker sits on a vault until its kit is verified.
+            owner opens rarely; a recovery marker sits on a vault until its kit
+            is verified.
+        - A folder of the tree that holds folders unfolds and folds again from
+            its own control.
         - A top bar with breadcrumbs, then upload, new folder and search. The
             view toggle and the filter, used less often, sit at its right end as
             quieter icon buttons with labels for assistive technology and

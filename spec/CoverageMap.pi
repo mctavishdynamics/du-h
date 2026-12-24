@@ -44,6 +44,7 @@ from ./qualification/OpenDecisions import OpenDecisions
 from ./qualification/ProviderContractTests import ProviderContractTests
 from ./qualification/QualityTargets import QualityTargets
 from ./qualification/RecoveryDrill import RecoveryDrill
+from ./recovery/FixtureCorpus import FixtureCorpus
 from ./recovery/ReaderConformance import ReaderConformance
 from ./recovery/RecoveryReader import RecoveryReader
 from ./sharing/TeamSharing import TeamSharing
@@ -89,8 +90,8 @@ export anchor CoverageMap:
             @{TransferRoutes}, @{UploadContract}, @{DownloadContract},
             @{TransferScheduling}, @{TransferStates}, @{TransferDefaults}.
         recovery:
-            @{RecoveryReader}, @{ReaderConformance}, @{DeploymentProfiles},
-            @{EvidenceStatus}, @{RestoreNames}.
+            @{RecoveryReader}, @{ReaderConformance}, @{FixtureCorpus},
+            @{DeploymentProfiles}, @{EvidenceStatus}, @{RestoreNames}.
         headlessClient: @{HeadlessClient}, @{ProcessingJobs}.
         mediaAndInterfaces:
             @{ImagePreviews}, @{DerivativeRecipes}, @{VideoPlayback},

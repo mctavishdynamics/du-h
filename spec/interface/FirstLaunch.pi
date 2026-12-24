@@ -27,6 +27,8 @@ export anchor FirstLaunch extends Surface:
         - Create follows @{VaultCreation}. Join follows @{DevicePairing} and
             shows the fingerprint large, in groups, with the instruction to
             compare it on an owner device.
+        - The device that joins shows the code and a control that copies it to
+            the clipboard.
         - Recovery kit: explains in plain words that no operator or support can
             restore data without the kit or an enrolled device, exports the
             @{RecoveryKit}, asks to reopen it from where it was saved, and

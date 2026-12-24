@@ -1,5 +1,5 @@
-from ../desktop/KeptVaults import KeptVaults
 from ../deployment/DeploymentProfiles import DeploymentProfiles
+from ../desktop/KeptVaults import KeptVaults
 from ../keys/LockAndUnlock import LockAndUnlock
 from ../keys/RecoveryKeyRotation import RecoveryKeyRotation
 from ../publication/FreshnessWitness import FreshnessWitness
