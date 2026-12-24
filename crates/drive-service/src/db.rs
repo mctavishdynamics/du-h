@@ -440,7 +440,8 @@ ALTER TABLE extra_records ADD CONSTRAINT extra_records_kind_check
 "#,
     // 8: revisions that an owner gave up with a continuation. Their records
     // stay in storage, and devices still get them. `by_number` is the number
-    // of the continuation.
+    // of the continuation. Manifests say for which access epoch they are; an
+    // older one has none.
     r#"
 CREATE TABLE abandoned_revisions (
     vault_id BYTEA NOT NULL REFERENCES vaults(vault_id),
@@ -453,6 +454,7 @@ CREATE TABLE abandoned_revisions (
     abandoned_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     PRIMARY KEY (vault_id, digest)
 );
+ALTER TABLE manifests ADD COLUMN access_epoch BIGINT;
 "#,
 ];
 

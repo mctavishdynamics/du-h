@@ -781,6 +781,23 @@ pub async fn commit(
         )
         .with(json!({ "manifests": missing })));
     }
+    // A new version belongs to the keys of its revision. The client makes
+    // the manifest again when a removal came in between.
+    let stale: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM manifests WHERE vault_id = $1 AND digest = ANY($2) \
+         AND NOT visible AND access_epoch <> $3",
+    )
+    .bind(vault.0.as_slice())
+    .bind(&named)
+    .bind(rev.access_epoch as i64)
+    .fetch_one(&state.db)
+    .await?;
+    if stale > 0 {
+        return Err(Problem::conflict(
+            "staleKeys",
+            "a file of this change is wrapped for earlier keys of the vault",
+        ));
+    }
     let denied = |e: String| {
         Problem::new(
             StatusCode::FORBIDDEN,

@@ -262,3 +262,69 @@ fn a_change_that_another_owner_device_overtook_can_be_forgotten() {
         restores(&store, &next, &[]);
     }
 }
+
+#[test]
+fn a_version_staged_before_a_key_change_is_wrapped_again() {
+    let (store, mut a, _) = vault();
+    let root = a.state.root();
+    let gone = PairingKeys::generate();
+    let removed = pair(&store, &mut a, &gone, caps::READ);
+    let key = drive_archive::crypto::Identity::generate();
+    let sealed = seal_segment(&key, b"new secret");
+    let mut hasher = SourceHasher::new(a.window_bytes);
+    hasher.update(b"new secret");
+    let version_id = drive_archive::Id::random();
+    let (reference, secret) = (sealed.reference.clone(), sealed.secret);
+    let (bytes, digest) = a
+        .build_manifest(
+            &key,
+            version_id,
+            vec![sealed.reference],
+            vec![secret],
+            hasher.finish(),
+            1,
+            "f.txt",
+        )
+        .unwrap();
+    let vault = a.state.vault();
+    let object = drive_archive::layout::object_key(&vault, &reference.object_id);
+    store.put(&object, &sealed.object).unwrap();
+    let commit = |s: &mut Session, bytes: &[u8], manifest_digest, keys| {
+        let at = drive_archive::layout::new_record_key(&s.state.vault());
+        store.put(&at, bytes).unwrap();
+        let mut op = drive_archive::model::Operation::new(
+            drive_archive::model::OpKind::CreateFile,
+            drive_archive::Id::random(),
+        );
+        op.parent_id = Some(root);
+        op.name = Some(b"f.txt".to_vec());
+        op.version_id = Some(version_id);
+        op.manifest_digest = Some(manifest_digest);
+        let staged = StagedVersion {
+            version_id,
+            manifest_digest,
+            keys,
+        };
+        s.commit(vec![op], &[staged])
+    };
+
+    // The keys change twice: a device is removed, and the kit replaced.
+    let before = a.key_mark();
+    a.revoke_device(gone.device_id).unwrap();
+    let kit = saved(&a.begin_recovery_change(vec![]).unwrap());
+    a.test_recovery_kit(&reopened(&kit)).unwrap();
+    while a.continue_recovery_change(5).unwrap().outstanding > 0 {}
+    a.finish_recovery_change(None).unwrap();
+    let head = a.head();
+    let e = commit(&mut a, &bytes, digest, before).unwrap_err();
+    assert!(e.message.contains("staleKeys"), "{e}");
+    assert_eq!(a.head(), head);
+
+    let (again, digest) = a.rewrap(&bytes, &key).unwrap();
+    let mark = a.key_mark();
+    commit(&mut a, &again, digest, mark).unwrap();
+    restores(&store, &kit, &[("/f.txt", b"new secret")]);
+    let m = &a.archive.manifests[&digest].manifest;
+    let old = removed.keys().unwrap().scope_access;
+    assert!(m.key_envelopes.iter().all(|e| e.unwrap(&old).is_err()));
+}

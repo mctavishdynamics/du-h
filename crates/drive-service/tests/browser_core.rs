@@ -386,8 +386,42 @@ fn a_browser_uses_a_vault_behind_the_service() {
         .unwrap();
     std::thread::sleep(std::time::Duration::from_secs(1));
     call(json!({"op": "refresh"}));
+    // A manifest that waits for an answer, and a note, are from before the
+    // removal and its new keys.
+    let u = json!({"op": "uploadStart", "id": docs, "name": "big.bin", "size": 5, "mtimeMs": 0});
+    let held = call(u)["upload"].as_str().unwrap().to_string();
+    seal_and_send(&held, 0, b"later");
+    let e = try_call(json!({"op": "uploadFinish", "upload": held}), &[]).unwrap_err();
+    assert!(e.contains("name collision"), "{e}");
+    let note = json!([{"name": "waiting.txt"}]);
+    let sealed = call(json!({"op": "sealNotes", "notes": note}))["sealed"].clone();
+    call(json!({"op": "prepareKeys"}));
+    let kept = try_call(json!({"op": "sealHead"}), &[]).unwrap().1;
     call(json!({"op": "revokeDevice", "device": phone["device"]}));
     go.send(()).unwrap();
+    assert_eq!(
+        call(json!({"op": "openNotes", "sealed": sealed}))["notes"],
+        note
+    );
+    let done = call(json!({"op": "uploadFinish", "upload": held, "collision": "keepBoth"}));
+    assert_eq!(read(done["id"].as_str().unwrap(), None), b"later");
+    let wrapped =
+        "SELECT access_epoch FROM manifests WHERE visible ORDER BY access_epoch DESC LIMIT 1";
+    assert_eq!(query(&w, wrapped), "2");
+    // The page that stopped during the removal has the new keys from what it
+    // kept, without the envelopes of the service.
+    w.sql("CREATE TABLE aside AS SELECT * FROM device_envelopes");
+    w.sql("DELETE FROM device_envelopes");
+    let (c2, st2) = (connect.clone(), state.clone());
+    std::thread::spawn(move || {
+        call(c2);
+        let open = json!({"op": "openVault", "state": st2, "passphrase": "unlock"});
+        try_call(open, &kept).unwrap();
+        assert_eq!(call(json!({"op": "vault"}))["owner"], true);
+    })
+    .join()
+    .unwrap();
+    w.sql("INSERT INTO device_envelopes SELECT * FROM aside");
     other.join().unwrap();
 
     // Storage holds no name and no plaintext, and the kit alone restores.

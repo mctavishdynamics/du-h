@@ -748,3 +748,108 @@ fn an_owner_repairs_a_head_through_the_service() {
         }
     }
 }
+
+/// The keys change between the manifest of an upload and its commit.
+#[test]
+fn an_upload_of_the_daemon_is_wrapped_again_after_a_removal() {
+    let Some(w) = World::new() else {
+        skip("DRIVE_TEST_DATABASE_URL is not set");
+        return;
+    };
+    let hold = w.dir.path().join("hold");
+    let fault = format!("hold-after-manifest={}", hold.display());
+    let desk = Desk::with(&w, &[("DRIVE_DAEMON_FAULT", &fault)]);
+    let mut s = desk.session(&w);
+    let vault = s.state.vault();
+    let given = caps::READ | caps::CONTRIBUTE;
+    let (gone, removed) = join(&w, &mut s, vault, given, None);
+
+    let job = desk.ok(&["upload", &desk.file("a.txt", b"secret"), "/"])["job"].clone();
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while !hold.exists() {
+        assert!(std::time::Instant::now() < end, "no manifest was sent");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    s.reload().unwrap();
+    s.revoke_device(gone.device_id).unwrap();
+    std::fs::remove_file(&hold).unwrap();
+    desk.wait(job.as_i64().unwrap(), "complete");
+
+    s.reload().unwrap();
+    let node = &s.catalog.nodes[&s.catalog.lookup("/a.txt").unwrap()];
+    let v = node.current_version().unwrap();
+    assert_eq!(s.read_version(v).unwrap(), b"secret");
+    let m = &s.archive.manifests[&v.manifest_digest].manifest;
+    let opens = |k: &Identity| m.key_envelopes.iter().any(|e| e.unwrap(k).is_ok());
+    assert!(opens(&s.keys.scope_access));
+    assert!(!opens(&removed.keys.scope_access));
+}
+
+/// The service refuses a new file for earlier keys, whatever the client
+/// thinks of it.
+#[test]
+fn the_service_refuses_a_file_for_earlier_keys() {
+    let Some(w) = World::new() else {
+        skip("DRIVE_TEST_DATABASE_URL is not set");
+        return;
+    };
+    let (mut owner, _kit, vault) = new_vault(&w);
+    let given = caps::READ | caps::CONTRIBUTE;
+    let (gone, _) = join(&w, &mut owner, vault, given, None);
+    let staged = owner.stage_bytes(b"x", 1, "x.txt").unwrap();
+    owner.revoke_device(gone.device_id).unwrap();
+    let names = |r: &mut drive_archive::model::Revision| {
+        r.manifest_digests = vec![staged.manifest_digest];
+    };
+    let e = commit_raw(&owner, vec![], names).unwrap_err();
+    assert!(e.message.contains("staleKeys"), "{e}");
+}
+
+/// A device that is enrolled asks to become an owner device, and the
+/// approval comes too late or its answer is lost.
+#[test]
+fn an_expired_owner_request_leaves_the_device_enrolled() {
+    let Some(w) = World::new() else {
+        skip("DRIVE_TEST_DATABASE_URL is not set");
+        return;
+    };
+    let (mut owner, _kit, vault) = new_vault(&w);
+    let given = caps::READ | caps::CONTRIBUTE;
+    let (keys, mut device) = join(&w, &mut owner, vault, given, None);
+    let owner_remote = device_store(&w, &owner);
+    let held = |s: &Session| {
+        let grants = &s.history.head().unwrap().state.grants;
+        let mut all: Vec<u64> = grants
+            .values()
+            .filter(|g| g.grant.device_id == keys.device_id && g.revoked_at.is_none())
+            .map(|g| g.grant.capabilities)
+            .collect();
+        all.sort();
+        all
+    };
+    let (req, _, code) = ask(&w, &keys, caps::ALL);
+    let asked = pending(&owner_remote, vault, &req.request_id);
+    let approval = owner
+        .approve_pairing(&asked, &code, "laptop", caps::ALL)
+        .unwrap();
+    std::thread::sleep(std::time::Duration::from_secs(5));
+    let e = drive_remote::deliver_approval(&mut owner, &owner_remote, &asked, &approval);
+    assert!(e.unwrap_err().message.contains("expired"));
+    assert_eq!(held(&owner), [given]);
+    device.reload().unwrap();
+    add_file(&mut device, "still.txt", b"here");
+    owner.reload().unwrap();
+    assert!(owner.catalog.lookup("/still.txt").is_some());
+
+    // Without any answer nothing is taken back.
+    let (req, _, code) = ask(&w, &keys, caps::ALL);
+    let asked = pending(&owner_remote, vault, &req.request_id);
+    let approval = owner
+        .approve_pairing(&asked, &code, "laptop", caps::ALL)
+        .unwrap();
+    let away = RemoteStore::new("http://127.0.0.1:9", "")
+        .with_device(owner.state.device(), &owner.keys.device.seed());
+    let e = drive_remote::deliver_approval(&mut owner, &away, &asked, &approval).unwrap_err();
+    assert!(e.message.contains("did not say"), "{e}");
+    assert_eq!(held(&owner), [given, caps::ALL]);
+}

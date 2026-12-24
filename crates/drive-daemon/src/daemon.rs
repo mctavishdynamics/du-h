@@ -70,11 +70,14 @@ impl From<ArchiveError> for Stop {
 
 /// Test fault points of the daemon, in `DRIVE_DAEMON_FAULT`: `after-receipts=N`
 /// exits after N receipts that this process recorded; `before-commit` and
-/// `after-commit` exit around the commit of a version.
+/// `after-commit` exit around the commit of a version. `hold-after-manifest=P`
+/// writes the file P there and goes on when it is gone.
 struct Faults {
     after_receipts: Option<u64>,
     points: Vec<String>,
     receipts: AtomicU64,
+    /// The hold is over: it happens once.
+    held: AtomicBool,
 }
 
 impl Faults {
@@ -84,6 +87,7 @@ impl Faults {
             after_receipts: None,
             points: Vec::new(),
             receipts: AtomicU64::new(0),
+            held: AtomicBool::new(false),
         };
         for p in text.split(',').filter(|p| !p.is_empty()) {
             match p.strip_prefix("after-receipts=") {
@@ -101,6 +105,19 @@ impl Faults {
             .any(|p| p.strip_prefix("panic-") == Some(name))
         {
             panic!("daemon fault point {name}");
+        }
+        let hold = |p: &String| Some(p.strip_prefix("hold-")?.split_once('=')?.1.to_string());
+        let mut held = self
+            .points
+            .iter()
+            .filter(|p| p.starts_with(&format!("hold-{name}=")));
+        if let Some(path) = held.find_map(hold) {
+            if !self.held.swap(true, Ordering::SeqCst) {
+                let _ = fs::write(&path, name);
+                while Path::new(&path).exists() {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+            }
         }
         if self.points.iter().any(|p| p == name) {
             eprintln!("daemon fault point {name}: exiting");
@@ -2192,7 +2209,7 @@ impl Daemon {
             true => Stop::Interrupted,
             false => e.into(),
         })?;
-        let (bytes, digest) = s
+        let (mut bytes, mut digest) = s
             .build_manifest(
                 &key,
                 version,
@@ -2203,19 +2220,35 @@ impl Daemon {
                 &meta.name,
             )
             .map_err(|e| Stop::Failed(e.message))?;
-        // The digest of the manifest shows later whether it was committed.
-        self.journal
-            .lock()
-            .expect("journal")
-            .set_manifest(job.id, &digest)
-            .map_err(Stop::Failed)?;
-        remote.put_manifest(session_id, &bytes)?;
-        let staged = StagedVersion {
-            version_id: version,
-            manifest_digest: digest,
-        };
-        let revision = self.changing(|s| self.commit_version(s, job, meta, &staged))?;
-        self.finish_upload(job, revision, meta, &digest)
+        let mut keys = s.key_mark();
+        drop(s);
+        let mut attempt = 0;
+        loop {
+            // The digest of the manifest shows later whether it was committed.
+            self.journal
+                .lock()
+                .expect("journal")
+                .set_manifest(job.id, &digest)
+                .map_err(Stop::Failed)?;
+            remote.put_manifest(session_id, &bytes)?;
+            self.faults.point("after-manifest");
+            let staged = StagedVersion {
+                version_id: version,
+                manifest_digest: digest,
+                keys,
+            };
+            match self.changing(|s| self.commit_version(s, job, meta, &staged)) {
+                // The keys changed after the manifest was made. The segments
+                // are stored; only the manifest is made again.
+                Err(Stop::Failed(m)) if m.contains("staleKeys") && attempt < 3 => {
+                    attempt += 1;
+                    let s = self.fresh()?;
+                    (bytes, digest) = s.rewrap(&bytes, &key)?;
+                    keys = s.key_mark();
+                }
+                done => return self.finish_upload(job, done?, meta, &digest),
+            }
+        }
     }
 
     fn commit_version(

@@ -54,10 +54,10 @@ impl Failure {
     fn into_error(self) -> ArchiveError {
         match self {
             Failure::Problem(p) => match p.code.as_str() {
-                "staleHead" | "operationConflict" | "conflictingBytes" | "bindingMismatch"
-                | "signatureInvalid" | "reservationExpired" | "missingReceipts" | "vaultExists"
-                | "sessionFenced" | "attemptRetired" | "lengthMismatch" | "digestMismatch"
-                | "notCiphertext" | "quotaExceeded" => {
+                "staleHead" | "staleKeys" | "operationConflict" | "conflictingBytes"
+                | "bindingMismatch" | "signatureInvalid" | "reservationExpired"
+                | "missingReceipts" | "vaultExists" | "sessionFenced" | "attemptRetired"
+                | "lengthMismatch" | "digestMismatch" | "notCiphertext" | "quotaExceeded" => {
                     ArchiveError::invalid(format!("the service refused: {}: {}", p.code, p.title))
                 }
                 "grantDenied" | "unauthorized" | "accountDenied" => {

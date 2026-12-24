@@ -202,6 +202,8 @@ pub fn create_vault(store: &dyn Store, device_label: &str, clock: Clock) -> Resu
 pub struct StagedVersion {
     pub version_id: Id,
     pub manifest_digest: Digest,
+    /// The keys that the manifest is wrapped for, of [`Session::key_mark`].
+    pub keys: Digest,
 }
 
 /// Saves a device state for good, or says why it could not.
@@ -782,6 +784,12 @@ impl Session {
                 "security warning: revision {} cannot be applied, so this vault takes no change until an owner repairs it",
                 s.revision
             )));
+        }
+        let mark = self.key_mark();
+        if change.staged.iter().any(|v| v.keys != mark) {
+            return Err(ArchiveError::invalid(
+                "staleKeys: the keys of the vault changed after this file was made ready; nothing was changed, try again",
+            ));
         }
         // The service cannot see operations, and every reader refuses a
         // revision whose signer lacks a capability for one of them. Such a

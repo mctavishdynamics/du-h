@@ -117,7 +117,8 @@ struct Upload {
     hasher: Option<SourceHasher>,
     next: u64,
     /// The signed manifest, once every segment has a receipt.
-    manifest: Option<(Vec<u8>, Digest)>,
+    /// With the mark of the keys that it is wrapped for.
+    manifest: Option<(Vec<u8>, Digest, Digest)>,
 }
 
 impl Upload {
@@ -628,7 +629,7 @@ pub fn dispatch(
                     .hasher
                     .take()
                     .ok_or_else(|| ArchiveError::invalid("the upload is finished"))?;
-                u.manifest = Some(s.build_manifest(
+                let (bytes, digest) = s.build_manifest(
                     &u.key,
                     u.version,
                     refs,
@@ -636,50 +637,67 @@ pub fn dispatch(
                     hasher.finish(),
                     u.mtime_ns,
                     &u.name,
-                )?);
+                )?;
+                u.manifest = Some((bytes, digest, s.key_mark()));
             }
-            let (manifest, digest) = u.manifest.clone().expect("built");
-            let staged = StagedVersion {
-                version_id: u.version,
-                manifest_digest: digest,
-            };
             let (folder, name, session, mtime) = (u.folder, u.name.clone(), u.session, u.mtime_ns);
-            svc.remote.put_manifest(session, &manifest)?;
-            let new_node = Id::random();
-            let version_id = staged.version_id;
-            let revision = commit(s, std::slice::from_ref(&staged), |s| {
-                destination(s, folder)?;
-                let have = siblings(s, folder);
-                let key = names::collision_key(&name);
-                let same = have.iter().find(|x| x.1 == name.as_bytes());
-                let alike = same.or_else(|| have.iter().find(|x| x.0 == key));
-                let mut create = Operation::new(OpKind::CreateFile, new_node);
-                create.parent_id = Some(folder);
-                create.version_id = Some(version_id);
-                create.manifest_digest = Some(digest);
-                create.mtime_ns = Some(mtime);
-                create.name = Some(name.as_bytes().to_vec());
-                match (alike, policy.as_str()) {
-                    (None, _) => Ok(create),
-                    (Some((_, _, id, NodeKind::File)), "newVersion") => {
-                        let mut op = Operation::new(OpKind::AddVersion, *id);
-                        op.version_id = Some(version_id);
-                        op.manifest_digest = Some(digest);
-                        Ok(op)
+            let version_id = u.version;
+            let mut attempt = 0;
+            let revision = loop {
+                let made = svc.upload(req)?.manifest.clone();
+                let (manifest, digest, keys) = made.expect("built");
+                let staged = StagedVersion {
+                    version_id,
+                    manifest_digest: digest,
+                    keys,
+                };
+                svc.remote.put_manifest(session, &manifest)?;
+                let new_node = Id::random();
+                let done = commit(s, std::slice::from_ref(&staged), |s| {
+                    destination(s, folder)?;
+                    let have = siblings(s, folder);
+                    let key = names::collision_key(&name);
+                    let same = have.iter().find(|x| x.1 == name.as_bytes());
+                    let alike = same.or_else(|| have.iter().find(|x| x.0 == key));
+                    let mut create = Operation::new(OpKind::CreateFile, new_node);
+                    create.parent_id = Some(folder);
+                    create.version_id = Some(version_id);
+                    create.manifest_digest = Some(digest);
+                    create.mtime_ns = Some(mtime);
+                    create.name = Some(name.as_bytes().to_vec());
+                    match (alike, policy.as_str()) {
+                        (None, _) => Ok(create),
+                        (Some((_, _, id, NodeKind::File)), "newVersion") => {
+                            let mut op = Operation::new(OpKind::AddVersion, *id);
+                            op.version_id = Some(version_id);
+                            op.manifest_digest = Some(digest);
+                            Ok(op)
+                        }
+                        // Names that differ in bytes stay exact.
+                        (Some(_), "keepBoth") if same.is_none() => Ok(create),
+                        (Some(_), "keepBoth") => {
+                            let taken = have.iter().map(|x| x.0.clone()).collect();
+                            create.name = Some(numbered(&name, &taken).into_bytes());
+                            Ok(create)
+                        }
+                        (Some((_, n, _, _)), _) => Err(ArchiveError::invalid(format!(
+                            "name collision: {} exists",
+                            String::from_utf8_lossy(n)
+                        ))),
                     }
-                    // Names that differ in bytes stay exact.
-                    (Some(_), "keepBoth") if same.is_none() => Ok(create),
-                    (Some(_), "keepBoth") => {
-                        let taken = have.iter().map(|x| x.0.clone()).collect();
-                        create.name = Some(numbered(&name, &taken).into_bytes());
-                        Ok(create)
+                });
+                match done {
+                    // The keys changed after the manifest was made. The segments
+                    // are stored; only the manifest is made again.
+                    Err(e) if e.message.contains("staleKeys") && attempt < 3 => {
+                        attempt += 1;
+                        let u = svc.upload(req)?;
+                        let (bytes, digest) = s.rewrap(&manifest, &u.key)?;
+                        u.manifest = Some((bytes, digest, s.key_mark()));
                     }
-                    (Some((_, n, _, _)), _) => Err(ArchiveError::invalid(format!(
-                        "name collision: {} exists",
-                        String::from_utf8_lossy(n)
-                    ))),
+                    done => break done?,
                 }
-            })?;
+            };
             svc.uploads.remove(&id);
             let node = s
                 .catalog
