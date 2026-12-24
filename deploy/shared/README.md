@@ -8,7 +8,8 @@ The folder on the server holds `compose.yaml` and `restore.sh`, which updates re
 and these, which stay yours:
 
 - `.env`: `DRIVE_VERSION`, `ID_HOST` (the host name of Pocket ID), `EDGE_SUBNET` (the
-  addresses of `edge`, from `docker network inspect edge`) and `BACKUP_RECIPIENT`.
+  addresses of `edge`, from `docker network inspect edge`; with a wrong one, Pocket ID takes the
+  proxy for the visitor) and `BACKUP_RECIPIENT`.
   Optional: `SERVICE_MEMORY` (1536m), `BACKUP_MEMORY` (768m) and `ID_MEMORY` (256m), the most
   memory that each container may use.
 - `service.toml`: as `../service.toml.example`, with the issuer `https://<ID_HOST>`, the
@@ -22,10 +23,27 @@ and these, which stay yours:
   sign-in values in its log. It takes the host names from `DRIVE_HOST` and `ID_HOST` in the
   environment of the proxy; without them, write the names into its copy.
 
-Pocket ID lets its first visitor become its administrator. Make that account, for example
-through its API with `POCKET_ID_BOOTSTRAP_KEY` set for one start, before the proxy serves
-its host name. The clients are `drive-web` (confidential, callback
-`https://<host>/auth/callback`) and `drive-desktop` (public, `http://127.0.0.1/callback`).
+## First installation
+
+If you had a drive and its server is gone, go to [The server is lost](#the-server-is-lost) instead.
+Copy two files into a new folder on the server and run the first one there. It makes the network,
+`.env`, `service.toml` and the secrets, replaces nothing that exists, and prints what remains:
+
+```sh
+ssh <server> mkdir -p <folder>
+scp deploy/setup.sh deploy/service.toml.example <server>:<folder>/
+ssh <server> <folder>/setup.sh --shared <drive host> <sign-in host> age1...
+```
+
+Until the first start, `.env` has `DRIVE_VERSION=none`. If that start fails, `cargo xtask deploy`
+stops everything and shows why; there is no version before to go back to. Correct it and deploy
+again.
+
+`setup.sh --sign-in <user name> <mail address>` then makes you the administrator of Pocket ID and
+the owner of the drive, and makes the clients `drive-web` (confidential, callback
+`https://<host>/auth/callback`) and `drive-desktop` (public, `http://127.0.0.1/callback`). Do this
+before the proxy serves the host name of Pocket ID, which lets its first visitor become its
+administrator.
 
 ## Update
 
@@ -37,7 +55,8 @@ cargo xtask deploy <server>:<folder>
 
 It builds the images from the commit, sends them, starts them and waits until they are
 healthy. If they do not become healthy, the server goes back to the version before, and the
-command says which one runs. It also warns when the database has no good backup.
+command says which one runs. One update runs at a time. When your connection ends, the update goes
+on by itself, and `.update.log` in the folder of the server has its end. It also warns when the database has no good backup.
 
 An update that changes the database so that the version before cannot use it stops before it
 changes anything. With `--no-way-back` it goes on, and prints the time to give to `restore.sh`
@@ -68,6 +87,10 @@ ssh <server> <folder>/restore.sh - < drive-backup.key
 It says which backup it takes and checks your key before it stops anything. If the restore
 fails before it changed the database, the drive runs on. If it fails later, it prints the
 command that brings the database from before back.
+
+Each restore keeps the database that it replaced, unencrypted, in the volume `duh_before-restore`.
+`restore.sh --undo` puts the last one back, `--kept` lists them, and `--forget` deletes them, with
+the backups in `other-<time>` folders. A restore without room for the copy stops nothing.
 
 With `BACKUP_REMOTE` the copy there counts. If the server has the backups of another
 database, as after a start with an empty one, they are kept in the volume `duh_backups` in a

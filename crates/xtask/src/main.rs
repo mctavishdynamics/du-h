@@ -9,6 +9,8 @@ use std::{env, fs, thread};
 
 mod deploy;
 mod images;
+#[cfg(test)]
+mod setup;
 mod test_setup;
 
 const USAGE: &str = "\

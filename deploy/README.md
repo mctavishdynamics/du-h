@@ -136,8 +136,10 @@ ssh <server> "<folder>/deploy/restore.sh - '2027-01-31 14:00:00+00'" < drive-bac
 ```
 
 The command says which backup it takes, and checks the key before it stops anything. The
-replaced database is kept in the volume `before-restore`, and a restore that fails half way
-prints the command that brings it back. When the service starts it first takes in every revision that storage holds beyond the backup, so no file and no
+replaced database is kept, unencrypted, in the volume `before-restore`, and a restore that fails
+half way prints the command that brings it back. If you restored the wrong moment, `restore.sh --undo`
+goes back; `--kept` lists what is kept, and `--forget` deletes it when all is well. A restore for
+which the disk has no room stops nothing. When the service starts it first takes in every revision that storage holds beyond the backup, so no file and no
 change that clients saw is lost, whatever the age of the backup.
 
 On a new server, bring `deploy/.env`, `deploy/service.toml`, `deploy/secrets` and the rclone
