@@ -7,7 +7,7 @@ How a client downloads one version to local disk so that a partial file never lo
 ## Steps
 
 - Pin the immutable version and authenticate its manifest before scheduling anything.
-- Check free space for the original size and show the requirement.
+- Check free space for the original size and show the requirement. A folder is refused before anything is queued when all of it does not fit beside the downloads that still write to the same disk.
 - Fetch ciphertext ranges concurrently, authenticate each segment and check its plaintext digest.
 - Write verified plaintext at its offset into a private temporary file in the destination folder, sync it, and only then record the range as durable in the [TransferJournal](./TransferJournal.md#transfer-journal).
 - Read the whole file in order, check the whole-file digest, set the modification time of the source, then rename it to the final name without replacing any existing entry, and sync the folder. This also works on file systems without hard links.
@@ -25,7 +25,7 @@ Destination names follow [RestoreNames](../names/RestoreNames.md#restore-names),
 ## Recovery
 
 - After an interruption, ranges not recorded as durable are fetched again; recorded ranges whose verification is uncertain are checked again before use.
-- After a crash between the rename and the journal update, a final file whose digest matches completes the job. A file with another digest is a collision and is never overwritten.
+- After a crash between the rename and the journal update, a final file whose digest matches completes the job, also when the partial file is still beside it, which then goes. A file with another digest is a collision and is never overwritten.
 
 ## Failures
 

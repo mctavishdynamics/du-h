@@ -20,6 +20,7 @@ How encrypted video plays and seeks on authorized clients, from a playback proxy
 - On the web, Media Source Extensions buffer playback and WebCodecs are used where supported. Codec and container support is detected at runtime. Decryption and media work stay off the main thread.
 - Buffers are bounded, old media is evicted, and rapid seeks cancel obsolete requests.
 - Original playback uses [SparseReads](../archive/SparseReads.md#sparse-reads).
+- The loopback address of a desktop serves only programs of the same user of the computer, since others can read the address in the arguments of the player. It closes after 30 minutes without a request, and a connection ends after 10 minutes in which the player takes nothing.
 - The player shows the current quality and whether the source or a proxy is playing, and the person can choose the original.
 
 ## Fallback

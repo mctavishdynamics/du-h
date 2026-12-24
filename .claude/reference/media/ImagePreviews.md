@@ -8,7 +8,11 @@ The encrypted placeholders, thumbnails and large previews that make folders of i
 
 - Transparent parts of an image are white in its previews. The first version of the recipe made them black; such a preview still shows, and a client that may derive makes it again when it is looked at.
 - Each image gets a compact placeholder, a grid thumbnail and a large preview at the sizes of [MediaDefaults](./MediaDefaults.md#media-defaults), as [MediaSidecar](../archive/MediaSidecar.md#media-sidecar) records.
-- The uploading client makes them when it can. Native clients use libvips, applying orientation and colour handling, and prefer an embedded RAW preview where appropriate. Browsers use their image decoders where supported.
+- The uploading client makes them when it can. Native clients use FFmpeg in its sandbox, turn the picture as it is meant to be seen, and read the photos of phones in HEIC and AVIF, also those stored in tiles. Browsers use their image decoders where supported and otherwise ask another device.
+- A desktop looks once for the previews that the first version made wrong and makes them again. A job of an earlier version of a recipe that still waits is done with the present one.
+- The previews of an upload are due from the moment that it is complete. A stop, a lock or an absent service does not lose them. After five failed tries the client gives up, and a person can ask for them.
+- On request a desktop makes the missing previews of all pictures and videos in a folder.
+- When the device locks, the decoder ends and its plaintext is removed within two seconds.
 - Derivatives drop EXIF and GPS fields that they do not need. The original is never changed.
 - Previews are encrypted before they leave the client, and other authorized devices fetch them without the original.
 - Small derivatives are packed into bundles only when measurements justify it.

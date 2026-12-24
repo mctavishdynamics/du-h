@@ -26,6 +26,7 @@ A view of its own lists the files whose current version is the newest, from any 
 - The column headers sort the matches, too.
 - Inside a folder, a check box limits the matches to that folder and what lies below it.
 - Results update as the user types, and older results stay visible, dimmed, until newer ones arrive.
+- When there are more matches than the list holds, it says how many are listed and how many there are.
 
 ## States
 

@@ -26,7 +26,10 @@ otherPlatforms: Open; chosen later from the desktop platform matrix.
 
 ## Linux
 
-- Keys use the Secret Service of the session; transfers keep running with the window closed, and a status icon shows transfer state where the desktop supports one.
+- Keys use the Secret Service of the session; transfers keep running with the window closed.
+- The daemon tells the desktop session when a transfer needs the person or failed, and when a batch that took more than a minute is
+- complete: one notice for a batch and state. A click opens the
+- transfers. A notice names no file while the device is locked.
 - Follows the system light or dark preference and text scale, and exposes accessibility through the platform's accessibility interface.
 - File dialogs use the desktop portal.
 
