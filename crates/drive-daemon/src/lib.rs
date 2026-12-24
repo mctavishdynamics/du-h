@@ -10,6 +10,7 @@ mod batch;
 mod compare;
 pub mod daemon;
 pub mod drill;
+pub mod events;
 mod held;
 pub mod hooks;
 pub mod ipc;

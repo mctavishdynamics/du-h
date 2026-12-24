@@ -90,6 +90,9 @@ enum Command {
         #[arg(long, requires = "profile")]
         accept_dependence: bool,
     },
+    /// Show what changes, as it happens, until you end it: the state and
+    /// each transfer. With --json, one event in a line, for programs.
+    Watch,
     /// Show how the vault is deployed, what that promises, and whether its
     /// recovery depends on the service; or choose it.
     Profile {
@@ -1603,6 +1606,23 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 Ok(ExitCode::from(if failed { 3 } else { 0 }))
             }
         },
+        Command::Watch => {
+            use std::io::Write;
+            let mut seen = drive_daemon::text::Watched::default();
+            for event in drive_daemon::events::Events::open(&paths)? {
+                let event = event?;
+                let text = match cli.json {
+                    true => format!("{event}\n"),
+                    false => seen.words(&event),
+                };
+                // The reader of a pipe may have gone.
+                let mut to = std::io::stdout().lock();
+                if to.write_all(text.as_bytes()).and(to.flush()).is_err() {
+                    break;
+                }
+            }
+            Ok(ExitCode::SUCCESS)
+        }
         Command::Jobs { clear: true } => tell(json!({"op": "forget-jobs"})),
         Command::Jobs { clear: false } => tell(json!({"op": "jobs"})),
         Command::Restart { job } => tell(json!({"op": "restart", "job": job})),

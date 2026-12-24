@@ -122,7 +122,7 @@ impl Drive {
             Some(Modal::AddAccess) => vec![(&f.source, true)],
             Some(Modal::Passphrase) => vec![(&f.present, true), (&f.fresh, true), (&f.repeat, true)],
             Some(Modal::VersionLimit { keep, shown: None }) if keep != "all" => vec![(&f.limit, true)],
-            Some(Modal::Limits) => vec![(&f.send, false), (&f.receive, false)],
+            Some(Modal::Limits) => vec![(&f.send, false), (&f.receive, false), (&f.parts, false)],
             // A passphrase for the kit is a choice, but then it is repeated.
             Some(Modal::NewKit) => vec![(&f.fresh, false), (&f.repeat, !f.fresh.read(cx).text().is_empty())],
             Some(Modal::KitPass { .. }) => vec![(&f.kit, true)],
@@ -641,7 +641,8 @@ impl Drive {
             Modal::Limits => ("Speed limits".into(), vec![
                 self.field(t, "Most to send, in MB per second", &self.fields.send),
                 self.field(t, "Most to receive, in MB per second", &self.fields.receive),
-                dim("An empty field is no limit."),
+                self.field(t, &format!("Parts that move at once, from 1 to {}", self.status["mostWorkers"].as_u64().unwrap_or(4)), &self.fields.parts),
+                dim("An empty speed is no limit."),
             ], vec![cancel("Cancel", cx), ok("Set", cx)]),
             Modal::VersionLimit { keep, shown } => self.limit_dialog(t, keep, shown.as_ref(), busy, cx),
             Modal::Keys => ("Keys".into(), {

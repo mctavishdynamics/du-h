@@ -256,6 +256,8 @@ impl Drive {
             let shown = self.status["limits"][name].as_u64().map_or(String::new(), megabytes);
             f.update(cx, |f, cx| f.set(&shown, None, cx));
         }
+        let parts = self.status["limits"]["workers"].as_u64().map(|n| n.to_string()).unwrap_or_default();
+        self.fields.parts.update(cx, |f, cx| f.set(&parts, None, cx));
         self.dialogs.show(Modal::Limits);
         cx.notify();
     }
@@ -279,6 +281,14 @@ impl Drive {
                 Ok(n) if n.is_finite() && n > 0. => json!((n * 1e6) as u64),
                 _ => return self.dialog_error(&format!("{t} is not a number of megabytes per second."), cx),
             };
+        }
+        // An empty field leaves the count as it is.
+        let parts = self.fields.parts.read(cx).text().trim().to_string();
+        if !parts.is_empty() {
+            let Ok(n) = parts.parse::<u64>() else {
+                return self.dialog_error(&format!("{parts} is not a number of parts."), cx);
+            };
+            request["workers"] = json!(n);
         }
         self.change_in(request, "The limits are set.", cx);
     }

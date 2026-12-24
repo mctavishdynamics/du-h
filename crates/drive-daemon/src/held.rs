@@ -411,6 +411,7 @@ impl Daemon {
         }
         let s = Arc::new(s);
         *session = Some(s.clone());
+        self.bell().ring();
         self.freed.store(true, Ordering::SeqCst);
         Ok(s)
     }
@@ -446,6 +447,7 @@ impl Daemon {
         self.evict_restore();
         self.drill_stop();
         self.freed.store(true, Ordering::SeqCst);
+        self.bell().ring();
     }
 
     /// Opens the keys, unless the device was locked since `era`.

@@ -84,8 +84,10 @@ impl Drive {
 
     /// Asks for the state and the jobs every second, or every five while
     /// nothing moves behind other windows, and for the history twice a
-    /// minute, since other devices may change the vault.
+    /// minute, since other devices may change the vault. An event of the
+    /// daemon makes it ask at once.
     pub(super) fn watch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut events = events::listen(self.paths.clone());
         cx.spawn_in(window, async move |this, cx| {
             // The time that has passed since each of the slower readings.
             let (mut history, mut asking, mut words) = (Duration::ZERO, Duration::ZERO, Duration::ZERO);
@@ -137,9 +139,11 @@ impl Drive {
                     every
                 });
                 let Ok(every) = every else { return };
-                cx.background_executor().timer(every).await;
+                let since = Instant::now();
+                let timer = cx.background_executor().timer(every);
+                let passed = if events::first(timer, &mut events).await { since.elapsed() } else { every };
                 for t in [&mut history, &mut asking, &mut words] {
-                    *t += every;
+                    *t += passed;
                 }
             }
         })

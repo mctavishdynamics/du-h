@@ -45,6 +45,12 @@ impl Fake {
                         Err(e) => json!({"ok": false, "code": if e.contains("kit is protected") { json!("kitProtected") } else { Value::Null }, "error": e}),
                     };
                     writeln!(&stream, "{reply}").ok();
+                    // One that listens gets events as long as there are some.
+                    while let Some(e) = (request["op"] == "subscribe").then(|| answer(&json!({"op": "next-event"})).ok()).flatten() {
+                        if e["event"].is_null() || writeln!(&stream, "{e}").is_err() {
+                            break;
+                        }
+                    }
                 });
             }
         });

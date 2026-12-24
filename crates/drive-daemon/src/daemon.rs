@@ -158,6 +158,8 @@ pub struct Daemon {
     _alone: fs::File,
     /// Failed attempts to cancel sessions at the service, and the next one.
     fence_at: Mutex<(u32, Instant)>,
+    /// Rings for those who listen to events.
+    bell: Arc<crate::events::Bell>,
     journal: Mutex<Journal>,
     pub(crate) keys: Arc<Mutex<Option<Unlocked>>>,
     /// See `held` for how these change.
@@ -314,6 +316,7 @@ impl Daemon {
             warning: Mutex::new(None),
             sign_in: Mutex::default(),
             paths,
+            bell: journal.bell(),
             journal: Mutex::new(journal),
             keys: Arc::default(),
             session: Mutex::new(None),
@@ -407,6 +410,7 @@ impl Daemon {
         let (lock, cvar) = &self.wake;
         *lock.lock().expect("wake") = true;
         cvar.notify_all();
+        self.bell.ring();
     }
 
     pub(crate) fn settings(&self) -> Result<Settings, String> {
@@ -2183,6 +2187,10 @@ impl Daemon {
                 .map_err(|e| e.message)?;
         }
         unpublished()
+    }
+
+    pub(crate) fn bell(&self) -> Arc<crate::events::Bell> {
+        self.bell.clone()
     }
 
     pub fn status(self: &Arc<Self>) -> Result<Value, String> {

@@ -2,6 +2,8 @@
 //! devices, and a reason can hold a name: everything goes out through
 //! [`clean`], so that no name moves the cursor or turns text around.
 
+use std::collections::HashMap;
+
 use serde_json::Value;
 
 /// Text without anything that a terminal acts on.
@@ -307,6 +309,56 @@ fn imported(v: &Value) -> String {
         );
     }
     t
+}
+
+/// What `drive watch` said last, so that it says each thing once.
+#[derive(Default)]
+pub struct Watched {
+    state: String,
+    jobs: HashMap<i64, String>,
+}
+
+impl Watched {
+    /// The lines for an event: what a person can act on, not each step of
+    /// the progress.
+    pub fn words(&mut self, event: &Value) -> String {
+        if event["event"] == "state" {
+            let v = &event["state"];
+            let now = match (&v["vault"], &v["locked"], &v["online"]) {
+                (Value::Null, ..) => "There is no vault on this computer.".into(),
+                (_, Value::Bool(true), _) => "The device is locked.".into(),
+                (.., Value::Bool(true)) => format!("Online, at revision {}.", cell(&v["head"])),
+                _ => "The service does not answer.".to_string(),
+            };
+            let now = match v["securityWarning"].as_str() {
+                Some(w) => format!("{now} WARNING: {}", clean(w)),
+                None => now,
+            };
+            if self.state == now {
+                return String::new();
+            }
+            self.state = now;
+            return format!("{}\n", self.state);
+        }
+        for id in event["gone"].as_array().into_iter().flatten() {
+            self.jobs.remove(&id.as_i64().unwrap_or(0));
+        }
+        let mut out = String::new();
+        for j in event["jobs"].as_array().into_iter().flatten() {
+            let id = j["job"].as_i64().unwrap_or(0);
+            let mut now = format!("{} {}", cell(&j["direction"]), cell(&j["state"]));
+            if let Some(why) = j["reason"].as_str().filter(|r| !r.is_empty()) {
+                now += &format!(": {}", clean(why));
+            }
+            if self.jobs.get(&id) == Some(&now) {
+                continue;
+            }
+            let name = j["name"].as_str().map(clean).unwrap_or_default();
+            out += &format!("Job {id} {name}: {now}\n");
+            self.jobs.insert(id, now);
+        }
+        out
+    }
 }
 
 /// How the vault is deployed and what its recovery depends on.

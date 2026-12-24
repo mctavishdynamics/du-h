@@ -13,6 +13,7 @@ from ../recovery/RecoveryReader import RecoveryReader
 from ./DesktopCli import DesktopCli
 from ./InstalledDesktop import InstalledDesktop
 from ./TransferDaemon import TransferDaemon
+from ../protocol/DaemonIpc import DaemonIpc
 
 export anchor DesktopApp:
     description:
@@ -53,6 +54,8 @@ export anchor DesktopApp:
             otherwise. It asks the daemon to look for changes from other devices
             every 30 seconds while a vault is open, and reads the open view
             again whenever the verified head changes.
+        - It also listens to the events of @{DaemonIpc}, and asks at once when
+            one comes.
     keys:
         - A page of the list is fifteen items, and the Menu key or Shift+F10
             opens the actions of the selection.

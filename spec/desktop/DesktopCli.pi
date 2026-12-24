@@ -29,6 +29,9 @@ export anchor DesktopCli:
             locked device and a paused job end the wait too, each with a status
             of its own, unless the person asks to wait through them. On a
             terminal it shows how far the job is and how fast.
+        - It shows what changes while it happens, from the events of
+            @{DaemonIpc}: the state and each step of a transfer once. A script
+            gets each event as one line of JSON.
         - It uploads several files, and folders with all that they hold. The
             daemon walks a folder: it follows no link, makes the folders that
             are missing, keeps empty ones, names what it left out and why, and

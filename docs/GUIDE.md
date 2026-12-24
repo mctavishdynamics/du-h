@@ -89,6 +89,11 @@ drive compare /mnt/old "/Old drive" --full
 run it again. `compare` reads both sides and names each difference. Keep the old place until
 `compare` finds none and your storage has a second copy.
 
+## Watch the transfers in a terminal
+
+`drive watch` shows each change of the drive on this computer as it happens, until you press Ctrl+C.
+`drive --json watch` gives a script one event in a line.
+
 ## Copies of the storage
 
 One disk is one copy. The page **Storage and copies** shows where the vault is stored, whether each

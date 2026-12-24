@@ -95,7 +95,21 @@ fn connection(daemon: Arc<Daemon>, stream: UnixStream, token: &str) {
     };
     for line in BufReader::new(stream).lines() {
         let Ok(line) = line else { return };
-        let reply = match serde_json::from_str::<Value>(&line) {
+        let request = serde_json::from_str::<Value>(&line);
+        // The events take the connection for themselves.
+        let mut listener = None;
+        let reply = match request {
+            Ok(req) if req["op"] == "subscribe" => {
+                let mut reply = admit(&daemon, &req, token);
+                if reply["ok"] == true {
+                    listener = crate::events::Place::take();
+                    if listener.is_none() {
+                        reply =
+                            json!({"ok": false, "error": "too many programs listen to the daemon"});
+                    }
+                }
+                reply
+            }
             Ok(req) => handle(&daemon, &req, token),
             Err(e) => json!({"ok": false, "error": format!("the request does not parse: {e}")}),
         };
@@ -105,6 +119,9 @@ fn connection(daemon: Arc<Daemon>, stream: UnixStream, token: &str) {
         }
         if sent.is_err() {
             return;
+        }
+        if let Some(place) = listener {
+            return crate::events::send(&daemon, writer, place);
         }
     }
 }
@@ -146,7 +163,9 @@ fn token_file(daemon: &Daemon, req: &Value) -> std::path::PathBuf {
     }
 }
 
-fn handle(daemon: &Arc<Daemon>, req: &Value, token: &str) -> Value {
+/// Whether a request may be answered: the version, the token, and a daemon
+/// that stays.
+fn admit(daemon: &Daemon, req: &Value, token: &str) -> Value {
     if req["v"].as_u64() != Some(IPC_VERSION) {
         return json!({"ok": false, "error": "updateNeeded", "message": "the client and the daemon speak different versions; update both", "version": IPC_VERSION});
     }
@@ -163,6 +182,14 @@ fn handle(daemon: &Arc<Daemon>, req: &Value, token: &str) -> Value {
     }
     if daemon.is_leaving() {
         return json!({"ok": false, "error": "the daemon is starting again"});
+    }
+    json!({"ok": true, "events": true})
+}
+
+fn handle(daemon: &Arc<Daemon>, req: &Value, token: &str) -> Value {
+    let admitted = admit(daemon, req, token);
+    if admitted["ok"] != true {
+        return admitted;
     }
     let result = (|| -> Result<Value, String> {
         let op = text(req, "op")?;
@@ -491,8 +518,19 @@ pub fn call(paths: &Paths, request: Value) -> Result<Value, String> {
     ask(paths, request).map_err(|r| r.text)
 }
 
-/// As [`call`], with the code of a refusal.
-pub fn ask(paths: &Paths, mut request: Value) -> Result<Value, Refusal> {
+/// A read or a write that ended early.
+fn silent(e: std::io::Error) -> Refusal {
+    match e.kind() {
+        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut => Refusal {
+            code: Some("silent".into()),
+            text: SILENT.into(),
+        },
+        _ => e.to_string().into(),
+    }
+}
+
+/// Sends a request, and returns the connection on which the answer comes.
+pub(crate) fn request(paths: &Paths, mut request: Value) -> Result<UnixStream, Refusal> {
     let token = std::fs::read_to_string(paths.token()).map_err(|_| NOT_RUNNING.to_string())?;
     request["v"] = json!(IPC_VERSION);
     request["token"] = json!(token.trim());
@@ -507,13 +545,6 @@ pub fn ask(paths: &Paths, mut request: Value) -> Result<Value, Refusal> {
         }
     })?;
     let patience = patience(&request);
-    let silent = |e: std::io::Error| match e.kind() {
-        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut => Refusal {
-            code: Some("silent".into()),
-            text: SILENT.into(),
-        },
-        _ => e.to_string().into(),
-    };
     for set in [UnixStream::set_read_timeout, UnixStream::set_write_timeout] {
         set(&stream, patience).map_err(|e| e.to_string())?;
     }
@@ -527,6 +558,12 @@ pub fn ask(paths: &Paths, mut request: Value) -> Result<Value, Refusal> {
             drop(Zeroizing::new(s));
         }
     }
+    Ok(stream)
+}
+
+/// As [`call`], with the code of a refusal.
+pub fn ask(paths: &Paths, req: Value) -> Result<Value, Refusal> {
+    let stream = request(paths, req)?;
     let mut line = String::new();
     BufReader::new(stream)
         .read_line(&mut line)

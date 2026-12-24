@@ -85,6 +85,35 @@ fn an_idle_window_draws_nothing(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn an_event_of_the_daemon_is_shown_before_the_next_question(cx: &mut TestAppContext) {
+    let (tell, told) = std::sync::mpsc::channel::<()>();
+    let told = std::sync::Mutex::new(told);
+    let fake = Fake::start(move |r| match text(r, "op") {
+        "subscribe" => Ok(json!({"events": true})),
+        "next-event" => match told.lock().unwrap().recv() {
+            Ok(()) => Ok(json!({"event": "state", "state": {}})),
+            Err(_) => Err("the end".into()),
+        },
+        _ => vault(r),
+    });
+    let (drive, cx) = fake.open(cx);
+    opened(&drive, cx);
+    pause(cx, 300);
+    // The clock of the window stands still, so no interval ends.
+    let asked = asks(&fake, "status").len();
+    std::thread::sleep(Duration::from_millis(300));
+    cx.run_until_parked();
+    assert_eq!(asks(&fake, "status").len(), asked);
+    tell.send(()).unwrap();
+    let start = Instant::now();
+    while asks(&fake, "status").len() == asked {
+        assert!(start.elapsed() < Duration::from_secs(5), "the event changed nothing");
+        std::thread::sleep(Duration::from_millis(10));
+        cx.run_until_parked();
+    }
+}
+
+#[gpui::test]
 fn a_slow_check_holds_up_nothing_else(cx: &mut TestAppContext) {
     let fake = Fake::start(|r| match text(r, "op") {
         "access-check" => {
@@ -286,10 +315,12 @@ fn ended_transfers_go_off_the_list(cx: &mut TestAppContext) {
     assert!(spots("Most to send, in MB per second", cx).is_empty());
     press("limits", cx);
     assert!(!spots("Most to send, in MB per second", cx).is_empty());
+    drive.update_in(cx, |d, _, cx| d.fields.parts.update(cx, |f, cx| f.set("2", None, cx)));
     cx.simulate_input("2,5");
     cx.simulate_keystrokes("enter");
     until("the limits", &drive, cx, |d| !d.dialogs.is_open());
     assert_eq!(asks(&fake, "limits")[0]["upload"], 2_500_000);
+    assert_eq!(asks(&fake, "limits")[0]["workers"], 2);
     press("clear-finished", cx);
     until("the count", &drive, cx, |d| d.jobs.len() == 1);
     assert_eq!(spot("nav-transfers", cx).label, "Transfers, 1 active");

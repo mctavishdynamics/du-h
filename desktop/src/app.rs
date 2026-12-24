@@ -34,6 +34,7 @@ mod deployment;
 mod devices;
 mod dialog;
 mod drag;
+mod events;
 mod files;
 mod kit;
 mod limit;
@@ -122,6 +123,8 @@ struct Fields {
     vault: Entity<TextInput>,
     send: Entity<TextInput>,
     receive: Entity<TextInput>,
+    /// How many parts move at once.
+    parts: Entity<TextInput>,
     filter: Entity<TextInput>,
     present: Entity<TextInput>,
     fresh: Entity<TextInput>,
@@ -150,11 +153,11 @@ struct Fields {
 
 impl Fields {
     /// Every field, so that a lock leaves no text behind.
-    fn all(&self) -> [&Entity<TextInput>; 35] {
+    fn all(&self) -> [&Entity<TextInput>; 36] {
         let f = self;
         [
             &f.unlock, &f.search, &f.name, &f.code, &f.label, &f.service, &f.device, &f.pass, &f.again, &f.source,
-            &f.vault, &f.send, &f.receive, &f.filter, &f.present, &f.fresh, &f.repeat, &f.kit, &f.endpoint,
+            &f.vault, &f.send, &f.receive, &f.parts, &f.filter, &f.present, &f.fresh, &f.repeat, &f.kit, &f.endpoint,
             &f.region, &f.access, &f.secret, &f.end, &f.confirm,
             &f.kit_pass, &f.kit_again, &f.limit,
             &f.old_kit, &f.old_pass, &f.old_source, &f.old_endpoint, &f.old_region, &f.old_access, &f.old_secret, &f.old_to,
@@ -366,6 +369,7 @@ impl Drive {
             source: field("Folder with a copy of the storage", "/mnt/copy", false, cx),
             send: field("Most to send, in MB per second", "No limit", false, cx),
             receive: field("Most to receive, in MB per second", "No limit", false, cx),
+            parts: field("Parts that move at once", "4", false, cx),
             filter: field("Find a folder", "Find a folder", false, cx),
             present: field("Present passphrase", "", true, cx),
             fresh: field("New passphrase", "", true, cx),
@@ -407,6 +411,7 @@ impl Drive {
             (&fields.source, |this, window, cx| this.enter(&this.fields.source.clone(), window, cx)),
             (&fields.send, |this, window, cx| this.enter(&this.fields.send.clone(), window, cx)),
             (&fields.receive, |this, window, cx| this.enter(&this.fields.receive.clone(), window, cx)),
+            (&fields.parts, |this, window, cx| this.enter(&this.fields.parts.clone(), window, cx)),
             (&fields.filter, |this, window, cx| this.enter(&this.fields.filter.clone(), window, cx)),
             (&fields.present, |this, window, cx| this.enter(&this.fields.present.clone(), window, cx)),
             (&fields.fresh, |this, window, cx| this.enter(&this.fields.fresh.clone(), window, cx)),
