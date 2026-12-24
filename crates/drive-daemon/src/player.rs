@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use drive_archive::catalog::VersionEntry;
-use drive_archive::Id;
+use drive_archive::{ArchiveError, Id};
 use drive_client::media::{ProxyIndex, PIECE_BYTES};
 use serde_json::{json, Value};
 
@@ -264,7 +264,9 @@ impl Daemon {
                     }
                     let n = (end - at).min(CHUNK);
                     let bytes = match media {
-                        Media::Original => self.read_verified(version, at, n),
+                        Media::Original => {
+                            self.read_verified(version, at, n).map_err(|e| e.message)
+                        }
                         Media::Proxy { index, opened } => {
                             self.read_copy(version, index, opened, at, n)
                         }
@@ -343,20 +345,14 @@ impl Daemon {
         version: &VersionEntry,
         offset: u64,
         len: u64,
-    ) -> Result<Vec<u8>, String> {
-        let s = self.last()?;
+    ) -> Result<Vec<u8>, ArchiveError> {
+        let s = self.last().map_err(ArchiveError::invalid)?;
         let m = s
             .archive
-            .manifest(&version.manifest_digest, &s.history, version.revision)
-            .map_err(|e| e.message)?;
-        let key = s
-            .archive
-            .version_key(m, &s.device_keyring())
-            .map_err(|e| e.message)?;
-        let secret = m.manifest.open_secret(&key).map_err(|e| e.message)?;
-        s.archive
-            .read_range(m, &secret, &key, offset, len)
-            .map_err(|e| e.message)
+            .manifest(&version.manifest_digest, &s.history, version.revision)?;
+        let key = s.archive.version_key(m, &s.device_keyring())?;
+        let secret = m.manifest.open_secret(&key)?;
+        s.archive.read_range(m, &secret, &key, offset, len)
     }
 }
 

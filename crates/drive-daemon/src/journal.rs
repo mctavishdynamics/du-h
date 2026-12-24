@@ -4,6 +4,7 @@
 //! metadata are encrypted with the journal key from the keystore. The
 //! journal never holds a private key, a recovery kit or a grant URL.
 
+use std::collections::HashMap;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
@@ -51,6 +52,12 @@ CREATE TABLE IF NOT EXISTS segments (
 CREATE TABLE IF NOT EXISTS fences (
     session_id BLOB PRIMARY KEY,
     operation_id BLOB NOT NULL
+);
+-- The last check of every byte of a version, by the version alone.
+CREATE TABLE IF NOT EXISTS checks (
+    version_id BLOB PRIMARY KEY,
+    at INTEGER NOT NULL,
+    problem TEXT
 );
 ";
 
@@ -189,6 +196,17 @@ pub struct Journal {
     conn: Connection,
     /// Goes up with every change.
     changes: u64,
+    /// What `checks` holds, for the views of a window.
+    checks: HashMap<Id, Check>,
+}
+
+/// How the last check of a version ended: every byte was read back and
+/// fits, or what the storage holds is missing or damaged.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Check {
+    /// Unix seconds.
+    pub at: u64,
+    pub problem: Option<String>,
 }
 
 fn now() -> i64 {
@@ -275,11 +293,49 @@ impl Journal {
             }
         }
         conn.execute_batch(ENDED).map_err(sql)?;
+        let checks = {
+            let mut st = conn
+                .prepare("SELECT version_id, at, problem FROM checks")
+                .map_err(sql)?;
+            let rows = st
+                .query_map([], |r| {
+                    let check = Check {
+                        at: r.get::<_, i64>(1)? as u64,
+                        problem: r.get(2)?,
+                    };
+                    Ok((id(r.get(0)?), check))
+                })
+                .map_err(sql)?;
+            let all = rows.collect::<rusqlite::Result<Vec<_>>>().map_err(sql)?;
+            all.into_iter().filter_map(|(v, c)| Some((v?, c))).collect()
+        };
         Ok(Self {
             conn,
+            checks,
             // Never the same count again after a restart.
             changes: now() as u64 * 1_000_000,
         })
+    }
+
+    /// Keeps how the check of a version ended, instead of an earlier one.
+    pub fn checked(&mut self, version: Id, problem: Option<String>) -> Sql<Check> {
+        self.changes += 1;
+        let check = Check {
+            at: now() as u64,
+            problem,
+        };
+        self.conn
+            .execute(
+                "INSERT OR REPLACE INTO checks (version_id, at, problem) VALUES (?1, ?2, ?3)",
+                params![version.0.as_slice(), check.at as i64, check.problem],
+            )
+            .map_err(sql)?;
+        self.checks.insert(version, check.clone());
+        Ok(check)
+    }
+
+    pub fn check_of(&self, version: Id) -> Option<&Check> {
+        self.checks.get(&version)
     }
 
     /// After a restart: every job that was moving reconciles first.

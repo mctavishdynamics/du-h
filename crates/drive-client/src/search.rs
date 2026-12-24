@@ -92,13 +92,18 @@ impl SearchIndex {
     /// name come before matches only in a folder path; trash comes last
     /// unless asked for.
     pub fn query(&self, query: &str, include_trash: bool, limit: usize) -> Vec<Hit> {
+        self.find(query, include_trash, limit).0
+    }
+
+    /// As [`Self::query`], with the number of all matches.
+    pub fn find(&self, query: &str, include_trash: bool, limit: usize) -> (Vec<Hit>, usize) {
         let terms: Vec<String> = query
             .split_whitespace()
             .map(collision_key)
             .filter(|t| !t.is_empty())
             .collect();
         if terms.is_empty() {
-            return Vec::new();
+            return (Vec::new(), 0);
         }
         let mut scored: Vec<(u8, &Entry)> = self
             .entries
@@ -119,7 +124,8 @@ impl SearchIndex {
             })
             .collect();
         scored.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.path.cmp(&b.1.path)));
-        scored
+        let found = scored.len();
+        let first = scored
             .into_iter()
             .take(limit)
             .map(|(_, e)| Hit {
@@ -128,6 +134,35 @@ impl SearchIndex {
                 folder: e.folder,
                 trashed: e.trashed,
             })
-            .collect()
+            .collect();
+        (first, found)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_short_list_tells_how_many_matches_there_are() {
+        let entry = |i: usize| Entry {
+            id: Id::random(),
+            path: format!("/photo {i}"),
+            folded_path: format!("/photo {i}"),
+            folded_name: format!("photo {i}"),
+            folder: false,
+            trashed: false,
+        };
+        let index = SearchIndex {
+            coverage: Coverage {
+                indexed: 300,
+                total: 300,
+                revision: 1,
+            },
+            entries: (0..300).map(entry).collect(),
+        };
+        let (hits, found) = index.find("photo", false, 200);
+        assert_eq!((hits.len(), found), (200, 300));
+        assert_eq!(index.find("", false, 200).1, 0);
     }
 }

@@ -194,6 +194,7 @@ struct PendingPairing {
     label: String,
     /// The fingerprint that the owner types on another device.
     code: String,
+    expires_at: u64,
 }
 
 impl Daemon {
@@ -645,9 +646,21 @@ impl Daemon {
         let node = item(&s, what)?;
         if node.kind == NodeKind::File {
             let version = version_of(node, &what["version"])?;
+            let name = match what["as"].as_str() {
+                Some(name) if one_name(name) => name.to_string(),
+                _ => {
+                    let name = local_name(node, &dest)?;
+                    let current = node.current_version().map(|v| v.version_id);
+                    if current == Some(version.version_id) {
+                        name
+                    } else {
+                        of_revision(&name, version.revision)
+                    }
+                }
+            };
             let file = PlannedFile {
                 path: s.catalog.display_path(node.id),
-                name: local_name(node, &dest)?,
+                name,
                 version: version.clone(),
                 folder: dest,
             };
@@ -697,7 +710,8 @@ impl Daemon {
     }
 
     /// Reads a version and checks every window of it, without keeping a
-    /// byte. The answer says what is wrong with it, if anything is.
+    /// byte. The answer says what is wrong with it, if anything is, and is
+    /// kept. A check that something else cut short is no finding.
     pub fn verify(&self, what: &Value) -> Result<Value, String> {
         let (path, version, size, digest) = {
             let s = self.last()?;
@@ -725,9 +739,11 @@ impl Daemon {
                     break;
                 }
                 Err(e) => {
-                    // A lock is no finding about the file.
                     self.last()?;
-                    problem = Some(e);
+                    if e.kind == ErrorKind::Access || unauthorized(&e) {
+                        return Err(format!("the check did not end: {}", e.message));
+                    }
+                    problem = Some(e.message);
                     break;
                 }
             }
@@ -735,8 +751,14 @@ impl Daemon {
         if problem.is_none() && whole.finish().file_digest != digest {
             problem = Some("the whole file does not match its digest".into());
         }
+        let done = self
+            .journal
+            .lock()
+            .expect("journal")
+            .checked(version.version_id, problem.clone())?;
         Ok(json!({ "path": path, "version": version.version_id.hex(),
                    "revision": version.revision, "size": size, "verifiedBytes": at,
+                   "at": done.at,
                    "verified": problem.is_none(), "problem": problem }))
     }
 
@@ -797,7 +819,7 @@ impl Daemon {
             .values()
             .find(|n| n.versions.iter().any(|v| v.version_id == version))
             .ok_or("this version is no longer in the vault")?;
-        let what = json!({ "id": node.id.hex(), "version": version.hex() });
+        let what = json!({ "id": node.id.hex(), "version": version.hex(), "as": meta.name });
         self.download(&what, Path::new(&meta.dest))
     }
 
@@ -856,6 +878,7 @@ impl Daemon {
             passphrase,
             label: label.into(),
             code: code.clone(),
+            expires_at: created.expires_at,
         });
         self.use_keyring.store(keyring, Ordering::Relaxed);
         Ok(json!({
@@ -877,9 +900,19 @@ impl Daemon {
             &p.settings,
             Some((p.keys.device_id, *p.keys.signing.seed())),
         )?;
-        let info = remote.get_pairing(p.request).map_err(|e| e.message)?;
+        let info = match remote.get_pairing(p.request) {
+            Ok(i) => i,
+            // The request lives on while the network does not.
+            Err(e)
+                if e.kind == ErrorKind::Access && drive_client::system_clock() < p.expires_at =>
+            {
+                return Ok(json!({ "state": "pending", "expiresAt": p.expires_at,
+                                  "problem": e.message }));
+            }
+            Err(e) => return Err(e.message),
+        };
         match info.state.as_str() {
-            "pending" => return Ok(json!({ "state": "pending" })),
+            "pending" => return Ok(json!({ "state": "pending", "expiresAt": p.expires_at })),
             "approved" => {}
             other => {
                 *pending = None;
@@ -929,13 +962,32 @@ impl Daemon {
         Ok(json!({ "state": "paired", "keyringProblem": problem.flatten() }))
     }
 
-    /// On a new device: gives up the pairing that it asked for. The request
-    /// at the service ends by itself, and nothing can approve this device
-    /// any more, because its keys are gone.
+    /// On a new device: gives up the pairing that it asked for and withdraws
+    /// the request, beside this answer. Without the service the request ends
+    /// by itself, and an approval helps nobody, because its keys are gone.
     pub fn pair_cancel(&self) -> Result<Value, String> {
-        let had = self.pairing.lock().expect("pairing").take().is_some();
+        let had = self.pairing.lock().expect("pairing").take();
         self.use_keyring.store(false, Ordering::Relaxed);
-        Ok(json!({ "canceled": had }))
+        let canceled = had.is_some();
+        if let Some(p) = had {
+            std::thread::spawn(move || {
+                let device = Some((p.keys.device_id, *p.keys.signing.seed()));
+                let withdrawn = Self::remote(&p.settings, device).and_then(|r| {
+                    let decision = drive_protocol::DecidePairing {
+                        decision: "withdraw".into(),
+                        grant_id: None,
+                        access_epoch: None,
+                        envelope: None,
+                    };
+                    r.decide_pairing(p.request, &decision)
+                        .map_err(|e| e.message)
+                });
+                if let Err(e) = withdrawn {
+                    eprintln!("the pairing request was not withdrawn: {e}");
+                }
+            });
+        }
+        Ok(json!({ "canceled": canceled }))
     }
 
     pub(crate) fn sign_in_state(&self) -> std::sync::MutexGuard<'_, crate::account::SignIn> {
@@ -1063,7 +1115,23 @@ impl Daemon {
         // In this order a lock that comes now still drops what this keeps.
         let mut views = self.views.lock().expect("views");
         let s = self.last()?;
-        known(views.look(&s, op, req))
+        let mut answer = known(views.look(&s, op, req))?;
+        if let Some(list) = match op {
+            "folder" | "search" => answer["entries"].as_array_mut(),
+            "versions" => answer["versions"].as_array_mut(),
+            _ => None,
+        } {
+            // What this device read back itself, for the evidence.
+            let j = self.journal.lock().expect("journal");
+            for e in list {
+                let version = e["version"].as_str().and_then(|v| Id::parse_hex(v).ok());
+                if let Some(c) = version.and_then(|v| j.check_of(v)) {
+                    e["checked"] =
+                        json!({ "at": c.at, "ok": c.problem.is_none(), "problem": c.problem });
+                }
+            }
+        }
+        Ok(answer)
     }
 
     /// Proves a saved kit: it must open this vault and restore a probe from
@@ -1212,13 +1280,14 @@ impl Daemon {
             }
             Ok(cached.clone().expect("built"))
         })?;
-        let hits = index.query(query, include_trash, 200);
+        let (hits, found) = index.find(query, include_trash, 200);
         let c = index.coverage();
         Ok(json!({
             "query": query,
             "results": hits.iter().map(|h| json!({
                 "path": h.path, "kind": if h.folder { "folder" } else { "file" }, "trashed": h.trashed,
             })).collect::<Vec<_>>(),
+            "found": found,
             "coverage": { "indexed": c.indexed, "total": c.total, "revision": c.revision,
                           "complete": c.complete() },
         }))
@@ -1311,6 +1380,10 @@ impl Daemon {
 
     fn show(&self, job: &Job, speeds: &HashMap<i64, u64>) -> Value {
         let meta = self.meta(job).ok();
+        let file = meta
+            .as_ref()
+            .filter(|_| job.direction == "download")
+            .map(|m| Path::new(&m.dest).join(&m.name).display().to_string());
         json!({
             "job": job.id,
             "direction": job.direction,
@@ -1318,6 +1391,10 @@ impl Daemon {
             "reason": job.reason,
             "name": meta.as_ref().map(|m| &m.name),
             "dest": meta.as_ref().map(|m| &m.dest),
+            // Where a download is, once it is complete.
+            "file": file,
+            "source": meta.as_ref().filter(|_| job.direction == "upload").map(|m| &m.source),
+            "version": job.version_id.map(|v| v.hex()),
             "size": job.size,
             "confirmedBytes": job.done,
             "bytesPerSecond": speeds.get(&job.id),
@@ -1519,6 +1596,7 @@ impl Daemon {
             "mostWorkers": MAX_WORKERS,
             // Not while a call asks the service about it.
             "pairingCode": self.pairing.try_lock().ok().and_then(|p| Some(p.as_ref()?.code.clone())),
+            "pairingExpiresAt": self.pairing.try_lock().ok().and_then(|p| Some(p.as_ref()?.expires_at)),
             "securityWarning": *self.warning.lock().expect("warning"),
             "reviewed": false,
             "notice": "the protocol has not been externally reviewed; keep another copy of irreplaceable files",
@@ -2514,6 +2592,11 @@ impl Daemon {
             .map_err(Stop::Failed)?;
             return Err(Stop::Interrupted);
         }
+        // Every byte came from storage and fits: that is a check as well.
+        if let Some(v) = job.version_id {
+            let mut j = self.journal.lock().expect("journal");
+            j.checked(v, None).map_err(Stop::Failed)?;
+        }
         // The file is as old as its source. A file system that cannot keep
         // the time still gets the file.
         let _ = fs::File::options()
@@ -2630,6 +2713,14 @@ fn local_name(node: &Node, dest: &Path) -> Result<String, String> {
         Ok(name)
     } else {
         Err(format!("{name:?} is no name for a file here"))
+    }
+}
+
+/// The name of a file as an earlier version: `name (revision 14).ext`.
+fn of_revision(name: &str, revision: u64) -> String {
+    match name.rsplit_once('.') {
+        Some((stem, ext)) if !stem.is_empty() => format!("{stem} (revision {revision}).{ext}"),
+        _ => format!("{name} (revision {revision})"),
     }
 }
 
@@ -2874,6 +2965,10 @@ fn plain_lengths(size: u64, segment: u64) -> Vec<u64> {
         .collect()
 }
 
+/// The refusal of a protected kit without a passphrase; its code on the
+/// local interface is `kitProtected`.
+pub(crate) const KIT_PROTECTED: &str = "the kit is protected; give its passphrase";
+
 /// Opens a saved kit, and tells whether it is protected.
 fn read_kit(path: &Path, passphrase: Option<SecretString>) -> Result<(Kit, bool), String> {
     use drive_archive::kit::KitFile;
@@ -2881,7 +2976,7 @@ fn read_kit(path: &Path, passphrase: Option<SecretString>) -> Result<(Kit, bool)
     match (Kit::parse(&text).map_err(|e| e.message)?, passphrase) {
         (KitFile::Open(k), _) => Ok((k, false)),
         (protected, Some(p)) => Ok((protected.unlock(p).map_err(|e| e.message)?, true)),
-        _ => Err("the kit is protected; give its passphrase".into()),
+        _ => Err(KIT_PROTECTED.into()),
     }
 }
 
@@ -2951,5 +3046,16 @@ mod tests {
         assert_eq!(super::plain_lengths(0, 10), Vec::<u64>::new());
         assert_eq!(super::plain_lengths(10, 10), vec![10]);
         assert_eq!(super::plain_lengths(25, 10), vec![10, 10, 5]);
+    }
+
+    #[test]
+    fn an_earlier_version_has_its_revision_in_the_name() {
+        for (name, want) in [
+            ("a.tar.gz", "a.tar (revision 3).gz"),
+            (".profile", ".profile (revision 3)"),
+            ("notes", "notes (revision 3)"),
+        ] {
+            assert_eq!(super::of_revision(name, 3), want);
+        }
     }
 }

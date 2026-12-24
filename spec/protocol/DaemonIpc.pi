@@ -16,7 +16,8 @@ export anchor DaemonIpc:
             bandwidth limits, pause all, and take ended jobs off the list.
         - Start an upload again whose source changed, as a new job.
         - Download one version, open a private copy of a file with its program,
-            and check every byte of a file without keeping it.
+            and check every byte of a file without keeping it. The outcome of
+            the last check of each version is kept with its time.
         - An upload from a window names its folder by identifier, so that it goes
             to the folder that was on screen, wherever the person is by then. The
             command line names a path.
@@ -39,5 +40,7 @@ export anchor DaemonIpc:
         - Plaintext crosses the socket only to processes of the same user. A
             preview crosses it in memory and is never written to disk for a
             window.
+        - A refusal that a client answers with a question, such as that of a
+            protected recovery kit, carries a code beside its text.
         - The status names a history that was rolled back or that forks as a
             security warning, apart from an unreachable service.

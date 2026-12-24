@@ -218,7 +218,7 @@ impl Views {
                 }
                 let index = self.index.as_ref().expect("built");
                 let c = index.coverage();
-                let hits = index.query(text(req, "query")?, false, 200);
+                let (hits, found) = index.find(text(req, "query")?, false, 200);
                 json!({
                     "entries": hits.iter().filter_map(|h| s.catalog.nodes.get(&h.id).map(|n| {
                         let mut e = entry(n, false);
@@ -226,6 +226,8 @@ impl Views {
                         e["parent"] = json!(n.parent.hex());
                         e
                     })).collect::<Vec<_>>(),
+                    // The list holds the first 200 of them.
+                    "found": found,
                     "coverage": { "indexed": c.indexed, "total": c.total },
                 })
             }

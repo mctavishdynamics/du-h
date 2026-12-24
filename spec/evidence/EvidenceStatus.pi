@@ -38,7 +38,8 @@ export anchor EvidenceStatus:
             setBy:
                 An authorized client read the whole version back from a named
                 replica, authenticated it and matched the whole-file digest that
-                it computed from the source.
+                it computed from the source. A finished download of the version
+                counts as such a check.
             clearedBy:
                 Loss of that replica's copy or a failed re-check. A check fails
                 only when what the storage holds is missing or does not match; a
