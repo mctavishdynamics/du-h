@@ -291,6 +291,10 @@ impl Service {
         })
     }
 
+    pub fn remote(&self) -> &RemoteStore {
+        &self.remote
+    }
+
     /// A fresh account session after the last one expired.
     pub fn reconnect(
         &mut self,
@@ -333,21 +337,30 @@ pub fn pairing_op(
     match op {
         "pair" => {
             let keys = PairingKeys::generate();
+            // A device of an invited person asks for what the role allows.
+            let role = opt_text(req, "role").filter(|r| *r != "owner");
+            let asks = match role {
+                Some(r) => drive_client::sharing::Role::parse(r)?.caps(),
+                None if req["owner"].as_bool() == Some(true) => caps::ALL,
+                None => PAIRABLE & (caps::READ | caps::CONTRIBUTE | caps::DERIVE),
+            };
+            let wanted = opt_text(req, "vaultId");
             let created = c
                 .device_remote(keys.device_id, &keys.signing.seed())
                 .create_pairing(&wire::CreatePairing {
-                    vault_id: None,
+                    vault_id: wanted.map(Into::into),
                     device_id: keys.device_id.hex(),
                     signing_key: hex::encode(keys.signing.public()),
                     unwrap_recipient: keys.unwrap_recipient(),
                     platform: "browser".into(),
-                    capabilities: if req["owner"].as_bool() == Some(true) {
-                        caps::ALL
-                    } else {
-                        PAIRABLE & (caps::READ | caps::CONTRIBUTE | caps::DERIVE)
-                    },
+                    capabilities: asks,
                     code_version: CODE_VERSION,
                 })?;
+            if wanted.is_some_and(|w| w != created.vault_id) {
+                return Err(ArchiveError::invalid(
+                    "the service answered for another vault",
+                ));
+            }
             let (bootstrap, _) = Bootstrap::open(&created.bootstrap)?;
             let request = Id::parse_hex(&created.request_id)?;
             let code = fingerprint(
@@ -716,7 +729,7 @@ pub fn dispatch(
             let (m, _) = svc.views.secret(s, &v)?;
             json!({
                 "name": n.name_text(), "size": m.size, "contentType": m.content_type,
-                "version": v.version_id.hex(),
+                "version": v.version_id.hex(), "fileDigest": m.file_digest.hex(),
                 "segments": m.segments.iter().map(|x| x.plaintext_length).collect::<Vec<_>>(),
             })
         }
@@ -911,10 +924,17 @@ pub fn dispatch(
         // The owner types the code that the new device shows; the core
         // compares it with the code of the request it received.
         "approvePairing" => {
+            let request = Id::parse_hex(text(req, "request")?)?;
+            if svc.remote.get_pairing(request)?.member.is_some() {
+                // The role comes from the invitation, never from the page.
+                let (code, label) = (text(req, "code")?, text(req, "label")?);
+                drive_remote::sharing::approve_member(s, &svc.remote, request, code, label)?;
+                return Ok(Some(json!({ "state": "approved", "person": true })));
+            }
             drive_remote::approve_pairing(
                 s,
                 &svc.remote,
-                Id::parse_hex(text(req, "request")?)?,
+                request,
                 text(req, "code")?,
                 text(req, "label")?,
                 // An owner device only by an explicit choice.

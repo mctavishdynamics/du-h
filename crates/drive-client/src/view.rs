@@ -114,6 +114,11 @@ impl Views {
                     "historyWarning": s.warning().or_else(|| s.unchecked()),
                     "root": s.state.root().hex(),
                     "name": vault_name(s).map(|n| n.name_text()),
+                    // In a shared folder, the person of this device; none for
+                    // the owner.
+                    "person": s.own_person().map(|(name, member, role)| json!({
+                        "name": name, "member": member.hex(), "role": role.word(),
+                    })),
                     "witnesses": h.state.witness_keys.len(),
                     // With one owner device, its loss ends the administration
                     // of the vault: the apps say so until there is another.

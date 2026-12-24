@@ -19,11 +19,13 @@ use crate::config::{Config, Web};
 use crate::problem::{Problem, Result};
 use crate::SharedState;
 
-/// The policy of every page of the client.
+/// The policy of every page of the client. Each shared folder runs in a frame
+/// with keys and a worker of its own, so this origin may frame itself, and
+/// nobody else may.
 const POLICY: &str = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; \
     style-src 'self'; font-src 'self'; img-src 'self' blob:; media-src 'self' blob:; \
     connect-src 'self'; worker-src 'self'; manifest-src 'self'; base-uri 'none'; \
-    form-action 'none'; frame-ancestors 'none'";
+    form-action 'none'; frame-src 'self'; frame-ancestors 'self'";
 
 /// Adds the pages of the browser client below every other route.
 pub fn with_client(router: Router, config: &Config) -> std::result::Result<Router, String> {
