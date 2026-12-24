@@ -20,7 +20,7 @@ head: The latest committed catalog revision.
 ## Rules
 
 - The vault identifier and trust anchor never change. A successor owner signing key extends the chain from the anchor.
-- In v1 a vault has one owner. Its keys follow [KeyRoles](../keys/KeyRoles.md#key-roles).
+- A vault has one owner. Its keys follow [KeyRoles](../keys/KeyRoles.md#key-roles). In the team-sharing phase, a folder that the owner shares is a vault of its own, as [TeamSharing](../sharing/TeamSharing.md#team-sharing) describes.
 - The root node has no name of its own, and readers refuse to change it. The name of the vault is the name of a folder with the system flag inside the hidden system folder: the oldest one, when two devices made one at the same time. It uses the existing operations, so every reader that ever shipped accepts it and leaves it out of a restore.
 - Only a device that manages the vault names it. The name follows the rules of [NodeNames](../names/NodeNames.md#node-names), and every device shows the same one.
 - A vault is never merged with another. Recovered content enters a new vault by import.

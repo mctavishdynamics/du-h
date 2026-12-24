@@ -145,6 +145,7 @@ iframe.folder.away { visibility: hidden; }
 .nav[aria-current="page"] { background: var(--selected); }
 .nav .count { margin-left: auto; font-size: 0.923rem; color: var(--text-2); }
 .tree { flex: 0 1 auto; min-height: 0; overflow: auto; margin: 1px 0 12px; }
+.sidebar .below { display: contents; }
 .tree .nav { padding-left: calc(8px + var(--depth, 0) * 14px); }
 .sidebar .tree .nav { gap: 2px; }
 .sidebar .tree .nav .nav { padding: 0 4px; gap: 8px; }

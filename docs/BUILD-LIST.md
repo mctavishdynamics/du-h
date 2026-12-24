@@ -28,7 +28,7 @@ merged in `build-out`, and a test shows it. `partly` names what is missing. Noth
 | V1 | Scrub sheet with the poster | media | done |
 | V2 | Provisional preview while the original uploads | media | done |
 | V3 | Lower-bandwidth proxy, hardware acceleration when available | media | done; hardware encoding was tried on NVIDIA alone |
-| T1 | Team sharing: read, contribute and manage for named people | sharing | open |
+| T1 | Team sharing: read, contribute and manage for named people | sharing | done |
 | H1 | Account lifecycle: invitation, suspension, closure, data export | hosting | open |
 | H2 | Owner console with an administrator role | hosting | open |
 | H3 | Hosted profiles: customer bucket, mirror with coverage and bytes outstanding, provider only with export | hosting | open |

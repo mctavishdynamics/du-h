@@ -15,6 +15,9 @@ export anchor FileBrowser extends Surface:
             trash at the top, and storage, devices, settings and lock at its
             foot, which an owner opens rarely; a recovery marker sits on a vault
             until its kit is verified.
+        - The folder tree keeps its height while the pointer is on an entry
+            below it, so that a change of the folders moves no entry away under
+            a click.
         - Back and Forward lead through folders, searches and surfaces to the
             row that was selected, with buttons before the path, Alt with an
             arrow key and the side buttons of the mouse. A lock clears the way.

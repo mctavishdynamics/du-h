@@ -87,6 +87,10 @@ function Sidebar(p: { open: boolean; onGo: () => void }) {
       </Show>
     </button>
   );
+  let tree: HTMLDivElement | undefined;
+  /** The folders change on their own. While the pointer is on the entries below
+   *  them, the tree keeps its height, so that no entry moves under a click. */
+  const [held, setHeld] = createSignal<number>();
   return (
     <nav class={`sidebar ${p.open ? "open" : ""}`} aria-label="Vault">
       <Show when={SHARED}><Back /></Show>
@@ -106,39 +110,41 @@ function Sidebar(p: { open: boolean; onGo: () => void }) {
           Only one owner device
         </button>
       </Show>
-      <div class="tree">
+      <div class="tree" ref={tree} style={held() === undefined ? {} : { flex: `0 0 ${held()}px` }}>
         <Tree onGo={p.onGo} />
       </div>
-      <Item view="recent" icon="recent" label="Recent" />
-      <Item
-        view="transfers"
-        icon="transfers"
-        label="Transfers"
-        count={stalled() ? `${stalled()} need you` : active().length ? `${active().length} active` : interrupted().length ? `${interrupted().length} to resume` : ""}
-      />
-      <Item view="trash" icon="trash" label="Trash" />
-      <SharedList onGo={p.onGo} />
-      <div class="foot" />
-      <Show when={(filled() ?? 0) >= 0.8}>
-        <button class="nav stalled" onClick={() => to("storage")}>
-          <Icon name="warn" />
-          {Math.floor(filled()! * 100)}% of the space used
+      <div class="below" onPointerEnter={() => setHeld(tree!.getBoundingClientRect().height)} onPointerLeave={() => setHeld(undefined)}>
+        <Item view="recent" icon="recent" label="Recent" />
+        <Item
+          view="transfers"
+          icon="transfers"
+          label="Transfers"
+          count={stalled() ? `${stalled()} need you` : active().length ? `${active().length} active` : interrupted().length ? `${interrupted().length} to resume` : ""}
+        />
+        <Item view="trash" icon="trash" label="Trash" />
+        <SharedList onGo={p.onGo} />
+        <div class="foot" />
+        <Show when={(filled() ?? 0) >= 0.8}>
+          <button class="nav stalled" onClick={() => to("storage")}>
+            <Icon name="warn" />
+            {Math.floor(filled()! * 100)}% of the space used
+          </button>
+        </Show>
+        <Show when={vault()!.owner}>
+          <Item view="storage" icon="storage" label="Storage and copies" />
+        </Show>
+        <Show when={SHARED}><Item view="people" icon="people" label="People" /></Show>
+        <Item view="devices" icon="devices" label="Devices" count={asks().length ? `${asks().length} waiting` : ""} />
+        <Item view="settings" icon="settings" label="Settings" />
+        <a class="nav" href="/help.html" target="_blank" rel="noopener">
+          <Icon name="help" />
+          Help
+        </a>
+        <button class="nav" onClick={() => (temporary() ? close() : leave(lock))}>
+          <Icon name="lock" />
+          {temporary() ? "Close the vault" : "Lock"}
         </button>
-      </Show>
-      <Show when={vault()!.owner}>
-        <Item view="storage" icon="storage" label="Storage and copies" />
-      </Show>
-      <Show when={SHARED}><Item view="people" icon="people" label="People" /></Show>
-      <Item view="devices" icon="devices" label="Devices" count={asks().length ? `${asks().length} waiting` : ""} />
-      <Item view="settings" icon="settings" label="Settings" />
-      <a class="nav" href="/help.html" target="_blank" rel="noopener">
-        <Icon name="help" />
-        Help
-      </a>
-      <button class="nav" onClick={() => (temporary() ? close() : leave(lock))}>
-        <Icon name="lock" />
-        {temporary() ? "Close the vault" : "Lock"}
-      </button>
+      </div>
     </nav>
   );
 }

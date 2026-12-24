@@ -24,7 +24,7 @@ deferred
 
 ```
 v1: The first release. A private vault of one owner on several personal devices, self-hosted or run by an operator for that owner, with explicit transfers, standalone recovery and the optional headless client.
-teamSharing: A later phase that adds named recipients with read, contribute and manage grants on selected folders.
+teamSharing: A later phase that adds named people with read, contribute and manage grants in shared folders, each a vault of its own.
 managedHosting: A later phase that sells the service as a managed offer, with account lifecycle, customer-controlled backup and access, and exit.
 deferred: Outside every planned phase. It is built only when a measured workload justifies its operational cost.
 ```

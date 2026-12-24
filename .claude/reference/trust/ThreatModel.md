@@ -49,7 +49,7 @@ retains: Everything it decrypted and every key that it held.
 ## Removed Member
 
 ```
-retains: Content and keys it already held. Revocation protects future writes only.
+retains: Content and keys it already held, also what a person downloaded from a shared vault. Revocation protects future writes only.
 cannot: Obtain new grants, publish after the revocation revision, or read versions written under a later access epoch.
 ```
 

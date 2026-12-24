@@ -36,7 +36,7 @@ Off by default. The owner can protect the key block with a passphrase through th
 
 ## Rules
 
-- The kit is generated on the client, exported by a deliberate action of the owner and never sent to the service, synchronised, logged or placed in a transfer journal.
+- The kit is generated on the client, exported by a deliberate action of the owner and never sent to the service, synchronised, logged or placed in a transfer journal. In the team-sharing phase, the kit of a shared vault is the one exception: the main vault of the owner holds it as an encrypted file, and the offline kit is the one of the main vault.
 - The device that created the vault keeps the kit only until it is tested, sealed with the keys of the device. The successful test deletes it.
 - A kit made at vault creation keeps working after device enrolment, renames, uploads, moves, new storage targets, scope key rotation and successor signing keys. Only a recovery key rotation makes a new kit necessary, and only for history written after it.
 - When the storage moved, the owner can make a new file from a saved kit: the same key with the present locations. Devices do not keep the key after the test, so it needs the saved kit. The old file keeps working, a protected kit stays protected, and nothing overwrites a file.

@@ -15,6 +15,12 @@ How a new device joins a vault: it generates its own keys, and an existing owner
 - The new device verifies the grant against the trust anchor that entered its fingerprint, unwraps its keys and starts work.
 - When a revocation began a new access epoch after the approval, the new device takes the envelope that the rotation made for its grant, as [Revocation.rotation](./Revocation.md#rotation) states. The envelope of the approval is then not enough.
 
+## Shared Vaults
+
+- In the team-sharing phase, a device of an invited person joins a shared vault with the same steps. It signs in to the account of the person, and its request names the vault.
+- The owner device shows the request with the name and the role that the owner gave in the invitation. It gives exactly the capabilities of that role, and refuses a request whose member or role does not match the sealed invitation.
+- The request of a device of the owner names no person.
+
 ## Limits
 
 ```

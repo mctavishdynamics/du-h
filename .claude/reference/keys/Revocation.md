@@ -7,6 +7,7 @@ How the owner removes a device or a worker, what stops at once, what stays usabl
 ## Revoking
 
 - One catalog revision revokes every current grant of the device.
+- In the team-sharing phase, the removal of a person is one revision that revokes every grant whose signed label names that person.
 - A device that holds no current grant cannot be revoked, and a device never revokes itself.
 
 ## Stops At Once

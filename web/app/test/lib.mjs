@@ -89,14 +89,7 @@ const uncovered = (p) => p.waitForFunction(() => !document.querySelector(".dialo
 export const go = async (p, name) => {
   await uncovered(p);
   const h = await p.waitForSelector(`::-p-xpath(//nav[@aria-label="Vault"]//button[starts-with(@aria-label, ${JSON.stringify(name)}) or normalize-space()=${JSON.stringify(name)}])`, { visible: true });
-  // A folder that goes leaves the tree above a moment later, and the button
-  // moves up under the click. A person then clicks again.
-  const top = () => h.evaluate((e) => (e.isConnected ? e.getBoundingClientRect().y : null));
-  const before = await top();
   await h.click();
-  await sleep(50);
-  const missed = (await top()) !== before && !(await h.evaluate((e) => e.getAttribute("aria-current") === "page"));
-  if (missed) await h.click().catch(() => {});
 };
 export const see = (p, text) => p.waitForFunction((t) => document.body.innerText.includes(t), {}, text);
 export const gone = (p, text) => p.waitForFunction((t) => !document.body.innerText.includes(t), {}, text);

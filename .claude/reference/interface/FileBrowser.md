@@ -15,6 +15,7 @@ An unlocked vault is open.
 ## Layout
 
 - A sidebar with vaults, the folder tree, recent files, transfers and trash at the top, and storage, devices, settings and lock at its foot, which an owner opens rarely; a recovery marker sits on a vault until its kit is verified.
+- The folder tree keeps its height while the pointer is on an entry below it, so that a change of the folders moves no entry away under a click.
 - Back and Forward lead through folders, searches and surfaces to the row that was selected, with buttons before the path, Alt with an arrow key and the side buttons of the mouse. A lock clears the way.
 - The path always shows the vault and the open folder; what is between them folds into a menu when it is long.
 - A top bar with breadcrumbs, then upload, new folder and search. The view toggle, used less often, sits at its right end as a quieter icon button with a label for assistive technology and a tooltip.

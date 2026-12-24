@@ -63,6 +63,7 @@ The service asks the identity provider for its signing keys again every ten minu
 - Every network path uses TLS, except one on the loopback interface.
 - Every operation checks vault, scope, action, device, version and object as [CapabilityMatrix](./CapabilityMatrix.md#capability-matrix) allows; anything else is denied.
 - A vault belongs to the account that created it, so a request for a vault of another account answers not found.
+- In the team-sharing phase, the members of a shared vault of [TeamSharing](../sharing/TeamSharing.md#team-sharing) are the one exception. An invitation of the owner allows an account there and nowhere else.
 - A request that acts for a device names the device. The service verifies its signature with the signing keys of the grants that the device holds over the vault scope at the latest accepted revision and the current time, with the capabilities that the operation needs. A device that holds no such grant is refused with grantDenied, except the new device of a pairing request, which signs with the key that the request names, and a revoked device, which may read the history up to its own revocation as [Revocation](../keys/Revocation.md#revocation) states.
 - Each request that a device signs records the time the service last saw that device, for the device list.
 - The desktop uses encrypted connections only for the service and the identity provider, except to an address of the same computer. Its sign-out also ends the refresh token at the provider, and says so when the provider did not confirm.
