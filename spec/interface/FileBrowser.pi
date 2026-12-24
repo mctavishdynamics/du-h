@@ -51,15 +51,32 @@ export anchor FileBrowser extends Surface:
             folder.
         - Dragging items onto a folder moves them as @{CatalogMutation}
             describes; a move to another scope or storage placement asks for
-            confirmation.
+            confirmation. A folder in the list, in the tree and in the path
+            takes them. Only a folder that can take them is marked, and a folded
+            one in the tree unfolds when the pointer rests on it.
+        - A move through the dialog names its folder first: a click or an arrow
+            key chooses, and one button that names the folder moves. The folder
+            that already holds the items cannot be chosen for them.
+        - Enter or a double click opens a folder. On the desktop it opens a file
+            as a read-only copy in the program that the system has for it; in a
+            browser it shows the preview. Space shows the preview in both.
+            Nothing that is changed in the copy comes back to the vault.
+        - The order can be chosen in the grid as in the list, and is kept.
+        - Letters typed in the list go to the next name that starts with them.
         - Name collisions open the @{CollisionDialog}.
         - Rename edits the name in place; invalid names explain the rule.
         - Downloads ask for a destination and a collision policy and show the
             space needed.
         - Items with siblings of the same collision key show the similar names
             marker; conflict siblings show a conflict marker.
-        - The layout adapts down to a single column; the preview becomes an
-            overlay on narrow windows.
+        - The layout adapts down to a single column. Below 900 pixels the
+            preview is an overlay on the list. Below 760 pixels the sidebar opens
+            from a button, and the new folder is in the menu of the upload. The
+            list then leaves out the modified time first and the size next, so
+            that a name always has at least 160 pixels.
+        - A file that is on its way into the open folder shows there below the
+            folders, with its state and the reason when it stopped, and without
+            evidence.
     states:
         loading: Skeleton rows or tiles.
         empty: This folder is empty, with upload and new folder actions.

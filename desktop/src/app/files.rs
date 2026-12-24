@@ -1,6 +1,7 @@
 //! The file list, its toolbar and the preview beside it.
 
 use super::*;
+use super::browse::Act;
 
 pub(super) const TILE: (f32, f32) = (176., 196.);
 
@@ -41,6 +42,32 @@ fn picture(v: Value) -> Option<Arc<Image>> {
     Some(Arc::new(Image::from_bytes(format, bytes)))
 }
 
+pub(super) fn by_words(by: By) -> &'static str {
+    match by { By::Name => "Name", By::Size => "Size", By::Time => "Modified" }
+}
+
+/// How many names match; the list holds only the first of very many.
+fn matches(shown: usize, all: Option<u64>) -> String {
+    match all {
+        Some(all) if all > shown as u64 => format!("The first {shown} of {all} matches"),
+        _ if shown == 1 => "1 match".into(),
+        _ => format!("{shown} matches"),
+    }
+}
+
+/// How far a file is that comes into the folder.
+fn coming_words(j: &Value) -> String {
+    let (size, done) = (j["size"].as_u64().unwrap_or(0), j["confirmedBytes"].as_u64().unwrap_or(0));
+    match text(j, "state") {
+        "failed" => "Upload failed".into(),
+        "blocked" => "Upload needs you".into(),
+        "paused" => "Upload paused".into(),
+        "waitingForNetwork" => "Waiting for network".into(),
+        "transferring" if size > 0 => format!("Uploading, {} %", done * 100 / size),
+        _ => "Uploading".into(),
+    }
+}
+
 impl Drive {
     /// Back and Forward, at the start of every surface.
     pub(super) fn ways(&self, t: Theme, cx: &mut Context<Self>) -> El {
@@ -48,7 +75,12 @@ impl Drive {
             ui::frame(t, id, label.into(), Kind::Quiet, self.trail.leads(back), cx.listener(move |this, _, w, cx| this.travel(back, w, cx)))
                 .px(px(5.)).child(icon(icon_name, t.text_2))
         };
-        div().flex_none().flex().child(way("back-way", "left", "Back", true, cx)).child(way("forward-way", "right", "Forward", false, cx)).into_any_element()
+        div().flex_none().flex()
+            .when(self.slim(), |d| d.child(icon_button(t, "menu-way", "menu", "The vault and its pages", cx.listener(|this, _, _, cx| {
+                this.drawer = !this.drawer;
+                cx.notify();
+            }))))
+            .child(way("back-way", "left", "Back", true, cx)).child(way("forward-way", "right", "Forward", false, cx)).into_any_element()
     }
 
     /// Files may be added to the folder that is on screen, and only there.
@@ -73,14 +105,14 @@ impl Drive {
         }
     }
 
-    fn sort_by(&mut self, by: By, cx: &mut Context<Self>) {
+    pub(super) fn sort_by(&mut self, by: By, cx: &mut Context<Self>) {
         self.list.sort_by(by);
         self.want_all(cx);
         cx.notify();
     }
 
     pub(super) fn want_facts(&mut self, mut rows: Vec<Value>, cx: &mut Context<Self>) {
-        rows.retain(|e| !is_folder(e) && !self.list.asked.contains(&key(e)));
+        rows.retain(|e| !is_folder(e) && !is_job(e) && !self.list.asked.contains(&key(e)));
         if rows.is_empty() {
             return;
         }
@@ -169,6 +201,9 @@ impl Drive {
             .map(|t| t.iter().filter(|x| text(x, "role") != "primary").collect())
             .unwrap_or_default();
         let picture = self.picture_of(e, "thumbnail").is_some();
+        // What this window asked for is newer than what the list was read with.
+        let check = self.checked.get(text(e, "version")).unwrap_or(&e["checked"]);
+        let read = ui::when(check["at"].as_i64().unwrap_or(0));
         vec![
             flag("Stored", Mark::Filled, "The service holds every part of the file and confirmed the length and checksum of each.".into()),
             flag("Catalog committed", Mark::Filled, format!("The signed history of the vault lists this version, at revision {revision}; this computer checked it.")),
@@ -184,7 +219,11 @@ impl Drive {
                 (None, None) => flag("Independently recoverable", Mark::Pending,
                     "The last check does not cover this version yet.".into()),
             },
-            flag("Verified", Mark::Hollow, "Not read back in full on this computer.".into()),
+            match check["ok"].as_bool() {
+                Some(true) => flag("Verified", Mark::Filled, format!("This computer read every byte back {read} and found it as it was stored.")),
+                Some(false) => flag("Verified", Mark::Failed, format!("This computer read the file back {read}: {}.", check["problem"].as_str().unwrap_or("it is damaged").trim_end_matches('.'))),
+                None => flag("Verified", Mark::Hollow, "Not read back in full on this computer.".into()),
+            },
             match copy {
                 Some((a, c)) => flag("Backed up", Mark::Filled, format!(
                     "This computer checked the copy at {} up to revision {}.", text(a, "source"), c["covered"])),
@@ -200,49 +239,64 @@ impl Drive {
         ]
     }
 
+    /// Enter and the double click: into a folder, or a read-only copy of a
+    /// file.
     pub(super) fn open(&mut self, e: &Value, window: &mut Window, cx: &mut Context<Self>) {
-        if e["saving"] == true && is_folder(e) {
+        if e["saving"] == true {
             return;
         }
         if is_folder(e) {
             self.open_folder(text(e, "id"), window, cx);
+        } else if is_job(e) {
+            self.go(View::Transfers, cx);
         } else {
-            self.list.selected = HashSet::from([text(e, "id").to_string()]);
-            self.panel = true;
-            cx.notify();
+            self.open_copy(e, cx);
         }
     }
 
+    pub(super) fn preview(&mut self, e: &Value, cx: &mut Context<Self>) {
+        self.list.selected = HashSet::from([text(e, "id").to_string()]);
+        self.panel = true;
+        cx.notify();
+    }
+
     pub(super) fn download(&mut self, cx: &mut Context<Self>) {
-        let files: Vec<String> = self.list.picked().iter().map(|e| self.list.path_of(e)).collect();
-        if files.is_empty() {
+        let what = self.list.picked().iter().map(|e| json!({"path": self.list.path_of(e)})).collect();
+        self.download_these(what, cx);
+    }
+
+    /// Reads the present version of a file back in full.
+    pub(super) fn verify(&mut self, e: &Value, cx: &mut Context<Self>) {
+        let (id, name) = (text(e, "id").to_string(), text(e, "name").to_string());
+        let job = format!("verify-{id}");
+        if !self.running.insert(job.clone()) {
             return;
         }
-        let chosen = cx.prompt_for_paths(PathPromptOptions {
-            files: false,
-            directories: true,
-            multiple: false,
-            prompt: Some("Download here".into()),
-        });
-        cx.spawn(async move |this, cx| {
-            let r = chosen.await;
-            this.update(cx, |this, cx| match r {
-                Ok(Ok(Some(dir))) => {
-                    for f in files {
-                        this.ask(json!({"op": "download", "path": f, "dest": dir[0]}), cx, |this, r, cx| {
-                            if let Err(e) = r {
-                                this.fail(&e, cx);
-                            }
-                        });
+        self.ask(json!({"op": "verify", "id": id}), cx, move |this, r, cx| {
+            this.running.remove(&job);
+            match r {
+                Ok(v) => {
+                    let at = v["at"].as_i64().unwrap_or_else(|| chrono::Local::now().timestamp());
+                    let ok = v["verified"] == true;
+                    this.checked.insert(text(&v, "version").into(), json!({"at": at, "ok": ok, "problem": v["problem"]}));
+                    if ok {
+                        this.say(format!("{name} was read back and is intact."), cx);
+                    } else {
+                        this.fail(&format!("{name} is damaged in the storage: {}", v["problem"].as_str().unwrap_or("it does not fit its digest")), cx);
                     }
-                    this.say("Downloading. A file that exists there is never replaced.", cx);
                 }
-                Ok(Err(e)) => this.fail(&format!("the file dialog did not open: {e}"), cx),
-                _ => {}
-            })
-            .ok();
-        })
-        .detach();
+                Err(e) => this.fail(&e, cx),
+            }
+        });
+        cx.notify();
+    }
+
+    pub(super) fn copy_paths(&mut self, cx: &mut Context<Self>) {
+        let paths: Vec<String> = self.list.picked().iter().map(|e| self.list.path_of(e)).collect();
+        if !paths.is_empty() {
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string(paths.join("\n")));
+            self.say(if paths.len() == 1 { "The path is copied.".into() } else { format!("{} paths are copied.", paths.len()) }, cx);
+        }
     }
 
     pub(super) fn list_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -251,8 +305,8 @@ impl Drive {
             return;
         }
         let m = e.keystroke.modifiers;
-        let across = self.across(window);
-        if let Some(to) = self.list.step(&e.keystroke.key, across, self.grid) {
+        let across = self.across();
+        if !m.alt && !m.control && let Some(to) = self.list.step(&e.keystroke.key, across, self.grid) {
             if !self.list.rows.is_empty() {
                 self.list.select(to, m.shift, false);
                 self.scroll.scroll_to_item(self.list.cursor / across, ScrollStrategy::Nearest);
@@ -260,39 +314,46 @@ impl Drive {
             cx.stop_propagation();
             return cx.notify();
         }
+        let now = Instant::now();
+        let letter = e.keystroke.key_char.as_deref().filter(|c| !m.control && !m.alt && !m.platform && c.chars().all(|c| !c.is_control()));
+        // A space belongs to a name that is being typed.
+        if let Some(c) = letter && (c != " " || self.list.is_typing(now)) && !c.is_empty() {
+            if self.list.type_ahead(c, now) {
+                self.scroll.scroll_to_item(self.list.cursor / across, ScrollStrategy::Nearest);
+            }
+            cx.stop_propagation();
+            return cx.notify();
+        }
         let at = self.list.rows.get(self.list.cursor).cloned();
-        match e.keystroke.key.as_str() {
-            "enter" => {
+        match keys::in_list(&e.keystroke) {
+            Some(InList::Open) => {
                 if let Some(e) = at {
                     self.open(&e, window, cx);
                 }
             }
-            "space" => {
+            Some(InList::Preview) => {
                 self.list.select(self.list.cursor, false, false);
                 self.panel = !self.panel;
             }
-            "f2" if self.can_write() && self.list.selected.len() == 1 => {
-                if let Some(e) = self.list.picked().first() {
-                    let modal = Modal::Rename { id: text(e, "id").into(), name: text(e, "name").into() };
-                    self.ask_name(modal, cx);
-                }
-            }
-            "menu" | "f10" if e.keystroke.key == "menu" || m.shift => {
+            Some(InList::Rename) if self.can_write() && self.list.selected.len() == 1 => self.act(Act::Rename, window, cx),
+            Some(InList::Menu) => {
                 if self.list.selected.is_empty() {
                     self.list.select(self.list.cursor, false, false);
                 }
-                self.open_actions(gpui::point(px(300.), px(110.)), window, cx);
+                let left = self.width - self.page_width();
+                self.open_actions(gpui::point(px(left + 60.), px(110.)), window, cx);
             }
-            "delete" if self.can_write() => self.trash_picked(cx),
-            "backspace" => {
+            Some(InList::Trash) if self.can_write() => self.trash_picked(cx),
+            Some(InList::Up) => {
                 let path = self.list.listing["path"].as_array().cloned().unwrap_or_default();
                 if !path.is_empty() {
                     let up = path.len().checked_sub(2).map_or(text(&self.vault, "root").to_string(), |i| text(&path[i], "id").to_string());
                     self.open_folder(&up, window, cx);
                 }
             }
-            "z" if m.control => self.undo_last(cx),
-            "a" if m.control => self.list.select_all(),
+            Some(InList::Undo) => self.undo_last(cx),
+            Some(InList::All) => self.list.select_all(),
+            Some(InList::CopyPath) => self.copy_paths(cx),
             _ => return,
         }
         cx.stop_propagation();
@@ -328,8 +389,9 @@ impl Drive {
                     .child(div().flex_none().text_color(t.text_2).child("/"));
             }
             let words = div().min_w(px(0.)).truncate().child(name.clone());
+            let into = id.clone();
             path = path.child(
-                ui::frame(t, ("crumb", i), name.into(), Kind::Quiet, true, cx.listener(move |this, _, w, cx| this.open_folder(&id, w, cx)))
+                self.takes(ui::frame(t, ("crumb", i), name.into(), Kind::Quiet, true, cx.listener(move |this, _, w, cx| this.open_folder(&id, w, cx))), &into, t, cx)
                     .px(px(5.))
                     .min_w(px(30.))
                     .flex_shrink(if i == last { 1. } else { 8. })
@@ -348,8 +410,10 @@ impl Drive {
                 d.child(button(t, "actions", label, Kind::Plain, true, cx.listener(|this, c: &gpui::ClickEvent, w, cx| this.open_actions(c.position() + gpui::point(px(-60.), px(20.)), w, cx))).aria_label(spoken))
             })
             .child(ui::unless(button(t, "upload", "Upload", Kind::Primary, write, cx.listener(|this, c: &gpui::ClickEvent, w, cx| this.open_upload(c.position() + gpui::point(px(-60.), px(20.)), w, cx))), write, self.cannot_add()))
-            .child(ui::unless(button(t, "new-folder", "New folder", Kind::Plain, write, cx.listener(|this, _, _, cx| this.ask_name(Modal::NewFolder, cx))), write, self.cannot_add()))
-            .child(div().w(px(190.)).child(self.fields.search.clone()))
+            // In a narrow window it is in the menu of Upload.
+            .when(self.page_width() >= 760., |d| d.child(ui::unless(button(t, "new-folder", "New folder", Kind::Plain, write, cx.listener(|this, _, _, cx| this.ask_name(Modal::NewFolder, cx))), write, self.cannot_add())))
+            .child(div().flex_none().w(px(if self.page_width() >= 760. { 190. } else { 130. })).child(self.fields.search.clone()))
+            .child(icon_button(t, "sort", "sort", self.sort_words(), cx.listener(|this, c: &gpui::ClickEvent, w, cx| this.open_sort(c.position() + gpui::point(px(-60.), px(20.)), w, cx))))
             .child(icon_button(t, "view", if self.grid { "list" } else { "grid" }, if self.grid { "Show as list" } else { "Show as grid" }, cx.listener(|this, _, _, cx| this.switch_grid(cx))))
             .into_any_element()
     }
@@ -377,7 +441,7 @@ impl Drive {
                 empty(t, "This folder is empty", "Drop files here, or use Upload. They are encrypted on this computer before they are sent.")
             }.into_any_element()
         } else {
-            let across = self.across(window);
+            let across = self.across();
             let grid = self.grid;
             uniform_list(if grid { "tiles" } else { "rows" }, n.div_ceil(across), cx.processor(move |this, range: Range<usize>, window, cx| {
                 let n = this.list.rows.len();
@@ -394,6 +458,7 @@ impl Drive {
             .flex_1()
             .into_any_element()
         };
+        let (sized, dated) = self.columns_shown();
         let head = |s: &str| div().text_color(t.text_2).text_size(px(12.)).child(s.to_string());
         div()
             .id("files")
@@ -412,7 +477,7 @@ impl Drive {
                 let coverage = self.list.found.as_ref().map(|f| &f["coverage"]);
                 let failed = !self.search_failed.is_empty();
                 let words = if failed { format!("The search failed: {}", self.search_failed) } else {
-                    format!("{} on this device. Clear the search to add files.", if n == 1 { "1 match".into() } else { format!("{n} matches") })
+                    format!("{} on this device. Clear the search to add files.", matches(n, self.list.found.as_ref().and_then(|f| f["found"].as_u64())))
                 };
                 d.child(bar(t).child(div().id("matches").role(Role::Status).aria_label(words.clone()).flex_1().min_w(px(0.)).truncate().text_color(if failed { t.failure } else { t.text_2 }).child(words))
                     .when(coverage.is_some_and(|c| c["indexed"] != c["total"]), |d| d.child("Some items are not indexed yet"))
@@ -423,15 +488,24 @@ impl Drive {
                 columns().h(px(28.)).border_b_1().border_color(t.border)
                     .child(div().flex_1().flex().child(self.sorter(t, "by-name", "Name", By::Name, cx)))
                     .child(div().w(px(84.)).child(head("Evidence")))
-                    .child(div().w(px(84.)).flex().justify_end().child(self.sorter(t, "by-size", "Size", By::Size, cx)))
-                    .child(div().w(px(150.)).flex().justify_end().child(self.sorter(t, "by-time", "Modified", By::Time, cx)))))
+                    .when(sized, |d| d.child(div().w(px(84.)).flex().justify_end().child(self.sorter(t, "by-size", "Size", By::Size, cx))))
+                    .when(dated, |d| d.child(div().w(px(150.)).flex().justify_end().child(self.sorter(t, "by-time", "Modified", By::Time, cx))))))
             .child(div().flex_1().min_h(px(0.)).flex().flex_col().when(self.searching, |d| d.opacity(0.6)).child(body))
             .into_any_element()
+    }
+
+    /// Whether the size and the time have room beside the name, which goes
+    /// first.
+    fn columns_shown(&self) -> (bool, bool) {
+        (self.list_width() >= 480., self.list_width() >= 620.)
     }
 
     /// What a screen reader says of an item: its worst state first.
     pub(super) fn spoken(&self, e: &Value, flags: &[Flag]) -> String {
         let name = text(e, "name");
+        if is_job(e) {
+            return format!("{name}, {}, not in the vault yet", coming_words(&e["job"]));
+        }
         if is_folder(e) {
             return format!("Folder {name}{}", if e["saving"] == true { ", saving" } else { "" });
         }
@@ -444,6 +518,10 @@ impl Drive {
 
     pub(super) fn row(&self, t: Theme, i: usize, focused: bool, cx: &mut Context<Self>) -> El {
         let e = &self.list.rows[i];
+        if is_job(e) {
+            return self.coming(t, i, focused, cx);
+        }
+        let (sized, dated) = self.columns_shown();
         let f = self.list.facts.get(&key(e));
         let name = text(e, "name").to_string();
         let folder = is_folder(e);
@@ -471,9 +549,21 @@ impl Drive {
                     })
                     .when(e["similar"] == true, |d| d.child(div().px(px(5.)).rounded(px(4.)).border_1().border_color(t.pending).text_color(t.pending).text_size(px(11.)).child("similar names"))),
             )
-            .child(div().w(px(84.)).child(ui::strip(t, &flags, false)))
-            .child(div().w(px(84.)).flex().justify_end().text_color(t.text_2).child(bytes))
-            .child(div().w(px(150.)).flex().justify_end().text_color(t.text_2).child(at))
+            .child(div().w(px(84.)).flex_none().child(ui::strip(t, &flags, false)))
+            .when(sized, |d| d.child(div().w(px(84.)).flex_none().flex().justify_end().text_color(t.text_2).child(bytes)))
+            .when(dated, |d| d.child(div().w(px(150.)).flex_none().flex().justify_end().text_color(t.text_2).child(at)))
+            .into_any_element()
+    }
+
+    /// The row of a file on its way into this folder.
+    fn coming(&self, t: Theme, i: usize, focused: bool, cx: &mut Context<Self>) -> El {
+        let e = &self.list.rows[i];
+        let color = if text(&e["job"], "state") == "failed" { t.failure } else { t.text_2 };
+        self.item(t, i, focused, self.spoken(e, &[]), cx)
+            .flex().items_center().gap(px(8.)).px(px(16.)).flex_none().h(px(32.)).w_full()
+            .child(div().size(px(22.)).flex_none().flex().items_center().justify_center().child(icon("upload", t.text_2)))
+            .child(div().min_w(px(0.)).truncate().text_color(t.text_2).child(text(e, "name").to_string()))
+            .child(div().flex_none().text_size(px(12.)).text_color(color).child(coming_words(&e["job"])))
             .into_any_element()
     }
 
@@ -517,13 +607,17 @@ impl Drive {
                 let f = self.list.facts.get(&key(&e)).cloned().unwrap_or(Value::Null);
                 let path = self.list.path_of(&e);
                 let whole = path.clone();
-                let entry = e.clone();
+                let (entry, opened, read) = (e.clone(), e.clone(), e.clone());
+                let reading = self.runs(&format!("verify-{}", text(&e, "id")));
+                let write = self.can_write() && e["saving"] != true;
+                let act = |id: &'static str, label: &'static str, act: Act, cx: &mut Context<Self>| button(t, id, label, Kind::Quiet, true, cx.listener(move |this, _, w, cx| this.act(act.clone(), w, cx)));
                 body = body
                     .child(div().h(px(200.)).flex_none().rounded(px(6.)).bg(t.sunken).flex().items_center().justify_center().overflow_hidden().child(match picture {
                         Some(p) => img(p).size_full().object_fit(gpui::ObjectFit::Contain).into_any_element(),
                         None => div().p(px(16.)).text_color(t.text_2).child(if e["media"].is_null() { "This kind of file has no preview." } else { "Preview pending. The file itself is complete." }).into_any_element(),
                     }))
                     .child(row()
+                        .child(ui::unless(button(t, "side-open", "Open a read-only copy", if video { Kind::Plain } else { Kind::Primary }, self.online, cx.listener(move |this, _, _, cx| this.open_copy(&opened, cx))), self.online, AWAY))
                         .when(video, |d| d.child(ui::unless(button(t, "play", "Play", Kind::Plain, self.online, cx.listener(move |this, _, _, cx| {
                             this.play(&path, false, cx);
                         })), self.online, AWAY)))
@@ -537,7 +631,12 @@ impl Drive {
                         ("Modified", f["mtimeMs"].as_i64().map(|m| ui::when(m / 1000)).unwrap_or_default()),
                         ("Revision", e["revision"].to_string()),
                     ]))
-                    .child(heading("Evidence", 13.))
+                    .when(write, |d| d.child(row().gap(px(2.)).ml(px(-8.))
+                        .child(act("side-rename", "Rename", Act::Rename, cx))
+                        .child(act("side-move", "Move", Act::Move, cx))
+                        .child(act("side-trash", "Move to trash", Act::Trash, cx))))
+                    .child(row().child(div().flex_1().child(heading("Evidence", 13.)))
+                        .child(ui::unless(button(t, "verify", if reading { "Reading it back…" } else { "Verify now" }, Kind::Plain, self.online && !reading, cx.listener(move |this, _, _, cx| this.verify(&read, cx))), self.online, AWAY)))
                     .children(flags.iter().enumerate().map(|(i, f)| {
                         div().flex().gap(px(8.))
                             .child(div().pt(px(3.)).child(ui::glyph(t, i, f.mark, true, 13.)))
@@ -547,7 +646,9 @@ impl Drive {
                     }));
             }
         }
-        div().id("panel").role(Role::Complementary).aria_label("Preview").w(px(340.)).flex_none().h_full().flex().flex_col().bg(t.surface).border_l_1().border_color(t.border)
+        div().id("panel").role(Role::Complementary).aria_label("Preview").w(px(340_f32.min(self.page_width())))
+            // Over the list where there is no room beside it.
+            .when(self.over(), |d| d.absolute().top_0().right_0().occlude().shadow_lg()).flex_none().h_full().flex().flex_col().bg(t.surface).border_l_1().border_color(t.border)
             .child(bar(t).child(div().flex_1().truncate().font_weight(FontWeight::SEMIBOLD).child(title))
                 .when_some(marks, |d, m| d.child(ui::strip(t, &m, true)))
                 .child(icon_button(t, "close-panel", "close", "Close the preview", cx.listener(|this, _, _, cx| { this.panel = false; cx.notify() }))))
@@ -556,12 +657,11 @@ impl Drive {
     }
 
     /// How many items stand beside each other.
-    pub(super) fn across(&self, window: &Window) -> usize {
+    pub(super) fn across(&self) -> usize {
         if !self.grid {
             return 1;
         }
-        let side = if self.panel { 340. } else { 0. };
-        let room = f32::from(window.viewport_size().width) - 240. - side - 16.;
+        let room = self.list_width() - 16.;
         ((room / TILE.0) as usize).max(1)
     }
 
@@ -570,8 +670,10 @@ impl Drive {
         let e = &self.list.rows[i];
         let on = self.list.selected.contains(text(e, "id"));
         let entry = e.clone();
-        div()
-            .id(("row", i))
+        let base = map::spot(div().id(("row", i)), ("row", i), spoken.clone());
+        let base = self.carries(base, e);
+        let base = if is_folder(e) { self.takes(base, text(e, "id"), t, cx) } else { base };
+        base
             .role(Role::ListBoxOption)
             .aria_label(spoken)
             .aria_selected(on)
@@ -606,8 +708,8 @@ impl Drive {
 
     pub(super) fn tile(&self, t: Theme, i: usize, focused: bool, window: &Window, cx: &mut Context<Self>) -> El {
         let e = &self.list.rows[i];
-        let folder = is_folder(e);
-        let flags = if folder { Vec::new() } else { self.evidence(e) };
+        let (folder, coming) = (is_folder(e), is_job(e));
+        let flags = if folder || coming { Vec::new() } else { self.evidence(e) };
         let picture = self.picture_of(e, "thumbnail");
         let style = window.text_style();
         let name = shorten(text(e, "name"), TILE.0 - 24., |s| {
@@ -619,18 +721,29 @@ impl Drive {
             .w(px(TILE.0 - 8.)).h(px(TILE.1 - 8.)).p(px(7.)).rounded(px(6.)).flex().flex_col().gap(px(6.))
             .child(div().h(px(124.)).flex_none().rounded(px(4.)).bg(t.sunken).flex().items_center().justify_center().overflow_hidden().child(match picture {
                 Some(p) => img(p).size_full().object_fit(gpui::ObjectFit::Contain).into_any_element(),
-                None => gpui::svg().path(if folder { "folder" } else { "file" }).size(px(34.)).text_color(t.text_2).into_any_element(),
+                None => gpui::svg().path(if folder { "folder" } else if coming { "upload" } else { "file" }).size(px(34.)).text_color(t.text_2).into_any_element(),
             }))
             .child(div().w_full().whitespace_nowrap().overflow_hidden().child(name))
-            .child(div().h(px(12.)).when(!folder, |d| d.child(ui::strip(t, &flags, false))))
+            .when(coming, |d| d.child(div().h(px(12.)).text_size(px(12.)).line_height(px(12.)).text_color(t.text_2).truncate().child(coming_words(&e["job"]))))
+            .when(!coming, |d| d.child(div().h(px(12.)).when(!folder, |d| d.child(ui::strip(t, &flags, false)))))
             .into_any_element()
+    }
+
+    /// How the files are sorted, for the button that changes it.
+    fn sort_words(&self) -> String {
+        let (by, down) = self.list.sort;
+        format!("Sorted by {}, {}", by_words(by).to_lowercase(), match (by, down) {
+            (By::Name, false) => "from A to Z", (By::Name, true) => "from Z to A",
+            (By::Size, false) => "small ones first", (By::Size, true) => "large ones first",
+            (By::Time, false) => "old ones first", (By::Time, true) => "new ones first",
+        })
     }
 
     /// A heading that sorts by its column.
     pub(super) fn sorter(&self, t: Theme, id: &'static str, label: &'static str, by: By, cx: &mut Context<Self>) -> El {
         let (now, down) = self.list.sort;
         let arrow = if now != by || self.list.found.is_some() { "" } else if down { " ↓" } else { " ↑" };
-        div().id(id).role(Role::Button).aria_label(format!("Sort by {label}")).cursor_pointer().text_color(t.text_2).text_size(px(12.))
+        map::spot(div().id(id), id, format!("Sort by {label}")).role(Role::Button).aria_label(format!("Sort by {label}")).cursor_pointer().text_color(t.text_2).text_size(px(12.))
             .hover(move |s| s.text_color(t.text))
             .on_click(cx.listener(move |this, _, _, cx| this.sort_by(by, cx)))
             .child(format!("{label}{arrow}"))
@@ -642,6 +755,13 @@ impl Drive {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_short_list_says_that_there_are_more() {
+        assert_eq!(matches(200, Some(1340)), "The first 200 of 1340 matches");
+        assert_eq!(matches(3, Some(3)), "3 matches");
+        assert_eq!(matches(1, None), "1 match");
+    }
 
     #[test]
     fn a_long_name_keeps_its_end() {

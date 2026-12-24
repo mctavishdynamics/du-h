@@ -53,6 +53,16 @@ export anchor DesktopApp:
             one.
         - Lock empties the window at once: names, text in fields, messages and
             pictures with their decoded form. A lock that failed is said.
+        - While the history of the vault needs a decision of the owner, the window
+            shows that decision and nothing of the vault. It names both ends with
+            their revisions, devices, times and names, and the owner types the
+            words that confirm it. A device that owns nothing shows the numbers
+            to give to an owner device.
+        - The daemon that the window starts belongs to the session and not to the
+            window: whatever ends the window leaves it running.
+        - One window runs for a user. A second start brings it to the front. It
+            keeps its size, its view and its order for the next start, and none of
+            the names in it.
         - A daemon that is silent for up to five seconds, as during an update,
             takes nothing away. After a longer silence or a lock the window
             returns to the folder that was open.

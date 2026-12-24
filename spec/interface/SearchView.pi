@@ -8,6 +8,7 @@ export anchor SearchView extends Surface:
     entry: The search field has a query.
     shows:
         - Matches with their folder path, and the index coverage of the scope.
+            When there are more matches than it shows, it says how many.
     behaviour:
         - Results update as the user types, and older results stay visible,
             dimmed, until newer ones arrive.

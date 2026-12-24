@@ -21,7 +21,8 @@ actions!(
     text_input,
     [
         Backspace, Delete, Left, Right, SelectLeft, SelectRight, SelectAll, Home, End, Paste, Cut,
-        Copy, Submit, Undo, Redo,
+        Copy, Submit, Undo, Redo, WordLeft, WordRight, SelectWordLeft, SelectWordRight, SelectHome, SelectEnd,
+        DeleteWordLeft, DeleteWordRight,
     ]
 );
 
@@ -44,6 +45,17 @@ pub fn bind(cx: &mut App) {
         KeyBinding::new("ctrl-z", Undo, c),
         KeyBinding::new("ctrl-shift-z", Redo, c),
         KeyBinding::new("ctrl-y", Redo, c),
+        KeyBinding::new("ctrl-left", WordLeft, c),
+        KeyBinding::new("ctrl-right", WordRight, c),
+        KeyBinding::new("ctrl-shift-left", SelectWordLeft, c),
+        KeyBinding::new("ctrl-shift-right", SelectWordRight, c),
+        KeyBinding::new("shift-home", SelectHome, c),
+        KeyBinding::new("shift-end", SelectEnd, c),
+        KeyBinding::new("ctrl-backspace", DeleteWordLeft, c),
+        KeyBinding::new("ctrl-delete", DeleteWordRight, c),
+        KeyBinding::new("shift-insert", Paste, c),
+        KeyBinding::new("ctrl-insert", Copy, c),
+        KeyBinding::new("shift-delete", Cut, c),
     ]);
 }
 
@@ -100,9 +112,44 @@ fn scrolled(before: Pixels, caret: Pixels, line: Pixels, room: Pixels) -> Pixels
     before.min(caret).max(caret + edge - room).min(most).max(px(0.))
 }
 
+/// The words of a text and what stands between them. In a file name a dot
+/// and an underscore end a word too.
+fn pieces(text: &str) -> impl Iterator<Item = Range<usize>> {
+    text.split_word_bound_indices().flat_map(|(at, word)| {
+        let mut out = Vec::new();
+        let mut from = at;
+        for (i, c) in word.char_indices().filter(|(_, c)| matches!(c, '.' | '_')) {
+            out.extend([from..at + i, at + i..at + i + c.len_utf8()]);
+            from = at + i + c.len_utf8();
+        }
+        out.push(from..at + word.len());
+        out.into_iter().filter(|r| !r.is_empty())
+    })
+}
+
+fn words(text: &str) -> impl Iterator<Item = Range<usize>> {
+    pieces(text).filter(|r| text[r.clone()].chars().any(char::is_alphanumeric))
+}
+
+/// The start of the word before `at`, and the end of the one after it.
+fn word_left(text: &str, at: usize) -> usize {
+    words(text).map(|r| r.start).take_while(|i| *i < at).last().unwrap_or(0)
+}
+
+fn word_right(text: &str, at: usize) -> usize {
+    words(text).map(|r| r.end).find(|i| *i > at).unwrap_or(text.len())
+}
+
+/// The word that holds `at`, or what stands between two.
+fn word_at(text: &str, at: usize) -> Range<usize> {
+    pieces(text).find(|r| r.end > at).or_else(|| pieces(text).last()).unwrap_or(0..0)
+}
+
 pub struct TextInput {
     label: SharedString,
     hidden: bool,
+    /// The person asked to see what is hidden, until they leave the field.
+    revealed: bool,
     focus_handle: FocusHandle,
     /// Overwritten when it changes: it may be a passphrase or a name.
     content: Zeroizing<String>,
@@ -125,6 +172,7 @@ impl TextInput {
         Self {
             label: label.to_string().into(),
             hidden,
+            revealed: false,
             focus_handle: cx.focus_handle().tab_stop(true),
             content: Zeroizing::default(),
             history: History::default(),
@@ -174,6 +222,7 @@ impl TextInput {
     /// Leaves nothing of the text, not even for undo.
     pub fn clear(&mut self, cx: &mut Context<Self>) {
         self.last_layout = None;
+        self.revealed = false;
         self.history = History::default();
         self.refused = "".into();
         if !self.content.is_empty() {
@@ -202,12 +251,81 @@ impl TextInput {
     }
 
     fn submit(&mut self, _: &Submit, _: &mut Window, cx: &mut Context<Self>) {
+        self.revealed = false;
         cx.emit(FieldEvent::Submitted);
+        cx.notify();
+    }
+
+    /// Whether it shows dots instead of its text.
+    fn dots(&self) -> bool {
+        self.hidden && !self.revealed
+    }
+
+    #[cfg(test)]
+    pub fn is_revealed(&self) -> bool {
+        self.revealed
+    }
+
+    /// Dots tell nothing of the words below them: a move by word goes to an
+    /// end of the field.
+    fn word_back(&self) -> usize {
+        if self.hidden { 0 } else { word_left(&self.content, self.cursor_offset()) }
+    }
+
+    fn word_on(&self) -> usize {
+        if self.hidden { self.content.len() } else { word_right(&self.content, self.cursor_offset()) }
+    }
+
+    fn word_left(&mut self, _: &WordLeft, window: &mut Window, cx: &mut Context<Self>) {
+        self.move_to(self.word_back(), window, cx);
+    }
+
+    fn word_right(&mut self, _: &WordRight, window: &mut Window, cx: &mut Context<Self>) {
+        self.move_to(self.word_on(), window, cx);
+    }
+
+    fn select_word_left(&mut self, _: &SelectWordLeft, window: &mut Window, cx: &mut Context<Self>) {
+        self.select_to(self.word_back(), window, cx);
+    }
+
+    fn select_word_right(&mut self, _: &SelectWordRight, window: &mut Window, cx: &mut Context<Self>) {
+        self.select_to(self.word_on(), window, cx);
+    }
+
+    fn select_home(&mut self, _: &SelectHome, window: &mut Window, cx: &mut Context<Self>) {
+        self.select_to(0, window, cx);
+    }
+
+    fn select_end(&mut self, _: &SelectEnd, window: &mut Window, cx: &mut Context<Self>) {
+        self.select_to(self.content.len(), window, cx);
+    }
+
+    fn delete_word_left(&mut self, _: &DeleteWordLeft, window: &mut Window, cx: &mut Context<Self>) {
+        if self.selected_range.is_empty() {
+            self.select_to(self.word_back(), window, cx);
+        }
+        self.replace_text_in_range(None, "", window, cx)
+    }
+
+    fn delete_word_right(&mut self, _: &DeleteWordRight, window: &mut Window, cx: &mut Context<Self>) {
+        if self.selected_range.is_empty() {
+            self.select_to(self.word_on(), window, cx);
+        }
+        self.replace_text_in_range(None, "", window, cx)
+    }
+
+    /// The middle button puts what was selected last at the pointer.
+    fn on_middle(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus_handle, cx);
+        self.move_to(self.index_for_mouse_position(event.position), window, cx);
+        if let Some(text) = cx.read_from_primary().and_then(|item| item.text()) {
+            self.replace_text_in_range(None, &text.replace("\n", " "), window, cx);
+        }
     }
 
     /// What the field shows: the text, or one dot for each character.
     fn shown(&self) -> SharedString {
-        if self.hidden {
+        if self.dots() {
             "•".repeat(self.content.chars().count()).into()
         } else {
             self.content.to_string().into()
@@ -216,7 +334,7 @@ impl TextInput {
 
     /// The offset in what is shown for an offset in the text, and back.
     fn to_shown(&self, at: usize) -> usize {
-        if self.hidden {
+        if self.dots() {
             self.content[..at].chars().count() * "•".len()
         } else {
             at
@@ -224,7 +342,7 @@ impl TextInput {
     }
 
     fn from_shown(&self, at: usize) -> usize {
-        if self.hidden {
+        if self.dots() {
             let n = at / "•".len();
             self.content
                 .char_indices()
@@ -306,15 +424,31 @@ impl TextInput {
         cx.notify();
         window.request_virtual_keyboard();
 
+        let at = self.index_for_mouse_position(event.position);
         if event.modifiers.shift {
-            self.select_to(self.index_for_mouse_position(event.position), window, cx);
+            self.select_to(at, window, cx);
+        } else if event.click_count >= 2 {
+            let word = if self.hidden || event.click_count > 2 { 0..self.content.len() } else { word_at(&self.content, at) };
+            self.is_selecting = false;
+            self.move_to(word.start, window, cx);
+            self.select_to(word.end, window, cx);
         } else {
-            self.move_to(self.index_for_mouse_position(event.position), window, cx)
+            self.move_to(at, window, cx)
         }
     }
 
-    fn on_mouse_up(&mut self, _: &MouseUpEvent, _window: &mut Window, _: &mut Context<Self>) {
+    fn on_mouse_up(&mut self, _: &MouseUpEvent, _window: &mut Window, cx: &mut Context<Self>) {
         self.is_selecting = false;
+        if !self.hidden && !self.selected_range.is_empty() {
+            cx.write_to_primary(ClipboardItem::new_string(self.content[self.selected_range.clone()].to_string()));
+        }
+    }
+
+    /// The button went up outside: only a selection by this field ends.
+    fn on_mouse_up_out(&mut self, e: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_selecting {
+            self.on_mouse_up(e, window, cx);
+        }
     }
 
     fn on_mouse_move(
@@ -838,9 +972,24 @@ impl Render for TextInput {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = Theme::of(window.appearance());
         let focused = self.focus_handle.is_focused(window);
+        if self.revealed && !self.focus_handle.contains_focused(window, cx) {
+            self.revealed = false;
+        }
+        let eye = self.hidden.then(|| {
+            let (name, words) = if self.revealed { ("eye-off", "Hide the passphrase") } else { ("eye", "Show the passphrase") };
+            crate::ui::frame(t, "eye", words.into(), crate::ui::Kind::Quiet, true, cx.listener(|this, _, window, cx| {
+                this.revealed = !this.revealed;
+                window.focus(&this.focus_handle, cx);
+                cx.notify();
+            }))
+            .tooltip(crate::ui::tip(words)).h(px(24.)).px(px(4.)).mr(px(-5.)).cursor_pointer()
+            // The caret stays where it is.
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(crate::ui::icon(name, t.text_2))
+        });
+        let caps = self.hidden && focused && window.capslock().on;
         let value: SharedString = if self.hidden { "".into() } else { self.content.to_string().into() };
-        div()
-            .id("field")
+        crate::map::spot(div().id("field"), "field", self.label.clone())
             .role(Role::TextInput)
             .aria_label(self.label.clone())
             .aria_value(value)
@@ -869,7 +1018,17 @@ impl Render for TextInput {
             .on_action(cx.listener(Self::redo))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
-            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up_out))
+            .on_mouse_down(MouseButton::Middle, cx.listener(Self::on_middle))
+            .on_action(cx.listener(Self::word_left))
+            .on_action(cx.listener(Self::word_right))
+            .on_action(cx.listener(Self::select_word_left))
+            .on_action(cx.listener(Self::select_word_right))
+            .on_action(cx.listener(Self::select_home))
+            .on_action(cx.listener(Self::select_end))
+            .on_action(cx.listener(Self::delete_word_left))
+            .on_action(cx.listener(Self::delete_word_right))
+            .when(self.hidden, |d| d.on_modifiers_changed(cx.listener(|_, _, _, cx| cx.notify())))
             .child(
                 div()
                     .w_full()
@@ -882,8 +1041,11 @@ impl Render for TextInput {
                     .bg(t.surface)
                     .overflow_hidden()
                     .line_height(px(19.))
-                    .child(TextElement { input: cx.entity() }),
+                    .flex().items_center().gap(px(4.))
+                    .child(div().flex_1().min_w(px(0.)).child(TextElement { input: cx.entity() }))
+                    .children(eye),
             )
+            .when(caps, |d| d.child(crate::map::spot(div().id("caps"), "caps", "Caps Lock is on").role(Role::Status).aria_label("Caps Lock is on").text_color(t.pending).child("Caps Lock is on")))
             .when(!self.refused.is_empty(), |d| d.child(div().id("refused").role(Role::Alert).aria_label(self.refused.clone()).text_color(t.failure).child(self.refused.clone())))
     }
 }
@@ -909,6 +1071,29 @@ mod tests {
         assert_eq!(see(700., 0.), 0.);
         // A line that got short again fills the field.
         assert_eq!(f32::from(scrolled(px(802.), px(100.), px(100.), px(200.))), 0.);
+    }
+
+    #[test]
+    fn words_are_found_from_every_place() {
+        let t = "my photo-of  the_sea.jpg";
+        let left = |at| &t[..word_left(t, at)];
+        assert_eq!(left(t.len()), "my photo-of  the_sea.");
+        assert_eq!(left(10), "my photo-");
+        assert_eq!(left(9), "my ");
+        assert_eq!(left(8), "my ");
+        assert_eq!(left(1), "");
+        let right = |at| &t[..word_right(t, at)];
+        assert_eq!(right(0), "my");
+        assert_eq!(right(2), "my photo");
+        assert_eq!(right(11), "my photo-of  the");
+        assert_eq!(right(t.len()), t);
+        // A letter with its accent as a sign of its own is not cut.
+        let e = "cafe\u{301} noir";
+        assert_eq!(word_right(e, 0), "cafe\u{301}".len());
+        assert_eq!(word_left(e, "cafe\u{301}".len()), 0);
+        assert_eq!(word_at(t, 4), 3..8);
+        assert_eq!(word_at("a b", 3), 2..3);
+        assert_eq!(word_at("", 0), 0..0);
     }
 
     #[test]

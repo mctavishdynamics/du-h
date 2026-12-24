@@ -8,6 +8,14 @@ pub(super) enum Act {
     /// Opens the folder with this identifier.
     Go(String),
     Open,
+    Preview,
+    Verify,
+    CopyName,
+    CopyPath,
+    /// Shows the transfer of a file that is not in the vault yet.
+    Transfer,
+    NewFolder,
+    Sort(By),
     Reveal,
     Download,
     Versions,
@@ -28,8 +36,6 @@ impl Drive {
     pub(super) fn switch_grid(&mut self, cx: &mut Context<Self>) {
         self.grid = !self.grid;
         self.refocus = true;
-        // Only a preference: the next start may forget it.
-        let _ = std::fs::write(self.paths.state.join("window.json"), json!({"grid": self.grid}).to_string());
         cx.notify();
     }
 
@@ -89,8 +95,17 @@ impl Drive {
     pub(super) fn open_actions(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let picked = self.list.picked();
         let mut items = Vec::new();
+        if picked.is_empty() && !self.list.picked_jobs().is_empty() {
+            items.push((Act::Transfer, SharedString::from("Show the transfer")));
+        }
         if let [e] = &picked[..] {
-            items.push((Act::Open, SharedString::from(if is_folder(e) { "Open" } else { "Preview" })));
+            let folder = is_folder(e);
+            if folder || self.online {
+                items.push((Act::Open, SharedString::from(if folder { "Open" } else { "Open a read-only copy" })));
+            }
+            if !folder {
+                items.push((Act::Preview, SharedString::from("Preview")));
+            }
             if self.list.found.is_some() {
                 items.push((Act::Reveal, SharedString::from("Show in folder")));
             }
@@ -100,6 +115,15 @@ impl Drive {
         }
         if matches!(&picked[..], [e] if !is_folder(e)) {
             items.push((Act::Versions, SharedString::from("Version history")));
+            if self.online {
+                items.push((Act::Verify, SharedString::from("Verify now")));
+            }
+        }
+        if picked.len() == 1 {
+            items.push((Act::CopyName, SharedString::from("Copy name")));
+        }
+        if !picked.is_empty() {
+            items.push((Act::CopyPath, SharedString::from(if picked.len() == 1 { "Copy path" } else { "Copy paths" })));
         }
         if !picked.is_empty() && self.can_write() {
             if picked.len() == 1 {
@@ -111,7 +135,37 @@ impl Drive {
     }
 
     pub(super) fn open_upload(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_menu(at, vec![(Act::UploadFiles, "Files".into()), (Act::UploadFolder, "A folder".into())], window, cx);
+        let mut items = vec![(Act::UploadFiles, "Files".into()), (Act::UploadFolder, "A folder".into())];
+        // The button beside it has no room in a narrow window.
+        if self.page_width() < 760. {
+            items.push((Act::NewFolder, "New empty folder".into()));
+        }
+        self.open_menu(at, items, window, cx);
+    }
+
+    /// The orders of the files. The present one has an arrow and turns
+    /// round when it is chosen again.
+    pub(super) fn open_sort(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let (now, down) = self.list.sort;
+        let items = [By::Name, By::Time, By::Size].map(|by| {
+            let arrow = if by != now { "" } else if down { " ↓" } else { " ↑" };
+            (Act::Sort(by), format!("{}{arrow}", files::by_words(by)).into())
+        });
+        self.open_menu(at, items.to_vec(), window, cx);
+    }
+
+    /// The key that does the same in the list.
+    fn key_of(act: &Act) -> String {
+        match act {
+            Act::Open => keys::of(InList::Open),
+            Act::Preview => keys::of(InList::Preview),
+            Act::Rename => keys::of(InList::Rename),
+            Act::Trash => keys::of(InList::Trash),
+            Act::CopyPath => keys::of(InList::CopyPath),
+            Act::UploadFiles => keys::shown("ctrl-u"),
+            Act::NewFolder => keys::shown("ctrl-shift-n"),
+            _ => String::new(),
+        }
     }
 
     /// The folders between the vault and the open one.
@@ -136,10 +190,20 @@ impl Drive {
             Act::Download => self.download(cx),
             Act::Move => self.show_move(cx),
             Act::Trash => self.trash_picked(cx),
-            Act::Open | Act::Reveal | Act::Versions | Act::Rename => {
+            Act::NewFolder => self.ask_name(Modal::NewFolder, cx),
+            Act::Sort(by) => self.sort_by(by, cx),
+            Act::Transfer => self.go(View::Transfers, cx),
+            Act::CopyPath => self.copy_paths(cx),
+            Act::Preview | Act::Verify | Act::CopyName | Act::Open | Act::Reveal | Act::Versions | Act::Rename => {
                 let Some(e) = one else { return };
                 match act {
                     Act::Open => self.open(&e, window, cx),
+                    Act::Preview => self.preview(&e, cx),
+                    Act::Verify => self.verify(&e, cx),
+                    Act::CopyName => {
+                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(text(&e, "name").into()));
+                        self.say("The name is copied.", cx);
+                    }
                     Act::Reveal => self.open_folder(text(&e, "parent"), window, cx),
                     Act::Versions => self.show_versions(&e, cx),
                     _ => self.ask_name(Modal::Rename { id: text(&e, "id").into(), name: text(&e, "name").into() }, cx),
@@ -169,7 +233,7 @@ impl Drive {
     pub(super) fn menu_view(&self, t: Theme, window: &Window, cx: &mut Context<Self>) -> Option<El> {
         let m = self.menu.as_ref()?;
         let room = window.viewport_size();
-        let (w, h) = (px(190.), px(m.items.len() as f32 * 28. + 10.));
+        let (w, h) = (px(230.), px(m.items.len() as f32 * 28. + 10.));
         let x = m.at.x.min(room.width - w - px(6.)).max(px(6.));
         let y = m.at.y.min(room.height - h - px(6.)).max(px(6.));
         let close = |button| (button, cx.listener(|this: &mut Self, _: &gpui::MouseDownEvent, w: &mut Window, cx| this.close_menu(w, cx)));
@@ -181,14 +245,15 @@ impl Drive {
                         .occlude().absolute().left(x).top(y).w(w).p(px(4.)).flex().flex_col().rounded(px(8.)).border_1().border_color(t.border).bg(t.surface).shadow_lg()
                         .children(m.items.iter().enumerate().map(|(i, (act, label))| {
                             let act = act.clone();
-                            div().id(("menu", i)).role(Role::MenuItem).aria_label(label.clone()).aria_selected(m.on == i)
+                            map::spot(div().id(("menu", i)), ("menu", i), label.clone()).role(Role::MenuItem).aria_label(label.clone()).aria_selected(m.on == i)
                                 .when(m.on == i, |d| d.aria_active_descendant())
                                 .h(px(28.)).px(px(8.)).flex().items_center().rounded(px(4.)).cursor_pointer()
                                 .when(m.on == i, |d| d.bg(t.selected()))
                                 .hover(move |s| s.bg(t.hover()))
                                 .when(act == Act::Trash, |d| d.text_color(t.failure))
                                 .on_click(cx.listener(move |this, _, w, cx| this.act(act.clone(), w, cx)))
-                                .child(div().truncate().child(label.clone()))
+                                .child(div().flex_1().min_w(px(0.)).truncate().child(label.clone()))
+                                .child(div().flex_none().text_size(px(12.)).text_color(t.text_2).child(Self::key_of(&m.items[i].0)))
                         })),
                 )
                 .into_any_element(),

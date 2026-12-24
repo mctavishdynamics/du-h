@@ -35,6 +35,11 @@ impl Drive {
         }
     }
 
+    /// Whether a key may add something here now; otherwise it says why not.
+    pub(super) fn may_add_now(&mut self, cx: &mut Context<Self>) -> bool {
+        self.phase == Phase::Open && !self.undecided() && !self.covered() && self.view == View::Files && self.upload_folder(cx).is_some()
+    }
+
     /// The folder on screen, or why nothing can be added to it.
     fn upload_folder(&mut self, cx: &mut Context<Self>) -> Option<String> {
         if self.can_add() {
@@ -53,7 +58,7 @@ impl Drive {
 
     /// Checks every name first, makes the folders, queues what is free and
     /// asks about the rest.
-    fn upload(&mut self, chosen: Vec<PathBuf>, folder: String, cx: &mut Context<Self>) {
+    pub(super) fn upload(&mut self, chosen: Vec<PathBuf>, folder: String, cx: &mut Context<Self>) {
         let paths = self.paths.clone();
         let ticket = self.requests.ticket(None);
         cx.spawn(async move |this, cx| {

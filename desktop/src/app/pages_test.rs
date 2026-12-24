@@ -1,0 +1,684 @@
+//! The pages and dialogs, by the names of their controls.
+
+use std::sync::atomic::{AtomicU32, Ordering};
+
+use gpui::{Modifiers, TestAppContext, VisualTestContext, size};
+
+use super::tests::{Fake, file, opened, pause, press, rows, spot, spots, until, vault};
+use super::*;
+
+fn asks(fake: &Fake, op: &str) -> Vec<Value> {
+    fake.asked.lock().unwrap().iter().filter(|r| text(r, "op") == op).cloned().collect()
+}
+
+fn clipboard(cx: &VisualTestContext) -> String {
+    cx.read_from_clipboard().and_then(|c| c.text()).unwrap_or_default()
+}
+
+fn says(d: &Drive, what: &str) -> bool {
+    d.toast.contains(what)
+}
+
+fn error(d: &Drive) -> &str {
+    d.dialogs.open().map_or("", |o| o.error.as_str())
+}
+
+#[gpui::test]
+fn a_small_window_keeps_the_names(cx: &mut TestAppContext) {
+    let fake = Fake::start(vault);
+    let (drive, cx) = fake.open(cx);
+    cx.simulate_resize(size(px(1180.), px(760.)));
+    opened(&drive, cx);
+    assert!(!spots("nav-devices", cx).is_empty() && !spots("by-time", cx).is_empty());
+    cx.simulate_resize(size(px(560.), px(400.)));
+    cx.run_until_parked();
+    // The list has the whole width, and what the name needs goes to it.
+    assert!(spots("nav-devices", cx).is_empty());
+    assert!(spot("row-1", cx).at.size.width >= px(540.));
+    assert!(spots("by-time", cx).is_empty() && !spots("by-size", cx).is_empty());
+    // The preview lies over the list instead of taking its room.
+    press("row-1", cx);
+    cx.simulate_keystrokes("space");
+    assert!(!spots("close-panel", cx).is_empty());
+    assert!(spot("row-0", cx).at.size.width >= px(540.));
+    press("close-panel", cx);
+    // The sidebar opens from its button, and goes with a choice, a press
+    // beside it and Escape.
+    press("menu-way", cx);
+    press("nav-devices", cx);
+    drive.read_with(cx, |d, _| assert!(d.view == View::Devices && !d.drawer));
+    press("menu-way", cx);
+    cx.simulate_click(gpui::point(px(500.), px(300.)), Modifiers::default());
+    cx.run_until_parked();
+    assert!(spots("nav-devices", cx).is_empty());
+    press("menu-way", cx);
+    cx.simulate_keystrokes("escape");
+    assert!(spots("nav-devices", cx).is_empty());
+}
+
+#[gpui::test]
+fn an_idle_window_draws_nothing(cx: &mut TestAppContext) {
+    let fake = Fake::start(vault);
+    let (drive, cx) = fake.open(cx);
+    opened(&drive, cx);
+    pause(cx, 1500);
+    let before = drive.read_with(cx, |d, _| d.frames);
+    let asked = asks(&fake, "status").len();
+    // The clock of the window goes by 35 seconds.
+    for _ in 0..70 {
+        cx.executor().advance_clock(Duration::from_millis(500));
+        cx.run_until_parked();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(asks(&fake, "status").len() > asked + 3, "it still asks");
+    assert_eq!(drive.read_with(cx, |d, _| d.frames), before);
+}
+
+#[gpui::test]
+fn a_slow_check_holds_up_nothing_else(cx: &mut TestAppContext) {
+    let fake = Fake::start(|r| match text(r, "op") {
+        "access-check" => {
+            std::thread::sleep(Duration::from_secs(2));
+            Ok(json!({"checks": []}))
+        }
+        "coverage" => {
+            std::thread::sleep(Duration::from_secs(2));
+            Ok(json!({}))
+        }
+        "access-list" => Ok(json!({"paths": [{"name": "a", "source": "/copy", "lastCheck": null}]})),
+        _ => vault(r),
+    });
+    let (drive, cx) = fake.open(cx);
+    opened(&drive, cx);
+    press("nav-storage", cx);
+    until("the read path", &drive, cx, |d| !d.access.is_empty());
+    press("check", cx);
+    drive.read_with(cx, |d, _| assert!(d.runs("access")));
+    // Another action of the same page works, and a folder opens at once.
+    press("plan", cx);
+    until("the plan", &drive, cx, |d| says(d, "plan is signed") || says(d, "Nothing to delete"));
+    press("root", cx);
+    let start = Instant::now();
+    press("folder-0", cx);
+    // Its name stands in the path before anything answered.
+    assert_eq!(spot("crumb-1", cx).label, "dir");
+    until("the folder", &drive, cx, |d| rows(d) == ["inner.txt"]);
+    assert!(start.elapsed() < Duration::from_millis(400), "{:?}", start.elapsed());
+    cx.simulate_keystrokes("ctrl-shift-n");
+    cx.simulate_input("New");
+    cx.simulate_keystrokes("enter");
+    until("the new folder", &drive, cx, |_| fake.count(|r| text(r, "view") == "newFolder") == 1);
+    drive.read_with(cx, |d, _| assert!(d.runs("access"), "the check still runs"));
+}
+
+#[gpui::test]
+fn a_protected_kit_asks_for_its_passphrase(cx: &mut TestAppContext) {
+    let fake = Fake::start(|r| match (text(r, "op"), text(r, "passphrase")) {
+        ("test-kit" | "refresh-kit", "") => Err("the kit is protected; give its passphrase".into()),
+        ("test-kit" | "refresh-kit", "of the kit") => Ok(json!({})),
+        ("test-kit" | "refresh-kit", _) => Err("the passphrase does not open this file".into()),
+        _ => vault(r),
+    });
+    let (drive, cx) = fake.open(cx);
+    opened(&drive, cx);
+    for (button, op, done) in [("test-kit", "test-kit", "The kit works"), ("renew-kit", "refresh-kit", "The new kit is at")] {
+        press("nav-settings", cx);
+        press(button, cx);
+        cx.simulate_path_prompt_response(|_| Some(vec!["/tmp/kit.txt".into()]));
+        until("the question", &drive, cx, |d| d.dialogs.is_open());
+        // The field has the keyboard; a wrong entry is said and asked again.
+        cx.simulate_input("wrong");
+        cx.simulate_keystrokes("enter");
+        until("the refusal", &drive, cx, |d| error(d).contains("does not open"));
+        cx.simulate_keystrokes("ctrl-a");
+        cx.simulate_input("of the kit");
+        cx.simulate_keystrokes("enter");
+        until("the proof", &drive, cx, |d| !d.dialogs.is_open() && says(d, done));
+        assert_eq!(asks(&fake, op).len(), 3);
+        // Nothing of it stays in the window.
+        drive.read_with(cx, |d, cx| assert_eq!(d.fields.kit.read(cx).text(), ""));
+    }
+    assert_eq!(asks(&fake, "refresh-kit")[2]["out"], "/tmp/kit-renewed.txt");
+}
+
+#[gpui::test]
+fn the_passphrase_changes_from_the_settings(cx: &mut TestAppContext) {
+    let fake = Fake::start(|r| match text(r, "op") {
+        "change-passphrase" if text(r, "passphrase") != "the present one" => Err("the unlock passphrase does not open the keystore".into()),
+        "change-passphrase" => Ok(json!({"keyringProblem": null})),
+        _ => vault(r),
+    });
+    let (drive, cx) = fake.open(cx);
+    opened(&drive, cx);
+    press("nav-settings", cx);
+    press("passphrase", cx);
+    // Enter goes on to the next field, and from the last one changes it.
+    for words in ["not this one", "a new passphrase", "a new passphrasa"] {
+        cx.simulate_input(words);
+        cx.simulate_keystrokes("enter");
+    }
+    drive.read_with(cx, |d, cx| assert_eq!(d.fields.repeat.read(cx).refused(), "The two passphrases differ."));
+    cx.simulate_keystrokes("backspace e enter");
+    until("the refusal", &drive, cx, |d| d.dialogs.open().is_some_and(|o| !o.busy) && asks(&fake, "change-passphrase").len() == 1);
+    drive.read_with(cx, |d, cx| assert_eq!(d.fields.present.read(cx).refused(), "This is not the present passphrase."));
+    drive.update(cx, |d, cx| d.fields.present.update(cx, |f, cx| f.set("the present one", None, cx)));
+    press("modal-ok", cx);
+    until("the change", &drive, cx, |d| !d.dialogs.is_open() && says(d, "new passphrase unlocks"));
+    drive.read_with(cx, |d, cx| assert!(d.fields.secrets().iter().all(|f| f.read(cx).text().is_empty())));
+}
+
+#[gpui::test]
+fn a_forgotten_passphrase_has_a_way_on(cx: &mut TestAppContext) {
+    let aside = Arc::new(AtomicU32::new(0));
+    let now = aside.clone();
+    let fake = Fake::start(move |r| match text(r, "op") {
+        "status" if now.load(Ordering::SeqCst) == 1 => Ok(json!({"vault": null, "kept": [{"id": "k", "vault": "0123456789", "service": "https://drive.example", "at": 1}]})),
+        "status" => Ok(json!({"vault": "v", "locked": true})),
+        "switch-vault" => {
+            now.store(1, Ordering::SeqCst);
+            Ok(json!({}))
+        }
+        _ => vault(r),
+    });
+    let (drive, cx) = fake.open(cx);
+    until("the card", &drive, cx, |d| d.phase == Phase::Locked);
+    press("forgot", cx);
+    press("modal-ok", cx);
+    until("the setup", &drive, cx, |d| d.phase == Phase::NoVault && d.setup == Setup::Join);
+    press("back", cx);
+    assert_eq!(spot("kept-0", cx).label, "Go back to it");
+    press("kept-0", cx);
+    until("the way back", &drive, cx, |_| asks(&fake, "switch-vault").len() == 2);
+    assert_eq!(asks(&fake, "switch-vault").iter().map(|r| r["to"].clone()).collect::<Vec<_>>(), [Value::Null, json!("k")]);
+}
+
+/// A daemon whose jobs a test sets.
+fn with_jobs(jobs: Arc<std::sync::Mutex<Vec<Value>>>) -> impl Fn(&Value) -> Reply + Send + Sync {
+    move |r| match text(r, "op") {
+        "jobs" => Ok(json!({"jobs": jobs.lock().unwrap().clone()})),
+        "open" => Ok(json!({"job": 7, "file": "/run/opened/a.txt"})),
+        "download" => Ok(json!({"job": if r["path"] == "/a.txt" { 1 } else { 2 }})),
+        "forget-jobs" => {
+            jobs.lock().unwrap().retain(|j| if r["job"].is_null() { text(j, "state") == "paused" } else { r["job"] != j["job"] });
+            Ok(json!({}))
+        }
+        _ => vault(r),
+    }
+}
+
+fn job(id: u64, name: &str, direction: &str, state: &str) -> Value {
+    json!({"job": id, "name": name, "direction": direction, "state": state, "dest": if direction == "upload" { "/" } else { "/home/me/Down loads" }, "size": 10, "confirmedBytes": 5, "reason": "", "priority": 0})
+}
+
+#[gpui::test]
+fn a_file_opens_as_a_read_only_copy(cx: &mut TestAppContext) {
+    let jobs = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let fake = Fake::start(with_jobs(jobs.clone()));
+    let (drive, cx) = fake.open(cx);
+    opened(&drive, cx);
+    let at = spot("row-1", cx).at.center();
+    cx.simulate_event(gpui::MouseDownEvent { position: at, modifiers: Modifiers::default(), button: gpui::MouseButton::Left, click_count: 2, first_mouse: false });
+    cx.simulate_event(gpui::MouseUpEvent { position: at, modifiers: Modifiers::default(), button: gpui::MouseButton::Left, click_count: 2 });
+    until("the request", &drive, cx, |d| d.batches.len() == 1);
+    assert_eq!(asks(&fake, "open")[0]["id"], "a.txt");
+    assert_eq!(cx.opened_path(), None, "not before every byte is there");
+    let mut done = job(7, "a.txt", "download", "complete");
+    done["file"] = json!("/run/opened/a.txt");
+    jobs.lock().unwrap().push(done);
+    until("the end", &drive, cx, |d| d.batches.is_empty());
+    assert_eq!(cx.opened_path(), Some("/run/opened/a.txt".into()));
+}
+
+#[gpui::test]
+fn the_end_of_a_download_leads_to_the_files(cx: &mut TestAppContext) {
+    let jobs = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let fake = Fake::start(with_jobs(jobs.clone()));
+    let (drive, cx) = fake.open(cx);
+    opened(&drive, cx);
+    press("row-1", cx);
+    cx.simulate_keystrokes("shift-down");
+    drive.update(cx, |d, cx| d.download(cx));
+    cx.simulate_path_prompt_response(|_| Some(vec!["/home/me/Down loads".into()]));
+    until("the start", &drive, cx, |d| d.batches.first().is_some() && asks(&fake, "download").len() == 2);
+    jobs.lock().unwrap().push(job(1, "a.txt", "download", "complete"));
+    pause(cx, 1200);
+    drive.read_with(cx, |d, _| assert!(!says(d, "files are in")));
+    jobs.lock().unwrap().push(job(2, "b.txt", "download", "complete"));
+    until("the notice", &drive, cx, |d| d.toast == "2 files are in Down loads.");
+    // Without a file manager that can select, the folder opens.
+    press("toast-show", cx);
+    until("the folder", &drive, cx, |_| true);
+    pause(cx, 100);
+    assert_eq!(cx.opened_path(), Some("/home/me/Down loads".into()));
+    press("nav-transfers", cx);
+    assert_eq!(spot("show-1", cx).label, "Show a.txt in its folder");
+}
+
+#[gpui::test]
+fn ended_transfers_go_off_the_list(cx: &mut TestAppContext) {
+    let jobs = Arc::new(std::sync::Mutex::new(vec![job(1, "one", "upload", "failed"), job(2, "two", "upload", "complete"), job(3, "three", "upload", "paused")]));
+    let fake = Fake::start(with_jobs(jobs.clone()));
+    let (drive, cx) = fake.open(cx);
+    opened_with(&drive, cx);
+    assert_eq!(spot("nav-transfers", cx).label, "Transfers, 1 needs you");
+    press("nav-transfers", cx);
+    press("restart-1", cx);
+    until("the new start", &drive, cx, |_| asks(&fake, "restart").len() == 1);
+    press("forget-2", cx);
+    until("one less", &drive, cx, |d| d.jobs.len() == 2);
+    // The fields of the limits are in their dialog and nowhere else.
+    assert!(spots("Most to send, in MB per second", cx).is_empty());
+    press("limits", cx);
+    assert!(!spots("Most to send, in MB per second", cx).is_empty());
+    cx.simulate_input("2,5");
+    cx.simulate_keystrokes("enter");
+    until("the limits", &drive, cx, |d| !d.dialogs.is_open());
+    assert_eq!(asks(&fake, "limits")[0]["upload"], 2_500_000);
+    press("clear-finished", cx);
+    until("the count", &drive, cx, |d| d.jobs.len() == 1);
+    assert_eq!(spot("nav-transfers", cx).label, "Transfers, 1 active");
+    assert!(spots("clear-finished", cx).is_empty());
+}
+
+fn opened_with(drive: &Entity<Drive>, cx: &mut VisualTestContext) {
+    until("the files", drive, cx, |d| d.list.rows.len() >= 3 && d.can_write() && !d.jobs.is_empty());
+}
+
+#[gpui::test]
+fn many_transfers_build_only_the_rows_in_view(cx: &mut TestAppContext) {
+    let jobs = Arc::new(std::sync::Mutex::new((0..5000).map(|n| job(n, &format!("f{n}"), "upload", "complete")).collect::<Vec<_>>()));
+    let fake = Fake::start(with_jobs(jobs));
+    let (drive, cx) = fake.open(cx);
+    opened_with(&drive, cx);
+    press("nav-transfers", cx);
+    let shown = map::all().iter().filter(|s| s.id.starts_with("forget-")).count();
+    assert!((5..80).contains(&shown), "{shown}");
+    let before = spot("h-Finished", cx).at;
+    cx.simulate_event(gpui::ScrollEvent { position: gpui::point(px(600.), px(400.)), delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-90000.))), ..Default::default() });
+    cx.run_until_parked();
+    assert!(spots("h-Finished", cx).is_empty(), "{before:?}");
+    assert!(map::all().iter().any(|s| s.id.starts_with("forget-")));
+}
+
+#[gpui::test]
+fn what_is_uploaded_here_shows_in_the_folder(cx: &mut TestAppContext) {
+    let mut other = job(2, "elsewhere", "upload", "queued");
+    other["dest"] = json!("/dir");
+    let jobs = Arc::new(std::sync::Mutex::new(vec![job(1, "new.jpg", "upload", "transferring"), other]));
+    let fake = Fake::start(with_jobs(jobs.clone()));
+    let (drive, cx) = fake.open(cx);
+    until("the row", &drive, cx, |d| rows(d) == ["dir", "new.jpg", "a.txt", "b.txt"] && d.can_write());
+    assert_eq!(spot("row-1", cx).label, "new.jpg, Uploading, 50 %, not in the vault yet");
+    // It is no file yet: nothing changes it.
+    press("row-1", cx);
+    cx.simulate_keystrokes("delete f2");
+    drive.read_with(cx, |d, _| assert!(!d.dialogs.is_open()));
+    assert_eq!(fake.count(|r| text(r, "view") == "trashItem"), 0);
+}
+
+#[gpui::test]
+fn a_file_is_read_back_from_the_panel(cx: &mut TestAppContext) {
+    let damaged = Arc::new(AtomicU32::new(0));
+    let bad = damaged.clone();
+    let fake = Fake::start(move |r| match text(r, "op") {
+        "verify" if bad.load(Ordering::SeqCst) == 1 => Ok(json!({"version": "v", "verified": false, "problem": "a part is damaged"})),
+        "verify" => Ok(json!({"version": "v", "verified": true, "problem": null})),
+        _ => vault(r),
+    });
+    let (drive, cx) = fake.open(cx);
+    cx.simulate_resize(size(px(1180.), px(1200.)));
+    opened(&drive, cx);
+    let mark = |d: &Drive| d.evidence(&file("a.txt"))[3].mark;
+    press("row-1", cx);
+    cx.simulate_keystrokes("space");
+    assert!(drive.read_with(cx, |d, _| mark(d)) == Mark::Hollow);
+    press("verify", cx);
+    until("the proof", &drive, cx, |d| mark(d) == Mark::Filled);
+    damaged.store(1, Ordering::SeqCst);
+    press("verify", cx);
+    until("the damage", &drive, cx, |d| mark(d) == Mark::Failed && d.toast_failed);
+    // What the daemon kept shows as well after a new start of the window.
+    let mut kept = file("a.txt");
+    kept["version"] = json!("other");
+    kept["checked"] = json!({"at": 1, "ok": true, "problem": null});
+    assert!(drive.read_with(cx, |d, _| d.evidence(&kept)[3].mark) == Mark::Filled);
+    press("side-rename", cx);
+    drive.read_with(cx, |d, _| assert!(matches!(d.dialogs.open().unwrap().modal, Modal::Rename { .. })));
+}
+
+#[gpui::test]
+fn an_older_version_downloads(cx: &mut TestAppContext) {
+    let fake = Fake::start(vault);
+    let (drive, cx) = fake.open(cx);
+    opened(&drive, cx);
+    press("row-1", cx);
+    drive.update_in(cx, |d, window, cx| d.act(browse::Act::Versions, window, cx));
+    until("the versions", &drive, cx, |d| d.dialogs.is_open());
+    press("version-get-2", cx);
+    cx.simulate_path_prompt_response(|_| Some(vec!["/tmp".into()]));
+    until("the download", &drive, cx, |_| !asks(&fake, "download").is_empty());
+    let r = &asks(&fake, "download")[0];
+    assert_eq!((&r["id"], &r["version"], &r["dest"]), (&json!("a.txt"), &json!("2"), &json!("/tmp")));
+}
+
+#[gpui::test]
+fn moving_takes_a_choice_and_a_button(cx: &mut TestAppContext) {
+    let fake = Fake::start(vault);
+    let (drive, cx) = fake.open(cx);
+    opened(&drive, cx);
+    press("row-1", cx);
+    drive.update(cx, |d, cx| d.show_move(cx));
+    until("the folders", &drive, cx, |d| d.dialogs.is_open());
+    // They are at the top now, so that is no choice.
+    press("modal-ok", cx);
+    press("to-1", cx);
+    pause(cx, 100);
+    assert_eq!(fake.count(|r| text(r, "view") == "moveItem"), 0);
+    assert_eq!(spot("modal-ok", cx).label, "Move to dir");
+    cx.simulate_input("nothing like it");
+    assert!(spots("to-0", cx).is_empty());
+    cx.simulate_keystrokes("ctrl-a");
+    cx.simulate_input("DI");
+    assert!(spots("to-1", cx).is_empty());
+    cx.simulate_keystrokes("enter");
+    until("the move", &drive, cx, |_| fake.count(|r| text(r, "view") == "moveItem") == 1);
+}
+
+#[gpui::test]
+fn a_file_is_dragged_onto_a_folder(cx: &mut TestAppContext) {
+    let fake = Fake::start(vault);
+    let (drive, cx) = fake.open(cx);
+    opened(&drive, cx);
+    let drag = |from: &str, to: &str, cx: &mut VisualTestContext| {
+        let (a, b) = (spot(from, cx).at.center(), spot(to, cx).at.center());
+        let left = gpui::MouseButton::Left;
+        cx.simulate_mouse_down(a, left, Modifiers::default());
+        cx.simulate_mouse_move(a + gpui::point(px(8.), px(8.)), left, Modifiers::default());
+        cx.simulate_mouse_move(b, left, Modifiers::default());
+        cx.simulate_mouse_move(b + gpui::point(px(1.), px(0.)), left, Modifiers::default());
+        cx.simulate_mouse_up(b, left, Modifiers::default());
+        cx.run_until_parked();
+    };
+    let moved = || asks(&fake, "view").into_iter().filter(|r| r["view"] == "moveItem").map(|r| r["params"].clone()).collect::<Vec<_>>();
+    // A file is no place, and neither is the folder that holds it.
+    drag("row-1", "row-2", cx);
+    drag("row-1", "root", cx);
+    pause(cx, 100);
+    assert!(moved().is_empty());
+    // Both selected ones go into the folder.
+    press("row-1", cx);
+    cx.simulate_keystrokes("shift-down");
+    drag("row-2", "row-0", cx);
+    until("the move", &drive, cx, |_| moved().len() == 1);
+    assert_eq!(moved()[0], json!({"ids": ["a.txt", "b.txt"], "folder": "dir"}));
+    until("the files again", &drive, cx, |d| d.list.rows.len() == 3);
+    // The folder in the sidebar is a place too, but not for itself.
+    drag("row-0", "folder-0", cx);
+    drag("row-1", "folder-0", cx);
+    until("the second move", &drive, cx, |_| moved().len() == 2);
+    assert_eq!(moved()[1]["ids"], json!(["a.txt"]));
+}
+
+#[gpui::test]
+fn every_key_of_the_list_works(cx: &mut TestAppContext) {
+    let fake = Fake::start(vault);
+    let (drive, cx) = fake.open(cx);
+    opened(&drive, cx);
+    let modal = |cx: &mut VisualTestContext| drive.read_with(cx, |d, _| d.dialogs.open().map(|o| std::mem::discriminant(&o.modal)));
+    cx.simulate_keystrokes("ctrl-/");
+    assert!(modal(cx) == Some(std::mem::discriminant(&Modal::Keys)));
+    // Behind a dialog the keys of the page do nothing.
+    cx.simulate_keystrokes("ctrl-shift-n");
+    assert!(modal(cx) == Some(std::mem::discriminant(&Modal::Keys)));
+    cx.simulate_keystrokes("escape ctrl-shift-n");
+    assert!(modal(cx) == Some(std::mem::discriminant(&Modal::NewFolder)));
+    cx.simulate_keystrokes("escape ctrl-u");
+    assert!(cx.did_prompt_for_paths());
+    let before = asks(&fake, "refresh").len();
+    cx.simulate_keystrokes("f5");
+    until("the news", &drive, cx, |_| asks(&fake, "refresh").len() > before);
+    // Letters go to a name, and Ctrl+C takes its path.
+    cx.simulate_keystrokes("b ctrl-c");
+    assert_eq!(clipboard(cx), "/b.txt");
+    cx.simulate_keystrokes("ctrl-a ctrl-c");
+    assert_eq!(clipboard(cx), "/dir\n/a.txt\n/b.txt");
+    cx.simulate_keystrokes("ctrl-l");
+    drive.read_with(cx, |d, _| assert!(d.phase == Phase::Locked && d.list.rows.is_empty()));
+    until("the lock", &drive, cx, |_| asks(&fake, "lock").len() == 1);
+    cx.simulate_keystrokes("ctrl-w");
+    cx.run_until_parked();
+    assert!(cx.windows().is_empty());
+}
+
+#[gpui::test]
+fn the_grid_is_sorted_and_stays_so(cx: &mut TestAppContext) {
+    let fake = Fake::start(vault);
+    let (drive, cx) = fake.open(cx);
+    opened(&drive, cx);
+    press("view", cx);
+    press("sort", cx);
+    press("Modified", cx);
+    drive.read_with(cx, |d, _| assert!(d.grid && d.list.sort.0 == By::Time));
+    let sort = drive.read_with(cx, |d, _| d.list.sort);
+    pause(cx, 700);
+    let kept = read(&fake.paths.state);
+    assert!(kept.grid && kept.sort == sort, "{kept:?}");
+}
+
+#[gpui::test]
+fn giving_up_a_name_drops_its_check(cx: &mut TestAppContext) {
+    let fake = Fake::start(tests::slow("preflight", 300));
+    let (drive, cx) = fake.open(cx);
+    opened(&drive, cx);
+    press("new-folder", cx);
+    cx.simulate_input("x");
+    cx.simulate_keystrokes("enter escape");
+    pause(cx, 600);
+    assert_eq!(fake.count(|r| text(r, "view") == "newFolder"), 0);
+    drive.read_with(cx, |d, _| assert!(rows(d).len() == 3 && !d.dialogs.is_open() && d.toast.is_empty()));
+}
+
+#[gpui::test]
+fn joining_outlives_the_network_and_ends_with_cancel(cx: &mut TestAppContext) {
+    let away = Arc::new(AtomicU32::new(0));
+    let now = away.clone();
+    let ends = chrono::Local::now().timestamp() + 600;
+    let fake = Fake::start(move |r| match text(r, "op") {
+        "status" => Ok(json!({"vault": null, "pairingCode": "ABCD", "pairingExpiresAt": ends})),
+        "pair-status" if now.load(Ordering::SeqCst) == 1 => Err("the service is not reachable".into()),
+        "pair-status" => Ok(json!({"state": "pending"})),
+        _ => Ok(json!({})),
+    });
+    let (drive, cx) = fake.open(cx);
+    until("the code", &drive, cx, |d| matches!(d.setup, Setup::Waiting { .. }));
+    away.store(1, Ordering::SeqCst);
+    until("the fault", &drive, cx, |d| d.join_problem.contains("not reachable"));
+    pause(cx, 5000);
+    drive.read_with(cx, |d, _| assert!(matches!(d.setup, Setup::Waiting { .. }) && d.join_ends == ends));
+    away.store(0, Ordering::SeqCst);
+    until("the network", &drive, cx, |d| d.join_problem.is_empty());
+    press("back", cx);
+    until("the end", &drive, cx, |d| d.setup == Setup::Choose && asks(&fake, "pair-cancel").len() == 1);
+    // Nothing asks for it any more.
+    pause(cx, 2200);
+    let asked = asks(&fake, "pair-status").len();
+    pause(cx, 2500);
+    assert_eq!(asks(&fake, "pair-status").len(), asked);
+}
+
+#[gpui::test]
+fn a_bucket_is_added_and_checked_at_once(cx: &mut TestAppContext) {
+    let fake = Fake::start(|r| match text(r, "op") {
+        "coverage" => Ok(json!({"targets": [{"targetId": "main", "role": "primary", "location": "s3://bucket/files"}]})),
+        "access-check" => Ok(json!({"checks": [{"lastCheck": {"passed": true}}]})),
+        "access-list" => Ok(json!({"paths": []})),
+        _ => vault(r),
+    });
+    let (drive, cx) = fake.open(cx);
+    opened(&drive, cx);
+    press("nav-storage", cx);
+    until("the places", &drive, cx, |d| !d.coverage["targets"].is_null());
+    press("add-access", cx);
+    press("Use s3://bucket/files", cx);
+    for words in ["https://s3.example", "", "reader", "a secret"] {
+        cx.simulate_input(words);
+        if words.is_empty() {
+            // The region may stay empty; Tab goes on.
+            cx.simulate_keystrokes("tab");
+        } else if words == "https://s3.example" {
+            cx.simulate_keystrokes("tab");
+        } else {
+            cx.simulate_keystrokes("enter");
+        }
+    }
+    until("the check", &drive, cx, |d| says(d, "added and passed"));
+    let r = &asks(&fake, "access-add")[0];
+    assert_eq!((&r["source"], &r["endpoint"], &r["accessKey"], &r["secretKey"]), (&json!("s3://bucket/files"), &json!("https://s3.example"), &json!("reader"), &json!("a secret")));
+    assert_eq!(asks(&fake, "access-check")[0]["name"], r["name"]);
+    drive.read_with(cx, |d, cx| assert_eq!(d.fields.secret.read(cx).text(), ""));
+}
+
+#[gpui::test]
+fn a_lost_kit_is_replaced(cx: &mut TestAppContext) {
+    let step = Arc::new(std::sync::Mutex::new("none"));
+    let now = step.clone();
+    let fake = Fake::start(move |r| {
+        let mut step = now.lock().unwrap();
+        match text(r, "op") {
+            "recovery-key" => return Ok(json!({"step": *step, "covered": 3, "outstanding": 5})),
+            "recovery-key-begin" => *step = "test",
+            "recovery-key-cancel" => *step = "none",
+            "recovery-key-finish" => {
+                drop(step);
+                std::thread::sleep(Duration::from_millis(300));
+                *now.lock().unwrap() = "none";
+            }
+            _ => return vault(r),
+        }
+        Ok(json!({}))
+    });
+    let (drive, cx) = fake.open(cx);
+    opened(&drive, cx);
+    press("nav-settings", cx);
+    let kit = fake.paths.state.join("new-kit.txt");
+    std::fs::write(&kit, "kit").unwrap();
+    let begin = |cx: &mut VisualTestContext| {
+        press("new-kit", cx);
+        press("modal-ok", cx);
+        let kit = kit.clone();
+        cx.simulate_new_path_selection(move |_| Some(kit));
+        until("the first step", &drive, cx, |d| !d.dialogs.is_open() && d.recovery["step"] == "test");
+    };
+    begin(cx);
+    assert_eq!(spot("kit", cx).label, "New kit not opened");
+    press("cancel-kit", cx);
+    until("the old one", &drive, cx, |d| d.recovery["step"] == "none" && d.new_kit.is_none());
+    begin(cx);
+    press("finish-kit", cx);
+    drive.read_with(cx, |d, _| assert!(d.runs("finish-kit")));
+    until("the new one", &drive, cx, |d| says(d, "The new kit opens everything") && d.recovery["step"] == "none");
+    assert_eq!(asks(&fake, "recovery-key-finish")[0]["path"], json!(kit));
+}
+
+#[gpui::test]
+fn one_owner_device_is_told_and_another_asks(cx: &mut TestAppContext) {
+    let answer = Arc::new(std::sync::Mutex::new("pending"));
+    let now = answer.clone();
+    let fake = Fake::start(move |r| match (text(r, "op"), text(r, "view")) {
+        (_, "vault") => Ok(json!({"vaultId": "0123456789", "root": "top", "name": "Files", "owner": false, "ownerDevices": 1, "contribute": true, "recovery": "recovery-ready"})),
+        ("ask-owner", _) => Ok(json!({"request": "r", "code": "WXYZ", "expiresAt": 4_000_000_000_u64})),
+        ("owner-status", _) => Ok(json!({"state": *now.lock().unwrap()})),
+        ("devices", _) => Ok(json!({"devices": []})),
+        _ => vault(r),
+    });
+    let (drive, cx) = fake.open(cx);
+    opened(&drive, cx);
+    assert_eq!(spot("nav-devices", cx).label, "Devices, one owner");
+    press("nav-devices", cx);
+    until("the page", &drive, cx, |d| d.unread.is_none());
+    press("ask-owner", cx);
+    until("the code", &drive, cx, |d| d.dialogs.is_open());
+    pause(cx, 3200);
+    drive.read_with(cx, |d, _| assert!(d.dialogs.is_open()));
+    *answer.lock().unwrap() = "owner";
+    until("the answer", &drive, cx, |d| !d.dialogs.is_open() && says(d, "owns the vault now"));
+}
+
+#[gpui::test]
+fn another_owner_is_never_made_by_the_way(cx: &mut TestAppContext) {
+    let fake = Fake::start(|r| match text(r, "op") {
+        "devices" => Ok(json!({"devices": [{"device": "d2", "label": "Laptop", "state": "current", "capabilities": "read,contribute"}]})),
+        "pairings" => Ok(json!({"pairings": [{"request": "r1", "device": "d2", "platform": "linux", "capabilities": "read,contribute,manage", "expiresAt": 1}]})),
+        _ => vault(r),
+    });
+    let (drive, cx) = fake.open(cx);
+    opened(&drive, cx);
+    press("nav-devices", cx);
+    until("the request", &drive, cx, |d| !d.pairings.is_empty() && !d.devices.is_empty());
+    press("approve-0", cx);
+    cx.simulate_input("CODE");
+    cx.simulate_keystrokes("enter");
+    pause(cx, 100);
+    drive.read_with(cx, |d, _| assert!(error(d).contains("Confirm that it becomes an owner")));
+    assert!(asks(&fake, "approve").is_empty());
+    press("approve-owner", cx);
+    press("modal-ok", cx);
+    until("the approval", &drive, cx, |d| !d.dialogs.is_open());
+    let r = &asks(&fake, "approve")[0];
+    assert_eq!((&r["code"], &r["label"], &r["capabilities"]), (&json!("CODE"), &json!("Laptop"), &json!(7)));
+}
+
+#[gpui::test]
+fn a_history_that_splits_shows_nothing_but_the_decision(cx: &mut TestAppContext) {
+    let decided = Arc::new(AtomicU32::new(0));
+    let now = decided.clone();
+    let (a, b) = ("a".repeat(64), "b".repeat(64));
+    let keep = a.clone();
+    let fake = Fake::start(move |r| match text(r, "op") {
+        "status" => Ok(json!({"vault": "v", "locked": false, "online": true, "head": 5, "securityWarning": if now.load(Ordering::SeqCst) == 1 { Value::Null } else { json!("the history forks") }})),
+        "history" => Ok(json!({"kind": "fork", "owner": true, "forkPoint": 3, "last": {"revision": 4, "digest": b}, "choices": [
+            {"keep": {"revision": 5, "digest": a}, "abandon": [4], "confirm": "abandon 4", "hasLast": false, "revisions": [{"revision": 5, "device": "0011223344", "createdAt": 1, "names": ["x.txt"]}]},
+            {"keep": {"revision": 4, "digest": b}, "abandon": [5], "confirm": "abandon 5", "hasLast": true, "revisions": []}]})),
+        "history-resolve" => {
+            now.store(1, Ordering::SeqCst);
+            Ok(json!({}))
+        }
+        _ => vault(r),
+    });
+    let (drive, cx) = fake.open(cx);
+    until("the choices", &drive, cx, |d| d.history["choices"].is_array());
+    // Nothing of the vault stands beside it, and no key reaches it.
+    assert!(spots("root", cx).is_empty() && spots("row-0", cx).is_empty() && spots("upload", cx).is_empty());
+    press("keep-0", cx);
+    cx.simulate_keystrokes("enter");
+    cx.simulate_input("abandon");
+    press("modal-ok", cx);
+    pause(cx, 100);
+    assert!(asks(&fake, "history-resolve").is_empty());
+    press("Words that confirm it", cx);
+    cx.simulate_keystrokes("end");
+    cx.simulate_input(" 4");
+    press("modal-ok", cx);
+    until("the files", &drive, cx, |d| !d.undecided() && d.list.rows.len() == 3);
+    let r = &asks(&fake, "history-resolve")[0];
+    assert_eq!((&r["keep"], &r["confirm"]), (&json!(keep), &json!("abandon 4")));
+    assert!(!spots("row-0", cx).is_empty());
+}
+
+#[gpui::test]
+fn a_hidden_field_shows_its_text_and_the_caps_lock(cx: &mut TestAppContext) {
+    let fake = Fake::start(|r| if text(r, "op") == "status" { Ok(json!({"vault": "v", "locked": true})) } else { vault(r) });
+    let (drive, cx) = fake.open(cx);
+    until("the card", &drive, cx, |d| d.phase == Phase::Locked);
+    cx.simulate_input("secret");
+    drive.read_with(cx, |d, cx| assert!(!d.fields.unlock.read(cx).is_revealed()));
+    press("eye", cx);
+    drive.read_with(cx, |d, cx| assert!(d.fields.unlock.read(cx).is_revealed()));
+    cx.simulate_capslock_change(true);
+    assert_eq!(spots("caps", cx).len(), 1);
+    cx.simulate_capslock_change(false);
+    assert!(spots("caps", cx).is_empty());
+    // It hides again with the end of the entry.
+    drive.update(cx, |d, cx| d.fields.unlock.update(cx, |f, cx| f.clear(cx)));
+    drive.read_with(cx, |d, cx| assert!(!d.fields.unlock.read(cx).is_revealed()));
+}

@@ -1,30 +1,123 @@
-//! The devices of the vault and those that ask to join.
+//! The devices of the vault, those that ask to join, and who owns it.
 
 use super::*;
 
 impl Drive {
+    /// While one device alone owns the vault, its loss ends every
+    /// administration of it.
+    pub(super) fn one_owner(&self) -> bool {
+        self.vault["ownerDevices"] == 1
+    }
+
+    /// Asks an owner device to make this computer an owner device too.
+    fn ask_to_own(&mut self, cx: &mut Context<Self>) {
+        self.running.insert("ask-owner".into());
+        self.ask(json!({"op": "ask-owner"}), cx, |this, r, cx| {
+            this.running.remove("ask-owner");
+            match r {
+                Ok(v) => {
+                    let request = text(&v, "request").to_string();
+                    this.dialogs.show(Modal::AskOwner { request: request.clone(), code: text(&v, "code").into(), expires: v["expiresAt"].as_i64().unwrap_or(0) });
+                    this.wait_to_own(request, cx);
+                }
+                Err(e) => this.fail(&e, cx),
+            }
+        });
+        cx.notify();
+    }
+
+    /// Looks for the answer while the dialog with the code is open.
+    fn wait_to_own(&mut self, mine: String, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_secs(3)).await;
+                let asked = this.update(cx, |this, _| {
+                    let open = matches!(this.dialogs.open().map(|o| &o.modal), Some(Modal::AskOwner { request, .. }) if *request == mine);
+                    open.then(|| this.call(json!({"op": "owner-status", "request": mine}), |r| r))
+                });
+                let Ok(Some(answer)) = asked else { return };
+                let Ok(r) = answer.await else { continue };
+                let go_on = this.update(cx, |this, cx| {
+                    let Some(o) = this.dialogs.open() else { return false };
+                    let Modal::AskOwner { request, expires, .. } = &o.modal else { return false };
+                    if *request != mine {
+                        return false;
+                    }
+                    let (number, over) = (o.number, *expires > 0 && chrono::Local::now().timestamp() > *expires);
+                    let state = r.as_ref().map(|v| text(v, "state").to_string());
+                    let why = match state.as_deref() {
+                        Ok("pending") if !over => return true,
+                        Ok("owner") => {
+                            this.dialogs.close(number);
+                            this.say("This computer owns the vault now too.", cx);
+                            this.load(cx);
+                            return false;
+                        }
+                        Ok("rejected") => "The owner device rejected the request.".to_string(),
+                        // A fault of the network ends nothing.
+                        Err(e) if !over => {
+                            this.dialogs.fail(number, format!("{}. It asks again by itself.", ui::sentence(e).trim_end_matches('.')));
+                            cx.notify();
+                            return true;
+                        }
+                        _ => "The request ended. Start again when an owner device is at hand.".into(),
+                    };
+                    this.dialogs.fail(number, why);
+                    cx.notify();
+                    false
+                });
+                if !go_on.unwrap_or(false) {
+                    return;
+                }
+            }
+        })
+        .detach();
+    }
+
     pub(super) fn devices_page(&self, t: Theme, cx: &mut Context<Self>) -> El {
         let mut body: Vec<El> = Vec::new();
         if !self.pairings.is_empty() {
             body.push(heading("Waiting for your approval", 13.).into_any_element());
             for (i, a) in self.pairings.iter().enumerate() {
-                let (request, asks) = (text(a, "request").to_string(), can(text(a, "capabilities")));
+                let request = text(a, "request").to_string();
+                let asks: Vec<String> = text(a, "capabilities").split(',').filter(|c| !c.is_empty()).map(str::to_string).collect();
+                // A device that is in the vault already asks to own it.
+                let known = self.devices.iter().find(|d| d["device"] == a["device"] && text(d, "state") == "current").map(name_of);
+                let owns = asks.iter().any(|a| a == "manage");
+                let (title, wish) = match &known {
+                    Some(label) => (format!("{label} asks to own the vault too"), "It is in this vault already".to_string()),
+                    None => (format!("A new device ({})", text(a, "platform")), format!("Asks to {}", can(&asks))),
+                };
                 let r2 = request.clone();
-                body.push(line(t)
-                    .child(two(t, format!("A new device ({})", text(a, "platform")), format!("Asks to {asks}; the request ends {}", ui::when(a["expiresAt"].as_i64().unwrap_or(0)))))
-                    .child(button(t, ("approve", i), "Enter its code", Kind::Primary, true, cx.listener(move |this, _, _, cx| {
-                            this.fields.code.update(cx, |f, cx| f.set("", None, cx));
-                        this.fields.label.update(cx, |f, cx| f.set("", None, cx));
-                        this.dialogs.show(Modal::Approve { request: request.clone(), asks: asks.clone() });
+                let waits = !self.runs(&request);
+                body.push(line(t).flex_wrap()
+                    .child(two(t, title, format!("{wish}; the request ends {}", ui::when(a["expiresAt"].as_i64().unwrap_or(0)))).min_w(px(200.)))
+                    .child(button(t, ("approve", i), "Enter its code", Kind::Primary, waits, cx.listener(move |this, _, _, cx| {
+                        for f in [&this.fields.code, &this.fields.label] {
+                            f.update(cx, |f, cx| f.set("", None, cx));
+                        }
+                        this.dialogs.show(Modal::Approve { request: request.clone(), asks: asks.clone(), known: known.clone(), owner: owns.then_some(false) });
                         cx.notify();
                     })))
-                    .child(button(t, ("reject", i), "Reject", Kind::Plain, true, cx.listener(move |this, _, _, cx| {
-                        this.change(json!({"op": "reject", "request": r2}), "The request was rejected.", cx)
+                    .child(button(t, ("reject", i), "Reject", Kind::Plain, waits, cx.listener(move |this, _, _, cx| {
+                        this.change(r2.clone(), json!({"op": "reject", "request": r2}), "The request was rejected.", cx)
                     })))
                     .into_any_element());
             }
         }
-        body.push(if self.pairings.is_empty() { div() } else { div().pt(px(18.)) }.child(heading("Devices of this vault", 13.)).into_any_element());
+        if self.unread.is_none() && self.one_owner() {
+            let actions = if self.owner() { vec![] } else {
+                let may = self.online && !self.runs("ask-owner");
+                vec![ui::unless(button(t, "ask-owner", "Make this one an owner", Kind::Primary, may, cx.listener(|this, _, _, cx| this.ask_to_own(cx))), self.online, AWAY).into_any_element()]
+            };
+            let words = if self.owner() {
+                "It is this computer. If it is lost, nobody can add or remove devices any more. On another device of yours, open Devices and choose Make this one an owner."
+            } else {
+                "If that device is lost, nobody can add or remove devices any more. Make this computer an owner too if it is yours alone."
+            };
+            body.push(div().when(!self.pairings.is_empty(), |d| d.pt(px(18.))).child(notice(t, "Only one device owns this vault", words, actions)).into_any_element());
+        }
+        body.push(if body.is_empty() { div() } else { div().pt(px(18.)) }.child(heading("Devices of this vault", 13.)).into_any_element());
         if let Some(why) = &self.unread {
             body.push(div().text_color(t.text_2).child(why.clone()).into_any_element());
         }
@@ -32,11 +125,13 @@ impl Drive {
             let me = d["thisDevice"] == true;
             let current = text(d, "state") == "current";
             let id = text(d, "device").to_string();
-            let label = d["label"].as_str().map_or(id.get(..8).unwrap_or("").to_string(), str::to_string);
+            let label = name_of(d);
             let seen = d["lastSeen"].as_i64().map_or("never".into(), ui::when);
             let shown = if me { format!("{label} (this computer)") } else { label.clone() };
+            let caps: Vec<String> = text(d, "capabilities").split(',').map(str::to_string).collect();
+            let may = if caps.iter().any(|c| c == "manage") { "Owns the vault".to_string() } else { format!("Can {}", can(&caps)) };
             body.push(line(t)
-                .child(two(t, shown, if current { format!("Can {}. Last seen {seen}", can(text(d, "capabilities"))) } else { "Removed".into() }))
+                .child(two(t, shown, if current { format!("{may}. Last seen {seen}") } else { "Removed".into() }))
                 .when(current && !me && self.owner(), |x| x.child(ui::unless(button(t, ("revoke", i), "Remove", Kind::Danger, self.online, cx.listener(move |this, _, _, cx| {
                     this.dialogs.show(Modal::Revoke { device: id.clone(), label: label.clone() });
                     cx.notify();
@@ -48,9 +143,22 @@ impl Drive {
     }
 }
 
-/// The capabilities in words.
-fn can(list: &str) -> String {
-    list.split(',').map(|c| match c {
-        "contribute" => "add and change files", "manage" => "own the vault", "derive" => "make previews", "verify" => "verify files", other => other,
-    }).collect::<Vec<_>>().join(", ")
+/// What the owner called a device, or the start of its identifier.
+fn name_of(d: &Value) -> String {
+    d["label"].as_str().map_or_else(|| text(d, "device").get(..8).unwrap_or("").to_string(), str::to_string)
+}
+
+/// The capabilities in words. To own the vault is a choice of its own, and
+/// to read is a part of each.
+pub(super) fn can(list: &[String]) -> String {
+    let words: Vec<&str> = list.iter().filter_map(|c| match c.as_str() {
+        "read" => Some("read files"), "contribute" => Some("add and change files"), "derive" => Some("make previews"), "verify" => Some("verify files"),
+        "manage" => None,
+        other => Some(other),
+    }).collect();
+    match &words[..] {
+        [] => "nothing".into(),
+        [one] => one.to_string(),
+        [first @ .., last] => format!("{} and {last}", first.join(", ")),
+    }
 }

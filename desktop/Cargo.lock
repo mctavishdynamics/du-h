@@ -1672,6 +1672,7 @@ dependencies = [
  "gpui_platform",
  "serde_json",
  "unicode-segmentation",
+ "zbus 5.19.0",
  "zeroize",
 ]
 

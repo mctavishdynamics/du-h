@@ -6,7 +6,7 @@ impl Drive {
     pub(super) fn sidebar(&self, t: Theme, cx: &mut Context<Self>) -> El {
         let live = self.jobs.iter().filter(|j| !matches!(text(j, "state"), "complete" | "canceled" | "failed")).count();
         let stuck = self.jobs.iter().filter(|j| matches!(text(j, "state"), "blocked" | "failed")).count();
-        let count = if stuck > 0 { format!("{stuck} need you") } else if live > 0 { format!("{live} active") } else { String::new() };
+        let count = if stuck > 0 { if stuck == 1 { "1 needs you".into() } else { format!("{stuck} need you") } } else if live > 0 { format!("{live} active") } else { String::new() };
         let item = |id: &'static str, name: &'static str, label: &'static str, view: View, note: String, cx: &mut Context<Self>| {
             let on = self.view == view;
             let spoken = if note.is_empty() { label.to_string() } else { format!("{label}, {note}") };
@@ -17,6 +17,7 @@ impl Drive {
                 .child(div().text_color(t.text_2).text_size(px(12.)).child(note))
         };
         let waits = match self.pairings.len() {
+            0 if self.one_owner() => "one owner".into(),
             0 => String::new(),
             1 => "1 waits".into(),
             n => format!("{n} wait"),
@@ -37,13 +38,13 @@ impl Drive {
             .bg(t.sunken)
             .border_r_1()
             .border_color(t.border)
-            .child(nav(t, "root", title.clone(), self.view == View::Files && self.list.folder == text(&self.vault, "root")).font_weight(FontWeight::SEMIBOLD)
+            .child(self.takes(nav(t, "root", title.clone(), self.view == View::Files && self.list.folder == text(&self.vault, "root")), &root.clone(), t, cx).font_weight(FontWeight::SEMIBOLD)
                 .on_click(cx.listener(move |this, _, w, cx| this.open_folder(&root, w, cx)))
                 .child(icon("vault", t.text)).child(div().truncate().child(title)))
-            .when(self.owner() && self.vault["recovery"] != "recovery-ready", |d| {
-                d.child(nav(t, "kit", "Recovery kit not tested".into(), false).text_color(t.pending)
+            .when_some(self.kit_words(), |d, words| {
+                d.child(nav(t, "kit", words.into(), false).text_color(t.pending)
                     .on_click(cx.listener(|this, _, _, cx| this.go(View::Settings, cx)))
-                    .child(icon("warn", t.pending)).child("Recovery kit not tested"))
+                    .child(icon("warn", t.pending)).child(words))
             })
             .child(self.tree(t, cx))
             .child(div().h(px(12.)).flex_none())
@@ -57,6 +58,23 @@ impl Drive {
                 .on_click(cx.listener(|this, _, w, cx| this.lock(w, cx)))
                 .child(icon("lock", t.text)).child("Lock"))
             .into_any_element()
+    }
+
+    /// What is still to do for the recovery kit.
+    fn kit_words(&self) -> Option<&'static str> {
+        if !self.owner() {
+            return None;
+        }
+        match text(&self.recovery, "step") {
+            "test" => return Some("New kit not opened"),
+            "cover" => return Some("New kit not finished"),
+            _ => {}
+        }
+        match text(&self.vault, "recovery") {
+            "recovery-ready" => None,
+            "kit-exported" => Some("Recovery kit not tested"),
+            _ => Some("No recovery kit"),
+        }
     }
 
     /// The folders of the vault under its name, unfolded where the owner
@@ -76,13 +94,15 @@ impl Drive {
         let (id, name) = (text(f, "id").to_string(), text(f, "name").to_string());
         let (to, unfolded) = (id.clone(), self.unfolded.contains(&id));
         let on = self.view == View::Files && self.list.folder == id;
-        nav(t, ("folder", i), name.clone(), on)
+        let base = self.takes(nav(t, ("folder", i), name.clone(), on), &id, t, cx);
+        let base = if kids && !unfolded { self.unfolds(base, id.clone(), cx) } else { base };
+        base
             .w_full()
             .gap(px(4.))
             .pl(px(8. + 14. * depth as f32))
             .on_click(cx.listener(move |this, _, w, cx| this.open_folder(&to, w, cx)))
             .child(div().id(("fold", i)).size(px(14.)).flex_none().flex().items_center().justify_center().when(kids, |d| {
-                d.role(Role::Button).aria_label(format!("Folders in {name}")).on_click(cx.listener(move |this, _, _, cx| {
+                map::spot(d, ("fold", i), format!("Folders in {name}")).role(Role::Button).aria_label(format!("Folders in {name}")).on_click(cx.listener(move |this, _, _, cx| {
                     cx.stop_propagation();
                     if !this.unfolded.remove(&id) {
                         this.unfolded.insert(id.clone());

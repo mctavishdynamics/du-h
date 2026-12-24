@@ -6,6 +6,7 @@ use gpui::{
 };
 use serde_json::Value;
 
+use crate::map;
 use crate::theme::Theme;
 
 pub fn icon_path(name: &str) -> Option<&'static str> {
@@ -31,6 +32,12 @@ pub fn icon_path(name: &str) -> Option<&'static str> {
         "close" => "M3.500 3.500l9 9M12.500 3.500l-9 9",
         "pause" => "M5.500 3v10M10.500 3v10",
         "play" => "M5 3l7.500 5L5 13z",
+        "eye" => "M1.5 8s2.4-4.500 6.500-4.500S14.500 8 14.500 8s-2.400 4.500-6.500 4.500S1.500 8 1.500 8M8 10a2 2 0 1 0 0-4 2 2 0 0 0 0 4",
+        "eye-off" => "M1.5 8s2.4-4.500 6.500-4.500S14.500 8 14.500 8s-2.400 4.500-6.500 4.500S1.500 8 1.500 8M2.500 13.500 13.500 2.500",
+        "menu" => "M2.500 4h11M2.500 8h11M2.500 12h11",
+        "sort" => "M2.500 4h11M2.500 8h7M2.500 12h3.500",
+        "copy" => "M5.500 5.500h8v8h-8zM10.500 5.500v-3h-8v8h3",
+        "open" => "M9 2.500h4.500V7M13.500 2.500 7.500 8.500M11.500 9.500v3c0 .6-.4 1-1 1h-7c-.6 0-1-.4-1-1v-7c0-.6.4-1 1-1h3",
         "warn" => "M8 2 14.500 13.500h-13zM8 6.500V10M8 11.900v.1",
         _ => return None,
     })
@@ -91,8 +98,8 @@ pub fn frame(
         Kind::Plain => (t.surface, t.border, t.text),
         Kind::Quiet => (gpui::transparent_black(), gpui::transparent_black(), t.text),
     };
-    div()
-        .id(id)
+    let id = id.into();
+    map::spot(div().id(id.clone()), id, label.clone())
         .role(Role::Button)
         .aria_label(label)
         .flex()
@@ -152,8 +159,7 @@ pub fn check(
     on: bool,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<gpui::Div> {
-    div()
-        .id(id)
+    map::spot(div().id(id), id, label)
         .role(Role::CheckBox)
         .aria_label(label)
         .aria_toggled(if on { gpui::accesskit::Toggled::True } else { gpui::accesskit::Toggled::False })
@@ -310,7 +316,7 @@ pub fn when(seconds: i64) -> String {
         -59..60 => "just now".into(),
         60..3600 => format!("{} min ago", d / 60),
         3600..86400 => format!("{} h ago", d / 3600),
-        _ => format!("{} days ago", d / 86400),
+        _ => format!("{} ago", plural((d / 86400) as usize, "day")),
     };
     format!("{} ({ago})", time(seconds))
 }

@@ -22,15 +22,17 @@ impl Drive {
         request: Value,
         ticket: Option<requests::Ticket>,
         cx: &mut Context<Self>,
-        then: impl FnOnce(&mut Self, Reply, &mut Context<Self>) + 'static,
+        then: impl FnOnce(&mut Self, Reply, &mut Context<Self>) -> bool + 'static,
     ) {
         let answer = self.call(request, |r| r);
         cx.spawn(async move |this, cx| {
             let reply = answer.await.unwrap_or_else(|_| Err("this computer is out of threads".into()));
             this.update(cx, |this, cx| {
                 if ticket.is_none_or(|t| this.requests.accept(t)) {
-                    then(this, reply, cx);
-                    cx.notify();
+                    // Only what changes something draws the window again.
+                    if then(this, reply, cx) {
+                        cx.notify();
+                    }
                 }
             })
             .ok();
@@ -41,55 +43,93 @@ impl Drive {
     /// A change or an action. Its answer does not count after a lock.
     pub(super) fn ask(&mut self, request: Value, cx: &mut Context<Self>, then: impl FnOnce(&mut Self, Reply, &mut Context<Self>) + 'static) {
         let ticket = self.requests.ticket(None);
-        self.send(request, Some(ticket), cx, then);
+        self.send(request, Some(ticket), cx, |this, r, cx| {
+            then(this, r, cx);
+            true
+        });
     }
 
     /// The few whose answer counts also when the window forgot the vault
     /// meanwhile. `then` must not put anything decrypted into the window.
     pub(super) fn ask_across(&mut self, request: Value, cx: &mut Context<Self>, then: impl FnOnce(&mut Self, Reply, &mut Context<Self>) + 'static) {
-        self.send(request, None, cx, then);
+        self.send(request, None, cx, |this, r, cx| {
+            then(this, r, cx);
+            true
+        });
     }
 
     /// Reads something; an older answer never replaces a newer one.
     pub(super) fn read(&mut self, what: Reading, request: Value, cx: &mut Context<Self>, then: impl FnOnce(&mut Self, Reply, &mut Context<Self>) + 'static) {
+        self.look(what, request, cx, |this, r, cx| {
+            then(this, r, cx);
+            true
+        });
+    }
+
+    /// As `read`, for what is asked again and again: `then` says whether
+    /// something on screen changed.
+    fn look(&mut self, what: Reading, request: Value, cx: &mut Context<Self>, then: impl FnOnce(&mut Self, Reply, &mut Context<Self>) -> bool + 'static) {
         let ticket = self.requests.ticket(Some(what));
         self.send(request, Some(ticket), cx, then);
     }
 
-    /// Asks for the state and the jobs again and again, and for the history
-    /// twice a minute, since other devices may change the vault.
+    /// Whether the state may change at any moment, or the person looks.
+    fn is_lively(&self, window: &Window) -> bool {
+        window.is_window_active() || self.view == View::Devices || self.phase != Phase::Open || !self.running.is_empty() || !self.batches.is_empty() || self.jobs.iter().any(moves)
+    }
+
+    /// Asks for the state and the jobs every second, or every five while
+    /// nothing moves behind other windows, and for the history twice a
+    /// minute, since other devices may change the vault.
     pub(super) fn watch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         cx.spawn_in(window, async move |this, cx| {
-            let mut turn = 0u32;
+            // The time that has passed since each of the slower readings.
+            let (mut history, mut asking, mut words) = (Duration::ZERO, Duration::ZERO, Duration::ZERO);
             loop {
                 let Ok((ticket, answer)) = this.update(cx, |t, _| {
                     let paths = t.paths.clone();
                     let ticket = t.requests.ticket(Some(Reading::Status));
-                    (ticket, t.call(json!({"op": "status"}), move |s| (s, ipc::call(&paths, json!({"op": "jobs"})))))
+                    let jobs = json!({"op": "jobs", "since": t.jobs_seen});
+                    (ticket, t.call(json!({"op": "status"}), move |s| (s, ipc::call(&paths, jobs))))
                 }) else {
                     return;
                 };
                 let answer = answer.await;
-                let alive = this.update_in(cx, |this, window, cx| {
-                    let Ok((status, jobs)) = answer else { return };
+                let every = this.update_in(cx, |this, window, cx| {
+                    let every = Duration::from_secs(if this.is_lively(window) { 1 } else { 5 });
+                    let Ok((status, jobs)) = answer else { return every };
                     if !this.requests.accept(ticket) {
-                        return;
+                        return every;
                     }
                     this.absorb(status, jobs, window, cx);
-                    if this.phase == Phase::Open && turn % 30 == 29 {
-                        this.ask(json!({"op": "refresh"}), cx, |_, _, _| {});
+                    if this.phase != Phase::Open {
+                        return every;
+                    }
+                    if history >= Duration::from_secs(30) {
+                        history = Duration::ZERO;
+                        this.look(Reading::Refresh, json!({"op": "refresh"}), cx, |_, _, _| false);
                         this.load_evidence(cx);
                     }
-                    let every = if this.view == View::Devices { 3 } else { 30 };
-                    if this.phase == Phase::Open && this.owner() && turn % every == every - 1 {
+                    let pause = if this.view == View::Devices { 3 } else { 30 };
+                    if this.owner() && asking >= Duration::from_secs(pause) {
+                        asking = Duration::ZERO;
                         this.load_pairings(cx);
                     }
+                    if this.view == View::Files && this.pictures.is_due(Instant::now()) {
+                        cx.notify();
+                    }
+                    // "5 min ago" is another time after a minute.
+                    if words >= Duration::from_secs(60) {
+                        words = Duration::ZERO;
+                        cx.notify();
+                    }
+                    every
                 });
-                if alive.is_err() {
-                    return;
+                let Ok(every) = every else { return };
+                cx.background_executor().timer(every).await;
+                for t in [&mut history, &mut asking, &mut words] {
+                    *t += every;
                 }
-                turn = turn.wrapping_add(1);
-                cx.background_executor().timer(Duration::from_millis(1000)).await;
             }
         })
         .detach();
@@ -97,13 +137,21 @@ impl Drive {
 
     pub(super) fn absorb(&mut self, status: Reply, jobs: Reply, window: &mut Window, cx: &mut Context<Self>) {
         let was = self.phase.clone();
+        let mut changed = self.link.is_silent();
         match status {
             Err(_) if self.moving.is_some_and(|at| at.elapsed() < Duration::from_secs(15)) => self.phase = Phase::Asking,
             // Nothing is lost by a pause, as when the daemon is updated.
-            Err(_) if !self.link.failed(Instant::now()) && !matches!(was, Phase::Asking | Phase::NoDaemon(_)) => return cx.notify(),
+            Err(_) if !self.link.failed(Instant::now()) && !matches!(was, Phase::Asking | Phase::NoDaemon(_)) => {
+                // The banner says it once.
+                if !changed {
+                    cx.notify();
+                }
+                return;
+            }
             Err(e) => self.phase = Phase::NoDaemon(e),
             Ok(s) => {
                 self.link.answered();
+                changed |= self.starting.is_some() || !self.start_failed.is_empty() || self.moving.is_some();
                 self.starting = None;
                 self.start_failed.clear();
                 self.moving = None;
@@ -119,12 +167,21 @@ impl Drive {
                 let head = s["head"].as_u64().unwrap_or(self.head);
                 let moved = head != self.head;
                 self.head = head;
+                changed |= self.status != s;
                 self.status = s;
                 // A window that opens while this computer joins goes on.
                 let code = text(&self.status, "pairingCode").to_string();
                 if self.phase == Phase::NoVault && !code.is_empty() && was == Phase::Asking {
                     self.setup = Setup::Waiting { code };
+                    self.join_ends = self.status["pairingExpiresAt"].as_i64().unwrap_or(0);
                     self.poll_pairing(cx);
+                } else if self.phase == Phase::NoVault && std::mem::take(&mut self.rejoin) {
+                    self.begin(Setup::Join, window, cx);
+                }
+                if self.undecided() && (self.history.is_null() || moved) {
+                    self.load_history(cx);
+                } else if !self.undecided() {
+                    self.history = Value::Null;
                 }
                 if self.phase == Phase::Open {
                     if moved || back {
@@ -143,10 +200,16 @@ impl Drive {
             }
         }
         if let Ok(j) = jobs {
-            self.jobs = j["jobs"].as_array().cloned().unwrap_or_default();
-            self.jobs.reverse();
+            self.jobs_seen = text(&j, "change").to_string();
+            if j["unchanged"] != true {
+                let mut jobs = j["jobs"].as_array().cloned().unwrap_or_default();
+                jobs.reverse();
+                changed |= jobs != self.jobs;
+                self.got_jobs(jobs, cx);
+            }
         }
         if self.phase != was {
+            changed = true;
             match self.phase {
                 Phase::Locked => {
                     self.forget(cx);
@@ -160,7 +223,9 @@ impl Drive {
                 }
             }
         }
-        cx.notify();
+        if changed {
+            cx.notify();
+        }
     }
 
     /// Drops everything decrypted from the window, and every answer that is
@@ -177,6 +242,15 @@ impl Drive {
         self.vault = Value::Null;
         self.folders = Folders::default();
         self.jobs.clear();
+        self.jobs_seen.clear();
+        self.batches.clear();
+        self.checked.clear();
+        self.recovery = Value::Null;
+        self.history = Value::Null;
+        self.history_failed.clear();
+        self.running.clear();
+        self.drawer = false;
+        self.hovered = None;
         self.trash.clear();
         self.devices.clear();
         self.pairings.clear();
@@ -194,8 +268,6 @@ impl Drive {
         self.search_failed.clear();
         self.setup_error.clear();
         self.setup_busy = false;
-        self.busy = false;
-        self.panel = false;
         self.head = 0;
         self.view = View::Files;
         for f in self.fields.all() {
@@ -245,15 +317,9 @@ impl Drive {
     /// What the marks of the files rest on. It changes seldom, and reading
     /// it may wait for the service.
     pub(super) fn load_evidence(&mut self, cx: &mut Context<Self>) {
-        self.read(Reading::Coverage, json!({"op": "coverage"}), cx, |this, r, _| {
-            if let Ok(v) = r {
-                this.coverage = v;
-            }
-        });
-        self.read(Reading::Access, json!({"op": "access-list"}), cx, |this, r, _| {
-            if let Ok(v) = r {
-                this.access = v["paths"].as_array().cloned().unwrap_or_default();
-            }
+        self.look(Reading::Coverage, json!({"op": "coverage"}), cx, |this, r, _| r.is_ok_and(|v| replaced(&mut this.coverage, v)));
+        self.look(Reading::Access, json!({"op": "access-list"}), cx, |this, r, _| {
+            r.is_ok_and(|v| replaced(&mut this.access, v["paths"].as_array().cloned().unwrap_or_default()))
         });
     }
 
@@ -284,16 +350,30 @@ impl Drive {
                     this.plans = r.unwrap_or(Value::Null);
                 })
             }
+            View::Settings => self.load_recovery(cx),
             _ => {}
         }
     }
 
+    /// F5: asks the service for news and reads everything again.
+    pub(super) fn read_again(&mut self, cx: &mut Context<Self>) {
+        if self.phase != Phase::Open {
+            return;
+        }
+        self.ask(json!({"op": "refresh"}), cx, |this, r, cx| {
+            if let Err(e) = r {
+                this.fail(&e, cx);
+            }
+            this.load(cx);
+        });
+        self.load(cx);
+        self.load_evidence(cx);
+    }
+
     /// A request to join changes no revision, so it is asked for by itself.
     fn load_pairings(&mut self, cx: &mut Context<Self>) {
-        self.read(Reading::Pairings, json!({"op": "pairings"}), cx, |this, r, _| {
-            if let Ok(v) = r {
-                this.pairings = v["pairings"].as_array().cloned().unwrap_or_default();
-            }
+        self.look(Reading::Pairings, json!({"op": "pairings"}), cx, |this, r, _| {
+            r.is_ok_and(|v| replaced(&mut this.pairings, v["pairings"].as_array().cloned().unwrap_or_default()))
         });
     }
 
@@ -364,6 +444,7 @@ impl Drive {
 
     fn show_folder(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.view = View::Files;
+        self.drawer = false;
         self.place = None;
         self.list.open(id);
         self.opened = Instant::now();
@@ -392,16 +473,11 @@ impl Drive {
 
     fn show_page(&mut self, view: View, cx: &mut Context<Self>) {
         self.view = view;
+        self.drawer = false;
         self.unread = matches!(view, View::Trash | View::Devices | View::Storage).then(|| "Reading…".to_string());
         if view == View::Settings {
             let name = text(&self.vault, "name").to_string();
             self.fields.vault.update(cx, |f, cx| f.set(&name, None, cx));
-        }
-        if matches!(view, View::Transfers | View::Settings) {
-            for (f, name) in [(&self.fields.send, "upload"), (&self.fields.receive, "download")] {
-                let shown = self.status["limits"][name].as_u64().map_or(String::new(), transfers::megabytes);
-                f.update(cx, |f, cx| f.set(&shown, None, cx));
-            }
         }
         self.load_page(cx);
         cx.notify();
@@ -470,6 +546,7 @@ impl Drive {
         self.toast = what;
         self.toast_failed = false;
         self.undo = undo;
+        self.toast_shows = None;
         self.toast_count += 1;
         let mine = self.toast_count;
         cx.spawn(async move |this, cx| {
@@ -500,6 +577,7 @@ impl Drive {
     pub(super) fn close_toast(&mut self) {
         self.toast.clear();
         self.undo = None;
+        self.toast_shows = None;
         self.toast_failed = false;
         self.toast_held = false;
     }
@@ -509,17 +587,18 @@ impl Drive {
     pub(super) fn undo_last(&mut self, cx: &mut Context<Self>) {
         if let Some(undo) = self.last_undo.take() {
             self.close_toast();
-            self.change(undo, "", cx);
+            self.change("undo", undo, "", cx);
         }
     }
 
     /// One change from a page or a message; a failure is said and a success
-    /// reads the state again. Open dialogs are not its business.
-    pub(super) fn change(&mut self, request: Value, done: impl Into<String>, cx: &mut Context<Self>) {
-        let done = done.into();
-        self.busy = true;
+    /// reads the state again. Open dialogs are not its business. `name` is
+    /// what the control that started it asks `runs` for.
+    pub(super) fn change(&mut self, name: impl Into<String>, request: Value, done: impl Into<String>, cx: &mut Context<Self>) {
+        let (name, done) = (name.into(), done.into());
+        self.running.insert(name.clone());
         self.ask(request, cx, move |this, r, cx| {
-            this.busy = false;
+            this.running.remove(&name);
             this.changed(r, done, cx);
         });
         cx.notify();
@@ -559,4 +638,11 @@ impl Drive {
     pub(super) fn view_change(view: &str, params: Value) -> Value {
         json!({"op": "view", "view": view, "params": params})
     }
+}
+
+/// Whether the new value is another one, which then takes the place.
+fn replaced<T: PartialEq>(at: &mut T, new: T) -> bool {
+    let other = *at != new;
+    *at = new;
+    other
 }

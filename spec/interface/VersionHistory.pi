@@ -13,7 +13,7 @@ export anchor VersionHistory extends Surface:
     actions:
         - Restore makes the version current through a new revision; the text
             says that history is kept.
-        - Download a version to a chosen destination.
+        - Download a version to a chosen destination, also the current one.
     states:
         empty: Only the current version exists.
         partial: Older versions purged show as deleted for good.

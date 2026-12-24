@@ -162,3 +162,92 @@ fn walk(dir: &Path) -> Vec<std::path::PathBuf> {
     }
     out
 }
+
+/// A storage that takes the connection and answers only after ten seconds
+/// holds up nothing else of the daemon.
+#[test]
+fn a_silent_read_path_holds_up_nothing_else() {
+    let Some(w) = World::configured("", "") else {
+        skip("DRIVE_TEST_DATABASE_URL is not set");
+        return;
+    };
+    let bin = workspace_bin("drive-daemon", "drive");
+    let (token, pass) = (w.dir.path().join("token"), w.dir.path().join("pass"));
+    fs::write(&token, w.idp.token("owner")).unwrap();
+    fs::write(&pass, "correct horse battery staple\n").unwrap();
+    let d = DaemonProc::spawn(&bin, &w.dir.path().join("device"), "");
+    let ok = |args: &[&str]| {
+        let (code, r) = d.cli(args);
+        assert_eq!(code, 0, "{args:?}: {r}");
+        r
+    };
+    ok(&[
+        "create-vault",
+        "--service",
+        &w.service.url,
+        "--token-file",
+        &s(&token),
+        "--passphrase-file",
+        &s(&pass),
+        "--kit-out",
+        &s(&w.dir.path().join("kit")),
+        "--label",
+        "desktop",
+    ]);
+    ok(&["mkdir", "/Holiday"]);
+    let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("http://{}", silent.local_addr().unwrap());
+    let (asked, seen) = std::sync::mpsc::channel();
+    let quiet = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let now = quiet.clone();
+    std::thread::spawn(move || {
+        use std::io::{Read, Write};
+        for mut c in silent.incoming().flatten() {
+            // Adding the path lists the storage once; only then it is silent.
+            if !now.load(std::sync::atomic::Ordering::SeqCst) {
+                let _ = c.read(&mut [0; 4096]);
+                let body = "<?xml version=\"1.0\"?><ListBucketResult><Name>bucket</Name><Prefix>files/archive/</Prefix><KeyCount>1</KeyCount><MaxKeys>1</MaxKeys><IsTruncated>false</IsTruncated><Contents><Key>files/archive/x</Key><Size>1</Size></Contents></ListBucketResult>";
+                let _ = write!(c, "HTTP/1.1 200 OK\r\nContent-Type: application/xml\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                continue;
+            }
+            let _ = asked.send(());
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_secs(10));
+                drop(c);
+            });
+        }
+    });
+    let keys = w.dir.path().join("keys");
+    fs::write(
+        &keys,
+        "[default]\naws_access_key_id = a\naws_secret_access_key = b\n",
+    )
+    .unwrap();
+    let env = [
+        ("AWS_SHARED_CREDENTIALS_FILE", keys.as_path()),
+        ("AWS_CONFIG_FILE", Path::new("/nonexistent")),
+    ];
+    let add = [
+        "access",
+        "add",
+        "silent",
+        "--source",
+        "s3://bucket/files",
+        "--endpoint",
+        &address,
+    ];
+    let (code, r) = d.cli_env(&add, &env);
+    assert_eq!(code, 0, "{r}");
+    quiet.store(true, std::sync::atomic::Ordering::SeqCst);
+    std::thread::scope(|t| {
+        let check = t.spawn(|| d.cli(&["access", "check", "silent"]));
+        seen.recv_timeout(Duration::from_secs(10)).unwrap();
+        for args in [&["status"][..], &["ls", "/"], &["ls", "/Holiday"]] {
+            let start = Instant::now();
+            ok(args);
+            let time = start.elapsed();
+            assert!(time < Duration::from_millis(200), "{args:?} took {time:?}");
+        }
+        assert!(!check.is_finished(), "the check has to be under way");
+    });
+}

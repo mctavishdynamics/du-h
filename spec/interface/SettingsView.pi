@@ -17,11 +17,17 @@ export anchor SettingsView extends Surface:
             new kit, test a kit offline, renew the storage locations of a saved
             kit, last recovery drill. The status of the kit is the standing of
             the surface. A kit file that has a passphrase asks for it once the
-            file is chosen, and no other file does.
+            file is chosen, and no other file does. A kit that was lost or seen by
+            somebody is replaced in steps that each say what comes next: the new
+            file is saved, opened again from there, and then covers the history,
+            with the count of keys that are left. The owner can give it up until
+            the saved file was opened.
         unlock:
             The policy of @{LockAndUnlock}, background transfers. A new
             passphrase is typed twice, in its own dialog.
-        transfers: Bandwidth limit, worker count within bounds.
+        transfers:
+            Bandwidth limit, worker count within bounds. The present limits are
+            one line, and a button opens their fields.
         caches: Size and budget of derivative caches, clear.
         independentAccess: The read path and checks of @{DeploymentProfiles}.
         witnesses: Pinned witness keys and the threshold of @{FreshnessWitness}.
@@ -33,7 +39,9 @@ export anchor SettingsView extends Surface:
             only owner device of a vault whose recovery kit is not tested is not
             removed; the dialog leads to the kit instead.
         about:
-            Versions, protocol version, and the review status of the protocol.
+            Versions, protocol version, and the review status of the protocol. On
+            the desktop also the list of keys. Identifiers and addresses can be
+            copied.
     placement:
         - The sections form one column with a heading each, in the order above.
             The standing of recovery opens the view for an owner device.

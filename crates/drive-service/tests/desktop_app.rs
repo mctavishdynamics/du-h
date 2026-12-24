@@ -15,9 +15,6 @@ use std::time::Duration;
 use common::screen::{until, Screen};
 use common::*;
 
-/// The button in the message about a change.
-const UNDO: (i32, i32) = (840, 745);
-
 #[test]
 fn the_window_unlocks_browses_and_changes_the_vault() {
     let (Ok(bin), Ok(tool)) = (
@@ -27,7 +24,13 @@ fn the_window_unlocks_browses_and_changes_the_vault() {
         skip("DRIVE_TEST_DESKTOP or DRIVE_TEST_XDOTOOL is not set");
         return;
     };
-    let Some(w) = World::configured("", "pairing_seconds = 600\n") else {
+    let tmp = tempfile::tempdir().unwrap();
+    let Some(s3) = S3Server::start(tmp.path()) else {
+        skip("DRIVE_TEST_S3FS is not set");
+        return;
+    };
+    let mirror = s3.target("s3-mirror", "mirror", "root", true);
+    let Some(w) = World::configured(&mirror, "pairing_seconds = 600\n") else {
         skip("DRIVE_TEST_DATABASE_URL is not set");
         return;
     };
@@ -134,10 +137,10 @@ fn the_window_unlocks_browses_and_changes_the_vault() {
 
     // Undo brings it back; then the menu of the right button trashes it.
     v.picture("05-undo");
-    v.click(UNDO.0, UNDO.1);
+    v.press("undo");
     until("the undo", || names("/").contains(&"diary.txt".to_string()));
     std::thread::sleep(Duration::from_secs(1));
-    v.right_click(400, 140);
+    v.right_press("row-1");
     v.picture("05-menu");
     v.keys(&["End", "Return"]);
     until("the trash again", || {
@@ -145,9 +148,9 @@ fn the_window_unlocks_browses_and_changes_the_vault() {
     });
     // A dialog that is open has the keyboard: Delete changes nothing behind
     // it, and Tab does not lead there.
-    v.right_click(400, 140);
-    v.keys(&["Down", "Down", "Return"]);
-    std::thread::sleep(Duration::from_secs(1));
+    v.right_press("row-1");
+    v.press("Version history");
+    v.wait_for("version-get-0");
     v.picture("05-versions");
     v.keys(&["Delete"]);
     v.keys(&["Tab"; 20]);
@@ -160,8 +163,17 @@ fn the_window_unlocks_browses_and_changes_the_vault() {
     fs::copy(&photo, &late).unwrap();
     ok(&["upload", &s(&late), "/", "--wait"]);
     let deadline = std::time::Instant::now() + Duration::from_secs(30);
-    while !v.has_color(305, 126, 26, 26) {
-        assert!(std::time::Instant::now() < deadline, "no thumbnail");
+    let row = v.wait_for("row-1");
+    while !v.has_color(
+        (row.x - row.width / 2) as u32 + 15,
+        row.y as u32 - 13,
+        26,
+        26,
+    ) {
+        if std::time::Instant::now() > deadline {
+            v.picture("05-no-thumbnail");
+            panic!("no thumbnail");
+        }
         std::thread::sleep(Duration::from_secs(1));
     }
     v.picture("05-late");
@@ -169,68 +181,106 @@ fn the_window_unlocks_browses_and_changes_the_vault() {
     std::thread::sleep(Duration::from_secs(1));
 
     // By size downwards, and as a grid, where the arrows go sideways.
-    v.click(1045, 78);
+    v.press("by-size");
     v.picture("05-sorted");
-    v.click(1206, 42);
+    v.press("view");
     v.keys(&["Home", "Right"]);
     std::thread::sleep(Duration::from_millis(500));
     v.picture("05-grid");
-    v.click(1206, 42);
+    v.press("view");
 
     // Search in another case, and back.
     v.keys(&["ctrl+f"]);
     v.write("PHOTO");
     std::thread::sleep(Duration::from_secs(1));
     v.picture("06-search");
+    // What is selected here, the middle button pastes in another field.
+    v.keys(&["ctrl+a"]);
+    v.write("Selected");
+    v.press_twice("Search");
     v.keys(&["Escape"]);
 
     // Into the folder and a new folder there, with the mouse.
     v.keys(&["Home", "Return"]);
     std::thread::sleep(Duration::from_secs(1));
-    v.click(938, 42);
+    v.press("new-folder");
     v.write("Beach");
     v.picture("07-new-folder");
     v.keys(&["Return"]);
     until("the new folder", || names("/Holiday") == ["Beach"]);
 
-    // The tree of the sidebar unfolds and folds again; what is below it
-    // moves, so the clicks that follow prove both.
-    std::thread::sleep(Duration::from_secs(1));
-    v.click(75, 71);
-    v.click(100, 142);
-    std::thread::sleep(Duration::from_millis(500));
+    // The tree of the sidebar unfolds and folds again.
+    v.press("fold-0");
+    v.press("folder-1");
     v.picture("07-tree");
-    v.click(75, 71);
+    v.press("fold-0");
+    v.wait_gone("folder-1");
     let head = d.cli(&["status"]).1["head"].as_u64();
-    for (y, name) in [
-        (113, "transfers"),
-        (142, "trash"),
-        (670, "storage"),
-        (699, "devices"),
-        (728, "settings"),
-    ] {
-        v.click(100, y);
+    for name in ["transfers", "trash", "storage", "devices", "settings"] {
+        v.press(&format!("nav-{name}"));
         std::thread::sleep(Duration::from_millis(800));
         v.picture(&format!("08-{name}"));
     }
-    // The name of the vault, in its field at the top of the settings.
-    v.click(465, 347);
+    v.press("Name of the vault");
+    v.keys(&["ctrl+a", "BackSpace"]);
+    v.middle_press("Name of the vault");
+    v.keys(&["Return"]);
+    v.wait_for("Selected");
+    let head = d.cli(&["status"]).1["head"].as_u64();
+    // The name of the vault, in its field.
+    v.press("Name of the vault");
+    v.keys(&["ctrl+a"]);
     v.write("Family files");
     v.keys(&["Return"]);
     until("the name", || d.cli(&["status"]).1["head"].as_u64() > head);
 
+    // A bucket as a read path, with keys that go nowhere but the daemon.
+    v.press("nav-storage");
+    v.press("add-access");
+    v.press("Use s3://");
+    v.write(&s3.endpoint);
+    v.keys(&["Tab"]);
+    v.press("Access key");
+    v.write(S3_ACCESS);
+    v.keys(&["Tab"]);
+    v.write(S3_SECRET);
+    v.picture("08-bucket");
+    v.keys(&["Return"]);
+    until("the check of the bucket", || {
+        let (_, r) = d.cli(&["access", "list"]);
+        r["paths"].as_array().is_some_and(|p| {
+            p.iter().any(|p| {
+                p["source"].as_str().unwrap().starts_with("s3://")
+                    && p["lastCheck"]["passed"] == true
+            })
+        })
+    });
+    v.picture("08-bucket-passed");
+    for log in fs::read_dir(&home).unwrap() {
+        let log = log.unwrap().path();
+        if log.is_file() {
+            let bytes = fs::read(&log).unwrap();
+            let found = bytes
+                .windows(S3_SECRET.len())
+                .any(|b| b == S3_SECRET.as_bytes());
+            assert!(!found, "the secret is in {}", log.display());
+        }
+    }
+    v.press("nav-settings");
+
     // Another server: the vault is set aside, and comes back locked.
     v.picture("08-named");
-    v.click(472, 639);
+    v.wheel(700, 500, 20);
+    v.press("leave");
     v.picture("08-leave");
-    v.keys(&["Tab", "Tab", "Return"]);
+    v.press("modal-ok");
     until("the way out", || {
         let (code, s) = d.cli(&["status"]);
         code == 0 && s["vault"].is_null()
     });
     std::thread::sleep(Duration::from_secs(2));
     v.picture("08-aside");
-    v.keys(&["Tab", "Tab", "Tab", "Return"]);
+    v.press("kept-0");
     until("the way back", || {
         let (code, s) = d.cli(&["status"]);
         code == 0 && s["vault"].is_string()
@@ -242,7 +292,7 @@ fn the_window_unlocks_browses_and_changes_the_vault() {
     std::thread::sleep(Duration::from_secs(2));
 
     // Lock from the sidebar: the daemon is locked and stays up.
-    v.click(100, 757);
+    v.press("nav-lock");
     until("the lock", locked);
     v.picture("09-locked-again");
 
@@ -266,18 +316,18 @@ fn the_window_unlocks_browses_and_changes_the_vault() {
     drop(v);
     let mut v = Screen::open(&bin, &tool, &other);
     v.picture("10-code");
-    v.keys(&["Tab", "Return"]);
+    v.press("copy-code");
     v.picture("11-copied");
     v.above(&bin, &home);
-    v.click(100, 699);
-    std::thread::sleep(Duration::from_secs(5));
+    v.press("nav-devices");
+    v.wait_for("approve-0");
     v.picture("12-asks");
-    v.click(1038, 138);
+    v.press("approve-0");
     v.keys(&["ctrl+v"]);
     v.picture("13-pasted");
     v.keys(&["Tab"]);
     v.write("other computer");
-    v.keys(&["Tab", "Tab", "Return"]);
+    v.keys(&["Return"]);
     until("the pairing", || {
         e.cli(&["pair-wait", "--timeout", "2"]).0 == 0
     });

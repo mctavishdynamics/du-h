@@ -21,18 +21,46 @@ pub struct Clash {
 pub enum Modal {
     NewFolder,
     Rename { id: String, name: String },
-    /// `from` is the folder that holds all of them, if one does.
-    Move { ids: Vec<String>, from: Option<String>, folders: Vec<Value> },
+    /// `from` is the folder that holds all of them, if one does; `shown`
+    /// are the folders that the filter leaves.
+    Move { ids: Vec<String>, from: Option<String>, folders: Vec<Value>, shown: Vec<usize> },
     Versions { id: String, name: String, list: Vec<Value> },
     /// `problems` are the items of the same upload that cannot be sent.
     Clashes { list: Vec<Clash>, all: bool, problems: Vec<String> },
     Purge { id: String, name: String },
-    Approve { request: String, asks: String },
+    /// `known` is the name of an enrolled device that asks to own the
+    /// vault; `owner` is the choice to let it, where the request asks.
+    Approve { request: String, asks: Vec<String>, known: Option<String>, owner: Option<bool> },
     Revoke { device: String, label: String },
     AddAccess,
+    /// A new unlock passphrase.
+    Passphrase,
+    /// The unlock passphrase is forgotten.
+    Forgot,
+    Limits,
+    Keys,
+    /// A new recovery kit in place of a lost one.
+    NewKit,
+    /// The chosen kit has a passphrase of its own.
+    KitPass { use_: KitUse, path: PathBuf },
+    /// This device waits to become an owner device.
+    AskOwner { request: String, code: String, expires: i64 },
+    /// The words that confirm a decision about the history. `lost` is an
+    /// end that only another device saw.
+    Decide { keep: Value, lost: Value, confirm: String },
+    /// Another device warns about the history: its end, as it shows it.
+    LostEnd,
     /// Another server, or a vault that was set aside.
     Leave { to: Option<Value> },
     Note { title: String, lines: Vec<String> },
+}
+
+/// What a kit file is opened for.
+#[derive(Clone, Debug, PartialEq)]
+pub enum KitUse {
+    Test,
+    Renew(PathBuf),
+    Finish,
 }
 
 impl Modal {
@@ -50,7 +78,7 @@ impl Modal {
     /// The rows that the arrow keys go through.
     fn rows(&self) -> usize {
         match self {
-            Modal::Move { folders, .. } => folders.len(),
+            Modal::Move { shown, .. } => shown.len(),
             Modal::Versions { list, .. } => list.len(),
             _ => 0,
         }

@@ -19,10 +19,10 @@ impl Drive {
             body.push(line(t)
                 .child(icon(if is_folder(x) { "folder" } else { "file" }, t.text))
                 .child(two(t, name.clone(), note))
-                .when(self.can_write(), |d| d.child(button(t, ("restore", i), "Restore", Kind::Plain, true, cx.listener(move |this, _, _, cx| {
-                    this.change(Self::view_change("untrashItem", json!({"id": id})), format!("{name} is back."), cx)
+                .when(self.can_write(), |d| d.child(button(t, ("restore", i), "Restore", Kind::Plain, !self.runs(&format!("restore-{id}")), cx.listener(move |this, _, _, cx| {
+                    this.change(format!("restore-{id}"), Self::view_change("untrashItem", json!({"id": id})), format!("{name} is back."), cx)
                 }))))
-                .when(self.owner(), |d| d.child(ui::unless(button(t, ("purge", i), "Purge", Kind::Danger, self.online, cx.listener(move |this, _, _, cx| {
+                .when(self.owner(), |d| d.child(ui::unless(button(t, ("purge", i), "Delete for good", Kind::Danger, self.online, cx.listener(move |this, _, _, cx| {
                     this.dialogs.show(Modal::Purge { id: id2.clone(), name: name2.clone() });
                     cx.notify();
                 })), self.online, AWAY)))

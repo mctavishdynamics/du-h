@@ -140,18 +140,35 @@ impl Chooser {
     }
 }
 
-/// The file dialogs, with a person who picks what the test says.
+/// The file manager, which notes what it is asked to select.
+struct Manager(Arc<Mutex<Vec<String>>>);
+
+#[zbus::interface(name = "org.freedesktop.FileManager1")]
+impl Manager {
+    async fn show_items(&self, uris: Vec<String>, _startup_id: &str) {
+        self.0.lock().unwrap().extend(uris);
+    }
+}
+
+/// The file dialogs, with a person who picks what the test says, and the
+/// file manager.
 pub struct Portal {
     script: Arc<Mutex<Script>>,
+    shown: Arc<Mutex<Vec<String>>>,
     _bus: zbus::blocking::Connection,
 }
 
 impl Portal {
     pub fn start(bus: &Bus) -> Self {
         let script = Arc::new(Mutex::new(Script::default()));
+        let shown = Arc::new(Mutex::new(Vec::new()));
         let connection = zbus::blocking::connection::Builder::address(bus.address.as_str())
             .unwrap()
             .name("org.freedesktop.portal.Desktop")
+            .unwrap()
+            .name("org.freedesktop.FileManager1")
+            .unwrap()
+            .serve_at("/org/freedesktop/FileManager1", Manager(shown.clone()))
             .unwrap()
             .serve_at("/org/freedesktop/portal/desktop", Chooser(script.clone()))
             .unwrap()
@@ -159,6 +176,7 @@ impl Portal {
             .unwrap();
         Self {
             script,
+            shown,
             _bus: connection,
         }
     }
@@ -167,6 +185,11 @@ impl Portal {
     pub fn pick(&self, paths: &[&Path]) {
         let paths = paths.iter().map(|p| p.to_path_buf()).collect();
         self.script.lock().unwrap().answers.push_back(paths);
+    }
+
+    /// The addresses that the file manager was asked to select.
+    pub fn shown(&self) -> Vec<String> {
+        self.shown.lock().unwrap().clone()
     }
 
     /// Waits for the next dialog that the window opens.

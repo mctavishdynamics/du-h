@@ -24,11 +24,15 @@ export anchor TransferPanel extends Surface:
             not ended shows a progress bar, so that the accent marks what moves.
         - Global controls: pause all, bandwidth limit, clear what ended. A
             failure stays until the owner dismisses it.
+        - The local folder of a finished download, with a way to show the file
+            there. When the last download ends, a message says where the files
+            are, with the same way.
     actions:
         - The actions that the state of each @{TransferJob} allows, and change
             priority by keyboard or drag.
     rules:
         - A paused or canceled job gives its place to the next one at once.
+        - A job that failed, or whose source changed, starts again as a new job.
         - Locking or signing out by hand while a job is not finished asks first,
             with going on as the suggestion.
     states:
