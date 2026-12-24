@@ -111,6 +111,10 @@ impl Paths {
     pub fn opened(&self) -> PathBuf {
         self.state.join("opened")
     }
+    /// The files of a recovery drill, while it runs.
+    pub fn drill(&self) -> PathBuf {
+        self.state.join("drill")
+    }
     /// A job on an old vault that has no journal to be kept in: `import`
     /// before there is a vault here, and `restore`.
     pub fn old_vault(&self, job: &str) -> PathBuf {

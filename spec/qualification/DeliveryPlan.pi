@@ -1,11 +1,9 @@
 from ../deployment/DeploymentProfiles import DeploymentProfiles
 from ../interface/TransferPanel import TransferPanel
-from ../keys/LockAndUnlock import LockAndUnlock
 from ../media/LocalSearch import LocalSearch
 from ../operations/Observability import Observability
 from ../storage/Placement import Placement
 from ../worker/HeadlessClient import HeadlessClient
-from ./RecoveryDrill import RecoveryDrill
 
 export anchor DeliveryPlan:
     description:
@@ -59,8 +57,6 @@ export anchor DeliveryPlan:
             @{LockAndUnlock.nativeDevice} describes.
         - The evidence strip in the rows of @{TransferPanel}. The row of the
             file shows it.
-        - The recovery drill that an owner starts from settings, as
-            @{RecoveryDrill.ownerDrill} requires.
     rules:
         - The first milestone is format and recovery.
         - No managed recovery guarantee is marketed before the last milestone

@@ -95,6 +95,25 @@ enum Command {
         #[arg(long)]
         kit_passphrase_file: Option<PathBuf>,
     },
+    /// Restores a sample of files with the kit alone, for a recovery drill.
+    /// The daemon starts it.
+    #[command(hide = true)]
+    ReadSample,
+    /// Practise the recovery: restore a sample of your files with a saved
+    /// kit and the recovery reader, straight from a read path of your own
+    /// (see `drive access`), without the service and without the keys of this
+    /// computer. The files are compared with what this computer verified and
+    /// then removed. Without a kit it shows the last drill. The exit status
+    /// is 3 when the drill failed.
+    Drill {
+        kit: Option<PathBuf>,
+        /// The name of the read path, when there are several.
+        #[arg(long, value_name = "NAME", requires = "kit")]
+        read_path: Option<String>,
+        /// The file that holds the passphrase of a protected kit.
+        #[arg(long, requires = "kit")]
+        kit_passphrase_file: Option<PathBuf>,
+    },
     /// On an owner device: replace the recovery key, also when no kit is
     /// left. Without a step it shows the keys and what is still to do.
     RecoveryKey {
@@ -1023,8 +1042,12 @@ fn switched(paths: &Paths, to: Value) -> Result<Value, String> {
 
 fn run(cli: Cli) -> Result<ExitCode, String> {
     // It has no folders of a device, on purpose.
-    if let Command::ReadRoot = cli.command {
-        return drive_daemon::access::read_root().map(|()| ExitCode::SUCCESS);
+    match cli.command {
+        Command::ReadRoot => return drive_daemon::access::read_root().map(|()| ExitCode::SUCCESS),
+        Command::ReadSample => {
+            return drive_daemon::drill::read_sample().map(|()| ExitCode::SUCCESS)
+        }
+        _ => {}
     }
     let paths = Paths::from_env()?;
     let tell = |req: Value| {
@@ -1098,7 +1121,12 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 _ => Err("several vaults start like that; give more of it".into()),
             }
         }
-        Command::ReadRoot => unreachable!("answered before"),
+        Command::ReadRoot | Command::ReadSample => unreachable!("answered before"),
+        Command::Drill {
+            kit,
+            read_path,
+            kit_passphrase_file,
+        } => drill(&paths, kit, read_path, kit_passphrase_file, cli.json),
         Command::TestKit {
             kit,
             kit_passphrase_file,
@@ -1713,6 +1741,35 @@ fn wait_restore(paths: &Paths, json_out: bool) -> Result<ExitCode, String> {
         print("restore-status", &r, json_out);
         return Ok(ExitCode::from(code));
     }
+}
+
+/// Runs a drill to its end, or shows the last one.
+fn drill(
+    paths: &Paths,
+    kit: Option<PathBuf>,
+    read_path: Option<String>,
+    passphrase: Option<PathBuf>,
+    json_out: bool,
+) -> Result<ExitCode, String> {
+    let run = kit.is_some();
+    let before = drive_client::system_clock();
+    if let Some(kit) = kit {
+        let req = json!({"op": "drill", "kit": absolute(&kit)?, "name": read_path});
+        with_kit(paths, req, passphrase)?;
+    }
+    let r = loop {
+        let r = ipc::call(paths, json!({"op": "drill-status"}))?;
+        if !run || r["running"] != true {
+            break r;
+        }
+        std::thread::sleep(Duration::from_millis(300));
+    };
+    if run && r["last"]["at"].as_u64().is_none_or(|at| at < before) {
+        return Err("the recovery drill was stopped before its end; nothing was proved".into());
+    }
+    print("drill", &r, json_out);
+    let failed = r["last"]["passed"] == false;
+    Ok(ExitCode::from(if failed { 3 } else { 0 }))
 }
 
 fn restore_command(

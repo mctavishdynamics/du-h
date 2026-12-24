@@ -3,6 +3,7 @@ from ../deployment/DeploymentProfiles import DeploymentProfiles
 from ../keys/LockAndUnlock import LockAndUnlock
 from ../keys/RecoveryKeyRotation import RecoveryKeyRotation
 from ../publication/FreshnessWitness import FreshnessWitness
+from ../qualification/RecoveryDrill import RecoveryDrill
 from ../recovery/RecoveredImport import RecoveredImport
 from ../recovery/RecoveredRestore import RecoveredRestore
 from ../storage/VersionLimit import VersionLimit
@@ -23,7 +24,8 @@ export anchor SettingsView extends Surface:
         recovery:
             Kit status, epochs and coverage of @{RecoveryKeyRotation}, export a
             new kit, test a kit offline, renew the storage locations of a saved
-            kit, last recovery drill. The status of the kit is the standing of
+            kit, and on the desktop the drill of
+            @{RecoveryDrill.ownerDrill} with its last result. The status of the kit is the standing of
             the surface. A kit file that has a passphrase asks for it once the
             file is chosen, and no other file does. A kit that was lost or seen by
             somebody is replaced in steps that each say what comes next: the new

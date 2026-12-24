@@ -252,6 +252,13 @@ fn handle(daemon: &Arc<Daemon>, req: &Value, token: &str) -> Value {
             "restore-pause" => daemon.restore_pause(),
             "restore-resume" => daemon.restore_resume(req, secret(req, "passphrase")),
             "restore-cancel" => daemon.restore_cancel(),
+            "drill" => daemon.drill_start(
+                Path::new(text(req, "kit")?),
+                secret(req, "passphrase"),
+                req["name"].as_str(),
+            ),
+            "drill-status" => Ok(daemon.drill_status()),
+            "drill-stop" => Ok(daemon.drill_stop()),
             "versions" => daemon.versions(text(req, "path")?),
             "restore-version" => daemon.restore_version(
                 text(req, "path")?,
@@ -421,7 +428,8 @@ fn patience(req: &Value) -> Option<Duration> {
         "versions",
     ];
     let seconds = match req["op"].as_str()? {
-        "status" | "jobs" | "upload-progress" | "import-status" | "restore-status" => 10,
+        "status" | "jobs" | "upload-progress" | "import-status" | "restore-status"
+        | "drill-status" => 10,
         "view" if crate::daemon::VIEW_READS.contains(&req["view"].as_str()?) => 60,
         op if READS.contains(&op) => 60,
         _ => return None,

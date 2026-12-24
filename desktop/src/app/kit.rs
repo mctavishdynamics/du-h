@@ -17,7 +17,7 @@ pub(super) const PROTECTED: &str = "the kit is protected";
 impl Drive {
     /// Asks for a kit file and opens it for `use_`.
     pub(super) fn choose_kit(&mut self, use_: KitUse, cx: &mut Context<Self>) {
-        let words = match use_ { KitUse::Test => "Test this kit", KitUse::Renew(_) => "Renew this kit", KitUse::Finish => "Open this kit" };
+        let words = match use_ { KitUse::Test => "Test this kit", KitUse::Renew(_) => "Renew this kit", KitUse::Finish => "Open this kit", KitUse::Drill(_) => "Restore a sample with this kit" };
         let chosen = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: false, prompt: Some(words.into()) });
         cx.spawn(async move |this, cx| {
             let r = chosen.await;
@@ -48,6 +48,7 @@ impl Drive {
             KitUse::Test => json!({"op": "test-kit", "path": path}),
             KitUse::Renew(out) => json!({"op": "refresh-kit", "path": path, "out": out}),
             KitUse::Finish => json!({"op": "recovery-key-finish", "path": path}),
+            KitUse::Drill(name) => json!({"op": "drill", "kit": path, "name": name}),
         };
         let dialog = passphrase.is_some().then(|| self.dialogs.number()).flatten();
         if let Some(p) = passphrase {
@@ -56,7 +57,7 @@ impl Drive {
         if let Some(number) = dialog {
             self.dialogs.work(number);
         }
-        let name = match use_ { KitUse::Test => "test-kit", KitUse::Renew(_) => "renew-kit", KitUse::Finish => "finish-kit" };
+        let name = match use_ { KitUse::Test => "test-kit", KitUse::Renew(_) => "renew-kit", KitUse::Finish => "finish-kit", KitUse::Drill(_) => "drill" };
         self.running.insert(name.into());
         if use_ == KitUse::Finish {
             self.follow_cover(cx);
@@ -67,6 +68,7 @@ impl Drive {
                 (Ok(v), KitUse::Test) => kit_note(v),
                 (Ok(_), KitUse::Renew(out)) => format!("The new kit is at {}. Test it, then replace your copies with it.", out.display()),
                 (Ok(_), KitUse::Finish) => "The new kit opens everything, and the old one nothing that comes from now on. Keep two copies of the new one.".into(),
+                (Ok(_), KitUse::Drill(_)) => "The drill began. You can go on working; its result shows here.".into(),
                 (Err(e), _) if e == PROTECTED && dialog.is_none() => {
                     this.dialogs.show(Modal::KitPass { use_, path });
                     return;
@@ -194,6 +196,49 @@ impl Drive {
     /// What the last test of the kit read, as the vault remembers it.
     fn read_words(&self) -> &str {
         Some(text(&self.vault, "recoveryNote")).filter(|n| !n.is_empty()).unwrap_or("The kit opens this vault.")
+    }
+
+    /// The recovery drill: a sample restored with a saved kit, without the
+    /// service and without the keys of this computer.
+    pub(super) fn drill_section(&self, t: Theme, cx: &mut Context<Self>) -> Vec<El> {
+        let (d, last) = (&self.status["drill"], &self.status["drill"]["last"]);
+        let mut body = vec![section("Recovery drill").into_any_element()];
+        let running = d["running"] == true;
+        if running {
+            let bytes = d["bytes"].as_u64().unwrap_or(0);
+            let far = if bytes == 0 { "The kit opens the storage and reads the history.".into() } else {
+                format!("{} of {} are restored.", ui::size(d["bytesDone"].as_u64().unwrap_or(0)), ui::size(bytes))
+            };
+            body.push(standing(t, 2, Mark::Pending, "A recovery drill runs".into(), format!("{far} You can go on working. A lock ends it."), vec![
+                button(t, "drill-stop", "Stop", Kind::Plain, !self.runs("drill-stop"), cx.listener(|this, _, _, cx| this.change("drill-stop", json!({"op": "drill-stop"}), "The drill is stopped, and what it restored is removed. It proved nothing.", cx))).into_any_element()]));
+            return body;
+        }
+        let n = |k: &str| last[k].as_u64().unwrap_or(0);
+        if !last.is_null() {
+            let when = ui::time(n("at") as i64);
+            body.push(if last["passed"] == true {
+                let behind = if n("rootHead") < n("head") { format!(" That storage was behind: it ended at revision {} of {}.", n("rootHead"), n("head")) } else { String::new() };
+                standing(t, 2, Mark::Filled, "The last recovery drill passed".into(), format!("{when}: the kit alone restored {} of {} files ({}) from {}, and they are what this computer verified. It is a sample; the other files were not read.{behind}",
+                    n("files"), n("vaultFiles"), ui::size(n("bytes")), text(last, "path")), vec![])
+            } else {
+                let why: Vec<&str> = last["problems"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+                standing(t, 2, Mark::Failed, "The last recovery drill failed".into(), format!("{when}, reading {}: {}. Until a drill passes, do not count on this kit together with this storage.", text(last, "path"), why.join("; ")), vec![])
+            });
+        }
+        let words = "It restores a few files with a saved kit, straight from a read path of yours, compares them with what this computer verified, and removes them again. Do it once a year.";
+        if self.access.is_empty() {
+            body.push(line(t).child(two(t, "Practise the recovery".into(), format!("{words} It needs a read path to the storage that does not go through the service.")))
+                .child(button(t, "drill-path", "Storage and copies", Kind::Plain, true, cx.listener(|this, _, _, cx| this.go(View::Storage, cx)))).into_any_element());
+            return body;
+        }
+        let names: Vec<String> = self.access.iter().map(|p| text(p, "name").to_string()).collect();
+        let several = names.len() > 1;
+        let buttons = names.into_iter().enumerate().map(|(i, name)| {
+            let label = if several { format!("Drill with {name}") } else { "Choose a kit".into() };
+            button(t, format!("drill-{i}"), label, Kind::Plain, !self.runs("drill"), cx.listener(move |this, _, _, cx| this.choose_kit(KitUse::Drill(name.clone()), cx))).into_any_element()
+        }).collect::<Vec<_>>();
+        body.push(line(t).child(two(t, "Practise the recovery".into(), words.into())).children(buttons).into_any_element());
+        body
     }
 
     /// The standing of recovery and what can be done about it.

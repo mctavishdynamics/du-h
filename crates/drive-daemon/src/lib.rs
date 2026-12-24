@@ -9,6 +9,7 @@ pub mod account;
 mod batch;
 mod compare;
 pub mod daemon;
+pub mod drill;
 mod held;
 pub mod hooks;
 pub mod ipc;

@@ -309,6 +309,47 @@ fn imported(v: &Value) -> String {
     t
 }
 
+/// How a recovery drill ended: what it proved, and what it did not.
+fn drill(v: &Value) -> String {
+    if v["running"] == true {
+        return format!(
+            "A recovery drill runs: {} of {} restored.\n",
+            bytes(&v["bytesDone"]),
+            bytes(&v["bytes"])
+        );
+    }
+    let l = &v["last"];
+    if l.is_null() {
+        return "There was no recovery drill on this computer yet. `drive drill KIT` starts one.\n"
+            .into();
+    }
+    let n = |k: &str| l[k].as_u64().unwrap_or(0);
+    let (at, path) = (when(&l["at"]), cell(&l["path"]));
+    if l["passed"] != true {
+        let mut out = format!("RECOVERY DRILL FAILED at {at}, reading {path}:\n");
+        for p in l["problems"].as_array().into_iter().flatten() {
+            out += &format!("  {}\n", cell(p));
+        }
+        return out
+            + "Until a drill passes, do not count on this kit together with this storage.\n";
+    }
+    let mut out = format!(
+        "The recovery drill passed at {at}. The kit alone restored {} of {} ({}) from {path}, and \
+         they are what this computer verified. It is a sample: the other files were not read.\n",
+        n("files"),
+        count(n("vaultFiles"), "file"),
+        bytes(&l["bytes"]),
+    );
+    if n("rootHead") < n("head") {
+        out += &format!(
+            "This storage is behind: it ends at revision {}, and the vault was at {}.\n",
+            n("rootHead"),
+            n("head")
+        );
+    }
+    out
+}
+
 fn restored(v: &Value) -> String {
     let n = |x: &Value| x.as_u64().unwrap_or(0);
     let h = &v["holds"];
@@ -598,6 +639,7 @@ pub fn answer(op: &str, v: &Value) -> String {
                 ]
             },
         ),
+        "drill" => drill(v),
         "access-list" | "access-check" => {
             let l = if op == "access-list" {
                 &v["paths"]

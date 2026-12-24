@@ -936,6 +936,7 @@ name = "drive-daemon"
 version = "0.1.0"
 dependencies = [
  "age",
+ "blake3",
  "clap",
  "drive-archive",
  "drive-client",

@@ -78,11 +78,39 @@ struct Alone {
     probe: Vec<u8>,
 }
 
+/// This program as a reader that is told everything through its input. It
+/// ends with the thread that starts it.
+pub(crate) fn reader_process(command: &str) -> std::process::Command {
+    use std::os::unix::process::CommandExt;
+    use std::process::{Command, Stdio};
+    // The file of this program can have been replaced by an update.
+    let mut child = Command::new("/proc/self/exe");
+    child.arg(command).env_clear();
+    // Only for a root that takes its credentials from the usual files.
+    for (k, v) in std::env::vars_os() {
+        let name = k.to_string_lossy();
+        if name == "HOME" || name == "PATH" || name.starts_with("AWS_") {
+            child.env(k, v);
+        }
+    }
+    // SAFETY: prctl is a single system call and allocates nothing.
+    unsafe {
+        child.pre_exec(|| {
+            libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL);
+            Ok(())
+        });
+    }
+    child
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+    child
+}
+
 /// Runs the reader core in a process that has no keystore, no session and no
 /// address of the service.
 fn read_alone(path: &AccessPath, kit: &str, probe: &[u8]) -> Result<(), String> {
     use std::io::Write;
-    use std::process::{Command, Stdio};
     let request = Zeroizing::new(
         serde_json::to_vec(&Alone {
             path: path.clone(),
@@ -91,20 +119,7 @@ fn read_alone(path: &AccessPath, kit: &str, probe: &[u8]) -> Result<(), String> 
         })
         .expect("JSON of a request"),
     );
-    // The file of this program can have been replaced by an update.
-    let mut child = Command::new("/proc/self/exe");
-    child.arg("read-root").env_clear();
-    // Only for a root that takes its credentials from the usual files.
-    for (k, v) in std::env::vars_os() {
-        let name = k.to_string_lossy();
-        if name == "HOME" || name == "PATH" || name.starts_with("AWS_") {
-            child.env(k, v);
-        }
-    }
-    let mut child = child
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
+    let mut child = reader_process("read-root")
         .spawn()
         .map_err(|e| format!("the reader did not start: {e}"))?;
     let sent = child.stdin.take().expect("a pipe").write_all(&request);

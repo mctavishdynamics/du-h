@@ -242,6 +242,8 @@ pub struct Daemon {
     pub(crate) imported: Mutex<drive_remote::imported::Labels>,
     /// The restore of an old vault into a folder.
     pub(crate) restore: Mutex<crate::restored::Restore>,
+    /// The recovery drill that runs.
+    pub(crate) drill: Mutex<crate::drill::Running>,
     /// The vault is being set aside: no request changes anything now.
     pub(crate) leaving: AtomicBool,
 }
@@ -281,6 +283,7 @@ impl Daemon {
             .unwrap_or(drive_archive::crypto::MAX_SEGMENT_PLAINTEXT);
         crate::media::clean_scratch(&paths.state);
         let _ = fs::remove_dir_all(paths.opened());
+        crate::drill::clean(&paths.drill())?;
         let limits = match fs::read(paths.limits()) {
             Ok(b) => serde_json::from_slice(&b).map_err(|e| format!("limits: {e}"))?,
             Err(_) => Limits::default(),
@@ -336,6 +339,7 @@ impl Daemon {
             import: Mutex::default(),
             imported: Mutex::default(),
             restore: Mutex::default(),
+            drill: Mutex::default(),
         }))
     }
 
@@ -2190,6 +2194,8 @@ impl Daemon {
             "import": self.import_state(),
             // And of a restore into a folder.
             "restore": self.restore_state(),
+            // The recovery drill that runs, and the last one.
+            "drill": self.drill_status(),
             "limits": self.line.limits(),
             "mostWorkers": MAX_WORKERS,
             // Not while a call asks the service about it.

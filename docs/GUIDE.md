@@ -109,6 +109,17 @@ place. Deleted files stay in the trash for 30 days first.
 This takes a quarter of an hour. It proves that you get your files back with the kit, one copy of
 the storage and the reader, and with nothing else. It changes nothing in the vault.
 
+Between two of these, the drive can practise by itself: **Settings, Recovery drill** in the desktop
+app, or
+
+```sh
+drive drill /path/to/vault.kit
+```
+
+It restores a few files with the kit alone, straight from a read path of yours (see above), compares
+them with the vault and removes them. That is quick, and it is only a sample on your own computer. The
+drill below reads everything and uses nothing of that computer:
+
 1. Take the kit and `recovery-reader.zip` from the place where you keep them, not from your
    computer. That is part of the test.
 2. Unpack the zip and open a terminal in its folder `recovery-reader`. Copy the kit there, as

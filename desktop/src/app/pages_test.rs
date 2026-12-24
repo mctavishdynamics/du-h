@@ -1541,6 +1541,51 @@ fn recovery_is_ready_only_without_the_service(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_recovery_drill_says_what_it_proved_and_why_it_failed(cx: &mut TestAppContext) {
+    let drill = Arc::new(std::sync::Mutex::new(json!({"running": false, "last": null})));
+    let now = drill.clone();
+    let fake = Fake::start(move |r| match (text(r, "op"), text(r, "passphrase")) {
+        ("access-list", _) => Ok(json!({"paths": [{"name": "home", "source": "/a"}, {"name": "copy", "source": "/b"}]})),
+        ("drill", "") => Err("the kit is protected; give its passphrase".into()),
+        ("drill", _) => {
+            *now.lock().unwrap() = json!({"running": true, "bytes": 4096, "bytesDone": 1024, "last": null});
+            Ok(json!({"running": true}))
+        }
+        ("drill-stop", _) => {
+            now.lock().unwrap()["running"] = json!(false);
+            Ok(json!({"stopped": true}))
+        }
+        ("status", _) => {
+            let mut s = vault(r)?;
+            s["drill"] = now.lock().unwrap().clone();
+            Ok(s)
+        }
+        _ => vault(r),
+    });
+    let (drive, cx) = fake.open(cx);
+    opened(&drive, cx);
+    until("the read paths", &drive, cx, |d| d.access.len() == 2);
+    press("nav-settings", cx);
+    // The second read path, and a kit with a passphrase.
+    press("drill-1", cx);
+    cx.simulate_path_prompt_response(|_| Some(vec!["/tmp/kit.txt".into()]));
+    until("the question", &drive, cx, |d| d.dialogs.is_open());
+    cx.simulate_input("of the kit");
+    cx.simulate_keystrokes("enter");
+    until("the drill", &drive, cx, |d| !d.dialogs.is_open() && d.status["drill"]["running"] == true);
+    let asked = asks(&fake, "drill");
+    assert_eq!((&asked[1]["name"], &asked[1]["kit"]), (&json!("copy"), &json!("/tmp/kit.txt")));
+    assert!(!spots("A recovery drill runs", cx).is_empty());
+    press("drill-stop", cx);
+    until("the stop", &drive, cx, |d| d.status["drill"]["running"] == false);
+    for (passed, title) in [(false, "The last recovery drill failed"), (true, "The last recovery drill passed")] {
+        *drill.lock().unwrap() = json!({"running": false, "last": {"at": 5, "passed": passed, "path": "copy", "files": 6, "vaultFiles": 40, "bytes": 9, "rootHead": 3, "head": 3, "problems": ["wrong key: the kit is old"]}});
+        until("the result", &drive, cx, |d| d.status["drill"]["last"]["passed"] == passed);
+        assert!(!spots(title, cx).is_empty(), "{title}");
+    }
+}
+
+#[gpui::test]
 fn joining_says_once_what_nobody_could_check(cx: &mut TestAppContext) {
     let joined = Arc::new(AtomicU32::new(0));
     let now = joined.clone();

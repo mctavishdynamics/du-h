@@ -674,6 +674,8 @@ impl Drive {
                 (KitUse::Renew(_), _) => "Renew it",
                 (KitUse::Finish, _) => "Open it and finish",
                 (KitUse::Test, _) => "Test it",
+                (KitUse::Drill(_), true) => "Opening the kit…",
+                (KitUse::Drill(_), _) => "Start the drill",
             }, cx)]),
             Modal::Decide { keep, confirm, gone, .. } => self.decide_dialog(t, keep, confirm, gone, busy, cx),
             Modal::LostEnd => ("Another device warns".into(), vec![
