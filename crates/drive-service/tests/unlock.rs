@@ -282,7 +282,8 @@ fn a_history_that_is_kept_back_for_a_day_is_a_warning() {
     let open = json!({"op": "openVault", "state": sealed["state"], "passphrase": "unlock"});
     let (text, _) = drive_web::call_with(&open.to_string(), &[], moved);
     assert!(text.starts_with("{\"ok\""), "{text}");
-    std::thread::sleep(std::time::Duration::from_millis(1100));
+    // The clock of the history has whole seconds.
+    lasts(std::time::Duration::from_millis(1100));
     assert!(warning().is_null());
     w.sql("ALTER TABLE revisions RENAME COLUMN bytes TO hidden");
     assert!(web(json!({"op": "refresh"})).is_err());

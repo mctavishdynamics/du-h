@@ -253,10 +253,10 @@ fn times_of_a_daemon_with_many_revisions() {
             .collect();
         assert_eq!(jobs.len(), 200);
         for j in jobs {
-            while desk.job(j)["state"] != "complete" {
-                assert!(t.elapsed().as_secs() < 600);
-                std::thread::sleep(Duration::from_millis(20));
-            }
+            until_within(Duration::from_secs(600), "the upload", || {
+                let state = desk.job(j)["state"].to_string();
+                (state == "\"complete\"").then_some(()).ok_or(state)
+            });
         }
         let took = t.elapsed().as_secs_f64();
         println!(

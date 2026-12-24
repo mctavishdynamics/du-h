@@ -12,7 +12,9 @@ export anchor SettingsView extends Surface:
         previews and independent access.
     entry: Opened from the sidebar.
     sections:
-        vault: The name of the vault, for an owner device.
+        vault:
+            The name of the vault, for an owner device. While the vault has one
+            owner device, that fact stands here too, with the way to a second.
         recovery:
             Kit status, epochs and coverage of @{RecoveryKeyRotation}, export a
             new kit, test a kit offline, renew the storage locations of a saved

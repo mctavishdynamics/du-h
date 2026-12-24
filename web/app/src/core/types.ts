@@ -34,6 +34,10 @@ export interface Job {
   /** Verified bytes per second since the job started moving. */
   speed: number;
   error?: string;
+  /** The name that it went under, beside the file of another device. */
+  conflict?: string;
+  /** The revision that holds a finished upload. */
+  revision?: number;
 }
 
 export interface Entry {
@@ -44,6 +48,8 @@ export interface Entry {
   revision: number;
   versions: number;
   similar: boolean;
+  /** One side of a change that two devices made at the same time. */
+  conflict: boolean;
   media: string | null;
   path?: string;
   parent?: string;
@@ -81,6 +87,11 @@ export interface Vault {
   derive: boolean;
   recoveryEpoch: number;
   recovery: "created" | "kit-exported" | "recovery-ready";
+  /** What the test of the kit read, and the words for it. */
+  recoveryRead: "independent" | "service" | null;
+  recoveryNote: string | null;
+  /** The history is not whole, or could not be checked for a day. */
+  historyWarning: string | null;
   root: string;
   name: string | null;
   witnesses: number;

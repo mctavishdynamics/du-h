@@ -7,8 +7,8 @@ import { Devices, Settings, Storage, Transfers, Trash } from "./Pages";
 import { Asks } from "./intake";
 import { Icon, IconButton } from "./parts";
 import {
-  active, announced, asks, attempt, close, core, coverage, decide, epoch, expired, folderId, gathering, go, interrupted, jobs, leave, limit, lock, offline, openFolder, messages, phase, refresh,
-  refreshedAt, security, signInAgain, slow, start, storing, temporary, title, unsay, vault, view, type Message, type View,
+  active, announced, asks, attempt, close, core, coverage, decide, epoch, expired, firstSight, folderId, gathering, go, interrupted, jobs, leave, limit, lock, offline, openFolder, messages, phase, refresh,
+  refreshedAt, security, setFirstSight, signInAgain, slow, start, storing, temporary, title, unsay, vault, view, type Message, type View,
 } from "./store";
 import { plural, size, time } from "./format";
 
@@ -145,7 +145,7 @@ function Banners() {
         <div class="banner security" role="alert">
           <Icon name="warn" />
           <div class="grow">
-            <b>Security warning.</b> {security().replace(/^security warning: /, "")}. Do not trust this service until you
+            <b>Security warning.</b> {security().replace(/^security warning: /, "").replace(/^./, (c) => c.toUpperCase())}. Do not trust this service until you
             know why; your verified history stays as it was.
           </div>
           <button class="btn" onClick={() => void attempt(async () => { if (!(await decide())) await refresh(); })}>Show it</button>
@@ -202,6 +202,35 @@ function Banners() {
             </Show>
           </div>
         )}
+      </Show>
+    </>
+  );
+}
+
+/** The quiet lines above the files: what a browser that joined says once, and
+ *  that nobody else could administer the vault. */
+function Lines() {
+  const at = () => `one-owner-${vault()!.vaultId}`;
+  const [away, setAway] = createSignal(!!localStorage.getItem(at()));
+  // Should the vault come back to one owner device, that is news again.
+  createEffect(() => vault() && vault()!.ownerDevices > 1 && (localStorage.removeItem(at()), setAway(false)));
+  return (
+    <>
+      <Show when={firstSight()}>
+        {(f) => (
+          <div class="banner quiet" role="status">
+            <Icon name="devices" />
+            <span class="grow">{f().text} That state is revision {f().head}. To compare it, look at the verified history in the settings of another device.</span>
+            <button class="btn" onClick={() => setFirstSight(null)}>OK</button>
+          </div>
+        )}
+      </Show>
+      <Show when={vault()!.owner && vault()!.ownerDevices === 1 && !away()}>
+        <div class="banner quiet">
+          <Icon name="devices" />
+          <span class="grow">Only this browser owns the vault, and a browser can lose its keys. <button class="name-link" onClick={() => go("devices")}>Add an owner device</button></span>
+          <IconButton icon="close" label="Put this line away" onClick={() => (localStorage.setItem(at(), "1"), setAway(true))} />
+        </div>
       </Show>
     </>
   );
@@ -283,6 +312,7 @@ function Frame() {
         <Banners />
         <Switch>
           <Match when={view() === "files"}>
+            <Lines />
             <Files onMenu={() => setOpen((o) => !o)} />
           </Match>
           <Match when={view() === "recent"}>

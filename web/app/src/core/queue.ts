@@ -298,6 +298,8 @@ async function publish(r: Running) {
     gatherReady();
   }).finally(() => (r.gathered = false));
   r.job.item = f.id;
+  r.job.revision = f.revision;
+  r.job.conflict = f.conflict ?? undefined;
   return f;
 }
 
@@ -307,6 +309,8 @@ interface Finished {
   id: string;
   version: string;
   media: string | null;
+  revision?: number;
+  conflict?: string | null;
 }
 const ready: { r: Running; done: (f: Finished) => void; failed: (e: unknown) => void }[] = [];
 /** The most files of one revision, and how long the first of them waits for
@@ -369,7 +373,7 @@ async function runUpload(r: Running) {
         }
         const f = await publish(r);
         post({ t: "saved", job: r.job.id, data: null });
-        report(r, "complete", "");
+        report(r, "complete", f.conflict ? `Another device changed this file too. Yours is beside it as ${f.conflict}.` : "");
         jobs.delete(r.job.id);
         post({ t: "changed" });
         if (f.media && f.id) {

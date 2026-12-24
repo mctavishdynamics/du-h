@@ -370,11 +370,19 @@ async function sidecar(item: string, version: string, role: string, signal: Abor
   return r;
 }
 
-/** Asks for the head beside the core, which works only when it moved. */
+/** Asks for the head beside the core, which works only when it moved, or
+ *  when the service refuses the head: then the history itself is asked for.
+ *  Without any answer there is nothing more to ask. */
 async function refresh() {
-  const head = await control(core.call({ op: "headRequest" }));
+  let head: Uint8Array;
+  try {
+    head = await control(core.call({ op: "headRequest" }));
+  } catch (e) {
+    if (!(e instanceof Refused) || e.status === 401) throw e;
+    return core.call({ op: "refresh" });
+  }
   const { ok } = core.callWith({ op: "headSame" }, head);
-  return ok.same ? { head: ok.head, changed: false } : core.call({ op: "refresh" });
+  return ok.same ? { head: ok.head, changed: false, verifiedAt: ok.verifiedAt } : core.call({ op: "refresh" });
 }
 
 async function pairings() {
@@ -384,6 +392,7 @@ async function pairings() {
 
 async function coverage() {
   const answer = await control(core.call({ op: "coverageRequest" }));
+  core.call({ op: "answered" });
   return JSON.parse(new TextDecoder().decode(answer));
 }
 
