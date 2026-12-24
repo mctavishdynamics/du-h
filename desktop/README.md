@@ -31,6 +31,7 @@ display. `cargo xtask test-setup` prepares it: `DRIVE_TEST_DESKTOP` names the wi
   | Type the right one, Enter | "Files", a list |
   | Down, until a folder | "Folder", its name, its place such as "1 of 3", and that it is selected |
   | Down, until a file | first its state, such as "Stored and committed", then name, size, time |
+  | Down, until a file with the mark of a conflict, where there is one | the same, then "Conflict: two devices changed this file, and both are kept" |
   | Shift+Down | the next row; then Tab to the button "Actions for 2 selected items" |
   | On one file: Shift+F10, Down, Down | "Actions", a menu, and the name of each item as you reach it |
   | Escape | the file again, not silence |
