@@ -199,7 +199,7 @@ pub struct StartUpload {
     pub operation_id: String,
     /// The largest object length of each segment.
     pub bounds: Vec<u64>,
-    /// relay, or direct where the target qualifies.
+    /// Always `relay`; direct transfers are deferred.
     pub route: String,
 }
 

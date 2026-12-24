@@ -6,6 +6,9 @@
 #   /wal            the log as it arrives, on this server only
 #   /backups/base   <time>_<first log file it needs>.tar.zst.age
 #   /backups/wal    <log file>.zst.age
+#   /backups/cluster   the database that all of these belong to
+#   /id-backups     the backups of Pocket ID, which id.sh makes; only for the
+#                   second place, as `id/`
 #
 # After each base backup it restores that backup into a throwaway database
 # and reads all of it. For this the files of the new backup are encrypted for
@@ -13,6 +16,10 @@
 # after the test. The service tells the owner when no test passes.
 #
 # BACKUP_REMOTE, an rclone path such as "remote:bucket/drive", gets a copy.
+#
+# The log files of every new database have the same names. So nothing is
+# written over the backups of another database, here or in the second place:
+# a server that starts empty would destroy what it has to be restored from.
 set -euo pipefail
 base=/backups/base wal=/backups/wal
 every="${BACKUP_EVERY_SECONDS:-86400}"   # between two base backups
@@ -31,6 +38,14 @@ tries="${BACKUP_TEST_TRIES:-3}" pause_between="${BACKUP_TEST_PAUSE:-60}"
 say() { echo "$(date -u +%FT%TZ) $*"; }
 sql() { psql -XAtq -v ON_ERROR_STOP=1 -c "$1"; }
 
+# The service reads this and tells the owner. A good round is written once an
+# hour, so that an idle database does not fill its log with it.
+state() { # good | off
+  sql "SET client_min_messages = warning; CREATE TABLE IF NOT EXISTS backup_state (one BOOLEAN PRIMARY KEY DEFAULT true CHECK (one), state TEXT NOT NULL, at TIMESTAMPTZ NOT NULL DEFAULT now())"
+  sql "INSERT INTO backup_state (state) VALUES ('$1') ON CONFLICT (one) DO UPDATE SET state = excluded.state, at = now()
+       WHERE backup_state.state <> excluded.state OR backup_state.at < now() - interval '1 hour'"
+}
+
 # finish <file>: the file is there under its name only when it is whole.
 finish() {
   sync "$1.part"
@@ -44,12 +59,82 @@ encrypt() {
   age -r "$recipient" "${also[@]}"
 }
 
+# listing <folder>: the files of a folder of the second place, none when the
+# folder does not exist. It fails when the place does not answer.
+listing() {
+  local code=0
+  rclone lsf --files-only "$remote/$1" 2>/dev/null || code=$?
+  [ $code = 0 ] || [ $code = 3 ]
+}
+
+# The backups on this server belong to the running database. A server that
+# made backups before this mark existed is known by the slot that they left.
+claim_here() {
+  local id
+  id="$(sql "SELECT system_identifier FROM pg_control_system()")"
+  if [ ! -s /backups/cluster ]; then
+    if [ -n "$(find "$base" -name '*.age' | head -1)" ] &&
+      [ "$(sql "SELECT count(*) FROM pg_replication_slots WHERE slot_name = 'backup'")" = 0 ]; then
+      say "NO BACKUPS: this server holds the backups of another database, and this one is new; run restore.sh"
+      return 1
+    fi
+    echo "$id" >/backups/cluster.part
+    finish /backups/cluster
+  fi
+  [ "$(cat /backups/cluster)" = "$id" ] || {
+    say "NO BACKUPS: this server holds the backups of another database; run restore.sh"
+    return 1
+  }
+}
+
+# The same for the second place. It sets `ours`, or `refused` to the reason.
+ours= refused=
+claim_there() {
+  local files bases there
+  ours= refused="the second place does not answer"
+  files="$(listing "")" || return 1
+  if grep -qx cluster <<<"$files"; then
+    there="$(rclone cat --quiet "$remote/cluster")" || return 1
+  else
+    bases="$(listing base)" || return 1
+    there="$(cat /backups/cluster)"
+    # Without a mark it is ours when it is empty, or has a base backup that
+    # is here too.
+    if [ -n "$bases" ] && ! grep -qxFf <(ls "$base") <<<"$bases"; then there=another; fi
+  fi
+  if [ "$there" != "$(cat /backups/cluster)" ]; then
+    refused="the second place holds the backups of another database"
+    say "NOTHING IS COPIED: $refused; run restore.sh, or set BACKUP_REMOTE to an empty place"
+    return 1
+  fi
+  if ! grep -qx cluster <<<"$files"; then
+    rclone copyto --quiet /backups/cluster "$remote/cluster" || { refused=; return 1; }
+  fi
+  ours=yes refused=
+}
+
+# Only what belongs to the backups; restore.sh keeps other things beside them.
 copy_out() {
-  [ -z "$remote" ] || rclone copy --quiet --exclude '*.part' /backups "$remote"
+  [ -n "$remote" ] || return 0
+  claim_there || return 1
+  rclone copy --quiet --filter '- *.part' --filter '+ /base/**' --filter '+ /wal/**' --filter '+ /last-*' --filter '- *' /backups "$remote" || return 1
+  copy_id
+}
+
+# The backups of the sign-in, where this server has one. The second place
+# keeps as many, also of a server before this one.
+copy_id() {
+  local f
+  compgen -G '/id-backups/*.age' >/dev/null || return 0
+  rclone copy --quiet --include '/*.age' /id-backups "$remote/id" || return 1
+  { listing id || return 1; } | grep '\.age$' | sort -r | tail -n +$((keep + 1)) | while read -r f; do
+    rclone deletefile --quiet "$remote/id/$f" || true
+  done
 }
 
 # The slot makes the server keep the log that has not arrived here yet.
 prepare() {
+  claim_here
   # The server drops a slot that fell too far behind. The chain of the log
   # is broken then, and a new base backup starts another one.
   if [ "$(sql "SELECT count(*) FROM pg_replication_slots WHERE slot_name = 'backup' AND wal_status = 'lost'")" = 1 ]; then
@@ -95,7 +180,7 @@ due() {
 
 drop() {
   rm "$1"
-  [ -z "$remote" ] || rclone deletefile --quiet "$remote/${1#/backups/}" || true
+  [ -z "$ours" ] || rclone deletefile --quiet "$remote/${1#/backups/}" || true
 }
 
 # Old base backups go, and the log that only they needed.
@@ -171,9 +256,10 @@ test_backup() {
   seal_log
   for i in $(seq "$tries"); do
     if copy_out && why="$(restore_test "$newest" "$mark")"; then why=; break; fi
-    why="${why:-the backup cannot be copied to its second place}"
+    why="${why:-${refused:-the backup cannot be copied to its second place}}"
     say "restore test $i of $(basename "$newest"): $why"
     clear_scratch
+    [[ "$why" != *"another database" ]] || break
     [ "$i" = "$tries" ] || sleep "$pause_between"
   done
   sql "UPDATE backup_tests SET finished_at = now(), problem = nullif('$why', '') WHERE mark = '$mark'"
@@ -182,6 +268,7 @@ test_backup() {
 }
 
 round() {
+  claim_here
   if due; then
     trap end_test EXIT
     end_test
@@ -202,6 +289,10 @@ case "${1:-run}" in
   run)
     if [[ "$recipient" != age1* ]]; then
       say "BACKUPS ARE OFF: set BACKUP_RECIPIENT in deploy/.env, as deploy/README.md says"
+      # Not healthy at once, whatever the last good round was.
+      rm -f /backups/last-round
+      trap 'exit 0' TERM INT
+      until pg_isready -q && state off; do sleep 5 & wait $! || true; done
       exec sleep infinity
     fi
     mkdir -p "$base" "$wal"
@@ -223,6 +314,7 @@ case "${1:-run}" in
       fi
       if [ -n "$receiver" ] && "$0" round && kill -0 "$receiver" 2>/dev/null; then
         touch /backups/last-round
+        state good || true
         pause="$switch"
       else
         say "this round failed; the next one is soon"

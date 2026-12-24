@@ -131,11 +131,11 @@ struct Setup {
 
 fn setup(owner_env: &[(&str, &str)]) -> Option<Setup> {
     if !Path::new("/usr/bin/bwrap").exists() || !Path::new("/usr/bin/ffmpeg").exists() {
-        eprintln!("skipped: bubblewrap or FFmpeg is missing");
+        skip("bubblewrap or FFmpeg is missing");
         return None;
     }
     let Some(w) = World::configured("", "job_lease_seconds = 3\n") else {
-        eprintln!("skipped: DRIVE_TEST_DATABASE_URL is not set");
+        skip("DRIVE_TEST_DATABASE_URL is not set");
         return None;
     };
     let bin = workspace_bin("drive-daemon", "drive");

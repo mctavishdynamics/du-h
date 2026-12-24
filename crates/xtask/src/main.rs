@@ -8,6 +8,8 @@ use std::time::Duration;
 use std::{env, fs, thread};
 
 mod deploy;
+mod images;
+mod test_setup;
 
 const USAGE: &str = "\
 Usage: cargo xtask <task>
@@ -21,7 +23,18 @@ Usage: cargo xtask <task>
                     Build the committed version of the service and update a
                     server that runs deploy/shared, over ssh. When the new
                     version does not become healthy, the server goes back to
-                    the version before.";
+                    the version before.
+      --prepare     Only bring the images and files to a new server and start
+                    nothing, so that a lost database can be restored first.
+      --no-way-back Update also when the version before cannot use the
+                    database afterwards.
+
+  update-images     Look up the newest base images of the containers and write
+                    them into the Containerfiles.
+
+  test-setup        Prepare what the tests need: a database server in Docker,
+                    an S3 server, the packages of the web app, the window, and
+                    target/test-env.sh, which names them.";
 
 /// The libraries that the window links, with their Arch packages.
 const LIBRARIES: [(&str, &str); 4] = [
@@ -38,7 +51,11 @@ fn main() -> ExitCode {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let result = match args[..] {
         ["install-desktop"] => install_desktop(),
-        ["deploy", to] => deploy::deploy(root(), to),
+        ["test-setup"] => test_setup::setup(root()),
+        ["update-images"] => images::update(root()),
+        ["deploy", ref rest @ ..] => {
+            deploy_options(rest).and_then(|(to, options)| deploy::deploy(root(), to, &options))
+        }
         [] | ["help" | "--help" | "-h"] | ["install-desktop", "--help" | "-h"] => {
             println!("{USAGE}");
             Ok(())
@@ -52,6 +69,20 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+fn deploy_options<'a>(args: &[&'a str]) -> Result<(&'a str, deploy::Options), String> {
+    let mut options = deploy::Options::default();
+    let mut to = None;
+    for arg in args {
+        match *arg {
+            "--prepare" => options.prepare = true,
+            "--no-way-back" => options.no_way_back = true,
+            a if !a.starts_with('-') && to.is_none() => to = Some(a),
+            _ => return Err(USAGE.into()),
+        }
+    }
+    Ok((to.ok_or(USAGE)?, options))
 }
 
 fn root() -> &'static Path {

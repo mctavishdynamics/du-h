@@ -27,7 +27,6 @@ export anchor TransferPanel extends Surface:
     actions:
         - The actions that the state of each @{TransferJob} allows, and change
             priority by keyboard or drag.
-        - In a browser, hand off to the desktop.
     rules:
         - A paused or canceled job gives its place to the next one at once.
         - Locking or signing out by hand while a job is not finished asks first,

@@ -16,7 +16,7 @@ macro_rules! world {
         match World::new() {
             Some(w) => w,
             None => {
-                eprintln!("skipped: DRIVE_TEST_DATABASE_URL is not set");
+                skip("DRIVE_TEST_DATABASE_URL is not set");
                 return;
             }
         }

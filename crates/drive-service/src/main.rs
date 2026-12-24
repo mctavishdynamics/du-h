@@ -10,7 +10,7 @@ use clap::{Parser, Subcommand};
 struct Args {
     /// The configuration file.
     #[arg(long, short)]
-    config: PathBuf,
+    config: Option<PathBuf>,
     #[command(subcommand)]
     command: Option<Command>,
 }
@@ -22,6 +22,9 @@ enum Command {
     /// other targets. Stop the service first. Do this before a target
     /// becomes the first one in the configuration.
     CheckTarget { id: String },
+    /// Print the schema version of this service and the oldest one whose
+    /// service can work with it. Needs no configuration.
+    Schema,
     /// Send a test message to the address in `[alerts]`.
     TestAlert,
 }
@@ -35,7 +38,16 @@ async fn main() -> ExitCode {
         .with_writer(std::io::stderr)
         .init();
     let args = Args::parse();
-    let config = match drive_service::config::Config::load(&args.config) {
+    if let Some(Command::Schema) = args.command {
+        use drive_service::db::{OLDEST_SERVICE, SCHEMA_VERSION};
+        println!("{SCHEMA_VERSION} {OLDEST_SERVICE}");
+        return ExitCode::SUCCESS;
+    }
+    let Some(config) = args.config else {
+        eprintln!("drive-service: name the configuration file with --config");
+        return ExitCode::from(2);
+    };
+    let config = match drive_service::config::Config::load(&config) {
         Ok(c) => c,
         Err(e) => {
             eprintln!("drive-service: {e}");

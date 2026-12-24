@@ -3,6 +3,7 @@ name = "drive-web"
 description = "The browser build of the client core: a WebAssembly module with a JSON call interface, used by the browser writer and the browser reader."
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 

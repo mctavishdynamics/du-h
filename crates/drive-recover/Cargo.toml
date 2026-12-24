@@ -3,6 +3,7 @@ name = "drive-recover"
 description = "The standalone recovery reader of the drive."
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 

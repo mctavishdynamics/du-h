@@ -5,13 +5,12 @@ from ./ProtocolConventions import ProtocolConventions
 export anchor TransferProtocol:
     description:
         The operations that move ciphertext between clients and storage, on the
-        relay and direct routes of @{TransferRoutes}, under
-        @{ProtocolConventions}.
+        relay of @{TransferRoutes}, under @{ProtocolConventions}.
     operations:
         startUpload:
             needs:
                 Operation identifier, vault, geometry with the largest
-                ciphertext lengths, routing instruction.
+                ciphertext lengths, and the route, which is the relay.
             returns: The @{UploadSession}, new or existing.
             errors: quotaExceeded, targetUnavailable, grantDenied.
         putSegment:
@@ -21,15 +20,6 @@ export anchor TransferProtocol:
             returns: The receipt after durable verification.
             errors:
                 lengthMismatch, digestMismatch, conflictingBytes, sessionFenced.
-        requestWriteGrant:
-            needs:
-                Session, segment index, attempt and object identifiers, length
-                and checksum.
-            returns: A grant for one staging key, with its expiry.
-        confirmDirect:
-            needs: Session, segment index and attempt identifier.
-            returns:
-                The receipt after the service verified and promoted the bytes.
         queryReceipts:
             needs: Session and cursor.
             returns: Confirmed segments and pages of missing ranges.

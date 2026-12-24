@@ -44,7 +44,7 @@ fn a_web_session_is_a_strict_cookie_with_a_proof() {
         root.path().display()
     );
     let Some(w) = World::configured("", &web) else {
-        eprintln!("skipped: DRIVE_TEST_DATABASE_URL is not set");
+        skip("DRIVE_TEST_DATABASE_URL is not set");
         return;
     };
     let u = &w.service.url;
@@ -136,7 +136,7 @@ fn a_web_session_is_a_strict_cookie_with_a_proof() {
 #[test]
 fn the_desktop_signs_in_through_the_browser_and_renews() {
     let Some(w) = World::new() else {
-        eprintln!("skipped: DRIVE_TEST_DATABASE_URL is not set");
+        skip("DRIVE_TEST_DATABASE_URL is not set");
         return;
     };
     let bin = workspace_bin("drive-daemon", "drive");

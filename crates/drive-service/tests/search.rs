@@ -16,7 +16,7 @@ fn s(p: &Path) -> String {
 #[test]
 fn search_finds_names_and_paths_locally() {
     let Some(w) = World::new() else {
-        eprintln!("skipped: DRIVE_TEST_DATABASE_URL is not set");
+        skip("DRIVE_TEST_DATABASE_URL is not set");
         return;
     };
     let bin = workspace_bin("drive-daemon", "drive");

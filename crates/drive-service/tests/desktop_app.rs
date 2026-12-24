@@ -24,11 +24,11 @@ fn the_window_unlocks_browses_and_changes_the_vault() {
         std::env::var("DRIVE_TEST_DESKTOP"),
         std::env::var("DRIVE_TEST_XDOTOOL"),
     ) else {
-        eprintln!("skipped: DRIVE_TEST_DESKTOP or DRIVE_TEST_XDOTOOL is not set");
+        skip("DRIVE_TEST_DESKTOP or DRIVE_TEST_XDOTOOL is not set");
         return;
     };
     let Some(w) = World::configured("", "pairing_seconds = 600\n") else {
-        eprintln!("skipped: DRIVE_TEST_DATABASE_URL is not set");
+        skip("DRIVE_TEST_DATABASE_URL is not set");
         return;
     };
     let drive = workspace_bin("drive-daemon", "drive");

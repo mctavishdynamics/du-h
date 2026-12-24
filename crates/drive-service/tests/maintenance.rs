@@ -148,7 +148,7 @@ fn deletion_plans_run_dry_then_wait_then_delete() {
     let tmp = tempfile::tempdir().unwrap();
     let replica = tmp.path().join("replica");
     let Some(w) = World::configured(&replica_target(&replica), LIMITS) else {
-        eprintln!("skipped: DRIVE_TEST_DATABASE_URL is not set");
+        skip("DRIVE_TEST_DATABASE_URL is not set");
         return;
     };
     let (mut s, kit, vault) = new_vault(&w);
@@ -242,7 +242,7 @@ fn a_reference_after_the_plan_makes_it_stale_and_halts_deletion() {
     let tmp = tempfile::tempdir().unwrap();
     let replica = tmp.path().join("replica");
     let Some(w) = World::configured(&replica_target(&replica), LIMITS) else {
-        eprintln!("skipped: DRIVE_TEST_DATABASE_URL is not set");
+        skip("DRIVE_TEST_DATABASE_URL is not set");
         return;
     };
     let (mut s, _kit, vault) = new_vault(&w);
@@ -316,7 +316,7 @@ fn a_reference_after_the_plan_makes_it_stale_and_halts_deletion() {
 #[test]
 fn staging_of_a_canceled_upload_is_removed() {
     let Some(w) = World::configured("", LIMITS) else {
-        eprintln!("skipped: DRIVE_TEST_DATABASE_URL is not set");
+        skip("DRIVE_TEST_DATABASE_URL is not set");
         return;
     };
     let (mut s, _kit, vault) = new_vault(&w);
@@ -359,7 +359,7 @@ fn a_plan_also_covers_a_target_that_was_added_after_it() {
         &replica_target(&early),
         "deletion_grace_seconds = 8\nabandoned_staging_seconds = 2\n",
     ) else {
-        eprintln!("skipped: DRIVE_TEST_DATABASE_URL is not set");
+        skip("DRIVE_TEST_DATABASE_URL is not set");
         return;
     };
     let (mut s, _kit, vault) = new_vault(&w);

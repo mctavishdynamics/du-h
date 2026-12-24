@@ -1019,17 +1019,12 @@ name = "drive-writer"
 version = "0.1.0"
 dependencies = [
  "age",
- "base64 0.22.1",
- "blake3",
- "clap",
  "drive-archive",
  "drive-client",
  "drive-recover",
  "hex",
- "rpassword",
  "serde",
  "serde_json",
- "zeroize",
 ]
 
 [[package]]
@@ -4486,6 +4481,9 @@ dependencies = [
 [[package]]
 name = "xtask"
 version = "0.1.0"
+dependencies = [
+ "serde_json",
+]
 
 [[package]]
 name = "yoke"

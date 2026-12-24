@@ -31,7 +31,7 @@ fn journal_counts(home: &Path, job: i64) -> (u64, u64) {
 #[test]
 fn the_daemon_resumes_uploads_and_reconciles_commits() {
     let Some(w) = World::new() else {
-        eprintln!("skipped: DRIVE_TEST_DATABASE_URL is not set");
+        skip("DRIVE_TEST_DATABASE_URL is not set");
         return;
     };
     let bin = workspace_bin("drive-daemon", "drive");
@@ -184,7 +184,7 @@ fn wait_state(d: &DaemonProc, job: i64, state: &str) {
 #[test]
 fn downloads_and_network_failures_converge_in_both_directions() {
     let Some(mut w) = World::new() else {
-        eprintln!("skipped: DRIVE_TEST_DATABASE_URL is not set");
+        skip("DRIVE_TEST_DATABASE_URL is not set");
         return;
     };
     let bin = workspace_bin("drive-daemon", "drive");
@@ -341,7 +341,7 @@ fn downloads_and_network_failures_converge_in_both_directions() {
 #[test]
 fn two_devices_pair_through_the_cli() {
     let Some(w) = World::new() else {
-        eprintln!("skipped: DRIVE_TEST_DATABASE_URL is not set");
+        skip("DRIVE_TEST_DATABASE_URL is not set");
         return;
     };
     let bin = workspace_bin("drive-daemon", "drive");
@@ -466,7 +466,7 @@ fn two_devices_pair_through_the_cli() {
 #[test]
 fn a_rolled_back_history_is_a_security_warning() {
     let Some(mut w) = World::new() else {
-        eprintln!("skipped: DRIVE_TEST_DATABASE_URL is not set");
+        skip("DRIVE_TEST_DATABASE_URL is not set");
         return;
     };
     let bin = workspace_bin("drive-daemon", "drive");
@@ -550,7 +550,7 @@ fn a_rolled_back_history_is_a_security_warning() {
 #[test]
 fn a_purge_takes_the_item_of_the_trash_and_not_the_live_one() {
     let Some(w) = World::new() else {
-        eprintln!("skipped: DRIVE_TEST_DATABASE_URL is not set");
+        skip("DRIVE_TEST_DATABASE_URL is not set");
         return;
     };
     let dir = w.dir.path().to_path_buf();
@@ -620,7 +620,7 @@ fn a_purge_takes_the_item_of_the_trash_and_not_the_live_one() {
 #[test]
 fn the_daemon_is_quiet_and_quick_with_the_real_keystore() {
     let Some(w) = World::new() else {
-        eprintln!("skipped: DRIVE_TEST_DATABASE_URL is not set");
+        skip("DRIVE_TEST_DATABASE_URL is not set");
         return;
     };
     let desk = Desk::with(&w, &[("DRIVE_TEST_KDF_LOG_N", "")]);

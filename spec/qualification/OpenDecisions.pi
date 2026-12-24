@@ -2,12 +2,12 @@ from ../archive/FormatQualification import FormatQualification
 from ../archive/SparseReads import SparseReads
 from ../names/NodeNames import NodeNames
 from ../operations/RouteEvaluation import RouteEvaluation
+from ../transfer/DirectTransfers import DirectTransfers
 from ../publication/FreshnessWitness import FreshnessWitness
 from ../storage/RetentionDefaults import RetentionDefaults
 from ../transfer/TransferDefaults import TransferDefaults
 from ./BenchmarkProtocol import BenchmarkProtocol
 from ./FaultMatrix import FaultMatrix
-from ./ProviderContractTests import ProviderContractTests
 
 export anchor OpenDecisions:
     description:
@@ -26,10 +26,10 @@ export anchor OpenDecisions:
             Segment and range sizes, parallelism, caching, owned by
             @{TransferDefaults} and @{SparseReads}; resolved by the
             @{BenchmarkProtocol}.
-        directTransfers:
-            Which targets qualify for direct transfers; resolved by
-            @{ProviderContractTests}.
-        routes: The route from Thailand, owned by @{RouteEvaluation}.
+        routes:
+            Whether the relay is the bottleneck, and then the route from
+            Thailand, owned by @{RouteEvaluation}, and @{DirectTransfers}. Both
+            are deferred until a measurement shows it.
         names:
             The collision key and sibling rule of @{NodeNames}; resolved by
             format review before fixtures freeze.

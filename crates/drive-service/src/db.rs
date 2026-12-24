@@ -213,6 +213,15 @@ CREATE TABLE IF NOT EXISTS target_health (
     error TEXT
 );
 
+-- Whether the database is backed up: 'good' with the time of a late good
+-- round, or 'off'. The backup container writes it, and makes the table too
+-- when it is the first; keep both the same.
+CREATE TABLE IF NOT EXISTS backup_state (
+    one BOOLEAN PRIMARY KEY DEFAULT true CHECK (one),
+    state TEXT NOT NULL,
+    at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
 -- What is wrong now, and when the owner was last told.
 CREATE TABLE IF NOT EXISTS alerts (
     key TEXT PRIMARY KEY,
@@ -347,9 +356,15 @@ CREATE TABLE IF NOT EXISTS devices_seen (
 );
 "#;
 
-/// The version of this schema. A change that an older service cannot work
-/// with raises it; migrations only run forward.
+/// The version of this schema. Every change of it raises the number;
+/// migrations only run forward.
 pub const SCHEMA_VERSION: i32 = 1;
+
+/// The oldest schema version whose service can work with this schema. New
+/// tables and columns that an older service may leave alone keep it; a change
+/// that would make an older service fail or write wrongly sets it to the new
+/// version. `cargo xtask deploy` asks for both before an update.
+pub const OLDEST_SERVICE: i32 = 1;
 
 pub async fn connect(url: &str) -> Result<PgPool, String> {
     let pool = PgPoolOptions::new()
@@ -366,26 +381,37 @@ pub async fn connect(url: &str) -> Result<PgPool, String> {
         .execute(&mut *tx)
         .await
         .map_err(|e| format!("schema lock: {e}"))?;
-    sqlx::raw_sql("CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL)")
-        .execute(&mut *tx)
-        .await
-        .map_err(|e| format!("schema version: {e}"))?;
-    let found: Option<i32> = sqlx::query_scalar("SELECT max(version) FROM schema_version")
-        .fetch_one(&mut *tx)
-        .await
-        .map_err(|e| format!("schema version: {e}"))?;
-    if let Some(v) = found.filter(|v| *v > SCHEMA_VERSION) {
+    // Databases of before the second number have none: each of their versions
+    // needs a service that knows it.
+    sqlx::raw_sql(
+        "CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL); \
+         ALTER TABLE schema_version ADD COLUMN IF NOT EXISTS oldest_service INTEGER",
+    )
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| format!("schema version: {e}"))?;
+    let (found, oldest): (Option<i32>, Option<i32>) = sqlx::query_as(
+        "SELECT max(version), max(coalesce(oldest_service, version)) FROM schema_version",
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|e| format!("schema version: {e}"))?;
+    if let (Some(v), Some(oldest)) = (found, oldest.filter(|o| *o > SCHEMA_VERSION)) {
         return Err(format!(
-            "the database has schema version {v}, and this service knows only version {SCHEMA_VERSION}; run a newer service"
+            "the database has schema version {v}, which needs a service of version {oldest}, and this one knows only version {SCHEMA_VERSION}; run a newer service"
         ));
     }
-    sqlx::raw_sql(SCHEMA)
-        .execute(&mut *tx)
-        .await
-        .map_err(|e| format!("cannot apply the schema: {e}"))?;
-    if found != Some(SCHEMA_VERSION) {
-        sqlx::query("INSERT INTO schema_version (version) VALUES ($1)")
+    // A newer schema is left as it is.
+    if found.unwrap_or(0) <= SCHEMA_VERSION {
+        sqlx::raw_sql(SCHEMA)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| format!("cannot apply the schema: {e}"))?;
+    }
+    if found.unwrap_or(0) < SCHEMA_VERSION {
+        sqlx::query("INSERT INTO schema_version (version, oldest_service) VALUES ($1, $2)")
             .bind(SCHEMA_VERSION)
+            .bind(OLDEST_SERVICE)
             .execute(&mut *tx)
             .await
             .map_err(|e| format!("schema version: {e}"))?;

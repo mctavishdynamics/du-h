@@ -101,12 +101,12 @@ fn restore_from_s3(
 fn a_replica_restores_without_the_primary() {
     let tmp = tempfile::tempdir().unwrap();
     let Some(s3) = S3Server::start(tmp.path()) else {
-        eprintln!("skipped: DRIVE_TEST_S3FS is not set");
+        skip("DRIVE_TEST_S3FS is not set");
         return;
     };
     let Some(w) = World::with_targets(&s3.target("s3-replica", "replica", "drive/root", true))
     else {
-        eprintln!("skipped: DRIVE_TEST_DATABASE_URL is not set");
+        skip("DRIVE_TEST_DATABASE_URL is not set");
         return;
     };
     let (mut session, kit, _vault) = new_vault(&w);
@@ -176,11 +176,11 @@ fn a_replica_restores_without_the_primary() {
 fn a_frozen_mirror_restores_only_covered_history_and_converges() {
     let tmp = tempfile::tempdir().unwrap();
     let Some(s3) = S3Server::start(tmp.path()) else {
-        eprintln!("skipped: DRIVE_TEST_S3FS is not set");
+        skip("DRIVE_TEST_S3FS is not set");
         return;
     };
     let Some(mut w) = World::with_targets(&s3.target("mirror", "mirror", "", true)) else {
-        eprintln!("skipped: DRIVE_TEST_DATABASE_URL is not set");
+        skip("DRIVE_TEST_DATABASE_URL is not set");
         return;
     };
     let (mut session, kit, _vault) = new_vault(&w);
@@ -310,11 +310,11 @@ fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
 fn a_check_repairs_a_target_and_a_replica_becomes_the_primary() {
     let tmp = tempfile::tempdir().unwrap();
     let Some(s3) = S3Server::start(tmp.path()) else {
-        eprintln!("skipped: DRIVE_TEST_S3FS is not set");
+        skip("DRIVE_TEST_S3FS is not set");
         return;
     };
     let Some(mut w) = World::with_targets(&s3.target("bucket", "bucket", "", true)) else {
-        eprintln!("skipped: DRIVE_TEST_DATABASE_URL is not set");
+        skip("DRIVE_TEST_DATABASE_URL is not set");
         return;
     };
     let (mut session, kit, vault) = new_vault(&w);
@@ -437,7 +437,7 @@ fn a_check_repairs_a_target_and_a_replica_becomes_the_primary() {
 #[test]
 fn an_emptied_target_is_reported_and_not_filled_again() {
     let Some(mut w) = World::new() else {
-        eprintln!("skipped: DRIVE_TEST_DATABASE_URL is not set");
+        skip("DRIVE_TEST_DATABASE_URL is not set");
         return;
     };
     let (mut session, _kit, _vault) = new_vault(&w);

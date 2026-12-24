@@ -40,11 +40,11 @@ fn get(url: &str, range: Option<&str>) -> (String, Vec<u8>) {
 #[test]
 fn a_local_player_plays_and_seeks_verified_bytes() {
     if !Path::new("/usr/bin/ffmpeg").exists() {
-        eprintln!("skipped: FFmpeg is missing");
+        skip("FFmpeg is missing");
         return;
     }
     let Some(w) = World::new() else {
-        eprintln!("skipped: DRIVE_TEST_DATABASE_URL is not set");
+        skip("DRIVE_TEST_DATABASE_URL is not set");
         return;
     };
     let bin = workspace_bin("drive-daemon", "drive");

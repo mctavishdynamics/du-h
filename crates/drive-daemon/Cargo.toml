@@ -3,6 +3,7 @@ name = "drive-daemon"
 description = "The per-user transfer daemon of the drive (keys, journal and transfers) and the drive command-line client that controls it."
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 

@@ -295,12 +295,17 @@ fn reader_conformance() {
     run_all(None);
 }
 
-/// The same cases with every source read over S3. Runs when
-/// DRIVE_TEST_S3FS names an s3s-fs binary; skipped otherwise.
+/// The same cases with every source read over S3, from the s3s-fs binary
+/// that DRIVE_TEST_S3FS names. Without it the test fails, unless
+/// DRIVE_TEST_ALLOW_SKIP=1.
 #[test]
 fn reader_conformance_over_s3() {
     let Ok(bin) = std::env::var("DRIVE_TEST_S3FS") else {
-        eprintln!("skipped: set DRIVE_TEST_S3FS to an s3s-fs binary");
+        assert!(
+            std::env::var("DRIVE_TEST_ALLOW_SKIP").is_ok_and(|v| v == "1"),
+            "this test cannot run: DRIVE_TEST_S3FS is not set. See `cargo xtask test-setup`"
+        );
+        eprintln!("skipped: DRIVE_TEST_S3FS is not set");
         return;
     };
     let server = S3Server::start(&bin);

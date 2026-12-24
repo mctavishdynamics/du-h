@@ -1,0 +1,15 @@
+Copyright, all rights reserved.
+
+The drive is not open source. Nobody may use, copy, change or distribute this
+repository or parts of it without written permission of its owner, with the
+exceptions below.
+
+So that files can be recovered without the drive, these parts may be used under
+the Apache License, Version 2.0, whose text is in each place:
+
+  docs/ARCHIVE-FORMAT.md   the archive format     (docs/LICENSE)
+  readers/go               an independent reader  (readers/go/LICENSE)
+  fixtures                 the test cases of both (fixtures/LICENSE)
+
+Libraries and fonts that the drive contains stay under their own licences. The
+image of the service lists them in /usr/share/doc/drive/THIRD-PARTY.txt.

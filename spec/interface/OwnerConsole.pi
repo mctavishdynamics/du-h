@@ -28,7 +28,6 @@ export anchor OwnerConsole extends Surface:
             Metrics and failed transfers by opaque identifier, as
             @{Observability} allows.
     rules:
-        - Capability warnings show before direct transfers are enabled.
         - The console never shows a name, path, preview or plaintext digest,
             because the service has none.
     states:

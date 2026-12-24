@@ -7,6 +7,7 @@ name = "drive-desktop"
 description = "The desktop window of the drive. It controls the per-user daemon and holds no key and no transfer itself."
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.100"
 license = "UNLICENSED"
 publish = false
 

@@ -136,11 +136,11 @@ fn a_new_computer_sets_up_and_moves_files_through_the_window() {
         std::env::var("DRIVE_TEST_DESKTOP"),
         std::env::var("DRIVE_TEST_XDOTOOL"),
     ) else {
-        eprintln!("skipped: DRIVE_TEST_DESKTOP or DRIVE_TEST_XDOTOOL is not set");
+        skip("DRIVE_TEST_DESKTOP or DRIVE_TEST_XDOTOOL is not set");
         return;
     };
     let Some(w) = World::configured("", "pairing_seconds = 600\n") else {
-        eprintln!("skipped: DRIVE_TEST_DATABASE_URL is not set");
+        skip("DRIVE_TEST_DATABASE_URL is not set");
         return;
     };
     let bus = Bus::start();

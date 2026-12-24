@@ -25,11 +25,11 @@ fn unlocked(d: &DaemonProc) -> bool {
 #[test]
 fn the_keyring_unlocks_at_the_start_and_the_lock_command_wins() {
     let Some(program) = Keyring::program() else {
-        eprintln!("skipped: DRIVE_TEST_KEYRING is not set");
+        skip("DRIVE_TEST_KEYRING is not set");
         return;
     };
     let Some(w) = World::new() else {
-        eprintln!("skipped: DRIVE_TEST_DATABASE_URL is not set");
+        skip("DRIVE_TEST_DATABASE_URL is not set");
         return;
     };
     let bus = Bus::start();

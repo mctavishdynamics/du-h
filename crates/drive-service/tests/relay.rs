@@ -15,7 +15,7 @@ use drive_remote::{RemoteStore, VaultStore};
 #[test]
 fn relay_round_trip_restores_from_the_recovery_root() {
     let Some(w) = World::new() else {
-        eprintln!("skipped: DRIVE_TEST_DATABASE_URL is not set");
+        skip("DRIVE_TEST_DATABASE_URL is not set");
         return;
     };
     let (mut session, kit, vault) = new_vault(&w);
@@ -60,7 +60,7 @@ fn relay_round_trip_restores_from_the_recovery_root() {
 #[test]
 fn the_service_refuses_what_the_protocol_forbids() {
     let Some(w) = World::new() else {
-        eprintln!("skipped: DRIVE_TEST_DATABASE_URL is not set");
+        skip("DRIVE_TEST_DATABASE_URL is not set");
         return;
     };
     let (mut session, _kit, vault) = new_vault(&w);
@@ -243,7 +243,7 @@ fn the_service_refuses_what_the_protocol_forbids() {
 #[test]
 fn publication_survives_a_crash_at_every_point() {
     let Some(mut w) = World::new() else {
-        eprintln!("skipped: DRIVE_TEST_DATABASE_URL is not set");
+        skip("DRIVE_TEST_DATABASE_URL is not set");
         return;
     };
     let (mut session, kit, vault) = new_vault(&w);
@@ -316,7 +316,7 @@ fn publication_survives_a_crash_at_every_point() {
 #[test]
 fn the_service_stops_cleanly_and_refuses_a_newer_schema() {
     let Some(mut w) = World::new() else {
-        eprintln!("skipped: DRIVE_TEST_DATABASE_URL is not set");
+        skip("DRIVE_TEST_DATABASE_URL is not set");
         return;
     };
     w.service.wait_ready();
@@ -329,13 +329,19 @@ fn the_service_stops_cleanly_and_refuses_a_newer_schema() {
         .success());
     assert_eq!(w.service.expect_exit(), 0);
     assert!(asked.elapsed() < Duration::from_secs(9));
-    w._rt.block_on(async {
-        let pool = sqlx::PgPool::connect(&w.db).await.unwrap();
-        sqlx::query("INSERT INTO schema_version (version) VALUES (999)")
-            .execute(&pool)
-            .await
-            .unwrap();
-    });
+    // A database from before the second number, as it runs today.
+    w.sql("ALTER TABLE schema_version DROP COLUMN oldest_service");
+    w.service.restart("");
+    w.service.wait_ready();
+    // A newer service was here, and this one can still work with its schema.
+    w.service.stop();
+    w.sql("INSERT INTO schema_version (version, oldest_service) VALUES (998, 1)");
+    w.service.restart("");
+    w.service.wait_ready();
+    new_vault(&w);
+    w.service.stop();
+    // The next one changed what this one relies on.
+    w.sql("INSERT INTO schema_version (version, oldest_service) VALUES (999, 999)");
     let out = std::process::Command::new(env!("CARGO_BIN_EXE_drive-service"))
         .arg("--config")
         .arg(&w.service.config)
@@ -343,4 +349,14 @@ fn the_service_stops_cleanly_and_refuses_a_newer_schema() {
         .unwrap();
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("schema version 999"));
+    let schema = std::process::Command::new(env!("CARGO_BIN_EXE_drive-service"))
+        .arg("schema")
+        .output()
+        .unwrap();
+    let text = String::from_utf8(schema.stdout).unwrap();
+    let numbers: Vec<i32> = text
+        .split_whitespace()
+        .map(|n| n.parse().unwrap())
+        .collect();
+    assert!(numbers.len() == 2 && numbers[1] <= numbers[0], "{text}");
 }

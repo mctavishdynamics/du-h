@@ -6,6 +6,7 @@ members = ["crates/drive-archive", "crates/drive-client", "crates/drive-writer",
 [workspace.package]
 version = "0.1.0"
 edition = "2021"
+rust-version = "1.100"
 license = "UNLICENSED"
 publish = false
 

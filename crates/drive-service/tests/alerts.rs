@@ -14,6 +14,24 @@ use std::time::{Duration, Instant};
 
 use common::*;
 
+/// Where something else backs up the database, nothing is said about it.
+#[test]
+fn an_owner_without_these_backups_can_say_so() {
+    let (url, got) = receiver(0);
+    let Some(w) = World::configured(
+        "",
+        &format!("\n[alerts]\nurl = \"{url}\"\nafter_seconds = 2\ndatabase_backup = false\n"),
+    ) else {
+        skip("DRIVE_TEST_DATABASE_URL is not set");
+        return;
+    };
+    new_vault(&w);
+    w.sql("UPDATE vaults SET created_at = now() - interval '2 days'");
+    w.sql("INSERT INTO backup_state (state) VALUES ('off')");
+    std::thread::sleep(Duration::from_secs(4));
+    assert!(got.lock().unwrap().is_empty());
+}
+
 const TOPIC: &str = "secret-topic-4711";
 
 /// Each message with whether it was accepted.
@@ -82,7 +100,7 @@ fn the_owner_hears_of_an_absent_target_once_and_of_its_return() {
         ),
         &format!("\n[alerts]\nurl = \"{url}\"\nafter_seconds = 2\n"),
     ) else {
-        eprintln!("skipped: DRIVE_TEST_DATABASE_URL is not set");
+        skip("DRIVE_TEST_DATABASE_URL is not set");
         return;
     };
     let (mut s, _kit, vault) = new_vault(&w);
@@ -164,6 +182,17 @@ fn the_owner_hears_of_an_absent_target_once_and_of_its_return() {
     wait_for("no restore test for days", || {
         count("has passed for two days") == 1
     });
+
+    // The vault is new, so nothing was said about backups that are off. A day
+    // later it is.
+    assert_eq!(count("never backed up"), 0);
+    w.sql("UPDATE vaults SET created_at = now() - interval '2 days'");
+    w.sql("INSERT INTO alerts (key, text, since) VALUES ('backup-never', '', now() - interval '2 hours')");
+    wait_for("backups that never ran", || count("never backed up") == 1);
+    w.sql("INSERT INTO backup_state (state) VALUES ('good')");
+    wait_for("a good round", || count("never backed up") == 2);
+    w.sql("UPDATE backup_state SET state = 'off'");
+    wait_for("backups are off", || count("switched off") == 1);
 
     for (_, text) in got.lock().unwrap().iter() {
         assert!(

@@ -19,11 +19,11 @@ fn s(p: &Path) -> String {
 fn the_daemon_checks_an_independent_read_path() {
     let tmp = tempfile::tempdir().unwrap();
     let Some(s3) = S3Server::start(tmp.path()) else {
-        eprintln!("skipped: DRIVE_TEST_S3FS is not set");
+        skip("DRIVE_TEST_S3FS is not set");
         return;
     };
     let Some(w) = World::with_targets(&s3.target("s3-mirror", "mirror", "root", true)) else {
-        eprintln!("skipped: DRIVE_TEST_DATABASE_URL is not set");
+        skip("DRIVE_TEST_DATABASE_URL is not set");
         return;
     };
     let bin = workspace_bin("drive-daemon", "drive");

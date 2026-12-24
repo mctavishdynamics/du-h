@@ -80,7 +80,7 @@ fn pending(owner: &RemoteStore, vault: Id, request: &str) -> drive_client::pairi
 #[test]
 fn a_device_pairs_only_with_the_typed_code_and_loses_access_on_revocation() {
     let Some(w) = World::new() else {
-        eprintln!("skipped: DRIVE_TEST_DATABASE_URL is not set");
+        skip("DRIVE_TEST_DATABASE_URL is not set");
         return;
     };
     let (mut owner, kit, vault) = new_vault(&w);
@@ -192,7 +192,7 @@ fn a_device_pairs_only_with_the_typed_code_and_loses_access_on_revocation() {
 #[test]
 fn forged_substituted_and_stale_pairings_are_refused() {
     let Some(w) = World::new() else {
-        eprintln!("skipped: DRIVE_TEST_DATABASE_URL is not set");
+        skip("DRIVE_TEST_DATABASE_URL is not set");
         return;
     };
     let (mut owner, _kit, vault) = new_vault(&w);
@@ -355,7 +355,7 @@ fn join(
 #[test]
 fn a_removal_changes_the_keys_and_the_other_devices_go_on() {
     let Some(w) = World::new() else {
-        eprintln!("skipped: DRIVE_TEST_DATABASE_URL is not set");
+        skip("DRIVE_TEST_DATABASE_URL is not set");
         return;
     };
     let (mut owner, kit, vault) = new_vault(&w);
@@ -434,7 +434,7 @@ fn owner_again(w: &World, s: &Session) -> Session {
 #[test]
 fn a_second_owner_device_replaces_a_lost_first_one() {
     let Some(w) = World::new() else {
-        eprintln!("skipped: DRIVE_TEST_DATABASE_URL is not set");
+        skip("DRIVE_TEST_DATABASE_URL is not set");
         return;
     };
     let (mut a, kit, vault) = new_vault(&w);
@@ -486,7 +486,7 @@ fn a_second_owner_device_replaces_a_lost_first_one() {
 #[test]
 fn a_new_recovery_key_replaces_a_lost_kit_through_the_service() {
     let Some(w) = World::new() else {
-        eprintln!("skipped: DRIVE_TEST_DATABASE_URL is not set");
+        skip("DRIVE_TEST_DATABASE_URL is not set");
         return;
     };
     let (mut a, old, vault) = new_vault(&w);
@@ -530,7 +530,7 @@ fn a_new_recovery_key_replaces_a_lost_kit_through_the_service() {
         .status();
     match built {
         Ok(s) => assert!(s.success()),
-        Err(_) => return eprintln!("skipped: the Go reader, since Go is missing"),
+        Err(_) => return skip("the Go reader, since Go is missing"),
     }
     let restore = |kit: &Kit, name: &str| {
         let (key, out) = (

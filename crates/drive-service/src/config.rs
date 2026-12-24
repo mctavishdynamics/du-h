@@ -36,10 +36,18 @@ pub struct Alerts {
     /// How long a target may be away before a message.
     #[serde(default = "default_alert_after")]
     pub after_seconds: u64,
+    /// Whether the owner hears that the backups of the database are switched
+    /// off or stopped. Off only where something else backs it up.
+    #[serde(default = "yes")]
+    pub database_backup: bool,
 }
 
 fn default_alert_after() -> u64 {
     600
+}
+
+fn yes() -> bool {
+    true
 }
 
 /// The assets of the browser client. An owner may host them elsewhere.
@@ -219,5 +227,48 @@ impl Config {
             return Err("two storage targets share one identifier".into());
         }
         Ok(config)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The one example of the configuration, with every setting that it only
+    /// mentions switched on, still loads, and names every limit with its
+    /// default.
+    #[test]
+    fn the_example_names_every_setting() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../deploy/service.toml.example");
+        let text = std::fs::read_to_string(path).unwrap();
+        let shown: Config = toml::from_str(&text).unwrap();
+        assert!(shown.alerts.is_none());
+        let is_setting = |l: &str| {
+            l.starts_with('[')
+                || l.split_once(" = ").is_some_and(|(name, _)| {
+                    name.bytes().all(|b| b.is_ascii_lowercase() || b == b'_')
+                })
+        };
+        let all: String = text
+            .lines()
+            .map(|l| l.strip_prefix("# ").filter(|l| is_setting(l)).unwrap_or(l))
+            .flat_map(|l| [l, "\n"])
+            .collect();
+        let config: Config = toml::from_str(&all).unwrap();
+        assert_eq!(config.targets.len(), 2);
+        assert!(config.alerts.is_some());
+        assert_eq!(
+            format!("{:?}", config.limits),
+            format!("{:?}", Limits::default())
+        );
+        // The refusal of an unknown setting names all that there are.
+        let refusal = toml::from_str::<Limits>("nothing = 1")
+            .unwrap_err()
+            .to_string();
+        let names: Vec<&str> = refusal.split('`').skip(3).step_by(2).collect();
+        assert!(names.contains(&"job_lease_seconds"), "{refusal}");
+        for name in names {
+            assert!(all.contains(&format!("\n{name} = ")), "{name} is missing");
+        }
     }
 }

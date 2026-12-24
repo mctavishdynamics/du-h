@@ -10,15 +10,22 @@ name: duh
 x-logging: &logging
   driver: json-file
   options: { max-size: "50m", max-file: "3" }
+# What every container starts from: no right of the administrator, and a bound
+# on its log and its programs. Memory is bounded below; .env can change it.
+x-contained: &contained
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  pids_limit: 512
+  logging: *logging
 
 services:
   duh-service:
+    <<: *contained
+    mem_limit: ${SERVICE_MEMORY:-1536m}
     image: drive-service:${DRIVE_VERSION:?set DRIVE_VERSION in .env}
     pull_policy: never
     restart: unless-stopped
     read_only: true
-    cap_drop: [ALL]
-    security_opt: ["no-new-privileges:true"]
     volumes:
       - ./service.toml:/etc/drive/service.toml:ro
       - objects:/var/lib/drive/objects
@@ -28,9 +35,15 @@ services:
     extra_hosts: ["${ID_HOST}:host-gateway"]
     depends_on:
       duh-database: { condition: service_healthy }
-    logging: *logging
 
   duh-database:
+    <<: *contained
+    # What the start script of the image needs to own its folder and then to
+    # become the user postgres.
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, SETGID, SETUID]
+    # Without a limit, and the last one that the system ends when memory is
+    # short: the others can start again without a loss.
+    oom_score_adj: -500
     image: postgres:17
     restart: unless-stopped
     environment:
@@ -49,13 +62,12 @@ services:
       interval: 10s
       timeout: 5s
       retries: 10
-    logging: *logging
 
   duh-id:
+    <<: *contained
+    mem_limit: ${ID_MEMORY:-256m}
     image: ghcr.io/pocket-id/pocket-id:v3.3.0@sha256:61e663242502fd0db1207219b3837ac08e6cfa3b82c5391b22852a5fd758aa75
     restart: unless-stopped
-    cap_drop: [ALL]
-    security_opt: ["no-new-privileges:true"]
     environment:
       APP_URL: https://${ID_HOST:?set ID_HOST in .env}
       ENCRYPTION_KEY_FILE: /run/secrets/pocket-id-key
@@ -72,17 +84,17 @@ services:
     labels:
       # Stopped while edge-backup archives the volumes, for a consistent copy.
       - docker-volume-backup.stop-during-backup=true
-    logging: *logging
 
   # Encrypted backups of PostgreSQL into the volume `backups`: a base backup
   # each day and its log all the time. Whatever copies the volumes of this
-  # server elsewhere takes `backups` and `objects`, never the live `database`.
+  # server elsewhere takes `backups`, `id-backups` and `objects`, never the
+  # live `database`.
   backup:
+    <<: *contained
+    mem_limit: ${BACKUP_MEMORY:-768m}
     image: drive-backup:${DRIVE_VERSION}
     pull_policy: never
     restart: unless-stopped
-    cap_drop: [ALL]
-    security_opt: ["no-new-privileges:true"]
     environment: &backup-environment
       BACKUP_RECIPIENT: ${BACKUP_RECIPIENT:-}
       BACKUP_KEEP: ${BACKUP_KEEP:-7}
@@ -93,20 +105,39 @@ services:
       - database-socket:/var/run/postgresql
       - backup-log:/wal
       - backups:/backups
+      - id-backups:/id-backups:ro
       - ${BACKUP_RCLONE_CONFIG:-/dev/null}:/run/rclone.conf:ro
     networks: [out]
     depends_on:
       duh-database: { condition: service_healthy }
-    logging: *logging
 
-  # Only restore.sh runs this.
+  # The same for Pocket ID, once a day. It runs as the user of Pocket ID, the
+  # only one that can read all of its data; `backup` copies what it writes.
+  id-backup:
+    <<: *contained
+    mem_limit: ${ID_MEMORY:-256m}
+    image: drive-backup:${DRIVE_VERSION}
+    pull_policy: never
+    restart: unless-stopped
+    user: "65532:65532"
+    entrypoint: ["id.sh"]
+    read_only: true
+    environment: *backup-environment
+    volumes:
+      - id-data:/id:ro
+      - id-backups:/id-backups
+    tmpfs: ["/tmp:mode=1777"]
+    network_mode: none
+    healthcheck: { test: ["CMD", "id.sh", "healthy"], interval: 60s, timeout: 10s, start_period: 120s }
+
+  # Only restore.sh runs these two.
   restore:
+    <<: *contained
+    mem_limit: ${BACKUP_MEMORY:-768m}
     image: drive-backup:${DRIVE_VERSION}
     pull_policy: never
     profiles: [restore]
     entrypoint: ["restore.sh"]
-    cap_drop: [ALL]
-    security_opt: ["no-new-privileges:true"]
     environment: *backup-environment
     tmpfs: ["/tmp:mode=1777"]
     volumes:
@@ -115,9 +146,23 @@ services:
       - before-restore:/before-restore
       - backup-log:/wal
       - backups:/backups
+      - id-backups:/id-backups:ro
       - ${BACKUP_RCLONE_CONFIG:-/dev/null}:/run/rclone.conf:ro
     secrets: [database-password]
     networks: [out]
+
+  restore-id:
+    <<: *contained
+    mem_limit: ${ID_MEMORY:-256m}
+    image: drive-backup:${DRIVE_VERSION}
+    pull_policy: never
+    profiles: [restore]
+    user: "65532:65532"
+    entrypoint: ["id.sh", "put"]
+    volumes:
+      - id-data:/id
+    tmpfs: ["/tmp:mode=1777"]
+    network_mode: none
 
 networks:
   edge: { external: true }
@@ -134,6 +179,7 @@ volumes:
   # The log as it arrives, and the encrypted backups.
   backup-log:
   backups:
+  id-backups:
   # Databases that a restore replaced.
   before-restore:
 
