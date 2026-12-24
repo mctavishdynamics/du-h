@@ -5,8 +5,10 @@ import { createStore, produce, reconcile } from "solid-js/store";
 import * as auth from "../core/auth";
 import { Core, CoreError } from "../core/client";
 import { device, persist, savedUploads, type Device, type SavedUpload } from "../core/device";
+import * as kept from "../core/kept";
 import * as streams from "../core/streams";
 import type { Collision, Entry, Facts, Folder, Job, Usage, Vault } from "../core/types";
+import { codeOf } from "../core/fault";
 import { plain, plural, size } from "./format";
 
 export type Phase = "loading" | "unreachable" | "updated" | "signin" | "signedin" | "setup" | "unlock" | "kit" | "decision" | "open";
@@ -89,7 +91,17 @@ export interface Message {
 }
 export const [messages, setMessages] = createSignal<Message[]>([]);
 /** Requests of new devices that wait for this owner device. */
-export interface Ask { request: string; platform: string; device: string; capabilities: string; expiresAt: number }
+export interface Ask {
+  request: string;
+  platform: string;
+  device: string;
+  capabilities: string;
+  expiresAt: number;
+  /** The two apps compute the code in different ways, so nothing can be
+   *  approved; `newer` when this page is the one to update. */
+  outdated?: boolean;
+  newer?: boolean;
+}
 export const [asks, setAsks] = createSignal<Ask[]>([]);
 /** Bytes per second that uploads may use; 0 is no limit. */
 export const [limit, setLimit] = createSignal(Number(localStorage.getItem("upload-limit")) || 0);
@@ -97,6 +109,11 @@ export const [limit, setLimit] = createSignal(Number(localStorage.getItem("uploa
 export const [vaults, setVaults] = createSignal(0);
 /** Whether this browser still holds the kit, because it is not tested. */
 export const [kitKept, setKitKept] = createSignal(false);
+/** When this browser last found the history whole, in seconds. */
+export const [verifiedAt, setVerifiedAt] = createSignal(0);
+/** What a browser that joined a moment ago says once: nothing vouches for
+ *  the state that it received. */
+export const [firstSight, setFirstSight] = createSignal<{ text: string; head: number } | null>(null);
 /** This browser keeps nothing: the vault is gone from it with the tab. */
 export const [temporary, setTemporary] = createSignal(false);
 /** Why the state of the copies could not be read. */
@@ -214,7 +231,14 @@ export async function start() {
 
 /** From the account to the device of this browser. */
 export async function proceed() {
-  setPhase((await device.get()) ? "unlock" : "setup");
+  setPhase((await present()) ? "unlock" : "setup");
+}
+
+/** Whether this browser has a device. What was kept for one goes with it. */
+async function present() {
+  if (await device.get()) return true;
+  void dropKept();
+  return false;
 }
 
 // -- the account session ends while the vault is open --------------------------------
@@ -231,6 +255,7 @@ function takenUp(): Promise<boolean> {
   });
 }
 tabs?.addEventListener("message", (e) => {
+  if (e.data === "keep nothing") keepsNone = true;
   if (e.data !== "signed in" || !expired() || phase() !== "open") return;
   tabs.postMessage("thanks");
   void resume();
@@ -265,8 +290,8 @@ setInterval(() => expired() && document.visibilityState === "visible" && void re
 // -- locking after a time without input ----------------------------------------------
 
 /** Minutes without input after which this browser locks; 0 is never. */
-const kept = localStorage.getItem("lock-after");
-export const [lockAfter, setLockAfter] = createSignal(kept === null ? 60 : Number(kept) || 0);
+const chosen = localStorage.getItem("lock-after");
+export const [lockAfter, setLockAfter] = createSignal(chosen === null ? 60 : Number(chosen) || 0);
 export function lockAfterMinutes(n: number) {
   setLockAfter(n);
   localStorage.setItem("lock-after", String(n));
@@ -298,6 +323,8 @@ export function signIn() {
 export function signOut() {
   leave(async () => {
     await auth.signOut(csrf);
+    tabs?.postMessage("keep nothing");
+    await dropKept();
     await lock();
   }, "Sign out");
 }
@@ -365,12 +392,99 @@ async function keepMarkOrSay() {
   const mine = core;
   try {
     await keepMark();
+    // Never ahead of the mark, which is what the next unlock is held to.
+    keepVault();
   } catch (e) {
     if (mine !== core || (e as CoreError).kind === "locked") return;
     note(e);
     fail(`This browser could not write down the newest state of the vault: ${plain(e)}. Your change is saved. Make room in the browser, or the vault may open here with a warning.`);
   }
 }
+
+// -- what the next unlock need not read again -----------------------------------------
+
+/** The chunks in this browser that the core goes on from. */
+let followed: Pick<kept.Meta, "writer" | "chunks"> | null = null;
+/** Nothing is kept any more until the next unlock: it was deleted, or this
+ *  browser has no room. That only makes an unlock slower, so nobody is told. */
+let keepsNone = false;
+let keeping = false;
+let keepAgain = false;
+
+/** Keeps what this browser verified, a moment later and once for all changes
+ *  until then. */
+function keepVault() {
+  if (temporary() || keepsNone) return;
+  keepAgain = true;
+  if (keeping) return;
+  keeping = true;
+  void (async () => {
+    while (keepAgain) {
+      await new Promise((r) => setTimeout(r, 1000));
+      keepAgain = false;
+      const mine = core;
+      if (phase() !== "open" || keepsNone || temporary()) continue;
+      try {
+        await kept.alone(() => keepOnce(mine));
+      } catch {
+        if (mine !== core) continue;
+        // Half of it is worth nothing, and takes the room of the uploads.
+        await dropKept();
+        await mine.call("keepFailed").catch(() => {});
+      }
+    }
+    keeping = false;
+  })();
+}
+
+async function keepOnce(mine: Core) {
+  const { vaultId, head } = (await mine.call("vault")) as Vault;
+  // A refresh can be ahead of its mark for a moment. The mark comes here again.
+  if (((await device.get())?.head ?? 0) < head) return;
+  const there = await kept.meta();
+  const ours = !!there && there.writer === followed?.writer && there.chunks === followed.chunks;
+  if (!ours) {
+    // Another tab wrote it. When it knows as much, one copy is enough.
+    if (there?.vaultId === vaultId && there.head >= head) return;
+    followed = null;
+    await mine.call("keepFailed");
+  }
+  const { ok, data } = await mine.callWith("keepVault");
+  if (ok.write === "nothing") return;
+  // Locked, signed out or removed meanwhile, here or in another tab.
+  if (mine !== core || keepsNone || (await device.get())?.vaultId !== vaultId) return void (followed = null);
+  // The bytes are of a later head than the one compared above.
+  if (((await mine.call("vault")) as Vault).head !== head) {
+    followed = null;
+    return void (await mine.call("keepFailed"));
+  }
+  const next = ok.write === "more" && followed ? { ...followed, chunks: followed.chunks + 1 } : { writer: crypto.randomUUID(), chunks: 1 };
+  followed = { writer: next.writer, chunks: next.chunks };
+  await kept.write({ vaultId, head, ...followed }, data!);
+}
+
+/** Gives the core what this browser kept, before it opens the vault. */
+async function giveKept(vaultId: string) {
+  followed = null;
+  try {
+    const all = await kept.read(vaultId);
+    if (!all) return await kept.alone(kept.clear);
+    for (const c of all.chunks) await core.callWith("keptVault", {}, c);
+    followed = all.meta;
+  } catch {
+    // The core reads the vault from the service.
+  }
+}
+
+/** Deletes what was kept, and keeps nothing until the next unlock. */
+async function dropKept() {
+  keepsNone = true;
+  followed = null;
+  await kept.alone(kept.clear).catch(() => {});
+}
+
+/** The service lets this device read nothing any more: it was removed. */
+const removed = (e: unknown) => ["grantDenied", "notFound"].includes(codeOf(e));
 
 /** Makes the keys that the next change needs and keeps them first, so that a
  *  change whose answer is lost loses no keys. */
@@ -428,10 +542,12 @@ export async function made<T>(work: () => Promise<T>, again = false): Promise<T 
 export async function unlock(passphrase: string) {
   const d = (await device.get()) as Device;
   let warning: string | undefined;
+  await giveKept(d.vaultId);
   try {
     const { ok } = await core.callWith("openVault", { state: d.state, passphrase, ...(d.kit ? { kit: d.kit } : {}) }, d.mark);
     warning = ok.warning;
   } catch (e) {
+    if (removed(e)) await dropKept();
     if (UNSOUND.test((e as Error).message) && (await decide(passphrase))) return;
     throw e;
   }
@@ -538,14 +654,15 @@ export async function enter() {
   const v = (await core.call("vault")) as Vault;
   batch(() => {
     setParting("");
-    setVault(v);
     setFolderId(v.root);
     setView("files");
     setPhase("open");
+    took(v);
   });
   history.replaceState(here(), "");
   keepStorage();
   await loadInterrupted(v.vaultId).catch(() => {});
+  keepsNone = false;
   await Promise.all([keepMarkOrSay(), loadFolder(), loadCoverage()]);
   void loadAsks();
   void cleanDaily();
@@ -620,13 +737,14 @@ export async function lock() {
     setSecurity("");
     setDecision(null);
     setTemporary(false);
+    setFirstSight(null);
     setStoring(false);
     setPhase("loading");
   });
   decider = undefined;
   for (const l of lockers) l();
   try {
-    if (await connect()) setPhase((await device.get()) ? "unlock" : "setup");
+    if (await connect()) await proceed();
     else setPhase("signin");
   } catch (e) {
     cannotStart(e);
@@ -644,6 +762,8 @@ export async function forgetDevice() {
   const name = vault()?.label ?? (await device.get())?.label;
   if ("caches" in window) await caches.delete("sealed-previews").catch(() => false);
   await device.forget();
+  tabs?.postMessage("keep nothing");
+  await dropKept();
   await lock();
   setParting(`This browser forgot its keys. Also remove ${name} in Devices on an owner device; until then it stays in the list.`);
 }
@@ -796,15 +916,35 @@ export async function refresh() {
     });
     // The vault as it was before a revision that nobody can trust. An answer
     // without a warning goes on from everything that this browser verified.
-    if (security() && !r.warning) fail("The history of the vault was not whole for a while and is again. If that repeats, ask the operator of the service.");
+    if (security() && !r.warning)
+      fail(`The history of the vault ${UNCHECKED.test(security()) ? "could not be checked for a while and was checked now" : "was not whole for a while and is again"}. If that repeats, ask the operator of the service.`);
     setSecurity(r.warning ?? "");
+    if (r.verifiedAt) setVerifiedAt(r.verifiedAt);
     if (r.changed) await changed();
     void loadAsks();
   } catch (e) {
     note(e);
+    if (removed(e)) void dropKept();
+    await unchecked().catch(() => {});
   } finally {
     refreshing = false;
   }
+}
+
+const UNCHECKED = /could not be checked/;
+/** The history could not be read. After a day of that, and when the service
+ *  answers something else, it may hold changes back: a security warning. */
+async function unchecked() {
+  if (!vault()) return;
+  // Without this an open page asks for nothing else.
+  if (Date.now() / 1000 - verifiedAt() > 86_400) await loadCoverage();
+  took(await core.call("vault"));
+}
+function took(v: Vault) {
+  if (phase() !== "open") return;
+  setVault(v);
+  setVerifiedAt(v.verifiedAt);
+  if (v.historyWarning) setSecurity(v.historyWarning);
 }
 
 /** After an upload of this browser ended. While others run, the list is
@@ -852,7 +992,7 @@ export async function changed() {
     keepMarkOrSay(),
     loadFolder(),
     loadCoverage(),
-    core.call("vault").then((v) => setVault(v)),
+    core.call("vault").then(took),
   ]);
 }
 
@@ -955,6 +1095,9 @@ async function land(job: Job) {
     await keepMarkOrSay();
     if (mine !== core) break;
     batch(() => some.forEach(showJob));
+    const beside = some.filter((j) => j.conflict);
+    if (beside.length === 1) say(`Another device changed ${beside[0].name} too. Yours is beside it as ${beside[0].conflict}.`);
+    else if (beside.length) say(`Another device changed ${beside.length} of these files too. Yours are beside them, each marked as a conflict.`);
     landed = landed.slice(some.length);
   }
   if (mine === core) landed = [];

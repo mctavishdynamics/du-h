@@ -15,7 +15,7 @@ Opened from the sidebar.
 ## Sections
 
 ```
-vault: The name of the vault, for an owner device. On the desktop also the [VersionLimit](../storage/VersionLimit.md#version-limit): a dialog asks for the rule, then shows what would go with its count, its size and its names, and sets and confirms it with one button. A look alone changes nothing.
+vault: The name of the vault, for an owner device. While the vault has one owner device, that fact stands here too, with the way to a second. On the desktop also the [VersionLimit](../storage/VersionLimit.md#version-limit): a dialog asks for the rule, then shows what would go with its count, its size and its names, and sets and confirms it with one button. A look alone changes nothing.
 recovery: Kit status, epochs and coverage of [RecoveryKeyRotation](../keys/RecoveryKeyRotation.md#recovery-key-rotation), export a new kit, test a kit offline, renew the storage locations of a saved kit, last recovery drill. The status of the kit is the standing of the surface. A kit file that has a passphrase asks for it once the file is chosen, and no other file does. A kit that was lost or seen by somebody is replaced in steps that each say what comes next: the new file is saved, opened again from there, and then covers the history, with the count of keys that are left. The owner can give it up until the saved file was opened. When another owner device replaced the key meanwhile, the view says which file to delete and forgets it.
 unlock: The policy of [LockAndUnlock](../keys/LockAndUnlock.md#lock-and-unlock). A new passphrase is typed twice, after the present one, in its own dialog.
 transfers: Bandwidth limit, worker count within bounds. The present limits are one line, and a button opens their fields.

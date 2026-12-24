@@ -58,6 +58,13 @@ export anchor LockAndUnlock:
             encrypted for the device, so that a service that shows an older
             history after a reload is a rollback. The same record holds the keys
             that the device received since the state was sealed.
+        - Beside both, the browser keeps the part of the vault that it verified,
+            as a native device does, and never a later state than the head that
+            it kept. Of several tabs one writes it at a time, and a tab that
+            finds what it did not write begins it anew, or leaves it when the
+            other one knows as much. A lack of space only makes the next unlock
+            slower. It is deleted at sign-out, when the device is removed here,
+            and when the service no longer knows the device.
         - A page says that a change is saved, or an upload complete, only after
             the browser kept the head that holds it. Of two tabs, the one with
             the older head never replaces the later one. When the browser cannot

@@ -107,10 +107,15 @@ impl Drive {
                     Some(label) => (format!("{label} asks to own the vault too"), "It is in this vault already".to_string()),
                     None => (format!("A new device ({})", text(a, "platform")), format!("Asks to {}", can(&asks))),
                 };
+                let wish = match a["newer"] == true {
+                    true => NEWER.to_string(),
+                    _ if outdated => OUTDATED.to_string(),
+                    _ => format!("{wish}; the request ends {}", ui::when(a["expiresAt"].as_i64().unwrap_or(0))),
+                };
                 let r2 = request.clone();
                 let waits = !self.runs(&request);
                 body.push(line(t).flex_wrap()
-                    .child(two(t, title, if outdated { OUTDATED.into() } else { format!("{wish}; the request ends {}", ui::when(a["expiresAt"].as_i64().unwrap_or(0))) }).min_w(em(200.)))
+                    .child(map::spot(two(t, title, wish.clone()).id(("asks", i)), ("asks", i), wish).min_w(em(200.)))
                     .when(!outdated, |d| d.child(button(t, ("approve", i), "Enter its code", Kind::Primary, waits, cx.listener(move |this, _, _, cx| {
                         for f in [&this.fields.code, &this.fields.label] {
                             f.update(cx, |f, cx| f.set("", None, cx));
@@ -175,7 +180,10 @@ impl Drive {
 }
 
 /// A request whose code was made in another way than here.
-const OUTDATED: &str = "Cannot be approved: its app has another version than this one. Update the app on that device, then start there again.";
+const OUTDATED: &str = "The app on that device needs an update before it can join. Then ask again from it.";
+
+/// The same, when the app here is the one from before.
+const NEWER: &str = "This app is older than the one on that device. Update this app, and then approve the request here.";
 
 /// What the owner called a device, or the start of its identifier.
 fn name_of(d: &Value) -> String {

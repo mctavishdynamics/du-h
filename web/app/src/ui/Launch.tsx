@@ -3,7 +3,7 @@
 
 import { createSignal, For, Match, onCleanup, onMount, Show, Switch, type JSX, type ParentProps } from "solid-js";
 import { device } from "../core/device";
-import { change, core, enter, enterForNow, forgetDevice, hold, holdHere, keepDevice, keepMark, made, parting, phase, problem, proceed, say, signIn, start, storing, unlock, untilStored, vaults, config } from "./store";
+import { change, core, enter, enterForNow, forgetDevice, hold, holdHere, keepDevice, keepMark, made, parting, phase, problem, proceed, say, setFirstSight, signIn, start, storing, unlock, untilStored, vaults, config } from "./store";
 import { Decide } from "./Decide";
 import { KitFile } from "./Kit";
 import { KitOnly, ReaderOffer } from "./KitOnly";
@@ -182,6 +182,7 @@ export function Setup(p: { at?: Step }) {
           const r = await core.call("pairStatus");
           if (r.state === "pending") return;
           clearInterval(poll);
+          if (r.firstSight) setFirstSight({ text: r.firstSight, head: r.head });
           if (r.state === "paired") await (how() === "now" ? enterForNow() : setStep("joinpass"));
           else {
             setPairing(null);
@@ -349,16 +350,16 @@ export function Setup(p: { at?: Step }) {
       <Match when={step() === "test"}>
         <Card title="Test the kit" step={4} of={4}>
           <p>
-            Choose the kit from where you saved it. This browser then restores a small test file from storage with the
-            kit alone. Keep a second copy of the kit somewhere else.
+            Choose the kit from where you saved it. This browser then restores a small test file with it, through the
+            service. Keep a second copy of the kit somewhere else.
           </p>
           <Failure text={error()} />
           <div class="actions">
             <KitFile label="Choose the saved kit" busy="Restoring a test file…" primary known={protect() ? kitPass() : undefined} onError={setError}
               use={async (kit, passphrase) => {
-                await made(() => core.call("verifyKit", { kit, ...(passphrase ? { passphrase } : {}) }), true);
+                const r = await made(() => core.call<{ note: string }>("verifyKit", { kit, ...(passphrase ? { passphrase } : {}) }), true);
                 await enter();
-                say("The kit works. Your vault is ready.");
+                say(r!.note);
               }} />
             <button class="btn" onClick={() => setStep("kit")}>
               Back

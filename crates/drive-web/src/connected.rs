@@ -466,7 +466,12 @@ pub fn dispatch(
                 svc.remote.history_read();
                 s.confirm_head();
             }
-            json!({ "head": n, "same": same })
+            json!({ "head": n, "same": same, "verifiedAt": s.state.last_verified_at })
+        }
+        // The service answered a request that the page sent itself.
+        "answered" => {
+            svc.remote.answered();
+            json!({})
         }
         "coverageRequest" => svc.signed(
             "GET",
@@ -992,14 +997,22 @@ pub fn dispatch(
 }
 
 /// The answer for an upload whose version is in the history.
-fn uploaded(s: &Session, version: Id) -> Option<Value> {
+fn uploaded(s: &Session, version: Id, name: &str) -> Option<Value> {
     s.catalog.nodes.values().find_map(|n| {
         let v = n.versions.iter().find(|v| v.version_id == version)?;
         Some(
             json!({ "revision": v.revision, "version": version.hex(), "id": n.id.hex(),
+                     "conflict": beside(&n.name, name),
                      "media": recipe_for(&n.name, "").map(|r| r.id) }),
         )
     })
+}
+
+/// The name that an upload went under, when that is beside the file of
+/// another device.
+fn beside(now: &[u8], asked: &str) -> Option<String> {
+    let now = String::from_utf8_lossy(now);
+    (now != asked && is_conflict(&now)).then(|| now.into_owned())
 }
 
 fn trigger(req: &Value) -> Trigger {
@@ -1165,8 +1178,8 @@ fn finish(svc: &mut Service, s: &mut Session, list: &[Value]) -> Result<Vec<Resu
     for (at, req) in list.iter().enumerate() {
         // An earlier attempt whose answer was lost, or said that it is still
         // being saved, is not made twice.
-        let tried = svc.upload(req).ok().filter(|u| u.tried).map(|u| u.version);
-        if let Some(done) = tried.and_then(|v| uploaded(s, v)) {
+        let tried = svc.upload(req).ok().filter(|u| u.tried);
+        if let Some(done) = tried.and_then(|u| uploaded(s, u.version, &u.name)) {
             let revision = done["revision"].as_u64().unwrap_or(0);
             answers[at] = Some(match svc.remote.is_saved(s.state.vault(), revision) {
                 Ok(true) => {
@@ -1279,10 +1292,7 @@ fn finish(svc: &mut Service, s: &mut Session, list: &[Value]) -> Result<Vec<Resu
         answers[u.at] = Some(Ok(json!({
             "revision": revision, "version": u.staged.version_id.hex(),
             "id": node.map(|n| n.0.hex()),
-            // The name, when it went beside the file of another device.
-            "conflict": node
-                .map(|n| String::from_utf8_lossy(&n.1))
-                .filter(|n| *n != u.name && is_conflict(n)),
+            "conflict": node.and_then(|n| beside(&n.1, &u.name)),
             "media": node.and_then(|n| recipe_for(&n.1, "")).map(|r| r.id),
         })));
     }

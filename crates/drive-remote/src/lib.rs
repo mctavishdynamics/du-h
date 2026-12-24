@@ -810,12 +810,26 @@ impl Store for RemoteStore {
     }
 
     fn locations(&self) -> Result<Vec<(String, String)>> {
-        let s: wire::Storage = self
-            .retrying(|| self.send("GET", &Self::path("/storage"), &[]))
-            .map_err(|e| {
-                e.into_error()
-                    .context("the service did not say where its storage is; try again")
-            })?;
+        let silent = |e: Failure| {
+            e.into_error()
+                .context("the service did not say where its storage is; try again")
+        };
+        let answer = self
+            .retrying(|| self.exchange("GET", &Self::path("/storage"), &[], JSON_LIMIT))
+            .map_err(silent)?;
+        // A service from before this question answers it with the page of the
+        // web app. A kit that names no storage or a wrong one helps nobody.
+        if answer.trim_ascii_start().starts_with(b"<") {
+            return Err(ArchiveError::new(
+                drive_archive::ErrorKind::Unsupported,
+                "the service is older than this app and cannot say where its storage is; update the service first",
+            ));
+        }
+        let s: wire::Storage = serde_json::from_slice(&answer).map_err(|e| {
+            silent(Failure::Transport(format!(
+                "the answer does not decode: {e}"
+            )))
+        })?;
         if s.targets.is_empty() {
             return Err(ArchiveError::invalid(
                 "the service names no storage; try again",
@@ -1345,6 +1359,8 @@ pub fn pairing_shown(p: &wire::PairingInfo, now: u64) -> serde_json::Value {
         "request": p.request_id, "device": p.device_id, "platform": p.platform,
         "capabilities": caps::names(p.capabilities), "expiresAt": p.expires_at.min(end),
         "outdated": p.code_version != CODE_VERSION,
+        // Of the two, this app is the one that needs the update.
+        "newer": p.code_version > CODE_VERSION,
     })
 }
 
@@ -1908,5 +1924,31 @@ mod tests {
             .put_segment(Id::ZERO, 0, Id::ZERO, Id::ZERO, b"sealed")
             .unwrap();
         assert!(*http.slept.lock().unwrap() >= Duration::from_secs(7));
+    }
+
+    /// Answers each question with the page of the web app, as a service does
+    /// that does not know the question yet.
+    struct Older;
+
+    impl Http for Older {
+        fn send(&self, _: &http::Request) -> std::result::Result<http::Response, String> {
+            Ok(http::Response {
+                status: 200,
+                body: b"<!doctype html>\n<html></html>".to_vec(),
+            })
+        }
+        fn now(&self) -> f64 {
+            0.
+        }
+        fn sleep(&self, _: Duration) {
+            panic!("another attempt does not help");
+        }
+    }
+
+    #[test]
+    fn an_older_service_is_not_taken_for_one_that_is_away() {
+        let store = RemoteStore::with_http("http://127.0.0.1", "", Arc::new(Older));
+        let e = store.locations().unwrap_err();
+        assert!(e.message.contains("update the service first"), "{e}");
     }
 }

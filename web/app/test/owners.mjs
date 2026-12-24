@@ -107,7 +107,7 @@ await steps("owners", {}, async (p) => {
     const first = await until("the first kit", () => readdirSync(downloads).find((f) => /recovery-kit-\w+\.txt$/.test(f)));
     await press(p, "Continue");
     await (await p.waitForSelector('.card input[type="file"]')).uploadFile(join(downloads, first));
-    await see(p, "The kit works.");
+    await see(p, "The kit opens this vault. Storage was not read independently yet.");
     await go(p, "Settings");
     await press(p, "Replace");
     await press(p, "Save the new kit");

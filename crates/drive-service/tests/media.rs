@@ -454,15 +454,7 @@ fn a_pdf_shows_its_first_page_where_poppler_is_installed() {
     let r = desk.ok(&["make-previews"]);
     assert_eq!((&r["needPoppler"], &r["pictures"]), (&json!(1), &json!(0)));
     let waiting = "SELECT count(*) FROM jobs WHERE state = 'open'";
-    let end = Instant::now() + Duration::from_secs(20);
-    while query(&w, waiting) != "1" {
-        assert!(
-            Instant::now() < end,
-            "{}",
-            query(&w, "SELECT state FROM jobs")
-        );
-        std::thread::sleep(Duration::from_millis(100));
-    }
+    until("the waiting job", || query(&w, waiting) == "1");
     desk.d.restart("");
     desk.unlock();
     // With it the waiting job is done here.

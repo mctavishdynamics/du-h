@@ -13,9 +13,7 @@ elif [ "${DRIVE_TEST_ALLOW_SKIP:-}" != 1 ]; then
 fi
 # A test waits for a state and never for a time, which is too short on a busy
 # computer: `until`, `rounds` and `lasts` in tests/common do the waiting.
-# Still to change, and then to leave this list:
-later='web_app|web_flows'
-if grep -rn "thread::sleep\|[^a-z_]sleep(Dur" crates/*/tests --include='*.rs' | grep -v "/tests/common/" | grep -Ev "/tests/($later)\.rs:"; then
+if grep -rn "thread::sleep\|[^a-z_]sleep(Dur" crates/*/tests --include='*.rs' | grep -v "/tests/common/"; then
   echo "== a sleep stands in a test: use what tests/common has" >&2
   exit 1
 fi

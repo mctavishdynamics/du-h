@@ -39,7 +39,7 @@ await steps("safety", {}, async (p) => {
   await (await p.waitForSelector('input[type="file"]')).uploadFile(join(downloads, kit));
   await see(p, "This folder is empty");
   await go(p, "Settings");
-  await see(p, "The recovery kit works");
+  await see(p, "The recovery kit is tested");
   await press(p, "Remove");
   await see(p, "to remove it");
   const removable = () => p.evaluate(() => ![...document.querySelectorAll(".dialog button")].find((b) => b.textContent === "Remove it").disabled);

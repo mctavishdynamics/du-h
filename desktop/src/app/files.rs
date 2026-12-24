@@ -346,7 +346,7 @@ impl Drive {
             this.running.remove(&job);
             match r {
                 Ok(v) => {
-                    let at = v["at"].as_i64().unwrap_or_else(|| crate::ui::now());
+                    let at = v["at"].as_i64().unwrap_or_else(crate::ui::now);
                     let ok = v["verified"] == true;
                     this.checked.insert(text(&v, "version").into(), json!({"at": at, "ok": ok, "problem": v["problem"]}));
                     if ok {

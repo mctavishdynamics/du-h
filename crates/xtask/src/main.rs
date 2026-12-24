@@ -47,6 +47,10 @@ Usage: cargo xtask <task>
                     this computer: a first installation, the update from the
                     version before, files through the proxy, and the way back
                     from an update that fails. `deploy` does this by itself.
+      --from <commit>
+                    The version before, such as the one that the server runs.
+                    Its images must be on this computer. Without it the newest
+                    other version here is taken.
 
   update-images     Look up the newest images that the containers start from or
                     run, also PostgreSQL, Caddy and Pocket ID, and write them
@@ -90,7 +94,8 @@ fn main() -> ExitCode {
             install_readers(&programs, &home.join(".local/bin"))
         }),
         ["test-setup"] => test_setup::setup(root()),
-        ["test-deploy"] => deploy::test(root()),
+        ["test-deploy"] => deploy::test(root(), None),
+        ["test-deploy", "--from", from] => deploy::test(root(), Some(from)),
         ["update-images"] => images::update(root()),
         ["deploy", ref rest @ ..] => {
             deploy_options(rest).and_then(|(to, options)| deploy::deploy(root(), to, &options))

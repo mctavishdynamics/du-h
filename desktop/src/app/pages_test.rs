@@ -1613,14 +1613,18 @@ fn a_device_with_another_version_is_not_approved(cx: &mut TestAppContext) {
     let fake = Fake::start(|r| match text(r, "op") {
         "pairings" => Ok(json!({"pairings": [
             {"request": "r1", "device": "d1", "platform": "linux", "capabilities": "read", "expiresAt": 4_000_000_000_u64, "outdated": true},
-            {"request": "r2", "device": "d2", "platform": "linux", "capabilities": "read", "expiresAt": 4_000_000_000_u64, "outdated": false}]})),
+            {"request": "r2", "device": "d2", "platform": "linux", "capabilities": "read", "expiresAt": 4_000_000_000_u64, "outdated": false},
+            {"request": "r3", "device": "d3", "platform": "linux", "capabilities": "read", "expiresAt": 4_000_000_000_u64, "outdated": true, "newer": true}]})),
         _ => vault(r),
     });
     let (drive, cx) = fake.open(cx);
     opened(&drive, cx);
     press("nav-devices", cx);
-    until("the requests", &drive, cx, |d| d.pairings.len() == 2 && d.unread.is_none());
-    assert!(spots("approve-0", cx).is_empty() && !spots("approve-1", cx).is_empty());
+    until("the requests", &drive, cx, |d| d.pairings.len() == 3 && d.unread.is_none());
+    assert!(spots("approve-0", cx).is_empty() && !spots("approve-1", cx).is_empty() && spots("approve-2", cx).is_empty());
+    // Each says which of the two apps is the old one.
+    assert!(spot("asks-0", cx).label.starts_with("The app on that device needs an update"));
+    assert!(spot("asks-2", cx).label.contains("Update this app"));
     press("reject-0", cx);
     until("the rejection", &drive, cx, |_| asks(&fake, "reject").len() == 1);
     assert_eq!(asks(&fake, "reject")[0]["request"], "r1");

@@ -63,6 +63,8 @@ export anchor DevicePairing:
             codes did not match. A new device stops when the service is too old
             to relay the version, and says that the service needs the update
             first.
+        - In a browser the page is the app: when it is the older of the two, its
+            list offers to reload the page instead of an approval.
         - An owner device also counts the lifetime by its own clock, from the
             moment it first saw the request. So a service cannot stretch the
             time in which it searches.

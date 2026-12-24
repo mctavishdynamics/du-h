@@ -25,8 +25,6 @@ export anchor TransferPanel extends Surface:
             not ended shows a progress bar, so that the accent marks what moves.
         - Global controls: pause all, bandwidth limit, clear what ended. A
             failure stays until the owner dismisses it.
-        - The name that a finished upload got when another device had changed the
-            file meanwhile, as @{CatalogMutation} states, and why.
         - The local folder of a finished download, with a way to show the file
             there. When the last download ends, a message says where the files
             are, with the same way.
@@ -35,6 +33,10 @@ export anchor TransferPanel extends Surface:
             priority by keyboard or drag.
     rules:
         - A paused or canceled job gives its place to the next one at once.
+        - On the desktop no row changes its group or its height under the
+            pointer. While the pointer is over the list, a job that ends keeps its
+            row, and a new one follows the last. When it has left, all are in
+            their groups.
         - A job that failed, or whose source changed, starts again as a new job.
         - Locking or signing out by hand while a job is not finished asks first,
             with going on as the suggestion, and names the first of those jobs.
@@ -42,6 +44,9 @@ export anchor TransferPanel extends Surface:
             before anything is sent, with both figures.
         - An upload whose folder was deleted meanwhile keeps what was sent and
             offers another folder.
+        - An upload that went beside the file of another device, as a conflict
+            of @{CatalogMutation}, says so with the name that it has there, in its
+            row and in a message at its end.
         - An interrupted upload whose note the browser cannot read is listed
             without a name, with the advice to upload its file again.
     states:
