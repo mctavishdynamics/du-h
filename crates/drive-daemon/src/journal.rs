@@ -125,7 +125,7 @@ pub struct Meta {
 }
 
 /// The identity of a source file as Linux gives it.
-#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq, Hash)]
 pub struct Fingerprint {
     pub dev: u64,
     pub ino: u64,

@@ -452,6 +452,7 @@ impl Daemon {
         let kit = KitPlace::take(kit_out)?;
         let created = drive_client::create_vault(&remote, label, drive_client::system_clock)
             .map_err(|e| e.message)?;
+        let protected = kit_passphrase.is_some();
         kit.write(&created.kit, kit_passphrase)?;
         let vault = created.state.vault_id.clone();
         let unlocked = Unlocked::create(&self.paths.keystore(), created.state, passphrase)?;
@@ -468,7 +469,8 @@ impl Daemon {
         let keyring = keyring.then(|| self.set_keyring(true).err());
         self.fresh().map_err(|e| e.message)?;
         Ok(
-            json!({ "vault": vault, "kit": kit_out.display().to_string(), "keyringProblem": keyring.flatten(),
+            json!({ "vault": vault, "kit": kit_out.display().to_string(), "kitProtected": protected,
+                   "keyringProblem": keyring.flatten(),
                    "recovery": "created: export done; reopen the kit and verify it before you rely on it" }),
         )
     }
@@ -638,6 +640,9 @@ impl Daemon {
         name: Option<String>,
         rule: Collision,
     ) -> Result<Value, String> {
+        if rule == Collision::Changed {
+            return self.upload_all(&[source.into()], dest, rule);
+        }
         let journal_key = {
             let keys = self.keys.lock().expect("keys");
             keys.as_ref()
@@ -1393,8 +1398,12 @@ impl Daemon {
             let c = remote.coverage(s.state.vault()).map_err(|e| e.message)?;
             let at = c.targets.iter().map(|t| t.location.clone()).collect();
             let kit = s.begin_recovery_change(at).map_err(|e| e.message)?;
+            let protected = passphrase.is_some();
             KitPlace::take(out)?.write(&kit, passphrase)?;
-            Ok(json!({ "kit": out.display().to_string(), "epoch": kit.recovery_epoch }))
+            Ok(
+                json!({ "kit": out.display().to_string(), "epoch": kit.recovery_epoch,
+                       "kitProtected": protected }),
+            )
         })
     }
 
@@ -3166,7 +3175,7 @@ fn plan_folder(catalog: &Catalog, node: &Node, dest: &Path) -> Result<FolderPlan
 }
 
 /// The manifest secret and the version key of a pinned version.
-fn version_secret(
+pub(crate) fn version_secret(
     s: &Session,
     digest: &drive_archive::Digest,
     revision: u64,

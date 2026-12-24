@@ -131,6 +131,35 @@ fn plain(v: &Value, depth: usize, out: &mut String) {
     }
 }
 
+/// What a person must know about a kit file that was just written, and the
+/// command that comes next.
+fn kit_file(v: &Value, next: &str) -> String {
+    let kit = cell(&v["kit"]);
+    let who = if v["kitProtected"] == true {
+        "Whoever has this file and its passphrase can read every file of the vault.\n\
+         Without the passphrase the kit is useless: keep it, but not beside the kit."
+    } else {
+        "No passphrase protects it: whoever has this file can read every file of the vault."
+    };
+    format!(
+        "The recovery kit is in {kit}\n{who}\n\
+         Without the kit and without a paired device nobody can open the vault again.\n\
+         Keep two copies away from this computer. Then prove that a copy works:\n  \
+         {next} {}\n",
+        quoted(&kit)
+    )
+}
+
+/// A path as a shell reads it back.
+fn quoted(path: &str) -> String {
+    let plain = |c: char| c.is_alphanumeric() || "/._-+,@%".contains(c);
+    if path.chars().all(plain) {
+        path.into()
+    } else {
+        format!("'{}'", path.replace('\'', "'\\''"))
+    }
+}
+
 /// The text of the answer to an operation.
 pub fn answer(op: &str, v: &Value) -> String {
     match op {
@@ -334,6 +363,18 @@ pub fn answer(op: &str, v: &Value) -> String {
                 t += &format!("Deletion is halted: {}\n", clean(why));
             }
             t
+        }
+        "create-vault" => {
+            let mut t = format!("The vault {} is ready to use.\n\n", cell(&v["vault"]));
+            t += &kit_file(v, "drive test-kit");
+            if let Some(why) = v["keyringProblem"].as_str() {
+                t += &format!("\nThe keyring does not unlock it: {}\n", clean(why));
+            }
+            t
+        }
+        "recovery-key-begin" => {
+            "The new recovery key is not in use yet; the old kit still counts.\n\n".to_string()
+                + &kit_file(v, "drive recovery-key finish")
         }
         _ => {
             let mut out = String::new();

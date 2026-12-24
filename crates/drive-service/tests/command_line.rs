@@ -155,6 +155,56 @@ fn a_folder_goes_on_after_a_stop_in_the_middle() {
 }
 
 #[test]
+fn a_folder_that_is_uploaded_again_sends_only_what_changed() {
+    let Some(w) = world() else { return };
+    let desk = Desk::new(&w);
+    let top = desk.folder("work");
+    let at = |n: usize| Path::new(&top).join(format!("{n:02}.bin"));
+    for n in 0..20 {
+        fs::write(at(n), sample(1_500_000, &n.to_string())).unwrap();
+    }
+    let done = |r: &Value| {
+        for j in r["jobs"].as_array().unwrap() {
+            desk.wait(j.as_i64().unwrap(), "complete");
+        }
+        (r["jobs"].as_array().unwrap().len(), r["unchanged"].clone())
+    };
+    let sent = || -> usize { query(&w, "SELECT count(*) FROM receipts").parse().unwrap() };
+    // Twice in a row: what is on its way is not queued again.
+    desk.ok(&["pause"]);
+    desk.ok(&["limit", "--upload", "1M"]);
+    let first = desk.ok(&["upload", &top, "--changed"]);
+    let r = desk.ok(&["upload", &top, "--changed"]);
+    assert_eq!(done(&r), (0, json!(20)), "{r}");
+    desk.ok(&["limit", "--upload", "none"]);
+    desk.ok(&["resume"]);
+    assert_eq!(done(&first), (20, json!(0)), "{first}");
+    let before = sent();
+
+    // One changed, one only touched, one of the same size with another
+    // content, and one new.
+    fs::write(at(3), sample(1_600_000, "other")).unwrap();
+    fs::write(at(4), fs::read(at(4)).unwrap()).unwrap();
+    let r = desk.ok(&["upload", &top, "--changed"]);
+    assert_eq!(done(&r), (1, json!(19)), "{r}");
+    assert_eq!(sent() - before, 2);
+    let count = |n: usize| {
+        let r = desk.ok(&["versions", &format!("/work/{n:02}.bin")]);
+        r["versions"].as_array().unwrap().len()
+    };
+    assert_eq!((count(3), count(4), count(5)), (2, 1, 1));
+    fs::write(at(5), sample(1_500_000, "same size")).unwrap();
+    fs::write(at(20), b"new").unwrap();
+    let r = desk.ok(&["upload", &top, "--on-collision", "changed"]);
+    assert_eq!(done(&r), (2, json!(19)), "{r}");
+    assert_eq!((count(5), count(20)), (2, 1));
+    // A single file follows the same rule.
+    let one = at(5).display().to_string();
+    let r = desk.ok(&["upload", &one, "/work", "--changed"]);
+    assert_eq!(done(&r), (0, json!(1)), "{r}");
+}
+
+#[test]
 fn a_taken_name_is_a_choice_and_versions_come_back() {
     let Some(w) = world() else { return };
     let desk = Desk::new(&w);
@@ -361,8 +411,24 @@ fn passphrases_are_typed_and_never_shown() {
         "{shown}"
     );
     assert!(d.cli(&["status"]).1["vault"].is_null());
-    let (code, shown) = typed(&home, &bin, &create, &["open sesame", "open sesame"]);
+    // It asks for a passphrase of the kit too, and says what the kit opens.
+    let secrets = ["open sesame", "open sesame", "kit words", "kit words"];
+    let (code, shown) = typed(&home, &bin, &create, &secrets);
     assert_eq!(code, 0, "{shown}");
+    assert!(
+        shown.contains("can read every file") && shown.contains(&format!("drive test-kit {kit}")),
+        "{shown}"
+    );
+    assert!(!shown.contains("kit words"), "{shown}");
+    let (code, r) = d.cli(&["test-kit", &kit]);
+    assert!(
+        code != 0 && r["error"].as_str().unwrap().contains("passphrase"),
+        "{r}"
+    );
+    let words = w.dir.path().join("words").display().to_string();
+    fs::write(&words, "kit words\n").unwrap();
+    let (code, r) = d.cli(&["test-kit", &kit, "--kit-passphrase-file", &words]);
+    assert_eq!(code, 0, "{r}");
     d.restart("");
     assert_eq!(d.cli(&["status"]).1["locked"], true);
     let (code, shown) = typed(&home, &bin, &["unlock"], &["open sesame"]);
