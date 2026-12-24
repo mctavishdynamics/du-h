@@ -2,7 +2,6 @@
 //! a table, as fast or as slowly as a test wants.
 
 use std::io::{BufRead, BufReader, Write};
-use std::os::unix::net::UnixListener;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -26,15 +25,15 @@ impl Fake {
         std::fs::create_dir_all(&paths.state).unwrap();
         std::fs::create_dir_all(&paths.runtime).unwrap();
         std::fs::write(paths.token(), "token").unwrap();
-        let listener = UnixListener::bind(paths.socket()).unwrap();
+        let listener = drive_system::link::Listener::bind(&paths.socket()).unwrap();
         let asked = Arc::new(Mutex::new(Vec::new()));
         let (seen, answer): (_, Arc<Answer>) = (asked.clone(), Arc::new(answer));
         std::thread::spawn(move || {
-            for stream in listener.incoming().flatten() {
+            while let Ok(mut stream) = listener.accept() {
                 let (seen, answer) = (seen.clone(), answer.clone());
                 std::thread::spawn(move || {
                     let mut line = String::new();
-                    BufReader::new(&stream).read_line(&mut line).ok();
+                    BufReader::new(&mut stream).read_line(&mut line).ok();
                     let request: Value = serde_json::from_str(&line).unwrap_or(Value::Null);
                     seen.lock().unwrap().push(request.clone());
                     let reply = match answer(&request) {
@@ -44,10 +43,10 @@ impl Fake {
                         }
                         Err(e) => json!({"ok": false, "code": if e.contains("kit is protected") { json!("kitProtected") } else { Value::Null }, "error": e}),
                     };
-                    writeln!(&stream, "{reply}").ok();
+                    writeln!(stream, "{reply}").ok();
                     // One that listens gets events as long as there are some.
                     while let Some(e) = (request["op"] == "subscribe").then(|| answer(&json!({"op": "next-event"})).ok()).flatten() {
-                        if e["event"].is_null() || writeln!(&stream, "{e}").is_err() {
+                        if e["event"].is_null() || writeln!(stream, "{e}").is_err() {
                             break;
                         }
                     }
@@ -535,6 +534,8 @@ fn a_daemon_that_hangs_keeps_the_page_and_offers_a_restart(cx: &mut TestAppConte
     assert!(spots("restart-daemon", cx).is_empty());
 }
 
+// The program is a script.
+#[cfg(unix)]
 #[gpui::test]
 fn a_daemon_that_does_not_start_says_why(cx: &mut TestAppContext) {
     use std::os::unix::fs::PermissionsExt;

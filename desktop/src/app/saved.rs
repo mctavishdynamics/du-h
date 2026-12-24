@@ -2,7 +2,8 @@
 //! runs. The file holds the shape of the window and no name of the vault.
 
 use std::io::{Read, Write};
-use std::os::unix::net::{UnixListener, UnixStream};
+
+use drive_system::link::{Listener, Stream};
 
 use super::*;
 
@@ -42,7 +43,7 @@ pub struct First {
 }
 
 pub fn read(state: &Path) -> First {
-    let host = std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or_default();
+    let host = drive_system::process::host_name().unwrap_or_default();
     First { shape: shape(state), host: host.trim().into(), unit: setup::has_unit(), program: setup::program() }
 }
 
@@ -152,26 +153,34 @@ pub enum Start {
     Second,
 }
 
+/// One short line from the other window, or nothing.
+fn line(s: &mut Stream) -> String {
+    let mut line = Vec::new();
+    let mut one = [0];
+    while line.len() < 100 && s.read_exact(&mut one).is_ok() && one[0] != b'\n' {
+        line.push(one[0]);
+    }
+    String::from_utf8(line).unwrap_or_default()
+}
+
 /// Takes the place of the only window, or asks the one that has it to show
 /// itself. Without a runtime folder every window is the first.
 pub fn start(runtime: &Path, page: &str) -> Start {
-    use std::os::unix::fs::DirBuilderExt;
     let (tx, rx) = futures_channel::mpsc::unbounded();
     if runtime.as_os_str().is_empty() {
         return Start::First(rx);
     }
     let socket = runtime.join("window.sock");
-    let _ = std::fs::DirBuilder::new().recursive(true).mode(0o700).create(runtime);
+    let _ = drive_system::private::dir(runtime);
     // Held for as long as this program runs, so that two starts at one
     // moment do not both take the socket for a left one.
     let lock = std::fs::OpenOptions::new().create(true).write(true).truncate(false).open(runtime.join("window.lock"));
     if let Ok(lock) = lock {
         if matches!(lock.try_lock(), Err(std::fs::TryLockError::WouldBlock)) {
             for _ in 0..20 {
-                if let Ok(mut s) = UnixStream::connect(&socket) {
+                if let Ok(mut s) = Stream::connect(&socket) {
                     let _ = s.set_read_timeout(Some(Duration::from_secs(2)));
-                    let mut answer = String::new();
-                    if s.write_all(format!("show {page}\n").as_bytes()).is_ok() && s.shutdown(std::net::Shutdown::Write).is_ok() && s.read_to_string(&mut answer).is_ok() && answer == "shown\n" {
+                    if s.write_all(format!("show {page}\n").as_bytes()).is_ok() && s.end_writing().is_ok() && line(&mut s) == "shown" {
                         return Start::Second;
                     }
                 }
@@ -183,14 +192,16 @@ pub fn start(runtime: &Path, page: &str) -> Start {
         }
         std::mem::forget(lock);
     }
-    let _ = std::fs::remove_file(&socket);
-    if let Ok(listener) = UnixListener::bind(&socket) {
+    let _ = Listener::clear(&socket);
+    if let Ok(listener) = Listener::bind(&socket) {
         std::thread::spawn(move || {
-            for mut s in listener.incoming().flatten() {
+            loop {
+                let Ok(mut s) = listener.accept() else {
+                    std::thread::sleep(Duration::from_millis(100));
+                    continue;
+                };
                 let _ = s.set_read_timeout(Some(Duration::from_secs(2)));
-                let mut asked = String::new();
-                if (&mut s).take(100).read_to_string(&mut asked).is_ok()
-                    && let Some(page) = asked.strip_prefix("show ")
+                if let Some(page) = line(&mut s).strip_prefix("show ")
                     && tx.unbounded_send(page.trim().into()).is_ok()
                 {
                     let _ = s.write_all(b"shown\n");
