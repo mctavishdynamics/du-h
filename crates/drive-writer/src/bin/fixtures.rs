@@ -2125,7 +2125,7 @@ fn same_outcome_cases(l: &mut Later) -> Result<()> {
             &[],
             21,
             "The newest revision is lost, and a checkpoint among the records names it.",
-        )["expect"]["stdoutContains"] = json!("they lag or replay an old head");
+        )["expect"]["stdoutContains"] = json!("lag or replay an old head");
     }
     if l.lacks("checkpoint-before-revocation") {
         let (dir, mut s) = l.vault("checkpoint-before-revocation")?;
@@ -2269,6 +2269,53 @@ fn same_outcome_cases(l: &mut Later) -> Result<()> {
             &format!("{why} The file is damaged, and everything else restores."),
         );
         expect_files(c, &[("good.txt", b"good\n")]);
+    }
+    if l.lacks("kit-passphrase-lines") {
+        let file = "archives/kit-passphrase/passphrase-lines.txt";
+        fs::write(l.out.join(file), "correct horse battery\r\na note\n")?;
+        l.push(
+            "kit-passphrase-lines",
+            "inspect",
+            "kit-passphrase/vault.kit",
+            &["history/store"],
+            &["--passphrase-file", file],
+            0,
+            "The passphrase is the first line of its file, without its line ending.",
+        );
+    }
+    if l.lacks("kit-passphrase-work") {
+        let dir = l.out.join("archives/kit-passphrase-work");
+        fs::create_dir_all(&dir)?;
+        let pass = age::secrecy::SecretString::from("correct horse battery".to_string());
+        let mut body = vec![1u8];
+        body.extend(drive_archive::crypto::seal_passphrase(
+            b"kit",
+            pass,
+            Some(10),
+        ));
+        let at = body.windows(4).position(|w| w == b" 10\n").ok_or("work")?;
+        body[at + 1..at + 3].copy_from_slice(b"23");
+        let sum = blake3::hash(&body);
+        body.extend(&sum.as_bytes()[..16]);
+        let block = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &body);
+        fs::write(
+            dir.join("vault.kit"),
+            format!(
+                "-----BEGIN DRIVE RECOVERY KEY-----\n{block}\n-----END DRIVE RECOVERY KEY-----\n"
+            ),
+        )?;
+        l.push(
+            "kit-passphrase-work",
+            "inspect",
+            "kit-passphrase-work/vault.kit",
+            &["history/store"],
+            &[
+                "--passphrase-file",
+                "archives/kit-passphrase/passphrase.txt",
+            ],
+            12,
+            "The kit asks for more work than any reader does. The passphrase is not called wrong.",
+        );
     }
     if l.lacks("damage-bootstrap-anchor") {
         let (dir, vault) = l.history_records("damage-bootstrap-anchor")?;

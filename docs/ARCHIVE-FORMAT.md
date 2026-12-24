@@ -445,6 +445,9 @@ payload     plain: the kit body; passphrase: age scrypt ciphertext of the kit bo
 checksum    the first 16 bytes of BLAKE3(protection || payload)
 ```
 
+A writer uses at most 2^22 as the scrypt work. A reader does that much on every
+computer, and calls more an unsupported format, never a wrong passphrase.
+
 A checksum mismatch means a damaged or mistyped kit and must say so. Kit body:
 
 | Tag | Field | Form |

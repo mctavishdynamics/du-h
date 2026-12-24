@@ -1442,7 +1442,7 @@
       "description": "The newest revision is lost, and a checkpoint among the records names it.",
       "expect": {
         "exit": 21,
-        "stdoutContains": "they lag or replay an old head"
+        "stdoutContains": "lag or replay an old head"
       },
       "name": "checkpoint-in-archive"
     },
@@ -1583,6 +1583,38 @@
         "exit": 22
       },
       "name": "damage-bootstrap-anchor"
+    },
+    {
+      "args": [
+        "--key-file",
+        "archives/kit-passphrase/vault.kit",
+        "--source",
+        "archives/history/store",
+        "--passphrase-file",
+        "archives/kit-passphrase/passphrase-lines.txt"
+      ],
+      "command": "inspect",
+      "description": "The passphrase is the first line of its file, without its line ending.",
+      "expect": {
+        "exit": 0
+      },
+      "name": "kit-passphrase-lines"
+    },
+    {
+      "args": [
+        "--key-file",
+        "archives/kit-passphrase-work/vault.kit",
+        "--source",
+        "archives/history/store",
+        "--passphrase-file",
+        "archives/kit-passphrase/passphrase.txt"
+      ],
+      "command": "inspect",
+      "description": "The kit asks for more work than any reader does. The passphrase is not called wrong.",
+      "expect": {
+        "exit": 12
+      },
+      "name": "kit-passphrase-work"
     }
   ],
   "format": "drive-reader-fixtures/1",

@@ -106,8 +106,12 @@ impl Unlocked {
 
     pub fn open(path: &Path, passphrase: SecretString) -> Result<Self, String> {
         let sealed = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        let json = crypto::open_passphrase(&sealed, passphrase.clone(), 1 << 24)
-            .map_err(|_| "the unlock passphrase does not open the keystore".to_string())?;
+        let json = crypto::open_passphrase(&sealed, passphrase.clone(), 1 << 24).map_err(|e| {
+            match e.kind {
+                drive_archive::error::ErrorKind::Unsupported => e.message,
+                _ => "the unlock passphrase does not open the keystore".to_string(),
+            }
+        })?;
         let contents: Contents = serde_json::from_slice(&json)
             .map_err(|e| format!("the keystore does not parse: {e}"))?;
         Ok(Self {

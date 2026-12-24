@@ -192,7 +192,12 @@ pub fn seal_passphrase(
     out
 }
 
-/// Decrypts a passphrase-protected age file.
+/// The most scrypt work, as log2 N, that a reader does for a passphrase: some
+/// 15 seconds and 4 GiB. Writers choose about one second.
+const MAX_WORK: u8 = 22;
+
+/// Decrypts a passphrase-protected age file. The limit of the work is fixed,
+/// so that a busy computer never refuses what an idle one opens.
 pub fn open_passphrase(
     ciphertext: &[u8],
     passphrase: SecretString,
@@ -200,10 +205,18 @@ pub fn open_passphrase(
 ) -> Result<Zeroizing<Vec<u8>>> {
     let decryptor = age::Decryptor::new_buffered(ciphertext)
         .map_err(|e| ArchiveError::auth(format!("age header does not parse: {e}")))?;
-    let identity = age::scrypt::Identity::new(passphrase);
+    let mut identity = age::scrypt::Identity::new(passphrase);
+    identity.set_max_work_factor(MAX_WORK);
     let mut reader = decryptor
         .decrypt(std::iter::once(&identity as &dyn age::Identity))
-        .map_err(|_| ArchiveError::wrong_key("the passphrase does not open this file"))?;
+        .map_err(|e| match e {
+            age::DecryptError::ExcessiveWork { required, .. } => {
+                ArchiveError::unsupported(format!(
+                    "the passphrase was not tried: this file asks for 2^{required} steps of work, and this program does at most 2^{MAX_WORK}"
+                ))
+            }
+            _ => ArchiveError::wrong_key("the passphrase does not open this file"),
+        })?;
     read_bounded(&mut reader, limit)
 }
 
@@ -224,6 +237,26 @@ fn read_bounded(reader: &mut impl Read, limit: usize) -> Result<Zeroizing<Vec<u8
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn too_much_work_is_not_called_a_wrong_passphrase() {
+        let pass = || SecretString::from("correct".to_string());
+        let sealed = seal_passphrase(b"secret", pass(), Some(18));
+        assert_eq!(*open_passphrase(&sealed, pass(), 100).unwrap(), b"secret");
+        // The work stands in the header in plain text. Nothing is computed
+        // for it, so the test needs no such file.
+        let line = sealed.windows(4).position(|w| w == b" 18\n").unwrap();
+        for work in [b"23", b"40"] {
+            let mut more = sealed.clone();
+            more[line + 1..line + 3].copy_from_slice(work);
+            let e = open_passphrase(&more, pass(), 100).unwrap_err();
+            assert_eq!(e.kind, crate::error::ErrorKind::Unsupported);
+            assert!(e.message.contains("was not tried"), "{}", e.message);
+        }
+        let wrong = SecretString::from("wrong".to_string());
+        let e = open_passphrase(&seal_passphrase(b"secret", pass(), Some(10)), wrong, 100);
+        assert_eq!(e.unwrap_err().kind, crate::error::ErrorKind::WrongKey);
+    }
 
     #[test]
     fn seal_and_open() {

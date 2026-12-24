@@ -117,9 +117,10 @@ pub fn read_kit(path: &Path, passphrase_file: Option<&Path>) -> Result<Kit, (Out
                     SecretString::from(entered)
                 }
             };
-            protected
-                .unlock(passphrase)
-                .map_err(|e| (Outcome::WrongKey, e.message))
+            protected.unlock(passphrase).map_err(|e| match e.kind {
+                ErrorKind::Unsupported => (Outcome::UnsupportedFormat, e.message),
+                _ => (Outcome::WrongKey, e.message),
+            })
         }
     }
 }
