@@ -306,6 +306,61 @@ impl NewEpoch {
     }
 }
 
+/// Whether the verified history revokes every grant that a device had.
+fn removed(history: &History, device: Id) -> bool {
+    let Some(head) = history.head() else {
+        return false;
+    };
+    let mut own = head
+        .state
+        .grants
+        .values()
+        .filter(|g| g.grant.device_id == device)
+        .peekable();
+    own.peek().is_some() && own.all(|g| g.revoked_at.is_some())
+}
+
+/// Whether the signed history that a service still shows to a device that it
+/// refuses holds the removal of that device. It is judged by the same rules
+/// as at an unlock: it goes on from the last verified head and has no fork.
+fn proves_removal(store: &dyn Store, state: &DeviceState) -> bool {
+    let anchor = hex::decode(&state.trust_anchor).ok();
+    let Some(anchor) = anchor.and_then(|b| <[u8; 32]>::try_from(b).ok()) else {
+        return false;
+    };
+    let Ok(Some(source)) = store.history(state.vault()) else {
+        return false;
+    };
+    let Ok(archive) = Archive::load(vec![source], state.vault(), &anchor) else {
+        return false;
+    };
+    let history = archive.history(&BranchSelector::None);
+    !history.unresolved_fork
+        && follows(state, &archive, &history)
+        && removed(&history, state.device())
+}
+
+fn removed_error() -> ArchiveError {
+    ArchiveError::new(
+        ErrorKind::Removed,
+        "an owner device removed this device from the vault",
+    )
+}
+
+/// The records of the vault, as [`Store::source`] gives them. A service can
+/// refuse a removed device. Its word alone proves nothing, so the refusal
+/// stands unless the signed history confirms it, which is an error of the
+/// kind [`ErrorKind::Removed`].
+pub fn read_source(store: &dyn Store, state: &DeviceState) -> Result<Box<dyn Source>> {
+    store.source().map_err(|e| {
+        if e.kind == ErrorKind::Authentication && proves_removal(store, state) {
+            removed_error()
+        } else {
+            e
+        }
+    })
+}
+
 impl Session {
     /// Opens the vault and verifies every revision from the last verified
     /// head to the head in the store.
@@ -352,7 +407,7 @@ impl Session {
         before: Option<&Session>,
         mode: &Mode,
     ) -> Result<Self> {
-        let source = store.source()?;
+        let source = read_source(store.as_ref(), &state)?;
         Self::open_in(store, source, state, clock, before, mode)
     }
 
@@ -453,6 +508,11 @@ impl Session {
                 state.last_head_number,
                 drive_archive::kit::format_time(state.last_verified_at)
             )));
+        }
+        // Only the signed history removes a device, never the word of a
+        // service. It has no keys for what follows.
+        if mode.at.is_none() && removed(&history, state.device()) {
+            return Err(removed_error());
         }
         if !matches!(start, Start::Session(_)) {
             state.retire_next_keys();
@@ -1155,7 +1215,7 @@ impl Session {
 
     /// Reads the store again, as [`Session::open_on`] does.
     pub fn refresh(&mut self) -> Result<()> {
-        let source = self.store.source()?;
+        let source = read_source(self.store.as_ref(), &self.state)?;
         let (store, state) = (self.store.clone(), self.state.clone());
         *self = Session::open_on(store, source, state, self.clock, Some(self))?;
         Ok(())
@@ -1165,7 +1225,7 @@ impl Session {
     pub fn reload(&mut self) -> Result<()> {
         // On failure the session keeps the state it had, so that a caller
         // never saves a lost state.
-        let source = match self.advance(self.store.source()?) {
+        let source = match self.advance(read_source(self.store.as_ref(), &self.state)?) {
             Ok(()) => return Ok(()),
             Err(source) => source,
         };

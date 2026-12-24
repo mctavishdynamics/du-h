@@ -37,6 +37,10 @@ fn opt_text<'a>(req: &'a Value, field: &str) -> Option<&'a str> {
     req[field].as_str()
 }
 
+/// The start of the message of a restore from the trash whose original folder
+/// is gone. The request can be repeated with a folder.
+pub const FOLDER_GONE: &str = "folder gone";
+
 pub fn status_text(status: RecoveryStatus) -> &'static str {
     match status {
         RecoveryStatus::Created => "created",
@@ -332,34 +336,89 @@ impl Views {
                     e
                 }).collect::<Vec<_>>() })
             }
-            "preflight" => {
-                let folder = node(s, req)?.id;
-                let have = siblings(s, folder);
-                let mut batch: HashSet<String> = HashSet::new();
-                let list = req["names"].as_array().cloned().unwrap_or_default();
-                json!({ "names": list.iter().filter_map(|v| v.as_str()).map(|name| {
-                if let Err(p) = names::check(name.as_bytes()) {
-                    return json!({ "name": name, "state": "invalid", "reason": p.text() });
-                }
-                let key = names::collision_key(name);
-                if !batch.insert(key.clone()) {
-                    return json!({ "name": name, "state": "duplicate" });
-                }
-                match have.iter().find(|x| x.1 == name.as_bytes()).or_else(|| have.iter().find(|x| x.0 == key)) {
-                    None => json!({ "name": name, "state": "ok" }),
-                    Some((_, exact, id, kind)) => json!({
-                        "name": name,
-                        "state": if exact == name.as_bytes() { "identical" } else { "similar" },
-                        "existing": { "id": id.hex(), "name": String::from_utf8_lossy(exact),
-                                      "kind": if *kind == NodeKind::Folder { "folder" } else { "file" } },
-                    }),
-                }
-            }).collect::<Vec<_>>() })
-            }
+            "preflight" => preflight(s, req)?,
             _ => return Ok(None),
         };
         Ok(Some(answer))
     }
+}
+
+/// Checks chosen names against a folder and against each other. The names
+/// come from one source folder, unless `sources` gives the source folder of
+/// each. Two names of one source folder that only fold alike may both come,
+/// and each names the others in `alike`, which its upload or its new folder
+/// passes on. The same name twice, or one like it from another source
+/// folder, is a duplicate.
+fn preflight(s: &Session, req: &Value) -> Result<Value> {
+    let folder = node(s, req)?.id;
+    let have = siblings(s, folder);
+    let mut by_key: HashMap<&str, usize> = HashMap::new();
+    for (i, x) in have.iter().enumerate() {
+        by_key.entry(&x.0).or_insert(i);
+    }
+    let by_name: HashMap<&[u8], usize> = have
+        .iter()
+        .enumerate()
+        .map(|(i, x)| (&x.1[..], i))
+        .collect();
+    let list = req["names"].as_array().cloned().unwrap_or_default();
+    let mut batch: HashMap<String, Vec<(&str, &Value)>> = HashMap::new();
+    let mut out = Vec::new();
+    for (i, name) in list.iter().enumerate() {
+        let Some(name) = name.as_str() else { continue };
+        if let Err(p) = names::check(name.as_bytes()) {
+            out.push((
+                None,
+                json!({ "name": name, "state": "invalid", "reason": p.text() }),
+            ));
+            continue;
+        }
+        let key = names::collision_key(name);
+        let source = &req["sources"][i];
+        let chosen = batch.entry(key.clone()).or_default();
+        if chosen.iter().any(|(n, from)| *n == name || *from != source) {
+            out.push((None, json!({ "name": name, "state": "duplicate" })));
+            continue;
+        }
+        chosen.push((name, source));
+        let there = by_name
+            .get(name.as_bytes())
+            .or_else(|| by_key.get(&key[..]));
+        let answer = match there.map(|i| &have[*i]) {
+            None => json!({ "name": name, "state": "ok" }),
+            Some((_, exact, id, kind)) => json!({
+                "name": name,
+                "state": if exact == name.as_bytes() { "identical" } else { "similar" },
+                "existing": { "id": id.hex(), "name": String::from_utf8_lossy(exact),
+                              "kind": if *kind == NodeKind::Folder { "folder" } else { "file" },
+                              // What a new version would follow: `expects` of its upload.
+                              "version": s.catalog.nodes[id].current_version().map(|v| v.version_id.hex()) },
+            }),
+        };
+        out.push((Some((key, name)), answer));
+    }
+    let names = out.into_iter().map(|(at, mut answer)| {
+        if let Some((key, name)) = at {
+            let others = batch[&key].iter().map(|x| x.0).filter(|n| *n != name);
+            let alike: Vec<&str> = others.collect();
+            if !alike.is_empty() {
+                answer["alike"] = json!(alike);
+            }
+        }
+        answer
+    });
+    Ok(json!({ "names": names.collect::<Vec<_>>() }))
+}
+
+/// The names in `alike` that fold as `name` does: those of the same source
+/// folder that preflight allowed beside it.
+pub fn alike(req: &Value, name: &str) -> Vec<Vec<u8>> {
+    let key = names::collision_key(name);
+    let list = req["alike"].as_array().into_iter().flatten();
+    list.filter_map(|v| v.as_str())
+        .filter(|n| names::collision_key(n) == key)
+        .map(|n| n.as_bytes().to_vec())
+        .collect()
 }
 
 /// Answers one operation that changes the vault.
@@ -376,9 +435,10 @@ fn change(s: &mut Session, op: &str, req: &Value) -> Result<Option<Value>> {
             if s.catalog.nodes.contains_key(&id) {
                 return Err(ArchiveError::invalid("an item has this identifier already"));
             }
+            let beside = alike(req, &name);
             let n = commit(s, &[], |s| {
                 destination(s, folder)?;
-                s.check_name(folder, name.as_bytes(), None, &[])?;
+                s.check_name(folder, name.as_bytes(), None, &beside)?;
                 let mut op = Operation::new(OpKind::CreateFolder, id);
                 op.parent_id = Some(folder);
                 op.name = Some(name.as_bytes().to_vec());
@@ -509,60 +569,27 @@ fn change(s: &mut Session, op: &str, req: &Value) -> Result<Option<Value>> {
             })?;
             json!({ "revision": n })
         }
+        // Back to the original folder, or into `folder`: all of the items, or
+        // with `onlyGone` those whose own folder is gone. Without a folder
+        // that is an error with FOLDER_GONE in front, so that nothing lands
+        // where nobody looks for it. With `keepBoth`, an item whose name is
+        // taken comes back with a number in its name.
         "untrashItem" => {
             let ids = nodes(s, req)?;
-            // With `keepBoth`, an item whose name is taken comes back
-            // with a number in its name.
+            let into = match opt_text(req, "folder") {
+                Some(t) => Some(node(s, &json!({ "id": t }))?.id),
+                None => None,
+            };
+            let only_gone = req["onlyGone"].as_bool().unwrap_or(false);
             let both = req["keepBoth"].as_bool().unwrap_or(false);
-            let n = commit_all(s, &[], |s| {
-                let mut taken = HashSet::new();
-                let mut there: HashMap<Id, HashMap<String, Vec<u8>>> = HashMap::new();
-                let mut ops = Vec::new();
-                for id in &ids {
-                    let n = present(s, *id)?;
-                    let t = n
-                        .trashed
-                        .as_ref()
-                        .ok_or_else(|| ArchiveError::invalid("the item is not in the trash"))?;
-                    let home = t.original_parent;
-                    // A folder that comes back in the same change is no
-                    // longer gone.
-                    let gone = s.catalog.nodes.get(&home).is_none_or(|p| p.purged)
-                        || (s.catalog.in_trash(home) && !ids.contains(&home));
-                    // Its folder may be gone: then it returns to the top.
-                    let parent = if gone { s.state.root() } else { home };
-                    let mut op = Operation::new(OpKind::RestoreFromTrash, *id);
-                    if gone {
-                        op.parent_id = Some(parent);
-                    }
-                    ops.push(op);
-                    if !both {
-                        s.check_name(parent, &n.name, Some(*id), &[])?;
-                        alone(&mut taken, parent, &n.name)?;
-                        continue;
-                    }
-                    let names = there.entry(parent).or_insert_with(|| {
-                        let all = siblings(s, parent).into_iter();
-                        all.map(|(key, name, ..)| (key, name)).collect()
-                    });
-                    let key = names::collision_key(&n.name_text());
-                    if names.get(&key) == Some(&n.name) {
-                        let free = numbered(&n.name_text(), &names.keys().cloned().collect());
-                        names.insert(names::collision_key(&free), free.clone().into());
-                        let mut op = Operation::new(OpKind::Rename, *id);
-                        op.name = Some(free.into_bytes());
-                        ops.push(op);
-                    } else {
-                        names.insert(key, n.name.clone());
-                    }
-                }
-                Ok(ops)
-            })?;
+            let n = commit_all(s, &[], |s| untrash(s, &ids, into, only_gone, both))?;
             json!({ "revision": n })
         }
         // Deletes an item of the trash for good. What the owner confirmed
         // are the items as the trash showed them: `trashed` names the revision
-        // that moved each there, else those that this session shows.
+        // that moved each there, else those that this session shows. The
+        // answer names the versions that are gone in `purged`, so that the
+        // caller can ask the service to drop their derivatives.
         "purgeItem" => {
             // A version that is not the current one goes alone.
             if opt_text(req, "version").is_some() {
@@ -578,7 +605,9 @@ fn change(s: &mut Session, op: &str, req: &Value) -> Result<Option<Value>> {
                     op.version_id = Some(v.version_id);
                     Ok(op)
                 })?;
-                return Ok(Some(json!({ "revision": n })));
+                return Ok(Some(
+                    json!({ "revision": n, "purged": [v.version_id.hex()] }),
+                ));
             }
             let ids = nodes(s, req)?;
             let mut confirmed = Vec::new();
@@ -590,6 +619,7 @@ fn change(s: &mut Session, op: &str, req: &Value) -> Result<Option<Value>> {
                 let now = present(s, *id)?.trashed.as_ref().map(|t| t.revision);
                 confirmed.push((*id, shown.or(now).ok_or_else(restored)?));
             }
+            let mut purged = Vec::new();
             let n = commit_all(s, &[], |s| {
                 for (id, at) in &confirmed {
                     match &present(s, *id)?.trashed {
@@ -599,9 +629,12 @@ fn change(s: &mut Session, op: &str, req: &Value) -> Result<Option<Value>> {
                 }
                 // What is in a folder goes with it.
                 let op = |id: &Id| Operation::new(OpKind::Purge, *id);
-                Ok(top_items(s, &ids).iter().map(op).collect())
+                let top = top_items(s, &ids);
+                purged = top.iter().flat_map(|id| retained_below(s, *id)).collect();
+                Ok(top.iter().map(op).collect())
             })?;
-            json!({ "revision": n })
+            let purged: Vec<String> = purged.iter().map(Id::hex).collect();
+            json!({ "revision": n, "purged": purged })
         }
         "restoreItemVersion" => {
             let (n, v) = version(s, req)?;
@@ -619,11 +652,105 @@ fn change(s: &mut Session, op: &str, req: &Value) -> Result<Option<Value>> {
     Ok(Some(answer))
 }
 
+/// The operations that bring items back from the trash.
+fn untrash(
+    s: &Session,
+    ids: &[Id],
+    into: Option<Id>,
+    only_gone: bool,
+    both: bool,
+) -> Result<Vec<Operation>> {
+    if let Some(f) = into {
+        destination(s, f)?;
+    }
+    let mut taken = HashSet::new();
+    let mut there: HashMap<Id, HashMap<String, Vec<u8>>> = HashMap::new();
+    let mut ops = Vec::new();
+    for id in ids {
+        let n = present(s, *id)?;
+        let t = n
+            .trashed
+            .as_ref()
+            .ok_or_else(|| ArchiveError::invalid("the item is not in the trash"))?;
+        let home = t.original_parent;
+        let gone = !comes_back(s, home, ids);
+        let mut op = Operation::new(OpKind::RestoreFromTrash, *id);
+        let parent = match into {
+            Some(f) if gone || !only_gone => {
+                op.parent_id = Some(f);
+                f
+            }
+            _ if gone => {
+                return Err(ArchiveError::missing(format!(
+                    "{FOLDER_GONE}: the folder that held {} is gone; choose a folder to restore it into",
+                    n.name_text()
+                )))
+            }
+            _ => home,
+        };
+        ops.push(op);
+        if !both {
+            s.check_name(parent, &n.name, Some(*id), &[])?;
+            alone(&mut taken, parent, &n.name)?;
+            continue;
+        }
+        let names = there.entry(parent).or_insert_with(|| {
+            let all = siblings(s, parent).into_iter();
+            all.map(|(key, name, ..)| (key, name)).collect()
+        });
+        let key = names::collision_key(&n.name_text());
+        if names.get(&key) == Some(&n.name) {
+            let free = numbered(&n.name_text(), &names.keys().cloned().collect());
+            names.insert(names::collision_key(&free), free.clone().into());
+            let mut op = Operation::new(OpKind::Rename, *id);
+            op.name = Some(free.into_bytes());
+            ops.push(op);
+        } else {
+            names.insert(key, n.name.clone());
+        }
+    }
+    Ok(ops)
+}
+
+/// Whether a folder is in the live tree once `ids` are back from the trash.
+fn comes_back(s: &Session, folder: Id, ids: &[Id]) -> bool {
+    let mut at = folder;
+    // A tree is never deeper than its count of nodes.
+    for _ in 0..=s.catalog.nodes.len() {
+        match s.catalog.nodes.get(&at) {
+            Some(n) if n.purged || (n.trashed.is_some() && !ids.contains(&at)) => return false,
+            Some(_) if at == s.state.root() => return true,
+            Some(n) => at = n.parent,
+            None => return false,
+        }
+    }
+    false
+}
+
+/// The versions that a purge of the node removes, with those below it.
+pub fn retained_below(s: &Session, id: Id) -> Vec<Id> {
+    s.catalog
+        .nodes
+        .values()
+        .filter(|n| s.catalog.is_ancestor_or_self(id, n.id))
+        .flat_map(|n| n.versions.iter().filter(|v| !v.purged))
+        .map(|v| v.version_id)
+        .collect()
+}
+
 /// What a plan for the folders of a drop answers for each path.
 type Made = Vec<Value>;
 
 fn plan_folders(s: &Session, top: Id, paths: &[Vec<String>]) -> (Vec<Operation>, Made) {
-    type Below = HashMap<String, (Vec<u8>, Id, NodeKind)>;
+    type Below = HashMap<String, Vec<(Vec<u8>, Id, NodeKind)>>;
+    // The names of each source folder: those may stand beside each other.
+    let mut beside: HashMap<&[String], HashSet<&str>> = HashMap::new();
+    for path in paths {
+        for depth in 1..=path.len() {
+            let names = beside.entry(&path[..depth - 1]).or_default();
+            names.insert(&path[depth - 1]);
+        }
+    }
     let mut order: Vec<usize> = (0..paths.len()).collect();
     order.sort_by_key(|i| paths[*i].len());
     let mut known: HashMap<&[String], std::result::Result<Id, String>> = HashMap::new();
@@ -640,25 +767,33 @@ fn plan_folders(s: &Session, top: Id, paths: &[Vec<String>]) -> (Vec<Operation>,
             let made = known[&path[..depth - 1]].clone().and_then(|parent| {
                 names::check(name.as_bytes()).map_err(|p| p.text().to_string())?;
                 let have = inside.entry(parent).or_insert_with(|| {
-                    siblings(s, parent)
-                        .into_iter()
-                        .map(|(key, name, id, kind)| (key, (name, id, kind)))
-                        .collect()
-                });
-                let key = names::collision_key(name);
-                match have.get(&key) {
-                    Some((n, id, NodeKind::Folder)) if n == name.as_bytes() => Ok(*id),
-                    Some((n, ..)) => Err(format!("{} is in the way", String::from_utf8_lossy(n))),
-                    None => {
-                        let id = Id::random();
-                        let mut op = Operation::new(OpKind::CreateFolder, id);
-                        op.parent_id = Some(parent);
-                        op.name = Some(name.as_bytes().to_vec());
-                        ops.push(op);
-                        have.insert(key, (name.as_bytes().to_vec(), id, NodeKind::Folder));
-                        Ok(id)
+                    let mut all = Below::new();
+                    for (key, name, id, kind) in siblings(s, parent) {
+                        all.entry(key).or_default().push((name, id, kind));
                     }
+                    all
+                });
+                let have = have.entry(names::collision_key(name)).or_default();
+                match have.iter().find(|x| x.0 == name.as_bytes()) {
+                    Some((_, id, NodeKind::Folder)) => return Ok(*id),
+                    Some(_) => return Err(format!("{name} is in the way")),
+                    None => {}
                 }
+                let allowed = &beside[&path[..depth - 1]];
+                let other = |x: &&(Vec<u8>, Id, NodeKind)| {
+                    x.2 != NodeKind::Folder
+                        || !std::str::from_utf8(&x.0).is_ok_and(|n| allowed.contains(n))
+                };
+                if let Some((n, ..)) = have.iter().find(other) {
+                    return Err(format!("{} is in the way", String::from_utf8_lossy(n)));
+                }
+                let id = Id::random();
+                let mut op = Operation::new(OpKind::CreateFolder, id);
+                op.parent_id = Some(parent);
+                op.name = Some(name.as_bytes().to_vec());
+                ops.push(op);
+                have.push((name.as_bytes().to_vec(), id, NodeKind::Folder));
+                Ok(id)
             });
             known.insert(&path[..depth], made);
         }

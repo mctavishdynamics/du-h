@@ -155,6 +155,14 @@ pub trait Store: Send + Sync {
 
     /// A reader of the same storage root.
     fn source(&self) -> Result<Box<dyn Source>>;
+
+    /// The signed history alone, from a service that refuses this device
+    /// everything else because it was removed. None where a store has no
+    /// such service.
+    fn history(&self, vault: Id) -> Result<Option<Box<dyn Source>>> {
+        let _ = vault;
+        Ok(None)
+    }
     /// The kind of the storage root, for the root hint of the first
     /// revision.
     fn kind(&self) -> &str;

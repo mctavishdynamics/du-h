@@ -21,6 +21,8 @@ pub enum ErrorKind {
     Missing,
     /// A rule of the catalog or the history is broken.
     Invalid,
+    /// The verified history revoked every grant of this device.
+    Removed,
 }
 
 /// An error of the archive layer.
