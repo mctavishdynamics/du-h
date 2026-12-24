@@ -41,10 +41,10 @@ async function queue(on = {}) {
     },
     previews: async () => {},
   });
-  const add = (id, size, saved) =>
+  const add = (id, size, saved, more) =>
     void q.add({
       job: { id, name: `${id}.bin`, folder: "f", state: "queued", reason: "", size, done: 0, retried: 0, retries: 0, speed: 0 },
-      file: new File([new Uint8Array(size)], `${id}.bin`), folder: "f", collision: "ask", saved,
+      file: new File([new Uint8Array(size)], `${id}.bin`), folder: "f", collision: "ask", saved, ...more,
     });
   const state = (id) => seen.get(id)?.state;
   const until = async (id, ...states) => {
@@ -119,6 +119,20 @@ test("a name that exists asks, and the answer goes on without sending again", as
   await t.until("a", "blocked");
   t.q.steer({ t: "resume", job: "a", collision: "keepBoth" });
   await t.until("a", "complete");
+  assert.equal(t.sent.length, 2);
+});
+
+test("what the owner saw at the destination goes along until the owner chooses again", async () => {
+  const t = await queue({
+    uploadFinishMany: ({ uploads: [u] }) => (u.expects === "old" ? { uploads: [{ error: "name collision: a has another version now" }] } : undefined),
+  });
+  t.add("a", 8, undefined, { collision: "newVersion", seen: { expects: "old", alike: ["A"] } });
+  await t.until("a", "blocked");
+  const last = () => t.calls.filter((c) => c.op === "uploadFinishMany").at(-1).uploads[0];
+  assert.deepEqual([last().expects, last().alike], ["old", ["A"]]);
+  t.q.steer({ t: "resume", job: "a", collision: "newVersion" });
+  await t.until("a", "complete");
+  assert.equal(last().expects, undefined);
   assert.equal(t.sent.length, 2);
 });
 

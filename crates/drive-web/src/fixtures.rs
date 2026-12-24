@@ -98,7 +98,8 @@ pub(crate) fn dispatch(
 
 fn tune(s: &mut Session, req: &Value) {
     if let Some(n) = req["segmentBytes"].as_u64() {
-        s.segment_bytes = (n as usize).clamp(1, drive_archive::crypto::MAX_SEGMENT_PLAINTEXT);
+        // The service takes no larger body in one request.
+        s.segment_bytes = (n as usize).clamp(1, crate::connected::SEGMENT_BYTES);
     }
     if let Some(n) = req["windowBytes"].as_u64() {
         s.window_bytes = n.max(1);

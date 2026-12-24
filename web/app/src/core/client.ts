@@ -1,7 +1,7 @@
 // The page's side of the core worker: requests with answers, transfer
 // events, and one worker per unlock.
 
-import type { Collision, FromWorker, Job, ToWorker } from "./types";
+import type { Collision, FromWorker, Job, Seen, ToWorker } from "./types";
 
 export class CoreError extends Error {
   op = "";
@@ -120,8 +120,8 @@ export class Core {
     return this.ask((id) => ({ t: "verify", id, item, version })).then((r) => r.ok);
   }
 
-  upload(job: Job, file: File, folder: string, collision: Collision, saved?: Uint8Array) {
-    this.post({ t: "upload", job, file, folder, collision, saved });
+  upload(job: Job, file: File, folder: string, collision: Collision, saved?: Uint8Array, seen?: Seen) {
+    this.post({ t: "upload", job, file, folder, collision, saved, seen });
   }
 
   /** Ends the worker: its memory, with every key and plaintext, is gone. */

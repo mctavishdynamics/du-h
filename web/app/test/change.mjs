@@ -84,11 +84,58 @@ await steps("change", { "ui.primaryPointerCapabilities": process.env.TOUCH ? 1 :
     await p.keyboard.press("Delete");
     await until("it is gone", async () => !(await listed(p)).some((x) => x.includes(n)));
   }
+  step("a restored item kept both names");
+
+  // Names of one folder of the drop that only look alike come together, in
+  // folders and files, and nobody is asked.
+  await drop(p, { "Case/Plan.txt": `${MARK} A`, "Case/plan.txt": `${MARK} B`, "Case/Sub/x.txt": `${MARK} x`, "Case/sub/y.txt": `${MARK} y` });
+  await pick(p, "Folder Case", { count: 2 });
+  for (const n of ["Plan.txt", "plan.txt", "Folder Sub", "Folder sub"]) await row(p, n);
+  await until("the uploads", async () => !(await p.$(".arriving")));
+  if ((await listed(p)).length !== 4 || (await p.$(".dialog"))) throw new Error(`the folder shows ${await listed(p)}`);
+  step("two files and two folders that look alike came together");
+
+  // An item whose folder is gone asks where it goes.
+  await pick(p, "Plan.txt");
+  await p.keyboard.press("Delete");
+  await see(p, "Plan.txt is in the trash.");
+  await home(p);
+  await pick(p, "Folder Case");
+  await p.keyboard.press("Delete");
+  await see(p, "Case is in the trash.");
+  await go(p, "Trash");
+  await press(p, "Restore Plan.txt");
+  await see(p, "Its folder is gone");
+  await shot(p, "71-folder-gone");
+  await press(p, "Choose a folder");
+  await (await p.waitForSelector('::-p-xpath(//div[contains(@class,"dialog")]//button[@role="radio"][normalize-space()="To"])')).click();
+  await press(p, "Restore here");
+  await see(p, "Plan.txt is back.");
+  await home(p);
+  await pick(p, "Folder To", { count: 2 });
+  await pick(p, "Plan.txt");
+  await p.keyboard.press("Delete");
+  await see(p, "Plan.txt is in the trash.");
+  await home(p);
+  await pick(p, "Folder To");
+  await p.keyboard.press("Delete");
+  await see(p, "To is in the trash.");
+  await go(p, "Trash");
+  await press(p, "Restore Plan.txt");
+  await press(p, "Restore to the top of the vault");
+  await see(p, "Plan.txt is back.");
+  await press(p, "Restore To");
+  await see(p, "To is back.");
+  await home(p);
+  await row(p, "Folder To");
+  await pick(p, "Plan.txt");
+  await p.keyboard.press("Delete");
+  await see(p, "Plan.txt is in the trash.");
   await go(p, "Trash");
   await press(p, "Empty trash");
   await (await p.waitForSelector(".dialog .btn.danger")).click();
   await see(p, "The trash is empty");
-  step("a restored item kept both names");
+  step("an item whose folder is gone went where the owner said");
 
   // One old version goes; then the trash as a whole.
   await home(p);

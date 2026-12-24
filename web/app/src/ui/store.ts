@@ -7,7 +7,7 @@ import { Core, CoreError } from "../core/client";
 import { device, persist, savedUploads, type Device, type SavedUpload } from "../core/device";
 import * as kept from "../core/kept";
 import * as streams from "../core/streams";
-import type { Collision, Entry, Facts, Folder, Job, Usage, Vault } from "../core/types";
+import type { Collision, Entry, Facts, Folder, Job, Seen, Usage, Vault } from "../core/types";
 import { codeOf } from "../core/fault";
 import { plain, plural, size } from "./format";
 
@@ -60,6 +60,7 @@ export interface Interrupted {
   /** The folders of the drop above the file. */
   path: string[];
   collision: Collision;
+  seen?: Seen;
   size: number;
   mtimeMs: number;
   /** The receipts so far; without them the upload starts anew. */
@@ -173,7 +174,8 @@ const UNSOUND = /security warning|rolled back|history of this vault forks/;
 /** Puts a failure where it belongs: session, network or security. */
 export function note(e: unknown) {
   const m = (e as Error)?.message ?? "";
-  if (UNSOUND.test(m)) {
+  if ((e as CoreError)?.kind === "removed") void erased();
+  else if (UNSOUND.test(m)) {
     setSecurity(m);
     if (phase() === "open") void decide().catch(() => {});
   }
@@ -373,7 +375,7 @@ export async function keepDevice(passphrase: string) {
   const v = (await core.call("vault")) as Vault;
   const { state } = await core.call("sealState", { passphrase });
   const mark = await core.callWith("sealHead");
-  await device.put({ vaultId: v.vaultId, label: v.label, state, mark: mark.data, head: mark.ok.head, ...(await untested()) });
+  await device.put({ vaultId: v.vaultId, deviceId: v.deviceId, label: v.label, state, mark: mark.data, head: mark.ok.head, ...(await untested()) });
   keepStorage();
 }
 
@@ -547,6 +549,7 @@ export async function unlock(passphrase: string) {
     const { ok } = await core.callWith("openVault", { state: d.state, passphrase, ...(d.kit ? { kit: d.kit } : {}) }, d.mark);
     warning = ok.warning;
   } catch (e) {
+    if ((e as CoreError).kind === "removed") return void (await erased(d.state));
     if (removed(e)) await dropKept();
     if (UNSOUND.test((e as Error).message) && (await decide(passphrase))) return;
     throw e;
@@ -758,13 +761,35 @@ export function onLock(f: () => void) {
   return () => lockers.delete(f);
 }
 
-export async function forgetDevice() {
-  const name = vault()?.label ?? (await device.get())?.label;
+/** Deletes the keys of this browser and everything that it kept. */
+async function erase() {
   if ("caches" in window) await caches.delete("sealed-previews").catch(() => false);
   await device.forget();
   tabs?.postMessage("keep nothing");
   await dropKept();
   await lock();
+}
+
+/** The verified history says that an owner device removed this browser, so
+ *  its keys and caches go. The core never says so on the word of the service
+ *  alone. */
+let erasing: Promise<void> | null = null;
+export function erased(state?: string) {
+  const mine = vault()?.deviceId;
+  const go = async () => {
+    // Another tab may have joined this browser anew. Those keys stay.
+    const d = temporary() ? undefined : await device.get();
+    const ours = d && (state ? d.state === state : !d.deviceId || d.deviceId === mine);
+    await (ours ? erase() : lock());
+  };
+  return (erasing ??= go()
+    .then(() => void setParting("An owner device removed this browser from the vault. Its keys and cached data were deleted here."))
+    .finally(() => (erasing = null)));
+}
+
+export async function forgetDevice() {
+  const name = vault()?.label ?? (await device.get())?.label;
+  await erase();
   setParting(`This browser forgot its keys. Also remove ${name} in Devices on an owner device; until then it stays in the list.`);
 }
 
@@ -1148,6 +1173,7 @@ export interface Incoming {
 export interface Upload extends Incoming {
   target: string;
   collision: Collision;
+  seen?: Seen;
 }
 
 const jobOf = (u: { file: File; target: string; name: string }, batchId: string, jobId = id()): Job => ({
@@ -1189,14 +1215,14 @@ export function enqueue(list: Upload[], batchId: string, jobIds: string[] = []) 
   for (let i = 0; i < made.length; i += NOTED) {
     const some = made.slice(i, i + NOTED);
     const notes = some.map(({ u, job }) => ({
-      name: job.name, folder: u.target, path: u.path, collision: u.collision, size: u.file.size, mtimeMs: u.file.lastModified,
+      name: job.name, folder: u.target, path: u.path, collision: u.collision, seen: u.seen, size: u.file.size, mtimeMs: u.file.lastModified,
     }));
     if (!temporary()) void core
       .call<{ sealed: string[] }>("sealNotes", { notes })
       .then(({ sealed }) => savedUploads.add(some.map(({ job }, n) => ({ job: job.id, vaultId, note: sealed[n] }))))
       .catch(() => {});
     // The worker answers in order: the note comes before the upload ends.
-    for (const { u, job } of some) core.upload(job, u.file, u.target, u.collision);
+    for (const { u, job } of some) core.upload(job, u.file, u.target, u.collision, undefined, u.seen);
   }
 }
 
@@ -1243,13 +1269,13 @@ export function resumeSaved(chosen: File[], of = interrupted()): number {
   setInterrupted((l) => l.filter((x) => !taken.has(x.job)));
   const batchId = id();
   const anew = go.filter((x) => !x.u.data);
-  enqueue(anew.map(({ u, file }) => ({ file, path: u.path, target: u.folder, collision: u.collision })), batchId, anew.map((x) => x.u.job));
+  enqueue(anew.map(({ u, file }) => ({ file, path: u.path, target: u.folder, collision: u.collision, seen: u.seen })), batchId, anew.map((x) => x.u.job));
   for (const { u, file } of go) {
     if (!u.data) continue;
     const job = jobOf({ file, target: u.folder, name: u.name ?? file.name }, batchId, u.job);
     files.set(job.id, file);
     setJobs(job.id, job);
-    core.upload(job, file, u.folder, u.collision, u.data);
+    core.upload(job, file, u.folder, u.collision, u.data, u.seen);
   }
   return unknown;
 }

@@ -2,7 +2,7 @@
 // browser: the worker gives it the core and the way to send, and
 // test/unit does the same with stand-ins.
 
-import type { Collision, FromWorker, Job } from "./types";
+import type { Collision, FromWorker, Job, Seen } from "./types";
 import { away, codeOf, NEEDS_YOU, pause, Refused, transient, worded, type Signed } from "./fault.ts";
 
 export interface Around {
@@ -100,6 +100,7 @@ interface Running {
   file: File;
   folder: string;
   collision: Collision;
+  seen: Seen;
   saved?: Uint8Array;
   upload?: string;
   segmentBytes: number;
@@ -342,7 +343,7 @@ function gatherReady() {
   });
   if (group.length) {
     try {
-      const { uploads: list } = core.call({ op: "uploadFinishMany", uploads: group.map(({ r }) => ({ upload: r.upload!, collision: r.collision, folder: r.folder || undefined })) });
+      const { uploads: list } = core.call({ op: "uploadFinishMany", uploads: group.map(({ r }) => ({ upload: r.upload!, collision: r.collision, folder: r.folder || undefined, ...r.seen })) });
       group.forEach((x, i) => (list[i].ok ? x.done(list[i].ok) : x.failed(new Error(list[i].error))));
     } catch (e) {
       for (const x of group) x.failed(e);
@@ -424,13 +425,14 @@ async function runUpload(r: Running) {
 }
 
 /** What the page asks of an upload. */
-export function add(m: { job: Job; file: File; folder: string; collision: Collision; saved?: Uint8Array }) {
+export function add(m: { job: Job; file: File; folder: string; collision: Collision; saved?: Uint8Array; seen?: Seen }) {
   const r: Running = {
     job: m.job,
     file: m.file,
     folder: m.folder,
     collision: m.collision,
     saved: m.saved,
+    seen: m.seen ?? {},
     segmentBytes: 1,
     next: 0,
     confirmed: new Set(),
@@ -454,7 +456,11 @@ export function steer(m: { t: "pause" | "resume" | "cancel"; job: string; collis
   if (!r || (r.accepted && r.job.state === "publishing")) return;
   const stuck = r.job.state === "blocked" || r.job.state === "failed";
   r.wanted = m.t === "resume" ? "run" : m.t;
-  if (m.collision) r.collision = m.collision;
+  if (m.collision) {
+    // The owner chose for the destination as it is now.
+    r.collision = m.collision;
+    r.seen = {};
+  }
   if (m.folder) r.folder = r.job.folder = m.folder;
   if (m.t !== "resume") halt(r);
   if (m.t === "pause" && !stuck && r.job.state !== "publishing") paused(r);

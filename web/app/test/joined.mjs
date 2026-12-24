@@ -3,7 +3,7 @@
 //
 //   node test/joined.mjs <page url> <work folder>
 
-import { askToJoin, browser, button, choose, field, go, gone, home, kept, look, make, menu, newVault, PASS, pick, press, problems, relay, revision, row, see, shot, signIn, step, steps, unlock, until, url } from "./lib.mjs";
+import { askToJoin, browser, button, choose, field, go, gone, home, kept, look, make, menu, newVault, PASS, pick, press, problems, relay, revision, row, see, shot, signIn, sleep, step, steps, unlock, until, url } from "./lib.mjs";
 
 const rules = relay(Number(new URL(url).port), process.env.SERVICE);
 const MARK = "WEB-PLAINTEXT";
@@ -148,19 +148,44 @@ await steps("joined", {}, async (p) => {
     await until("the mark goes there", async () => !(await q.$(".mark.conflict")));
     step("the later of two changes went beside the file, was named and marked on both, and lost the mark with its name");
 
+    // The word of the service alone, without the signed history, takes
+    // nothing from a browser.
+    await until("the state that the desk keeps", async () => (await kept(q)).records);
+    let refused = 0;
+    rules.of = (r) =>
+      r.method === "GET" && /\/revisions\?/.test(r.url) && !/from=1(&|$)/.test(r.url)
+        ? (refused++, { status: 403, body: JSON.stringify({ code: "grantDenied", title: "revision 2 removed this device from the vault" }) })
+        : null;
+    await look(q);
+    await until("the refusal", () => refused);
+    await sleep(3000);
+    if (!(await kept(q)).records || (await text(q, "removed this browser from the vault"))) throw new Error("a refusal without a proof erased the browser");
+    rules.of = () => null;
+    await look(q);
+    await row(q, "report.txt");
+
     // The first owner removes the other one, whose browser then drops what
     // it kept of the vault.
-    await until("the state that the desk keeps", async () => (await kept(q)).records);
     await go(p, "Devices");
     await (await p.waitForSelector('::-p-xpath(//li[contains(., "Desk")]//button[normalize-space()="Remove"])')).click();
     await (await p.waitForSelector(".dialog .btn.danger")).click();
     await see(p, "Desk was removed.");
     await look(q);
-    await until("nothing kept on the removed browser", async () => !(await kept(q)).records);
+    await see(q, "An owner device removed this browser from the vault. Its keys and cached data were deleted here.");
+    await see(q, "Set up this browser");
+    await shot(q, "j13-removed");
+    const records = await q.evaluate(async () => {
+      const db = await new Promise((ok) => Object.assign(indexedDB.open("drive"), { onsuccess: (e) => ok(e.target.result) }));
+      let n = 0;
+      for (const s of db.objectStoreNames) n += await new Promise((ok) => (db.transaction(s).objectStore(s).count().onsuccess = (e) => ok(e.target.result)));
+      db.close();
+      return n;
+    });
+    if (records || (await kept(q)).records || (await q.evaluate(() => caches.keys())).includes("sealed-previews")) throw new Error("the removed browser kept something");
     await home(p);
     await see(p, LINE);
     problems.length = 0; // The refused requests of the removed browser.
-    step("a removed browser deleted what it kept, and the line about one owner is back");
+    step("a removed browser deleted its keys and what it kept, and the line about one owner is back");
   } finally {
     await other.b.close();
   }
