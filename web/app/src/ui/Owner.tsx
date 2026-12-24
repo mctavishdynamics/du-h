@@ -1,7 +1,7 @@
 // Owner devices: the notice while there is only one, the approval of a
 // request, and the request of this browser to own the vault too.
 
-import { createSignal, onCleanup, onMount, Show } from "solid-js";
+import { createResource, createSignal, onCleanup, onMount, Show } from "solid-js";
 import { change, core, loadAsks, offline, say, setEpoch, temporary, vault, type Ask } from "./store";
 import { Dialog, Standing } from "./parts";
 import { plain, when } from "./format";
@@ -92,9 +92,15 @@ export function Approve(p: { ask: Ask; known?: string; onClose: () => void }) {
   const [code, setCode] = createSignal("");
   const [label, setLabel] = createSignal(p.known ?? "");
   const [owner, setOwner] = createSignal(false);
+  const [person] = createResource(async () => {
+    if (!p.ask.member) return null;
+    const { people } = await core.call<{ people: { member: string; name: string | null }[] }>("people");
+    return people.find((x) => x.member === p.ask.member)?.name ?? null;
+  });
   const [error, setError] = createSignal("");
   const [busy, setBusy] = createSignal(false);
-  const asksToOwn = () => p.ask.capabilities.split(",").includes("manage");
+  // In a shared folder the invitation says what a person may do.
+  const asksToOwn = () => !p.ask.member && p.ask.capabilities.split(",").includes("manage");
   return (
     <Dialog title={p.known ? "Another owner device" : "Approve a new device"} onClose={p.onClose}>
       <form class="section" onSubmit={async (e) => {
@@ -105,14 +111,15 @@ export function Approve(p: { ask: Ask; known?: string; onClose: () => void }) {
           await core.call("approvePairing", { request: p.ask.request, code: code(), label: label().trim(), owner: owner() });
           void loadAsks();
           await change("refresh", {}).catch(() => {});
-          say(`${label().trim()} ${owner() ? "owns this vault now, too." : "may now open this vault."}`);
+          say(`${label().trim()} ${owner() ? "owns this vault now, too." : p.ask.member ? "may now open this folder." : "may now open this vault."}`);
           p.onClose();
         } catch (x) {
           setError(plain(x));
         }
         setBusy(false);
       }}>
-        <p>Look at {p.known ?? "the new device"} and type or paste the code that it shows. Never use a code that someone sent you. If you did not start this yourself, reject the request.</p>
+        <Show when={person()}><p>A device of <b>{person()}</b>. Let them tell you the code in person or on a call.</p></Show>
+        <p>Look at {p.known ?? "the new device"} and type or paste the code that it shows. {p.ask.member ? "If you did not expect them now, reject the request." : "Never use a code that someone sent you. If you did not start this yourself, reject the request."}</p>
         <label class="field">Code on {p.known ?? "the new device"}
           <input class="input mono" autocomplete="off" spellcheck={false} value={code()} onInput={(e) => (setCode(e.currentTarget.value.toUpperCase()), setError(""))} aria-invalid={!!error()} placeholder="XXXXX XXXXX XXXXX XXXXX" />
         </label>

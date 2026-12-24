@@ -333,11 +333,10 @@ impl Daemon {
     pub fn sign_in(self: &Arc<Self>, service: &str) -> Result<Value, String> {
         let service = service.trim_end_matches('/').to_string();
         private_address(&service)?;
-        if let Ok(s) = self.settings() {
-            if s.service.trim_end_matches('/') != service {
+        if let Some(used) = self.used_service() {
+            if used.trim_end_matches('/') != service {
                 return Err(format!(
-                    "this computer uses {}; set that vault aside first",
-                    s.service
+                    "this computer uses {used}; set that vault aside first"
                 ));
             }
         }
@@ -528,6 +527,19 @@ impl Daemon {
     /// The service refused the account session that open stores use. True
     /// when there is another one now.
     pub(crate) fn renew_refused(&self) -> bool {
+        if let Some(p) = self.shares.parent() {
+            // The account session is that of the whole computer.
+            let used = self.token.lock().expect("token").clone();
+            let newer = || {
+                self.use_token();
+                *self.token.lock().expect("token") != used
+            };
+            let good = newer() || p.renew_refused() && newer();
+            if !good {
+                *self.refused.lock().expect("refused") = Some(used);
+            }
+            return good;
+        }
         let _one = self.renewing.lock().expect("renewing");
         let used = self.token.lock().expect("token").clone();
         // A script or an earlier refusal may have brought a new one.

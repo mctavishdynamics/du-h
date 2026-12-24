@@ -193,6 +193,18 @@ impl Session {
         label: &str,
         capabilities: u64,
     ) -> Result<Approval> {
+        let label = crate::sharing::one_line(label);
+        self.approve_labelled(request, typed_fingerprint, &label, capabilities)
+    }
+
+    /// As [`Session::approve_pairing`], with a label that may name a person.
+    pub(crate) fn approve_labelled(
+        &mut self,
+        request: &PairingRequest,
+        typed_fingerprint: &str,
+        label: &str,
+        capabilities: u64,
+    ) -> Result<Approval> {
         if request.vault_id != self.state.vault() {
             return Err(ArchiveError::invalid(
                 "the pairing request is for another vault",
@@ -278,7 +290,8 @@ impl Session {
         self.revoke(|g| g.grant_id == grant)
     }
 
-    fn revoke(&mut self, which: impl Fn(&Grant) -> bool) -> Result<usize> {
+    pub(crate) fn revoke(&mut self, which: impl Fn(&Grant) -> bool) -> Result<usize> {
+        self.only_people(&which)?;
         let mut attempt = 0;
         let mut count = 0;
         loop {

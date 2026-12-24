@@ -9,11 +9,13 @@ impl Drive {
     /// nothing else. `work` runs there too.
     pub(super) fn call<R: Send + 'static>(&self, request: Value, work: impl FnOnce(Reply) -> R + Send + 'static) -> oneshot::Receiver<R> {
         let paths = self.paths.clone();
+        let request = self.about(request);
         let (tx, rx) = oneshot::channel();
         // Without a thread the sender is dropped, which the caller sees.
         let _ = std::thread::Builder::new().name("daemon".into()).spawn(move || {
             let answer = ipc::ask(&paths, request).map_err(|r| match r.code.as_deref() {
                 Some("kitProtected") => kit::PROTECTED.into(),
+                Some("needsPassphrase") => shares::NEEDS_PASSPHRASE.into(),
                 _ => r.text,
             });
             let _ = tx.send(work(answer));
@@ -96,7 +98,7 @@ impl Drive {
                 let Ok((ticket, answer)) = this.update(cx, |t, _| {
                     let paths = t.paths.clone();
                     let ticket = t.requests.ticket(Some(Reading::Status));
-                    let jobs = json!({"op": "jobs", "since": t.jobs_seen});
+                    let jobs = t.about(json!({"op": "jobs", "since": t.jobs_seen}));
                     (ticket, t.call(json!({"op": "status"}), move |s| {
                         // One silence is enough to wait for.
                         let jobs = if s.is_ok() { ipc::call(&paths, jobs) } else { Err(String::new()) };
@@ -117,6 +119,7 @@ impl Drive {
                         return every;
                     }
                     this.absorb(status, jobs, window, cx);
+                    this.drop_lost_share(cx);
                     if matches!(this.phase, Phase::NoVault | Phase::Locked | Phase::Open) {
                         this.follow_old(cx);
                     }
@@ -194,6 +197,8 @@ impl Drive {
             Err(e) => self.phase = Phase::NoDaemon(e),
             Ok(s) => {
                 self.link.answered();
+                changed |= self.whole != s;
+                let s = self.status_here(s);
                 changed |= self.starting.is_some() || !self.start_failed.is_empty() || self.moving.is_some();
                 self.starting = None;
                 self.start_failed.clear();
@@ -348,6 +353,7 @@ impl Drive {
         self.trash.clear();
         self.trash_marked.clear();
         self.devices.clear();
+        self.people.clear();
         self.pairings.clear();
         self.coverage = Value::Null;
         self.access.clear();
@@ -392,6 +398,11 @@ impl Drive {
     }
 
     pub(super) fn lock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.shared.take().is_some() {
+            self.list.folder.clear();
+            self.place = None;
+        }
+        self.own_name.clear();
         self.forget(cx);
         self.phase = Phase::Locked;
         self.locking = true;
@@ -441,7 +452,7 @@ impl Drive {
     }
 
     /// Notes that the surface `view` was read, or why it was not.
-    fn was_read(&mut self, view: View, r: &Reply) {
+    pub(super) fn was_read(&mut self, view: View, r: &Reply) {
         if self.view == view {
             self.unread = r.as_ref().err().map(|e| ui::sentence(e));
         }
@@ -460,6 +471,11 @@ impl Drive {
                     this.devices = r.ok().and_then(|v| v["devices"].as_array().cloned()).unwrap_or_default();
                 });
                 self.load_pairings(cx);
+                self.load_people(cx);
+            }
+            View::People => {
+                self.load_people(cx);
+                self.load_limit(cx);
             }
             View::Storage => {
                 self.load_evidence(cx);
@@ -509,7 +525,7 @@ impl Drive {
     }
 
     /// A request to join changes no revision, so it is asked for by itself.
-    fn load_pairings(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn load_pairings(&mut self, cx: &mut Context<Self>) {
         self.look(Reading::Pairings, json!({"op": "pairings"}), cx, |this, r, _| {
             r.is_ok_and(|v| replaced(&mut this.pairings, v["pairings"].as_array().cloned().unwrap_or_default()))
         });
@@ -624,8 +640,8 @@ impl Drive {
         } else if self.fields.search.read(cx).text().trim().is_empty() {
             self.list.leave_search();
         }
-        self.unread = matches!(view, View::Trash | View::Devices | View::Storage).then(|| "Reading…".to_string());
-        if view == View::Settings {
+        self.unread = matches!(view, View::Trash | View::Devices | View::People | View::Storage).then(|| "Reading…".to_string());
+        if matches!(view, View::Settings | View::People) {
             let name = text(&self.vault, "name").to_string();
             self.fields.vault.update(cx, |f, cx| f.set(&name, None, cx));
         }

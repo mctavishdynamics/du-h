@@ -27,6 +27,12 @@ pub(super) enum Act {
     MakePreviews,
     /// The storage for the new files of a folder.
     Place,
+    NewShare,
+    JoinShare,
+    /// Makes a shared folder of a folder.
+    Share,
+    /// Into another vault.
+    ToVault,
 }
 
 pub(super) struct Menu {
@@ -167,7 +173,14 @@ impl Drive {
                     items.push((Act::Place, SharedString::from("Storage for new files")));
                 }
             }
+            if self.shared.is_none() && self.owner() && matches!(&picked[..], [e] if is_folder(e)) {
+                items.push((Act::Share, "Share this folder".into()));
+            }
             items.extend([(Act::Move, "Move to a folder".into()), (Act::Trash, "Move to trash".into())]);
+        }
+        if !picked.is_empty() && self.online && !self.vaults_to().is_empty() {
+            let last = items.len() - usize::from(matches!(items.last(), Some((Act::Trash, _))));
+            items.insert(last, (Act::ToVault, "Move or copy to another vault".into()));
         }
         self.open_menu(at, items, window, cx);
     }
@@ -231,6 +244,10 @@ impl Drive {
             Act::NewFolder => self.ask_name(Modal::NewFolder, cx),
             Act::Sort(by) => self.sort_by(by, cx),
             Act::Transfer => self.go(View::Transfers, cx),
+            Act::NewShare => self.ask_new_share(None, cx),
+            Act::JoinShare => self.ask_join_share(cx),
+            Act::ToVault => self.ask_share_move(cx),
+            Act::Share => if let Some(e) = one { self.ask_new_share(Some((text(&e, "id").into(), text(&e, "name").into())), cx) },
             Act::CopyPath => self.copy_paths(cx),
             Act::Place => if let Some(e) = one { self.show_routing(&e, cx) },
             Act::MakePreviews => if let Some(e) = one { self.make_previews(self.list.path_of(&e), cx) },

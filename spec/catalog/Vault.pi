@@ -1,5 +1,6 @@
 from ../keys/KeyRoles import KeyRoles
 from ../names/NodeNames import NodeNames
+from ../sharing/TeamSharing import TeamSharing
 
 export anchor Vault:
     description:
@@ -20,7 +21,9 @@ export anchor Vault:
     rules:
         - The vault identifier and trust anchor never change. A successor owner
             signing key extends the chain from the anchor.
-        - In v1 a vault has one owner. Its keys follow @{KeyRoles}.
+        - A vault has one owner. Its keys follow @{KeyRoles}. In the
+            team-sharing phase, a folder that the owner shares is a vault of its
+            own, as @{TeamSharing} describes.
         - The root node has no name of its own, and readers refuse to change it.
             The name of the vault is the name of a folder with the system flag
             inside the hidden system folder: the oldest one, when two devices

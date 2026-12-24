@@ -803,6 +803,102 @@ pub fn answer(op: &str, v: &Value) -> String {
                 ]
             },
         ),
+        "share-list" => {
+            let mut out = list(
+                &v["shared"],
+                "There is no shared folder on this computer.",
+                &["NAME", "ROLE", "STATE", "FOLDER"],
+                |f| {
+                    vec![
+                        cell(&f["name"]),
+                        if f["mine"] == true {
+                            "yours".into()
+                        } else {
+                            cell(&f["role"])
+                        },
+                        share_state(f),
+                        cell(&f["vault"]),
+                    ]
+                },
+            );
+            if let Some(p) = v["problem"].as_str() {
+                out += &format!("The shared folders are closed: {}.\n", clean(p));
+            }
+            out
+        }
+        "share-people" => list(
+            &v["people"],
+            "Nobody else has access to this folder.",
+            &["NAME", "ROLE", "STATE", "DEVICES", "PERSON"],
+            |p| {
+                let devices = p["devices"].as_array().into_iter().flatten();
+                let devices: Vec<String> = devices.map(|d| cell(&d["label"])).collect();
+                vec![
+                    cell(&p["name"]),
+                    cell(&p["role"]),
+                    if p["mustRemove"] == true {
+                        "left: remove the devices".into()
+                    } else {
+                        cell(&p["state"])
+                    },
+                    if devices.is_empty() {
+                        "-".into()
+                    } else {
+                        devices.join(", ")
+                    },
+                    cell(&p["member"]),
+                ]
+            },
+        ),
+        "share-offers" => list(
+            &v["offers"],
+            "Your account has no shared folder that is not on this computer.",
+            &["FOLDER", "ROLE"],
+            |o| vec![cell(&o["vault"]), cell(&o["role"])],
+        ),
+        "share-move-plan" => {
+            let n = |k: &str| v[k].as_u64().unwrap_or(0);
+            let mut out = format!(
+                "{}, {} and {} go to {}. {}\n",
+                count(n("files"), "file"),
+                count(n("folders"), "folder"),
+                bytes(&v["bytes"]),
+                match v["destination"].as_str() {
+                    Some(d) => clean(d),
+                    None => "your vault".into(),
+                },
+                cell(&v["note"])
+            );
+            for g in v["gains"].as_array().into_iter().flatten() {
+                out += &format!(
+                    "Gains access: {} ({})\n",
+                    cell(&g["name"]),
+                    cell(&g["role"])
+                );
+            }
+            out
+        }
+        "share-moves" => list(
+            &v["moves"],
+            "There is no move.",
+            &["MOVE", "STATE", "FILES", "WHAT", "NOTE"],
+            |m| {
+                vec![
+                    cell(&m["move"]),
+                    cell(&m["state"]),
+                    format!("{} of {}", m["filesDone"], m["files"]),
+                    cell(&m["title"]),
+                    match (m["reason"].as_str(), m["both"] == true) {
+                        (Some(r), true) => {
+                            format!("{}; some files are in both places", clean(r))
+                        }
+                        (Some(r), false) => clean(r),
+                        (None, true) => "some files are in both places".into(),
+                        _ => "-".into(),
+                    },
+                ]
+            },
+        ),
         "vaults" => list(
             &v["vaults"],
             "No vault is set aside.",
@@ -1268,6 +1364,74 @@ fn sentence(op: &str, v: &Value) -> Option<String> {
             }
             other => format!("The request is {}. This device did not join.", clean(other)),
         },
+        "share-create" => {
+            let mut t = format!(
+                "The shared folder {} is ready. Only you have access: invite people with \
+                 `drive share invite`.",
+                cell(&v["name"])
+            );
+            if v["move"].is_string() {
+                t += " Its files are on their way: see `drive share moves`.";
+            }
+            if let Some(e) = v["kitProblem"].as_str() {
+                t += &format!(
+                    "\nIts recovery key is not in your own vault yet, and nobody can be invited \
+                     until it is: {}",
+                    clean(e)
+                );
+            }
+            if let Some(e) = v["nameProblem"].as_str() {
+                t += &format!("\nIts name was not saved: {}", clean(e));
+            }
+            t
+        }
+        "share-invite" => format!(
+            "Give this code to the person, not through the service. It works once, until {}:\n{}\n\
+             They sign in at {} and run `drive share join CODE`. Then approve their device here.",
+            when(&v["expiresAt"]),
+            cell(&v["code"]),
+            cell(&v["service"])
+        ),
+        "share-join" => {
+            let mut t = format!(
+                "This device asks to join. Its code is {code}\n\
+                 Tell it to the owner of the folder, who types it before {}:\n  \
+                 drive --in FOLDER approve {} --code {} --label NAME",
+                when(&v["expiresAt"]),
+                cell(&v["request"]),
+                quoted(&cell(&v["fingerprint"])),
+                code = cell(&v["fingerprint"]),
+            );
+            if let Some(n) = v["notice"].as_str() {
+                t += &format!("\nNote: {}.", clean(n));
+            }
+            t
+        }
+        "share-joined" => format!(
+            "This device is in the shared folder {}. Use it with `drive --in FOLDER ...`.",
+            cell(&v["name"])
+        ),
+        "share-remove" => format!(
+            "The person is removed; {} lost access. Files that they downloaded stay with them.",
+            count(v["devices"].as_u64()?, "device")
+        ),
+        "share-leave" => "You left the folder. Its keys and jobs are gone from this computer.".into(),
+        "share-forget" => "The folder is off the list.".into(),
+        "share-told" => "Noted. You can put files into this folder now.".into(),
+        "share-recovery-key" => "The new recovery key is in use. Its kit is in your own vault, \
+                                 beside the earlier one."
+            .into(),
+        "share-move" => "The move is on its way: see `drive share moves`.".into(),
+        "move-change" => match v["state"].as_str() {
+            None => "The move is off the list.".into(),
+            Some("moving") => "The move goes on.".into(),
+            Some(_) => "The move is canceled. The source stays where it is, and copies that \
+                        were made stay at the destination."
+                .into(),
+        },
+        "approve" if v["person"] == true => {
+            "The device is approved, with the role of the invitation.".into()
+        }
         "approve" => format!(
             "The device is approved and may: {}.",
             cell(&v["capabilities"])
@@ -1568,6 +1732,64 @@ fn limits(l: &Value) -> String {
     )
 }
 
+/// The state of a shared folder in a few words.
+fn share_state(f: &Value) -> String {
+    match f["state"].as_str() {
+        Some("joining") => format!("waits for the owner, code {}", cell(&f["fingerprint"])),
+        Some("askAgain") => match f["problem"].as_str() {
+            Some(p) => clean(p),
+            None => "not joined; ask again with `drive share join`".into(),
+        },
+        Some("removed") => "you have no access any more".into(),
+        Some("broken") => format!("does not open: {}", cell(&f["problem"])),
+        _ if f["securityWarning"].is_string() => {
+            format!("WARNING: {}", cell(&f["securityWarning"]))
+        }
+        _ if f["locked"] == true => match f["problem"].as_str() {
+            Some(p) => format!("locked: {}", clean(p)),
+            None => "locked".into(),
+        },
+        _ if f["online"] != true => "the service is not reachable".into(),
+        _ if f["kitMissing"] == true => "ready; its recovery key is not in your vault yet".into(),
+        _ => "ready".into(),
+    }
+}
+
+/// The mount of a vault, and the synchronized folders that need the person.
+fn local_files(v: &Value, what: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut say = |line: String| out.push(line);
+    let m = &v["mount"];
+    if let Some(dir) = m["dir"].as_str().map(clean) {
+        say(match (&m["mounted"], m["problem"].as_str()) {
+            (Value::Bool(true), _) => format!("{what} is in the folder {dir}."),
+            (_, Some(why)) => format!("{what} is not in {dir}: {}.", clean(why)),
+            _ if v["locked"] == true => {
+                format!("{what} is in the folder {dir} after the unlock.")
+            }
+            _ => format!("{what} comes into the folder {dir} in a moment."),
+        });
+    }
+    if let Some(n) = m["staged"].as_u64().filter(|n| *n > 0) {
+        say(format!(
+            "Files saved in the mounted folder that are not uploaded yet: {n}."
+        ));
+    }
+    for s in v["syncs"].as_array().into_iter().flatten() {
+        let dir = cell(&s["dir"]);
+        match s["state"].as_str() {
+            Some("stopped") => say(format!(
+                "The folder {dir} is not synchronized: see `drive sync list`."
+            )),
+            Some("asks") => say(format!(
+                "The folder {dir} waits for an answer: see `drive sync list`."
+            )),
+            _ => {}
+        }
+    }
+    out
+}
+
 fn status(v: &Value) -> String {
     let mut out = String::new();
     let mut say = |line: String| {
@@ -1626,6 +1848,13 @@ fn status(v: &Value) -> String {
             }
         }
     }
+    for f in v["shared"].as_array().into_iter().flatten() {
+        say(format!(
+            "Shared folder {}: {}.",
+            cell(&f["name"]),
+            share_state(f)
+        ));
+    }
     if v["drill"]["last"]["passed"] == false {
         say("WARNING: the last recovery drill failed: see `drive drill`.".into());
     }
@@ -1654,32 +1883,12 @@ fn status(v: &Value) -> String {
     if v["jobs"]["blocked"].as_u64().is_some_and(|n| n > 0) {
         say("A blocked job waits for you: see `drive jobs`.".into());
     }
-    let m = &v["mount"];
-    if let Some(dir) = m["dir"].as_str().map(clean) {
-        say(match (&m["mounted"], m["problem"].as_str()) {
-            (Value::Bool(true), _) => format!("The vault is in the folder {dir}."),
-            (_, Some(why)) => format!("The vault is not in {dir}: {}.", clean(why)),
-            _ if v["locked"] == true => {
-                format!("After the unlock the vault is in the folder {dir}.")
-            }
-            _ => format!("The vault comes into the folder {dir} in a moment."),
-        });
+    for line in local_files(v, "The vault") {
+        say(line);
     }
-    if let Some(n) = m["staged"].as_u64().filter(|n| *n > 0) {
-        say(format!(
-            "Files saved in the mounted folder that the vault does not have yet: {n}."
-        ));
-    }
-    for s in v["syncs"].as_array().into_iter().flatten() {
-        let dir = cell(&s["dir"]);
-        match s["state"].as_str() {
-            Some("stopped") => say(format!(
-                "The folder {dir} is not synchronized: see `drive sync list`."
-            )),
-            Some("asks") => say(format!(
-                "The folder {dir} waits for an answer: see `drive sync list`."
-            )),
-            _ => {}
+    for f in v["shared"].as_array().into_iter().flatten() {
+        for line in local_files(f, &format!("The shared folder {}", cell(&f["name"]))) {
+            say(line);
         }
     }
     say(limits(&v["limits"]));

@@ -12,10 +12,10 @@ export anchor DeviceProtocol:
             needs:
                 Device public keys, platform, requested capabilities and the
                 version of the fingerprint, where none means 1, signed with the
-                new signing key. The vault is the one vault of the account
-                unless the request names it. The capabilities are a non-empty
-                set from the list of @{Grants}. The request names no scope,
-                because a grant of v1 is over the vault scope.
+                new signing key. The vault is the one vault of the account that
+                is not shared, unless the request names it. The capabilities are
+                a non-empty set from the list of @{Grants}. The request names no
+                scope, because a grant of v1 is over the vault scope.
             returns:
                 Request identifier, the version that the service relays, and the
                 expiry, as @{DevicePairing} limits, the vault and its bootstrap,
@@ -65,6 +65,31 @@ export anchor DeviceProtocol:
             returns:
                 The opaque envelopes for that device's current grants, each with
                 its grant identifier and access epoch.
+        inviteMember:
+            needs:
+                In the team-sharing phase, a shared vault, the role, the sealed
+                name, the member identifier and the digest of the secret of the
+                invitation, from an owner device.
+            returns: The time at which the invitation ends.
+        acceptInvitation:
+            needs:
+                The vault and the secret, from the account that joins. It is
+                consumed once.
+            errors:
+                notFound for a wrong, used, ended or withdrawn invitation,
+                without a word on which of them it is.
+        listMembers:
+            returns:
+                The members of the vault with role, state, sealed name and
+                devices, for a device with read.
+        removeMember:
+            needs:
+                An owner device, or the account of the member itself. It ends
+                the membership and the pending requests of that account.
+        listMemberships:
+            returns:
+                The vaults that the account of the session owns or is a member
+                of, with role and state.
         listDevices:
             returns:
                 One entry for each grant that the history of the vault records,

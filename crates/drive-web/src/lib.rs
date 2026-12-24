@@ -13,6 +13,7 @@
 mod connected;
 #[cfg(any(feature = "fixtures", not(target_arch = "wasm32")))]
 mod fixtures;
+mod sharing;
 
 use std::cell::RefCell;
 use std::sync::Arc;
@@ -139,11 +140,10 @@ fn route(
                     let agreed = req["agree"] == true;
                     drive_remote::profile::check(id, agreed, &kinds, false)?;
                 }
-                let created = create_vault(
-                    &c.remote(),
-                    opt_text(req, "label").unwrap_or("browser"),
-                    clock,
-                )?;
+                let mut remote = c.remote();
+                remote.new_shared = req["shared"].as_bool() == Some(true);
+                let created =
+                    create_vault(&remote, opt_text(req, "label").unwrap_or("browser"), clock)?;
                 let pending = created.pending;
                 let web = attach(created.state, Some(created.kit), c)?;
                 let vault = web.session.as_ref().map(|s| s.state.vault_id.clone());
@@ -236,18 +236,23 @@ fn route(
                 m.web = Some(web);
                 return Ok(json!({ "vaultId": vault }));
             }
-            _ => match connected::pairing_op(&mut m.pairing, c, op, req, clock)? {
-                Some(connected::PairingAnswer::Value(v)) => return Ok(v),
-                Some(connected::PairingAnswer::Paired(state)) => {
-                    let web = attach(*state, None, c)?;
-                    let vault = web.session.as_ref().map(|s| s.state.vault_id.clone());
-                    let head = web.session.as_ref().map(|s| s.head().0);
-                    m.web = Some(web);
-                    return Ok(json!({ "state": "paired", "vaultId": vault, "head": head,
-                                      "firstSight": drive_client::pairing::FIRST_SIGHT }));
+            _ => {
+                if let Some(v) = sharing::account_op(c, op, req)? {
+                    return Ok(v);
                 }
-                None => {}
-            },
+                match connected::pairing_op(&mut m.pairing, c, op, req, clock)? {
+                    Some(connected::PairingAnswer::Value(v)) => return Ok(v),
+                    Some(connected::PairingAnswer::Paired(state)) => {
+                        let web = attach(*state, None, c)?;
+                        let vault = web.session.as_ref().map(|s| s.state.vault_id.clone());
+                        let head = web.session.as_ref().map(|s| s.head().0);
+                        m.web = Some(web);
+                        return Ok(json!({ "state": "paired", "vaultId": vault, "head": head,
+                                      "firstSight": drive_client::pairing::FIRST_SIGHT }));
+                    }
+                    None => {}
+                }
+            }
         }
     }
     if let Some(Web {
@@ -256,6 +261,9 @@ fn route(
         ..
     }) = m.web.as_mut()
     {
+        if let Some(v) = sharing::vault_op(s, svc.remote(), op, req)? {
+            return Ok(v);
+        }
         if let Some(v) = connected::dispatch(svc, s, op, req, input, output)? {
             return Ok(v);
         }

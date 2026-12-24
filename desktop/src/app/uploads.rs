@@ -71,6 +71,10 @@ impl Drive {
     /// folders and queues what is free. A closed window stops nothing of it.
     /// What has a taken name comes back as a question.
     pub(super) fn upload(&mut self, chosen: Vec<PathBuf>, folder: String, cx: &mut Context<Self>) {
+        if self.untold(self.shared.as_deref()) {
+            self.dialogs.show(Modal::Told { vault: self.shared.clone().unwrap_or_default(), chosen, folder });
+            return cx.notify();
+        }
         let watch = drive_daemon::Id::random().hex();
         self.gathering.push(Gathering { watch: watch.clone(), found: None, stopping: false });
         self.follow(watch.clone(), cx);

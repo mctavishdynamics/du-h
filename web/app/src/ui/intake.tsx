@@ -7,7 +7,7 @@ import { createSignal, For, Show } from "solid-js";
 import type { Collision, Entry, Facts } from "../core/types";
 import { Dialog } from "./parts";
 import {
-  attempt, changed, core, enqueue, leaving, made as saved, onLock, say, setGathering, setLeaving, temporary, tooMuch, vault, fail, type Gathering, type Incoming, type Upload,
+  attempt, changed, core, enqueue, leaving, made as saved, mayAdd, onLock, say, setGathering, setLeaving, temporary, tooMuch, vault, fail, type Gathering, type Incoming, type Upload,
 } from "./store";
 import { plain, plural, size, time } from "./format";
 
@@ -163,6 +163,7 @@ const same = (f: File, known?: Facts) =>
   known?.size === f.size && known.mtimeMs !== undefined && Math.abs(known.mtimeMs - f.lastModified) < 1000;
 
 async function gather(into: string, read: (go: () => void) => Promise<Chosen>) {
+  if (!(await mayAdd())) return;
   const mine = era;
   let stopped = false;
   /** Ends here when the owner stopped it or the vault is locked. */

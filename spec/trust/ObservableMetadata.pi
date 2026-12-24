@@ -26,6 +26,11 @@ export anchor ObservableMetadata:
         grantMembership:
             Which device holds a grant on which opaque scope, its capabilities,
             its epoch and its expiry, for authorization.
+        sharing:
+            Which vaults are shared, which accounts are members with which role,
+            which devices belong to each, the digest and the lifetime of an
+            invitation, and the times of these, for the second line of the
+            access checks. The names of the people are sealed.
         keyEnvelopes:
             Opaque envelopes with the scope access keys for each grant, with the
             grant identifier and the access epoch, for delivery to its device.

@@ -19,11 +19,13 @@ use crate::config::{Config, Web};
 use crate::problem::{Problem, Result};
 use crate::SharedState;
 
-/// The policy of every page of the client.
+/// The policy of every page of the client. Each shared folder runs in a frame
+/// with keys and a worker of its own, so this origin may frame itself, and
+/// nobody else may.
 const POLICY: &str = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; \
     style-src 'self'; font-src 'self'; img-src 'self' blob:; media-src 'self' blob:; \
     connect-src 'self'; worker-src 'self'; manifest-src 'self'; base-uri 'none'; \
-    form-action 'none'; frame-ancestors 'none'";
+    form-action 'none'; frame-src 'self'; frame-ancestors 'self'";
 
 /// Adds the pages of the browser client below every other route.
 pub fn with_client(router: Router, config: &Config) -> std::result::Result<Router, String> {
@@ -320,10 +322,11 @@ async fn session(State(state): State<SharedState>, headers: HeaderMap) -> Result
         return Err(Problem::unauthorized("not signed in"));
     };
     let account = state.oidc.web_session(s).await?;
-    let vaults: i64 = sqlx::query_scalar("SELECT count(*) FROM vaults WHERE account = $1")
-        .bind(&account.key)
-        .fetch_one(&state.db)
-        .await?;
+    let vaults: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM vaults WHERE account = $1 AND NOT shared")
+            .bind(&account.key)
+            .fetch_one(&state.db)
+            .await?;
     let mut r = Json(json!({ "csrf": csrf_of(s), "vaults": vaults })).into_response();
     r.headers_mut()
         .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));

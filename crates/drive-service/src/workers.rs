@@ -110,7 +110,14 @@ pub async fn list(
     headers: HeaderMap,
 ) -> Result<Json<wire::Workers>> {
     let vault = parse_id(&vault)?;
-    let (index, _) = vault_auth(&state, vault, &headers, &method, &uri, &[], caps::READ).await?;
+    let (index, who) = vault_auth(&state, vault, &headers, &method, &uri, &[], caps::READ).await?;
+    // A worker is a computer of the owner. A person of a shared folder who
+    // gives it no orders learns nothing of it, not even that there is one.
+    if who.member.is_some_and(|m| m.caps & caps::MANAGE == 0) {
+        return Ok(Json(wire::Workers {
+            workers: Vec::new(),
+        }));
+    }
     let rows = sqlx::query(
         "SELECT device_id, kind, note, signature FROM worker_notes WHERE vault_id = $1 \
          ORDER BY device_id",

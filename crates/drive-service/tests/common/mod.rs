@@ -247,8 +247,8 @@ mod signin {
     use std::collections::HashMap;
     use std::sync::{Arc, Mutex};
 
-    use axum::extract::{Form, Query, State};
-    use axum::http::StatusCode;
+    use axum::extract::{Form, Path, Query, State};
+    use axum::http::{HeaderMap, StatusCode};
     use axum::response::{IntoResponse, Redirect, Response};
     use axum::routing::{get, post};
     use axum::{Json, Router};
@@ -274,6 +274,7 @@ mod signin {
         Router::new()
             .route("/.well-known/openid-configuration", get(discovery))
             .route("/authorize", get(authorize))
+            .route("/as/{who}", get(become_))
             .route("/token", post(token))
             .route("/revoke", post(revoke))
             .with_state(p)
@@ -289,7 +290,23 @@ mod signin {
         .into_response()
     }
 
-    async fn authorize(State(p): State<Arc<Provider>>, Query(q): Query<Params>) -> Response {
+    /// The browser signs in as this person from now on.
+    async fn become_(Path(who): Path<String>) -> Response {
+        let cookie = format!("who={who}; Path=/");
+        ([("set-cookie", cookie)], "signed in at the provider").into_response()
+    }
+
+    async fn authorize(
+        State(p): State<Arc<Provider>>,
+        headers: HeaderMap,
+        Query(mut q): Query<Params>,
+    ) -> Response {
+        let cookies = headers.get("cookie").and_then(|c| c.to_str().ok());
+        let who = cookies
+            .into_iter()
+            .flat_map(|c| c.split("; "))
+            .find_map(|c| c.strip_prefix("who="));
+        q.insert("who".into(), who.unwrap_or("owner").into());
         let known = match q["client_id"].as_str() {
             "drive-web" => q["redirect_uri"].ends_with("/auth/callback"),
             "drive-desktop" => {
@@ -321,6 +338,7 @@ mod signin {
     async fn token(State(p): State<Arc<Provider>>, Form(f): Form<Params>) -> Response {
         let client = f["client_id"].clone();
         let mut nonce = None;
+        let mut who = "owner".to_string();
         let mut turn = 0;
         if f["grant_type"] == "refresh_token" {
             // Each refresh token works once.
@@ -341,11 +359,14 @@ mod signin {
                         || f.get("client_secret").map(String::as_str) == Some("web secret"))
             });
             match good {
-                Some(q) => nonce = Some(q["nonce"].clone()),
+                Some(q) => {
+                    nonce = Some(q["nonce"].clone());
+                    who = q["who"].clone();
+                }
                 None => return refused(),
             }
         }
-        let id = super::issue(&p.issuer, &p.key, "owner", &client, 3600, nonce.as_deref());
+        let id = super::issue(&p.issuer, &p.key, &who, &client, 3600, nonce.as_deref());
         if client == "drive-web" {
             return Json(json!({"id_token": id, "access_token": "opaque"})).into_response();
         }

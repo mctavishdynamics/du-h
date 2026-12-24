@@ -139,6 +139,7 @@ on a change on one side goes to the other while this computer is unlocked.
 - `drive sync remove FOLDER` ends it and leaves both sides as they are.
 
 Synchronization is no backup: a change goes everywhere. Old versions stay in the vault.
+
 ## Watch the transfers in a terminal
 
 `drive watch` shows each change of the drive on this computer as it happens, until you press Ctrl+C.
@@ -235,6 +236,92 @@ A worker is a second computer that makes previews, video copies and the search i
 
 The worker follows an order when it sees it, which takes some seconds. Until then the page says that the order is
 not confirmed. If you no longer trust the computer, do not pause it: remove it.
+
+## Share a folder with somebody
+
+A shared folder is a vault of its own that belongs to you. It stands beside your files. The people
+in it can open that folder and nothing else of yours.
+
+1. Make the folder. The first time, the drive asks for the unlock passphrase of this computer:
+
+   ```sh
+   drive share create "Summer trip"
+   ```
+
+   With `--from /Trip` it takes what is in the folder `/Trip` of your vault. Each file is copied,
+   read back, and only then the old folder goes to the trash. Earlier versions stay there.
+
+2. Invite a person, by the name that you know them by:
+
+   ```sh
+   drive share invite "Summer trip" Anna --role contribute
+   ```
+
+   | Role | What the person can do in this folder |
+   | --- | --- |
+   | `read` | Open and download the files |
+   | `contribute` | Also add, change, rename, move and trash files |
+   | `manage` | Act for you: also invite and remove people, and delete for good |
+
+3. Give the code to the person yourself, in a message or on paper. It works once, for seven days.
+   Alone it opens nothing.
+
+4. The person signs in and types `drive share join CODE`. Their device shows a second code. Let
+   them read it to you, on the phone or in person, and approve the device. **Never take this code
+   from a message that could come from somebody else.**
+
+   ```sh
+   drive pairings --in "Summer trip"
+   drive approve REQUEST --code "XXXXX XXXXX XXXXX XXXXX" --label laptop --in "Summer trip"
+   ```
+
+Every device joins like this, also a second one of the same person and your own other devices.
+They find the folder with `drive share offers` and need no new invitation.
+
+All commands for files work in a shared folder with `--in`:
+
+```sh
+drive upload photo.jpg / --in "Summer trip"
+drive ls / --in "Summer trip"
+drive share move /Photos/2024 --to "Summer trip"
+drive share people "Summer trip"
+drive share remove "Summer trip" Anna
+```
+
+A shared folder can also be a folder of your computer, beside the one of your own vault:
+
+```sh
+drive mount ~/Trip --in "Summer trip"
+drive sync add ~/Pictures/Trip /Pictures --in "Summer trip"
+```
+
+Each belongs to the vault that you named, so later commands about it need the same `--in`. With the
+role `read` the mounted folder takes no changes, and there is no synchronization. When you are removed
+from the shared folder, both end; the files of a synchronized folder stay on your computer.
+
+In a browser and in the desktop app the same steps are buttons. The shared folders stand in the
+sidebar under your own files: **New shared folder**, **Join a shared folder**, and in each folder
+the page **People**. To move files between your vault and a shared folder, choose **Move to another
+vault** in the menu of the files. It names who gains access before anything moves. A browser that
+keeps nothing opens no shared folders.
+
+What you should know:
+
+- **What somebody downloaded stays with them.** To remove a person ends their access to
+  everything new and to the server. It cannot take back what is on their computer.
+- **You can recover everything in the folder,** also what others put into it. The drive tells
+  them before their first upload.
+- **The server sees** that the accounts share a folder, their roles, and the sizes and times of
+  the changes. It sees no names, neither of files nor of people.
+- What the folder holds counts for your storage.
+- A role does not change. Remove the person and invite them again with another role.
+- A person who leaves with `drive share leave` still has keys to old files. The list of the people
+  tells you to remove them, which ends that for everything new.
+
+**The recovery key** of each shared folder is a file in your own vault, in the folder **Recovery
+keys of shared folders**. So the one kit in your drawer still reaches everything: `docs/RESTORE.md`
+says how. Do not delete that folder, and do not share it. If somebody saw such a file, make a new
+key with `drive share new-recovery-key "Summer trip"`.
 
 ## Once a year: the recovery drill
 

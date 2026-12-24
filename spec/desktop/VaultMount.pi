@@ -1,5 +1,6 @@
 from ../keys/LockAndUnlock import LockAndUnlock
 from ../names/NodeNames import NodeNames
+from ../sharing/TeamSharing import TeamSharing
 from ../transfer/UploadContract import UploadContract
 
 export anchor VaultMount:
@@ -26,6 +27,15 @@ export anchor VaultMount:
         - The folder is mounted without device files and set-user-ID programs.
         - A mount that a crash left dead is removed at the next start of the
             daemon.
+    sharedFolders:
+        - Each vault of the computer can have a mount of its own, also a shared
+            folder of @{TeamSharing}. The mount belongs to the vault that it was
+            made for, whichever one a client shows, and ends with the access to
+            that vault.
+        - A person who may only read a shared folder gets a mount that the
+            system refuses every write to.
+        - Before the first mount that can write into a shared folder the person
+            reads that the recovery key of the owner covers it.
     reading:
         - A program gets only bytes that were checked against the authenticated
             version. A range that does not verify is a read error.

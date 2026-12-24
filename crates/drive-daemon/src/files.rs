@@ -12,9 +12,9 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use drive_archive::catalog::NodeKind;
-use drive_archive::model::{OpKind, Operation};
+use drive_archive::model::{caps, OpKind, Operation};
 use drive_archive::{ArchiveError, ErrorKind, Id};
-use drive_client::Session;
+use drive_client::{view, Session};
 use drive_files::mount::Desk;
 use drive_files::sealed::Sealed;
 use drive_files::sync::runner::{Answer, Runner};
@@ -35,6 +35,9 @@ const LOOK: Duration = Duration::from_secs(30);
 const ENDED: usize = 5000;
 /// The next try after a mount that failed by itself.
 const AGAIN: Duration = Duration::from_secs(60);
+
+const READS_ONLY: &str = "you may only read this shared folder, and a synchronization would also \
+     change it. Mount it to have its files in a folder of this computer";
 
 /// Which part of the local files made a job, inside its sealed metadata.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -125,6 +128,13 @@ fn syncs(paths: &Paths, vault: &str) -> Result<Vec<Conf>, String> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
         Err(e) => Err(format!("{}: {e}", path.display())),
     }
+}
+
+/// The vaults that have files here, whether they are open or not.
+fn vaults_with_files(paths: &Paths) -> Vec<String> {
+    let all = fs::read_dir(paths.files()).into_iter().flatten().flatten();
+    all.filter_map(|e| e.file_name().into_string().ok())
+        .collect()
 }
 
 /// One folder is in or around the other.
@@ -436,7 +446,7 @@ impl Daemon {
         if let Some(m) = wanted {
             let due = |o: &mut Open| o.problem.as_ref().is_none_or(|p| p.1 <= Instant::now());
             if self.files.with(vault, due) == Some(true) {
-                let done = desk.mount(&m.dir, &program(), &self.paths.runtime);
+                let done = desk.mount(&m.dir, &program(), &self.paths.runtime, !self.may_put());
                 let problem = done.err().map(|e| (e, Instant::now() + AGAIN));
                 self.files.with(vault, |o| o.problem = problem);
                 self.bell().ring();
@@ -474,6 +484,7 @@ impl Daemon {
     pub fn mount(self: &Arc<Self>, dir: &Path) -> Result<Value, String> {
         let vault = self.vault_id().ok_or(crate::held::NO_VAULT)?;
         self.last()?;
+        self.told(&vault)?;
         let desk = self.desk(&vault)?;
         if !dir.is_absolute() {
             return Err(format!("{} is no full path of a folder", dir.display()));
@@ -490,7 +501,7 @@ impl Daemon {
                 self.files.with(&vault, |o| o.looked = None);
                 self.look_around(&vault);
             }
-            desk.mount(&dir, &program(), &self.paths.runtime)?;
+            desk.mount(&dir, &program(), &self.paths.runtime, !self.may_put())?;
             let text = serde_json::to_vec(&Mounting { dir: dir.clone() });
             write_private(&setting(&self.paths, &vault), &text.expect("a setting"))?;
             Ok(dir)
@@ -528,20 +539,59 @@ impl Daemon {
 
     /// Whether a folder may be mounted or synchronized: it is not in or around
     /// the files of the daemon, the trash, or another such folder.
-    fn apart(&self, dir: &Path, vault: &str) -> Result<(), String> {
-        for own in [&self.paths.state, &self.paths.runtime] {
+    fn apart(self: &Arc<Self>, dir: &Path, vault: &str) -> Result<(), String> {
+        let root = self.shares.parent();
+        let root = root.as_ref().unwrap_or(self);
+        // The files of a shared folder lie below those of the own vault.
+        for own in [&root.paths.state, &root.paths.runtime] {
             if overlap(dir, &fs::canonicalize(own).unwrap_or(own.clone())) {
                 return Err("this folder holds the files of the drive itself".into());
             }
         }
-        let other = syncs(&self.paths, vault)?;
-        if let Some(c) = other.iter().find(|c| overlap(&c.root, dir)) {
-            let at = c.root.display();
-            return Err(format!(
-                "this folder is in or around {at}, which is synchronized"
-            ));
+        // Every vault of this computer counts, also one that is locked.
+        for d in self.family() {
+            for v in vaults_with_files(&d.paths) {
+                let other = syncs(&d.paths, &v)?;
+                if let Some(c) = other.iter().find(|c| overlap(&c.root, dir)) {
+                    let at = c.root.display();
+                    return Err(format!(
+                        "this folder is in or around {at}, which is synchronized"
+                    ));
+                }
+                let mount = mounting(&d.paths, &v).filter(|_| v != vault);
+                if let Some(m) = mount.filter(|m| overlap(&m.dir, dir)) {
+                    let at = m.dir.display();
+                    return Err(format!(
+                        "this folder is in or around {at}, where another vault is mounted"
+                    ));
+                }
+            }
         }
         Ok(())
+    }
+
+    /// The daemons of every vault of this computer, with this one.
+    fn family(self: &Arc<Self>) -> Vec<Arc<Daemon>> {
+        let root = self.shares.parent().unwrap_or_else(|| self.clone());
+        let mut all = root.shares.daemons();
+        all.push(root);
+        all
+    }
+
+    /// Whether this device may put files into the vault: a person who may
+    /// only read a shared folder may not.
+    fn may_put(&self) -> bool {
+        self.last()
+            .is_ok_and(|s| view::has_caps(&s, caps::CONTRIBUTE))
+    }
+
+    /// What goes into a shared folder can be read by its owner. A mount and a
+    /// synchronization upload by themselves, so the person knows it before.
+    fn told(&self, vault: &str) -> Result<(), String> {
+        match self.shares.parent() {
+            Some(root) if self.may_put() => root.check_told(vault),
+            _ => Ok(()),
+        }
     }
 
     fn start_syncs(self: &Arc<Self>, vault: &str) -> Result<(), String> {
@@ -553,10 +603,13 @@ impl Daemon {
             let mut files = self.files.0.lock().expect("files");
             let o = files.get_mut(vault).ok_or(crate::held::LOCKED)?;
             let dir = home(&self.paths, vault);
-            let bell = self.bell();
-            o.syncs.entry(c.id.clone()).or_insert_with(|| {
-                Runner::start(Arc::new(held), c, &dir, trash(), move || bell.ring())
-            });
+            // The state of the computer names those of a shared folder too.
+            let above = self.shares.parent().map(|d| d.bell());
+            let bells = [Some(self.bell()), above];
+            let ring = move || bells.iter().flatten().for_each(|b| b.ring());
+            o.syncs
+                .entry(c.id.clone())
+                .or_insert_with(|| Runner::start(Arc::new(held), c, &dir, trash(), ring));
         }
         Ok(())
     }
@@ -569,6 +622,11 @@ impl Daemon {
         ignore: Vec<String>,
     ) -> Result<Value, String> {
         let vault = self.vault_id().ok_or(crate::held::NO_VAULT)?;
+        self.last()?;
+        if !self.may_put() {
+            return Err(READS_ONLY.into());
+        }
+        self.told(&vault)?;
         self.open_files(&vault)?;
         let said = |e: io::Error| format!("{}: {e}", dir.display());
         if !dir.is_absolute() {
@@ -672,15 +730,35 @@ impl Daemon {
     }
 
     /// Finds a synchronization by its identifier or its local folder.
-    fn sync_named(&self, what: &str) -> Result<(String, Vec<Conf>, usize), String> {
+    fn sync_named(self: &Arc<Self>, what: &str) -> Result<(String, Vec<Conf>, usize), String> {
         let vault = self.vault_id().ok_or(crate::held::NO_VAULT)?;
         let all = syncs(&self.paths, &vault)?;
         let path = fs::canonicalize(what).unwrap_or_else(|_| what.into());
         let i = all
             .iter()
             .position(|c| c.id == what || c.root == path || c.root == Path::new(what))
-            .ok_or_else(|| format!("{what} is not synchronized"))?;
+            .ok_or_else(|| self.elsewhere(what, &path))?;
         Ok((vault, all, i))
+    }
+
+    /// Why a synchronization is not one of this vault. It stays with the vault
+    /// that it was made for, and only that one changes it.
+    fn elsewhere(self: &Arc<Self>, what: &str, path: &Path) -> String {
+        for d in self.family() {
+            let Some(vault) = d.vault_id().filter(|v| Some(v) != self.vault_id().as_ref()) else {
+                continue;
+            };
+            let all = syncs(&d.paths, &vault).unwrap_or_default();
+            if all.iter().any(|c| c.id == what || c.root == path) {
+                return match d.shares.parent() {
+                    Some(_) => format!(
+                        "{what} is synchronized with the shared folder {vault}, and not with this vault"
+                    ),
+                    None => format!("{what} is synchronized with your own vault, and not with this shared folder"),
+                };
+            }
+        }
+        format!("{what} is not synchronized")
     }
 
     /// Ends the runner of a synchronization, without the lock of the list.
@@ -703,7 +781,7 @@ impl Daemon {
     }
 
     /// Ends a synchronization. The files of both sides stay.
-    pub fn sync_remove(&self, what: &str) -> Result<Value, String> {
+    pub fn sync_remove(self: &Arc<Self>, what: &str) -> Result<Value, String> {
         let (vault, mut all, i) = self.sync_named(what)?;
         let gone = all.remove(i);
         self.keep_syncs(&vault, &all)?;
@@ -730,7 +808,7 @@ impl Daemon {
     /// Answers a question about deletions: the one with this identifier, or
     /// the present one.
     pub fn sync_answer(
-        &self,
+        self: &Arc<Self>,
         what: &str,
         answer: Answer,
         question: Option<&str>,
@@ -808,6 +886,8 @@ impl Daemon {
             "dir": known.map(|m| m.dir),
             "mounted": desk.is_some_and(|d| d.dir().is_some()),
             "staged": staged,
+            // Of a shared folder that this person may only read.
+            "readOnly": !self.is_locked() && !self.may_put(),
             "problem": problem.flatten(),
         })
     }

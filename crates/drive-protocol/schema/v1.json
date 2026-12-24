@@ -18,6 +18,22 @@
         ],
         "type": "object"
       },
+      "AcceptInvitation": {
+        "properties": {
+          "secret": {
+            "description": "The secret of the invitation, hex.",
+            "type": "string"
+          },
+          "vaultId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "vaultId",
+          "secret"
+        ],
+        "type": "object"
+      },
       "CancelUpload": {
         "properties": {
           "operationId": {
@@ -271,7 +287,7 @@
           },
           "vaultId": {
             "default": null,
-            "description": "The vault, or none for the one vault of the account.",
+            "description": "The vault, or none for the one vault of the account that is not shared.",
             "type": [
               "string",
               "null"
@@ -299,6 +315,10 @@
           },
           "operationId": {
             "type": "string"
+          },
+          "shared": {
+            "description": "Marks the vault as a shared folder, which can take people.",
+            "type": "boolean"
           }
         },
         "required": [
@@ -653,6 +673,52 @@
         ],
         "type": "object"
       },
+      "InviteMember": {
+        "properties": {
+          "label": {
+            "contentEncoding": "base64",
+            "description": "The name of the person, sealed for the catalog key of the vault.",
+            "type": "string"
+          },
+          "memberId": {
+            "description": "Chosen by the owner device, which seals it into the label too.",
+            "type": "string"
+          },
+          "role": {
+            "description": "read, contribute or manage.",
+            "type": "string"
+          },
+          "secretDigest": {
+            "description": "The digest of the secret of the invitation.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "memberId",
+          "role",
+          "label",
+          "secretDigest"
+        ],
+        "type": "object"
+      },
+      "Invited": {
+        "properties": {
+          "expiresAt": {
+            "description": "Seconds since the Unix epoch.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "memberId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "memberId",
+          "expiresAt"
+        ],
+        "type": "object"
+      },
       "JobInfo": {
         "properties": {
           "attempts": {
@@ -813,6 +879,112 @@
         ],
         "type": "object"
       },
+      "MemberInfo": {
+        "description": "A person of a shared vault as the service lists it. The signed grants\ndecide; this is a second line.",
+        "properties": {
+          "expiresAt": {
+            "default": null,
+            "description": "When an invitation ends.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "label": {
+            "contentEncoding": "base64",
+            "type": "string"
+          },
+          "me": {
+            "description": "The account of this request.",
+            "type": "boolean"
+          },
+          "memberId": {
+            "type": "string"
+          },
+          "role": {
+            "type": "string"
+          },
+          "state": {
+            "description": "invited, expired, active, left or removed.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "memberId",
+          "role",
+          "label",
+          "state",
+          "me"
+        ],
+        "type": "object"
+      },
+      "MemberRemoved": {
+        "properties": {
+          "state": {
+            "description": "left or removed.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "state"
+        ],
+        "type": "object"
+      },
+      "Members": {
+        "properties": {
+          "members": {
+            "items": {
+              "$ref": "#/components/schemas/MemberInfo"
+            },
+            "type": "array"
+          },
+          "shared": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "shared",
+          "members"
+        ],
+        "type": "object"
+      },
+      "Membership": {
+        "description": "A vault that an account owns or is a member of.",
+        "properties": {
+          "role": {
+            "description": "owner, read, contribute or manage.",
+            "type": "string"
+          },
+          "shared": {
+            "type": "boolean"
+          },
+          "vaultId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "vaultId",
+          "role",
+          "shared"
+        ],
+        "type": "object"
+      },
+      "Memberships": {
+        "properties": {
+          "vaults": {
+            "items": {
+              "$ref": "#/components/schemas/Membership"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "vaults"
+        ],
+        "type": "object"
+      },
       "PairingCreated": {
         "properties": {
           "bootstrap": {
@@ -899,6 +1071,13 @@
           "grantId": {
             "default": null,
             "description": "For the new device after approval.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "member": {
+            "description": "In a shared vault, the member whose account asks. None for a device of\nthe owner.",
             "type": [
               "string",
               "null"
@@ -2167,6 +2346,44 @@
         "summary": "What a client needs before it signs in"
       }
     },
+    "/v1/invitations/accept": {
+      "post": {
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AcceptInvitation"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Membership"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "A refusal with its code."
+          }
+        },
+        "summary": "Accept an invitation into a shared vault"
+      }
+    },
     "/v1/jobs/{job}/fail": {
       "post": {
         "parameters": [
@@ -2396,6 +2613,34 @@
           }
         },
         "summary": "Hand in the result of a job"
+      }
+    },
+    "/v1/memberships": {
+      "get": {
+        "parameters": [],
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Memberships"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "A refusal with its code."
+          }
+        },
+        "summary": "The vaults of the account"
       }
     },
     "/v1/pairings": {
@@ -3651,6 +3896,182 @@
           }
         },
         "summary": "Recovery key envelopes"
+      }
+    },
+    "/v1/vaults/{vault}/leave": {
+      "post": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "vault",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {}
+          },
+          "required": false
+        },
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MemberRemoved"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "A refusal with its code."
+          }
+        },
+        "summary": "Leave a shared vault"
+      }
+    },
+    "/v1/vaults/{vault}/members": {
+      "get": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "vault",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Members"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "A refusal with its code."
+          }
+        },
+        "summary": "The people of a shared vault"
+      },
+      "post": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "vault",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/InviteMember"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Invited"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "A refusal with its code."
+          }
+        },
+        "summary": "Invite a person into a shared vault"
+      }
+    },
+    "/v1/vaults/{vault}/members/{member}/remove": {
+      "post": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "vault",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "member",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {}
+          },
+          "required": false
+        },
+        "responses": {
+          "2XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MemberRemoved"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "A refusal with its code."
+          }
+        },
+        "summary": "End a membership"
       }
     },
     "/v1/vaults/{vault}/objects/{object}": {

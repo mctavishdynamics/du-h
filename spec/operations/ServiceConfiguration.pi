@@ -63,7 +63,8 @@ export anchor ServiceConfiguration:
                 staging period of @{RetentionDefaults}; the lifetime of a
                 pairing request of @{DevicePairing}; and the idle and absolute
                 lifetimes of a web session of @{AccessControl}.
-            - The other settings are the bytes that one vault may store, how far
+            - The other settings are the bytes that one vault may store, together
+                with the shared vaults of its owner, how far
                 the time of a device signature may be from the arrival of its
                 request, the pending pairing requests that one vault may hold,
                 the lifetime of a job lease of @{ProcessingJobs}, the share of a

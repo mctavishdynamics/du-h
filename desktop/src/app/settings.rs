@@ -65,7 +65,11 @@ impl Drive {
             cx.write_to_clipboard(gpui::ClipboardItem::new_string(what.clone()));
             this.say("Copied.", cx);
         }));
-        if self.owner() {
+        // The kit, the name and the people of a shared folder are under People.
+        let shared = self.shared.is_some();
+        if shared {
+            body.push(div().text_color(t.text_2).child("This is about this computer. The shared folder itself is under People.").into_any_element());
+        } else if self.owner() {
             body.extend(self.recovery_section(t, cx));
             body.push(div().text_color(t.text_2).child(independent).into_any_element());
             body.extend(self.drill_section(t, cx));
@@ -78,7 +82,7 @@ impl Drive {
             body.push(div().text_color(t.text_2).child("The owner device keeps the recovery kit and the name of this vault.").into_any_element());
             body.push(div().text_color(t.text_2).child(independent).into_any_element());
         }
-        if self.owner() {
+        if self.owner() && !shared {
             body.push(section("Vault").into_any_element());
             body.push(row().items_end()
                 .child(div().w(em(320.)).child(self.field(t, "Name of the vault", &self.fields.vault)))
@@ -129,16 +133,18 @@ impl Drive {
         ]);
         body.extend(self.mount_section(t, cx));
         body.extend(self.sync_section(t, cx));
-        body.push(section("When something went wrong").into_any_element());
-        body.push(line(t).child(two(t, "Restore from a kit".into(), "Another vault, from its kit and its storage: into a folder, or into this vault while it is empty.".into()))
-            .child(button(t, "old", "Open", Kind::Plain, true, cx.listener(|this, _, w, cx| this.open_old(w, cx)))).into_any_element());
-        if self.owner() {
-            body.push(line(t).child(two(t, "Another device warns about the history".into(), "A device that saw more of the history than the service has now cannot go on by itself. Decide here which end the vault keeps.".into()))
-                .child(button(t, "lost-end", "Decide", Kind::Plain, self.online, cx.listener(|this, _, _, cx| {
-                    this.fields.end.update(cx, |f, cx| f.clear(cx));
-                    this.dialogs.show(Modal::LostEnd);
-                    cx.notify();
-                }))).into_any_element());
+        if !shared {
+            body.push(section("When something went wrong").into_any_element());
+            body.push(line(t).child(two(t, "Restore from a kit".into(), "Another vault, from its kit and its storage: into a folder, or into this vault while it is empty.".into()))
+                .child(button(t, "old", "Open", Kind::Plain, true, cx.listener(|this, _, w, cx| this.open_old(w, cx)))).into_any_element());
+            if self.owner() {
+                body.push(line(t).child(two(t, "Another device warns about the history".into(), "A device that saw more of the history than the service has now cannot go on by itself. Decide here which end the vault keeps.".into()))
+                    .child(button(t, "lost-end", "Decide", Kind::Plain, self.online, cx.listener(|this, _, _, cx| {
+                        this.fields.end.update(cx, |f, cx| f.clear(cx));
+                        this.dialogs.show(Modal::LostEnd);
+                        cx.notify();
+                    }))).into_any_element());
+            }
         }
         body.extend([
             section("Account").into_any_element(),
@@ -152,7 +158,7 @@ impl Drive {
         body.push(section("Search").into_any_element());
         body.push(self.index_line(t, cx));
         let kept = self.kept(t, cx);
-        if !kept.is_empty() {
+        if !shared && !kept.is_empty() {
             body.push(section("Set aside on this computer").into_any_element());
             body.extend(kept);
         }

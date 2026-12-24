@@ -231,6 +231,9 @@ docker compose run --rm --no-deps duh-service adopt-vault VAULT --account SUBJEC
 docker compose up -d
 ```
 
+Add `--shared` for a vault that is a shared folder. The list of its people was in the lost
+database: remove each person there and invite them again.
+
 ## Alerts
 
 The service can tell you when a storage target does not answer, stays behind, or holds

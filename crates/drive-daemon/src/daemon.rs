@@ -26,7 +26,7 @@ use crate::batch::Collision;
 use crate::files::Source;
 use crate::held::{unauthorized, Era};
 use crate::journal::{Fingerprint, Forget, Job, Journal, Meta, NewDownload, TERMINAL};
-use crate::keystore::{Opener, Unlocked};
+use crate::keystore::{Opener, Under, Unlocked};
 use crate::paths::{write_private, Paths};
 use crate::place::put_in_place;
 use crate::schedule::{JobMeter, Limits, Line, MAX_JOBS, MAX_WORKERS, SLOWEST};
@@ -257,6 +257,11 @@ pub struct Daemon {
     pub(crate) drill: Mutex<crate::drill::Running>,
     /// The vault is being set aside: no request changes anything now.
     pub(crate) leaving: AtomicBool,
+    /// The shared folders of this computer. Each has a daemon of its own
+    /// below this one.
+    pub(crate) shares: crate::shared::Shares,
+    /// This shared folder left the computer: its threads end.
+    pub(crate) ended: AtomicBool,
 }
 
 /// A pairing request of this device. Its keys live only in memory until
@@ -267,7 +272,7 @@ struct PendingPairing {
     vault: Id,
     anchor: [u8; 32],
     settings: Settings,
-    passphrase: SecretString,
+    under: Under,
     label: String,
     /// The fingerprint that the owner types on another device.
     code: String,
@@ -276,6 +281,17 @@ struct PendingPairing {
 
 impl Daemon {
     pub fn open(paths: Paths) -> Result<Arc<Self>, String> {
+        let d = Self::open_below(paths, None)?;
+        d.open_shares();
+        Ok(d)
+    }
+
+    /// The daemon of one vault. That of a shared folder has a `parent`,
+    /// which has the account session and the line of all transfers.
+    pub(crate) fn open_below(
+        paths: Paths,
+        parent: Option<&Arc<Self>>,
+    ) -> Result<Arc<Self>, String> {
         paths.prepare()?;
         // Before anything is touched: another daemon may be at work here.
         let alone = paths.lock()?;
@@ -300,7 +316,10 @@ impl Daemon {
             Ok(b) => serde_json::from_slice(&b).map_err(|e| format!("limits: {e}"))?,
             Err(_) => Limits::default(),
         };
-        let line = Line::new(limits);
+        let line = match parent {
+            Some(p) => p.line.clone(),
+            None => Line::new(limits),
+        };
         Ok(Arc::new(Self {
             _alone: alone,
             fence_at: Mutex::new((0, Instant::now())),
@@ -343,6 +362,8 @@ impl Daemon {
             keyring: Mutex::default(),
             files: Default::default(),
             leaving: AtomicBool::new(false),
+            shares: crate::shared::Shares::below(parent),
+            ended: AtomicBool::new(false),
             beside: Mutex::default(),
             batches: Mutex::new(batches),
             gathering: Mutex::default(),
@@ -479,6 +500,9 @@ impl Daemon {
         if let Some(t) = file.ok().and_then(|f| fs::read_to_string(f).ok()) {
             *self.token.lock().expect("token") = t.trim().to_string();
         }
+        for d in self.shares.daemons() {
+            d.use_token();
+        }
     }
 
     pub(crate) fn line(&self) -> Arc<Line> {
@@ -550,6 +574,7 @@ impl Daemon {
             token_file: token_file.into(),
             vault: String::new(),
         };
+        self.same_passphrase(&passphrase)?;
         let remote = Self::remote(&settings, None)?;
         // A choice that does not hold is refused while nothing is made.
         if let Some(p) = &profile {
@@ -565,7 +590,11 @@ impl Daemon {
         let protected = kit_passphrase.is_some();
         let pending = created.pending;
         let vault = created.state.vault_id.clone();
-        let mut unlocked = Unlocked::create(&self.paths.keystore(), created.state, passphrase)?;
+        let mut unlocked = Unlocked::create(
+            &self.paths.keystore(),
+            created.state,
+            Under::Passphrase(passphrase.clone()),
+        )?;
         unlocked.contents.kit = Some(crate::keystore::UntestedKit {
             text: created.kit.render(None, None),
             protected,
@@ -581,6 +610,7 @@ impl Daemon {
         )?;
         let _ = fs::remove_file(self.paths.held());
         self.admit(&self.era(), unlocked)?;
+        self.open_ring(Some(passphrase));
         // The vault is there and this device keeps the kit, so a file that
         // could not be written is no loss.
         kit.write(&created.kit, kit_passphrase).map_err(|e| {
@@ -607,16 +637,25 @@ impl Daemon {
     }
 
     pub fn unlock(&self, passphrase: SecretString) -> Result<Value, String> {
+        if !self.paths.keystore().exists() && self.has_ring() {
+            return self.unlock_ring(Opener::Passphrase(passphrase));
+        }
         self.unlock_with(self.era(), Opener::Passphrase(passphrase))
     }
 
-    fn unlock_with(&self, era: Era, with: Opener) -> Result<Value, String> {
+    pub(crate) fn unlock_with(&self, era: Era, with: Opener) -> Result<Value, String> {
+        let typed = match &with {
+            Opener::Passphrase(p) => Some(p.clone()),
+            Opener::Key(_) => None,
+        };
         let unlocked = Unlocked::open(&self.paths.keystore(), with)?;
         self.admit(&era, unlocked)?;
         // A lock since then has a mark of its own.
         if self.era().is(&era) {
             let _ = fs::remove_file(self.paths.held());
         }
+        // The shared folders open also when this vault does not.
+        self.open_ring(typed);
         {
             let mut j = self.journal.lock().expect("journal");
             for id in j.in_states(&["locked"])? {
@@ -719,18 +758,25 @@ impl Daemon {
         if new.expose_secret().is_empty() {
             return Err("the new passphrase is empty".into());
         }
+        if !self.paths.keystore().exists() && self.has_ring() {
+            self.ring_passphrase(Some(old), new)?;
+            return Ok(json!({ "changed": true, "keyringProblem": null }));
+        }
         // Deriving the keys is slow; it happens beside the lock command.
         let sealed = self.read_keys(|k| Ok(k.sealed_key()))?;
         sealed.check(old)?;
-        let next = crate::keystore::NewKey::under(new);
+        let next = crate::keystore::NewKey::under(new.clone());
         self.change_keys(|k, _| {
             k.replace_key(next);
             Ok(())
         })?;
+        // After this vault: its keys open the shared folders in any case.
+        if self.has_ring() {
+            self.ring_passphrase(None, new)?;
+        }
         // The keyring holds the former key, which opens nothing any more.
         let problem = self
-            .paths
-            .keyring()
+            .keyring_file()
             .exists()
             .then(|| self.set_keyring(true).err())
             .flatten();
@@ -750,22 +796,30 @@ impl Daemon {
             );
         }
         let era = self.era();
+        if !self.paths.keystore().exists() && self.has_ring() {
+            return self.unlock_ring(crate::keyring::opener(&self.keyring_file(), true)?);
+        }
         self.unlock_with(era, crate::keyring::opener(&self.paths.keyring(), true)?)
     }
 
     /// Lets the keyring of the session unlock this computer, or stops that.
     /// The passphrase always works.
     pub fn set_keyring(&self, on: bool) -> Result<Value, String> {
+        let file = self.keyring_file();
         if on {
-            let key = self.read_keys(|k| Ok(k.key().clone_identity()))?;
-            crate::keyring::keep(&self.paths.keyring(), &key)?;
+            let key = if self.paths.keystore().exists() || !self.has_ring() {
+                self.read_keys(|k| Ok(k.key().clone_identity()))?
+            } else {
+                self.ring_key()?
+            };
+            crate::keyring::keep(&file, &key)?;
             // The way back is proven before anybody relies on it.
-            if let Err(e) = crate::keyring::opener(&self.paths.keyring(), false) {
-                let _ = crate::keyring::forget(&self.paths.keyring());
+            if let Err(e) = crate::keyring::opener(&file, false) {
+                let _ = crate::keyring::forget(&file);
                 return Err(e);
             }
         } else {
-            crate::keyring::forget(&self.paths.keyring())?;
+            crate::keyring::forget(&file)?;
         }
         Ok(json!({ "keyring": on }))
     }
@@ -774,18 +828,25 @@ impl Daemon {
     /// never causes a prompt, and never undoes the lock command.
     pub fn follow_keyring(&self) {
         loop {
-            if self.keys.lock().expect("keys").is_some() || self.paths.held().exists() {
+            if self.is_open() || self.paths.held().exists() {
                 crate::hooks::done("keyring");
                 return;
             }
-            if self.paths.keyring().exists() {
+            let file = self.keyring_file();
+            if file.exists() {
                 let era = self.era();
-                if let Ok(p) = crate::keyring::opener(&self.paths.keyring(), false) {
+                if let Ok(p) = crate::keyring::opener(&file, false) {
                     if self.paths.held().exists() {
                         crate::hooks::done("keyring");
                         return;
                     }
-                    if let Err(e) = self.unlock_with(era, p) {
+                    let ring = !self.paths.keystore().exists() && self.has_ring();
+                    let opened = if ring {
+                        self.unlock_ring(p)
+                    } else {
+                        self.unlock_with(era, p)
+                    };
+                    if let Err(e) = opened {
                         eprintln!("the keyring did not unlock the drive: {e}");
                     }
                     return;
@@ -807,7 +868,7 @@ impl Daemon {
                 d.keyring.lock().expect("keyring").1 = Some(seen);
             });
         }
-        json!({ "on": self.paths.keyring().exists(), "state": k.1.map(|s| s.word()) })
+        json!({ "on": self.keyring_file().exists(), "state": k.1.map(|s| s.word()) })
     }
 
     /// The coverage of each storage target, as the service states it now.
@@ -1299,6 +1360,24 @@ impl Daemon {
         capabilities: u64,
         keyring: bool,
     ) -> Result<Value, String> {
+        self.same_passphrase(&passphrase)?;
+        self.use_keyring.store(false, Ordering::Relaxed);
+        let under = Under::Passphrase(passphrase);
+        let r = self.ask_to_join(service, token_file, label, under, capabilities, None)?;
+        self.use_keyring.store(keyring, Ordering::Relaxed);
+        Ok(r)
+    }
+
+    /// As [`Self::pair`], for the vault of the account or for a shared one.
+    pub(crate) fn ask_to_join(
+        &self,
+        service: &str,
+        token_file: &Path,
+        label: &str,
+        under: Under,
+        capabilities: u64,
+        vault: Option<Id>,
+    ) -> Result<Value, String> {
         use drive_client::pairing::{fingerprint, PairingKeys};
         if self.paths.keystore().exists() {
             return Err("this device already holds a vault".into());
@@ -1316,7 +1395,7 @@ impl Daemon {
         let remote = Self::remote(&settings, Some((keys.device_id, *keys.signing.seed())))?;
         let created = remote
             .create_pairing(&drive_protocol::CreatePairing {
-                vault_id: None,
+                vault_id: vault.map(|v| v.hex()),
                 device_id: keys.device_id.hex(),
                 signing_key: hex::encode(keys.signing.public()),
                 unwrap_recipient: keys.unwrap_recipient(),
@@ -1328,7 +1407,11 @@ impl Daemon {
         let (bootstrap, _) = drive_archive::model::Bootstrap::open(&created.bootstrap)
             .map_err(|e| format!("the bootstrap from the service: {}", e.message))?;
         let request = Id::parse_hex(&created.request_id).map_err(|e| e.message)?;
+        let asked = vault;
         let vault = Id::parse_hex(&created.vault_id).map_err(|e| e.message)?;
+        if asked.is_some_and(|a| a != vault) {
+            return Err("the service answered for another vault".into());
+        }
         let code = fingerprint(
             &bootstrap.trust_anchor,
             request,
@@ -1342,12 +1425,11 @@ impl Daemon {
             vault,
             anchor: bootstrap.trust_anchor,
             settings,
-            passphrase,
+            under,
             label: label.into(),
             code: code.clone(),
             expires_at: created.expires_at,
         });
-        self.use_keyring.store(keyring, Ordering::Relaxed);
         Ok(json!({
             "request": request.hex(),
             "fingerprint": code,
@@ -1408,7 +1490,11 @@ impl Daemon {
         )
         .map_err(|e| e.message)?;
         self.forget_removal()?;
-        let unlocked = Unlocked::create(&self.paths.keystore(), state, p.passphrase.clone())?;
+        let unlocked = Unlocked::create(&self.paths.keystore(), state, p.under.clone())?;
+        let typed = match &p.under {
+            Under::Passphrase(p) => Some(p.clone()),
+            Under::Key(_) => None,
+        };
         write_private(
             &self.paths.settings(),
             &serde_json::to_vec(&Settings {
@@ -1421,6 +1507,7 @@ impl Daemon {
         drop(pending);
         let _ = fs::remove_file(self.paths.held());
         self.admit(&self.era(), unlocked)?;
+        self.open_ring(typed);
         let problem = self
             .use_keyring
             .swap(false, Ordering::Relaxed)
@@ -1489,6 +1576,13 @@ impl Daemon {
         self.owner_session(|s, remote| {
             let caps = (capabilities != 0).then_some(capabilities);
             let info = remote.get_pairing(request).map_err(|e| e.message)?;
+            if info.member.is_some() {
+                // The role comes from the invitation, never from here.
+                let grant = drive_remote::sharing::approve_member(s, remote, request, code, label)
+                    .map_err(|e| e.message)?;
+                return Ok(json!({ "state": "approved", "device": info.device_id,
+                                  "grant": grant.hex(), "person": true }));
+            }
             let given = caps.unwrap_or(info.capabilities & drive_client::pairing::PAIRABLE);
             let grant = drive_remote::approve_pairing(s, remote, request, code, label, caps)
                 .map_err(|e| e.message)?;
@@ -1524,7 +1618,9 @@ impl Daemon {
             Ok(json!({ "devices": list.iter().map(|d| {
                 let label = s.open_with_catalog(&d.label, 4096)
                     .ok()
-                    .map(|l| String::from_utf8_lossy(&l).into_owned());
+                    .map(|l| {
+                        drive_client::sharing::Label::parse(&String::from_utf8_lossy(&l)).shown()
+                    });
                 json!({ "device": d.device_id, "label": label, "state": d.state,
                         "capabilities": drive_archive::model::caps::names(d.capabilities),
                         "lastSeen": d.last_seen, "thisDevice": d.device_id == s.state.device_id,
@@ -1649,6 +1745,10 @@ impl Daemon {
     /// root, another process then reads each root with the kit alone.
     pub fn test_kit(&self, path: &Path, passphrase: Option<SecretString>) -> Result<Value, String> {
         let (kit, _) = read_kit(path, passphrase)?;
+        self.prove_kit(kit)
+    }
+
+    pub(crate) fn prove_kit(&self, kit: Kit) -> Result<Value, String> {
         let text = zeroize::Zeroizing::new(kit.render(None, None));
         let probe = self.owner_session(|s, _| {
             s.check_kit(&kit).map_err(|e| e.message)?;
@@ -1668,7 +1768,7 @@ impl Daemon {
     }
 
     /// Finishes a test of a kit that opened the vault through the service.
-    fn kit_against_roots(&self, kit: &str, probe: &[u8]) -> Result<Value, String> {
+    pub(crate) fn kit_against_roots(&self, kit: &str, probe: &[u8]) -> Result<Value, String> {
         let alone = self.read_roots(kit, probe)?;
         let done = self.owner_session(|s, _| {
             s.state.kit_opened(alone);
@@ -2262,6 +2362,12 @@ impl Daemon {
             "sessionRefused": self.refused.lock().expect("refused").is_some(),
             "kept": crate::kept::list(&self.paths),
             "keyring": self.keyring_status(),
+            "shared": self.shares_status(),
+            "moves": self.moves_status(),
+            // The shared folders open together; they can be here without a
+            // vault of the person.
+            "sharedProblem": self.shares_problem(),
+            "sharedLocked": self.has_ring() && !self.ring_open(),
             "screenLock": self.screen_status(),
             // The state of an import from an old vault, if there was one.
             "import": self.import_state(),
@@ -2308,10 +2414,14 @@ impl Daemon {
                 give_back_memory();
                 trimmed = Instant::now();
             }
+            if self.ended.load(Ordering::SeqCst) {
+                return;
+            }
             // A long transfer outlives an account session. After a night of
             // sleep a new one comes before the first request.
             self.renew_in_time();
             self.try_new_token();
+            self.shares_due();
             let busy = self.schedule();
             self.announce();
             self.batches_due();
@@ -4121,7 +4231,7 @@ pub(crate) fn read_kit(
 
 /// The place of a kit file, taken before the kit exists. Nothing that is
 /// there is overwritten, and a place that is not used is given back.
-struct KitPlace {
+pub(crate) struct KitPlace {
     path: PathBuf,
     file: Option<fs::File>,
 }

@@ -75,6 +75,9 @@ pub struct CreateVault {
     #[serde(with = "b64")]
     #[cfg_attr(test, schemars(with = "schema::Base64"))]
     pub first_revision: Vec<u8>,
+    /// Marks the vault as a shared folder, which can take people.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub shared: bool,
 }
 
 /// Where one storage target is. It never holds a credential.
@@ -331,7 +334,7 @@ pub struct ProblemBody {
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct CreatePairing {
-    /// The vault, or none for the one vault of the account.
+    /// The vault, or none for the one vault of the account that is not shared.
     #[serde(default)]
     pub vault_id: Option<String>,
     pub device_id: String,
@@ -392,6 +395,10 @@ pub struct PairingInfo {
     /// Base64 of the envelope, for the new device after approval.
     #[serde(default)]
     pub envelope: Option<String>,
+    /// In a shared vault, the member whose account asks. None for a device of
+    /// the owner.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub member: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -420,6 +427,101 @@ pub struct DecidePairing {
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct PairingDecided {
+    pub state: String,
+}
+
+// -- Members of a shared vault ----------------------------------------------------
+
+/// The quota that a member of a shared vault is told: the storage of the
+/// owner is not for the eyes of others. The largest number that a browser
+/// reads exactly.
+pub const UNTOLD_QUOTA: u64 = (1 << 53) - 1;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct InviteMember {
+    /// Chosen by the owner device, which seals it into the label too.
+    pub member_id: String,
+    /// read, contribute or manage.
+    pub role: String,
+    /// The name of the person, sealed for the catalog key of the vault.
+    #[serde(with = "b64")]
+    #[cfg_attr(test, schemars(with = "schema::Base64"))]
+    pub label: Vec<u8>,
+    /// The digest of the secret of the invitation.
+    pub secret_digest: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct Invited {
+    pub member_id: String,
+    /// Seconds since the Unix epoch.
+    pub expires_at: u64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct AcceptInvitation {
+    pub vault_id: String,
+    /// The secret of the invitation, hex.
+    pub secret: String,
+}
+
+/// A vault that an account owns or is a member of.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct Membership {
+    pub vault_id: String,
+    /// owner, read, contribute or manage.
+    pub role: String,
+    pub shared: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct Memberships {
+    pub vaults: Vec<Membership>,
+}
+
+/// A person of a shared vault as the service lists it. The signed grants
+/// decide; this is a second line.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct MemberInfo {
+    pub member_id: String,
+    pub role: String,
+    #[serde(with = "b64")]
+    #[cfg_attr(test, schemars(with = "schema::Base64"))]
+    pub label: Vec<u8>,
+    /// invited, expired, active, left or removed.
+    pub state: String,
+    /// When an invitation ends.
+    #[serde(default)]
+    pub expires_at: Option<u64>,
+    /// The account of this request.
+    pub me: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct Members {
+    pub shared: bool,
+    pub members: Vec<MemberInfo>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct MemberRemoved {
+    /// left or removed.
     pub state: String,
 }
 

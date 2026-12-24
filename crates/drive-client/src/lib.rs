@@ -6,6 +6,7 @@
 //! refuses a head that does not extend the head that it verified last.
 
 pub mod access;
+pub mod between;
 pub mod cache;
 pub mod conflict;
 pub mod content;
@@ -19,6 +20,7 @@ pub mod resolve;
 pub mod rotation;
 pub mod search;
 pub mod session;
+pub mod sharing;
 pub mod stage;
 pub mod state;
 pub mod store;

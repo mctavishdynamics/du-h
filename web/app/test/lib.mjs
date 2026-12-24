@@ -89,7 +89,14 @@ const uncovered = (p) => p.waitForFunction(() => !document.querySelector(".dialo
 export const go = async (p, name) => {
   await uncovered(p);
   const h = await p.waitForSelector(`::-p-xpath(//nav[@aria-label="Vault"]//button[starts-with(@aria-label, ${JSON.stringify(name)}) or normalize-space()=${JSON.stringify(name)}])`, { visible: true });
+  // A folder that goes leaves the tree above a moment later, and the button
+  // moves up under the click. A person then clicks again.
+  const top = () => h.evaluate((e) => (e.isConnected ? e.getBoundingClientRect().y : null));
+  const before = await top();
   await h.click();
+  await sleep(50);
+  const missed = (await top()) !== before && !(await h.evaluate((e) => e.getAttribute("aria-current") === "page"));
+  if (missed) await h.click().catch(() => {});
 };
 export const see = (p, text) => p.waitForFunction((t) => document.body.innerText.includes(t), {}, text);
 export const gone = (p, text) => p.waitForFunction((t) => !document.body.innerText.includes(t), {}, text);
@@ -281,7 +288,7 @@ export async function steps(name, prefs, run) {
     console.error(e.message);
     console.error(e.stack.split("\n").filter((l) => !/node_modules|chrome:/.test(l)).join("\n"));
     console.error(`console: ${[...new Set(problems)].join("\n")}`);
-    console.error(`-- page:\n${await one.p.evaluate(() => document.body.innerText.slice(0, 1500)).catch(() => "")}`);
+    for (const f of one.p.frames()) console.error(`-- page ${f.url()}:\n${await f.evaluate(() => document.body.innerText.slice(0, 1500)).catch(() => "")}`);
     await one.p.screenshot({ path: join(shots ?? work, `failed-${name}.png`) }).catch(() => {});
     process.exitCode = 1;
   } finally {

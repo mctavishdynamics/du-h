@@ -21,6 +21,8 @@ pub enum Reading {
     Access,
     Trash,
     Devices,
+    /// Who has access to a shared folder.
+    People,
     Pairings,
     Plans,
     Recovery,

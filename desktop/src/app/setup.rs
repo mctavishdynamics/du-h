@@ -652,7 +652,7 @@ impl Drive {
                             cx.notify();
                         })).px(em(0.))).into_any_element(),
                         self.old_line(t, cx),
-                    ], self.kept(t, cx)].into_iter().flatten().collect())
+                    ], self.shares_line(t, cx), self.kept(t, cx)].into_iter().flatten().collect())
                 }
                 Setup::Waiting { code } => self.card(t, "Join your vault", vec![
                     line("On a device that owns the vault, open Devices and enter this code there."),

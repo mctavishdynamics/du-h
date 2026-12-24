@@ -1,6 +1,7 @@
 from ../publication/HistoryVerification import HistoryVerification
 from ../keys/LockAndUnlock import LockAndUnlock
 from ../names/NodeNames import NodeNames
+from ../sharing/TeamSharing import TeamSharing
 from ../transfer/SourceConsistency import SourceConsistency
 from ../transfer/UploadContract import UploadContract
 from ./VaultMount import VaultMount
@@ -75,6 +76,17 @@ export anchor FolderSync:
             move to the trash of the desktop, or to a folder `.drive-removed` in
             the synced folder when the trash is on another file system. Nothing
             is unlinked.
+    sharedFolders:
+        - A synchronization belongs to the vault that it was made for: the own
+            one or a shared folder of @{TeamSharing}. A request that names
+            another vault is refused and says where it belongs. The access to a
+            vault ends its synchronizations, and the local files stay.
+        - A person who may only read a shared folder is refused one, with the
+            reason, and is shown the mount instead.
+        - Before the first one that uploads into a shared folder the person
+            reads that the recovery key of the owner covers it.
+        - No two folders of this computer that are synchronized or mounted lie
+            in or around each other, also when they belong to different vaults.
     rollback:
         - Every comparison needs a history that continues the one that it saw
             last, as @{HistoryVerification} verifies it. With an older or another

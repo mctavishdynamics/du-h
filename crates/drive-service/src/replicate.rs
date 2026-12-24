@@ -857,8 +857,14 @@ pub async fn get_coverage(
     headers: HeaderMap,
 ) -> Result<Json<wire::Coverage>> {
     let vault = parse_id(&vault)?;
-    crate::catalog::reader(&state, vault, &method, &uri, &headers, &[], caps::READ).await?;
-    Ok(Json(coverage_of(&state, vault).await?))
+    let member =
+        crate::members::by_member(&state, vault, &method, &uri, &headers, caps::READ).await?;
+    let c = coverage_of(&state, vault).await?;
+    Ok(Json(if member {
+        crate::members::only_this_vault(c)
+    } else {
+        c
+    }))
 }
 
 pub async fn confirm_coverage(
@@ -926,5 +932,10 @@ pub async fn confirm_coverage(
     .bind(req.sampled as i64)
     .execute(&state.db)
     .await?;
-    Ok((StatusCode::OK, Json(coverage_of(&state, vault).await?)))
+    let c = coverage_of(&state, vault).await?;
+    let c = match who.member {
+        Some(_) => crate::members::only_this_vault(c),
+        None => c,
+    };
+    Ok((StatusCode::OK, Json(c)))
 }

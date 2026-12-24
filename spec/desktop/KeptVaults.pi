@@ -19,7 +19,9 @@ export anchor KeptVaults:
             transfers go on after the unlock from where @{TransferStates} left
             them.
     rules:
-        - A computer has one vault open at a time.
+        - A computer has one main vault open at a time. In the team-sharing
+            phase, the shared vaults that joined it are open beside it, and are
+            set aside and brought back with it.
         - The move is recorded before the first file moves, so that a crash in
             the middle continues it at the next start and never mixes two
             vaults.

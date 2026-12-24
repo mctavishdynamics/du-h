@@ -1,6 +1,7 @@
 from ../conventions/Conventions import Phases
 from ../interface/OwnerConsole import OwnerConsole
 from ../keys/Revocation import Revocation
+from ../sharing/TeamSharing import TeamSharing
 from ./CapabilityMatrix import CapabilityMatrix
 
 export anchor AccessControl:
@@ -102,6 +103,9 @@ export anchor AccessControl:
             object as @{CapabilityMatrix} allows; anything else is denied.
         - A vault belongs to the account that created it, so a request for a
             vault of another account answers not found.
+        - In the team-sharing phase, the members of a shared vault of
+            @{TeamSharing} are the one exception. An invitation of the owner
+            allows an account there and nowhere else.
         - A request that acts for a device names the device. The service
             verifies its signature with the signing keys of the grants that the
             device holds over the vault scope at the latest accepted revision
