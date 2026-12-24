@@ -1227,7 +1227,7 @@ impl Session {
             image,
             // The key of the image, which can be older than the present one.
             key_envelope: Some(Envelope::wrap(
-                &key,
+                key,
                 RecipientKind::Recovery,
                 self.state.recovery_epoch,
                 &crypto::Recipient::parse(&self.state.recovery_recipient)?,
