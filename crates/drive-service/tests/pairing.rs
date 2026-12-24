@@ -652,6 +652,16 @@ fn only_an_owner_device_starts_an_epoch_or_goes_on_from_an_earlier_revision() {
     let (_, mut b) = join(&w, &mut owner, vault, given, None);
     let e = commit_raw(&b, vec![], |r| r.access_epoch += 1).unwrap_err();
     assert!(e.message.contains("grantDenied"), "{e}");
+    // Nor does any device write another time than the present one.
+    let long = 31 * 86400;
+    for change in [
+        |r: &mut drive_archive::model::Revision, d: u64| r.created_at -= d,
+        |r: &mut drive_archive::model::Revision, d: u64| r.created_at += d,
+    ] {
+        w.sql("UPDATE reservations SET state = 'released'");
+        let e = commit_raw(&b, vec![], |r| change(r, long)).unwrap_err();
+        assert!(e.message.contains("check the clock"), "{e}");
+    }
     std::thread::sleep(std::time::Duration::from_secs(1));
     let before = b.head();
     w.sql("UPDATE reservations SET state = 'released'");

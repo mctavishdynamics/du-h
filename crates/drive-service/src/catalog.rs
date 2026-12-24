@@ -764,6 +764,13 @@ pub async fn commit(
             "the revision does not bind this vault, reservation, operation, device and predecessor",
         ));
     }
+    // Other rules count from this time, such as the days in the trash.
+    let skew = state.limits.signature_skew_seconds;
+    if crate::now().abs_diff(rev.created_at) > skew {
+        return Err(binding_mismatch(
+            "the time of the revision is not the present one; check the clock of this device",
+        ));
+    }
     if rev.manifest_digests.len() > MAX_LISTED {
         return Err(Problem::bad_request("too many manifests in one revision"));
     }
