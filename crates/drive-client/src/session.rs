@@ -17,7 +17,7 @@ use drive_archive::source::Source;
 use drive_archive::{crypto, names, ArchiveError, Digest, ErrorKind, Id, FORMAT_VERSION};
 
 use crate::epochs::{self, DeviceKeys, GrantEnvelope};
-use crate::state::{DeviceState, EpochKeys, Keys, RecoveryStatus};
+use crate::state::{DeviceState, EpochKeys, Keys, RecoveryStatus, SeenHead};
 use crate::store::{Reservation, Store};
 use crate::{resolve, Clock, Result, PROBE_NAME, SYSTEM_FOLDER_NAME};
 
@@ -186,6 +186,7 @@ pub fn create_vault(store: &dyn Store, device_label: &str, clock: Clock) -> Resu
         grants: None,
         recovery_change: None,
         continuations: Vec::new(),
+        seen_heads: Vec::new(),
         last_head_number: 1,
         last_head_digest: revision_digest.hex(),
         last_verified_at: created_at,
@@ -489,6 +490,12 @@ impl Session {
         }
         if let Some(head) = self.history.head() {
             self.state.grants = Some(resolve::known_grants(&head.state));
+            let mark = SeenHead {
+                number: head.number,
+                digest: head.digest.hex(),
+                at: (self.clock)(),
+            };
+            self.state.see(mark);
             self.state.last_head_number = head.number;
             self.state.last_head_digest = head.digest.hex();
             self.state.last_verified_at = (self.clock)();

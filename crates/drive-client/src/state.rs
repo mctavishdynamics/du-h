@@ -66,6 +66,41 @@ pub struct RecoveryChange {
     pub tested: bool,
 }
 
+/// A verified head and the time at which this device saw it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SeenHead {
+    pub number: u64,
+    pub digest: String,
+    pub at: u64,
+}
+
+const DAY: u64 = 86400;
+
+impl DeviceState {
+    /// Keeps a head. A day after the newest one was kept, it becomes the
+    /// head of an earlier day.
+    pub(crate) fn see(&mut self, head: SeenHead) {
+        let seen = &mut self.seen_heads;
+        match seen.last() {
+            // The clock was wrong then or is now: the day starts again.
+            Some(last) if head.at < last.at => {
+                seen.pop();
+            }
+            Some(last) if head.at - last.at < DAY => return,
+            _ => {}
+        }
+        seen.push(head);
+        let extra = seen.len().saturating_sub(2);
+        seen.drain(..extra);
+    }
+
+    /// The newest head that this device saw at least a day before `now`.
+    pub fn seen_a_day_ago(&self, now: u64) -> Option<&SeenHead> {
+        let mut seen = self.seen_heads.iter().rev();
+        seen.find(|h| now.saturating_sub(h.at) >= DAY)
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub struct DeviceState {
     pub vault_id: String,
@@ -111,6 +146,10 @@ pub struct DeviceState {
     /// digest of their revision.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub continuations: Vec<String>,
+    /// Heads that this device verified, at least a day apart: the last one of
+    /// an earlier day and the one that follows it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub seen_heads: Vec<SeenHead>,
     pub last_head_number: u64,
     pub last_head_digest: String,
     pub last_verified_at: u64,

@@ -14,6 +14,13 @@ export anchor Trash:
             merged. The undo of a deletion keeps both without a question.
         - Trash expires after the trash days of @{RetentionDefaults}. Expiry and
             purge both go through a signed deletion plan.
+        - The days count from the latest creation time in the chain up to and
+            including the revision that moved the item to trash. The service
+            refuses a revision whose creation time differs from its own clock
+            by more than the skew that a signed request may have.
+        - The daily cleanup by itself never purges an item that this device has
+            not seen in the trash at least a day before. The device keeps the
+            verified head of an earlier day for this.
         - A purge needs explicit confirmation that says it removes the version
             history, that independent backups keep their copies until their own
             retention ends, and that copies already held by others cannot be

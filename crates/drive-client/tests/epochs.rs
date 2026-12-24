@@ -123,6 +123,7 @@ fn a_state_of_an_older_client_opens_as_one_epoch() {
         "earlier_epochs",
         "recovery_change",
         "continuations",
+        "seen_heads",
         "grants",
     ] {
         map.remove(new);

@@ -196,13 +196,13 @@ impl Views {
                 json!({ "id": n.id.hex(), "name": n.name_text(), "versions": out })
             }
             "trashList" => {
-                let times = times(s);
+                let times = trash_times(s);
                 let now = (s.clock)();
                 let mut out: Vec<Value> = Vec::new();
                 let (sizes, all) = trashed_sizes(s);
                 for n in s.catalog.nodes.values().filter(|n| !n.purged) {
                     let Some(t) = &n.trashed else { continue };
-                    let at = times.get(&t.revision).map_or(0, |x| x.0);
+                    let at = times.get(&t.revision).copied().unwrap_or(0);
                     out.push(json!({
                     "id": n.id.hex(), "name": n.name_text(),
                     "kind": if n.kind == NodeKind::Folder { "folder" } else { "file" },
@@ -749,6 +749,23 @@ pub fn times(s: &Session) -> HashMap<u64, (u64, Id)> {
                 .revisions
                 .get(&n.digest)
                 .map(|r| (n.number, (r.revision.created_at, r.revision.signer_device)))
+        })
+        .collect()
+}
+
+/// The time from which the days in the trash count, for what a revision
+/// moved there: the latest one of the chain up to it. A device that signs an
+/// earlier time than the revisions before it gains nothing.
+pub fn trash_times(s: &Session) -> HashMap<u64, u64> {
+    let mut latest = 0;
+    s.history
+        .chain
+        .iter()
+        .map(|&i| &s.history.nodes[i])
+        .filter_map(|n| {
+            let r = s.archive.revisions.get(&n.digest)?;
+            latest = latest.max(r.revision.created_at);
+            Some((n.number, latest))
         })
         .collect()
 }

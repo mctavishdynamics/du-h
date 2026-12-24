@@ -400,6 +400,7 @@ pub fn complete_pairing(
         grants: Some(resolve::known_grants(&head.state)),
         recovery_change: None,
         continuations: Vec::new(),
+        seen_heads: Vec::new(),
         last_head_number: head.number,
         last_head_digest: head.digest.hex(),
         last_verified_at: clock(),
