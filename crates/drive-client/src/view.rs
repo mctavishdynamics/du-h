@@ -935,6 +935,11 @@ pub fn trash_times(s: &Session) -> HashMap<u64, u64> {
         .collect()
 }
 
+/// The name that the owner gave to the vault.
+pub fn name_of_vault(s: &Session) -> Option<String> {
+    vault_name(s).map(Node::name_text)
+}
+
 /// The folder in the hidden system folder whose name is that of the vault.
 fn vault_name(s: &Session) -> Option<&Node> {
     s.catalog

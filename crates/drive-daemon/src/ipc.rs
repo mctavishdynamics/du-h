@@ -158,6 +158,24 @@ fn handle(daemon: &Arc<Daemon>, req: &Value, token: &str) -> Value {
     }
     let result = (|| -> Result<Value, String> {
         let op = text(req, "op")?;
+        if let Some(r) = share_op(daemon, op, req) {
+            return r;
+        }
+        // A request about a shared folder goes to the daemon of that vault.
+        let chosen;
+        let daemon = match req["vault"].as_str() {
+            Some(v) if daemon.vault_id().as_deref() != Some(v) => {
+                if OF_THE_COMPUTER.contains(&op) {
+                    return Err(format!("{op} is not about one shared folder"));
+                }
+                if matches!(op, "upload" | "upload-tree" | "import") {
+                    daemon.check_told(v)?;
+                }
+                chosen = daemon.shares.get(v)?.daemon.clone();
+                &chosen
+            }
+            _ => daemon,
+        };
         match op {
             "status" => daemon.status(),
             "change-passphrase" => daemon.change_passphrase(
@@ -179,7 +197,7 @@ fn handle(daemon: &Arc<Daemon>, req: &Value, token: &str) -> Value {
             "unlock" => daemon.unlock(SecretString::from(text(req, "passphrase")?.to_string())),
             "unlock-keyring" => daemon.unlock_with_keyring(),
             "keyring" => daemon.set_keyring(req["on"] == true),
-            "lock" => daemon.lock(),
+            "lock" => daemon.lock_all(),
             "coverage" => daemon.coverage(),
             "sign-in" => daemon.sign_in(text(req, "service")?),
             "sign-out" => daemon.sign_out(),
@@ -374,6 +392,68 @@ fn handle(daemon: &Arc<Daemon>, req: &Value, token: &str) -> Value {
     }
 }
 
+/// What concerns the whole computer, or only the own vault.
+const OF_THE_COMPUTER: &[&str] = &[
+    "ask-owner",
+    "change-passphrase",
+    "create-vault",
+    "export-kit",
+    "import-recovered",
+    "keyring",
+    "limits",
+    "lock",
+    "pair",
+    "pair-cancel",
+    "pair-status",
+    "recovery-key-begin",
+    "recovery-key-cancel",
+    "recovery-key-finish",
+    "refresh-kit",
+    "restore-recovered",
+    "service-info",
+    "sign-in",
+    "sign-out",
+    "switch-vault",
+    "test-kit",
+    "unlock",
+    "unlock-keyring",
+    "vaults",
+];
+
+/// Whether a request is about one vault, so that a client that shows a shared
+/// folder names it. The restore and the import of an old vault belong to the
+/// own one.
+pub fn about_one_vault(op: &str) -> bool {
+    let other = ["share-", "restore", "import"];
+    !OF_THE_COMPUTER.contains(&op)
+        && !matches!(op, "status" | "move-change")
+        && !other.iter().any(|o| op.starts_with(o))
+}
+
+/// The operations on the shared folders themselves; none for the others.
+fn share_op(daemon: &Arc<Daemon>, op: &str, req: &Value) -> Option<Result<Value, String>> {
+    let vault = || text(req, "vault");
+    let r = match op {
+        "share-create" => text(req, "name")
+            .and_then(|name| daemon.share_create(req, name, secret(req, "passphrase"))),
+        "share-join" => daemon.share_join(req, secret(req, "passphrase")),
+        "share-offers" => daemon.share_offers(req),
+        "share-invite" => {
+            (|| daemon.share_invite(vault()?, text(req, "name")?, text(req, "role")?))()
+        }
+        "share-people" => vault().and_then(|v| daemon.share_people(v)),
+        "share-remove" => (|| daemon.share_remove(vault()?, text(req, "member")?))(),
+        "share-leave" => vault().and_then(|v| daemon.share_leave(v)),
+        "share-forget" => vault().and_then(|v| daemon.share_forget(v)),
+        "share-told" => vault().and_then(|v| daemon.share_told(v)),
+        "share-recovery-key" => vault().and_then(|v| daemon.share_recovery_key(v)),
+        "share-move" => daemon.share_move(req),
+        "move-change" => (|| daemon.change_move(text(req, "move")?, text(req, "change")?))(),
+        _ => return None,
+    };
+    Some(r)
+}
+
 /// A name for the refusals that a client answers with a question.
 fn code_of(error: &str) -> Option<&'static str> {
     match error {
@@ -382,6 +462,9 @@ fn code_of(error: &str) -> Option<&'static str> {
         crate::held::AWAY => Some("offline"),
         crate::held::REMOVED => Some("removed"),
         crate::batch::STOPPED => Some("stopped"),
+        crate::shared::NEEDS_PASSPHRASE => Some("needsPassphrase"),
+        crate::shared::TELL => Some("tellRecovery"),
+        e if e.starts_with(crate::moves::AUDIENCE) => Some("audience"),
         e if e.starts_with("folder gone: ") => Some("folderGone"),
         e if e.starts_with("a sibling named ") => Some("collision"),
         e if e.starts_with(crate::batch::COLLISION) => Some("collision"),
@@ -392,8 +475,8 @@ fn code_of(error: &str) -> Option<&'static str> {
 /// Why the daemon did not do something.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Refusal {
-    /// `kitProtected`, `locked`, `offline`, `removed`, `stopped`, `folderGone`
-    /// or `collision`, for those that have a name. `silent` is the word of the client itself: the daemon
+    /// `kitProtected`, `locked`, `offline`, `removed`, `stopped`, `folderGone`,
+    /// `needsPassphrase`, `tellRecovery`, `audience` or `collision`, for those that have a name. `silent` is the word of the client itself: the daemon
     /// runs and did not answer in time.
     pub code: Option<String>,
     pub text: String,
@@ -427,6 +510,8 @@ fn patience(req: &Value) -> Option<Duration> {
         "recovery-key",
         "search",
         "service-info",
+        "share-offers",
+        "share-people",
         "vaults",
         "versions",
     ];
@@ -476,8 +561,23 @@ pub fn call(paths: &Paths, request: Value) -> Result<Value, String> {
     ask(paths, request).map_err(|r| r.text)
 }
 
+/// The shared folder that every request of this program is about.
+static ABOUT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// Makes the requests of this program that name no vault be about a shared
+/// folder.
+pub fn speak_of(vault: String) {
+    let _ = ABOUT.set(vault);
+}
+
 /// As [`call`], with the code of a refusal.
 pub fn ask(paths: &Paths, mut request: Value) -> Result<Value, Refusal> {
+    if let (Some(v), None) = (ABOUT.get(), request.get("vault")) {
+        // The state of the computer lists the shared folders.
+        if request["op"] != "status" {
+            request["vault"] = json!(v);
+        }
+    }
     let token = std::fs::read_to_string(paths.token()).map_err(|_| NOT_RUNNING.to_string())?;
     request["v"] = json!(IPC_VERSION);
     request["token"] = json!(token.trim());

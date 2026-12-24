@@ -52,7 +52,7 @@ fn a_folder_moves_as_it_is_and_the_source_goes_last() {
     folder(&mut b, rb, "Trip");
 
     // What lies in a chosen folder is not taken twice.
-    let mut m = between::plan(&a, &[top, two], &b, rb, false).unwrap();
+    let mut m = between::plan(&a, &[top, two], &b, rb, false, false).unwrap();
     assert_eq!(m.counts().0, 2);
     assert_eq!(m.items.len(), 4);
     assert!(m.trash(&a).unwrap().is_none(), "nothing is copied yet");
@@ -74,13 +74,31 @@ fn a_folder_moves_as_it_is_and_the_source_goes_last() {
 }
 
 #[test]
+fn a_folder_becomes_the_shared_one() {
+    let (_, mut a, _) = vault();
+    let (_, mut b, _) = vault();
+    let (ra, rb) = (a.state.root(), b.state.root());
+    let top = folder(&mut a, ra, "Trip");
+    file(&mut a, top, "one.txt", b"one");
+    file(&mut b, rb, "ONE.txt", b"another");
+    let mut m = between::plan(&a, &[top], &b, rb, false, true).unwrap();
+    while let Some(n) = m.next() {
+        turn(&mut m, n, &a, &mut b);
+    }
+    assert_eq!(read(&b, "/one (2).txt"), b"one");
+    assert!(b.catalog.lookup("/Trip").is_none());
+    let ops = m.trash(&a).unwrap().unwrap();
+    assert_eq!((ops.len(), ops[0].node_id), (1, top));
+}
+
+#[test]
 fn a_stop_after_any_step_makes_no_second_copy() {
     let (_, mut a, _) = vault();
     let (_, mut b, _) = vault();
     let (ra, rb) = (a.state.root(), b.state.root());
     let top = folder(&mut a, ra, "Trip");
     file(&mut a, top, "one.txt", b"one");
-    let mut m = between::plan(&a, &[top], &b, rb, false).unwrap();
+    let mut m = between::plan(&a, &[top], &b, rb, false, false).unwrap();
     while let Some(n) = m.next() {
         // The copy is written and the note of it is lost.
         let before = kept(&m);
@@ -103,7 +121,7 @@ fn what_changes_at_the_source_is_copied_before_it_goes() {
     let (ra, rb) = (a.state.root(), b.state.root());
     let top = folder(&mut a, ra, "Trip");
     let one = file(&mut a, top, "one.txt", b"one");
-    let mut m = between::plan(&a, &[top], &b, rb, false).unwrap();
+    let mut m = between::plan(&a, &[top], &b, rb, false, false).unwrap();
     while let Some(n) = m.next() {
         turn(&mut m, n, &a, &mut b);
     }
@@ -131,7 +149,7 @@ fn a_move_stops_when_a_copy_was_removed_or_damaged() {
     let (sb, mut b, _) = vault();
     let (ra, rb) = (a.state.root(), b.state.root());
     let one = file(&mut a, ra, "one.txt", b"one");
-    let mut m = between::plan(&a, &[one], &b, rb, true).unwrap();
+    let mut m = between::plan(&a, &[one], &b, rb, true, false).unwrap();
     turn(&mut m, 0, &a, &mut b);
     // Only a copy: the source stays.
     assert!(m.trash(&a).unwrap().unwrap().is_empty());
@@ -153,6 +171,6 @@ fn a_move_stops_when_a_copy_was_removed_or_damaged() {
     let staged = between::stage(&a, &b, &m.items[0]).unwrap();
     let e = between::add(&b, &m.items[0], Some(&staged)).unwrap_err();
     assert!(e.message.contains("someone removed"), "{e}");
-    assert!(between::plan(&a, &[Id::random()], &b, rb, false).is_err());
-    assert!(between::plan(&a, &[one], &b, copy, false).is_err());
+    assert!(between::plan(&a, &[Id::random()], &b, rb, false, false).is_err());
+    assert!(between::plan(&a, &[one], &b, copy, false, false).is_err());
 }

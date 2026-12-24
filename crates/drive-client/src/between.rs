@@ -122,14 +122,16 @@ fn live(s: &Session, id: Id) -> Option<&Node> {
     (!n.purged && !n.is_system() && !s.catalog.in_trash(id)).then_some(n)
 }
 
-/// Plans the move of `chosen` into the folder `dest` of the other vault. A
-/// name that is taken there gets a number.
+/// Plans the move of `chosen` into the folder `dest` of the other vault. With
+/// `becomes` the one chosen folder becomes `dest` itself: what lies in it goes
+/// there, and no folder of its name is made.
 pub fn plan(
     source: &Session,
     chosen: &[Id],
     to: &Session,
     dest: Id,
     keep_source: bool,
+    becomes: bool,
 ) -> Result<Move> {
     if source.state.vault() == to.state.vault() {
         return Err(ArchiveError::invalid(
@@ -162,15 +164,26 @@ pub fn plan(
         keep_source,
         items: Vec::new(),
     };
-    m.look(source)?;
-    let mut taken: HashSet<String> = siblings(to, dest).into_iter().map(|x| x.0).collect();
-    for i in m.items.iter_mut().filter(|i| i.parent == dest) {
-        let name = String::from_utf8_lossy(&i.name).into_owned();
-        if taken.contains(&names::collision_key(&name)) {
-            i.name = numbered(&name, &taken).into_bytes();
+    if becomes {
+        let one = match m.tops[..] {
+            [id] => &source.catalog.nodes[&id],
+            _ => return Err(ArchiveError::invalid("choose one folder")),
+        };
+        if one.kind != NodeKind::Folder {
+            return Err(ArchiveError::invalid("choose a folder"));
         }
-        taken.insert(names::collision_key(&String::from_utf8_lossy(&i.name)));
+        m.items.push(Item {
+            source: one.id,
+            copy: dest,
+            parent: dest,
+            name: one.name.clone(),
+            version: None,
+            mtime_ns: None,
+            size: 0,
+            done: true,
+        });
     }
+    m.look(source)?;
     Ok(m)
 }
 
@@ -382,17 +395,27 @@ pub fn is_there(source: &Session, to: &Session, item: &Item) -> Result<bool> {
     let Some(version) = item.version else {
         return Ok(to.catalog.nodes.contains_key(&item.copy));
     };
-    let Some(there) = to
-        .catalog
-        .nodes
-        .get(&item.copy)
-        .and_then(|n| n.current_version())
-    else {
-        return Ok(false);
-    };
+    Ok(copied(source, to, item, version)?.is_some())
+}
+
+/// The retained version of the copy that says it has the content of the
+/// source. Somebody else may have put a newer one over it since.
+fn copied<'a>(
+    source: &Session,
+    to: &'a Session,
+    item: &Item,
+    version: Id,
+) -> Result<Option<&'a VersionEntry>> {
     let (_, a, _) = secret(source, entry(source, item.source, version)?)?;
-    let (_, b, _) = secret(to, there)?;
-    Ok((a.size, a.file_digest) == (b.size, b.file_digest))
+    let there = to.catalog.nodes.get(&item.copy).filter(|n| !n.purged);
+    let versions = there.map_or(&[][..], |n| &n.versions[..]);
+    for v in versions.iter().rev().filter(|v| !v.purged) {
+        let (_, b, _) = secret(to, v)?;
+        if (a.size, a.file_digest) == (b.size, b.file_digest) {
+            return Ok(Some(v));
+        }
+    }
+    Ok(None)
 }
 
 /// Seals the version of an item under the keys of the other vault. Nothing
@@ -414,6 +437,7 @@ pub fn stage(source: &Session, to: &Session, item: &Item) -> Result<StagedVersio
 }
 
 /// The change that makes an item visible at the other side; none when it is.
+/// A name that is taken there gets a number.
 pub fn add(to: &Session, item: &Item, staged: Option<&StagedVersion>) -> Result<Vec<Operation>> {
     if let Some(n) = to.catalog.nodes.get(&item.copy) {
         if n.purged || to.catalog.in_trash(item.copy) {
@@ -439,7 +463,13 @@ pub fn add(to: &Session, item: &Item, staged: Option<&StagedVersion>) -> Result<
     };
     let mut op = Operation::new(kind, item.copy);
     op.parent_id = Some(item.parent);
-    op.name = Some(item.name.clone());
+    let name = String::from_utf8_lossy(&item.name).into_owned();
+    let taken: HashSet<String> = siblings(to, item.parent).into_iter().map(|x| x.0).collect();
+    op.name = Some(if taken.contains(&names::collision_key(&name)) {
+        numbered(&name, &taken).into_bytes()
+    } else {
+        item.name.clone()
+    });
     match staged {
         Some(v) => {
             op.version_id = Some(v.version_id);
@@ -457,11 +487,7 @@ pub fn verify(source: &Session, to: &Session, item: &Item) -> Result<()> {
         .version
         .ok_or_else(|| ArchiveError::invalid("a folder has no content"))?;
     let (_, wanted, _) = secret(source, entry(source, item.source, version)?)?;
-    let there = to
-        .catalog
-        .nodes
-        .get(&item.copy)
-        .and_then(|n| n.current_version())
+    let there = copied(source, to, item, version)?
         .ok_or_else(|| ArchiveError::missing("the copy is not at the destination"))?;
     let mut plain = Plain::of(to, there)?;
     while plain.segment()?.is_some() {}

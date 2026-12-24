@@ -126,8 +126,11 @@ pub fn list(paths: &Paths) -> Vec<Value> {
         .filter_map(|dir| {
             let id = dir.file_name()?.to_str()?;
             let at: u64 = id.rsplit_once('-')?.1.parse().ok()?;
-            let s: Value =
-                serde_json::from_slice(&fs::read(dir.join("settings.json")).ok()?).ok()?;
+            let read = |p: PathBuf| serde_json::from_slice::<Value>(&fs::read(p).ok()?).ok();
+            let s = read(dir.join("settings.json")).or_else(|| {
+                let shared = entries(&dir.join("shared")).ok()?;
+                shared.into_iter().find_map(|d| read(d.join("share.json")))
+            })?;
             Some(json!({ "id": id, "vault": s["vault"], "service": s["service"], "at": at }))
         })
         .collect();
@@ -141,7 +144,9 @@ impl Daemon {
     pub fn switch(&self, back: Option<&str>) -> Result<Value, String> {
         let vault = self.vault_id();
         let back = match back {
-            None if vault.is_none() => return Err("this computer holds no vault".into()),
+            None if vault.is_none() && !self.has_ring() => {
+                return Err("this computer holds no vault".into())
+            }
             None => None,
             Some(id) => Some(
                 list(&self.paths)
@@ -158,12 +163,17 @@ impl Daemon {
         // Nothing changes the files after this, except what lock records.
         self.leaving.store(true, Ordering::SeqCst);
         let at = drive_client::system_clock();
-        let recorded = self.lock().and_then(|_| {
+        // Shared folders without a vault of the person leave like one.
+        let aside = match vault {
+            Some(v) => Some(format!("{v}-{at}")),
+            None => self.has_ring().then(|| format!("shared-{at}")),
+        };
+        let recorded = self.lock_all().and_then(|_| {
             write_private(
                 &record(&self.paths),
                 &serde_json::to_vec(&Switch {
                     leave: true,
-                    aside: vault.map(|v| format!("{v}-{at}")),
+                    aside,
                     back,
                 })
                 .expect("a switch serializes"),

@@ -124,6 +124,75 @@ place holds everything, and what to do when it does not.
 A copy is not a backup against your own mistakes: a file that you delete for good goes from every
 place. Deleted files stay in the trash for 30 days first.
 
+## Share a folder with somebody
+
+A shared folder is a vault of its own that belongs to you. It stands beside your files. The people
+in it can open that folder and nothing else of yours.
+
+1. Make the folder. The first time, the drive asks for the unlock passphrase of this computer:
+
+   ```sh
+   drive share create "Summer trip"
+   ```
+
+   With `--from /Trip` it takes what is in the folder `/Trip` of your vault. Each file is copied,
+   read back, and only then the old folder goes to the trash. Earlier versions stay there.
+
+2. Invite a person, by the name that you know them by:
+
+   ```sh
+   drive share invite "Summer trip" Anna --role contribute
+   ```
+
+   | Role | What the person can do in this folder |
+   | --- | --- |
+   | `read` | Open and download the files |
+   | `contribute` | Also add, change, rename, move and trash files |
+   | `manage` | Act for you: also invite and remove people, and delete for good |
+
+3. Give the code to the person yourself, in a message or on paper. It works once, for seven days.
+   Alone it opens nothing.
+
+4. The person signs in and types `drive share join CODE`. Their device shows a second code. Let
+   them read it to you, on the phone or in person, and approve the device. **Never take this code
+   from a message that could come from somebody else.**
+
+   ```sh
+   drive pairings --in "Summer trip"
+   drive approve REQUEST --code "XXXXX XXXXX XXXXX XXXXX" --label laptop --in "Summer trip"
+   ```
+
+Every device joins like this, also a second one of the same person and your own other devices.
+They find the folder with `drive share offers` and need no new invitation.
+
+All commands for files work in a shared folder with `--in`:
+
+```sh
+drive upload photo.jpg / --in "Summer trip"
+drive ls / --in "Summer trip"
+drive share move /Photos/2024 --to "Summer trip"
+drive share people "Summer trip"
+drive share remove "Summer trip" Anna
+```
+
+What you should know:
+
+- **What somebody downloaded stays with them.** To remove a person ends their access to
+  everything new and to the server. It cannot take back what is on their computer.
+- **You can recover everything in the folder,** also what others put into it. The drive tells
+  them before their first upload.
+- **The server sees** that the accounts share a folder, their roles, and the sizes and times of
+  the changes. It sees no names, neither of files nor of people.
+- What the folder holds counts for your storage.
+- A role does not change. Remove the person and invite them again with another role.
+- A person who leaves with `drive share leave` still has keys to old files. The list of the people
+  tells you to remove them, which ends that for everything new.
+
+**The recovery key** of each shared folder is a file in your own vault, in the folder *Recovery
+keys of shared folders*. So the one kit in your drawer still reaches everything: `docs/RESTORE.md`
+says how. Do not delete that folder, and do not share it. If somebody saw such a file, make a new
+key with `drive share new-recovery-key "Summer trip"`.
+
 ## Once a year: the recovery drill
 
 This takes a quarter of an hour. It proves that you get your files back with the kit, one copy of

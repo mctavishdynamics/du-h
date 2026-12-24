@@ -11,12 +11,19 @@ use drive_daemon::paths::Paths;
 use drive_daemon::{daemon, ipc, text};
 use serde_json::{json, Value};
 
+#[path = "../share_cli.rs"]
+mod share_cli;
+
 #[derive(Parser)]
 #[command(version, about = "The drive: control the daemon")]
 struct Cli {
     /// Print JSON lines instead of text.
     #[arg(long, global = true)]
     json: bool,
+    /// Do it in this shared folder and not in the own vault: its name, its
+    /// identifier or the beginning of that.
+    #[arg(long = "in", global = true, value_name = "SHARED FOLDER")]
+    shared: Option<String>,
     #[command(subcommand)]
     command: Command,
 }
@@ -31,6 +38,9 @@ enum Command {
     },
     /// Show the state of the daemon, the vault and the jobs.
     Status,
+    /// The shared folders: make one, invite people, join one, move files.
+    #[command(subcommand)]
+    Share(share_cli::ShareCommand),
     /// Sign in to the account of a service with the system browser. It
     /// identifies the account and never unlocks a vault.
     SignIn {
@@ -672,6 +682,7 @@ fn upload(
     items: Vec<PathBuf>,
     to: Option<String>,
     rule: Option<&str>,
+    shared: Option<&str>,
 ) -> Result<Value, String> {
     let mut items = items;
     // As with cp, the folder comes last. A path of the vault starts with /.
@@ -695,7 +706,7 @@ fn upload(
     };
     req["dest"] = json!(dest);
     req["collision"] = json!(rule.unwrap_or("ask"));
-    match ipc::ask(paths, req.clone()) {
+    match share_cli::into(paths, shared, req.clone()) {
         Err(r) if r.code.as_deref() == Some("collision") && rule.is_none() => {
             if !is_person() {
                 return Err(format!(
@@ -861,6 +872,13 @@ fn approve(
     use drive_archive::model::caps;
     let r = ipc::call(paths, json!({"op": "pairings"}))?;
     let p = the_one(&r["pairings"], "request", named, "request")?;
+    if p["member"].is_string() {
+        // A device of a person: the invitation says what it may do.
+        return ipc::call(
+            paths,
+            json!({"op": "approve", "request": p["request"], "code": code, "label": label}),
+        );
+    }
     let asked: Vec<&str> = p["capabilities"]
         .as_str()
         .unwrap_or("")
@@ -1038,6 +1056,13 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
         return drive_daemon::access::read_root().map(|()| ExitCode::SUCCESS);
     }
     let paths = Paths::from_env()?;
+    let shared = match &cli.shared {
+        Some(named) => Some(share_cli::folder(&paths, named)?),
+        None => None,
+    };
+    if let (Some(v), false) = (&shared, matches!(cli.command, Command::Share(_))) {
+        ipc::speak_of(v.clone());
+    }
     let tell = |req: Value| {
         let op = req["op"].as_str().unwrap_or("").to_string();
         print(&op, &ipc::call(&paths, req)?, cli.json);
@@ -1065,7 +1090,8 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             ipc::serve(d)?;
             Ok(ExitCode::SUCCESS)
         }
-        Command::Status => tell(json!({"op": "status"})),
+        Command::Status => tell(json!({"op": "status", "vault": shared})),
+        Command::Share(c) => share_cli::run(&paths, c, shared.as_deref(), cli.json),
         Command::Storage => tell(json!({"op": "coverage"})),
         Command::CreateVault {
             service,
@@ -1223,7 +1249,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             let rule = on_collision.as_deref().filter(|r| *r != "ask");
             let rule = if changed { Some("changed") } else { rule };
             let rule = rule.map(|r| if r == "keep-both" { "keepBoth" } else { r });
-            let r = upload(&paths, items, to, rule)?;
+            let r = upload(&paths, items, to, rule, shared.as_deref())?;
             if !w {
                 return out("upload", r);
             }
@@ -1435,10 +1461,8 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             wait,
         } => {
             let source = absolute(&folder)?;
-            let r = ipc::call(
-                &paths,
-                json!({"op": "import", "source": source, "dest": dest, "dryRun": dry_run}),
-            )?;
+            let req = json!({"op": "import", "source": source, "dest": dest, "dryRun": dry_run});
+            let r = share_cli::into(&paths, shared.as_deref(), req).map_err(|r| r.text)?;
             print("import", &r, cli.json);
             match wait {
                 true => wait_all(&paths, &r, cli.json),

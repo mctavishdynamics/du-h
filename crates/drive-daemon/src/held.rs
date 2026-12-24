@@ -34,6 +34,10 @@ pub(crate) struct Era {
 }
 
 impl Era {
+    pub(crate) fn number(&self) -> u64 {
+        self.number
+    }
+
     pub(crate) fn new(number: u64, line: Arc<Line>) -> Self {
         let stop = Arc::new(AtomicBool::new(false));
         let meter = Arc::new(Interactive {
@@ -402,6 +406,9 @@ impl Daemon {
     pub(crate) fn drop_session(&self) {
         *self.session.lock().expect("session") = None;
         self.wake();
+        for d in self.shares.daemons() {
+            d.drop_session();
+        }
     }
 
     /// Goes on with the new account session after a sign-in.
@@ -409,6 +416,9 @@ impl Daemon {
         *self.refused.lock().expect("refused") = None;
         self.use_token();
         self.go_on();
+        for d in self.shares.daemons() {
+            d.signed_in();
+        }
     }
 
     /// Removes the keys and everything decrypted. It waits for nothing:

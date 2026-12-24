@@ -34,6 +34,10 @@ pub struct Contents {
     /// that a lost file never leaves a vault that can have no kit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kit: Option<UntestedKit>,
+    /// The key that opens the keys of the shared folders of this computer,
+    /// which are kept apart from this vault; see `ring`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ring: Option<String>,
 }
 
 /// A recovery kit that nobody proved yet.
@@ -80,17 +84,17 @@ pub struct AccessCheck {
 /// The file. Older versions wrote the contents sealed directly with the
 /// passphrase; such a file opens, and the first unlock writes it anew.
 #[derive(Serialize, Deserialize)]
-struct Stored {
-    format: u32,
+pub(crate) struct Stored {
+    pub format: u32,
     /// The key of the keystore, sealed with the passphrase.
     #[serde(with = "drive_protocol::b64")]
-    key: Vec<u8>,
+    pub key: Vec<u8>,
     /// The contents, sealed for that key.
     #[serde(with = "drive_protocol::b64")]
-    contents: Vec<u8>,
+    pub contents: Vec<u8>,
 }
 
-const FORMAT: u32 = 2;
+pub(crate) const FORMAT: u32 = 2;
 
 /// What opens the keystore.
 pub enum Opener {
@@ -99,7 +103,16 @@ pub enum Opener {
     Key(Identity),
 }
 
-pub struct SealedKey(Vec<u8>);
+/// What a new keystore is made for.
+#[derive(Clone)]
+pub enum Under {
+    Passphrase(SecretString),
+    /// Its key is kept elsewhere, and no passphrase opens the file: the
+    /// keystore of a shared folder, whose key is in the ring.
+    Key(String),
+}
+
+pub struct SealedKey(pub(crate) Vec<u8>);
 
 impl SealedKey {
     pub fn check(&self, passphrase: SecretString) -> Result<(), String> {
@@ -136,7 +149,7 @@ pub fn work_factor() -> Option<u8> {
     crate::hook!("DRIVE_TEST_KDF_LOG_N").and_then(|v| v.parse().ok())
 }
 
-fn seal_key(key: &Identity, passphrase: SecretString) -> Vec<u8> {
+pub(crate) fn seal_key(key: &Identity, passphrase: SecretString) -> Vec<u8> {
     crypto::seal_passphrase(
         key.secret().expose_secret().as_bytes(),
         passphrase,
@@ -153,7 +166,7 @@ fn refused(e: drive_archive::ArchiveError) -> String {
     }
 }
 
-fn open_key(sealed: &[u8], passphrase: SecretString) -> Result<Identity, String> {
+pub(crate) fn open_key(sealed: &[u8], passphrase: SecretString) -> Result<Identity, String> {
     let text = crypto::open_passphrase(sealed, passphrase, 1 << 10).map_err(refused)?;
     std::str::from_utf8(&text)
         .ok()
@@ -166,11 +179,7 @@ fn parse(json: &[u8]) -> Result<Contents, String> {
 }
 
 impl Unlocked {
-    pub fn create(
-        path: &Path,
-        device: DeviceState,
-        passphrase: SecretString,
-    ) -> Result<Self, String> {
+    pub fn create(path: &Path, device: DeviceState, under: Under) -> Result<Self, String> {
         if path.exists() {
             return Err(format!(
                 "{} exists; this device already holds a vault",
@@ -178,7 +187,14 @@ impl Unlocked {
             ));
         }
         let journal_key = Identity::generate();
-        let key = Identity::generate();
+        let (key, sealed_key) = match under {
+            Under::Passphrase(p) => {
+                let key = Identity::generate();
+                let sealed = seal_key(&key, p);
+                (key, sealed)
+            }
+            Under::Key(text) => (Identity::parse(&text).map_err(|e| e.message)?, Vec::new()),
+        };
         let u = Self {
             contents: Contents {
                 device,
@@ -187,8 +203,9 @@ impl Unlocked {
                 access_paths: BTreeMap::new(),
                 access_checks: BTreeMap::new(),
                 kit: None,
+                ring: None,
             },
-            sealed_key: seal_key(&key, passphrase),
+            sealed_key,
             key,
         };
         u.save(path)?;
@@ -322,6 +339,7 @@ mod tests {
             access_paths: BTreeMap::new(),
             access_checks: BTreeMap::new(),
             kit: None,
+            ring: None,
         };
         let json = serde_json::to_vec(&first).unwrap();
         std::fs::write(&path, crypto::seal_passphrase(&json, pass("old"), Some(10))).unwrap();
@@ -340,7 +358,7 @@ mod tests {
     #[test]
     fn a_new_passphrase_replaces_the_old_one_and_saves_are_fast() {
         let path = file("keystore.sealed");
-        let mut u = Unlocked::create(&path, device(), pass("one")).unwrap();
+        let mut u = Unlocked::create(&path, device(), Under::Passphrase(pass("one"))).unwrap();
         let start = std::time::Instant::now();
         for _ in 0..20 {
             u.save(&path).unwrap();
