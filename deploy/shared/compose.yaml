@@ -5,6 +5,11 @@
 # Networks: PostgreSQL is on `internal` only. The drive and Pocket ID are also
 # on `edge`, where the proxy reaches them. Nothing is published on the host.
 # Service names on `edge` are unique, because the network is shared.
+# The images of others are named by their content, so every server runs the same
+# ones and an update of them is a commit. The Debian release of PostgreSQL
+# (trixie) stays: another C library can sort text in another way, which breaks
+# the indexes of a database that exists.
+# Images as of 2026-12-24; `cargo xtask update-images` looks for newer ones.
 name: duh
 
 x-logging: &logging
@@ -44,7 +49,7 @@ services:
     # Without a limit, and the last one that the system ends when memory is
     # short: the others can start again without a loss.
     oom_score_adj: -500
-    image: postgres:17
+    image: docker.io/library/postgres:17-trixie@sha256:00bac32e99d4924150fa2a55aa5ae7ef0cea493b04f9484af55219ca20152a57
     restart: unless-stopped
     environment:
       POSTGRES_USER: drive
@@ -66,7 +71,7 @@ services:
   duh-id:
     <<: *contained
     mem_limit: ${ID_MEMORY:-256m}
-    image: ghcr.io/pocket-id/pocket-id:v3.3.0@sha256:61e663242502fd0db1207219b3837ac08e6cfa3b82c5391b22852a5fd758aa75
+    image: ghcr.io/pocket-id/pocket-id:v3@sha256:61e663242502fd0db1207219b3837ac08e6cfa3b82c5391b22852a5fd758aa75
     restart: unless-stopped
     environment:
       APP_URL: https://${ID_HOST:?set ID_HOST in .env}

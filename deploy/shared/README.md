@@ -43,6 +43,10 @@ An update that changes the database so that the version before cannot use it sto
 changes anything. With `--no-way-back` it goes on, and prints the time to give to `restore.sh`
 if you want to return.
 
+PostgreSQL and Pocket ID run in the versions that `compose.yaml` names by their content, and the
+proxy of your server is yours to update. `cargo xtask update-images` looks for newer ones, at least
+once a month: try them as it says, commit, and deploy. The deploy command reminds you.
+
 ## Backups and restore
 
 `backup` is off, and shown as unhealthy, until `BACKUP_RECIPIENT` in `.env` is the public

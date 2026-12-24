@@ -5,7 +5,7 @@
 #
 # The base images are named by their content, so a build gives the same
 # system each time. A new one renews every step below it, also the packages.
-# Images as of 2026-12-23; `cargo xtask update-images` looks for newer ones.
+# Images as of 2026-12-24; `cargo xtask update-images` looks for newer ones.
 
 FROM docker.io/library/rust:1.100.1-bookworm@sha256:ee8a3230f0354f37138a93947f3e75893448215e160623e125340aa2da114b1d AS rust
 # The toolchain of this image, whatever rust-toolchain.toml would fetch.

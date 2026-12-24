@@ -33,8 +33,9 @@ Usage: cargo xtask <task>
       --no-way-back Update also when the version before cannot use the
                     database afterwards.
 
-  update-images     Look up the newest base images of the containers and write
-                    them into the Containerfiles.
+  update-images     Look up the newest images that the containers start from or
+                    run, also PostgreSQL, Caddy and Pocket ID, and write them
+                    into the Containerfiles and Compose files.
 
   test-setup        Prepare what the tests need: a database server in Docker,
                     an S3 server, the packages of the web app, the window, and

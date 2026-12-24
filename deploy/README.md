@@ -66,6 +66,9 @@ You need a host name, an OpenID Connect provider, and Docker with Compose.
 
 The browser client is at `https://<host>/`.
 
+To update, also PostgreSQL and Caddy, run `git pull` and the same command again. The Compose file
+names their images by their content; `cargo xtask update-images` looks for newer ones.
+
 ## Copies
 
 One disk is one copy. Add an S3 target with `replica = true` in `service.toml`, and
