@@ -84,13 +84,24 @@ export interface Vault {
   root: string;
   name: string | null;
   witnesses: number;
+  /** How many devices own the vault. */
+  ownerDevices: number;
+}
+
+/** The space of a vault. What is free is the quota less both others. */
+export interface Usage {
+  usedBytes: number;
+  reservedBytes: number;
+  quotaBytes: number;
 }
 
 export type ToWorker =
   | { t: "call"; id: number; req: Record<string, unknown>; input?: Uint8Array }
   | { t: "upload"; job: Job; file: File; folder: string; collision: Collision; saved?: Uint8Array }
   | { t: "pause" | "cancel"; job: string }
-  | { t: "resume"; job: string; collision?: Collision }
+  | { t: "resume"; job: string; collision?: Collision; folder?: string }
+  /** This browser is temporary: no preview is kept for later. */
+  | { t: "keepNothing" }
   | { t: "limit"; bytesPerSecond: number }
   /** The service answers again: what waits for it tries at once. */
   | { t: "nudge" }

@@ -104,3 +104,19 @@ fn a_folder_downloads_as_one_checked_archive() {
 fn an_open_vault_outlives_its_session_and_locks_when_left() {
     run("session.mjs", true);
 }
+
+/// The queue of uploads, the service worker and the words, without a browser.
+#[test]
+fn the_parts_of_the_web_app_that_need_no_browser() {
+    let app = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../web/app");
+    let Ok(out) = Command::new("node")
+        .args(["--test", "test/unit/"])
+        .current_dir(app)
+        .output()
+    else {
+        skip("Node is missing");
+        return;
+    };
+    println!("{}", String::from_utf8_lossy(&out.stdout));
+    assert!(out.status.success(), "the unit tests failed, see above");
+}
