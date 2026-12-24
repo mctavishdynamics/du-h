@@ -594,9 +594,15 @@ impl Drive {
                 self.field(t, "Most to receive, in MB per second", &self.fields.receive),
                 dim("An empty field is no limit."),
             ], vec![cancel("Cancel", cx), ok("Set", cx)]),
-            Modal::Keys => ("Keys".into(), keys::all().into_iter().map(|(key, words)| {
-                div().flex().gap(em(12.)).py(em(3.)).child(div().w(em(150.)).flex_none().text_color(t.text_2).child(key)).child(div().flex_1().min_w(em(0.)).child(words)).into_any_element()
-            }).collect(), vec![cancel("Close", cx)]),
+            Modal::Keys => ("Keys".into(), {
+                // Two columns, so that all show at once; one where there is no room.
+                let all = keys::all();
+                let half = |part: &[(String, &'static str)]| div().flex_1().min_w(em(400.)).flex().flex_col().gap(em(10.)).children(part.iter().map(|(key, words)| {
+                    div().flex().gap(em(12.)).child(div().w(em(130.)).flex_none().text_color(t.text_2).child(key.clone())).child(div().flex_1().min_w(em(0.)).child(*words))
+                }));
+                let (first, rest) = all.split_at(all.len().div_ceil(2));
+                vec![div().flex().flex_wrap().gap_x(em(24.)).gap_y(em(10.)).child(half(first)).child(half(rest)).into_any_element()]
+            }, vec![cancel("Close", cx)]),
             Modal::NewKit => ("Replace the recovery kit".into(), vec![
                 p("Use this when the kit was lost, never saved, or seen by somebody. It makes a new recovery key and saves its kit in a new file.".into()),
                 p("Then you open the saved file once, and this computer covers the history with the new key. Until you open it, nothing in the vault changes.".into()),
@@ -653,7 +659,7 @@ impl Drive {
             div().id("backdrop").occlude().absolute().inset_0().p(em(16.)).bg(gpui::black().opacity(0.4)).flex().items_center().justify_center()
                 .child(
                     div().id("dialog").role(Role::Dialog).aria_label(title.clone()).track_focus(&self.dialog_focus).on_key_down(cx.listener(Self::dialog_key))
-                        .occlude().w(em(500.)).max_w_full().max_h_full().p(em(20.)).flex().flex_col().gap(em(12.)).rounded(em(10.)).border_1().border_color(t.border).bg(t.surface).shadow_lg()
+                        .occlude().w(em(if matches!(modal, Modal::Keys) { 940. } else { 500. })).max_w_full().max_h_full().p(em(20.)).flex().flex_col().gap(em(12.)).rounded(em(10.)).border_1().border_color(t.border).bg(t.surface).shadow_lg()
                         .child(div().flex_none().child(heading(&title, 15.)))
                         .children(head.into_iter().map(|h| div().flex_none().child(h)))
                         .child(body)

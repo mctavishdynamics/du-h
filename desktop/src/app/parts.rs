@@ -73,8 +73,13 @@ pub(super) fn state(t: Theme, s: &str) -> gpui::Div {
 }
 
 pub(super) fn facts(t: Theme, list: Vec<(&'static str, String)>) -> gpui::Div {
+    facts_beside(t, 110., list)
+}
+
+/// Facts whose names need this much room.
+pub(super) fn facts_beside(t: Theme, names: f32, list: Vec<(&'static str, String)>) -> gpui::Div {
     div().flex().flex_col().gap(em(4.)).children(list.into_iter().map(|(k, v)| {
-        div().flex().gap(em(12.)).child(div().w(em(110.)).flex_none().text_color(t.text_2).child(k)).child(div().flex_1().min_w(em(0.)).child(v))
+        div().flex().gap(em(12.)).child(div().w(em(names)).flex_none().text_color(t.text_2).child(k)).child(div().flex_1().min_w(em(0.)).child(v))
     }))
 }
 

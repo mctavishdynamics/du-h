@@ -1139,11 +1139,11 @@ fn a_file_without_a_preview_says_why(cx: &mut TestAppContext) {
     assert!(spot("no-picture", cx).at.size.width < gpui::px(320.));
     press("row-1", cx);
     press("make-previews", cx);
-    until("the request", &drive, cx, |d| says(d, "1 preview is being made. 1 PDF left out: install poppler-utils for previews of PDF files here."));
+    until("the request", &drive, cx, |d| says(d, "1 preview is being made. 1 PDF left out: install poppler\u{2011}utils for previews of PDF files here."));
     assert_eq!(asks(&fake, "make-previews")[0]["path"], "/b.jpg");
     // A PDF without the tool names the browser, and offers nothing in vain.
     press("row-2", cx);
-    until("the tool", &drive, cx, |d| d.unpictured.get("c.pdf/x/preview").is_some_and(|w| w.starts_with("The browser can show this PDF.") && w.contains("poppler-utils")));
+    until("the tool", &drive, cx, |d| d.unpictured.get("c.pdf/x/preview").is_some_and(|w| w.starts_with("The browser can show this PDF.") && w.contains("poppler\u{2011}utils")));
     cx.run_until_parked();
     assert!(spots("make-previews", cx).is_empty());
 }

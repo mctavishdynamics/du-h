@@ -71,7 +71,7 @@ fn coming_words(j: &Value) -> String {
 /// Why the daemon has no picture and expects none.
 fn why_none(v: &Value) -> String {
     if v["missing"] == "poppler-utils" {
-        return "The browser can show this PDF. For a preview of its first page here, install poppler-utils on this computer.".into();
+        return "The browser can show this PDF. For a preview of its first page here, install poppler\u{2011}utils on this computer.".into();
     }
     format!("There is no preview: {}. The file itself is not affected.", text(v, "reason").trim_end_matches('.'))
 }
@@ -211,7 +211,7 @@ impl Drive {
                 words = format!("{} could not be made.{}", ui::plural(n("failed"), "preview"), if n("waiting") > 0 { format!(" {words}") } else { String::new() });
             }
             if n("needPoppler") > 0 {
-                let left = format!("{} left out: install poppler-utils for previews of PDF files here.", ui::plural(n("needPoppler"), "PDF"));
+                let left = format!("{} left out: install poppler\u{2011}utils for previews of PDF files here.", ui::plural(n("needPoppler"), "PDF"));
                 words = if n("videos") + n("pictures") > 0 { format!("{words} {left}") } else { left };
             }
             this.pictures.again(Instant::now());
@@ -708,7 +708,7 @@ impl Drive {
                         })), self.online, AWAY)))
                         .child(ui::unless(button(t, "side-download", "Download", Kind::Plain, self.online, cx.listener(|this, _, _, cx| this.download(cx))), self.online, AWAY))
                         .child(button(t, "versions", "Versions", Kind::Plain, true, cx.listener(move |this, _, _, cx| this.show_versions(&entry, cx)))))
-                    .child(facts(t, vec![
+                    .child(facts_beside(t, 60., vec![
                         ("Size", f["size"].as_u64().map(ui::size).unwrap_or_default()),
                         ("Modified", f["mtimeMs"].as_i64().map(|m| ui::when(m / 1000)).unwrap_or_default()),
                         ("Revision", e["revision"].to_string()),
@@ -731,7 +731,9 @@ impl Drive {
         div().id("panel").role(Role::Complementary).aria_label("Preview").w(em(340_f32.min(self.page_width())))
             // Over the list where there is no room beside it.
             .when(self.over(), |d| d.absolute().top_0().right_0().occlude().shadow_lg()).flex_none().h_full().flex().flex_col().bg(t.surface).border_l_1().border_color(t.border)
-            .child(bar(t).child(div().flex_1().truncate().font_weight(FontWeight::SEMIBOLD).child(title))
+            // The whole name, on as many lines as it needs, up to eight.
+            .child(bar(t).h_auto().min_h(em(44.)).py(em(8.))
+                .child(map::spot(div().id("panel-name"), "panel-name", title.clone()).flex_1().min_w(em(0.)).line_clamp(8).font_weight(FontWeight::SEMIBOLD).child(title))
                 .when_some(marks, |d, m| d.child(ui::strip(t, &m, true)))
                 .child(icon_button(t, "close-panel", "close", "Close the preview", cx.listener(|this, _, _, cx| { this.panel = false; cx.notify() }))))
             .child(body)
