@@ -181,11 +181,21 @@ await steps("kit", {}, async (p) => {
   }
   // The same page is there for a forgotten passphrase.
   rules.of = () => null;
+  // A wrong present passphrase changes nothing: the old one still unlocks.
+  await press(p, "Change the passphrase");
+  await field(p, "Present passphrase", "not the present one");
+  await field(p, "New passphrase", "another good passphrase");
+  await field(p, "Repeat it", "another good passphrase");
+  await press(p, "Change it");
+  await see(p, "This is not the present passphrase.");
+  await press(p, "Cancel");
   await press(p, "Lock");
   await press(p, "I forgot the passphrase");
   await press(p, "I have only my recovery kit");
   await see(p, "Choose the kit");
   await press(p, "Back");
   await field(p, "Unlock passphrase", PASS);
+  await press(p, "Unlock");
+  await row(p, "late.bin");
   step("a person with the kit alone learned the vault and the command");
 });
