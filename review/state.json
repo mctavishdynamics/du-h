@@ -2429,9 +2429,8 @@
   "area": "ops"
  },
  "F9-34": {
-  "is": "fixed",
-  "proof": "actionlint passes; one changed byte in a fixture object fails the Rust, Go and browser readers here. The first push has to show: check.yml with lint, conformance and images green, dependencies.yml with rust, web and go green; and once, on a branch, a changed byte in fixtures/ makes conformance red",
-  "commit": "c0e6a77",
+  "is": "open",
+  "why": "first run on GitHub, of 27b4114: conformance and images (deploy/backup/test.sh) fail",
   "area": "ops"
  },
  "F9-35": {
