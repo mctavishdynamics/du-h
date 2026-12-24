@@ -1,4 +1,5 @@
 from ../conventions/Conventions import Phases
+from ../interface/OwnerConsole import OwnerConsole
 from ./CapabilityMatrix import CapabilityMatrix
 
 export anchor AccessControl:
@@ -9,12 +10,13 @@ export anchor AccessControl:
     accounts:
         - Sign-in goes through an OpenID Connect identity provider that the
             deployment configures. v1 has no built-in password accounts.
-        - A self-hosted deployment has one owner account and an administrator
-            role for infrastructure, which may belong to the same person. Where
+        - A self-hosted deployment has one owner account and no administrator role.
+            Who runs the server works on the server itself. Where
             the configuration names no owner, the first account that creates a
             vault is the owner, and no other account can create one.
         - In the managed-hosting phase, accounts gain a full lifecycle:
-            invitation, suspension, closure and data export.
+            invitation, suspension, closure and data export, and an
+            administrator role opens the @{OwnerConsole}.
     sessions:
         desktop:
             The desktop signs in through the system browser with PKCE and a
@@ -45,7 +47,7 @@ export anchor AccessControl:
             its grant as well.
         - The local interface of the desktop daemon is authenticated; no other
             user's process can use it.
-        - An account reset, an identity-provider change or an administrator
-            action never yields keys, grants or device enrolment.
+        - An account reset, an identity-provider change or an action
+            of the operator never yields keys, grants or device enrolment.
     level: The session lifetimes are author defaults.
-    phases: The account lifecycle belongs to {Phases.managedHosting}.
+    phases: The account lifecycle and the administrator role belong to {Phases.managedHosting}.

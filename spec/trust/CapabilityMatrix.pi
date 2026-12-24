@@ -71,7 +71,7 @@ export anchor CapabilityMatrix:
             metadata list. No name, path, plaintext digest, key, preview or
             search text.
         change:
-            Quotas, accounts, storage targets and placement policy. It can
+            Quotas, accounts and storage targets. It can
             suppress, delay or roll back, which clients detect as far as the
             history rules allow.
         grant:
