@@ -229,6 +229,8 @@ pub struct Daemon {
     /// The import of an old vault, and the record of the last one.
     pub(crate) import: Mutex<crate::recovered::Import>,
     pub(crate) imported: Mutex<drive_remote::imported::Labels>,
+    /// The restore of an old vault into a folder.
+    pub(crate) restore: Mutex<crate::restored::Restore>,
     /// The vault is being set aside: no request changes anything now.
     pub(crate) leaving: AtomicBool,
 }
@@ -318,6 +320,7 @@ impl Daemon {
             notices: Default::default(),
             import: Mutex::default(),
             imported: Mutex::default(),
+            restore: Mutex::default(),
         }))
     }
 
@@ -1952,6 +1955,8 @@ impl Daemon {
             "keyring": self.keyring_status(),
             // The state of an import from an old vault, if there was one.
             "import": self.import_state(),
+            // And of a restore into a folder.
+            "restore": self.restore_state(),
             "limits": self.line.limits(),
             "mostWorkers": MAX_WORKERS,
             // Not while a call asks the service about it.
@@ -1994,6 +1999,7 @@ impl Daemon {
             self.announce();
             self.batches_due();
             self.import_due();
+            self.restore_due();
             self.previews_due();
             if !busy {
                 self.look_for_work();

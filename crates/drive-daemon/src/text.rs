@@ -189,6 +189,9 @@ fn imported(v: &Value) -> String {
         "needsPassphrase" => "The import needs the passphrase of the old kit: \
                               `drive import-recovered resume`."
             .into(),
+        "needsKeys" => "The import needs the credentials of the bucket again: \
+                        `drive import-recovered resume --source ...`."
+            .into(),
         "locked" => "The import goes on when the vault is unlocked.".into(),
         "complete" if n(&v["problemCount"]) > 0 => {
             "The import is done, but not everything came along.".into()
@@ -235,6 +238,94 @@ fn imported(v: &Value) -> String {
             cell(&p["revision"]),
             cell(&p["reason"])
         );
+    }
+    t
+}
+
+fn restored(v: &Value) -> String {
+    let n = |x: &Value| x.as_u64().unwrap_or(0);
+    let h = &v["holds"];
+    let state = v["state"].as_str().unwrap_or("");
+    let to = cell(&v["destination"]);
+    let mut t = match state {
+        "reading" => "The vault is read and checked.".to_string(),
+        "checked" => "This is what the vault holds. Nothing was written. \
+                      `drive restore-recovered resume --output DIR` restores it."
+            .into(),
+        "needsBranch" => "The history has several branches. Choose one: \
+                          `drive restore-recovered resume --output DIR --branch DIGEST`."
+            .into(),
+        "restoring" => format!("The restore into {to} goes on."),
+        "paused" => "The restore is paused. `drive restore-recovered resume` goes on.".into(),
+        "needsPassphrase" => "The restore needs the passphrase of the kit: \
+                              `drive restore-recovered resume`."
+            .into(),
+        "needsKeys" => "The restore needs the credentials of the bucket again: \
+                        `drive restore-recovered resume --source ...`."
+            .into(),
+        "waitingForStorage" => format!("The restore waits and tries again: {}", cell(&v["reason"])),
+        "complete" => format!("Everything was restored into {to}."),
+        "incomplete" => format!(
+            "The restore into {to} ended, and it is not complete. \
+             `drive restore-recovered resume` tries again."
+        ),
+        "canceled" => format!("The restore was canceled. The files that are whole stay in {to}."),
+        _ => format!("The restore stopped: {}", cell(&v["reason"])),
+    };
+    t.push('\n');
+    if h.is_object() {
+        t += &format!(
+            "vault {} at revision {}, state of {}\n",
+            cell(&h["vault"]),
+            cell(&h["revision"]),
+            when(&h["at"])
+        );
+        t += &format!("freshness: {}\n", cell(&h["freshness"]));
+    }
+    for b in v["branches"].as_array().into_iter().flatten() {
+        t += &format!(
+            "branch {}: revision {} of {}, apart since revision {}\n",
+            cell(&b["branch"]),
+            cell(&b["revision"]),
+            when(&b["at"]),
+            cell(&b["from"])
+        );
+    }
+    if state == "checked" {
+        t += &format!(
+            "{}, {} and {} with earlier versions, {} in all",
+            count(n(&h["folders"]), "folder"),
+            count(n(&h["files"]), "file"),
+            n(&h["versions"]),
+            bytes(&h["bytes"])
+        );
+        if v["free"].is_u64() {
+            t += &format!("; {} are free", bytes(&v["free"]));
+        }
+        t += ".\nThe content was not read: damage inside of a file shows in the restore.\n";
+    } else if n(&v["files"]) > 0 {
+        t += &format!(
+            "Done: {} of {}, {} of {}.\n",
+            n(&v["filesDone"]),
+            count(n(&v["files"]), "file"),
+            bytes(&v["bytesDone"]),
+            bytes(&v["bytes"])
+        );
+    }
+    if n(&v["trashLeft"]) > 0 {
+        t += &format!(
+            "Not restored from the trash: {}; --include-trash does that.\n",
+            count(n(&v["trashLeft"]), "item")
+        );
+    }
+    if v["outcome"].is_object() {
+        t += &format!("outcome: {}\n", cell(&v["outcome"]["name"]));
+    }
+    for p in v["problems"].as_array().into_iter().flatten() {
+        t += &format!("  - {}: {}\n", cell(&p["outcome"]), cell(&p["reason"]));
+    }
+    for x in v["notRestored"].as_array().into_iter().flatten() {
+        t += &format!("  not restored: {}\n", cell(x));
     }
     t
 }
@@ -535,6 +626,7 @@ pub fn answer(op: &str, v: &Value) -> String {
         }
         "compare" => compared(v),
         "import-status" => imported(v),
+        "restore-status" => restored(v),
         "version-limit" if v["list"].is_array() => {
             let rule = rule(&v["rule"]);
             if v["rule"]["keep"] == "all" {

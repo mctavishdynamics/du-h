@@ -25,7 +25,19 @@ pub const RETRY_SECONDS: u64 = 3600;
 /// The objects that one check authenticates.
 pub const SAMPLE: usize = 8;
 
+/// How long a check tries. It runs again later, and does not hold up the
+/// client.
+const PATIENCE: std::time::Duration = std::time::Duration::from_secs(15);
+
 pub fn open_source(path: &AccessPath) -> Result<Box<dyn Source>, String> {
+    open_source_for(path, PATIENCE)
+}
+
+/// The same, trying for as long when the storage does not answer.
+pub fn open_source_for(
+    path: &AccessPath,
+    patience: std::time::Duration,
+) -> Result<Box<dyn Source>, String> {
     if path.source.starts_with("s3://") {
         let opts = S3Options {
             endpoint: path.endpoint.clone(),
@@ -36,8 +48,7 @@ pub fn open_source(path: &AccessPath) -> Result<Box<dyn Source>, String> {
             } else {
                 Addressing::Path
             },
-            // The check runs again later; it does not hold up the client.
-            patience: std::time::Duration::from_secs(15),
+            patience,
             keys: match (&path.access_key, &path.secret_key) {
                 (Some(a), Some(s)) => Some(StaticKeys {
                     access_key: a.clone(),

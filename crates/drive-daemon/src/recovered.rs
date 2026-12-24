@@ -6,10 +6,9 @@
 //! service confirmed.
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use age::secrecy::{ExposeSecret, SecretString};
 use drive_archive::archive::Archive;
@@ -18,7 +17,7 @@ use drive_archive::crypto::Identity;
 use drive_archive::model::{
     caps, Manifest, ManifestSecret, OpKind, Operation, SegmentRef, SegmentSecret,
 };
-use drive_archive::recover::{self, Finding, Findings, Opened};
+use drive_archive::recover::{Finding, Findings, Opened};
 use drive_archive::{names, ArchiveError, Digest, ErrorKind, Id};
 use drive_client::view::{commit_all, has_caps, numbered};
 use drive_client::{seal_segment, Session, SourceHasher, StagedVersion};
@@ -31,7 +30,8 @@ use zeroize::Zeroizing;
 
 use crate::daemon::{plain_lengths, read_kit, Daemon, Stop, KIT_PROTECTED, SAVING};
 use crate::journal::Journal;
-use crate::keystore::AccessPath;
+use crate::old::{is_away, reasons, Closed, Place, NEEDS_KEYS};
+use crate::paths::write_private;
 use crate::schedule::JobMeter;
 
 /// The new folders of one signed revision.
@@ -45,6 +45,9 @@ const WORKERS: usize = 4;
 const LINE: i64 = -1;
 /// The problems of one answer.
 const PAGE: usize = 200;
+/// How long one read of the old storage is tried again before the import
+/// waits.
+const PATIENCE: Duration = Duration::from_secs(15);
 /// The commit of a group found that another device changed something.
 const AGAIN: &str = "importAgain";
 
@@ -52,10 +55,11 @@ const AGAIN: &str = "importAgain";
 /// kit is not part of it.
 #[derive(Clone, Serialize, Deserialize)]
 struct Request {
-    kit: PathBuf,
-    protected: bool,
-    sources: Vec<AccessPath>,
-    branch: Option<String>,
+    #[serde(flatten)]
+    place: Place,
+    /// Only a look was asked for.
+    #[serde(default)]
+    check: bool,
     /// Something was written into the new vault.
     began: bool,
 }
@@ -99,8 +103,6 @@ pub(crate) struct Import {
     /// In memory only, for as long as the import lasts.
     passphrase: Option<SecretString>,
     old: Option<Arc<Old>>,
-    /// Only a look was asked for.
-    check: bool,
     /// Of the thread that is at work.
     meter: Option<Arc<JobMeter>>,
     retry: Option<(u32, Instant)>,
@@ -377,10 +379,6 @@ impl<'a> Taken<'a> {
     }
 }
 
-fn reasons(f: &Findings) -> Vec<String> {
-    f.items.iter().map(|(_, why)| why.clone()).collect()
-}
-
 /// Reads the record of an earlier import from an old vault, if it has one.
 fn old_record(o: &Opened) -> Option<Imported> {
     let node = o
@@ -410,31 +408,21 @@ fn old_record(o: &Opened) -> Option<Imported> {
 
 /// Opens and verifies the old vault, and lists what comes from it.
 fn read_old(r: &Request, passphrase: Option<SecretString>) -> Result<(Old, Value, Done), Stop> {
-    let (kit, _) = read_kit(&r.kit, passphrase).map_err(Stop::Blocked)?;
     // Once it began, storage that does not answer is no question.
-    let fail = |away: bool, why: String| match away && r.began {
-        true => Stop::Network(why),
-        false => Stop::Blocked(why),
-    };
-    let sources = r
-        .sources
-        .iter()
-        .map(|p| crate::access::open_source(p).map_err(|e| fail(true, e)))
-        .collect::<Result<Vec<_>, _>>()?;
-    let options = recover::Options {
-        branch: r.branch.clone(),
-        ..Default::default()
-    };
     let refused = |f: &Findings| {
-        let away = f
-            .items
-            .iter()
-            .any(|(k, _)| matches!(k, Finding::InsufficientAccess));
-        fail(away, reasons(f).join("; "))
+        let why = reasons(f).join("; ");
+        match is_away(f) && r.began {
+            true => Stop::Network(why),
+            false => Stop::Blocked(why),
+        }
     };
-    let opened = recover::open(kit, sources, &options).map_err(|f| refused(&f))?;
+    let opened = r.place.open(passphrase, None, PATIENCE);
+    let opened = opened.map_err(|e| match e {
+        Closed::Kit(why) => Stop::Blocked(why),
+        Closed::Vault(f) => refused(&f),
+    })?;
     let forks = |k: &Finding| matches!(k, Finding::ConflictingHistories);
-    if r.branch.is_none() && opened.findings.items.iter().any(|(k, _)| forks(k)) {
+    if r.place.branch.is_none() && opened.findings.items.iter().any(|(k, _)| forks(k)) {
         return Err(refused(&opened.findings));
     }
     let times = opened
@@ -577,25 +565,7 @@ impl Daemon {
         if self.paths.keystore().exists() {
             self.read_keys(|_| Ok(()))?;
         }
-        let kit = PathBuf::from(req["kit"].as_str().ok_or("the request needs kit")?);
-        let list = req["sources"].as_array().filter(|l| !l.is_empty());
-        let list = list.ok_or("name the storage of the old vault")?;
-        let text = |v: &Value, k: &str| v[k].as_str().map(str::to_string);
-        let sources = list
-            .iter()
-            .map(|v| {
-                Ok(AccessPath {
-                    source: text(v, "source").ok_or("a source needs its place")?,
-                    endpoint: text(v, "endpoint"),
-                    region: text(v, "region"),
-                    virtual_hosted: v["virtualHosted"] == true,
-                    access_key: text(v, "accessKey"),
-                    secret_key: text(v, "secretKey"),
-                    target_id: None,
-                })
-            })
-            .collect::<Result<Vec<_>, String>>()?;
-        let (opened, protected) = read_kit(&kit, passphrase.clone())?;
+        let (place, opened) = Place::of(req, passphrase.clone())?;
         self.not_itself(&opened.vault_id.hex())?;
         {
             let mut i = self.loaded_import();
@@ -608,16 +578,13 @@ impl Daemon {
             *i = Import {
                 kept: Kept {
                     request: Some(Request {
-                        kit,
-                        protected,
-                        sources,
-                        branch: text(req, "branch"),
+                        place,
+                        check: req["check"] == true,
                         began: false,
                     }),
                     ..Kept::default()
                 },
                 passphrase,
-                check: req["check"] == true,
                 loaded: i.loaded,
                 ..Import::default()
             };
@@ -652,8 +619,8 @@ impl Daemon {
         let page = &k.problems[from..k.problems.len().min(from + PAGE)];
         Ok(json!({
             "state": k.state, "reason": k.reason, "active": i.active(),
-            "kit": k.request.as_ref().map(|r| r.kit.display().to_string()),
-            "kitProtected": k.request.as_ref().map(|r| r.protected),
+            "kit": k.request.as_ref().map(|r| r.place.kit.display().to_string()),
+            "kitProtected": k.request.as_ref().map(|r| r.place.protected),
             "holds": k.holds, "versions": k.done.versions, "versionsDone": k.done.versions_done,
             "bytes": k.done.bytes, "bytesDone": k.done.bytes_done,
             "bytesPerSecond": i.meter.as_ref().map(|m| m.speed()),
@@ -684,19 +651,35 @@ impl Daemon {
         self.import_status(0)
     }
 
-    /// Goes on after a pause, a look or a problem. The kit is opened again
-    /// when nothing of it is in memory.
-    pub fn import_resume(&self, passphrase: Option<SecretString>) -> Result<Value, String> {
+    /// Goes on after a pause, a look or a problem, with other sources when
+    /// the request names some. The kit is opened again when nothing of it is
+    /// in memory.
+    pub fn import_resume(
+        &self,
+        req: &Value,
+        passphrase: Option<SecretString>,
+    ) -> Result<Value, String> {
         {
             let mut i = self.active_import()?;
             let given = passphrase.or(i.passphrase.clone());
-            let kit = i.kept.request.as_ref().expect("active").kit.clone();
-            if i.old.is_none() {
-                read_kit(&kit, given.clone())?;
+            let r = i.kept.request.as_mut().expect("active");
+            let mut place = r.place.clone();
+            let changed = place.change(req)?;
+            if place.needs_keys() {
+                return Err(NEEDS_KEYS.into());
             }
+            if changed || i.old.is_none() {
+                read_kit(&place.kit, given.clone())?;
+            }
+            let r = i.kept.request.as_mut().expect("active");
+            r.place = place;
+            r.check = false;
             i.passphrase = given;
-            i.check = false;
             i.retry = None;
+            if changed {
+                i.stop();
+                i.old = None;
+            }
             if i.meter.is_none() {
                 i.set("reading", "");
             }
@@ -744,27 +727,38 @@ impl Daemon {
 
     // -- What the journal keeps --------------------------------------------------
 
-    /// The import, read from the journal after an unlock or a start.
+    /// The import, read from the journal after an unlock or a start, or from
+    /// its file when it began before there was a vault here.
     fn loaded_import(&self) -> MutexGuard<'_, Import> {
         let mut i = self.import.lock().expect("import");
         if i.loaded || i.active() {
             return i;
         }
-        let Ok(key) = self.read_keys(|k| k.journal_key()) else {
-            return i;
-        };
-        i.loaded = true;
-        let Some(kept) = self.unsealed::<Kept>("import", &key) else {
-            return i;
+        let file = self.paths.old_vault("import");
+        let early = std::fs::read(&file).ok();
+        let early = early.and_then(|b| serde_json::from_slice::<Kept>(&b).ok());
+        let kept = match early {
+            Some(kept) => kept,
+            None => {
+                let Ok(key) = self.read_keys(|k| k.journal_key()) else {
+                    return i;
+                };
+                i.loaded = true;
+                match self.unsealed::<Kept>("import", &key) {
+                    Some(kept) => kept,
+                    None => return i,
+                }
+            }
         };
         i.kept = kept;
-        let again = match &i.kept.request {
-            Some(r) if !matches!(&i.kept.state[..], "paused" | "checked" | "blocked") => r,
-            _ => return i,
-        };
-        match again.protected {
-            true => i.set("needsPassphrase", KIT_PROTECTED),
-            false => i.set("reading", ""),
+        if let Some(r) = &i.kept.request {
+            // What the old vault holds is known only after a new read.
+            let again = i.kept.state == "checked" && i.kept.holds.is_null();
+            let stands = matches!(&i.kept.state[..], "paused" | "checked" | "blocked");
+            if again || !stands {
+                let (state, why) = r.place.after_restart();
+                i.set(state, why);
+            }
         }
         i
     }
@@ -772,11 +766,11 @@ impl Daemon {
     /// Keeps an import that began before this computer had a vault, and with
     /// it a key for the journal.
     pub(crate) fn adopt_import(&self) -> Result<(), String> {
-        let mut i = self.import.lock().expect("import");
+        let mut i = self.loaded_import();
         if i.active() {
             self.keep_import(&i)?;
-            i.loaded = true;
         }
+        i.loaded = true;
         Ok(())
     }
 
@@ -792,12 +786,28 @@ impl Daemon {
         self.set_note(note, &json!({ "active": active, "sealed": sealed }))
     }
 
-    /// Before there is a vault, an import lives in memory only.
+    /// Before there is a vault, no key seals the journal: a private file
+    /// keeps the request without any secret and without what was read.
     fn keep_import(&self, i: &Import) -> Result<(), String> {
-        if !self.paths.keystore().exists() {
+        let file = self.paths.old_vault("import");
+        if self.paths.keystore().exists() {
+            self.keep("import", &i.kept, i.active())?;
+            let _ = std::fs::remove_file(file);
             return Ok(());
         }
-        self.keep("import", &i.kept, i.active())
+        let Some(r) = &i.kept.request else {
+            let _ = std::fs::remove_file(file);
+            return Ok(());
+        };
+        let bare = Kept {
+            state: i.kept.state.clone(),
+            request: Some(Request {
+                place: r.place.without_keys(),
+                ..r.clone()
+            }),
+            ..Kept::default()
+        };
+        write_private(&file, &serde_json::to_vec(&bare).expect("an import"))
     }
 
     fn keep_parts(&self, parts: &Parts) -> Result<(), Stop> {
@@ -939,9 +949,9 @@ impl Daemon {
 
     /// The state in which it ends, or why it stopped.
     fn run_import(&self, meter: &Arc<JobMeter>) -> Result<&'static str, Stop> {
-        let (request, passphrase, old, check) = self.import_with(meter, |i| {
+        let (request, passphrase, old) = self.import_with(meter, |i| {
             let r = i.kept.request.clone().ok_or(Stop::Interrupted);
-            (r, i.passphrase.clone(), i.old.clone(), i.check)
+            (r, i.passphrase.clone(), i.old.clone())
         })?;
         let request = request?;
         let old = match old {
@@ -957,7 +967,7 @@ impl Daemon {
                 old
             }
         };
-        if check {
+        if request.check {
             return Ok("checked");
         }
         if !self.paths.keystore().exists() {

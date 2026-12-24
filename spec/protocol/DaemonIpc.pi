@@ -1,3 +1,4 @@
+from ../recovery/RecoveredRestore import RecoveredRestore
 from ../recovery/RecoveredImport import RecoveredImport
 
 export anchor DaemonIpc:
@@ -28,6 +29,8 @@ export anchor DaemonIpc:
             command line names a path.
         - Start, check, pause, resume and cancel a @{RecoveredImport}, also while
             this computer has no vault, and its state.
+        - Look, start, pause, resume and cancel a @{RecoveredRestore}, also while
+            this computer has no vault or is locked, and its state.
         - Subscribe to job and state events.
         - Device, recovery and settings actions that an owner device performs.
     rules:

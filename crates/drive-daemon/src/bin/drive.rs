@@ -181,6 +181,10 @@ enum Command {
     /// empty vault of this computer.
     #[command(subcommand)]
     ImportRecovered(RecoveredCommand),
+    /// Restore a vault from its recovery kit and its storage into a folder of
+    /// this computer. It needs no vault here and no service.
+    #[command(subcommand)]
+    RestoreRecovered(RestoreCommand),
     /// Compare what a local folder holds with a vault folder. Exit status: 0
     /// the same, 1 something differs, 2 the comparison could not be made.
     Compare {
@@ -1361,45 +1365,29 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 false => Ok(ExitCode::SUCCESS),
             }
         }
+        Command::RestoreRecovered(command) => restore_command(&paths, command, cli.json),
         Command::ImportRecovered(command) => {
             let (r, w) = match command {
                 RecoveredCommand::Start {
                     kit,
                     kit_passphrase_file,
-                    sources,
-                    endpoint,
-                    region,
-                    profile,
-                    virtual_hosted,
+                    storage,
                     branch,
                     check,
                     wait,
                 } => {
-                    let mut list = Vec::new();
-                    for source in sources {
-                        if !source.starts_with("s3://") {
-                            list.push(json!({"source": absolute(Path::new(&source))?}));
-                            continue;
-                        }
-                        let keys = drive_recover::s3::profile_keys(
-                            profile.as_deref().unwrap_or("default"),
-                        )
-                        .map_err(|e| e.message)?;
-                        list.push(json!({"source": source, "endpoint": endpoint,
-                            "region": region, "virtualHosted": virtual_hosted,
-                            "accessKey": keys.access_key, "secretKey": keys.secret_key}));
-                    }
                     let req = json!({"op": "import-recovered", "kit": absolute(&kit)?,
-                        "sources": list, "branch": branch, "check": check});
+                        "sources": storage.list()?, "branch": branch, "check": check});
                     // A look is worth nothing before its answer.
                     let w = wait || check;
                     (with_kit(&paths, req, kit_passphrase_file)?, w)
                 }
                 RecoveredCommand::Resume {
                     kit_passphrase_file,
+                    storage,
                     wait,
                 } => {
-                    let req = json!({"op": "import-resume"});
+                    let req = json!({"op": "import-resume", "sources": storage.list()?});
                     (with_kit(&paths, req, kit_passphrase_file)?, wait)
                 }
                 RecoveredCommand::Status => (import_state(&paths)?, false),
@@ -1530,6 +1518,195 @@ enum GcCommand {
     Cancel { plan: String },
 }
 
+/// Where an old vault is.
+#[derive(clap::Args)]
+struct OldStorage {
+    /// The storage of the old vault: a folder that holds it or a copy of
+    /// it, or s3://bucket/prefix. Give several to combine copies.
+    #[arg(long = "source")]
+    sources: Vec<String>,
+    #[arg(long)]
+    endpoint: Option<String>,
+    #[arg(long)]
+    region: Option<String>,
+    /// The profile of the local AWS-compatible credential file.
+    #[arg(long)]
+    profile: Option<String>,
+    /// Put the bucket in the host name instead of the path.
+    #[arg(long)]
+    virtual_hosted: bool,
+}
+
+impl OldStorage {
+    fn list(self) -> Result<Vec<Value>, String> {
+        let one = |source: &String| {
+            if !source.starts_with("s3://") {
+                return Ok(json!({"source": absolute(Path::new(source))?}));
+            }
+            let profile = self.profile.as_deref().unwrap_or("default");
+            let keys = drive_recover::s3::profile_keys(profile).map_err(|e| e.message)?;
+            Ok(
+                json!({"source": source, "endpoint": self.endpoint, "region": self.region,
+                "virtualHosted": self.virtual_hosted, "accessKey": keys.access_key,
+                "secretKey": keys.secret_key}),
+            )
+        };
+        self.sources.iter().map(one).collect()
+    }
+}
+
+#[derive(Subcommand)]
+enum RestoreCommand {
+    /// Start it. The folder must be new or empty.
+    Start {
+        /// The recovery kit of the vault.
+        #[arg(long, value_name = "FILE")]
+        kit: PathBuf,
+        /// Reads the passphrase of the kit from the first line of a file.
+        #[arg(long, value_name = "FILE")]
+        kit_passphrase_file: Option<PathBuf>,
+        #[command(flatten)]
+        storage: OldStorage,
+        /// The folder to restore into.
+        #[arg(long, value_name = "DIR")]
+        output: Option<PathBuf>,
+        /// The branch to follow when the history has a fork.
+        #[arg(long, value_name = "DIGEST")]
+        branch: Option<String>,
+        /// A saved head checkpoint, which shows a rollback.
+        #[arg(long, value_name = "FILE")]
+        checkpoint: Option<PathBuf>,
+        /// Only this file or folder of the vault.
+        #[arg(long)]
+        path: Option<String>,
+        /// Leave earlier versions out.
+        #[arg(long)]
+        current_only: bool,
+        #[arg(long)]
+        include_trash: bool,
+        /// Start without enough free space.
+        #[arg(long)]
+        ignore_space: bool,
+        /// Only say what is there, and write nothing.
+        #[arg(long)]
+        check: bool,
+        /// Wait for the end. The exit status is that of `drive-recover`, or 4
+        /// canceled, 5 it needs you, 6 paused.
+        #[arg(long)]
+        wait: bool,
+    },
+    /// Say how far it is, and what was not restored.
+    Status,
+    Pause,
+    /// Go on after a pause, a check, a question or an incomplete restore.
+    Resume {
+        #[arg(long, value_name = "FILE")]
+        kit_passphrase_file: Option<PathBuf>,
+        #[command(flatten)]
+        storage: OldStorage,
+        #[arg(long, value_name = "DIR")]
+        output: Option<PathBuf>,
+        #[arg(long, value_name = "DIGEST")]
+        branch: Option<String>,
+        #[arg(long)]
+        ignore_space: bool,
+        #[arg(long)]
+        wait: bool,
+    },
+    /// Give it up. The files that are whole stay.
+    Cancel,
+}
+
+/// The state of the restore, with everything that was not restored.
+fn restore_state(paths: &Paths) -> Result<Value, String> {
+    let mut all = ipc::call(paths, json!({"op": "restore-status"}))?;
+    let mut from = 0;
+    loop {
+        from += 200;
+        let left = |k: &str| all[k].as_u64().unwrap_or(0) > from;
+        if !left("problemCount") && !left("notRestoredCount") {
+            return Ok(all);
+        }
+        let mut next = ipc::call(paths, json!({"op": "restore-status", "from": from}))?;
+        for k in ["problems", "notRestored"] {
+            if let (Some(list), Some(more)) = (all[k].as_array_mut(), next[k].as_array_mut()) {
+                list.append(more);
+            }
+        }
+    }
+}
+
+fn wait_restore(paths: &Paths, json_out: bool) -> Result<ExitCode, String> {
+    loop {
+        let r = restore_state(paths)?;
+        let code = r["outcome"]["code"].as_u64().unwrap_or(0) as u8;
+        let code = match r["state"].as_str().unwrap_or("") {
+            "complete" | "incomplete" | "checked" => code,
+            // The reader has a code for what it found.
+            "blocked" | "needsBranch" if code != 0 => code,
+            "blocked" | "needsBranch" | "needsPassphrase" | "needsKeys" => 5,
+            "canceled" => 4,
+            "paused" => 6,
+            _ => {
+                std::thread::sleep(Duration::from_millis(300));
+                continue;
+            }
+        };
+        print("restore-status", &r, json_out);
+        return Ok(ExitCode::from(code));
+    }
+}
+
+fn restore_command(
+    paths: &Paths,
+    command: RestoreCommand,
+    json_out: bool,
+) -> Result<ExitCode, String> {
+    let full = |p: Option<PathBuf>| p.map(|p| absolute(&p)).transpose();
+    let (r, w) = match command {
+        RestoreCommand::Start {
+            kit,
+            kit_passphrase_file,
+            storage,
+            output,
+            branch,
+            checkpoint,
+            path,
+            current_only,
+            include_trash,
+            ignore_space,
+            check,
+            wait,
+        } => {
+            let req = json!({"op": "restore-recovered", "kit": absolute(&kit)?,
+                "sources": storage.list()?, "destination": full(output)?, "branch": branch,
+                "checkpoint": full(checkpoint)?, "path": path, "currentOnly": current_only,
+                "includeTrash": include_trash, "ignoreSpace": ignore_space, "check": check});
+            (with_kit(paths, req, kit_passphrase_file)?, wait || check)
+        }
+        RestoreCommand::Resume {
+            kit_passphrase_file,
+            storage,
+            output,
+            branch,
+            ignore_space,
+            wait,
+        } => {
+            let req = json!({"op": "restore-resume", "sources": storage.list()?,
+                "destination": full(output)?, "branch": branch, "ignoreSpace": ignore_space});
+            (with_kit(paths, req, kit_passphrase_file)?, wait)
+        }
+        RestoreCommand::Status => (restore_state(paths)?, false),
+        RestoreCommand::Pause => (ipc::call(paths, json!({"op": "restore-pause"}))?, false),
+        RestoreCommand::Cancel => (ipc::call(paths, json!({"op": "restore-cancel"}))?, false),
+    };
+    if w {
+        return wait_restore(paths, json_out);
+    }
+    print("restore-status", &r, json_out);
+    Ok(ExitCode::SUCCESS)
+}
+
 #[derive(Subcommand)]
 enum RecoveredCommand {
     /// Start it. It can start before the new vault exists, and goes on when
@@ -1541,20 +1718,8 @@ enum RecoveredCommand {
         /// Reads the passphrase of the kit from the first line of a file.
         #[arg(long, value_name = "FILE")]
         kit_passphrase_file: Option<PathBuf>,
-        /// The storage of the old vault: a folder that holds it or a copy of
-        /// it, or s3://bucket/prefix. Give several to combine copies.
-        #[arg(long = "source", required = true)]
-        sources: Vec<String>,
-        #[arg(long)]
-        endpoint: Option<String>,
-        #[arg(long)]
-        region: Option<String>,
-        /// The profile of the local AWS-compatible credential file.
-        #[arg(long)]
-        profile: Option<String>,
-        /// Put the bucket in the host name instead of the path.
-        #[arg(long)]
-        virtual_hosted: bool,
+        #[command(flatten)]
+        storage: OldStorage,
         /// The branch to follow when the old history has a fork.
         #[arg(long, value_name = "DIGEST")]
         branch: Option<String>,
@@ -1573,6 +1738,8 @@ enum RecoveredCommand {
     Resume {
         #[arg(long, value_name = "FILE")]
         kit_passphrase_file: Option<PathBuf>,
+        #[command(flatten)]
+        storage: OldStorage,
         #[arg(long)]
         wait: bool,
     },
@@ -1604,7 +1771,7 @@ fn wait_import(paths: &Paths, json_out: bool) -> Result<ExitCode, String> {
             "complete" if r["problemCount"] != 0 => 3,
             "complete" | "checked" | "waitingForVault" => 0,
             "canceled" => 4,
-            "blocked" | "needsPassphrase" => 5,
+            "blocked" | "needsPassphrase" | "needsKeys" => 5,
             "locked" | "paused" => 6,
             _ => {
                 std::thread::sleep(Duration::from_millis(300));
