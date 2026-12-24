@@ -26,7 +26,7 @@ reserve:
 commit:
   needs: Reservation identifier, operation identifier and the signed revision bytes.
   returns: The state that the revision reached, with its number, or the existing result for a repeat. The service waits up to a second for visible before it answers, so that a client seldom asks again.
-  errors: reservationExpired, signatureInvalid, grantDenied, bindingMismatch.
+  errors: reservationExpired, signatureInvalid, grantDenied, bindingMismatch, missingReceipts listing manifests whose objects are not stored any more.
 commitStatus:
   needs: Operation identifier.
   returns: unknown, accepted, exported or visible, with the revision number.
@@ -46,7 +46,7 @@ cancelPlan:
   needs: A pending or stale plan.
   returns: The canceled plan. Canceling a stale plan ends its halt.
 getCoverage:
-  returns: For each storage target, its role, its kind and location hint, the highest revision whose records and objects it holds, the lag behind the visible head, the objects still to copy, and the revision that a client last confirmed through an independent path, with its time.
+  returns: For each storage target, its role, its kind and location hint, the highest revision whose records and objects it holds, the lag behind the visible head, the objects still to copy, and the revision that a client last confirmed through an independent path, with its time. Also the last check of each target, and the space of the vault as getUsage of the transfer protocol gives it.
 confirmCoverage:
   needs: The target, the revision number and digest that an authorized client found in that root through its own read path, and the objects it sampled.
   returns: The recorded confirmation. The service records only what the client states and never treats a replica as confirmed on its own evidence.

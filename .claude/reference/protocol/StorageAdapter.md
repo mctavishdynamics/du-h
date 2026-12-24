@@ -12,6 +12,7 @@ stat: Returns length, provider version and checksum where available.
 rangeRead: Reads a byte range of an exact object version.
 listForRecovery: Lists a prefix page by page.
 deleteExactReplica: Deletes one object at one locator and provider version, only for an executed deletion plan.
+replaceDamaged: Puts bytes that match the digest in the place of an object that a check found damaged, in one step.
 ```
 
 ## Local Disk
@@ -20,5 +21,5 @@ A server-local target writes a temporary file in the same directory, syncs it, r
 
 ## Rules
 
-- No other storage operation exists. Nothing overwrites a published object.
+- No other storage operation exists. Nothing overwrites a published object whose bytes are right.
 - Objects carry no user metadata, tags or meaningful content types.

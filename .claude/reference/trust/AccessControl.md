@@ -7,7 +7,7 @@ How people and devices authenticate to the service and how each operation is aut
 ## Accounts
 
 - Sign-in goes through an OpenID Connect identity provider that the deployment configures. v1 has no built-in password accounts.
-- A self-hosted deployment has one owner account and an administrator role for infrastructure, which may belong to the same person.
+- A self-hosted deployment has one owner account and an administrator role for infrastructure, which may belong to the same person. Where the configuration names no owner, the first account that creates a vault is the owner, and no other account can create one.
 - In the managed-hosting phase, accounts gain a full lifecycle: invitation, suspension, closure and data export.
 
 ## Sessions
@@ -15,6 +15,7 @@ How people and devices authenticate to the service and how each operation is aut
 ```
 desktop: The desktop signs in through the system browser with PKCE and a loopback redirect. Refresh tokens rotate on use.
 web: Secure, HttpOnly, SameSite=Strict session cookies with CSRF protection on every state-changing request. The service runs the authorization code flow with PKCE itself and binds it to the browser that started it; its database keeps only a digest of each session.
+keys: The service asks the identity provider for its signing keys again every ten minutes, so that a key it took back stops counting. While the provider does not answer, the known keys last a day.
 webIdleHours: 8
 webAbsoluteDays: 30
 desktopRefreshDays: 90

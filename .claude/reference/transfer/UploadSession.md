@@ -23,5 +23,6 @@ lastActivity: The time of the last request.
 - A repeated write of an already confirmed segment returns its receipt. Different bytes for a confirmed index are rejected.
 - Receipts are queried by pages of missing ranges, so a client learns what to send without listing every segment.
 - A session expires after the paused upload grace of [TransferDefaults](./TransferDefaults.md#transfer-defaults) without activity; the client warns before. Expiry releases the reservation of capacity and marks its objects for staging cleanup.
+- The quota of a vault counts stored ciphertext once, plus what the unconfirmed segments of open sessions may still store. A session ends when its version is visible. What a purge or the staging cleanup deletes leaves the quota.
 - Cancel and revocation fence the session: no new attempt is accepted, and outstanding writes settle before capacity is released.
 - Receipts survive a change of route; they name objects, not routes.

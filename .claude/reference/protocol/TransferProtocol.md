@@ -24,6 +24,8 @@ putManifest:
 cancelUpload:
   needs: Session and operation identifier.
   returns: Fenced, once outstanding writes settled.
+getUsage:
+  returns: The bytes that the vault stores, the bytes that open uploads may still store, and the quota, so that a client compares a batch with the free space before it sends anything.
 readRange:
   needs: Version, object identifier, provider version pin and a byte range.
   returns: Ciphertext with 206, or 416 for an invalid range.

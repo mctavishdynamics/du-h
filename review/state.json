@@ -230,11 +230,15 @@
   "area": "ops"
  },
  "F2-01": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "relay a_commit_whose_client_left_does_not_stall_the_vault, pairing a_revocation_whose_client_left_still_counts; both fails on the old service code",
+  "commit": "121249f",
   "area": "service"
  },
  "F2-02": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "relay a_body_without_a_session_is_never_held; fails on the old service code",
+  "commit": "121249f",
   "area": "service"
  },
  "F2-03": {
@@ -243,11 +247,15 @@
   "area": "service"
  },
  "F2-04": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "relay old_nonces_go_without_a_scan; fails on the old service code",
+  "commit": "121249f",
   "area": "service"
  },
  "F2-05": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "relay not_every_request_writes_when_a_device_was_seen (fails on the old service code); sign_in a_web_session_is_a_strict_cookie_with_a_proof for the session",
+  "commit": "6f1f37f",
   "area": "service"
  },
  "F2-06": {
@@ -269,23 +277,33 @@
   "area": "service"
  },
  "F2-10": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "relay a_second_account_creates_no_vault; fails on the old service code",
+  "commit": "6f1f37f",
   "area": "service"
  },
  "F2-11": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "sign_in a_token_says_who_made_it_and_for_whom; fails on the old service code",
+  "commit": "6f1f37f",
   "area": "service"
  },
  "F2-12": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "sign_in the_keys_of_the_provider_are_asked_for_again; fails on the old service code",
+  "commit": "b679f6a",
   "area": "service"
  },
  "F2-13": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "sign_in the_keys_of_the_provider_are_asked_for_again (50 requests, one question); not seen failing alone on the old code",
+  "commit": "b679f6a",
   "area": "service"
  },
  "F2-14": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "sign_in a_web_session_is_a_strict_cookie_with_a_proof (one discovery, 429 at 1000); not seen failing alone on the old code",
+  "commit": "b679f6a",
   "area": "service"
  },
  "F2-15": {
@@ -313,11 +331,15 @@
   "area": "service"
  },
  "F2-20": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "relay a_change_of_thousands_of_files_is_quick: 5000 files below 1 s, 16 s on the old code",
+  "commit": "1e344d8",
   "area": "service"
  },
  "F2-21": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "schema what_is_looked_up_often_has_an_index (EXPLAIN); on the old code this test stops at its set-up (the operation or the state is new), so the defect itself was not seen failing",
+  "commit": "6f1f37f",
   "area": "service"
  },
  "F2-22": {
@@ -330,7 +352,9 @@
   "area": "service"
  },
  "F2-24": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "schema what_is_looked_up_often_has_an_index (EXPLAIN); on the old code this test stops at its set-up (the operation or the state is new), so the defect itself was not seen failing",
+  "commit": "6f1f37f",
   "area": "service"
  },
  "F2-25": {
@@ -358,11 +382,15 @@
   "area": "service"
  },
  "F2-31": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "sign_in a_web_session_is_a_strict_cookie_with_a_proof; fails on the old service code",
+  "commit": "6f1f37f",
   "area": "service"
  },
  "F2-32": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "maintenance a_dry_run_of_thousands_of_objects_is_quick (plan of another vault); not seen failing alone on the old code",
+  "commit": "86ff489",
   "area": "service"
  },
  "F2-33": {
@@ -374,35 +402,51 @@
   "area": "service"
  },
  "F3-01": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "maintenance a_commit_after_the_cleanup_of_its_upload_is_refused; fails on the old service code",
+  "commit": "1e344d8",
   "area": "service"
  },
  "F3-02": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "maintenance the_cleanup_passes_committed_uploads_by; fails on the old service code. Idle CPU was not measured",
+  "commit": "1e344d8",
   "area": "service"
  },
  "F3-03": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "maintenance the_quota_counts_what_is_stored; on the old code this test stops at its set-up (the operation or the state is new), so the defect itself was not seen failing",
+  "commit": "1e344d8",
   "area": "service"
  },
  "F3-04": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "maintenance the_quota_counts_what_is_stored, schema a_database_of_the_first_schema_goes_on; on the old code this test stops at its set-up (the operation or the state is new), so the defect itself was not seen failing",
+  "commit": "1e344d8",
   "area": "service"
  },
  "F3-05": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "alerts an_empty_folder_is_not_the_main_disk, also the update of a storage without a mark; fails on the old service code",
+  "commit": "b076635",
   "area": "service"
  },
  "F3-06": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "replication a_check_goes_on_past_an_object_that_cannot_be_read; fails on the old service code",
+  "commit": "b076635",
   "area": "service"
  },
  "F3-07": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "replication an_emptied_target_is_not_filled_and_does_not_stop_the_other_checks; fails on the old service code",
+  "commit": "b076635",
   "area": "service"
  },
  "F3-08": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "alerts a_copy_that_was_never_checked_is_told; on the old code it stops at the health check before this part",
+  "commit": "b076635",
   "area": "service"
  },
  "F3-09": {
@@ -415,7 +459,9 @@
   "area": "service"
  },
  "F3-11": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "schema what_is_looked_up_often_has_an_index, maintenance a_dry_run_of_thousands_of_objects_is_quick (below 2 s); on the old code this test stops at its set-up (the operation or the state is new), so the defect itself was not seen failing",
+  "commit": "6f1f37f",
   "area": "service"
  },
  "F3-12": {
@@ -435,7 +481,9 @@
   "area": "service"
  },
  "F3-16": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "replication a_damaged_record_comes_back_from_the_database; fails on the old service code",
+  "commit": "5baec4a",
   "area": "service"
  },
  "F3-17": {
@@ -443,7 +491,9 @@
   "area": "service"
  },
  "F3-18": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "replication the_service_starts_without_its_second_root (2000 attempts); not seen failing alone on the old code",
+  "commit": "6f1f37f",
   "area": "service"
  },
  "F3-19": {
@@ -456,7 +506,9 @@
   "area": "service"
  },
  "F3-21": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "replication the_service_starts_without_its_second_root; on the old code it stops at an earlier line",
+  "commit": "6f1f37f",
   "area": "service"
  },
  "F3-22": {
@@ -480,11 +532,15 @@
   "area": "service"
  },
  "F3-27": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "replication a_loop_that_breaks_starts_again; the fault point is new, so the old code cannot show the defect. The one hour alert has no test",
+  "commit": "86ff489",
   "area": "service"
  },
  "F3-28": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "alerts the_owner_hears_of_an_absent_target_once_and_of_its_return; fails on the old service code",
+  "commit": "86ff489",
   "area": "service"
  },
  "F4-01": {
@@ -1799,7 +1855,9 @@
   "area": "ops"
  },
  "F9-10": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "alerts a_copy_that_was_never_checked_is_told and an_empty_folder_is_not_the_main_disk; fails on the old service code. Local copies, not S3",
+  "commit": "b076635",
   "area": "service"
  },
  "F9-11": {
@@ -1807,7 +1865,9 @@
   "area": "service"
  },
  "F9-12": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "alerts a_database_that_refuses_changes_is_told; fails on the old service code",
+  "commit": "6f1f37f",
   "area": "service"
  },
  "F9-13": {
@@ -1825,7 +1885,9 @@
   "area": "ops"
  },
  "F9-16": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "alerts a_database_that_refuses_changes_is_told (test-alert without database and storage); not seen failing alone on the old code",
+  "commit": "6f1f37f",
   "area": "service"
  },
  "F9-17": {

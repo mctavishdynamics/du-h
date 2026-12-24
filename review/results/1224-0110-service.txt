@@ -1,0 +1,31 @@
+fixed F2-01 121249f relay a_commit_whose_client_left_does_not_stall_the_vault, pairing a_revocation_whose_client_left_still_counts; both fails on the old service code
+fixed F2-02 121249f relay a_body_without_a_session_is_never_held; fails on the old service code
+fixed F2-04 121249f relay old_nonces_go_without_a_scan; fails on the old service code
+fixed F3-01 1e344d8 maintenance a_commit_after_the_cleanup_of_its_upload_is_refused; fails on the old service code
+fixed F3-02 1e344d8 maintenance the_cleanup_passes_committed_uploads_by; fails on the old service code. Idle CPU was not measured
+fixed F3-03 1e344d8 maintenance the_quota_counts_what_is_stored; on the old code this test stops at its set-up (the operation or the state is new), so the defect itself was not seen failing
+fixed F3-04 1e344d8 maintenance the_quota_counts_what_is_stored, schema a_database_of_the_first_schema_goes_on; on the old code this test stops at its set-up (the operation or the state is new), so the defect itself was not seen failing
+fixed F2-20 1e344d8 relay a_change_of_thousands_of_files_is_quick: 5000 files below 1 s, 16 s on the old code
+fixed F3-05 b076635 alerts an_empty_folder_is_not_the_main_disk, also the update of a storage without a mark; fails on the old service code
+fixed F3-06 b076635 replication a_check_goes_on_past_an_object_that_cannot_be_read; fails on the old service code
+fixed F3-07 b076635 replication an_emptied_target_is_not_filled_and_does_not_stop_the_other_checks; fails on the old service code
+fixed F3-08 b076635 alerts a_copy_that_was_never_checked_is_told; on the old code it stops at the health check before this part
+fixed F9-10 b076635 alerts a_copy_that_was_never_checked_is_told and an_empty_folder_is_not_the_main_disk; fails on the old service code. Local copies, not S3
+fixed F2-05 6f1f37f relay not_every_request_writes_when_a_device_was_seen (fails on the old service code); sign_in a_web_session_is_a_strict_cookie_with_a_proof for the session
+fixed F2-10 6f1f37f relay a_second_account_creates_no_vault; fails on the old service code
+fixed F2-11 6f1f37f sign_in a_token_says_who_made_it_and_for_whom; fails on the old service code
+fixed F2-21 6f1f37f schema what_is_looked_up_often_has_an_index (EXPLAIN); on the old code this test stops at its set-up (the operation or the state is new), so the defect itself was not seen failing
+fixed F2-24 6f1f37f schema what_is_looked_up_often_has_an_index (EXPLAIN); on the old code this test stops at its set-up (the operation or the state is new), so the defect itself was not seen failing
+fixed F2-31 6f1f37f sign_in a_web_session_is_a_strict_cookie_with_a_proof; fails on the old service code
+fixed F3-11 6f1f37f schema what_is_looked_up_often_has_an_index, maintenance a_dry_run_of_thousands_of_objects_is_quick (below 2 s); on the old code this test stops at its set-up (the operation or the state is new), so the defect itself was not seen failing
+fixed F3-18 6f1f37f replication the_service_starts_without_its_second_root (2000 attempts); not seen failing alone on the old code
+fixed F3-21 6f1f37f replication the_service_starts_without_its_second_root; on the old code it stops at an earlier line
+fixed F9-12 6f1f37f alerts a_database_that_refuses_changes_is_told; fails on the old service code
+fixed F9-16 6f1f37f alerts a_database_that_refuses_changes_is_told (test-alert without database and storage); not seen failing alone on the old code
+fixed F3-27 86ff489 replication a_loop_that_breaks_starts_again; the fault point is new, so the old code cannot show the defect. The one hour alert has no test
+fixed F3-28 86ff489 alerts the_owner_hears_of_an_absent_target_once_and_of_its_return; fails on the old service code
+fixed F2-32 86ff489 maintenance a_dry_run_of_thousands_of_objects_is_quick (plan of another vault); not seen failing alone on the old code
+fixed F2-12 b679f6a sign_in the_keys_of_the_provider_are_asked_for_again; fails on the old service code
+fixed F2-13 b679f6a sign_in the_keys_of_the_provider_are_asked_for_again (50 requests, one question); not seen failing alone on the old code
+fixed F2-14 b679f6a sign_in a_web_session_is_a_strict_cookie_with_a_proof (one discovery, 429 at 1000); not seen failing alone on the old code
+fixed F3-16 5baec4a replication a_damaged_record_comes_back_from_the_database; fails on the old service code

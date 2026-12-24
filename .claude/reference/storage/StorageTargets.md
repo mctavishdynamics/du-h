@@ -25,6 +25,7 @@ capabilityReport: The result and date of the provider contract tests for this ta
 ## Rules
 
 - The service reaches every target through [StorageAdapter](../protocol/StorageAdapter.md#storage-adapter).
+- A target gets a mark of its own when it is first used: a small object with its identifier and a random value, which the service also keeps in its database. A target that does not show its mark is away: a disk that is not mounted or a wrong bucket never counts as empty, and nothing is written to it. The mark is not part of the archive format, and readers ignore it.
 - Hetzner Object Storage is the first S3 provider; its limits are in [HetznerLimits](./HetznerLimits.md#hetzner-limits).
 - A target with expired credentials pauses the work that depends on it and shows the reason in the owner console. Clients keep their queues.
 - rclone and file system mounts are never in the live data path. rclone serves only the read-only import of the old crypt archive and optional ciphertext copying.

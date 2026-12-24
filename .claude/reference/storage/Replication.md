@@ -17,6 +17,10 @@ How ciphertext and recovery records are copied and moved between targets and fai
 
 - Every target is checked as a whole when it is new and then every seven days. Each object and record that the service knows is read there and compared with its digest.
 - What is missing or damaged is written again from a target that has the right bytes and is read back. What a purge deleted is never written again.
+- A damaged object is replaced in one step, after the right bytes were found, so that a stop in between loses nothing.
+- An object that cannot be read, as on a failing disk, counts as damaged when the medium refused it. Any other failure of one object is counted and reported, and the check goes on with the next. It ends early only when the target itself does not answer.
+- A signed record that no target has whole comes back from the database, which keeps its exact bytes.
+- The problem of one target never keeps another from its check.
 - When no target has the right bytes, the check reports the loss and changes nothing.
 - A target that had objects and now shows none of them is reported and not filled again by itself, since it can be a disk that is not mounted.
 

@@ -39,5 +39,6 @@ PostgreSQL holds the opaque authorization index, quota ledger, transfer receipts
 
 - Schema migrations run forward only, in a transaction where possible, and the service refuses to start on a schema it cannot work with.
 - The database keeps two numbers: the version of its schema, and the oldest version whose service can work with it. New tables and columns that an older service may leave alone keep the second number. A change that makes an older service fail or write wrongly raises it.
+- Such a change is a numbered step that runs once and never changes after it shipped. A step raises the version only when an older service cannot work with it.
 - An update compares these numbers before it stops anything. When the version before could not run afterwards, the update asks for a clear yes and names the time to restore for a return.
 - A return to the version before says whether it worked. When neither version runs, the operator reads that the drive is down and what to try next.

@@ -33,7 +33,8 @@ Errors use problem details with a stable machine code, a message for people, and
 ## Limits
 
 - Every list is paginated by an opaque cursor.
-- Request bodies are bounded before reading; a segment body is at most the maximum segment size plus the container overhead.
+- Request bodies are bounded before reading; a segment body is at most the maximum segment size plus the container overhead. Operations that carry only identifiers have a small bound.
+- The service checks the account session and the presence and time of the device signature before it reads a body. A stranger gets the refusal at once, and the service never holds what a stranger sends.
 
 ## Authorization
 

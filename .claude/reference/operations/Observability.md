@@ -10,10 +10,12 @@ What the service measures and logs, and what it never records, so an administrat
 
 ## Alerts
 
-- The service watches its storage targets and tells the owner, at an address that the operator sets, when a target does not answer, a copy stays behind, the check of a target does not finish, damage was repaired, an object has no good copy left, the backups of the database are switched off or stood still for a day, or their restore test failed or is overdue. An operator who backs up the database in another way can switch the message about switched off backups off.
+- The service watches its storage targets and tells the owner, at an address that the operator sets, when a target does not answer, a copy stays behind, the check of a target never ended or does not finish, damaged or vanished objects were restored, an object could not be read, an object has no good copy left, the backups of the database are switched off or stood still for a day, or their restore test failed or is overdue. An operator who backs up the database in another way can switch the message about switched off backups off.
 - A problem must last before it becomes a message. A message repeats once a day while the problem lasts, and another one says that it is over. A message counts as sent only when it was accepted.
 - A message names a target and a count, never a vault, a file or a key. Its address is a secret and never appears in a log.
-- The operator can send a test message.
+- A database that takes no changes is told without its help: the state of that alert is in memory.
+- Work in the background that breaks is logged and starts again. When it shows no sign of life for an hour, the health of the deployment fails and the owner is told.
+- The operator can send a test message. It needs neither the database nor a storage.
 - The backups, the containers and the server itself are watched from outside the service. The silence of the server is a message too.
 
 ## Redaction
