@@ -45,6 +45,7 @@ The command-line client of the desktop daemon, which exposes the same operations
 - On a service with several accounts it accepts the invitation of the account, shows the account with its state, sets and removes the [CustomerStorage](../storage/CustomerStorage.md#customer-storage) with credentials from a local credential profile, and asks for and takes back a closure, after it named what is lost. On every service it writes the data export of [AccountLifecycle.dataExport](../trust/AccountLifecycle.md#data-export) into a folder.
 - It shows the vault as a folder and ends that, as [VaultMount](./VaultMount.md#vault-mount) describes.
 - It begins, lists, pauses, answers and ends a synchronized folder, as [FolderSync](./FolderSync.md#folder-sync) describes.
+- On macOS and Windows it sets whether the daemon starts at a sign-in, as [DesktopPlatforms](./DesktopPlatforms.md#desktop-platforms) describes.
 
 ## Interface
 

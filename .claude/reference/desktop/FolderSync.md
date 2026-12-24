@@ -35,7 +35,7 @@ Keeps a local folder and a folder of the vault the same, in both directions, whi
 - A folder that cannot be read, or that another file system covers, is unknown and not empty.
 - A missing entry counts as deleted when it is still missing after the time of rest.
 - More than 100 deleted files within an hour, or more than a quarter of all with at least 10 of them, are a question for the person. Everything else goes on meanwhile. The approval covers exactly the files that were named. Keep brings them back on the side that lost them.
-- A deletion in the vault is a move to its trash. A deletion here is a move to the trash of the desktop, or to a folder `.drive-removed` in the synced folder when the trash is on another file system. Nothing is unlinked.
+- A deletion in the vault is a move to its trash. A deletion here is a move to the trash of the desktop, or to a folder `.drive-removed` in the synced folder when the trash is on another file system. On Windows it is always that folder. Nothing is unlinked.
 
 ## Shared Folders
 
@@ -50,7 +50,7 @@ Keeps a local folder and a folder of the vault the same, in both directions, whi
 
 ## Boundaries
 
-- Every local step starts from the opened folder and follows no symbolic link. An entry whose name breaks a rule of [NodeNames](../names/NodeNames.md#node-names), or that this file system cannot tell from its neighbour, is named in the status and left alone, on both sides.
+- Every local step starts from the opened folder and follows no symbolic link. An entry whose name breaks a rule of [NodeNames](../names/NodeNames.md#node-names), or that this file system cannot tell from its neighbour or cannot hold, such as one that Windows reserves, is named in the status and left alone, on both sides.
 - Symbolic links and special files are not synchronized and are named in the status.
 - A synced folder cannot lie in or around another one, on either side, nor in or around the [VaultMount](./VaultMount.md#vault-mount), the files of the daemon or the trash.
 - Temporary files of the system and of common programs are ignored, and each synchronization can have patterns of its own. An entry that begins to be ignored stays on both sides.
@@ -61,6 +61,7 @@ A lock stops the comparison after the present step, as [LockAndUnlock](../keys/L
 
 ## Limits
 
+- Linux and Windows. macOS refuses it until it ran there, as [DesktopPlatforms](./DesktopPlatforms.md#desktop-platforms) states.
 - Contents and times of files are synchronized, and modes, owners and extended attributes are not.
 - When this device is removed from the vault, the local files stay.
 - A download that is cut off begins again. Downloads are not in the list of transfers and not under its speed limit; the status of the folder names them only as work.

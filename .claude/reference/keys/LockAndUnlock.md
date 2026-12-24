@@ -13,7 +13,7 @@ How a device keeps its private keys protected, unlocks them, and what a lock rem
 - The file is written only when something in it changed. Reading the vault or asking for the status never writes it.
 - Beside it the device keeps the part of the vault that it verified, sealed with a key that comes from its own signing key, as HistoryVerification states. It holds names, and no content and no keys. Nobody opens it without the device keys, and without it only the next unlock takes longer.
 - The files that hold the keys are readable by the user of the computer only, and the folders that hold them are closed to other users.
-- The platform keystore can unlock instead of the person. On Linux this is the Secret Service of the desktop session. It holds a random key, and a second file holds the key of the first file sealed for that key. Neither the files nor the keystore entry open the keys alone, and the passphrase itself is kept nowhere.
+- The platform keystore can unlock instead of the person. On Linux this is the Secret Service of the desktop session, on macOS the Keychain and on Windows the Credential Manager. It holds a random key, and a second file holds the key of the first file sealed for that key. Neither the files nor the keystore entry open the keys alone, and the passphrase itself is kept nowhere.
 - The owner turns this on or off at any time while the device is unlocked. The setup in the window offers it, turned on, when the session has a keystore. A command line turns it on only when asked.
 - The daemon proves that the keystore gives the key back before it relies on it. A keystore that is missing, locked or changed leaves the passphrase as the way to unlock.
 - The daemon never makes the keystore ask the person anything unless the person just asked to unlock or to turn this on.
@@ -24,6 +24,7 @@ How a device keeps its private keys protected, unlocks them, and what a lock rem
 
 - The owner turns it on or off in the settings of the desktop or with `drive screen-lock`. It is about this computer and stays when a vault is set aside.
 - On Linux the vault then locks when the login manager asks the session of the user to lock, when it says that the session is locked, and when the screen saver of the session becomes active. Each of them is enough alone. The sessions of other people count for nothing.
+- On macOS and Windows the vault locks when the system says that the screen of this session is locked.
 - It is a lock like every other one, with its [LockAndUnlock.lockEffects](./LockAndUnlock.md#lock-effects). Nothing asks first, because nobody is there to answer.
 - It cannot be turned on in a session that does not tell of its screen. When a session stops telling, the settings and the status say that the option does nothing now.
 - While the screen is locked, the keystore of the platform never unlocks the vault, neither by itself, nor on request, nor in a daemon that starts again. A person who types the passphrase, as from another computer, unlocks it.

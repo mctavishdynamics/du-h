@@ -10,12 +10,13 @@ The native desktop client for dependable large transfers: a GPUI window that con
 language: Rust
 ui: The gpui crate that Zed publishes, with widgets of its own. gpuikit is not used: it builds on a republication of GPUI by others, and the window shows decrypted names and previews.
 firstPlatform: Linux
-otherPlatforms: Open; chosen later from the desktop platform matrix.
+otherPlatforms: macOS and Windows, as [DesktopPlatforms](./DesktopPlatforms.md#desktop-platforms) describes.
 ```
 
 ## Parts
 
 - [TransferDaemon](./TransferDaemon.md#transfer-daemon)
+- [DesktopPlatforms](./DesktopPlatforms.md#desktop-platforms)
 - [DesktopCli](./DesktopCli.md#desktop-cli)
 - [VaultMount](./VaultMount.md#vault-mount)
 - [FolderSync](./FolderSync.md#folder-sync)

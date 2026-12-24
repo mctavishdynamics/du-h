@@ -8,7 +8,7 @@ merged in `build-out`, and a test shows it. `partly` names what is missing. Noth
 | Id | Item | Area | State |
 | --- | --- | --- | --- |
 | S1 | Recovery drill that an owner starts from settings (desktop and command line) | safety | done |
-| S2 | Option to lock the vault with the screen lock, off by default | safety | done on Linux; macOS and Windows come with P1 and P2 |
+| S2 | Option to lock the vault with the screen lock, off by default | safety | done on Linux; written for macOS and Windows and unproven there (P1, P2) |
 | S3 | Choice of a deployment profile at vault creation, confirmation of a weaker guarantee | safety | done |
 | S4 | Evidence strip in the rows of the transfers (desktop and web) | safety | done |
 | S5 | Events of the daemon, and the device, recovery and settings actions of its interface | safety | done |
@@ -32,10 +32,10 @@ merged in `build-out`, and a test shows it. `partly` names what is missing. Noth
 | H1 | Account lifecycle: invitation, suspension, closure, data export | hosting | done |
 | H2 | Owner console with an administrator role | hosting | done (in the web app and on the server; the desktop has no console) |
 | H3 | Hosted profiles: customer bucket, mirror with coverage and bytes outstanding, provider only with export | hosting | done; no real provider was tried |
-| F1 | Two-way folder synchronization | files | done on Linux; macOS and Windows come with P1 and P2 |
-| F2 | Mount of a vault as a file system | files | done on Linux; macOS and Windows come with P1 and P2 |
-| P1 | Desktop client and daemon on macOS | platforms | open |
-| P2 | Desktop client and daemon on Windows | platforms | open |
+| F1 | Two-way folder synchronization | files | done on Linux; ran in wine for Windows; written for macOS and off there (P1, P2) |
+| F2 | Mount of a vault as a file system | files | done on Linux; macOS and Windows have no mount, because they need a driver of somebody else |
+| P1 | Desktop client and daemon on macOS | platforms | partly: written and type-checked; it never ran on a Mac. Folder synchronization stays off there until it did, and there is no mount. The steps are in docs/PLATFORMS.md |
+| P2 | Desktop client and daemon on Windows | platforms | partly: ran in wine, never on a real Windows. Sandbox, screen lock, notices and window are unproven, and there is no mount. The steps are in docs/PLATFORMS.md |
 
 Not asked for: direct transfers, read grants for them (`requestReadGrant`), route evaluation. Public upload portals,
 anonymous links, global deduplication and custom transports are exclusions of the product and not unbuilt work.

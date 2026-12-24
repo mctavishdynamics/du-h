@@ -18,7 +18,8 @@ usersAndHosting: Sharing, account lifecycle, console, customer-controlled backup
 ## Open Work
 
 - Each item here is specified and not built. Its declaration stands, and nothing may claim that the feature exists.
-- The option to lock the vault with the screen lock on macOS and Windows, as [LockAndUnlock.nativeDevice](../keys/LockAndUnlock.md#native-device) describes. Linux has it.
+- The desktop client and the daemon on macOS and Windows, as [DesktopPlatforms](../desktop/DesktopPlatforms.md#desktop-platforms) describes, with the screen lock of [LockAndUnlock.nativeDevice](../keys/LockAndUnlock.md#native-device) there. The code is written. On Windows it ran only in wine, which has no app container and no screen lock, and on macOS it was only compiled. Until it ran on the real systems nothing may claim that they are supported.
+- Synchronized folders on macOS, which are built and off until they ran on a real Mac, and the vault as a folder on macOS and Windows.
 
 ## Rules
 
