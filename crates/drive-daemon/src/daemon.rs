@@ -56,7 +56,7 @@ pub(crate) enum Stop {
 }
 
 /// The service has the change, and it is not in the recovery storage yet.
-const SAVING: &str = "Saving recovery record";
+pub(crate) const SAVING: &str = "Saving recovery record";
 
 impl From<ArchiveError> for Stop {
     fn from(e: ArchiveError) -> Self {
@@ -226,6 +226,9 @@ pub struct Daemon {
     /// What the desktop session is told; see `notify`.
     pub(crate) batch: Mutex<crate::notify::Batch>,
     pub(crate) notices: crate::notify::Notices,
+    /// The import of an old vault, and the record of the last one.
+    pub(crate) import: Mutex<crate::recovered::Import>,
+    pub(crate) imported: Mutex<drive_remote::imported::Labels>,
     /// The vault is being set aside: no request changes anything now.
     pub(crate) leaving: AtomicBool,
 }
@@ -313,26 +316,30 @@ impl Daemon {
             cleanup_at: Mutex::default(),
             batch: Mutex::default(),
             notices: Default::default(),
+            import: Mutex::default(),
+            imported: Mutex::default(),
         }))
     }
 
     /// Runs `f` on a thread of its own, one at a time of each name, so that
-    /// the scheduler never waits for it.
+    /// the scheduler never waits for it. Tells whether it began.
     pub(crate) fn beside(
         self: &Arc<Self>,
         name: &'static str,
         f: impl FnOnce(&Arc<Self>) + Send + 'static,
-    ) {
+    ) -> bool {
         struct Ended(Arc<Daemon>, &'static str);
         impl Drop for Ended {
             fn drop(&mut self) {
                 self.0.beside.lock().expect("beside").remove(self.1);
             }
         }
-        if self.beside.lock().expect("beside").insert(name) {
+        let free = self.beside.lock().expect("beside").insert(name);
+        if free {
             let ended = Ended(self.clone(), name);
             std::thread::spawn(move || f(&ended.0));
         }
+        free
     }
 
     pub(crate) fn in_states(&self, states: &[&str]) -> bool {
@@ -345,6 +352,11 @@ impl Daemon {
 
     pub(crate) fn fault(&self, name: &str) {
         self.faults.point(name);
+    }
+
+    /// The fault point of a receipt; see [`Faults`].
+    pub(crate) fn count_receipt(&self) {
+        self.faults.receipt();
     }
 
     pub(crate) fn journal(&self) -> std::sync::MutexGuard<'_, Journal> {
@@ -504,6 +516,7 @@ impl Daemon {
         )?;
         let _ = fs::remove_file(self.paths.held());
         self.admit(&self.era(), unlocked)?;
+        self.adopt_import()?;
         let keyring = keyring.then(|| self.set_keyring(true).err());
         self.fresh().map_err(|e| e.message)?;
         Ok(
@@ -1336,6 +1349,14 @@ impl Daemon {
     /// shows it. A read answers from the verified catalog at once; a change
     /// reads the head first and saves the device state after.
     pub fn view(&self, op: &str, req: &Value) -> Result<Value, String> {
+        let mut answer = self.plain_view(op, req)?;
+        if op == "versions" {
+            self.mark_imported(&mut answer);
+        }
+        Ok(answer)
+    }
+
+    fn plain_view(&self, op: &str, req: &Value) -> Result<Value, String> {
         const READS: &[&str] = &[
             "vault",
             "folder",
@@ -1929,6 +1950,8 @@ impl Daemon {
             "sessionRefused": self.refused.lock().expect("refused").is_some(),
             "kept": crate::kept::list(&self.paths),
             "keyring": self.keyring_status(),
+            // The state of an import from an old vault, if there was one.
+            "import": self.import_state(),
             "limits": self.line.limits(),
             "mostWorkers": MAX_WORKERS,
             // Not while a call asks the service about it.
@@ -1970,6 +1993,7 @@ impl Daemon {
             let busy = self.schedule();
             self.announce();
             self.batches_due();
+            self.import_due();
             self.previews_due();
             if !busy {
                 self.look_for_work();
@@ -3389,7 +3413,7 @@ fn committed_at(s: &Session, manifest: &drive_archive::Digest) -> Option<u64> {
         .map(|v| v.revision)
 }
 
-fn plain_lengths(size: u64, segment: u64) -> Vec<u64> {
+pub(crate) fn plain_lengths(size: u64, segment: u64) -> Vec<u64> {
     let count = size.div_ceil(segment);
     (0..count)
         .map(|i| (size - i * segment).min(segment))
@@ -3401,7 +3425,10 @@ fn plain_lengths(size: u64, segment: u64) -> Vec<u64> {
 pub(crate) const KIT_PROTECTED: &str = "the kit is protected; give its passphrase";
 
 /// Opens a saved kit, and tells whether it is protected.
-fn read_kit(path: &Path, passphrase: Option<SecretString>) -> Result<(Kit, bool), String> {
+pub(crate) fn read_kit(
+    path: &Path,
+    passphrase: Option<SecretString>,
+) -> Result<(Kit, bool), String> {
     use drive_archive::kit::KitFile;
     let text = fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
     match (Kit::parse(&text).map_err(|e| e.message)?, passphrase) {

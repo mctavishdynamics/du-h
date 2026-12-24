@@ -173,6 +173,72 @@ fn away(v: &Value) -> String {
     }
 }
 
+fn imported(v: &Value) -> String {
+    let n = |x: &Value| x.as_u64().unwrap_or(0);
+    let h = &v["holds"];
+    let mut t = match v["state"].as_str().unwrap_or("") {
+        "reading" => "The old vault is read and checked.".to_string(),
+        "checked" => "The old vault opens. `drive import-recovered resume` brings it in.".into(),
+        "waitingForVault" => {
+            "The old vault opens. The import goes on when `drive create-vault` made the new one."
+                .into()
+        }
+        "importing" => "The import goes on.".into(),
+        "paused" => "The import is paused. `drive import-recovered resume` goes on.".into(),
+        "waitingForNetwork" => format!("The import waits and tries again: {}", cell(&v["reason"])),
+        "needsPassphrase" => "The import needs the passphrase of the old kit: \
+                              `drive import-recovered resume`."
+            .into(),
+        "locked" => "The import goes on when the vault is unlocked.".into(),
+        "complete" if n(&v["problemCount"]) > 0 => {
+            "The import is done, but not everything came along.".into()
+        }
+        "complete" => "The import is done. Everything came along.".into(),
+        "canceled" => "The import was canceled. What came before stays in the vault.".into(),
+        _ => format!("The import stopped: {}", cell(&v["reason"])),
+    };
+    t.push('\n');
+    if h.is_object() {
+        t += &format!(
+            "Old vault, state of {}: {}, {}, {} with {}.\n",
+            when(&h["at"]),
+            count(n(&h["folders"]), "folder"),
+            count(n(&h["files"]), "file"),
+            count(n(&h["versions"]), "version"),
+            bytes(&h["bytes"])
+        );
+        if n(&h["trashLeft"]) > 0 {
+            t += &format!(
+                "Its trash stays behind: {}.\n",
+                count(n(&h["trashLeft"]), "item")
+            );
+        }
+        for f in h["findings"].as_array().into_iter().flatten() {
+            t += &format!("found in the old vault: {}\n", cell(f));
+        }
+        t += &format!(
+            "Done: {} of {}, {} of {}.\n",
+            n(&v["versionsDone"]),
+            count(n(&v["versions"]), "version"),
+            bytes(&v["bytesDone"]),
+            bytes(&v["bytes"])
+        );
+    }
+    for p in v["problems"].as_array().into_iter().flatten() {
+        let current = match p["current"] == true {
+            true => " (the CURRENT version)",
+            false => "",
+        };
+        t += &format!(
+            "left out {}, revision {}{current}: {}\n",
+            cell(&p["path"]),
+            cell(&p["revision"]),
+            cell(&p["reason"])
+        );
+    }
+    t
+}
+
 fn compared(v: &Value) -> String {
     let mut t = String::new();
     for d in v["differences"].as_array().into_iter().flatten() {
@@ -393,7 +459,12 @@ pub fn answer(op: &str, v: &Value) -> String {
                     when(&x["at"]),
                     bytes(&x["size"]),
                     cell(&x["device"]),
-                    what.into(),
+                    match x["imported"]["at"].as_u64() {
+                        Some(_) => format!("{what} imported, from {}", when(&x["imported"]["at"]))
+                            .trim_start()
+                            .into(),
+                        None => what.into(),
+                    },
                 ]
             },
         ),
@@ -463,6 +534,7 @@ pub fn answer(op: &str, v: &Value) -> String {
             )
         }
         "compare" => compared(v),
+        "import-status" => imported(v),
         "version-limit" if v["list"].is_array() => {
             let rule = rule(&v["rule"]);
             if v["rule"]["keep"] == "all" {

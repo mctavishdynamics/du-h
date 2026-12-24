@@ -92,10 +92,10 @@ impl Limit {
     }
 }
 
-/// The file with the rule. Any device that contributes can write into the
-/// system folder, so it counts only when a device that managed the vault
+/// A file of the clients in the system folder. Any device that contributes
+/// can write there, so it counts only when a device that managed the vault
 /// made its current version the current one.
-fn setting(s: &Session) -> Option<(&Node, &VersionEntry)> {
+pub(crate) fn system_file<'a>(s: &'a Session, name: &str) -> Option<(&'a Node, &'a VersionEntry)> {
     let managed = |n: &Node| {
         let at = s.history.at(n.current_since);
         at.is_some_and(|r| r.signer_caps & caps::MANAGE != 0)
@@ -103,10 +103,31 @@ fn setting(s: &Session) -> Option<(&Node, &VersionEntry)> {
     s.catalog
         .children(s.state.system())
         .into_iter()
-        .filter(|n| n.kind == NodeKind::File && n.name == LIMIT_NAME.as_bytes())
+        .filter(|n| n.kind == NodeKind::File && n.name == name.as_bytes())
         .filter(|n| !n.purged && n.trashed.is_none() && managed(n))
         .filter_map(|n| Some((n, n.current_version()?)))
         .max_by_key(|(n, _)| (n.current_since, n.id))
+}
+
+/// The operation that makes a staged version the content of such a file.
+pub(crate) fn put_system_file(s: &Session, name: &str, staged: &StagedVersion) -> Operation {
+    let mut op = match system_file(s, name) {
+        Some((n, _)) => Operation::new(OpKind::AddVersion, n.id),
+        None => {
+            let mut op = Operation::new(OpKind::CreateFile, Id::random());
+            op.parent_id = Some(s.state.system());
+            op.name = Some(name.as_bytes().to_vec());
+            op.flags = FLAG_SYSTEM;
+            op
+        }
+    };
+    op.version_id = Some(staged.version_id);
+    op.manifest_digest = Some(staged.manifest_digest);
+    op
+}
+
+fn setting(s: &Session) -> Option<(&Node, &VersionEntry)> {
+    system_file(s, LIMIT_NAME)
 }
 
 /// The version that holds the rule now.
@@ -289,19 +310,7 @@ fn store(s: &Session, keep: Keep, confirmed: bool) -> Result<StagedVersion> {
 
 /// Makes a staged version the rule.
 fn put(s: &Session, staged: &StagedVersion) -> Operation {
-    let mut op = match setting(s) {
-        Some((n, _)) => Operation::new(OpKind::AddVersion, n.id),
-        None => {
-            let mut op = Operation::new(OpKind::CreateFile, Id::random());
-            op.parent_id = Some(s.state.system());
-            op.name = Some(LIMIT_NAME.as_bytes().to_vec());
-            op.flags = FLAG_SYSTEM;
-            op
-        }
-    };
-    op.version_id = Some(staged.version_id);
-    op.manifest_digest = Some(staged.manifest_digest);
-    op
+    put_system_file(s, LIMIT_NAME, staged)
 }
 
 /// Sets the rule and answers what it would take. Nothing goes before

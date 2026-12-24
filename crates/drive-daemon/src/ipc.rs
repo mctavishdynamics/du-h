@@ -233,6 +233,11 @@ fn handle(daemon: &Arc<Daemon>, req: &Value, token: &str) -> Value {
                 text(req, "dest")?,
                 req["full"] == true,
             ),
+            "import-recovered" => daemon.import_start(req, secret(req, "passphrase")),
+            "import-status" => daemon.import_status(req["problemsFrom"].as_u64().unwrap_or(0)),
+            "import-pause" => daemon.import_pause(),
+            "import-resume" => daemon.import_resume(secret(req, "passphrase")),
+            "import-cancel" => daemon.import_cancel(),
             "versions" => daemon.versions(text(req, "path")?),
             "restore-version" => daemon.restore_version(
                 text(req, "path")?,

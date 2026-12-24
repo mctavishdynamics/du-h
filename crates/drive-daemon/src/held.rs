@@ -314,6 +314,7 @@ impl Daemon {
         *self.search.lock().expect("search") = None;
         *self.views.lock().expect("views") = Default::default();
         self.metas.lock().expect("metas").clear();
+        self.evict_import();
         self.freed.store(true, Ordering::SeqCst);
     }
 

@@ -177,6 +177,10 @@ enum Command {
         #[arg(long, conflicts_with = "dry_run")]
         wait: bool,
     },
+    /// Bring the content of an old vault, with its versions, into the new and
+    /// empty vault of this computer.
+    #[command(subcommand)]
+    ImportRecovered(RecoveredCommand),
     /// Compare what a local folder holds with a vault folder. Exit status: 0
     /// the same, 1 something differs, 2 the comparison could not be made.
     Compare {
@@ -1357,6 +1361,60 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 false => Ok(ExitCode::SUCCESS),
             }
         }
+        Command::ImportRecovered(command) => {
+            let (r, w) = match command {
+                RecoveredCommand::Start {
+                    kit,
+                    kit_passphrase_file,
+                    sources,
+                    endpoint,
+                    region,
+                    profile,
+                    virtual_hosted,
+                    branch,
+                    check,
+                    wait,
+                } => {
+                    let mut list = Vec::new();
+                    for source in sources {
+                        if !source.starts_with("s3://") {
+                            list.push(json!({"source": absolute(Path::new(&source))?}));
+                            continue;
+                        }
+                        let keys = drive_recover::s3::profile_keys(
+                            profile.as_deref().unwrap_or("default"),
+                        )
+                        .map_err(|e| e.message)?;
+                        list.push(json!({"source": source, "endpoint": endpoint,
+                            "region": region, "virtualHosted": virtual_hosted,
+                            "accessKey": keys.access_key, "secretKey": keys.secret_key}));
+                    }
+                    let req = json!({"op": "import-recovered", "kit": absolute(&kit)?,
+                        "sources": list, "branch": branch, "check": check});
+                    // A look is worth nothing before its answer.
+                    let w = wait || check;
+                    (with_kit(&paths, req, kit_passphrase_file)?, w)
+                }
+                RecoveredCommand::Resume {
+                    kit_passphrase_file,
+                    wait,
+                } => {
+                    let req = json!({"op": "import-resume"});
+                    (with_kit(&paths, req, kit_passphrase_file)?, wait)
+                }
+                RecoveredCommand::Status => (import_state(&paths)?, false),
+                RecoveredCommand::Pause => {
+                    (ipc::call(&paths, json!({"op": "import-pause"}))?, false)
+                }
+                RecoveredCommand::Cancel => {
+                    (ipc::call(&paths, json!({"op": "import-cancel"}))?, false)
+                }
+            };
+            if w {
+                return wait_import(&paths, cli.json);
+            }
+            out("import-status", r)
+        }
         Command::Compare { folder, dest, full } => {
             let made = absolute(&folder).and_then(|source| {
                 let req = json!({"op": "compare", "source": source, "dest": dest, "full": full});
@@ -1470,6 +1528,92 @@ enum GcCommand {
     /// Cancel a pending or stale plan; a stale plan halts deletion until
     /// it is canceled.
     Cancel { plan: String },
+}
+
+#[derive(Subcommand)]
+enum RecoveredCommand {
+    /// Start it. It can start before the new vault exists, and goes on when
+    /// `drive create-vault` made it.
+    Start {
+        /// The recovery kit of the old vault.
+        #[arg(long, value_name = "FILE")]
+        kit: PathBuf,
+        /// Reads the passphrase of the kit from the first line of a file.
+        #[arg(long, value_name = "FILE")]
+        kit_passphrase_file: Option<PathBuf>,
+        /// The storage of the old vault: a folder that holds it or a copy of
+        /// it, or s3://bucket/prefix. Give several to combine copies.
+        #[arg(long = "source", required = true)]
+        sources: Vec<String>,
+        #[arg(long)]
+        endpoint: Option<String>,
+        #[arg(long)]
+        region: Option<String>,
+        /// The profile of the local AWS-compatible credential file.
+        #[arg(long)]
+        profile: Option<String>,
+        /// Put the bucket in the host name instead of the path.
+        #[arg(long)]
+        virtual_hosted: bool,
+        /// The branch to follow when the old history has a fork.
+        #[arg(long, value_name = "DIGEST")]
+        branch: Option<String>,
+        /// Only open the old vault and say what it holds.
+        #[arg(long)]
+        check: bool,
+        /// Wait for the end. Exit status: 0 all is there, 3 something was
+        /// left out, 4 canceled, 5 it needs you, 6 locked or paused.
+        #[arg(long)]
+        wait: bool,
+    },
+    /// Say how far it is, and what was left out.
+    Status,
+    Pause,
+    /// Go on after a pause, a check or a problem.
+    Resume {
+        #[arg(long, value_name = "FILE")]
+        kit_passphrase_file: Option<PathBuf>,
+        #[arg(long)]
+        wait: bool,
+    },
+    /// Give it up. What came already stays in the vault.
+    Cancel,
+}
+
+/// The state of the import, with every problem and not only the first page.
+fn import_state(paths: &Paths) -> Result<Value, String> {
+    let mut all = ipc::call(paths, json!({"op": "import-status"}))?;
+    loop {
+        let have = all["problems"].as_array().map_or(0, Vec::len);
+        if have as u64 >= all["problemCount"].as_u64().unwrap_or(0) {
+            return Ok(all);
+        }
+        let mut next = ipc::call(paths, json!({"op": "import-status", "problemsFrom": have}))?;
+        let more = next["problems"].as_array_mut().map(std::mem::take);
+        match (more, all["problems"].as_array_mut()) {
+            (Some(mut more), Some(list)) if !more.is_empty() => list.append(&mut more),
+            _ => return Ok(all),
+        }
+    }
+}
+
+fn wait_import(paths: &Paths, json_out: bool) -> Result<ExitCode, String> {
+    loop {
+        let r = import_state(paths)?;
+        let code = match r["state"].as_str().unwrap_or("") {
+            "complete" if r["problemCount"] != 0 => 3,
+            "complete" | "checked" | "waitingForVault" => 0,
+            "canceled" => 4,
+            "blocked" | "needsPassphrase" => 5,
+            "locked" | "paused" => 6,
+            _ => {
+                std::thread::sleep(Duration::from_millis(300));
+                continue;
+            }
+        };
+        print("import-status", &r, json_out);
+        return Ok(ExitCode::from(code));
+    }
 }
 
 #[derive(Subcommand)]

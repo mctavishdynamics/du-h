@@ -155,3 +155,408 @@ fn mtime(path: &Path) -> i64 {
     let m = fs::metadata(path).unwrap();
     m.mtime() * 1_000_000_000 + m.mtime_nsec()
 }
+
+// -- The archive of a vault that was lost -------------------------------------
+
+type Version = (Vec<u8>, u64, u64, bool);
+
+/// Every version of a file, newest first: its bytes, when and in which
+/// revision the vault that wrote it committed it, and whether it is current.
+fn versions(desk: &Desk, path: &str, imported: bool) -> Vec<Version> {
+    let r = desk.ok(&["versions", path]);
+    let list = r["versions"].as_array().unwrap().iter();
+    let bytes = |v: &Value| {
+        let to = desk.folder(&format!("out-{}", drive_archive::Id::random().hex()));
+        let id = v["revision"].to_string();
+        desk.ok(&["download", path, &to, "--version", &id, "--wait"]);
+        let file = fs::read_dir(&to).unwrap().next().unwrap().unwrap().path();
+        fs::read(file).unwrap()
+    };
+    list.map(|v| {
+        let of = if imported { &v["imported"] } else { v };
+        (
+            bytes(v),
+            of["at"].as_u64().unwrap_or(0),
+            of["revision"].as_u64().unwrap_or(0),
+            v["current"] == true,
+        )
+    })
+    .collect()
+}
+
+fn start(kit: &str, source: &Path, more: &[&str]) -> Vec<String> {
+    let mut all = vec!["import-recovered", "start", "--kit", kit, "--source"];
+    let source = source.display().to_string();
+    all.push(&source);
+    all.extend(more);
+    all.into_iter().map(str::to_string).collect()
+}
+
+fn run(desk: &Desk, args: &[String]) -> (i32, Value) {
+    desk.d.cli(&args.iter().map(|a| &a[..]).collect::<Vec<_>>())
+}
+
+/// Waits until the import is in this state.
+fn until(desk: &Desk, state: &str) -> Value {
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    loop {
+        let r = desk.call(json!({"op": "import-status"})).unwrap();
+        if r["state"] == state {
+            return r;
+        }
+        assert!(std::time::Instant::now() < end, "never {state}: {r}");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
+fn add_version(s: &mut drive_client::Session, path: &str, data: &[u8]) {
+    let id = s.resolve(path).unwrap();
+    let staged = s.stage_bytes(data, 1, "x").unwrap();
+    let mut op = drive_archive::model::Operation::new(drive_archive::model::OpKind::AddVersion, id);
+    op.version_id = Some(staged.version_id);
+    op.manifest_digest = Some(staged.manifest_digest);
+    s.commit(vec![op], &[staged]).unwrap();
+}
+
+/// The daemon ends three times at the worst moments and another device
+/// changes the new vault in between: every version is there once, with its
+/// time, and both readers restore the new vault.
+#[test]
+fn a_lost_vault_comes_into_a_new_one_with_its_versions() {
+    let (Some(w1), Some(w2)) = (world(), world()) else {
+        return;
+    };
+    let old = Desk::new(&w1);
+    let big = sample(3_500_000, "big");
+    old.ok(&["mkdir", "/Docs"]);
+    old.ok(&["mkdir", "/Docs/Empty"]);
+    for data in [b"one".to_vec(), big.clone(), b"three".to_vec()] {
+        let f = old.file("notes.txt", &data);
+        old.ok(&["upload", &f, "/Docs", "--on-collision", "version", "--wait"]);
+    }
+    for n in 0..6 {
+        let f = old.file("plan.txt", format!("plan {n}").as_bytes());
+        old.ok(&["upload", &f, "/", "--on-collision", "version", "--wait"]);
+    }
+    // The current version is not the newest one.
+    let first = old.ok(&["versions", "/plan.txt"])["versions"][4]["revision"].to_string();
+    old.ok(&["restore-version", "/plan.txt", &first]);
+    let many = PathBuf::from(old.folder("Many"));
+    for n in 0..40 {
+        fs::write(many.join(format!("{n:02}")), format!("file {n}")).unwrap();
+    }
+    old.ok(&["upload", &many.display().to_string(), "/", "--wait"]);
+    old.ok(&["upload", &old.file("gone.txt", b"gone"), "/", "--wait"]);
+    old.ok(&["trash", "/gone.txt"]);
+    let paths = ["/Docs/notes.txt", "/plan.txt", "/Many/07"];
+    let before = paths.map(|p| versions(&old, p, false));
+    assert_eq!((before[0].len(), before[1].len()), (3, 6));
+    let (kit, source) = (old.at("kit"), w1.target.clone());
+
+    let mut desk = Desk::new(&w2);
+    // The vault of this computer cannot be imported into itself.
+    let (code, r) = run(&desk, &start(&desk.at("kit"), &w2.target, &[]));
+    assert!(code != 0 && r["error"].as_str().unwrap().contains("this computer"));
+    // A look changes nothing.
+    let head = desk.ok(&["status"])["head"].clone();
+    let (code, r) = run(&desk, &start(&kit, &source, &["--check"]));
+    assert_eq!((code, &r["state"]), (0, &json!("checked")), "{r}");
+    let h = &r["holds"];
+    assert_eq!((&h["folders"], &h["files"]), (&json!(3), &json!(42)), "{r}");
+    assert_eq!((&h["versions"], &h["trashLeft"]), (&json!(49), &json!(1)));
+    assert_eq!(desk.ok(&["status"])["head"], head);
+
+    // Its identifiers are in the vault and nothing else is.
+    desk.d.restart("import-after-record");
+    desk.unlock();
+    desk.ok(&["import-recovered", "resume"]);
+    assert_eq!(desk.d.expect_exit(), 87);
+    // In the middle of the versions, with segments that the service has.
+    desk.d.restart("after-receipts=3");
+    desk.unlock();
+    assert_eq!(desk.d.expect_exit(), 87);
+    // Right after a commit, which nobody heard of.
+    desk.d.restart("import-after-commit");
+    desk.unlock();
+    assert_eq!(desk.d.expect_exit(), 87);
+
+    // Another device works in the new vault meanwhile.
+    let mut other = desk.session(&w2);
+    let notes = other.resolve("/Docs/notes.txt").unwrap();
+    assert_eq!(other.catalog.nodes[&notes].versions.len(), 2);
+    add_version(&mut other, "/Docs/notes.txt", b"by a person");
+    add_file(&mut other, "07", b"in the way");
+    other.move_to("/07", "/Many").unwrap();
+    other.rename("/Docs", "Papers").unwrap();
+
+    desk.d.restart("");
+    desk.unlock();
+    let r = until(&desk, "complete");
+    assert_eq!(r["problemCount"], 0, "{r}");
+    assert_eq!(
+        (&r["versionsDone"], &r["bytesDone"]),
+        (&json!(49), &r["bytes"])
+    );
+
+    let after = |p: &str| versions(&desk, p, true);
+    assert_eq!(after("/plan.txt"), before[1]);
+    // What a person did stays the current state; nothing is there twice.
+    let notes = after("/Papers/notes.txt");
+    let (mine, theirs): (Vec<_>, Vec<_>) = notes.into_iter().partition(|v| v.2 == 0);
+    assert!(mine.len() == 1 && mine[0].0 == b"by a person" && mine[0].3);
+    let facts = |v: &Version| (v.0.clone(), v.1, v.2);
+    let facts = |all: &[Version]| all.iter().map(facts).collect::<Vec<_>>();
+    assert_eq!(facts(&theirs), facts(&before[0]));
+    // The name was taken by then.
+    let names = desk.ok(&["ls", "/Many"])["entries"].clone();
+    let names: Vec<&str> = names
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|e| e["name"].as_str().filter(|n| n.starts_with("07")))
+        .collect();
+    assert_eq!(names.len(), 2, "{names:?}");
+    let ours = names.iter().find(|n| **n != "07").unwrap();
+    assert_eq!(after(&format!("/Many/{ours}")), before[2]);
+
+    // The same import again finds everything there.
+    let head = desk.ok(&["status"])["head"].clone();
+    let (code, r) = run(&desk, &start(&kit, &source, &["--wait"]));
+    assert_eq!((code, &r["state"]), (0, &json!("complete")), "{r}");
+    assert_eq!(desk.ok(&["status"])["head"], head);
+
+    // Nothing of the old vault's keys, devices and grants came along.
+    let s = desk.session(&w2);
+    let theirs = old.session(&w1);
+    let grants = |s: &drive_client::Session| -> Vec<drive_archive::Id> {
+        let head = &s.history.nodes[*s.history.chain.last().unwrap()];
+        head.state.grants.keys().copied().collect()
+    };
+    let own = grants(&s);
+    assert!(!own.is_empty() && grants(&theirs).iter().all(|g| !own.contains(g)));
+    let new_kit = PathBuf::from(desk.at("kit"));
+    for out in [
+        Some(restore_all(&w2, &new_kit)),
+        restore_all_with_go(&w2, &new_kit),
+    ] {
+        let Some(out) = out else { continue };
+        let all = restored(&out);
+        assert_eq!(all["plan.txt"], b"plan 1");
+        assert_eq!(all["Papers/notes.txt"], b"by a person");
+        assert_eq!(all["Many/39"], b"file 39");
+        // 43 files, and beside them the 3 and 5 versions that are not current.
+        assert_eq!(all.len(), 51, "{:?}", all.keys());
+        assert!(out.join("Papers/Empty").is_dir());
+    }
+}
+
+/// An import that begins before the vault exists, with a protected kit and
+/// an archive that lacks an object.
+#[test]
+fn an_import_waits_for_the_new_vault_and_names_what_is_damaged() {
+    let Some(w) = world() else { return };
+    let archives = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/archives");
+    let kit = archives
+        .join("kit-passphrase/vault.kit")
+        .display()
+        .to_string();
+    let pass = archives
+        .join("kit-passphrase/passphrase.txt")
+        .display()
+        .to_string();
+    let source = archives.join("damage-missing-object/store");
+    let dir = w.dir.path().to_path_buf();
+    fs::write(dir.join("token"), w.idp.token("owner")).unwrap();
+    fs::write(dir.join("pass"), "a passphrase\n").unwrap();
+    let bin = workspace_bin("drive-daemon", "drive");
+    let mut desk = Desk {
+        d: DaemonProc::spawn(&bin, &dir.join("device"), "import-after-folders"),
+        pass: dir.join("pass"),
+        dir,
+    };
+    let (code, r) = run(&desk, &start(&kit, &source, &[]));
+    assert!(code != 0 && r["error"].as_str().unwrap().contains("passphrase"));
+    let (code, r) = run(
+        &desk,
+        &start(&kit, &source, &["--kit-passphrase-file", &pass, "--wait"]),
+    );
+    assert_eq!((code, &r["state"]), (0, &json!("waitingForVault")), "{r}");
+    assert_eq!(desk.ok(&["status"])["import"], "waitingForVault");
+
+    // The keys of the old vault are gone with the lock.
+    let state = |desk: &Desk| until(desk, "needsPassphrase");
+    desk.ok(&[
+        "create-vault",
+        "--service",
+        &w.service.url,
+        "--token-file",
+        &desk.at("token"),
+        "--passphrase-file",
+        &desk.at("pass"),
+        "--kit-out",
+        &desk.at("kit"),
+    ]);
+    assert_eq!(desk.d.expect_exit(), 87, "it went on by itself");
+    desk.d.restart("");
+    desk.unlock();
+    state(&desk);
+    desk.ok(&["lock"]);
+    assert_eq!(desk.ok(&["status"])["import"], "locked");
+    desk.unlock();
+    state(&desk);
+    desk.ok(&["import-recovered", "resume", "--kit-passphrase-file", &pass]);
+    let r = until(&desk, "complete");
+    assert_eq!(r["problemCount"], 1, "{r}");
+    let p = &r["problems"][0];
+    assert_eq!(
+        (&p["path"], &p["current"]),
+        (&json!("/Photos/large.bin"), &json!(true))
+    );
+    assert_eq!(
+        desk.ok(&["versions", "/Documents/notes.md"])["versions"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    // Another copy has the object: the same import brings what is missing.
+    let whole = archives.join("history/store").display().to_string();
+    let more = ["--source", &whole, "--kit-passphrase-file", &pass, "--wait"];
+    let (code, r) = run(&desk, &start(&kit, &source, &more));
+    assert_eq!((code, &r["problemCount"]), (0, &json!(0)), "{r}");
+    assert_eq!(versions(&desk, "/Photos/large.bin", true).len(), 1);
+
+    // A journal never holds the passphrase or a key in the clear.
+    let journal = every_stored_byte(&desk.dir.join("device/state"));
+    let phrase = fs::read_to_string(&pass).unwrap();
+    assert!(!contains(&journal, phrase.trim().as_bytes()));
+    assert!(!contains(&journal, b"AGE-SECRET-KEY"));
+}
+
+/// From a bucket, with a pause, a storage that goes away, a cancel and a
+/// second start; and the vaults that an import refuses.
+#[test]
+fn an_import_from_a_bucket_stops_and_goes_on() {
+    let Some(w) = world() else { return };
+    let tmp = tempfile::tempdir().unwrap();
+    let Some(s3) = S3Server::start(tmp.path()) else {
+        skip("DRIVE_TEST_S3FS is not set");
+        return;
+    };
+    let history = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/archives/history");
+    let bucket = s3.bucket("old");
+    let copied = std::process::Command::new("cp")
+        .arg("-r")
+        .arg(history.join("store"))
+        .arg(bucket.join("vault"))
+        .status();
+    assert!(copied.unwrap().success());
+    let mut desk = Desk::new(&w);
+    let kit = history.join("vault.kit").display().to_string();
+    let args = [
+        "import-recovered",
+        "start",
+        "--kit",
+        &kit,
+        "--source",
+        "s3://old/vault",
+        "--endpoint",
+        &s3.endpoint,
+        "--region",
+        "us-east-1",
+        "--profile",
+        "drill",
+        "--check",
+    ];
+    let none = Path::new("/nonexistent");
+    let envs = [
+        ("AWS_SHARED_CREDENTIALS_FILE", &s3.credentials as &Path),
+        ("AWS_CONFIG_FILE", none),
+    ];
+    let start = |desk: &Desk| {
+        let (code, r) = desk.d.cli_env(&args, &envs);
+        assert_eq!((code, &r["state"]), (0, &json!("checked")), "{r}");
+        assert_eq!(r["problemCount"], 0);
+        r
+    };
+
+    // A vault with something in it is not new.
+    desk.ok(&["mkdir", "/Mine"]);
+    start(&desk);
+    desk.ok(&["import-recovered", "resume"]);
+    let r = until(&desk, "blocked");
+    assert!(r["reason"].as_str().unwrap().contains("not empty"), "{r}");
+    let folder = history.join("store").display().to_string();
+    let again = desk.refused(&[&args[..5], &[&folder]].concat());
+    assert!(again.contains("already"), "{again}");
+    desk.ok(&["import-recovered", "cancel"]);
+    desk.ok(&["trash", "/Mine"]);
+
+    // Canceled after the folders and the first version.
+    let r = start(&desk);
+    let all = r["versions"].as_u64().unwrap();
+    desk.d.restart("import-after-commit");
+    desk.unlock();
+    desk.ok(&["import-recovered", "resume"]);
+    assert_eq!(desk.d.expect_exit(), 87);
+    desk.d.restart("");
+    // The storage of the old vault is away: that is no damage.
+    let away = s3.root.with_extension("away");
+    fs::rename(&s3.root, &away).unwrap();
+    desk.unlock();
+    let r = until(&desk, "waitingForNetwork");
+    assert_eq!(r["problemCount"], 0, "{r}");
+    desk.ok(&["import-recovered", "pause"]);
+    assert_eq!(until(&desk, "paused")["active"], true);
+    fs::rename(&away, &s3.root).unwrap();
+    desk.ok(&["lock"]);
+    desk.unlock();
+    until(&desk, "paused");
+    desk.ok(&["import-recovered", "cancel"]);
+    assert!(desk
+        .refused(&["import-recovered", "resume"])
+        .contains("no import"));
+
+    start(&desk);
+    let (code, r) = desk.d.cli(&["import-recovered", "resume", "--wait"]);
+    assert_eq!((code, &r["versionsDone"]), (0, &json!(all)), "{r}");
+    let kit = PathBuf::from(desk.at("kit"));
+    let restored = restored(&restore_all(&w, &kit));
+    // What the fixture says about its own restore.
+    let digest = |name: &str| drive_archive::Digest::of(&restored[name]).hex();
+    for (name, want) in [
+        (
+            "Documents/notes.md",
+            "aed44669e5d86e5a5da41fb6a34b41871ee2885595513ef806e1d09406aa1c5a",
+        ),
+        (
+            "Photos/large.bin",
+            "d7d402103b448ecb7527172828ed91ddfe34035dc02c473d2e9d6ee230b8295b",
+        ),
+        (
+            "Documents/empty.txt",
+            "af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262",
+        ),
+    ] {
+        assert_eq!(digest(name), want, "{name}");
+    }
+    let notes = desk.ok(&["versions", "/Documents/notes.md"]);
+    assert_eq!(notes["versions"].as_array().unwrap().len(), 2);
+
+    // Another old vault does not go into the same new one.
+    let Some(w3) = world() else { return };
+    let third = Desk::new(&w3);
+    desk.ok(&[
+        "import-recovered",
+        "start",
+        "--kit",
+        &third.at("kit"),
+        "--source",
+        &w3.target.display().to_string(),
+    ]);
+    let r = until(&desk, "blocked");
+    assert!(
+        r["reason"].as_str().unwrap().contains("another vault"),
+        "{r}"
+    );
+}
