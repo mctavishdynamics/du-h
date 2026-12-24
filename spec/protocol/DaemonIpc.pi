@@ -15,6 +15,8 @@ export anchor DaemonIpc:
         - Queue uploads and downloads, pause, resume, cancel, set priority and
             bandwidth limits, pause all, and take ended jobs off the list.
         - Start an upload again whose source changed, as a new job.
+        - Give a job that waits for the person another folder or name. It goes on
+            with the parts that are transferred already.
         - Download one version, open a private copy of a file with its program,
             and check every byte of a file without keeping it. The outcome of
             the last check of each version is kept with its time.

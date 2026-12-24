@@ -17,6 +17,9 @@ use serde_json::Value;
 /// The oldest SQLite that the journal accepts.
 pub const MINIMUM_SQLITE: (u32, u32, u32) = (3, 51, 3);
 
+/// How often the previews of an upload are tried.
+const PREVIEW_TRIES: i64 = 5;
+
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS jobs (
     id INTEGER PRIMARY KEY,
@@ -59,6 +62,13 @@ CREATE TABLE IF NOT EXISTS checks (
     version_id BLOB PRIMARY KEY,
     at INTEGER NOT NULL,
     problem TEXT
+);
+-- Uploads whose previews are still to be made or asked for.
+CREATE TABLE IF NOT EXISTS previews_due (
+    job INTEGER PRIMARY KEY,
+    manifest_digest BLOB NOT NULL,
+    meta BLOB NOT NULL,
+    tries INTEGER NOT NULL
 );
 -- What the daemon remembers beside the jobs, as JSON.
 CREATE TABLE IF NOT EXISTS notes (
@@ -825,15 +835,78 @@ impl Journal {
         Ok(())
     }
 
+    /// Completes a job; the previews of an upload are due from then on.
     pub fn complete(&mut self, job: i64, revision: u64) -> Sql<()> {
         self.changes += 1;
-        self.conn
-            .execute(
+        let tx = self.conn.transaction().map_err(sql)?;
+        tx.execute(
+            "INSERT OR IGNORE INTO previews_due (job, manifest_digest, meta, tries) \
+             SELECT id, manifest_digest, meta, 0 FROM jobs \
+             WHERE id = ?1 AND direction = 'upload' AND manifest_digest IS NOT NULL",
+            [job],
+        )
+        .map_err(sql)?;
+        tx.execute(
                 "UPDATE jobs SET state = 'complete', reason = '', revision = ?2, updated_at = ?3 WHERE id = ?1",
                 params![job, revision as i64, now()],
             )
             .map_err(sql)?;
-        Ok(())
+        tx.commit().map_err(sql)
+    }
+
+    /// The oldest upload whose previews are due: its job, its manifest and
+    /// its sealed metadata.
+    pub fn previews_due(&self) -> Sql<Option<(i64, Digest, Vec<u8>)>> {
+        self.conn
+            .query_row(
+                "SELECT job, manifest_digest, meta FROM previews_due ORDER BY tries, job LIMIT 1",
+                [],
+                |r| Ok((r.get(0)?, r.get::<_, Vec<u8>>(1)?, r.get(2)?)),
+            )
+            .optional()
+            .map_err(sql)?
+            .map(|(job, digest, meta)| {
+                let digest = digest.try_into().map_err(|_| "a digest in the journal")?;
+                Ok((job, Digest(digest), meta))
+            })
+            .transpose()
+    }
+
+    /// Ends the work on due previews: they are done, or this try failed. The
+    /// last of `PREVIEW_TRIES` gives up.
+    pub fn previews_tried(&mut self, job: i64, done: bool) -> Sql<()> {
+        let tx = self.conn.transaction().map_err(sql)?;
+        tx.execute(
+            "UPDATE previews_due SET tries = tries + 1 WHERE job = ?1",
+            [job],
+        )
+        .map_err(sql)?;
+        tx.execute(
+            "DELETE FROM previews_due WHERE job = ?1 AND (?2 OR tries >= ?3)",
+            params![job, done, PREVIEW_TRIES],
+        )
+        .map_err(sql)?;
+        tx.commit().map_err(sql)
+    }
+
+    /// Gives a job that waits for the person another place, and lets it go
+    /// on. The ranges of `again` are fetched anew.
+    pub fn redirect(&mut self, job: i64, sealed_meta: &[u8], again: bool) -> Sql<bool> {
+        self.changes += 1;
+        let tx = self.conn.transaction().map_err(sql)?;
+        let n = tx
+            .execute(
+                "UPDATE jobs SET meta = ?2, state = 'reconciling', reason = '', updated_at = ?3 \
+                 WHERE id = ?1 AND state = 'blocked'",
+                params![job, sealed_meta, now()],
+            )
+            .map_err(sql)?;
+        if n > 0 && again {
+            tx.execute("UPDATE segments SET confirmed = 0 WHERE job = ?1", [job])
+                .map_err(sql)?;
+        }
+        tx.commit().map_err(sql)?;
+        Ok(n > 0)
     }
 }
 

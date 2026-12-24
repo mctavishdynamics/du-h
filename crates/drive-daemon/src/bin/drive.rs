@@ -235,13 +235,24 @@ enum Command {
         #[arg(long)]
         stop: bool,
     },
-    /// Make the missing streaming copies of the videos in a folder on this
-    /// computer, and the previews that other devices left to do, while no
+    /// Make the missing previews of the pictures and videos in a folder on
+    /// this computer, and the streaming copies of the videos, while no
     /// transfer runs. It downloads what is not here. Run it again to see how
     /// far it is.
-    StreamingCopies {
+    #[command(alias = "streaming-copies")]
+    MakePreviews {
         #[arg(default_value = "/")]
         path: String,
+    },
+    /// Give a job that waits for you another folder or name, and let it go
+    /// on with what is transferred already.
+    Redirect {
+        job: i64,
+        /// The vault folder of an upload, the local folder of a download.
+        #[arg(long)]
+        to: Option<PathBuf>,
+        #[arg(long)]
+        name: Option<String>,
     },
     /// Search names and paths on this device; the query never leaves it.
     Search {
@@ -850,10 +861,24 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 json!({"op": "preview", "path": path, "role": role, "out": file}),
             )?)
         }
-        Command::StreamingCopies { path } => out(ipc::call(
+        Command::MakePreviews { path } => out(ipc::call(
             &paths,
-            json!({"op": "streaming-copies", "path": path}),
+            json!({"op": "make-previews", "path": path}),
         )?),
+        Command::Redirect { job, to, name } => {
+            // A folder on this computer is meant from where the person is.
+            let kind = ipc::call(&paths, json!({"op": "job", "job": job}))?;
+            let to = match to {
+                Some(t) if kind["direction"] == "download" => {
+                    Some(std::path::absolute(&t).map_err(|e| e.to_string())?)
+                }
+                t => t,
+            };
+            out(ipc::call(
+                &paths,
+                json!({"op": "redirect", "job": job, "to": to, "name": name}),
+            )?)
+        }
         Command::Play {
             path,
             original,

@@ -23,8 +23,8 @@ use drive_archive::crypto::Identity;
 use drive_archive::model::{caps, Manifest, ManifestSecret, SidecarContent};
 use drive_archive::{Digest, Id};
 use drive_client::media::{
-    proxy_for, recipe, recipe_for, role_pixels, ProxyIndex, Recipe, PIECE_BYTES, PROXY,
-    PROXY_PIECE, VIDEO_PROXY,
+    proxy_for, recipe, recipe_for, role_pixels, still_good, ProxyIndex, Recipe, IMAGE_PREVIEWS,
+    PIECE_BYTES, PROXY, PROXY_PIECE, VIDEO_PROXY,
 };
 use drive_client::{Session, SourceHasher};
 use drive_protocol::job::JobDetails;
@@ -32,7 +32,7 @@ use drive_remote::media_job;
 use serde_json::{json, Value};
 
 use crate::daemon::{free_bytes, Daemon};
-use crate::journal::Meta;
+use crate::journal::{Journal, Meta};
 use crate::proxy;
 use crate::schedule::JobMeter;
 
@@ -194,20 +194,69 @@ pub fn ffmpeg(
 }
 
 /// The streams and the container of a file, as FFprobe tells them.
-pub fn inspect(work: &Path, file: &str) -> Result<Value, String> {
-    let args = [
-        "-v",
-        "error",
-        "-show_entries",
-        "stream=codec_type,codec_name,width,height,pix_fmt,color_transfer:\
-         stream_disposition=attached_pic:format=duration",
-        "-of",
-        "json",
-        &format!("/work/{file}"),
-    ]
-    .map(String::from);
-    let out = sandboxed(work, FFPROBE, &args, STILL, &|| false)?;
+pub fn inspect(work: &Path, file: &str, stop: &dyn Fn() -> bool) -> Result<Value, String> {
+    let ask = |more: &str| {
+        let args = [
+            "-v",
+            "error",
+            "-show_entries",
+            &format!(
+                "stream=index,codec_type,codec_name,width,height,pix_fmt,color_transfer:\
+                 stream_disposition=attached_pic,default:format=duration{more}"
+            ),
+            "-of",
+            "json",
+            &format!("/work/{file}"),
+        ]
+        .map(String::from);
+        sandboxed(work, FFPROBE, &args, STILL, stop)
+    };
+    // An older FFprobe knows no groups and refuses the question.
+    let out = ask(":stream_group=index,type:stream_group_disposition=default:\
+         stream_group_component=coded_width,coded_height")
+    .or_else(|e| if stop() { Err(e) } else { ask("") })?;
     serde_json::from_slice(&out).map_err(|_| "the decoder gave no description".into())
+}
+
+/// The picture of a file for a filter of FFmpeg: its name there, and whether
+/// it can be transparent. Phones store a photo as a grid of tiles, which is
+/// a group of streams.
+fn picture(described: &Value) -> Result<(String, bool), String> {
+    let first = |list: &Value, is: &dyn Fn(&Value) -> bool| {
+        let list: Vec<Value> = list.as_array().into_iter().flatten().cloned().collect();
+        let mut fit = list.into_iter().filter(|x| is(x)).collect::<Vec<_>>();
+        let main = fit.iter().position(|x| x["disposition"]["default"] == 1);
+        (!fit.is_empty()).then(|| fit.swap_remove(main.unwrap_or(0)))
+    };
+    if let Some(g) = first(&described["stream_groups"], &|g| g["type"] == "Tile Grid") {
+        let c = &g["components"][0];
+        let edge = |k: &str| c[k].as_u64().unwrap_or(0);
+        within(edge("coded_width"), edge("coded_height"))?;
+        return Ok((format!("0:g:{}", g["index"]), false));
+    }
+    let v = first(&described["streams"], &|s| {
+        s["codec_type"] == "video" && s["disposition"]["attached_pic"] != 1
+    })
+    .ok_or("the decoder found no picture")?;
+    let edge = |k: &str| v[k].as_u64().unwrap_or(0);
+    within(edge("width"), edge("height"))?;
+    let format = v["pix_fmt"].as_str().unwrap_or("");
+    let clear = ["yuva", "gbrap", "ya", "vuya", "ayuv"]
+        .iter()
+        .any(|p| format.starts_with(p))
+        || ["rgba", "bgra", "argb", "abgr", "pal8"]
+            .iter()
+            .any(|p| format.contains(p));
+    Ok((format!("0:{}", v["index"]), clear))
+}
+
+fn within(w: u64, h: u64) -> Result<(), String> {
+    if w == 0 || h == 0 || w.saturating_mul(h) > MAX_PIXELS {
+        return Err(format!(
+            "a picture of {w} by {h} pixels is outside the decoder limits"
+        ));
+    }
+    Ok(())
 }
 
 /// The width and height of the picture of a file, within the limits.
@@ -217,18 +266,32 @@ pub fn dimensions(described: &Value) -> Result<(u64, u64), String> {
         v["width"].as_u64().unwrap_or(0),
         v["height"].as_u64().unwrap_or(0),
     );
-    if w == 0 || h == 0 || w.saturating_mul(h) > MAX_PIXELS {
-        return Err(format!(
-            "a picture of {w} by {h} pixels is outside the decoder limits"
-        ));
-    }
+    within(w, h)?;
     Ok((w, h))
 }
 
 /// Makes the still derivatives of a recipe from the verified plaintext in
 /// `work/in`.
-fn stills(work: &Path, r: Recipe) -> Result<Vec<(String, SidecarContent)>, String> {
-    dimensions(&inspect(work, "in")?)?;
+fn stills(
+    work: &Path,
+    r: Recipe,
+    stop: &dyn Fn() -> bool,
+) -> Result<Vec<(String, SidecarContent)>, String> {
+    let described = inspect(work, "in", stop)?;
+    if r == IMAGE_PREVIEWS
+        && described.get("stream_groups").is_none()
+        && proxy::video(&described).is_some_and(|v| v["codec_name"] == "hevc")
+    {
+        return Err("pictures in HEIC need FFmpeg 8.1 or later on this computer".into());
+    }
+    let (input, clear) = picture(&described)?;
+    // JPEG has no transparency, which would turn black.
+    let flat = if clear {
+        "format=rgba,split[a][b];[a]drawbox=t=fill:c=white:replace=1[white];\
+         [white][b]overlay=format=rgb,"
+    } else {
+        ""
+    };
     let mut out = Vec::new();
     for role in r.roles {
         let px = role_pixels(role);
@@ -240,12 +303,21 @@ fn stills(work: &Path, r: Recipe) -> Result<Vec<(String, SidecarContent)>, Strin
             args.extend(["-ss".into(), "1".into()]);
         }
         args.extend([
+            // One decoder for each of many tiles: threads of their own would
+            // take more memory than the limit.
+            "-threads".into(),
+            if input.contains('g') { "1" } else { "0" }.into(),
             "-i".into(),
             "/work/in".into(),
             "-map_metadata".into(),
             "-1".into(),
-            "-vf".into(),
-            format!("scale='min(iw,{px})':'min(ih,{px})':force_original_aspect_ratio=decrease"),
+            "-filter_complex".into(),
+            format!(
+                "[{input}]{flat}scale='min(iw,{px})':'min(ih,{px})':\
+                 force_original_aspect_ratio=decrease[out]"
+            ),
+            "-map".into(),
+            "[out]".into(),
             "-frames:v".into(),
             "1".into(),
             "-c:v".into(),
@@ -256,7 +328,7 @@ fn stills(work: &Path, r: Recipe) -> Result<Vec<(String, SidecarContent)>, Strin
             "image2".into(),
             format!("/work/{name}"),
         ]);
-        let made = ffmpeg(work, &args, STILL, &|| false)
+        let made = ffmpeg(work, &args, STILL, stop)
             .and_then(|_| fs::read(work.join(&name)).map_err(|e| e.to_string()));
         // A video shorter than a second has its poster at the start.
         let bytes = match made {
@@ -264,13 +336,13 @@ fn stills(work: &Path, r: Recipe) -> Result<Vec<(String, SidecarContent)>, Strin
             _ if r.id == "video-poster" => {
                 let start = args.iter().position(|a| a == "-ss").unwrap();
                 args.drain(start..start + 2);
-                ffmpeg(work, &args, STILL, &|| false)?;
+                ffmpeg(work, &args, STILL, stop)?;
                 fs::read(work.join(&name)).map_err(|e| e.to_string())?
             }
             Ok(_) => return Err("the decoder wrote nothing".into()),
             Err(e) => return Err(e),
         };
-        let (width, height) = dimensions(&inspect(work, &name)?)?;
+        let (width, height) = dimensions(&inspect(work, &name, stop)?)?;
         out.push((
             role.to_string(),
             SidecarContent {
@@ -313,7 +385,12 @@ fn private_file(path: &Path) -> Result<fs::File, String> {
 
 /// Copies a local file into the scratch folder when it is still the file
 /// that was uploaded.
-fn copy_source(source: &Path, digest: &Digest, to: &Path) -> Result<bool, String> {
+fn copy_source(
+    source: &Path,
+    digest: &Digest,
+    to: &Path,
+    stop: &dyn Fn() -> bool,
+) -> Result<bool, String> {
     let Ok(mut from) = fs::File::open(source) else {
         return Ok(false);
     };
@@ -321,6 +398,9 @@ fn copy_source(source: &Path, digest: &Digest, to: &Path) -> Result<bool, String
     let mut h = SourceHasher::new(1 << 20);
     let mut buf = vec![0u8; 1 << 20];
     loop {
+        if stop() {
+            return Err("the work was stopped".into());
+        }
         let n = from.read(&mut buf).map_err(|e| e.to_string())?;
         if n == 0 {
             break;
@@ -372,6 +452,70 @@ impl Daemon {
         f(&*self.last()?)
     }
 
+    /// Waits a moment until no plaintext is left in the scratch folder: the
+    /// work on previews ends by itself when the device locks.
+    pub(crate) fn scratch_empties(&self) {
+        let end = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < end
+            && fs::read_dir(self.scratch()).is_ok_and(|mut d| d.next().is_some())
+        {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// Works on the uploads whose previews are due, beside the transfers.
+    /// The entry stays through a lock, an absent service and a restart.
+    pub(crate) fn previews_due(self: &Arc<Self>) {
+        let due = |me: &Self| me.journal().previews_due().ok().flatten();
+        if self.last().is_err()
+            || *self.previews_at.lock().expect("previews") > Instant::now()
+            || due(self).is_none()
+        {
+            return;
+        }
+        self.beside("previews", move |me| {
+            while let Some((job, manifest, sealed)) = due(me) {
+                let made = me
+                    .read_keys(|k| k.journal_key())
+                    .and_then(|key| Journal::open_meta(&key, &sealed))
+                    .and_then(|meta| me.derivatives_after_upload(&manifest, &meta));
+                if let Err(e) = &made {
+                    eprintln!("previews of job {job}: {e}");
+                    *me.previews_at.lock().expect("previews") =
+                        Instant::now() + Self::backoff().delay(4, None);
+                    if me.last().is_err() || e == crate::held::AWAY {
+                        return;
+                    }
+                }
+                let _ = me.journal().previews_tried(job, made.is_ok());
+                if made.is_err() {
+                    return;
+                }
+            }
+        });
+    }
+
+    /// Once after an update, asks for new previews of the pictures whose
+    /// earlier ones are no longer good.
+    pub(crate) fn remake_due(self: &Arc<Self>) {
+        let due = |me: &Self| me.note("previews") != json!(IMAGE_PREVIEWS.version);
+        if !media_enabled()
+            || self.last().is_err()
+            || *self.remake_at.lock().expect("remake") > Instant::now()
+        {
+            return;
+        }
+        *self.remake_at.lock().expect("remake") = Instant::now() + Duration::from_secs(3600);
+        if due(self) {
+            self.beside("remake", move |me| match me.ask_for_previews("/", true) {
+                Ok(_) => {
+                    let _ = me.set_note("previews", &json!(IMAGE_PREVIEWS.version));
+                }
+                Err(e) => eprintln!("new previews for earlier pictures: {e}"),
+            });
+        }
+    }
+
     /// After an upload: the uploading client makes the stills when it can,
     /// from the local source checked against the version's digest;
     /// otherwise it creates a job so that the work survives it closing. A
@@ -400,19 +544,23 @@ impl Daemon {
             return Ok(());
         };
         let able = media_enabled() && derive;
+        let stop = || self.is_locked();
         let mut made = None;
         if able {
             let source = Path::new(&meta.source);
             made = (|| {
                 let work = Work::new(&self.scratch())?;
                 self.room_for(r, size, 0)?;
-                if !copy_source(source, &digest, &work.0.join("in"))? {
+                if !copy_source(source, &digest, &work.0.join("in"), &stop)? {
                     return Err("the source changed".into());
                 }
-                stills(&work.0, r)
+                stills(&work.0, r, &stop)
             })()
-            .map_err(|e: String| eprintln!("previews of {}: {e}", meta.name))
+            .map_err(|e: String| eprintln!("previews of an upload: {e}"))
             .ok();
+            if made.is_none() && stop() {
+                return Err(crate::held::LOCKED.into());
+            }
         }
         self.reading(|s, remote| {
             match &made {
@@ -452,36 +600,68 @@ impl Daemon {
         Ok(())
     }
 
-    /// Asks for the streaming copy of every video below a folder and makes
-    /// the missing ones on this device, together with all other derivatives
-    /// that wait for a device, such as those that a browser asked for.
-    /// Asking again for a copy that exists changes nothing.
-    pub fn streaming_copies(self: &Arc<Self>, path: &str) -> Result<Value, String> {
+    /// Asks for the previews of every picture and video below a folder, and
+    /// for the streaming copy of every video, and makes the missing ones on
+    /// this device, together with all other derivatives that wait for a
+    /// device, such as those that a browser asked for. Asking again for what
+    /// exists changes nothing.
+    pub fn make_previews(self: &Arc<Self>, path: &str) -> Result<Value, String> {
+        self.ask_for_previews(path, false)
+    }
+
+    /// With `outdated`, only what has a result that is no longer good.
+    fn ask_for_previews(self: &Arc<Self>, path: &str, outdated: bool) -> Result<Value, String> {
         if !media_enabled() {
-            return Err("this computer makes no copies: bubblewrap or FFmpeg is missing".into());
+            return Err("this computer makes no previews: bubblewrap or FFmpeg is missing".into());
         }
         // Asked for one by one, so that the session stays free between them.
-        let videos = self.reading(|s, _| {
+        let wanted = self.reading(|s, _| {
             if !has_caps(s, caps::READ | caps::DERIVE | caps::CONTRIBUTE) {
-                return Err("this device may not make copies in this vault".into());
+                return if outdated {
+                    Ok(Vec::new())
+                } else {
+                    Err("this device may not make previews in this vault".into())
+                };
             }
             let start = s.resolve(path).map_err(|e| e.message)?;
             let c = &s.catalog;
-            let mut videos = Vec::new();
+            let mut wanted = Vec::new();
             let mut open = vec![&c.nodes[&start]];
             while let Some(n) = open.pop() {
                 if n.trashed.is_some() || n.purged || n.is_system() {
                     continue;
                 }
                 open.extend(c.children(n.id));
-                if let (Some(v), Some(r)) = (n.current_version(), proxy_for(&n.name, "")) {
-                    videos.push((v.clone(), r));
+                let Some(v) = n.current_version() else {
+                    continue;
+                };
+                for r in [recipe_for(&n.name, ""), proxy_for(&n.name, "")] {
+                    if let Some(r) = r.filter(|r| !outdated || r.oldest < r.version) {
+                        wanted.push((n.name.clone(), v.clone(), r));
+                    }
                 }
             }
-            Ok(videos)
+            Ok(wanted)
         })?;
-        let (mut done, mut failed) = (0, 0);
-        for (v, r) in &videos {
+        let (mut done, mut failed, mut asked) = (0, 0, 0);
+        for (name, v, r) in &wanted {
+            if *r != VIDEO_PROXY {
+                // The uploading device made its previews without a job.
+                let have = self.reading(|s, remote| {
+                    let records = remote
+                        .sidecars(s.state.vault(), v.version_id, Some("thumbnail"))
+                        .map_err(|e| e.message)?;
+                    let best = s.best_sidecar(&records, v, "thumbnail");
+                    Ok(best.map(|(o, _)| o.sidecar.recipe_version))
+                })?;
+                if have.is_some_and(|made| still_good(name, *r, made))
+                    || (outdated && have.is_none())
+                {
+                    done += 1;
+                    continue;
+                }
+            }
+            asked += 1;
             let job = self
                 .reading(|s, remote| remote.request_derivatives(s, v, *r).map_err(|e| e.message))?;
             match job.state.as_str() {
@@ -490,13 +670,17 @@ impl Daemon {
                 _ => {}
             }
         }
-        let waiting = videos.len() - done - failed;
+        let waiting = wanted.len() - done - failed;
         if waiting > 0 {
             self.catching_up.store(true, Ordering::SeqCst);
             *self.own_work.lock().expect("own work") = Instant::now();
             self.wake();
         }
-        Ok(json!({ "videos": videos.len(), "ready": done, "waiting": waiting, "failed": failed }))
+        let videos = wanted.iter().filter(|w| w.2 == VIDEO_PROXY).count();
+        Ok(
+            json!({ "videos": videos, "pictures": wanted.iter().filter(|w| w.2 == IMAGE_PREVIEWS).count(),
+                   "asked": asked, "ready": done, "waiting": waiting, "failed": failed }),
+        )
     }
 
     /// Checks the size of a source and the space for it and its result.
@@ -749,14 +933,14 @@ impl Daemon {
             .expect("sources")
             .remove(&t.version.version_id);
         let local = match source {
-            Some(p) => copy_source(&p, &t.secret.file_digest, &input)?,
+            Some(p) => copy_source(&p, &t.secret.file_digest, &input, &stop)?,
             None => false,
         };
         if !local {
             self.fetch_source(t, remote, &input, &stop)?;
         }
         if t.recipe != VIDEO_PROXY {
-            let made = stills(&work.0, t.recipe)?;
+            let made = stills(&work.0, t.recipe, &stop)?;
             let records = self.with_session(|s| {
                 Ok(made
                     .iter()
@@ -765,7 +949,7 @@ impl Daemon {
             })?;
             return Ok((records, Vec::new()));
         }
-        let described = inspect(&work.0, "in")?;
+        let described = inspect(&work.0, "in", &stop)?;
         let (mut width, mut height) = dimensions(&described)?;
         let plan = proxy::plan(&described, &t.name, t.secret.size);
         let mut index = ProxyIndex {
@@ -777,7 +961,7 @@ impl Daemon {
             proxy::run(&work.0, &plan, t.secret.size, &stop)?;
             // The source is not needed any more.
             let _ = fs::remove_file(&input);
-            (width, height) = dimensions(&inspect(&work.0, proxy::OUT)?)?;
+            (width, height) = dimensions(&inspect(&work.0, proxy::OUT, &stop)?)?;
             let mut out = fs::File::open(work.0.join(proxy::OUT)).map_err(|e| e.to_string())?;
             loop {
                 let mut payload = Vec::with_capacity(PIECE_BYTES);

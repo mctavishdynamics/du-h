@@ -243,7 +243,13 @@ fn handle(daemon: &Arc<Daemon>, req: &Value, token: &str) -> Value {
             "view" => daemon.view(text(req, "view")?, &req["params"]),
             "refresh" => daemon.refresh(),
             "play" => daemon.play(text(req, "path")?, req["original"] == true),
-            "streaming-copies" => daemon.streaming_copies(text(req, "path")?),
+            // The former name; an older window or script uses it.
+            "make-previews" | "streaming-copies" => daemon.make_previews(text(req, "path")?),
+            "redirect" => daemon.redirect(
+                req["job"].as_i64().ok_or("the request needs job")?,
+                req["to"].as_str(),
+                req["name"].as_str(),
+            ),
             "stop-playing" => {
                 daemon.stop_playing();
                 Ok(serde_json::json!({ "stopped": true }))

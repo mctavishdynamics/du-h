@@ -180,6 +180,10 @@ pub struct Daemon {
     keyring: Mutex<(Option<Instant>, Option<crate::keyring::State>)>,
     /// The work beside the scheduler that runs now; see `beside`.
     beside: Mutex<HashSet<&'static str>>,
+    /// When due previews are tried again, and when earlier ones are looked
+    /// at.
+    pub(crate) previews_at: Mutex<Instant>,
+    pub(crate) remake_at: Mutex<Instant>,
     /// Failed renewals of the account session, and the time of the next try.
     pub(crate) renew_at: Mutex<(u32, Instant)>,
     /// When the next automatic cleanup is due, in Unix seconds.
@@ -264,6 +268,8 @@ impl Daemon {
             keyring: Mutex::default(),
             leaving: AtomicBool::new(false),
             beside: Mutex::default(),
+            previews_at: Mutex::new(Instant::now()),
+            remake_at: Mutex::new(Instant::now()),
             renew_at: Mutex::new((0, Instant::now())),
             cleanup_at: Mutex::default(),
             batch: Mutex::default(),
@@ -296,6 +302,10 @@ impl Daemon {
             .unwrap_or_default()
             .iter()
             .any(|(s, _)| states.contains(&s.as_str()))
+    }
+
+    pub(crate) fn journal(&self) -> std::sync::MutexGuard<'_, Journal> {
+        self.journal.lock().expect("journal")
     }
 
     pub(crate) fn note(&self, name: &str) -> Value {
@@ -491,6 +501,7 @@ impl Daemon {
         // The copies for other programs are decrypted files of this client.
         let _ = fs::remove_dir_all(self.paths.opened());
         write_private(&self.paths.held(), b"")?;
+        self.scratch_empties();
         Ok(json!({ "locked": true }))
     }
 
@@ -727,6 +738,8 @@ impl Daemon {
             }
         }
         drop(s);
+        let bytes: u64 = jobs.iter().map(|j| j.size).sum();
+        self.fits(&dest, bytes)?;
         let top = plan.folders[0].clone();
         // A download that cannot start leaves no half of a folder.
         let made = (|| {
@@ -746,11 +759,118 @@ impl Daemon {
             }
         })?;
         Ok(
-            json!({ "folder": top, "jobs": jobs, "renamed": plan.mapped.len(),
+            json!({ "folder": top, "jobs": jobs, "bytes": bytes, "renamed": plan.mapped.len(),
                    "skipped": plan.skipped.iter().map(|(path, reason)| {
                        json!({ "path": path, "reason": reason })
                    }).collect::<Vec<_>>() }),
         )
+    }
+
+    /// Refuses a folder that does not fit beside the downloads that still
+    /// write to the same file system.
+    fn fits(&self, dest: &Path, bytes: u64) -> Result<(), String> {
+        use std::os::unix::fs::MetadataExt;
+        let device = |p: &Path| fs::metadata(p).map(|m| m.dev()).ok();
+        let open: Vec<Job> = {
+            let j = self.journal();
+            let ids = j.in_states(&[
+                "queued",
+                "preparing",
+                "transferring",
+                "reconciling",
+                "waitingForNetwork",
+                "publishing",
+                "paused",
+                "blocked",
+            ])?;
+            ids.into_iter()
+                .filter_map(|id| j.job(id).ok().flatten())
+                .filter(|j| j.direction == "download")
+                .collect()
+        };
+        let taken: u64 = open
+            .iter()
+            .filter_map(|job| Some((job, self.meta(job).ok()?)))
+            .filter(|(_, m)| device(Path::new(&m.dest)) == device(dest))
+            .map(|(job, _)| job.size.saturating_sub(job.done))
+            .sum();
+        match free_bytes(dest).map(|f| f.saturating_sub(taken)) {
+            Some(free) if free < bytes => Err(format!(
+                "full disk: the folder takes {bytes} bytes and {free} are free in {}",
+                dest.display()
+            )),
+            _ => Ok(()),
+        }
+    }
+
+    /// Gives a job that waits for the person another folder or another name,
+    /// and lets it go on with what is transferred already. The folder is in
+    /// the vault for an upload and on this computer for a download.
+    pub fn redirect(&self, id: i64, to: Option<&str>, name: Option<&str>) -> Result<Value, String> {
+        let job = self.find_job(id)?;
+        if job.state != "blocked" {
+            return Err(format!(
+                "job {id} is {}; only a job that waits for you takes another place",
+                job.state
+            ));
+        }
+        if to.is_none() && name.is_none() {
+            return Err("name another folder, another name, or both".into());
+        }
+        let old = self.meta(&job).map_err(|_| crate::held::LOCKED)?;
+        let mut meta = Meta::clone(&old);
+        if let Some(name) = name {
+            meta.name = name.into();
+        }
+        let mut again = false;
+        if job.direction == "upload" {
+            drive_archive::names::check(meta.name.as_bytes())
+                .map_err(|p| format!("{:?} is no name in the vault: {}", meta.name, p.text()))?;
+            let s = self.last()?;
+            if let Some(to) = to {
+                meta.folder = Some(s.resolve(to).map_err(|e| e.message)?.hex());
+                meta.dest = to.into();
+            }
+            destination(&s, &meta).map_err(|e| match e {
+                Stop::Blocked(why) | Stop::Failed(why) | Stop::Network(why) => why,
+                Stop::SignedOut | Stop::Interrupted => crate::held::LOCKED.into(),
+            })?;
+        } else {
+            if !one_name(&meta.name) {
+                return Err(format!("{:?} is no name for a file here", meta.name));
+            }
+            if let Some(to) = to {
+                let to = fs::canonicalize(to).map_err(|e| format!("{to}: {e}"))?;
+                if !to.is_dir() {
+                    return Err(format!("{} is not a folder", to.display()));
+                }
+                meta.dest = to.display().to_string();
+            }
+            let there = Path::new(&meta.dest).join(&meta.name);
+            if there.exists() {
+                return Err(format!("{} exists already", there.display()));
+            }
+            let (from, to) = (
+                Self::partial_path(&old, &job),
+                Self::partial_path(&meta, &job),
+            );
+            if from != to && fs::rename(&from, &to).is_err() {
+                // Another file system: what came already is fetched again.
+                let _ = fs::remove_file(&from);
+                again = true;
+            }
+        }
+        let sealed = Journal::seal_meta(&self.read_keys(|k| k.journal_key())?, &meta);
+        {
+            let mut metas = self.metas.lock().expect("metas");
+            if !self.journal().redirect(id, &sealed, again)? {
+                return Err(format!("job {id} does not wait any more"));
+            }
+            metas.remove(&id);
+        }
+        self.retry.lock().expect("retry").remove(&id);
+        self.wake();
+        Ok(json!({ "job": id, "to": meta.dest, "name": meta.name }))
     }
 
     fn add_downloads(&self, list: &[NewDownload]) -> Result<Vec<i64>, String> {
@@ -1675,10 +1795,12 @@ impl Daemon {
             self.try_new_token();
             let busy = self.schedule();
             self.announce();
+            self.previews_due();
             if !busy {
                 self.look_for_work();
                 self.access_due();
                 self.cleanup_due();
+                self.remake_due();
             }
             let now = Instant::now();
             let wait = self
@@ -2660,16 +2782,28 @@ impl Daemon {
         if !mine.map_err(Stop::Failed)? {
             return Err(Stop::Interrupted);
         }
-        put_in_place(partial, final_path).map_err(|e| {
-            Stop::Blocked(if e.kind() == std::io::ErrorKind::AlreadyExists {
-                format!(
-                    "name collision: {} exists; it is never overwritten",
-                    final_path.display()
-                )
-            } else {
-                format!("denied permission: {e}")
-            })
-        })?;
+        self.faults.point("before-rename");
+        if let Err(e) = put_in_place(partial, final_path) {
+            // A crash can leave the file under both names.
+            let same = e.kind() == std::io::ErrorKind::AlreadyExists
+                && check_file(final_path, secret)
+                    .is_ok_and(|(size, d, _)| size == secret.size && d == secret.file_digest);
+            if same {
+                fs::remove_file(partial)
+                    .map_err(|e| Stop::Blocked(format!("denied permission: {e}")))?;
+                return self.finish_download(job);
+            }
+            return Err(Stop::Blocked(
+                if e.kind() == std::io::ErrorKind::AlreadyExists {
+                    format!(
+                        "name collision: {} exists; it is never overwritten",
+                        final_path.display()
+                    )
+                } else {
+                    format!("denied permission: {e}")
+                },
+            ));
+        }
         if let Some(dir) = final_path.parent() {
             fs::File::open(dir)
                 .and_then(|d| d.sync_all())
@@ -2685,20 +2819,17 @@ impl Daemon {
         j.complete(job.id, 0).map_err(Stop::Failed)
     }
 
-    /// Completes an upload, then makes its derivatives or a job for them.
-    /// Derivatives never hold up the upload: their failure only leaves the
-    /// preview pending.
+    /// Completes an upload. Its previews are due from then on and never hold
+    /// it up; the journal knows their file, see `previews_due`.
     fn finish_upload(
         &self,
         job: &Job,
         revision: u64,
-        meta: &Meta,
-        manifest: &drive_archive::Digest,
+        _: &Meta,
+        _: &drive_archive::Digest,
     ) -> Result<(), Stop> {
         self.finish(job, revision)?;
-        if let Err(e) = self.derivatives_after_upload(manifest, meta) {
-            eprintln!("derivatives of {}: {e}", meta.name);
-        }
+        self.faults.point("before-previews");
         Ok(())
     }
 
@@ -2993,6 +3124,9 @@ fn version_secret(
 
 /// Free bytes for this user on the file system of `dir`.
 pub(crate) fn free_bytes(dir: &Path) -> Option<u64> {
+    if let Some(free) = crate::hook!("DRIVE_TEST_FREE_BYTES") {
+        return free.parse().ok();
+    }
     use std::os::unix::ffi::OsStrExt;
     let c = std::ffi::CString::new(dir.as_os_str().as_bytes()).ok()?;
     let mut st: libc::statvfs = unsafe { std::mem::zeroed() };

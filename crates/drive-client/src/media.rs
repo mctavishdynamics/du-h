@@ -22,18 +22,24 @@ pub const PREVIEW_PIXELS: u32 = 1600;
 pub struct Recipe {
     pub id: &'static str,
     pub version: u64,
+    /// Results of this version and later are still shown, until those of
+    /// the present version take their place.
+    pub oldest: u64,
     pub roles: &'static [&'static str],
 }
 
 pub const IMAGE_PREVIEWS: Recipe = Recipe {
     id: "image-previews",
-    version: 1,
+    // Version 1 laid transparent pictures on black.
+    version: 2,
+    oldest: 1,
     roles: &["placeholder", "thumbnail", "preview"],
 };
 
 pub const VIDEO_POSTER: Recipe = Recipe {
     id: "video-poster",
     version: 1,
+    oldest: 1,
     roles: &["placeholder", "thumbnail", "poster"],
 };
 
@@ -42,6 +48,7 @@ pub const VIDEO_POSTER: Recipe = Recipe {
 pub const VIDEO_PROXY: Recipe = Recipe {
     id: "video-proxy",
     version: 1,
+    oldest: 1,
     roles: &[PROXY],
 };
 
@@ -128,7 +135,7 @@ pub fn recipe_for(name: &[u8], content_type: &str) -> Option<Recipe> {
     let ext = name.rsplit_once('.').map(|(_, e)| e).unwrap_or("");
     let image = matches!(
         ext,
-        "jpg" | "jpeg" | "png" | "webp" | "gif" | "bmp" | "tif" | "tiff"
+        "jpg" | "jpeg" | "png" | "webp" | "gif" | "bmp" | "tif" | "tiff" | "heic" | "heif" | "avif"
     ) || content_type.starts_with("image/");
     let video = matches!(ext, "mp4" | "m4v" | "mov" | "mkv" | "webm" | "avi")
         || content_type.starts_with("video/");
@@ -139,6 +146,14 @@ pub fn recipe_for(name: &[u8], content_type: &str) -> Option<Recipe> {
     } else {
         None
     }
+}
+
+/// Whether a result of an earlier version of a recipe is as good as one of
+/// now: a JPEG or BMP picture has no transparency, all others can.
+pub fn still_good(name: &[u8], r: Recipe, made_by: u64) -> bool {
+    let name = String::from_utf8_lossy(name).to_ascii_lowercase();
+    let opaque = [".jpg", ".jpeg", ".bmp"].iter().any(|e| name.ends_with(e));
+    made_by >= r.version || (made_by >= r.oldest && (r != IMAGE_PREVIEWS || opaque))
 }
 
 /// The proxy recipe of a file that is a video.
@@ -271,7 +286,7 @@ impl Session {
             ));
         }
         match recipe(&s.recipe) {
-            Some(r) if s.recipe_version >= r.version => {}
+            Some(r) if s.recipe_version >= r.oldest => {}
             Some(_) => return Err(ArchiveError::invalid("the derivative's recipe is outdated")),
             None => return Err(ArchiveError::invalid("the derivative's recipe is unknown")),
         }
