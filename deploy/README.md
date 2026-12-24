@@ -95,6 +95,10 @@ of what the others have. Remove `[placement]` to go back; the service copies eve
 every target again, and says which are not complete yet. An older version of the service
 does not start any more once objects were spread.
 
+On a disk of the server `data_bytes`, `staging_bytes` and `cache_bytes` give files,
+unfinished uploads and previews a room each, so that a large upload or many previews never
+take the last room of the files. `service.toml.example` shows them.
+
 To replace a target, add the new one, wait until the page **Storage and copies** shows no
 lag, and drain the old one with `state = "draining"` in its table, then restart. The service makes
 the copies that are missing elsewhere, reads every target that stays in whole, and then says

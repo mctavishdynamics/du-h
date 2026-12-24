@@ -39,7 +39,16 @@ export anchor Placement:
             it; otherwise placement assigns its objects to targets explicitly
             and records each in the replica inventory.
         - Permanent data, staging ciphertext and disposable caches have separate
-            quotas on each server disk.
+            quotas on each server disk, where the operator sets them.
+        - An upload that does not fit in the room for staging waits until others
+            have ended. A file that is larger than that room, or that the room
+            for permanent data does not take, is refused with the reason.
+        - A preview that does not fit in the room for caches is refused, and its
+            file is not affected. Its copy at another target is left out and
+            tried again later.
+        - Signed records never wait for room.
+        - The owner sees how much of each room is used, and hears of one that
+            fills.
         - Adding buckets does not raise per-source-address limits of a provider;
             the scheduler respects both.
         - The coordinator and relay run near the primary bucket. Free internal

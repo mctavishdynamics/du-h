@@ -582,6 +582,36 @@ ALTER TABLE target_checks ADD COLUMN started_at TIMESTAMPTZ;
     r#"
 ALTER TABLE upload_sessions ADD COLUMN wanted TEXT[] NOT NULL DEFAULT '{}';
 "#,
+    // 14: how much of a target are previews, which have a room of their own
+    // on a disk of the server.
+    r#"
+ALTER TABLE target_usage ADD COLUMN cache_bytes BIGINT NOT NULL DEFAULT 0;
+UPDATE target_usage u SET cache_bytes = coalesce((SELECT sum(length) FROM replicas r
+    WHERE r.target_id = u.target_id AND r.key LIKE 'archive/derivatives/%'), 0);
+CREATE INDEX upload_sessions_unfinished ON upload_sessions (session_id) WHERE state <> 'committed';
+CREATE OR REPLACE FUNCTION count_replicas() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF TG_OP <> 'INSERT' THEN
+        INSERT INTO target_usage (target_id, bytes, objects, cache_bytes)
+            SELECT target_id, -sum(length), -count(*),
+                -coalesce(sum(length) FILTER (WHERE key LIKE 'archive/derivatives/%'), 0)
+            FROM old_rows GROUP BY target_id ORDER BY target_id
+            ON CONFLICT (target_id) DO UPDATE SET bytes = target_usage.bytes + EXCLUDED.bytes,
+                objects = target_usage.objects + EXCLUDED.objects,
+                cache_bytes = target_usage.cache_bytes + EXCLUDED.cache_bytes;
+    END IF;
+    IF TG_OP <> 'DELETE' THEN
+        INSERT INTO target_usage (target_id, bytes, objects, cache_bytes)
+            SELECT target_id, sum(length), count(*),
+                coalesce(sum(length) FILTER (WHERE key LIKE 'archive/derivatives/%'), 0)
+            FROM new_rows GROUP BY target_id ORDER BY target_id
+            ON CONFLICT (target_id) DO UPDATE SET bytes = target_usage.bytes + EXCLUDED.bytes,
+                objects = target_usage.objects + EXCLUDED.objects,
+                cache_bytes = target_usage.cache_bytes + EXCLUDED.cache_bytes;
+    END IF;
+    RETURN NULL;
+END $$;
+"#,
 ];
 
 /// Runs at every start: marks what a service without step 2 left unmarked,

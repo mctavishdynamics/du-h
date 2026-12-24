@@ -338,6 +338,13 @@ async fn problems(state: &AppState) -> Res<Vec<Problem>> {
                 percent,
             );
         }
+        for (key, text) in crate::quotas::warnings(state, i).await? {
+            out.push(Problem {
+                key,
+                text,
+                after: away,
+            });
+        }
         if lost > 0 && state.takes(i) {
             out.push(Problem {
                 key: format!("lost:{id}"),

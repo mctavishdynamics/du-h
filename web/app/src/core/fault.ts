@@ -12,6 +12,8 @@ export class Silent extends Error {
 const WORDS: Record<string, string> = {
   quotaExceeded: "The vault is full. Storage and copies shows what a cleanup frees.",
   storageFull: "The storage of the service is nearly full. Its operator has to make room; what was sent is kept.",
+  stagingFull: "The service has no room for more unfinished uploads now. It goes on when others have ended.",
+  cacheFull: "The service has no room for more previews. The file itself is not affected.",
   transferBusy: "The service is busy with other transfers. Try again in a moment.",
   lengthRequired: "Something between this browser and the service changed the upload. Try another connection.",
   historyForked: "The history of this vault has two ends. An owner device has to decide which one it keeps.",

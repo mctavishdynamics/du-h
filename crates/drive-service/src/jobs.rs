@@ -426,6 +426,7 @@ async fn store_sidecar(
         )
         .with(serde_json::to_value(usage).unwrap_or_default()));
     }
+    crate::quotas::preview_fits(state, 0, record.len() as u64).await?;
     let key = layout::new_sidecar_key(&vault, &s.source_version);
     let target = state.primary();
     target

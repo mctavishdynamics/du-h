@@ -105,7 +105,6 @@ pub async fn start_upload(
     let requested: u64 = req.bounds.iter().sum();
     let session = Id::random();
     let bounds: Vec<i64> = req.bounds.iter().map(|&b| b as i64).collect();
-    let landing = crate::placement::land(&state, &req.bounds, &req.targets).await?;
     // The device may have been removed since the first look. No commit comes
     // in between now.
     let slot = state.vaults.slot(vault);
@@ -117,6 +116,8 @@ pub async fn start_upload(
     {
         return Err(no_grant());
     }
+    let one_by_one = state.landing.lock().await;
+    let landing = crate::placement::land(&state, &req.bounds, &req.targets).await?;
     let mut tx = state.db.begin().await?;
     // Two uploads that start at once each see the reservation of the other.
     sqlx::query("SELECT 1 FROM vaults WHERE vault_id = $1 FOR NO KEY UPDATE")
@@ -150,6 +151,7 @@ pub async fn start_upload(
         crate::placement::keep_landing(&state, &mut tx, &session.0, &landing).await?;
     }
     tx.commit().await?;
+    drop(one_by_one);
     drop(slot);
     let (info, _) = session_by_operation(&state, vault, operation)
         .await?

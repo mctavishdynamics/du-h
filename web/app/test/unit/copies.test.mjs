@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { goesTo, holding, standing } from "../../src/ui/copies.ts";
+import { goesTo, holding, rooms, standing } from "../../src/ui/copies.ts";
 
 const place = (targetId, more = {}) => ({ targetId, role: "replica", covered: 5, lag: 0, pendingObjects: 0, pendingBytes: 0, lastError: null, failingSince: null, check: null, ...more });
 const all = { spread: false, copies: 2, shortObjects: 0, shortBytes: 0 };
@@ -41,4 +41,10 @@ test("the storage of a folder says from where it comes and when it has no effect
   assert.equal(goesTo({ own: [], targets: [], from: null }, true), "New files go where the service has room.");
   assert.equal(goesTo({ own: [], targets: ["b", "a"], from: "/Photos" }, true), "New files go to b, then a, as the folder /Photos says.");
   assert.match(goesTo({ own: ["b"], targets: ["b"], from: null }, false), /no effect now/);
+});
+
+test("the rooms on a disk are named in plain words", () => {
+  const t = place("disk", { quotas: [{ kind: "cache", usedBytes: 1024, limitBytes: 2048 }, { kind: "staging", usedBytes: 0, limitBytes: 2048 }] });
+  assert.deepEqual(rooms(t), ["Room for previews: 1.0 KiB of 2.0 KiB used", "Room for unfinished uploads: 0 B of 2.0 KiB used"]);
+  assert.deepEqual(rooms(place("old")), []);
 });

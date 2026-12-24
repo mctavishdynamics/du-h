@@ -269,6 +269,7 @@ pub(crate) async fn copy_item(
             Err(e) => return Err(e),
         },
     };
+    crate::quotas::copy_fits(state, tid, &item.key, bytes.len() as u64).await?;
     target
         .write_new(&item.key, bytes.clone())
         .await
@@ -810,6 +811,9 @@ pub async fn coverage_of(state: &AppState, vault: Id) -> Result<wire::Coverage> 
                 bytes: seen.get::<i64, _>(10).max(0) as u64,
                 objects: seen.get::<i64, _>(11).max(0) as u64,
             }),
+            quotas: crate::quotas::shown(state, i)
+                .await
+                .map_err(Problem::internal)?,
             extra_error: row.as_ref().and_then(|r| r.get(7)),
             missing: row.as_ref().map_or(0, |r| r.get::<i64, _>(8)) as u64,
             space: seen

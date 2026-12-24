@@ -455,6 +455,8 @@ struct Room {
     early: i64,
     /// Up to the reserve.
     most: i64,
+    /// The same once every upload that is not finished has ended.
+    later: i64,
 }
 
 /// What open uploads may still store at each storage.
@@ -495,18 +497,21 @@ async fn rooms(state: &AppState) -> Result<Vec<Room>> {
         if state.placement.spread && known.is_some_and(|(_, problem)| problem.is_some()) {
             continue;
         }
-        let space = match crate::health::space(state, at).await {
+        // A disk that hangs holds up no upload for longer.
+        let asked = tokio::time::timeout(Duration::from_secs(5), crate::health::space(state, at));
+        let space = match asked.await.unwrap_or(Err("no answer".into())) {
             Ok(s) => s,
             Err(_) if state.placement.spread => continue,
             // The upload itself finds out that the storage is away.
             Err(_) => None,
         };
         let held = held.get(t.target_id()).copied().unwrap_or(0);
-        out.push(match space {
+        let mut room = match space {
             None => Room {
                 at,
                 early: i64::MAX,
                 most: i64::MAX,
+                later: i64::MAX,
             },
             Some(s) => {
                 let free = s.free as i64 - held;
@@ -516,9 +521,31 @@ async fn rooms(state: &AppState) -> Result<Vec<Room>> {
                     at,
                     early: most.min(free - kept as i64),
                     most,
+                    later: most,
                 }
             }
-        });
+        };
+        let q = state.quotas[at];
+        if q.data.is_some() || q.staging.is_some() {
+            let used = crate::quotas::used(state, at)
+                .await
+                .map_err(Problem::internal)?;
+            // An upload takes from the room for files too, since it goes there.
+            if let Some(data) = q.data {
+                let left = data as i64 - used.data - used.staging - held;
+                let kept = data / 100 * (100 - state.limits.disk_alert_percent.min(100));
+                room.early = room.early.min(left - kept as i64);
+                room.most = room.most.min(left);
+                room.later = room.later.min(left);
+            }
+            if let Some(staging) = q.staging {
+                let left = staging as i64 - used.staging - held;
+                room.early = room.early.min(left);
+                room.most = room.most.min(left);
+                room.later = room.later.min(staging as i64);
+            }
+        }
+        out.push(room);
     }
     Ok(out)
 }
@@ -543,6 +570,23 @@ pub(crate) async fn land(state: &AppState, bounds: &[u64], wanted: &[String]) ->
     }
     match choose(&rooms, bounds) {
         Some(l) => Ok(l),
+        None if {
+            let later: Vec<Room> = rooms
+                .iter()
+                .map(|r| Room {
+                    most: r.later,
+                    ..*r
+                })
+                .collect();
+            choose(&later, bounds).is_some()
+        } =>
+        {
+            Err(Problem::unavailable(
+                "stagingFull",
+                "the room for unfinished uploads is used up; it goes on when others have ended",
+                30,
+            ))
+        }
         None => {
             let free = rooms.iter().map(|r| r.most).max().unwrap_or(0);
             tracing::warn!("an upload of {all} bytes has no room at any storage");
@@ -830,6 +874,7 @@ async fn fill_version(
             at,
             early: i64::MAX,
             most: i64::MAX,
+            later: i64::MAX,
         }));
     } else {
         rooms.extend(self::rooms(state).await.map_err(|x| x.message)?);
@@ -935,7 +980,12 @@ mod tests {
     use super::*;
 
     fn room(at: usize, early: i64, most: i64) -> Room {
-        Room { at, early, most }
+        Room {
+            at,
+            early,
+            most,
+            later: most,
+        }
     }
 
     #[test]

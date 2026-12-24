@@ -32,6 +32,7 @@ export interface Target {
   extraError?: string | null;
   space?: { totalBytes: number; freeBytes: number } | null;
   partial?: boolean;
+  quotas?: { kind: "data" | "staging" | "cache"; usedBytes: number; limitBytes: number }[];
   state?: "active" | "read-only" | "draining" | "retired";
   drain?: { done: boolean; leftObjects: number | null; why: string | null };
   stored?: { bytes: number; objects: number };

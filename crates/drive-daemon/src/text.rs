@@ -127,6 +127,19 @@ fn storage(v: &Value) -> String {
         },
     );
     for t in v["targets"].as_array().into_iter().flatten() {
+        for q in t["quotas"].as_array().into_iter().flatten() {
+            let what = match q["kind"].as_str() {
+                Some("data") => "files",
+                Some("staging") => "unfinished uploads",
+                _ => "previews",
+            };
+            out += &format!(
+                "{}, room for {what}: {} of {} used.\n",
+                cell(&t["targetId"]),
+                size(q["usedBytes"].as_u64().unwrap_or(0)),
+                size(q["limitBytes"].as_u64().unwrap_or(0))
+            );
+        }
         if let Some(why) = t["drain"]["why"].as_str() {
             out += &format!("{} cannot go yet: {}.\n", cell(&t["targetId"]), clean(why));
         }

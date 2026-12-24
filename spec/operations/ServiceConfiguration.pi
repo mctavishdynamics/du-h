@@ -47,6 +47,9 @@ export anchor ServiceConfiguration:
                 write to an existing key. Without that capability the adapter of
                 @{StorageAdapter} checks the key first.
             - The bytes that a bucket may hold, for the alert before it is full.
+            - For a directory on the server, the bytes that permanent data,
+                staging ciphertext and previews may each take, as @{Placement}
+                describes.
             - The state of a target, as @{StorageTargets} describes it.
         placement:
             - Whether the objects are spread over the targets, and how many

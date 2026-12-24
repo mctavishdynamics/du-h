@@ -19,6 +19,7 @@ pub mod health;
 pub mod jobs;
 pub mod placement;
 pub mod problem;
+mod quotas;
 pub mod records;
 pub mod replicate;
 pub mod restored;
@@ -148,6 +149,11 @@ pub struct AppState {
     rounds: Mutex<HashMap<&'static str, std::time::Instant>>,
     /// For each target, how much it may hold, where the operator said so.
     pub capacity: Vec<Option<u64>>,
+    /// The rooms for files, unfinished uploads and previews at each target.
+    pub quotas: Vec<config::Quotas>,
+    /// Held while an upload gets its place, so that two that start at once
+    /// see each other.
+    pub landing: tokio::sync::Mutex<()>,
     /// What each target is used for.
     pub states: Vec<config::TargetState>,
     /// At how many targets each object should be, where the configuration
@@ -310,6 +316,8 @@ async fn open(config: &Config) -> Result<SharedState, String> {
         rounds: Mutex::default(),
         capacity: used.iter().map(|t| t.capacity()).collect(),
         remembered: states.len().into(),
+        quotas: used.iter().map(|t| t.quotas()).collect(),
+        landing: Default::default(),
         states,
         placement: config.placement.clone(),
         mixed: false.into(),

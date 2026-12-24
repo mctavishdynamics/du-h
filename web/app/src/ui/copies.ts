@@ -37,6 +37,12 @@ export function standing(all: Target[], placement?: Placement): { mark: Mark; ti
   return { mark: "filled", title: `${all.length} places hold the whole vault`, text: "This is what the service says. A desktop app can check each copy through its own access." };
 }
 
+const ROOMS = { data: "files", staging: "unfinished uploads", cache: "previews" };
+
+/** The rooms that the operator set on a disk of the server. */
+export const rooms = (t: Target): string[] =>
+  (t.quotas ?? []).map((q) => `Room for ${ROOMS[q.kind] ?? q.kind}: ${size(q.usedBytes)} of ${size(q.limitBytes)} used`);
+
 /** Where the new files of a folder go. */
 export function goesTo(r: { own: string[]; targets: string[]; from: string | null }, spread: boolean): string {
   const said = !r.targets.length ? "New files go where the service has room."

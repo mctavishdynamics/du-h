@@ -19,6 +19,13 @@ client_secret = { file = "/run/secrets/oidc-client-secret" }
 kind = "server-local"
 id = "server-disk"
 root = "/var/lib/drive/objects"
+# Separate rooms on this disk, so that none takes the room of another: for the
+# files with their history, for uploads that are not finished (a file larger
+# than this cannot be uploaded) and for previews. Without a value each may use
+# the whole disk.
+# data_bytes = 1099511627776
+# staging_bytes = 107374182400
+# cache_bytes = 53687091200
 
 # A second copy in another failure domain. Put its keys into secret files,
 # name them in compose.yaml, and keep read-only keys of your own for the

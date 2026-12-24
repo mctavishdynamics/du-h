@@ -52,6 +52,10 @@ impl Drive {
             if let Some(n) = x["stored"]["objects"].as_u64() {
                 note += &format!(". {} in {}", ui::size(x["stored"]["bytes"].as_u64().unwrap_or(0)), ui::plural(n as usize, "object"));
             }
+            for q in x["quotas"].as_array().into_iter().flatten() {
+                let what = match text(q, "kind") { "data" => "files", "staging" => "unfinished uploads", _ => "previews" };
+                note += &format!(". Room for {what}: {} of {} used", ui::size(q["usedBytes"].as_u64().unwrap_or(0)), ui::size(q["limitBytes"].as_u64().unwrap_or(0)));
+            }
             if let Some(e) = x["lastError"].as_str() {
                 note += &format!(". {}", ui::sentence(e).trim_end_matches('.'));
             }

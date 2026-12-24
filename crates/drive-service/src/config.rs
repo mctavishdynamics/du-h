@@ -150,6 +150,15 @@ pub enum Target {
         replica: bool,
         #[serde(default)]
         state: TargetState,
+        /// What the files and their records may take on this disk.
+        #[serde(default)]
+        data_bytes: Option<u64>,
+        /// What uploads that are not finished may take.
+        #[serde(default)]
+        staging_bytes: Option<u64>,
+        /// What previews may take.
+        #[serde(default)]
+        cache_bytes: Option<u64>,
     },
     /// A private S3-compatible bucket.
     S3 {
@@ -181,6 +190,14 @@ pub enum Target {
         #[serde(default)]
         state: TargetState,
     },
+}
+
+/// The separate rooms on a disk of the server.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Quotas {
+    pub data: Option<u64>,
+    pub staging: Option<u64>,
+    pub cache: Option<u64>,
 }
 
 /// What a target is used for.
@@ -218,6 +235,22 @@ impl Target {
     pub fn state(&self) -> TargetState {
         match self {
             Target::ServerLocal { state, .. } | Target::S3 { state, .. } => *state,
+        }
+    }
+
+    pub fn quotas(&self) -> Quotas {
+        match self {
+            Target::ServerLocal {
+                data_bytes,
+                staging_bytes,
+                cache_bytes,
+                ..
+            } => Quotas {
+                data: *data_bytes,
+                staging: *staging_bytes,
+                cache: *cache_bytes,
+            },
+            Target::S3 { .. } => Quotas::default(),
         }
     }
 

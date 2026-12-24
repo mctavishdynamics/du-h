@@ -504,6 +504,20 @@ pub struct TargetCoverage {
     /// What the target holds, of all vaults of the service.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stored: Option<Stored>,
+    /// The separate rooms on a disk of the server, where the operator set
+    /// them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub quotas: Vec<Quota>,
+}
+
+/// One room at a target: `data` for files and records, `staging` for uploads
+/// that are not finished, `cache` for previews.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Quota {
+    pub kind: String,
+    pub used_bytes: u64,
+    pub limit_bytes: u64,
 }
 
 /// The copies of objects and records at a target.

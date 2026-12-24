@@ -66,7 +66,8 @@ impl Failure {
                 "staleHead" | "staleKeys" | "operationConflict" | "conflictingBytes"
                 | "bindingMismatch" | "signatureInvalid" | "reservationExpired"
                 | "missingReceipts" | "vaultExists" | "sessionFenced" | "attemptRetired"
-                | "lengthMismatch" | "digestMismatch" | "notCiphertext" | "quotaExceeded" => {
+                | "lengthMismatch" | "digestMismatch" | "notCiphertext" | "quotaExceeded"
+                | "cacheFull" => {
                     ArchiveError::invalid(format!("the service refused: {}: {}", p.code, p.title))
                 }
                 "grantDenied" | "unauthorized" | "accountDenied" => {
