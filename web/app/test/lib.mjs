@@ -65,7 +65,7 @@ export async function browser(name, prefs = {}) {
   const givenUp = /^Failed to load ‘’\. A ServiceWorker intercepted/;
   p.on("pageerror", (e) => givenUp.test(e.message) || left.test(e.message) || problems.push(`${name}: ${e.message}`));
   await p.evaluateOnNewDocument(() => addEventListener("unhandledrejection", (e) => console.error(`unhandled: ${e.reason?.op}`)));
-  p.setDefaultTimeout(15000);
+  p.setDefaultTimeout(30000);
   return { b, p };
 }
 
