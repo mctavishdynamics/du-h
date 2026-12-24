@@ -2,6 +2,7 @@
 // worker of this origin.
 
 import type { Core } from "./client";
+import type { Copy } from "./types";
 import { Archive, type Item } from "./zip";
 
 export interface Plan {
@@ -104,21 +105,29 @@ navigator.serviceWorker?.addEventListener("message", async (e) => {
 
 const token = () => [...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, "0")).join("");
 
+/** What a person wants to play: the streaming copy, the one for a slow
+ *  connection, or the original. */
+export type Wanted = "copy" | "low" | "original";
+
 /**
- * An address that a media element of this page can play and seek: the
- * smaller streaming copy when there is one, unless the original is wanted.
+ * An address that a media element of this page can play and seek. Without
+ * the copy that is wanted, the next larger form plays.
  */
-export async function playable(core: Core, item: string, version: string, original: boolean) {
+export async function playable(core: Core, item: string, version: string, wanted: Wanted) {
   if (!(await register())) return null;
-  const found = await core.copyPlan(item, version).catch(() => ({ state: "pending" }));
-  const has = found.state === "ready";
-  const copy = has && !original;
-  const plan: Plan = copy ? found : await core.call("readPlan", { id: item, version });
+  const ask = (copy: Copy) => core.copyPlan(item, version, copy).catch(() => ({ state: "pending" }));
+  const [usual, low] = await Promise.all([ask("proxy"), ask("proxy-low")]);
+  const has = { copy: usual.state === "ready", low: low.state === "ready", original: true };
+  // A video that needs no copy, not even for a slow connection, plays itself.
+  const playing: Wanted = wanted === "low" && has.low ? "low"
+    : wanted !== "original" && has.copy && !(wanted === "low" && low.state === "original") ? "copy" : "original";
+  const copy: Copy | undefined = playing === "low" ? "proxy-low" : playing === "copy" ? "proxy" : undefined;
+  const plan: Plan = playing === "low" ? low : playing === "copy" ? usual : await core.call("readPlan", { id: item, version });
   const id = token();
   streams.set(id, { plan, download: false, part: (i) => core.segment(item, plan.version, i, copy) });
   // The browser ends the reads of a player a moment after it is gone.
   const release = () => void setTimeout(() => streams.delete(id), 5000);
-  return { url: `/_stream/${id}/media`, plan, copy, has, release };
+  return { url: `/_stream/${id}/media`, plan, playing, has, release };
 }
 
 /** Hands a stream to the browser's own download list, or puts a small one
@@ -158,7 +167,7 @@ export async function download(core: Core, item: string, version: string | undef
   let next = 0;
   await deliver({
     ...to, plan, download: true,
-    part: (i) => core.segment(item, plan.version, i, false, undefined, i === next ? (next++, verify) : undefined),
+    part: (i) => core.segment(item, plan.version, i, undefined, undefined, i === next ? (next++, verify) : undefined),
     check: async () => {
       if (!(await core.checked(item, plan.version, verify)).matches) throw new Error(`the file ${DIFFERS}`);
     },
@@ -196,7 +205,7 @@ export async function downloadAll(core: Core, ids: string[], name: string, to: R
           n++;
         }
         if (!p.index) ({ verify } = await core.call("verifyStart"));
-        return core.segment(id, version, p.index, false, undefined, verify);
+        return core.segment(id, version, p.index, undefined, undefined, verify);
       }
       // An empty file has no part.
       if (!p.item.segments?.length) ({ verify } = await core.call("verifyStart"));

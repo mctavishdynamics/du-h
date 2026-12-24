@@ -13,7 +13,7 @@ export interface Around {
   post(m: FromWorker): void;
   exchange(s: Signed, body: Uint8Array | null, signal?: AbortSignal): Promise<Uint8Array>;
   /** Makes the previews that this browser can make. */
-  previews(file: Blob, item: string, version: string, media: string): Promise<void>;
+  previews(file: Blob, item: string, version: string, media: string | null): Promise<void>;
 }
 let core: Around["core"];
 let post: Around["post"];
@@ -289,6 +289,7 @@ async function transfer(r: Running) {
 
 async function publish(r: Running) {
   check(r);
+  r.job.publishing = true;
   if (!r.accepted) report(r, "publishing", "Saving recovery record");
   // Let the page paint before the core blocks.
   await pause(0);
@@ -300,6 +301,8 @@ async function publish(r: Running) {
   }).finally(() => (r.gathered = false));
   r.job.item = f.id;
   r.job.revision = f.revision;
+  r.job.version = f.version;
+  r.job.publishing = false;
   r.job.conflict = f.conflict ?? undefined;
   return f;
 }
@@ -310,6 +313,7 @@ interface Finished {
   id: string;
   version: string;
   media: string | null;
+  content?: boolean;
   revision?: number;
   conflict?: string | null;
 }
@@ -377,7 +381,7 @@ async function runUpload(r: Running) {
         report(r, "complete", f.conflict ? `Another device changed this file too. Yours is beside it as ${f.conflict}.` : "");
         jobs.delete(r.job.id);
         post({ t: "changed" });
-        if (f.media && f.id) {
+        if ((f.media || f.content) && f.id) {
           await drawings.take(new AbortController().signal);
           await previews(r.file, f.id, f.version, f.media).catch(() => {}).finally(() => drawings.give());
         }

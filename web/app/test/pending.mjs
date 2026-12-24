@@ -6,7 +6,7 @@
 //
 // The caller holds the recovery storage and lets it go.
 
-import { choose, field, go, help, home, job, look, make, newFolder, PASS, pattern, pick, press, row, says, see, shot, signIn, sleep, step, steps, unlock, until, url } from "./lib.mjs";
+import { agree, choose, field, go, help, home, job, look, make, newFolder, PASS, pattern, pick, press, row, says, see, shot, signIn, sleep, step, steps, unlock, until, url } from "./lib.mjs";
 
 const MARK = "WEB-PLAINTEXT";
 const text = (p, t) => p.evaluate((t) => document.body.innerText.includes(t), t);
@@ -17,6 +17,7 @@ const rows = (p, name) => p.$$eval('[role="option"]', (l, n) => l.filter((x) => 
 await steps("pending", {}, async (p) => {
   await signIn(p);
   await press(p, "Create a new vault");
+  await agree(p);
   await press(p, "Continue");
   await field(p, "Unlock passphrase", PASS);
   await field(p, "Repeat it", PASS);
@@ -60,9 +61,14 @@ await steps("pending", {}, async (p) => {
   await choose(p, ["slow.bin"]);
   await go(p, "Transfers");
   await says(p, "slow.bin", "Publishing: The service has the file", 60_000);
+  // Its marks claim nothing before the vault has it.
+  const marks = () => p.evaluate(() => document.querySelector('.job .strip')?.getAttribute("aria-label") ?? "");
+  if (!(await marks()).startsWith("Stored pending, Catalog committed pending")) throw new Error(`the marks of a waiting upload: ${await marks()}`);
   await shot(p, "n3-upload");
   await help("go");
   await says(p, "slow.bin", "Complete");
+  await until("the marks of the file", async () => (await marks()).startsWith("Stored filled, Catalog committed filled"));
+  await shot(p, "n3-stored");
   await home(p);
   if ((await rows(p, "slow.bin")) !== 1) throw new Error("the file is not there once");
   step("an upload was complete once the storage had its revision");

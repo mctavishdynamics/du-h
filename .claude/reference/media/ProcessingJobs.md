@@ -9,7 +9,7 @@ How derivative, index and verification work is created, leased, executed and pub
 ```
 imagePreviews: The uploading client; otherwise a placeholder shows and the job waits for the next authorized endpoint.
 videoDerivatives: A desktop or headless client; meanwhile original playback where supported, with an honest pending status.
-searchIndex: Not in v1. A local endpoint, for the content fields of search; meanwhile search uses names and paths.
+searchIndex: The uploading desktop client; otherwise an authorized desktop or headless client, since no browser extracts fields. Meanwhile search uses names and paths, and says that the content is not indexed.
 fullVerification: An authorized desktop or headless verifier; meanwhile storage receipts show separately from a full verification.
 ciphertextCopies: The service with scoped storage access, retrying by replica and keeping protected data pinned.
 snapshotCompaction: An owner device with full scope; meanwhile signed deltas remain for replay.

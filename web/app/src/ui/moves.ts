@@ -194,7 +194,7 @@ async function copy(s: Port, t: Port, e: TreeEntry, folder: string, name: string
     const { verify } = await s.core().call("verifyStart");
     const parts: Blob[] = [];
     // A blob for each part, which the browser may keep outside its memory.
-    for (let i = 0; i < plan.segments.length; i++) parts.push(new Blob([(await s.core().segment(e.id!, plan.version, i, false, undefined, verify)) as BlobPart]));
+    for (let i = 0; i < plan.segments.length; i++) parts.push(new Blob([(await s.core().segment(e.id!, plan.version, i, undefined, undefined, verify)) as BlobPart]));
     if (!(await s.core().checked(e.id!, plan.version, verify)).matches) throw new Error(`${name} does not match its whole-file digest`);
     await t.put(new File(parts, name, { lastModified: e.mtimeMs ?? Date.now() }), folder);
     copy = await there();

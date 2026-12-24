@@ -1372,7 +1372,17 @@ pub struct OpenedSidecar {
     pub signer_key: [u8; 32],
 }
 
+/// The recipe and the role of the preview of a pending upload.
+pub const UPLOAD_PREVIEW: &str = "upload-preview";
+
 impl Sidecar {
+    /// What a sidecar of a pending upload has in place of the manifest
+    /// digest, which does not exist before the upload ends: the digest of a
+    /// fixed text and the operation id. No manifest has it.
+    pub fn pending_binding(operation: Id) -> Digest {
+        Digest::of(&[b"drive-pending-upload:v1".as_slice(), &operation.0].concat())
+    }
+
     /// Encrypts `content` for a fresh rendition key wrapped for the scope
     /// access recipient.
     #[allow(clippy::too_many_arguments)]

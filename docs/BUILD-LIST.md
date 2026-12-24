@@ -12,13 +12,13 @@ merged in `build-out`, and a test shows it. `partly` names what is missing. Noth
 | S3 | Choice of a deployment profile at vault creation, confirmation of a weaker guarantee | safety | open |
 | S4 | Evidence strip in the rows of the transfers (desktop and web) | safety | open |
 | S5 | Events of the daemon, and the device, recovery and settings actions of its interface | safety | open |
-| O1 | Metrics of `Observability.metrics` | service | open |
-| O2 | Count of bytes and objects of each target, its alert, and its change of routing | service | open |
-| O3 | State of a target: active, read-only, draining, retired | service | open |
-| O4 | Capability report of a target with date and flags | service | open |
-| O5 | Placement policy of a folder, set by a client and followed by new versions; whole or split versions | service | open |
-| O6 | Separate quotas for permanent data, staging and caches on each server disk | service | open |
-| O7 | Machine-readable schema of each protocol version, clients tested against it | service | open |
+| O1 | Metrics of `Observability.metrics` | service | done |
+| O2 | Count of bytes and objects of each target, its alert, and its change of routing | service | done |
+| O3 | State of a target: active, read-only, draining, retired | service | done (the main storage cannot be drained) |
+| O4 | Capability report of a target with date and flags | service | done; no real provider was tested yet, the operator runs `drive-service qualify-target` |
+| O5 | Placement policy of a folder, set by a client and followed by new versions; whole or split versions | service | done (the top folder cannot have a policy in format 1) |
+| O6 | Separate quotas for permanent data, staging and caches on each server disk | service | done |
+| O7 | Machine-readable schema of each protocol version, clients tested against it | service | done |
 | W1 | Pause and drain of a worker | media | open |
 | W2 | Jobs, failures, cache use and resource pressure of a worker in the devices view | media | open |
 | W3 | Worker invitations with job types, resource budgets and an availability schedule (folder scopes: see D1) | media | open |

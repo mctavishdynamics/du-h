@@ -256,6 +256,9 @@ impl Drive {
     pub(super) fn begin(&mut self, step: Setup, window: &mut Window, cx: &mut Context<Self>) {
         self.setup = step;
         self.setup_error.clear();
+        if self.setup == Setup::Create {
+            self.load_offer(cx);
+        }
         for (f, value) in [(&self.fields.device, self.host.as_str()), (&self.fields.vault, "My files")] {
             f.update(cx, |f, cx| {
                 if f.text().is_empty() && !value.is_empty() {
@@ -299,6 +302,10 @@ impl Drive {
             window.focus(&to, cx);
             return cx.notify();
         }
+        if create && !self.deployment.agreed {
+            self.setup_error = "Read what the recovery depends on, and agree to it first.".into();
+            return cx.notify();
+        }
         let base = json!({"service": service, "label": label, "passphrase": pass,
             "keyring": self.keyring && self.has_keyring()});
         if !create {
@@ -340,6 +347,10 @@ impl Drive {
                 this.setup_busy = true;
                 let mut request = base;
                 request["op"] = json!("create-vault");
+                request["agree"] = json!(this.deployment.agreed);
+                if !this.deployment.chosen().is_empty() {
+                    request["profile"] = json!(this.deployment.chosen());
+                }
                 request["kitOut"] = json!(kit);
                 if let Some(p) = &kit_pass {
                     request["kitPassphrase"] = json!(p);
@@ -691,6 +702,7 @@ impl Drive {
                             .child(self.field(t, "Kit passphrase, at least 8 characters", &f.kit_pass))
                             .child(self.field(t, "Repeat the kit passphrase", &f.kit_again))
                             .child(line("A forgotten kit passphrase makes the kit useless, so keep it apart from the kit.")).into_any_element()),
+                        create.then(|| div().flex().flex_col().gap(em(10.)).children(self.deployment_choice(t, cx)).into_any_element()),
                         Some(line(if create { "Next you choose where to save the recovery kit, and then open it again from there. That restores a test file with the kit alone, to prove that it works." } else { "This computer then shows a code for you to type on the owner device." })),
                         Some(row()
                             .child(button(t, "go", if self.setup_busy { "Working…" } else if create { "Save the kit and create" } else { "Show the code" }, Kind::Primary, !self.setup_busy, cx.listener(move |this, _, w, cx| this.enroll(create, w, cx))))

@@ -184,7 +184,7 @@ await steps("browse", {}, async (p) => {
   await p.type('input[type="search"]', "sorted");
   await see(p, "2 matches");
   await p.click('.bar .check input');
-  await see(p, "No name matches");
+  await see(p, "Nothing matches");
   await p.click('.bar .check input');
   await pick(p, "sorted-b.txt");
   await menu(p, "Actions", "Show in folder");

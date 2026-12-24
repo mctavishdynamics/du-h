@@ -16,6 +16,7 @@ pub enum Reading {
     Folder,
     Folders,
     Search,
+    Index,
     Coverage,
     Access,
     Trash,
@@ -25,10 +26,13 @@ pub enum Reading {
     Pairings,
     Plans,
     Recovery,
+    Deployment,
+    Held,
     History,
     Refresh,
     Service,
     Limit,
+    Uploading,
     /// The restore and the import of an old vault.
     Old,
 }

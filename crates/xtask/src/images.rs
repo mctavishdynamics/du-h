@@ -10,12 +10,13 @@ use std::process::Command;
 
 use crate::deploy::output;
 
-pub const FILES: [&str; 5] = [
+pub const FILES: [&str; 6] = [
     "deploy/Containerfile",
     "deploy/backup/Containerfile",
     "deploy/compose.yaml",
     "deploy/shared/compose.yaml",
     "deploy/try/compose.yaml",
+    "deploy/worker/Containerfile",
 ];
 
 /// The words before the date in each file.
@@ -195,9 +196,11 @@ mod tests {
             .find_map(|l| l.strip_prefix("channel = "))
             .unwrap()
             .trim_matches('"');
-        let image = read("deploy/Containerfile");
-        assert!(image.contains(&format!("/rust:{version}-")), "{version}");
-        assert!(image.contains(&format!("RUSTUP_TOOLCHAIN={version}\n")));
+        for file in ["deploy/Containerfile", "deploy/worker/Containerfile"] {
+            let image = read(file);
+            assert!(image.contains(&format!("/rust:{version}-")), "{version}");
+            assert!(image.contains(&format!("RUSTUP_TOOLCHAIN={version}\n")));
+        }
         let (minor, _) = version.rsplit_once('.').unwrap();
         for file in ["Cargo.toml", "desktop/Cargo.toml"] {
             assert!(
@@ -216,6 +219,7 @@ mod tests {
             &["compose.yaml"][..],
             &["compose.yaml", "try/compose.yaml"],
             &["shared/compose.yaml"],
+            &["worker/compose.yaml"],
         ] {
             let mut c = Command::new("docker");
             c.current_dir(&deploy).arg("compose");
@@ -244,7 +248,18 @@ mod tests {
             );
             let config: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
             let services = config["services"].as_object().unwrap();
-            assert!(services.len() >= 4, "{files:?}");
+            let worker = files[0].starts_with("worker/");
+            assert!(services.len() >= if worker { 1 } else { 4 }, "{files:?}");
+            if worker {
+                // Apart from the service, and with nothing open.
+                let w = &services["worker"];
+                assert_eq!((services.len(), &w["read_only"]), (1, &true.into()));
+                assert!(w["ports"].is_null() && w["secrets"].is_null());
+                assert!(w["privileged"].is_null() && w["cap_add"].is_null());
+                assert_ne!(config["name"], "drive");
+                assert_eq!(w["volumes"].as_array().unwrap().len(), 1);
+                assert_eq!(w["volumes"][0]["type"], "volume");
+            }
             for (name, s) in services {
                 assert!(
                     s["logging"]["options"]["max-size"].is_string(),

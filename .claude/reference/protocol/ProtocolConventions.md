@@ -9,12 +9,13 @@ The rules shared by every network operation between clients and the service, so 
 - HTTPS only, with TLS verification on. A native client refuses a service address that is not an https address, sends nothing to it and says so. An http address is allowed for this computer alone: a loopback address, `localhost`, or a name below `localhost` that leads to loopback addresses only.
 - A client follows no redirect, so that the account session never goes to another host.
 - Control messages are JSON; ciphertext bodies are raw bytes.
-- Operations live under a versioned path prefix, starting with v1. The version request names the protocol versions that the service speaks. The wire types that the client and the service share are the contract of version 1; there is no separate schema.
+- Operations live under a versioned path prefix, starting with v1. The version request names the protocol versions that the service speaks. The wire types that the client and the service share are the contract of version 1.
+- The service publishes a machine-readable schema of each protocol version that it speaks, an OpenAPI document below the prefix of the version. It is made from the wire types, and the file of an earlier version stays as it shipped. A test holds the requests of the native and the web client and the answers of the service against it.
 
 ## Authentication
 
 - Every operation of the catalog, transfer, device and job protocols carries an account session as [AccessControl](../trust/AccessControl.md#access-control) describes.
-- A few requests belong to no operation and carry no session: the version request, the sign-in configuration, the health requests, the page of the web client with its program files, and the steps of the web sign-in.
+- A few requests belong to no operation and carry no session: the version request, the schema, the sign-in configuration, the health requests, the page of the web client with its program files, and the steps of the web sign-in.
 - A request that acts for a device also carries a device signature over the method, the path, the digest of the body and a fresh nonce, so a stolen session alone cannot act as a device. [ProtocolMessages](./ProtocolMessages.md#protocol-messages) states all that the signature binds.
 
 ## Idempotency
@@ -53,8 +54,3 @@ Every operation checks vault, scope, action, device, version and object against 
 ## Level
 
 JSON, the path prefix and problem details are starting design; the fields and meanings of the operations are required.
-
-## Not Built Yet
-
-- Each item here is specified and not built, and nothing may claim that it exists.
-- The service publishes a machine-readable schema of each protocol version, and conformance tests of clients run against it.

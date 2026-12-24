@@ -527,3 +527,116 @@ fn a_person_with_manage_acts_for_the_owner_but_not_against_them() {
     assert_ne!(owner.history.head().unwrap().state.owner_key, before);
     assert_eq!(mia.reload().unwrap_err().kind, ErrorKind::Removed);
 }
+
+/// Workers, provisional previews and the content index of a shared folder:
+/// each needs the grant, and a person learns nothing of the owner's worker.
+#[test]
+fn a_person_gives_no_orders_and_publishes_no_derivatives() {
+    use drive_client::pending::Pending;
+    use drive_protocol::worker::{Kind, Note, Order};
+    use drive_remote::workers::send_order;
+    let Some(w) = World::new() else {
+        skip("DRIVE_TEST_DATABASE_URL is not set");
+        return;
+    };
+    let (own, _, main) = new_vault(&w);
+    let (mut owner, _, vault) = shared_vault(&w);
+    for (who, role) in [
+        ("anna", Role::Contribute),
+        ("bob", Role::Read),
+        ("mia", Role::Manage),
+    ] {
+        let (_, code) = invite(&w, &owner, who, role);
+        w.store(who).accept_invitation(&code).unwrap();
+    }
+    let anna = join(&w, &mut owner, "anna", Role::Contribute, "laptop");
+    let mut bob = join(&w, &mut owner, "bob", Role::Read, "tablet");
+    let mut mia = join(&w, &mut owner, "mia", Role::Manage, "desk");
+    // A worker of the owner joins the folder as every device does.
+    let keys = PairingKeys::generate();
+    let derive = caps::READ | caps::DERIVE;
+    let (request, anchor, code) = ask(&w, "owner", vault, &keys, derive).unwrap();
+    let mine = store_of(&w, "owner", &owner);
+    drive_remote::approve_pairing(&mut owner, &mine, request, &code, "cellar", Some(derive))
+        .unwrap();
+    let worker = finish(&w, "owner", vault, &keys, (request, anchor));
+    let cellar = worker.state.device();
+    for s in [&mut bob, &mut mia] {
+        s.refresh().unwrap();
+    }
+
+    let pause = serde_json::json!({"mode": "pause"});
+    let (n, _) = send_order(&owner, &mine, cellar, &pause).unwrap();
+    assert_eq!(mine.workers(vault).unwrap().len(), 1);
+    let order = |s: &Session, number: u64| {
+        let (note, signature) = Note::write(
+            Kind::Order,
+            (vault, cellar, s.state.device()),
+            number,
+            &Order::default().encode(),
+            &s.keys.device,
+            &s.keys.scope_access.recipient(),
+        )
+        .unwrap();
+        serde_json::to_vec(&wire::SignedNote { note, signature }).unwrap()
+    };
+    let put = |remote: &RemoteStore, body: &[u8]| {
+        let path = format!("/vaults/{vault}/workers/{cellar}/order");
+        remote.send::<serde_json::Value>("PUT", &RemoteStore::path(&path), body)
+    };
+    for (who, s) in [("anna", &anna), ("bob", &bob)] {
+        let remote = store_of(&w, who, s);
+        let refused = code_of(put(&remote, &order(s, n + 1)));
+        assert_eq!(refused, "grantDenied", "{who}");
+        // Not even that there is a worker.
+        assert!(remote.workers(vault).unwrap().is_empty(), "{who}");
+        // The own vault of the owner is none for them, by these ways too.
+        for what in ["/workers", "/pending-previews", "/fragments?after="] {
+            assert_eq!(code_of(get(&remote, main, what)), "notFound", "{what}");
+        }
+    }
+    // The devices of a person with manage are owner devices of the folder.
+    let theirs = store_of(&w, "mia", &mia);
+    send_order(&mia, &theirs, cellar, &pause).unwrap();
+    assert_eq!(theirs.workers(vault).unwrap().len(), 1);
+
+    // A contributor uploads, and has no right to publish a derivative.
+    let operation = Id::random();
+    let remote = store_of(&w, "anna", &anna);
+    let info = remote.start_upload(vault, operation, &[1000]).unwrap();
+    let upload = Id::parse_hex(&info.session_id).unwrap();
+    let preview = |s: &Session| {
+        s.seal_pending(&Pending {
+            operation,
+            version: Id::random(),
+            folder: s.state.root(),
+            name: "beach.jpg".into(),
+            size: 1000,
+            device: s.state.device(),
+            width: 320,
+            height: 200,
+            jpeg: [&[0xff, 0xd8, 0xff][..], &[7; 500]].concat(),
+        })
+        .unwrap()
+    };
+    let e = remote.put_pending(upload, preview(&anna)).unwrap_err();
+    assert!(e.message.contains("derive"), "{e}");
+    let b = store_of(&w, "bob", &bob);
+    assert!(b.put_pending(upload, preview(&bob)).is_err());
+    assert!(mine.pending_previews(vault).unwrap().is_empty());
+
+    // What a reader may read ends with the removal.
+    b.pending_previews(vault).unwrap();
+    b.fragments(vault, "").unwrap();
+    owner.reload().unwrap();
+    let person = owner.people().into_iter().find(|p| p.name == "bob");
+    remove_person(&mut owner, &mine, person.unwrap().member).unwrap();
+    for what in ["/workers", "/pending-previews", "/fragments?after="] {
+        let code = code_of(get(&b, vault, what));
+        assert!(
+            ["notFound", "grantDenied"].contains(&code.as_str()),
+            "{what}: {code}"
+        );
+    }
+    drop(own);
+}

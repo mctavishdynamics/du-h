@@ -482,9 +482,19 @@ fn passphrases_are_typed_and_never_shown() {
     );
     assert!(d.cli(&["status"]).1["vault"].is_null());
     // It asks for a passphrase of the kit too, and says what the kit opens.
-    let secrets = ["open sesame", "open sesame", "kit words", "kit words"];
-    let (code, shown) = typed(&home, &bin, &create, &secrets);
+    // Before that it says what the recovery depends on, and takes no silence
+    // for a consent.
+    let mut answers = vec!["open sesame", "open sesame", "kit words", "kit words", "n"];
+    let (code, shown) = typed(&home, &bin, &create, &answers);
+    assert!(
+        code != 0 && shown.contains("whoever runs this service"),
+        "{shown}"
+    );
+    assert!(d.cli(&["status"]).1["vault"].is_null() && !Path::new(&kit).exists());
+    answers[4] = "y";
+    let (code, shown) = typed(&home, &bin, &create, &answers);
     assert_eq!(code, 0, "{shown}");
+    assert_eq!(d.cli(&["profile"]).1["agreed"], true);
     assert!(
         shown.contains("can read every file") && shown.contains(&format!("drive test-kit {kit}")),
         "{shown}"

@@ -2,18 +2,19 @@
 // upload with preflight, and the preview panel.
 
 import { createEffect, createMemo, createSignal, For, on, onCleanup, onMount, Show } from "solid-js";
-import type { Entry } from "../core/types";
+import type { ContentCoverage, Entry } from "../core/types";
 import { dropped, picked, settleMove } from "./intake";
 import { coarse, covering, evidence, Icon, IconButton, Menu, Name, State, roomy, Strip, worst, Dialog, narrow, type Choice } from "./parts";
 import { Panel, Versions } from "./Panel";
 import { STATES } from "./Pages";
+import { UploadingHere } from "./Uploading";
 import { Viewer } from "./Viewer";
 import { elsewhere, ToVault } from "./Shares";
 import {
-  arriving, attempt, change, core, downloadItems, edit, edited, epoch, facts, folder, folderError, folderId, go, jobs, key, loadFolder,
+  arriving, attempt, change, core, downloadItems, edit, edited, epoch, facts, folder, folderError, folderId, go, indexing, jobs, key, loadFolder,
   loadingFolder, offline, onLock, openFolder, places, remade, say, setPreviewed, setSought, sought, title, vault, visits, wantFacts,
 } from "./store";
-import { ago, plain, plural, size, time } from "./format";
+import { ago, plain, plural, size, time, unindexed } from "./format";
 
 // -- thumbnails ------------------------------------------------------------------------
 
@@ -171,7 +172,7 @@ export function Files(p: { onMenu: () => void; recent?: boolean }) {
   const [grid, setGrid] = createSignal(localStorage.getItem("view") === "grid");
   const [panel, setPanel] = createSignal(false);
   const [query, setQuery] = createSignal("");
-  const [found, setFound] = createSignal<{ entries: Entry[]; total: number; coverage?: { indexed: number; total: number } } | null>(null);
+  const [found, setFound] = createSignal<{ entries: Entry[]; total: number; coverage?: { indexed: number; total: number; content?: ContentCoverage } } | null>(null);
   const [inside, setInside] = createSignal(false);
   /** Nothing before a header is pressed: the best match, or the newest. */
   const [foundSort, setFoundSort] = createSignal<Sort | null>(null);
@@ -327,8 +328,9 @@ export function Files(p: { onMenu: () => void; recent?: boolean }) {
 
   // -- search: results update as the owner types -----------------------------
   let searchCount = 0;
+  const indexShown = createMemo(() => indexing().shown);
   createEffect(on(query, () => setFoundSort(null), { defer: true }));
-  createEffect(on([query, folder, inside, epoch, () => p.recent], ([q]) => {
+  createEffect(on([query, folder, inside, epoch, () => p.recent, indexShown], ([q]) => {
     const mine = ++searchCount;
     if (!q.trim() && !p.recent) {
       setFound(null);
@@ -803,7 +805,7 @@ export function Files(p: { onMenu: () => void; recent?: boolean }) {
           <span class="label-wide">New folder</span>
         </button>
         </Show>
-        <input ref={search} class="input search" type="search" placeholder="Search this vault" aria-label="Search names in this vault" value={query()} onInput={(e) => setQuery(e.currentTarget.value)}
+        <input ref={search} class="input search" type="search" placeholder="Search this vault" aria-label="Search names and content in this vault" value={query()} onInput={(e) => setQuery(e.currentTarget.value)}
           onKeyDown={(e) => {
             if (e.key === "Escape") (setQuery(""), takeFocus());
             if (e.key === "ArrowDown" || e.key === "Enter") (e.preventDefault(), takeFocus());
@@ -828,6 +830,7 @@ export function Files(p: { onMenu: () => void; recent?: boolean }) {
               ? `The first ${found()!.entries.length} of ${found()!.total} matches; type more of the name`
               : `${plural(found()!.total, "match", "matches")} on this device`}
             {found()!.coverage!.indexed < found()!.coverage!.total ? `; ${found()!.coverage!.total - found()!.coverage!.indexed} items are not indexed yet` : ""}
+            {unindexed(found()!.coverage!.content)}
           </span>
           <Show when={path().length && !p.recent}>
             <label class="check"><input type="checkbox" checked={inside()} onChange={(e) => setInside(e.currentTarget.checked)} /><span>Only in this folder</span></label>
@@ -863,6 +866,7 @@ export function Files(p: { onMenu: () => void; recent?: boolean }) {
             <Show when={p.recent ? found() : folder()} fallback={
               <For each={Array.from({ length: 8 })}>{() => <div class="cols waiting"><div class="skeleton" /><div /><div /><div /></div>}</For>
             }>
+              <Show when={!p.recent && !found()}><UploadingHere /></Show>
               <Show when={(entries().length || above(layout())) && !grid()}>
                 <div class="head cols">
                   <Header by="name" label="Name" />
@@ -887,8 +891,8 @@ export function Files(p: { onMenu: () => void; recent?: boolean }) {
                 <State>
                   <Show when={!found()} fallback={
                     <Show when={query().trim()} fallback={<><h2>No files yet</h2><p>The files that arrived last show here, from every device.</p></>}>
-                      <h2>No name matches</h2>
-                      <p>The search looks at names {inside() && path().length ? "in this folder and below it" : "in the whole vault"}, not inside files.</p>
+                      <h2>Nothing matches</h2>
+                      <p>The search looks at names, at the text of documents and at the tags of pictures, songs and videos {inside() && path().length ? "in this folder and below it" : "in the whole vault"}{unindexed(found()?.coverage?.content)}.</p>
                       <button class="btn" onClick={() => setQuery("")}>Clear the search</button>
                     </Show>
                   }>
@@ -951,6 +955,7 @@ export function Files(p: { onMenu: () => void; recent?: boolean }) {
                                     {s.entry.at && s.entry.path === `/${s.entry.name}` ? "" : `${s.entry.path!.slice(0, -s.entry.name.length)} `}{s.entry.at ? `${s.entry.device ? `from ${s.entry.device}, ` : ""}${ago(s.entry.at * 1000)}` : ""}
                                   </span>
                                 </Show>
+                                <Show when={s.entry.within}><span class="small dim">in its {s.entry.within}</span></Show>
                                 <Show when={s.entry.similar}><span class="mark similar" title="Another name here differs only in case or accents">similar names</span></Show>
                                 <Show when={s.entry.conflict && s.entry.kind === "file"}><span class="mark conflict" title="Another device changed the same file. Compare the two, then rename or delete this one">conflict</span></Show>
                                 <Show when={s.entry.saving}><span class="small dim">Saving</span></Show>

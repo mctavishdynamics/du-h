@@ -74,7 +74,7 @@ impl Drive {
 
     /// As `read`, for what is asked again and again: `then` says whether
     /// something on screen changed.
-    fn look(&mut self, what: Reading, request: Value, cx: &mut Context<Self>, then: impl FnOnce(&mut Self, Reply, &mut Context<Self>) -> bool + 'static) {
+    pub(super) fn look(&mut self, what: Reading, request: Value, cx: &mut Context<Self>, then: impl FnOnce(&mut Self, Reply, &mut Context<Self>) -> bool + 'static) {
         let ticket = self.requests.ticket(Some(what));
         self.send(request, Some(ticket), cx, then);
     }
@@ -86,11 +86,14 @@ impl Drive {
 
     /// Asks for the state and the jobs every second, or every five while
     /// nothing moves behind other windows, and for the history twice a
-    /// minute, since other devices may change the vault.
+    /// minute, since other devices may change the vault. An event of the
+    /// daemon makes it ask at once.
     pub(super) fn watch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut events = events::listen(self.paths.clone());
         cx.spawn_in(window, async move |this, cx| {
             // The time that has passed since each of the slower readings.
             let (mut history, mut asking, mut words) = (Duration::ZERO, Duration::ZERO, Duration::ZERO);
+            let mut early = Duration::from_secs(3);
             loop {
                 let Ok((ticket, answer)) = this.update(cx, |t, _| {
                     let paths = t.paths.clone();
@@ -99,7 +102,11 @@ impl Drive {
                     (ticket, t.call(json!({"op": "status"}), move |s| {
                         // One silence is enough to wait for.
                         let jobs = if s.is_ok() { ipc::call(&paths, jobs) } else { Err(String::new()) };
-                        (s, jobs)
+                        // A daemon that fell silent in between is silent.
+                        match jobs {
+                            Err(e) if e == ipc::SILENT => (Err(e), Err(String::new())),
+                            jobs => (s, jobs),
+                        }
                     }))
                 }) else {
                     return;
@@ -128,6 +135,20 @@ impl Drive {
                     if this.owner() && asking >= Duration::from_secs(pause) {
                         asking = Duration::ZERO;
                         this.load_pairings(cx);
+                        if this.view == View::Devices {
+                            this.watch_workers(cx);
+                        }
+                    }
+                    if this.view == View::Settings {
+                        this.load_index(cx);
+                    }
+                    if this.view == View::Files && this.list.found.is_none() && this.list.ready() && early >= Duration::from_secs(3) {
+                        early = Duration::ZERO;
+                        this.load_uploading(cx);
+                    }
+                    // Fragments that arrive change the matches on screen.
+                    if this.view == View::Files && this.list.found.as_ref().is_some_and(super::files::index_moves) {
+                        this.search_again(cx);
                     }
                     if this.view.lists() && this.pictures.is_due(Instant::now()) {
                         cx.notify();
@@ -140,9 +161,11 @@ impl Drive {
                     every
                 });
                 let Ok(every) = every else { return };
-                cx.background_executor().timer(every).await;
-                for t in [&mut history, &mut asking, &mut words] {
-                    *t += every;
+                let since = Instant::now();
+                let timer = cx.background_executor().timer(every);
+                let passed = if events::first(timer, &mut events).await { since.elapsed() } else { every };
+                for t in [&mut history, &mut asking, &mut words, &mut early] {
+                    *t += passed;
                 }
             }
         })
@@ -247,7 +270,17 @@ impl Drive {
             changed = true;
             match self.phase {
                 Phase::Locked => {
+                    // While a computer joins, its keys are there a moment
+                    // before the vault is open. What joining had to say is
+                    // said once and must not go with that.
+                    let said = match self.dialogs.open().map(|o| &o.modal) {
+                        Some(Modal::Note { title, lines }) if was == Phase::NoVault => Some(Modal::Note { title: title.clone(), lines: lines.clone() }),
+                        _ => None,
+                    };
                     self.forget(cx);
+                    if let Some(note) = said {
+                        self.dialogs.show(note);
+                    }
                     let f = self.fields.unlock.read(cx).focus_handle_of();
                     window.focus(&f, cx);
                 }
@@ -303,8 +336,13 @@ impl Drive {
         self.batches.clear();
         self.gathering.clear();
         self.unpictured.clear();
+        self.sheets.clear();
+        self.moment = None;
         self.checked.clear();
         self.recovery = Value::Null;
+        self.index = Value::Null;
+        self.deployment = Default::default();
+        self.held.clear();
         self.limit = Value::Null;
         self.old = Default::default();
         self.history = Value::Null;
@@ -447,8 +485,10 @@ impl Drive {
                     this.plans = r.unwrap_or(Value::Null);
                 })
             }
+            View::Transfers => self.load_held(cx),
             View::Settings => {
                 self.load_recovery(cx);
+                self.load_deployment(cx);
                 self.load_limit(cx);
                 self.ask_service(cx);
             }
@@ -657,6 +697,25 @@ impl Drive {
                 }
                 Err(e) => this.search_failed = ui::sentence(&e),
             }
+        });
+    }
+
+    /// The same search once more, without a sign of it, for what the index
+    /// got since.
+    fn search_again(&mut self, cx: &mut Context<Self>) {
+        let q = self.fields.search.read(cx).text();
+        let mut what = json!({"query": q});
+        if self.only_here && self.may_narrow() {
+            what["under"] = json!(self.list.folder);
+        }
+        self.look(Reading::Search, Self::view_change("search", what), cx, move |this, r, cx| {
+            let Ok(v) = r else { return false };
+            if this.fields.search.read(cx).text() != q || this.list.found.as_ref() == Some(&v) {
+                return false;
+            }
+            this.list.matches(v);
+            this.want_all(cx);
+            true
         });
     }
 

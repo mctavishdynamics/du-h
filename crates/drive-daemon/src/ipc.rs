@@ -95,7 +95,32 @@ fn connection(daemon: Arc<Daemon>, stream: UnixStream, token: &str) {
     };
     for line in BufReader::new(stream).lines() {
         let Ok(line) = line else { return };
-        let reply = match serde_json::from_str::<Value>(&line) {
+        let request = serde_json::from_str::<Value>(&line);
+        // The events take the connection for themselves.
+        let mut listener = None;
+        let mut heard = daemon.clone();
+        let reply = match request {
+            Ok(req) if req["op"] == "subscribe" => {
+                let mut reply = admit(&daemon, &req, token);
+                // The changes of one shared folder, when it is named.
+                match req["vault"].as_str() {
+                    Some(v) if reply["ok"] == true && daemon.vault_id().as_deref() != Some(v) => {
+                        match daemon.shares.get(v) {
+                            Ok(share) => heard = share.daemon.clone(),
+                            Err(e) => reply = json!({"ok": false, "error": e}),
+                        }
+                    }
+                    _ => {}
+                }
+                if reply["ok"] == true {
+                    listener = crate::events::Place::take();
+                    if listener.is_none() {
+                        reply =
+                            json!({"ok": false, "error": "too many programs listen to the daemon"});
+                    }
+                }
+                reply
+            }
             Ok(req) => handle(&daemon, &req, token),
             Err(e) => json!({"ok": false, "error": format!("the request does not parse: {e}")}),
         };
@@ -105,6 +130,9 @@ fn connection(daemon: Arc<Daemon>, stream: UnixStream, token: &str) {
         }
         if sent.is_err() {
             return;
+        }
+        if let Some(place) = listener {
+            return crate::events::send(&heard, writer, place);
         }
     }
 }
@@ -130,6 +158,14 @@ fn secret(req: &Value, key: &str) -> Option<SecretString> {
     Some(SecretString::from(text.to_string()))
 }
 
+/// The deployment that a request names, and whether the owner agreed.
+fn chosen(req: &Value) -> Option<crate::profile::Chosen<'_>> {
+    Some(crate::profile::Chosen {
+        id: req["profile"].as_str()?,
+        agreed: req["agree"] == true,
+    })
+}
+
 /// A token file that a script names, or the session of the sign-in.
 fn token_file(daemon: &Daemon, req: &Value) -> std::path::PathBuf {
     match req["tokenFile"].as_str() {
@@ -138,7 +174,9 @@ fn token_file(daemon: &Daemon, req: &Value) -> std::path::PathBuf {
     }
 }
 
-fn handle(daemon: &Arc<Daemon>, req: &Value, token: &str) -> Value {
+/// Whether a request may be answered: the version, the token, and a daemon
+/// that stays.
+fn admit(daemon: &Daemon, req: &Value, token: &str) -> Value {
     if req["v"].as_u64() != Some(IPC_VERSION) {
         return json!({"ok": false, "error": "updateNeeded", "message": "the client and the daemon speak different versions; update both", "version": IPC_VERSION});
     }
@@ -156,13 +194,21 @@ fn handle(daemon: &Arc<Daemon>, req: &Value, token: &str) -> Value {
     if daemon.is_leaving() {
         return json!({"ok": false, "error": "the daemon is starting again"});
     }
+    json!({"ok": true, "events": true})
+}
+
+fn handle(daemon: &Arc<Daemon>, req: &Value, token: &str) -> Value {
+    let admitted = admit(daemon, req, token);
+    if admitted["ok"] != true {
+        return admitted;
+    }
     let result = (|| -> Result<Value, String> {
         let op = text(req, "op")?;
         if let Some(r) = share_op(daemon, op, req) {
             return r;
         }
         // A request about a shared folder goes to the daemon of that vault.
-        let chosen;
+        let folder;
         let daemon = match req["vault"].as_str() {
             Some(v) if daemon.vault_id().as_deref() != Some(v) => {
                 if OF_THE_COMPUTER.contains(&op) {
@@ -171,8 +217,8 @@ fn handle(daemon: &Arc<Daemon>, req: &Value, token: &str) -> Value {
                 if matches!(op, "upload" | "upload-tree" | "import") {
                     daemon.check_told(v)?;
                 }
-                chosen = daemon.shares.get(v)?.daemon.clone();
-                &chosen
+                folder = daemon.shares.get(v)?.daemon.clone();
+                &folder
             }
             _ => daemon,
         };
@@ -193,11 +239,18 @@ fn handle(daemon: &Arc<Daemon>, req: &Value, token: &str) -> Value {
                 secret(req, "kitPassphrase"),
                 req["keyring"] == true,
                 req["name"].as_str(),
+                chosen(req),
             ),
+            "profile" => match req["service"].as_str() {
+                Some(service) => daemon.profiles(service, &token_file(daemon, req)),
+                None => daemon.profile(),
+            },
+            "set-profile" => daemon.set_profile(&chosen(req).ok_or("the request needs profile")?),
             "unlock" => daemon.unlock(SecretString::from(text(req, "passphrase")?.to_string())),
             "unlock-keyring" => daemon.unlock_with_keyring(),
             "keyring" => daemon.set_keyring(req["on"] == true),
             "lock" => daemon.lock_all(),
+            "screen-lock" => daemon.set_screen_lock(req["on"] == true),
             "coverage" => daemon.coverage(),
             "sign-in" => daemon.sign_in(text(req, "service")?),
             "sign-out" => daemon.sign_out(),
@@ -270,6 +323,13 @@ fn handle(daemon: &Arc<Daemon>, req: &Value, token: &str) -> Value {
             "restore-pause" => daemon.restore_pause(),
             "restore-resume" => daemon.restore_resume(req, secret(req, "passphrase")),
             "restore-cancel" => daemon.restore_cancel(),
+            "drill" => daemon.drill_start(
+                Path::new(text(req, "kit")?),
+                secret(req, "passphrase"),
+                req["name"].as_str(),
+            ),
+            "drill-status" => Ok(daemon.drill_status()),
+            "drill-stop" => Ok(daemon.drill_stop()),
             "versions" => daemon.versions(text(req, "path")?),
             "restore-version" => daemon.restore_version(
                 text(req, "path")?,
@@ -317,9 +377,19 @@ fn handle(daemon: &Arc<Daemon>, req: &Value, token: &str) -> Value {
                 },
             ),
             "ls" => daemon.ls(text(req, "path")?),
-            "view" => daemon.view(text(req, "view")?, &req["params"]),
+            "uploading" => daemon.uploading(req),
+            "view" => {
+                if req["view"] == "search" {
+                    daemon.index_due();
+                }
+                daemon.view(text(req, "view")?, &req["params"])
+            }
             "refresh" => daemon.refresh(),
-            "play" => daemon.play(text(req, "path")?, req["original"] == true),
+            "play" => daemon.play(
+                text(req, "path")?,
+                req["original"] == true,
+                req["low"] == true,
+            ),
             // The former name; an older window or script uses it.
             "make-previews" | "streaming-copies" => daemon.make_previews(text(req, "path")?),
             "redirect" => daemon.redirect(
@@ -333,6 +403,9 @@ fn handle(daemon: &Arc<Daemon>, req: &Value, token: &str) -> Value {
                 daemon.stop_playing();
                 Ok(serde_json::json!({ "stopped": true }))
             }
+            "index" if req["rebuild"] == true => daemon.rebuild_index(),
+            "index" => daemon.index_state(),
+            "worker-order" => daemon.order_worker(text(req, "device")?, &req["change"]),
             "search" => daemon.search(text(req, "query")?, req["trash"].as_bool().unwrap_or(false)),
             "preview" => daemon.preview(
                 text(req, "path")?,
@@ -410,6 +483,7 @@ const OF_THE_COMPUTER: &[&str] = &[
     "recovery-key-finish",
     "refresh-kit",
     "restore-recovered",
+    "screen-lock",
     "service-info",
     "sign-in",
     "sign-out",
@@ -461,6 +535,7 @@ fn code_of(error: &str) -> Option<&'static str> {
         crate::held::LOCKED => Some("locked"),
         crate::held::AWAY => Some("offline"),
         crate::held::REMOVED => Some("removed"),
+        e if e.starts_with(drive_remote::profile::AGREE) => Some("agree"),
         crate::batch::STOPPED => Some("stopped"),
         crate::shared::NEEDS_PASSPHRASE => Some("needsPassphrase"),
         crate::shared::TELL => Some("tellRecovery"),
@@ -503,10 +578,12 @@ fn patience(req: &Value) -> Option<Duration> {
         "history",
         "job",
         "ls",
+        "uploading",
         "owner-status",
         "pair-status",
         "pairings",
         "preview-data",
+        "profile",
         "recovery-key",
         "search",
         "service-info",
@@ -516,7 +593,8 @@ fn patience(req: &Value) -> Option<Duration> {
         "versions",
     ];
     let seconds = match req["op"].as_str()? {
-        "status" | "jobs" | "upload-progress" | "import-status" | "restore-status" => 10,
+        "status" | "jobs" | "upload-progress" | "import-status" | "restore-status"
+        | "drill-status" => 10,
         "view" if crate::daemon::VIEW_READS.contains(&req["view"].as_str()?) => 60,
         op if READS.contains(&op) => 60,
         _ => return None,
@@ -570,8 +648,19 @@ pub fn speak_of(vault: String) {
     let _ = ABOUT.set(vault);
 }
 
-/// As [`call`], with the code of a refusal.
-pub fn ask(paths: &Paths, mut request: Value) -> Result<Value, Refusal> {
+/// A read or a write that ended early.
+fn silent(e: std::io::Error) -> Refusal {
+    match e.kind() {
+        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut => Refusal {
+            code: Some("silent".into()),
+            text: SILENT.into(),
+        },
+        _ => e.to_string().into(),
+    }
+}
+
+/// Sends a request, and returns the connection on which the answer comes.
+pub(crate) fn request(paths: &Paths, mut request: Value) -> Result<UnixStream, Refusal> {
     if let (Some(v), None) = (ABOUT.get(), request.get("vault")) {
         // The state of the computer lists the shared folders.
         if request["op"] != "status" {
@@ -592,13 +681,6 @@ pub fn ask(paths: &Paths, mut request: Value) -> Result<Value, Refusal> {
         }
     })?;
     let patience = patience(&request);
-    let silent = |e: std::io::Error| match e.kind() {
-        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut => Refusal {
-            code: Some("silent".into()),
-            text: SILENT.into(),
-        },
-        _ => e.to_string().into(),
-    };
     for set in [UnixStream::set_read_timeout, UnixStream::set_write_timeout] {
         set(&stream, patience).map_err(|e| e.to_string())?;
     }
@@ -612,6 +694,12 @@ pub fn ask(paths: &Paths, mut request: Value) -> Result<Value, Refusal> {
             drop(Zeroizing::new(s));
         }
     }
+    Ok(stream)
+}
+
+/// As [`call`], with the code of a refusal.
+pub fn ask(paths: &Paths, req: Value) -> Result<Value, Refusal> {
+    let stream = request(paths, req)?;
     let mut line = String::new();
     BufReader::new(stream)
         .read_line(&mut line)

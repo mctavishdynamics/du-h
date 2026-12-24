@@ -1,8 +1,9 @@
-from ../desktop/KeptVaults import KeptVaults
 from ../deployment/DeploymentProfiles import DeploymentProfiles
+from ../desktop/KeptVaults import KeptVaults
 from ../keys/LockAndUnlock import LockAndUnlock
 from ../keys/RecoveryKeyRotation import RecoveryKeyRotation
 from ../publication/FreshnessWitness import FreshnessWitness
+from ../qualification/RecoveryDrill import RecoveryDrill
 from ../recovery/RecoveredImport import RecoveredImport
 from ../recovery/RecoveredRestore import RecoveredRestore
 from ../storage/VersionLimit import VersionLimit
@@ -16,35 +17,41 @@ export anchor SettingsView extends Surface:
     sections:
         vault:
             The name of the vault, for an owner device. While the vault has one
-            owner device, that fact stands here too, with the way to a second. On
-            the desktop also the @{VersionLimit}: a dialog asks for the rule, then
-            shows what would go with its count, its size and its names, and sets
-            and confirms it with one button. A look alone changes nothing.
+            owner device, that fact stands here too, with the way to a second.
+            On the desktop also the @{VersionLimit}: a dialog asks for the rule,
+            then shows what would go with its count, its size and its names, and
+            sets and confirms it with one button. A look alone changes nothing.
         recovery:
             Kit status, epochs and coverage of @{RecoveryKeyRotation}, export a
             new kit, test a kit offline, renew the storage locations of a saved
-            kit, last recovery drill. The status of the kit is the standing of
-            the surface. A kit file that has a passphrase asks for it once the
-            file is chosen, and no other file does. A kit that was lost or seen by
+            kit, and on the desktop the drill of @{RecoveryDrill.ownerDrill}
+            with its last result. The status of the kit is the standing of the
+            surface. A kit file that has a passphrase asks for it once the file
+            is chosen, and no other file does. A kit that was lost or seen by
             somebody is replaced in steps that each say what comes next: the new
             file is saved, opened again from there, and then covers the history,
             with the count of keys that are left. The owner can give it up until
             the saved file was opened. When another owner device replaced the
             key meanwhile, the view says which file to delete and forgets it.
         unlock:
-            The policy of @{LockAndUnlock}. A new passphrase is typed twice, after
-            the present one, in its own dialog.
+            The policy of @{LockAndUnlock}, on the desktop with the screen lock.
+            A new passphrase is typed twice, after the present one, in its own
+            dialog.
         transfers:
             Bandwidth limit, worker count within bounds. The present limits are
             one line, and a button opens their fields.
         caches: One button that clears the cached previews, with their size.
         independentAccess: The read path and checks of @{DeploymentProfiles}.
+        deployment:
+            On an owner device, the chosen profile, its guarantee, and whether
+            recovery depends on the service, as @{DeploymentProfiles.choice}
+            describes. The browser shows it with the storage and its copies.
         decision:
-            Another device warns about the history: an owner device takes the end
-            that the other device verified and decides which end the vault keeps.
-            On the desktop it stands below the sections of every day, with the
-            page that restores another vault from its kit, which every device
-            finds there as in the first launch.
+            Another device warns about the history: an owner device takes the
+            end that the other device verified and decides which end the vault
+            keeps. On the desktop it stands below the sections of every day,
+            with the page that restores another vault from its kit, which every
+            device finds there as in the first launch.
         account:
             Sign out, and on the desktop use another server, as @{KeptVaults}
             describes.
@@ -53,24 +60,24 @@ export anchor SettingsView extends Surface:
             only owner device of a vault whose recovery kit is not tested is not
             removed; the dialog leads to the kit instead.
         about:
-            Versions, protocol version, and the review status of the protocol. On
-            the desktop also the list of keys. Identifiers and addresses can be
-            copied. The freshness of @{FreshnessWitness} only when a witness is
-            pinned.
+            Versions, protocol version, and the review status of the protocol.
+            On the desktop also the list of keys. Identifiers and addresses can
+            be copied. The freshness of @{FreshnessWitness} only when a witness
+            is pinned.
         oldVault:
             The desktop page for an old vault, from here, from the first launch
             and from the locked page. It asks for the kit and one or more copies
-            of the storage, and first only looks. It then says what is there, how
-            fresh it is and what the reader found out, and lets the person choose
-            an end when the history splits. From there it leads to a
+            of the storage, and first only looks. It then says what is there,
+            how fresh it is and what the reader found out, and lets the person
+            choose an end when the history splits. From there it leads to a
             @{RecoveredRestore} into a folder, with the free space before it
             begins, or to a @{RecoveredImport} into a new vault. It shows the
-            progress with a pause, and at the end the outcome in the words of the
-            reader with each file that was not restored, also when others were.
-            Versions that are missing and were the current ones come first. What
-            ended shows again when the page opens, until another kit is used. The
-            page can be closed meanwhile, and a bar over the new vault says how
-            far the import is.
+            progress with a pause, and at the end the outcome in the words of
+            the reader with each file that was not restored, also when others
+            were. Versions that are missing and were the current ones come
+            first. What ended shows again when the page opens, until another kit
+            is used. The page can be closed meanwhile, and a bar over the new
+            vault says how far the import is.
     placement:
         - The sections form one column with a heading each, in the order above.
             The standing of recovery opens the view for an owner device.
@@ -84,12 +91,13 @@ export anchor SettingsView extends Surface:
         Storage and copies is a page of its own in the web app. It shows the
         used, the held and the free space of the quota of the vault, with the
         copies of the vault, the free space of each storage target where it is
-        known, the plans of the cleanup, and the cleanup itself. An owner device sets the @{VersionLimit} there: a
-        choice of all, the last N or N days, then the list of what would go with
-        its size and a button that confirms it. A rule that waits for that is
-        named at the top of the page. One quiet line says whether the database of the
-        service is backed up and that losing it loses no file. From 80 percent on, every page
-        says how much of the space is used.
+        known, the plans of the cleanup, and the cleanup itself. An owner device
+        sets the @{VersionLimit} there: a choice of all, the last N or N days,
+        then the list of what would go with its size and a button that confirms
+        it. A rule that waits for that is named at the top of the page. One
+        quiet line says whether the database of the service is backed up and
+        that losing it loses no file. From 80 percent on, every page says how
+        much of the space is used.
     states:
         locked: Only the about section and unlock.
         offline: Local settings editable; vault settings read-only.

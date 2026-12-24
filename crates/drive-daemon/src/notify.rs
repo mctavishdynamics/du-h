@@ -3,7 +3,7 @@
 //! work from the first job that moves until none is left; each kind of
 //! notice comes at most once in it.
 
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
@@ -36,6 +36,10 @@ pub(crate) struct Batch {
 pub(crate) struct Notices {
     bus: Mutex<Option<Connection>>,
     ours: Arc<Mutex<HashSet<u32>>>,
+    /// What is still to be said, in its order, and the turn to say it: the
+    /// first notice makes the connection and must not be overtaken.
+    line: Mutex<VecDeque<(String, String)>>,
+    turn: Mutex<()>,
 }
 
 fn long() -> Duration {
@@ -116,9 +120,12 @@ impl Daemon {
         }
         if !notices.is_empty() {
             let me = self.clone();
+            me.notices.line.lock().expect("notices").extend(notices);
             // A session that does not answer holds up nothing.
             std::thread::spawn(move || {
-                for (title, text) in notices {
+                let _turn = me.notices.turn.lock().expect("notices");
+                let next = || me.notices.line.lock().expect("notices").pop_front();
+                while let Some((title, text)) = next() {
                     if let Err(e) = me.notices.send(&title, &text) {
                         eprintln!("the desktop was not told: {title}: {e}");
                     }

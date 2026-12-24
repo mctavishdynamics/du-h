@@ -51,6 +51,9 @@ pub enum Modal {
     /// `person` is who asks to join a shared folder: name and role.
     Approve { request: String, asks: Vec<String>, known: Option<String>, owner: Option<bool>, person: Option<(String, String)> },
     Revoke { device: String, label: String },
+    /// The limits of a worker: which kinds of work it takes; the fields hold
+    /// the rest.
+    WorkerLimits { device: String, label: String, kinds: [bool; 3] },
     AddAccess,
     /// A new unlock passphrase.
     Passphrase,
@@ -112,6 +115,8 @@ pub enum KitUse {
     Test,
     Renew(PathBuf),
     Finish,
+    /// A recovery drill through the read path of this name.
+    Drill(String),
 }
 
 impl Modal {

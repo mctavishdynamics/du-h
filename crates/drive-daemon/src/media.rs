@@ -12,9 +12,9 @@ use std::fs;
 use std::io::{Read, Write};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use drive_archive::archive::Archive;
@@ -22,9 +22,11 @@ use drive_archive::catalog::VersionEntry;
 use drive_archive::crypto::Identity;
 use drive_archive::model::{caps, Manifest, ManifestSecret, SidecarContent};
 use drive_archive::{Digest, Id};
+use drive_client::content::{extract_for, Extract, Fragment, CONTENT_INDEX, INDEX};
 use drive_client::media::{
-    outdated as badly_made, proxy_for, recipe, recipe_for, role_pixels, ProxyIndex, Recipe,
-    IMAGE_PREVIEWS, PDF_PREVIEWS, PIECE_BYTES, PROXY, PROXY_PIECE, VIDEO_PROXY,
+    beside_previews, outdated as badly_made, recipe, recipe_for, role_pixels, ProxyIndex, Recipe,
+    ScrubSheet, IMAGE_PREVIEWS, PDF_PREVIEWS, PIECE_BYTES, PROXY, PROXY_LOW, PROXY_LOW_PIECE,
+    PROXY_PIECE, SCRUB, VIDEO_POSTER, VIDEO_PROXY, VIDEO_PROXY_LOW, VIDEO_SCRUB,
 };
 use drive_client::{Session, SourceHasher};
 use drive_protocol::job::JobDetails;
@@ -34,7 +36,7 @@ use serde_json::{json, Value};
 use crate::daemon::{free_bytes, Daemon};
 use crate::journal::{Journal, Meta};
 use crate::schedule::JobMeter;
-use crate::{pdf, proxy, raw};
+use crate::{extract, hardware, pdf, proxy, raw, scrub};
 
 const BWRAP: &str = "/usr/bin/bwrap";
 const FFMPEG: &str = "/usr/bin/ffmpeg";
@@ -77,8 +79,54 @@ pub fn media_enabled() -> bool {
     std::env::var("DRIVE_MEDIA")
         .map(|v| v != "off")
         .unwrap_or(true)
-        && Path::new(BWRAP).exists()
         && Path::new(FFMPEG).exists()
+        && sandbox().is_some()
+}
+
+/// Whether a sandbox can be made here, and whether it has a /proc of its own.
+/// A container hides parts of /proc, and then the system lets nobody mount
+/// another one; the decoders do without it. The answer yes stays; a no is
+/// asked again after a minute, so that a job never fails for want of it.
+fn sandbox() -> Option<bool> {
+    static WORKS: OnceLock<bool> = OnceLock::new();
+    static FAILED: Mutex<Option<Instant>> = Mutex::new(None);
+    if let Some(proc) = WORKS.get() {
+        return Some(*proc);
+    }
+    if !Path::new(BWRAP).exists() {
+        return None;
+    }
+    let mut failed = FAILED.lock().expect("sandbox");
+    if failed.is_some_and(|t| t.elapsed() < Duration::from_secs(60)) {
+        return None;
+    }
+    let works = |proc: bool| {
+        Command::new(BWRAP)
+            .args(["--unshare-all", "--die-with-parent", "--clearenv"])
+            .args(["--ro-bind", "/usr", "/usr"])
+            .args(["--symlink", "usr/lib", "/lib"])
+            .args(["--symlink", "usr/lib64", "/lib64"])
+            .args(["--dev", "/dev"])
+            .args(if proc { &["--proc", "/proc"][..] } else { &[] })
+            .arg("/usr/bin/true")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+    };
+    match [true, false].into_iter().find(|p| works(*p)) {
+        Some(proc) => Some(*WORKS.get_or_init(|| proc)),
+        None => {
+            if failed.is_none() {
+                eprintln!(
+                    "worker: no sandbox can be made here, so this computer makes no previews"
+                );
+            }
+            *failed = Some(Instant::now());
+            None
+        }
+    }
 }
 
 /// The scratch folder of decoders. It is emptied at every start, so that
@@ -94,7 +142,7 @@ pub fn clean_scratch(state: &Path) {
 }
 
 /// Runs a decoder inside the sandbox with `work` as its only writable
-/// folder, mounted at /work.
+/// folder, mounted at /work, and gives what it wrote to its output.
 pub(crate) fn sandboxed(
     work: &Path,
     program: &str,
@@ -102,6 +150,23 @@ pub(crate) fn sandboxed(
     limits: Limits,
     stop: &dyn Fn() -> bool,
 ) -> Result<Vec<u8>, String> {
+    finish(
+        start(work, program, args, limits, None, Stdio::null())?,
+        limits,
+        stop,
+    )
+}
+
+/// Starts a program inside the sandbox. One that gets the devices of a
+/// graphics chip reads no file of a person.
+pub(crate) fn start(
+    work: &Path,
+    program: &str,
+    args: &[String],
+    limits: Limits,
+    chip: Option<&[&str]>,
+    input: Stdio,
+) -> Result<Child, String> {
     let mut cmd = Command::new(BWRAP);
     cmd.args([
         "--unshare-all",
@@ -120,22 +185,52 @@ pub(crate) fn sandboxed(
         "--symlink",
         "usr/bin",
         "/bin",
-        "--proc",
-        "/proc",
+        // Only links, by which Debian and Ubuntu find some libraries of
+        // FFmpeg.
+        "--ro-bind-try",
+        "/etc/alternatives",
+        "/etc/alternatives",
         "--dev",
         "/dev",
         "--tmpfs",
         "/tmp",
-        "--bind",
-    ])
-    .arg(work)
-    .args(["/work", "--chdir", "/work", program])
-    .args(args)
-    .env_clear()
-    .stdin(Stdio::null())
-    .stdout(Stdio::piped())
-    .stderr(Stdio::null());
-    // SAFETY: setrlimit and setpriority are plain system calls; the closure
+    ]);
+    if sandbox() == Some(true) {
+        cmd.args(["--proc", "/proc"]);
+    }
+    for d in chip.into_iter().flatten() {
+        cmd.args(["--dev-bind", d, d]);
+    }
+    if chip.is_some_and(|c| !c.is_empty()) {
+        // The driver looks up its chip there.
+        cmd.args(["--ro-bind", "/sys", "/sys"]);
+    }
+    // This program itself reads some files; it can be anywhere.
+    let program = if program.starts_with("/usr/") {
+        program
+    } else {
+        cmd.args(["--ro-bind", program, "/reader"]);
+        "/reader"
+    };
+    cmd.arg("--bind")
+        .arg(work)
+        .args(["/work", "--chdir", "/work", program])
+        .args(args)
+        .env_clear()
+        .stdin(input)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    // A driver reserves far more addresses than memory, so there the memory
+    // that can be written counts.
+    let memory = if chip.is_some() {
+        libc::RLIMIT_DATA
+    } else {
+        libc::RLIMIT_AS
+    };
+    // The limits that an owner device set for a worker.
+    let most = crate::worker::memory().map_or(limits.memory, |m| m.min(limits.memory));
+    let cores = crate::worker::cores().map(some_cores);
+    // SAFETY: setrlimit, sched_setaffinity and setpriority are plain system calls; the closure
     // allocates nothing.
     unsafe {
         cmd.pre_exec(move || {
@@ -146,7 +241,10 @@ pub(crate) fn sandboxed(
                 };
                 libc::setrlimit(res, &r);
             };
-            lim(libc::RLIMIT_AS, limits.memory);
+            lim(memory, most);
+            if let Some(set) = &cores {
+                libc::sched_setaffinity(0, std::mem::size_of_val(set), set);
+            }
             lim(libc::RLIMIT_CPU, limits.cpu);
             lim(libc::RLIMIT_FSIZE, limits.file);
             lim(libc::RLIMIT_NOFILE, 256);
@@ -156,22 +254,67 @@ pub(crate) fn sandboxed(
             Ok(())
         });
     }
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| format!("cannot start the decoder: {e}"))?;
-    let deadline = Instant::now() + Duration::from_secs(limits.seconds);
-    loop {
-        match child.try_wait().map_err(|e| e.to_string())? {
-            Some(status) => {
-                let mut out = Vec::new();
-                if let Some(mut so) = child.stdout.take() {
-                    let _ = so.read_to_end(&mut out);
-                }
-                if !status.success() {
-                    return Err(format!("the decoder failed ({status})"));
-                }
-                return Ok(out);
+    cmd.spawn()
+        .map_err(|e| format!("cannot start the decoder: {e}"))
+}
+
+/// The first `n` of the processors that this process may use.
+fn some_cores(n: u64) -> libc::cpu_set_t {
+    // SAFETY: the sets are plain bits of the size that is named.
+    unsafe {
+        let (mut mine, mut some): (libc::cpu_set_t, libc::cpu_set_t) =
+            (std::mem::zeroed(), std::mem::zeroed());
+        libc::sched_getaffinity(0, std::mem::size_of_val(&mine), &mut mine);
+        let mut left = n;
+        for cpu in 0..libc::CPU_SETSIZE as usize {
+            if left > 0 && libc::CPU_ISSET(cpu, &mine) {
+                libc::CPU_SET(cpu, &mut some);
+                left -= 1;
             }
+        }
+        if left == n {
+            mine
+        } else {
+            some
+        }
+    }
+}
+
+/// The most that a decoder may write to its output.
+const MAX_OUTPUT: u64 = 16 << 20;
+
+/// Waits for a decoder within its time, and gives its output.
+pub(crate) fn finish(
+    child: Child,
+    limits: Limits,
+    stop: &dyn Fn() -> bool,
+) -> Result<Vec<u8>, String> {
+    match gather(child, limits, MAX_OUTPUT, stop)? {
+        (out, false) => Ok(out),
+        (_, true) => Err("the decoder wrote more than it may".into()),
+    }
+}
+
+/// Waits for a decoder within its time, and gives the first `most` bytes of
+/// its output, and whether there was more. One that writes more is ended.
+pub(crate) fn gather(
+    mut child: Child,
+    limits: Limits,
+    most: u64,
+    stop: &dyn Fn() -> bool,
+) -> Result<(Vec<u8>, bool), String> {
+    // Read beside it: a full pipe would hold it up for ever.
+    let out = child.stdout.take().map(|so| {
+        std::thread::spawn(move || {
+            let mut out = Vec::new();
+            let _ = so.take(most + 1).read_to_end(&mut out);
+            out
+        })
+    });
+    let deadline = Instant::now() + Duration::from_secs(limits.seconds);
+    let status = loop {
+        match child.try_wait().map_err(|e| e.to_string())? {
+            Some(status) => break status,
             None if Instant::now() > deadline || stop() => {
                 let _ = child.kill();
                 let _ = child.wait();
@@ -183,7 +326,15 @@ pub(crate) fn sandboxed(
             }
             None => std::thread::sleep(Duration::from_millis(20)),
         }
+    };
+    let mut out = out.and_then(|t| t.join().ok()).unwrap_or_default();
+    // It ends by itself once nobody reads on.
+    let more = out.len() as u64 > most;
+    out.truncate(most as usize);
+    if !status.success() && !more {
+        return Err(format!("the decoder failed ({status})"));
     }
+    Ok((out, more))
 }
 
 /// What a decoder left at `path`. The decoder read hostile bytes, so this is
@@ -273,13 +424,22 @@ fn picture(described: &Value) -> Result<(String, bool), String> {
 }
 
 /// Whether this computer has what a recipe needs beside FFmpeg.
-fn can_make(r: Recipe) -> bool {
+pub(crate) fn can_make(r: Recipe, name: &[u8]) -> bool {
+    if r == CONTENT_INDEX {
+        return extract_for(name).is_some_and(extract::able);
+    }
     r != PDF_PREVIEWS || pdf::available()
 }
 
 /// Whether the file itself is the reason that it has no preview.
 fn never(e: &str) -> bool {
     [raw::NO_PICTURE, pdf::NO_PAGE].contains(&e)
+}
+
+/// Whether a recipe is the previews of a file, which its uploading device
+/// makes at once, and not one of the jobs that can take long.
+fn is_previews(r: Recipe) -> bool {
+    [IMAGE_PREVIEWS, PDF_PREVIEWS, VIDEO_POSTER].contains(&r)
 }
 
 fn within(w: u64, h: u64) -> Result<(), String> {
@@ -304,10 +464,11 @@ pub fn dimensions(described: &Value) -> Result<(u64, u64), String> {
 
 /// Makes the still derivatives of a recipe from the verified plaintext in
 /// `work/in`.
-fn stills(
+pub(crate) fn stills(
     work: &Path,
     name: &str,
     r: Recipe,
+    roles: &[&str],
     stop: &dyn Fn() -> bool,
 ) -> Result<Vec<(String, SidecarContent)>, String> {
     if r == IMAGE_PREVIEWS && raw::is_raw(name) {
@@ -334,7 +495,7 @@ fn stills(
         ""
     };
     let mut out = Vec::new();
-    for role in r.roles {
+    for &role in roles {
         let px = role_pixels(role);
         let name = format!("{role}.jpg");
         let mut args: Vec<String> = ["-loglevel", "error", "-nostdin", "-y"]
@@ -398,10 +559,10 @@ fn stills(
 }
 
 /// A folder for one run, removed with the plaintext in it at the end.
-struct Work(PathBuf);
+pub(crate) struct Work(pub(crate) PathBuf);
 
 impl Work {
-    fn new(scratch: &Path) -> Result<Self, String> {
+    pub(crate) fn new(scratch: &Path) -> Result<Self, String> {
         let dir = scratch.join(Id::random().hex());
         fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
         Ok(Self(dir))
@@ -456,7 +617,7 @@ fn copy_source(
     Ok(false)
 }
 
-fn has_caps(s: &Session, need: u64) -> bool {
+pub(crate) fn has_caps(s: &Session, need: u64) -> bool {
     s.history.head().is_some_and(|h| {
         h.state.capabilities(
             s.state.device(),
@@ -490,7 +651,7 @@ impl Daemon {
         format!("no picture {}", v.version_id.hex())
     }
 
-    fn scratch(&self) -> PathBuf {
+    pub(crate) fn scratch(&self) -> PathBuf {
         scratch_root(&self.paths.state)
     }
 
@@ -564,8 +725,9 @@ impl Daemon {
 
     /// After an upload: the uploading client makes the stills when it can,
     /// from the local source checked against the version's digest;
-    /// otherwise it creates a job so that the work survives it closing. A
-    /// streaming copy always is a job, because it can take long.
+    /// otherwise it creates a job so that the work survives it closing. The
+    /// scrub sheet and the streaming copies of a video always are jobs, because
+    /// they can take long.
     pub(crate) fn derivatives_after_upload(
         &self,
         manifest: &Digest,
@@ -581,15 +743,26 @@ impl Daemon {
                 return Ok(None);
             };
             let (digest, content_type, size) = s.version_facts(&v).map_err(|e| e.message)?;
-            Ok(recipe_for(&name, &content_type).map(|r| {
-                let derive = has_caps(s, caps::DERIVE);
-                (v, r, proxy_for(&name, &content_type), digest, size, derive)
-            }))
+            let derive = has_caps(s, caps::DERIVE);
+            let recipe = recipe_for(&name, &content_type);
+            let mut beside = beside_previews(&name, &content_type).to_vec();
+            let mut how = extract_for(&name);
+            // The source of a video is large and stays for its other jobs.
+            if !beside.is_empty() && how.take().is_some() {
+                beside.push(CONTENT_INDEX);
+            }
+            Ok(Some((v, recipe, beside, how, digest, size, derive)))
         })?;
-        let Some((v, r, streaming, digest, size, derive)) = found else {
+        let Some((v, recipe, beside, how, digest, size, derive)) = found else {
             return Ok(());
         };
-        let able = media_enabled() && derive && can_make(r);
+        if let Some(how) = how {
+            self.index_after_upload(&v, how, &digest, size, derive, Path::new(&meta.source))?;
+        }
+        let Some(r) = recipe else {
+            return Ok(());
+        };
+        let able = media_enabled() && derive && can_make(r, meta.name.as_bytes());
         let stop = || self.is_locked();
         let (mut made, mut none) = (None, None);
         if able {
@@ -600,7 +773,7 @@ impl Daemon {
                 if !copy_source(source, &digest, &work.0.join("in"), &stop)? {
                     return Err("the source changed".into());
                 }
-                stills(&work.0, &meta.name, r, &stop)
+                stills(&work.0, &meta.name, r, r.roles, &stop)
             })()
             .map_err(|e: String| {
                 eprintln!("previews of an upload: {e}");
@@ -633,15 +806,15 @@ impl Daemon {
                         .map_err(|e| e.message)?;
                 }
             }
-            if let Some(p) = streaming {
+            for p in &beside {
                 remote
-                    .request_derivatives(s, &v, p)
+                    .request_derivatives(s, &v, *p)
                     .map_err(|e| e.message)?;
             }
             Ok(())
         })?;
-        if able && streaming.is_some() {
-            // This device makes it when no transfer runs, from the file
+        if able && !beside.is_empty() {
+            // This device makes them when no transfer runs, from the file
             // that is still here.
             self.sources
                 .lock()
@@ -653,8 +826,53 @@ impl Daemon {
         Ok(())
     }
 
+    /// Extracts the fields of an uploaded file for the search, or leaves that
+    /// to a job when this device cannot.
+    fn index_after_upload(
+        &self,
+        v: &VersionEntry,
+        how: Extract,
+        digest: &Digest,
+        size: u64,
+        derive: bool,
+        source: &Path,
+    ) -> Result<(), String> {
+        let stop = || self.is_locked();
+        let able = media_enabled() && derive && extract::able(how);
+        let made = (|| {
+            if !able {
+                return Err(String::new());
+            }
+            let work = Work::new(&self.scratch())?;
+            self.room_for(CONTENT_INDEX, size, 0)?;
+            if how != Extract::Tags && size > extract::LARGEST {
+                return Ok(Fragment::default());
+            }
+            if !copy_source(source, digest, &work.0.join("in"), &stop)? {
+                return Err("the source changed".into());
+            }
+            extract::fragment(&work.0, how, &stop)
+        })();
+        if stop() {
+            return Err(crate::held::LOCKED.into());
+        }
+        self.reading(|s, remote| {
+            let done = match &made {
+                Ok(f) => {
+                    let key = media_job(v, CONTENT_INDEX).key();
+                    let record = s.seal_sidecar(v, CONTENT_INDEX, INDEX, key, &f.sidecar());
+                    remote.publish_sidecars(s.state.vault(), vec![record])
+                }
+                Err(_) => remote.request_derivatives(s, v, CONTENT_INDEX).map(|_| ()),
+            };
+            done.map_err(|e| e.message)
+        })?;
+        self.index_changed();
+        Ok(())
+    }
+
     /// Asks for the previews of every picture and video below a folder, and
-    /// for the streaming copy of every video, and makes the missing ones on
+    /// for the scrub sheet and the streaming copies of every video, and makes the missing ones on
     /// this device, together with all other derivatives that wait for a
     /// device, such as those that a browser asked for. Asking again for what
     /// exists changes nothing.
@@ -688,8 +906,9 @@ impl Daemon {
                 let Some(v) = n.current_version() else {
                     continue;
                 };
-                for r in [recipe_for(&n.name, ""), proxy_for(&n.name, "")] {
-                    if let Some(r) = r.filter(|r| !outdated || r.shown_from < r.version) {
+                let beside = beside_previews(&n.name, "").iter().copied();
+                for r in recipe_for(&n.name, "").into_iter().chain(beside) {
+                    if !outdated || r.shown_from < r.version {
                         wanted.push((n.name.clone(), v.clone(), r));
                     }
                 }
@@ -698,10 +917,10 @@ impl Daemon {
         })?;
         // Those of a kind that this computer cannot make are told apart.
         let all = wanted.len();
-        let wanted: Vec<_> = wanted.into_iter().filter(|w| can_make(w.2)).collect();
+        let wanted: Vec<_> = wanted.into_iter().filter(|w| can_make(w.2, &w.0)).collect();
         let (mut done, mut failed, mut asked) = (0, 0, 0);
         for (name, v, r) in &wanted {
-            if *r != VIDEO_PROXY {
+            if is_previews(*r) {
                 // The uploading device made its previews without a job.
                 let have = self.reading(|s, remote| {
                     let records = remote
@@ -739,9 +958,12 @@ impl Daemon {
     }
 
     /// Checks the size of a source and the space for it and its result.
-    fn room_for(&self, r: Recipe, size: u64, result: u64) -> Result<(), String> {
+    pub(crate) fn room_for(&self, r: Recipe, size: u64, result: u64) -> Result<(), String> {
         if [IMAGE_PREVIEWS, PDF_PREVIEWS].contains(&r) && size > MAX_IMAGE {
             return Err("the file is larger than a decoder may read".into());
+        }
+        if crate::worker::disk().is_some_and(|most| size.saturating_add(result) > most) {
+            return Err("the work needs more disk than the owner allows".into());
         }
         let need = size.saturating_add(result).saturating_add(SPARE_DISK);
         match free_bytes(&self.scratch()) {
@@ -754,7 +976,7 @@ impl Daemon {
 
     /// Starts one processing job when there is one, beside the scheduler
     /// and without holding the session. A headless worker takes every job
-    /// that it may; another client only the streaming copies of its own
+    /// that it may; another client only the long work for its own
     /// uploads.
     pub(crate) fn look_for_work(self: &Arc<Self>) {
         struct Working(Arc<Daemon>);
@@ -764,7 +986,7 @@ impl Daemon {
             }
         }
         let every = self.worker.load(Ordering::Relaxed);
-        if !media_enabled() || !self.has_session() {
+        if !media_enabled() || !self.has_session() || !self.may_begin() {
             return;
         }
         {
@@ -780,6 +1002,9 @@ impl Daemon {
             let catching_up = me.catching_up.load(Ordering::SeqCst);
             let r = me.work_one(every);
             drop(guard);
+            if !matches!(r, Ok(true)) {
+                me.kept_source.lock().expect("kept source").take();
+            }
             match r {
                 Ok(true) => {
                     *me.own_work.lock().expect("own work") = Instant::now();
@@ -798,8 +1023,10 @@ impl Daemon {
         let Some(t) = self.take_job(every)? else {
             return Ok(false);
         };
+        self.count_job(t.recipe, None);
         crate::hooks::done("take");
         let r = self.work_on(&t);
+        self.uncount_job();
         crate::hooks::done("work");
         r.map(|()| true)
     }
@@ -820,7 +1047,7 @@ impl Daemon {
                 let mut tried = renewed;
                 while !over.load(Ordering::SeqCst) {
                     std::thread::sleep(Duration::from_millis(100));
-                    if self.is_locked() || renewed.elapsed() > t.lease {
+                    if self.is_locked() || renewed.elapsed() > t.lease || self.is_paused() {
                         meter.stop();
                         return;
                     }
@@ -842,11 +1069,26 @@ impl Daemon {
         match made {
             // A stale lease loses: the result is discarded.
             Ok((records, pieces)) => {
-                if let Err(e) = remote.submit_result(&t.job, t.epoch, records, &pieces) {
-                    eprintln!("worker: job {}: {}", t.job, e.message);
+                match remote.submit_result(&t.job, t.epoch, records, &pieces) {
+                    Ok(_) => self.count_job(t.recipe, Some(true)),
+                    Err(e) => eprintln!("worker: job {}: {}", t.job, e.message),
+                }
+                if t.recipe == CONTENT_INDEX {
+                    self.index_changed();
                 }
             }
+            // The owner paused this worker: the job is for the next one.
+            Err(_) if self.is_paused() && drive_remote::http::Meter::stopped(&*meter) => {
+                self.uncount_job();
+                eprintln!("worker: job {} is given back", t.job);
+                let _ = self.device_remote()?.release_lease(&t.job, t.epoch);
+            }
             Err(e) => {
+                if drive_remote::http::Meter::stopped(&*meter) {
+                    self.uncount_job();
+                } else {
+                    self.count_job(t.recipe, Some(false));
+                }
                 eprintln!("worker: job {} failed: {e}", t.job);
                 if never(&e) {
                     self.set_note(&Self::without_picture(&t.version), &json!(e))?;
@@ -937,11 +1179,7 @@ impl Daemon {
                         skip("unknown recipe");
                         continue;
                     };
-                    if !can_make(r) {
-                        skip("it needs pdftoppm, which is not installed");
-                        continue;
-                    }
-                    if !others && r != VIDEO_PROXY {
+                    if !others && is_previews(r) {
                         continue;
                     }
                     let Some((name, v)) = s.find_version(spec.source_version, spec.source_manifest)
@@ -949,6 +1187,14 @@ impl Daemon {
                         skip("the source version is not in the catalog");
                         continue;
                     };
+                    if !self.may_do(r) {
+                        skip("the owner leaves this kind of work to others");
+                        continue;
+                    }
+                    if !can_make(r, &name) {
+                        skip("it needs poppler-utils, which is not installed");
+                        continue;
+                    }
                     let m = s
                         .archive
                         .version_manifest(&v, &s.history)
@@ -961,6 +1207,14 @@ impl Daemon {
                         .manifest
                         .open_secret(&version_key)
                         .map_err(|e| e.message)?;
+                    // A streaming copy takes about as much as its source again.
+                    let most = secret
+                        .size
+                        .saturating_mul(if is_previews(r) { 1 } else { 2 });
+                    if crate::worker::disk().is_some_and(|d| most > d) {
+                        skip("it needs more disk than the owner allows");
+                        continue;
+                    }
                     let manifest = m.manifest.clone();
                     let Some(lease) = remote.claim_lease(&offer.job_id).map_err(|e| e.message)?
                     else {
@@ -997,21 +1251,25 @@ impl Daemon {
         let stop = || drive_remote::http::Meter::stopped(meter);
         let work = Work::new(&self.scratch())?;
         self.room_for(t.recipe, t.secret.size, 0)?;
-        let input = work.0.join("in");
-        let source = self
-            .sources
-            .lock()
-            .expect("sources")
-            .remove(&t.version.version_id);
-        let local = match source {
-            Some(p) => copy_source(&p, &t.secret.file_digest, &input, &stop)?,
-            None => false,
+        self.source_of(t, remote, &work.0.join("in"), &stop)?;
+        let (quality, role, piece) = match t.recipe {
+            VIDEO_PROXY => (proxy::STANDARD, PROXY, PROXY_PIECE),
+            _ => (proxy::LOW, PROXY_LOW, PROXY_LOW_PIECE),
         };
-        if !local {
-            self.fetch_source(t, remote, &input, &stop)?;
+        if t.recipe == CONTENT_INDEX {
+            let how = extract_for(t.name.as_bytes()).ok_or(extract::NO_TEXT)?;
+            let f = extract::fragment(&work.0, how, &stop)?;
+            let record = self.with_session(|s| {
+                Ok(s.seal_sidecar(&t.version, t.recipe, INDEX, t.key, &f.sidecar()))
+            })?;
+            return Ok((vec![record], Vec::new()));
         }
-        if t.recipe != VIDEO_PROXY {
-            let made = stills(&work.0, &t.name, t.recipe, &stop)?;
+        if ![VIDEO_PROXY, VIDEO_PROXY_LOW].contains(&t.recipe) {
+            let made = if t.recipe == VIDEO_SCRUB {
+                vec![(SCRUB.to_string(), scrub::sheet(&work.0, &stop)?)]
+            } else {
+                stills(&work.0, &t.name, t.recipe, t.recipe.roles, &stop)?
+            };
             let records = self.with_session(|s| {
                 Ok(made
                     .iter()
@@ -1020,16 +1278,21 @@ impl Daemon {
             })?;
             return Ok((records, Vec::new()));
         }
+        let input = work.0.join("in");
         let described = inspect(&work.0, "in", &stop)?;
         let (mut width, mut height) = dimensions(&described)?;
-        let plan = proxy::plan(&described, &t.name, t.secret.size);
+        let plan = proxy::plan(&described, &t.name, t.secret.size, quality);
         let mut index = ProxyIndex {
             duration_ms: plan.duration_ms,
             pieces: Vec::new(),
         };
         if plan.how != proxy::How::Original {
             self.room_for(t.recipe, 0, plan.most_bytes(t.secret.size))?;
-            proxy::run(&work.0, &plan, t.secret.size, &stop)?;
+            let chip = match plan.how {
+                proxy::How::Transcode => hardware::encoder(&self.scratch(), &stop),
+                _ => None,
+            };
+            proxy::run(&work.0, &plan, t.secret.size, chip, &stop)?;
             // The source is not needed any more.
             let _ = fs::remove_file(&input);
             (width, height) = dimensions(&inspect(&work.0, proxy::OUT, &stop)?)?;
@@ -1054,7 +1317,7 @@ impl Daemon {
                     payload,
                 };
                 let record = self.with_session(|s| {
-                    Ok(s.seal_sidecar(&t.version, t.recipe, PROXY_PIECE, t.key, &content))
+                    Ok(s.seal_sidecar(&t.version, t.recipe, piece, t.key, &content))
                 })?;
                 index.pieces.push((Digest::of(&record), length));
                 remote
@@ -1068,9 +1331,59 @@ impl Daemon {
             height,
             payload: index.encode(),
         };
-        let record = self
-            .with_session(|s| Ok(s.seal_sidecar(&t.version, t.recipe, PROXY, t.key, &content)))?;
+        let record =
+            self.with_session(|s| Ok(s.seal_sidecar(&t.version, t.recipe, role, t.key, &content)))?;
         Ok((vec![record], index.pieces.iter().map(|p| p.0).collect()))
+    }
+
+    /// Puts the verified source of a job at `to`: from the job before when it
+    /// was of the same version, from the file that was uploaded when it is
+    /// still here, or from the storage. A video has several jobs, and its
+    /// source is kept for the next of them, until another version comes, no
+    /// job waits or the device locks.
+    fn source_of(
+        &self,
+        t: &Taken,
+        remote: &drive_remote::RemoteStore,
+        to: &Path,
+        stop: &dyn Fn() -> bool,
+    ) -> Result<(), String> {
+        let version = t.version.version_id;
+        {
+            let mut kept = self.kept_source.lock().expect("kept source");
+            match &*kept {
+                Some((of, w)) if *of == version && fs::hard_link(w.0.join("in"), to).is_ok() => {
+                    return Ok(())
+                }
+                _ => drop(kept.take()),
+            }
+        }
+        let source = {
+            let mut sources = self.sources.lock().expect("sources");
+            sources.get(&version).cloned().inspect(|_| {
+                // The fields for the search are the last job of a video.
+                if t.recipe == CONTENT_INDEX {
+                    sources.remove(&version);
+                }
+            })
+        };
+        let local = match source {
+            Some(p) => copy_source(&p, &t.secret.file_digest, to, stop)?,
+            None => false,
+        };
+        if !local {
+            self.fetch_source(t, remote, to, stop)?;
+        }
+        if beside_previews(t.name.as_bytes(), "").len() > 1 && !stop() {
+            let keep = Work::new(&self.scratch())?;
+            if fs::hard_link(to, keep.0.join("in")).is_ok() {
+                *self.kept_source.lock().expect("kept source") = Some((version, keep));
+                if self.is_locked() {
+                    self.kept_source.lock().expect("kept source").take();
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Reads a version into the scratch folder, segment by segment, each
@@ -1134,12 +1447,27 @@ impl Daemon {
             .map_err(|e| e.message)?;
         let s = self.last()?;
         Ok(match s.best_sidecar(&records, &v, role) {
-            Some((o, c)) => json!({
-                "state": "ready", "id": id.hex(), "version": v.version_id.hex(), "role": role,
+            Some((o, mut c)) => {
+                let mut sheet = Value::Null;
+                if role == SCRUB {
+                    let made = ScrubSheet::decode(&c.payload).map_err(|e| e.message)?;
+                    if made.pictures == 0 {
+                        let why = "this video does not tell its length";
+                        return Ok(
+                            json!({ "state": "none", "reason": why, "id": id.hex(), "role": role }),
+                        );
+                    }
+                    sheet = json!({ "stepMs": made.step_ms, "columns": made.columns,
+                                    "pictures": made.pictures, "durationMs": made.duration_ms });
+                    c.payload = made.image;
+                }
+                json!({
+                "state": "ready", "sheet": sheet, "id": id.hex(), "version": v.version_id.hex(), "role": role,
                 "width": c.width, "height": c.height, "contentType": c.content_type,
                 "signer": o.sidecar.signer_device.hex(),
                 "data": drive_protocol::b64::encode(&c.payload),
-            }),
+                })
+            }
             None => {
                 let name = s.catalog.nodes.get(&id).map(|n| n.name.as_slice());
                 let recipe = recipe_for(name.unwrap_or_default(), "");
@@ -1147,7 +1475,7 @@ impl Daemon {
                     None => json!("this kind of file has no preview"),
                     Some(_) => self.note(&Self::without_picture(&v)),
                 };
-                let missing = why.is_null() && recipe.is_some_and(|r| !can_make(r));
+                let missing = why.is_null() && recipe.is_some_and(|r| !can_make(r, b""));
                 if missing {
                     why = json!(pdf::NO_TOOL);
                 }

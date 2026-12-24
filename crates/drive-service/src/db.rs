@@ -620,7 +620,40 @@ CREATE TABLE target_reports (
     report JSONB NOT NULL
 );
 "#,
-    // 16: shared vaults and their people. Vaults from before are not shared,
+    // 16: the latest order to each headless worker and its latest report,
+    // both encrypted between the devices.
+    r#"
+CREATE TABLE worker_notes (
+    vault_id BYTEA NOT NULL REFERENCES vaults(vault_id),
+    device_id BYTEA NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('order', 'report')),
+    number BIGINT NOT NULL,
+    note BYTEA NOT NULL,
+    signature BYTEA NOT NULL,
+    stored_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (vault_id, device_id, kind)
+);
+"#,
+    // 17: the provisional preview of an open upload. It goes in the moment
+    // in which the upload ends, whether it was committed, canceled, fenced by
+    // a revocation or expired.
+    r#"
+CREATE TABLE pending_previews (
+    session_id BYTEA PRIMARY KEY REFERENCES upload_sessions(session_id) ON DELETE CASCADE,
+    vault_id BYTEA NOT NULL REFERENCES vaults(vault_id),
+    record BYTEA NOT NULL,
+    stored_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX pending_previews_by_vault ON pending_previews (vault_id, stored_at);
+CREATE FUNCTION drop_pending_preview() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    DELETE FROM pending_previews WHERE session_id = NEW.session_id;
+    RETURN NULL;
+END $$;
+CREATE TRIGGER drop_pending_preview AFTER UPDATE OF state ON upload_sessions
+    FOR EACH ROW WHEN (NEW.state <> 'open') EXECUTE FUNCTION drop_pending_preview();
+"#,
+    // 18: shared vaults and their people. Vaults from before are not shared,
     // and their pairings are of their owner.
     r#"
 ALTER TABLE vaults ADD COLUMN shared BOOLEAN NOT NULL DEFAULT false;

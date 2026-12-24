@@ -2,6 +2,11 @@
 
 import { codeOf, worded } from "../core/fault.ts";
 
+/** What a search says of the content that it does not know yet. */
+export function unindexed(c: { covered: number; indexed: number } | undefined) {
+  return !c || c.indexed >= c.covered ? "" : `; the content of ${c.indexed} of ${c.covered} files is indexed`;
+}
+
 export function size(n: number | undefined): string {
   if (n === undefined) return "";
   if (n < 1024) return `${n} B`;
@@ -47,6 +52,13 @@ export function left(seconds: number): string {
   if (seconds < 90) return `${Math.ceil(seconds)} s left`;
   if (seconds < 5400) return `${Math.round(seconds / 60)} min left`;
   return `${(seconds / 3600).toFixed(1)} h left`;
+}
+
+/** A place in a video: 1:05, or 1:02:03. */
+export function clock(seconds: number): string {
+  const [h, m, s] = [Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60, Math.floor(seconds) % 60];
+  const two = (n: number) => String(n).padStart(2, "0");
+  return h ? `${h}:${two(m)}:${two(s)}` : `${m}:${two(s)}`;
 }
 
 export const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;

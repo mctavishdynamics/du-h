@@ -389,7 +389,12 @@ impl Daemon {
 
     /// Locks the own vault and every shared folder.
     pub fn lock_all(&self) -> Result<Value, String> {
-        let mut r = self.lock();
+        self.lock_all_as(b"")
+    }
+
+    /// The same, with a word for who asked; see `screen`.
+    pub(crate) fn lock_all_as(&self, by: &[u8]) -> Result<Value, String> {
+        let mut r = self.lock_as(by);
         *self.ring() = None;
         self.shares.moves.lock().expect("moves").evict();
         for d in self.shares.daemons() {
@@ -597,6 +602,15 @@ impl Daemon {
         d.fresh().map_err(|e| e.message)?;
         // The folder is there: what fails now is said and done again later.
         let named = d.view("nameVault", &json!({ "name": name })).err();
+        // It lies in the same storage, so what the owner agreed to for the own
+        // vault holds for it. Without this the storage page asks.
+        if let Ok(choice) =
+            self.reading(|s, _| drive_remote::profile::choice(s).map_err(|e| e.message))
+        {
+            if let Some(id) = choice.id.as_deref().filter(|_| choice.agreed) {
+                let _ = d.set_profile(&crate::profile::Chosen { id, agreed: true });
+            }
+        }
         let kit = self.keep_kit(&share).err();
         self.note_name(&share);
         self.wake();

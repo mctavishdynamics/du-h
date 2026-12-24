@@ -21,7 +21,10 @@ use drive_archive::model::{
 use drive_archive::{names, ArchiveError, Digest, Id};
 use drive_client::cache::{Cache, Write};
 use drive_client::conflict::is_conflict;
-use drive_client::media::{outdated, proxy_for, recipe, recipe_for, ProxyIndex};
+use drive_client::content::{extract_for, versions, Added, ContentIndex, CONTENT_INDEX};
+use drive_client::media::{
+    beside_previews, outdated, recipe, recipe_for, ProxyIndex, PROXY, PROXY_LOW,
+};
 use drive_client::pairing::{complete_pairing, fingerprint, PairingKeys, CODE_VERSION, PAIRABLE};
 use drive_client::state::{DeviceState, RecoveryStatus};
 use drive_client::view::{
@@ -31,7 +34,7 @@ use drive_client::{seal_segment, Clock, Session, SourceHasher, StagedVersion, St
 use drive_protocol as wire;
 use drive_remote::cleanup::Trigger;
 use drive_remote::http::Http;
-use drive_remote::{media_job, Backoff, RemoteStore, VaultStore};
+use drive_remote::{media_job, profile, Backoff, RemoteStore, VaultStore};
 use serde_json::{json, Value};
 use zeroize::Zeroizing;
 
@@ -271,8 +274,13 @@ pub struct Service {
     pub cache: Option<Cache>,
     /// Whole files that the page reads back, by a number.
     verifies: HashMap<u64, blake3::Hasher>,
-    /// The checked indexes of the streaming copies that the page plays.
-    proxies: HashMap<Id, ProxyIndex>,
+    /// The opened indexes of streaming copies, by version and role.
+    proxies: HashMap<(Id, String), ProxyIndex>,
+    /// The content index while the page reads it: what it has so far, where
+    /// it goes on, and the versions whose fragments it asked for.
+    fragments: ContentIndex,
+    fragments_after: String,
+    fragments_asked: HashSet<Id>,
     counter: u64,
 }
 
@@ -287,6 +295,9 @@ impl Service {
             cache: Cache::new(state),
             verifies: HashMap::new(),
             proxies: HashMap::new(),
+            fragments: ContentIndex::default(),
+            fragments_after: String::new(),
+            fragments_asked: HashSet::new(),
             counter: 0,
         })
     }
@@ -427,9 +438,18 @@ pub enum PairingAnswer {
     Paired(Box<DeviceState>),
 }
 
-fn piece(svc: &Service, v: &VersionEntry, at: u64) -> Result<(Digest, u64)> {
+/// Which streaming copy a request is about: the one for a slow connection
+/// when it says so.
+fn copy_role(req: &Value) -> &'static str {
+    match opt_text(req, "copy") {
+        Some(PROXY_LOW) => PROXY_LOW,
+        _ => PROXY,
+    }
+}
+
+fn piece(svc: &Service, copy: &(Id, String), at: u64) -> Result<(Digest, u64)> {
     svc.proxies
-        .get(&v.version_id)
+        .get(copy)
         .and_then(|i| i.pieces.get(at as usize))
         .copied()
         .ok_or_else(|| ArchiveError::invalid("the streaming copy has no such piece"))
@@ -797,6 +817,26 @@ pub fn dispatch(
                 None => json!({ "state": "pending" }),
             }
         }
+        // The uploads of other devices into a folder. The attachment is the
+        // answer to `pendingRequest`.
+        "pendingRequest" => svc.signed("GET", &RemoteStore::pending_path(vault), &Digest::of(&[])),
+        "pendingOpen" => {
+            let list: wire::Sidecars = serde_json::from_slice(input)
+                .map_err(|_| ArchiveError::malformed("the previews do not parse"))?;
+            let records: Vec<Vec<u8>> = list.sidecars.into_iter().map(|x| x.record).collect();
+            let folder = match text(req, "folder")? {
+                "" => s.state.root(),
+                id => Id::parse_hex(id)?,
+            };
+            let labels = labels(s);
+            let shown = s.pending_in(&records, folder).into_iter().map(|p| {
+                let mut v = p.json();
+                v["from"] = json!(labels.get(&p.device));
+                v["data"] = json!(wire::b64::encode(&p.jpeg));
+                v
+            });
+            json!({ "uploading": shown.collect::<Vec<_>>() })
+        }
         // The plan of the streaming copy, in the form of `readPlan`; the
         // attachment is the answer to `sidecarsRequest`.
         "proxyPlan" => {
@@ -804,7 +844,7 @@ pub fn dispatch(
             let list: wire::Sidecars = serde_json::from_slice(input)
                 .map_err(|_| ArchiveError::malformed("the derivatives do not parse"))?;
             let records: Vec<Vec<u8>> = list.sidecars.into_iter().map(|x| x.record).collect();
-            match s.proxy(&records, &v) {
+            match s.proxy(&records, &v, copy_role(req)) {
                 Some((index, c)) if !index.pieces.is_empty() => {
                     let plan = json!({
                         "state": "ready", "name": n.name_text(), "size": index.size(),
@@ -812,16 +852,36 @@ pub fn dispatch(
                         "width": c.width, "height": c.height,
                         "segments": index.pieces.iter().map(|p| p.1).collect::<Vec<_>>(),
                     });
-                    svc.proxies.insert(v.version_id, index);
+                    svc.proxies
+                        .insert((v.version_id, copy_role(req).into()), index);
                     plan
                 }
                 Some(_) => json!({ "state": "original" }),
                 None => json!({ "state": "pending" }),
             }
         }
+        // The scrub sheet of a video; the attachment is the answer to
+        // `sidecarsRequest`, and the picture comes back beside its measures.
+        "scrubOpen" => {
+            let (_, v) = version(s, req)?;
+            let list: wire::Sidecars = serde_json::from_slice(input)
+                .map_err(|_| ArchiveError::malformed("the derivatives do not parse"))?;
+            let records: Vec<Vec<u8>> = list.sidecars.into_iter().map(|x| x.record).collect();
+            match s.scrub_sheet(&records, &v) {
+                Some((sheet, c)) if sheet.pictures > 0 => {
+                    *output = sheet.image;
+                    json!({ "state": "ready", "width": c.width, "height": c.height,
+                            "stepMs": sheet.step_ms, "columns": sheet.columns,
+                            "pictures": sheet.pictures, "durationMs": sheet.duration_ms })
+                }
+                Some(_) => json!({ "state": "none" }),
+                None => json!({ "state": "pending" }),
+            }
+        }
         "pieceRequest" => {
             let (_, v) = version(s, req)?;
-            let (digest, _) = piece(svc, &v, number(req, "index")?)?;
+            let copy = (v.version_id, copy_role(req).to_string());
+            let (digest, _) = piece(svc, &copy, number(req, "index")?)?;
             svc.signed(
                 "GET",
                 &RemoteStore::sidecar_path(vault, &digest),
@@ -831,8 +891,9 @@ pub fn dispatch(
         "pieceOpen" => {
             let (_, v) = version(s, req)?;
             let at = number(req, "index")?;
-            piece(svc, &v, at)?;
-            *output = s.open_piece(input, &v, &svc.proxies[&v.version_id], at as usize)?;
+            let copy = (v.version_id, copy_role(req).to_string());
+            piece(svc, &copy, at)?;
+            *output = s.open_piece(input, &v, &svc.proxies[&copy], at as usize)?;
             json!({})
         }
         // Previews that the page made, as one attachment of the payloads.
@@ -870,16 +931,92 @@ pub fn dispatch(
             svc.remote.publish_sidecars(vault, records)?;
             json!({})
         }
+        "requestIndex" => {
+            let (n, v) = version(s, req)?;
+            if extract_for(&n.name).is_some() {
+                svc.remote.request_derivatives(s, &v, CONTENT_INDEX)?;
+            }
+            json!({})
+        }
         "requestPreviews" => {
             let (n, v) = version(s, req)?;
             if let Some(r) = recipe_for(&n.name, "") {
                 svc.remote.request_derivatives(s, &v, r)?;
             }
-            // No browser makes the streaming copy of a video.
-            if let Some(r) = proxy_for(&n.name, "") {
-                svc.remote.request_derivatives(s, &v, r)?;
+            if extract_for(&n.name).is_some() {
+                svc.remote.request_derivatives(s, &v, CONTENT_INDEX)?;
+            }
+            // No browser makes the scrub sheet or the streaming copies of a video.
+            for r in beside_previews(&n.name, "") {
+                svc.remote.request_derivatives(s, &v, *r)?;
             }
             json!({})
+        }
+        // -- the content index ----------------------------------------------------
+        // The search uses the former index until `fragmentsShow`.
+        "fragmentsReset" => {
+            svc.fragments = ContentIndex::default();
+            svc.fragments_after = String::new();
+            svc.fragments_asked.clear();
+            json!({})
+        }
+        "fragmentsRequest" => {
+            let after = svc.fragments_after.clone();
+            let mut signed = svc.signed(
+                "GET",
+                &RemoteStore::fragments_path(vault, &after),
+                &Digest::of(&[]),
+            );
+            signed["after"] = json!(after);
+            signed
+        }
+        // One page, as the attachment. `gone` counts records of versions that
+        // were purged since.
+        "fragmentsOpen" => {
+            let page: wire::Fragments = serde_json::from_slice(input)
+                .map_err(|_| ArchiveError::malformed("the fragments do not parse"))?;
+            let all = versions(s);
+            let (mut added, mut gone) = (0, 0);
+            for r in &page.sidecars {
+                match svc.fragments.add(s, &all, &r.record) {
+                    Added::New => added += 1,
+                    Added::Gone => gone += 1,
+                    Added::Older | Added::Refused => {}
+                }
+            }
+            let same = page.next == svc.fragments_after;
+            svc.fragments_after = page.next;
+            json!({ "added": added, "gone": gone, "more": page.more && !same })
+        }
+        "fragmentsShow" => {
+            svc.fragments.retain(&versions(s));
+            svc.views.set_content(svc.fragments.clone());
+            json!({ "coverage": drive_client::view::coverage(&svc.views.search_index(s).coverage()) })
+        }
+        // Asks the other devices for some of the missing fragments; the page
+        // calls it until none is left.
+        "fragmentsAsk" => {
+            if !has_caps(s, caps::CONTRIBUTE) {
+                return Ok(Some(json!({ "left": 0, "waiting": 0 })));
+            }
+            let missing: Vec<VersionEntry> = s
+                .catalog
+                .nodes
+                .values()
+                .filter(|n| !n.purged && !n.is_system() && !s.catalog.in_trash(n.id))
+                .filter(|n| extract_for(&n.name).is_some())
+                .filter_map(|n| n.current_version())
+                .filter(|v| svc.fragments.of(s, v).is_none())
+                .cloned()
+                .collect();
+            let (asked, open): (Vec<_>, Vec<_>) = missing
+                .into_iter()
+                .partition(|v| svc.fragments_asked.contains(&v.version_id));
+            for v in open.iter().take(10) {
+                svc.remote.request_derivatives(s, v, CONTENT_INDEX)?;
+                svc.fragments_asked.insert(v.version_id);
+            }
+            json!({ "left": open.len().saturating_sub(10), "waiting": asked.len() + open.len().min(10) })
         }
         // -- devices --------------------------------------------------------------
         // A device that does not own the vault sees its own grant only,
@@ -900,12 +1037,13 @@ pub fn dispatch(
         "devices" => {
             let list = drive_remote::one_per_device(svc.remote.devices(vault)?);
             let labels = labels(s);
+            let workers = drive_remote::workers::shown(s, &svc.remote.workers(vault)?);
             json!({ "devices": list.iter().map(|d| json!({
                 "device": d.device_id,
                 "label": Id::parse_hex(&d.device_id).ok().and_then(|i| labels.get(&i).cloned()),
                 "state": d.state, "capabilities": caps::names(d.capabilities),
                 "lastSeen": d.last_seen, "thisDevice": d.device_id == s.state.device_id,
-                "lacksKeys": d.lacks_keys,
+                "lacksKeys": d.lacks_keys, "worker": workers[&d.device_id],
             })).collect::<Vec<_>>() })
         }
         "pairings" => pairings(s, &svc.remote.list_pairings(vault)?),
@@ -964,6 +1102,11 @@ pub fn dispatch(
             let request = Id::parse_hex(text(req, "request")?)?;
             json!({ "state": drive_remote::owner_status(s, &svc.remote, request)? })
         }
+        "orderWorker" => {
+            let device = Id::parse_hex(text(req, "device")?)?;
+            let (n, o) = drive_remote::workers::send_order(s, &svc.remote, device, &req["change"])?;
+            json!({ "order": drive_remote::workers::order_shown(n, &o) })
+        }
         "sendKeys" => json!({ "sent": s.send_keys()? }),
         // New keys for the change that comes next: revokeDevice or
         // finishRecoveryKey. The page keeps the answer of sealHead before it
@@ -976,6 +1119,18 @@ pub fn dispatch(
         "revokeDevice" => {
             let n = s.revoke_device(Id::parse_hex(text(req, "device")?)?)?;
             json!({ "revoked": n })
+        }
+        // -- the deployment; see `drive_remote::profile` ----------------------------
+        // A browser has no way to the storage but the service.
+        "profile" => {
+            let choice = profile::choice(s)?;
+            profile::standing(&choice, &kinds(&svc.remote)?, false)
+        }
+        "setProfile" => {
+            let agreed = req["agree"] == true;
+            let kinds = kinds(&svc.remote)?;
+            profile::set(s, text(req, "profile")?, agreed, &kinds, false)?;
+            profile::standing(&profile::choice(s)?, &kinds, false)
         }
         // -- maintenance ------------------------------------------------------------
         "coverage" => serde_json::to_value(svc.remote.coverage(vault)?)
@@ -1038,7 +1193,8 @@ fn uploaded(s: &Session, version: Id, name: &str) -> Option<Value> {
         Some(
             json!({ "revision": v.revision, "version": version.hex(), "id": n.id.hex(),
                      "conflict": beside(&n.name, name),
-                     "media": recipe_for(&n.name, "").map(|r| r.id) }),
+                     "media": recipe_for(&n.name, "").map(|r| r.id),
+                     "content": extract_for(&n.name).is_some() }),
         )
     })
 }
@@ -1048,6 +1204,12 @@ fn uploaded(s: &Session, version: Id, name: &str) -> Option<Value> {
 fn beside(now: &[u8], asked: &str) -> Option<String> {
     let now = String::from_utf8_lossy(now);
     (now != asked && is_conflict(&now)).then(|| now.into_owned())
+}
+
+/// The kinds of the storage of the service.
+pub fn kinds(remote: &RemoteStore) -> Result<Vec<String>> {
+    let places = remote.locations()?;
+    Ok(places.into_iter().map(|(kind, _)| kind).collect())
 }
 
 fn trigger(req: &Value) -> Trigger {
@@ -1345,6 +1507,7 @@ fn finish(svc: &mut Service, s: &mut Session, list: &[Value]) -> Result<Vec<Resu
             "id": node.map(|n| n.0.hex()),
             "conflict": node.and_then(|n| beside(&n.1, &u.name)),
             "media": node.and_then(|n| recipe_for(&n.1, "")).map(|r| r.id),
+            "content": node.is_some_and(|n| extract_for(&n.1).is_some()),
         })));
     }
     Ok(answers.into_iter().map(|a| a.expect("answered")).collect())

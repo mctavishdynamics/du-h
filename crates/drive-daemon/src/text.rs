@@ -2,6 +2,8 @@
 //! devices, and a reason can hold a name: everything goes out through
 //! [`clean`], so that no name moves the cursor or turns text around.
 
+use std::collections::HashMap;
+
 use serde_json::Value;
 
 /// Text without anything that a terminal acts on.
@@ -348,6 +350,128 @@ fn imported(v: &Value) -> String {
     t
 }
 
+/// What `drive watch` said last, so that it says each thing once.
+#[derive(Default)]
+pub struct Watched {
+    state: String,
+    jobs: HashMap<i64, String>,
+}
+
+impl Watched {
+    /// The lines for an event: what a person can act on, not each step of
+    /// the progress.
+    pub fn words(&mut self, event: &Value) -> String {
+        if event["event"] == "state" {
+            let v = &event["state"];
+            let now = match (&v["vault"], &v["locked"], &v["online"]) {
+                (Value::Null, ..) => "There is no vault on this computer.".into(),
+                (_, Value::Bool(true), _) => "The device is locked.".into(),
+                (.., Value::Bool(true)) => format!("Online, at revision {}.", cell(&v["head"])),
+                _ => "The service does not answer.".to_string(),
+            };
+            let now = match v["securityWarning"].as_str() {
+                Some(w) => format!("{now} WARNING: {}", clean(w)),
+                None => now,
+            };
+            if self.state == now {
+                return String::new();
+            }
+            self.state = now;
+            return format!("{}\n", self.state);
+        }
+        for id in event["gone"].as_array().into_iter().flatten() {
+            self.jobs.remove(&id.as_i64().unwrap_or(0));
+        }
+        let mut out = String::new();
+        for j in event["jobs"].as_array().into_iter().flatten() {
+            let id = j["job"].as_i64().unwrap_or(0);
+            let mut now = format!("{} {}", cell(&j["direction"]), cell(&j["state"]));
+            if let Some(why) = j["reason"].as_str().filter(|r| !r.is_empty()) {
+                now += &format!(": {}", clean(why));
+            }
+            if self.jobs.get(&id) == Some(&now) {
+                continue;
+            }
+            let name = j["name"].as_str().map(clean).unwrap_or_default();
+            out += &format!("Job {id} {name}: {now}\n");
+            self.jobs.insert(id, now);
+        }
+        out
+    }
+}
+
+/// How the vault is deployed and what its recovery depends on.
+fn deployment(v: &Value) -> String {
+    let mut out = match (v["title"].as_str(), v["profile"].as_str()) {
+        (Some(t), _) => format!("{t}. {}\n", cell(&v["guarantee"])),
+        (_, Some(id)) => format!(
+            "The deployment {} was chosen with a newer version of the drive.\n",
+            clean(id)
+        ),
+        _ => "Nobody chose yet how this vault is deployed.\n".into(),
+    };
+    if v["differs"] == true {
+        out += "WARNING: the service keeps the files in another kind of storage than that.\n";
+    }
+    if v["independent"] == true {
+        out += "A way to the storage without the service passed its check on this computer.\n";
+    } else {
+        out += &format!("{}\n", cell(&v["depends"]));
+        out += "`drive access add` gives this computer a way of your own, and `drive drill` \
+                practises with it.\n";
+    }
+    if v["waits"] == true {
+        out += "Choose and agree with `drive profile PROFILE`:\n";
+        for c in v["choices"].as_array().into_iter().flatten() {
+            if c["fits"] == true {
+                out += &format!("  {}: {}\n", cell(&c["id"]), cell(&c["guarantee"]));
+            }
+        }
+    }
+    out
+}
+
+/// How a recovery drill ended: what it proved, and what it did not.
+fn drill(v: &Value) -> String {
+    if v["running"] == true {
+        return format!(
+            "A recovery drill runs: {} of {} restored.\n",
+            bytes(&v["bytesDone"]),
+            bytes(&v["bytes"])
+        );
+    }
+    let l = &v["last"];
+    if l.is_null() {
+        return "There was no recovery drill on this computer yet. `drive drill KIT` starts one.\n"
+            .into();
+    }
+    let n = |k: &str| l[k].as_u64().unwrap_or(0);
+    let (at, path) = (when(&l["at"]), cell(&l["path"]));
+    if l["passed"] != true {
+        let mut out = format!("RECOVERY DRILL FAILED at {at}, reading {path}:\n");
+        for p in l["problems"].as_array().into_iter().flatten() {
+            out += &format!("  {}\n", cell(p));
+        }
+        return out
+            + "Until a drill passes, do not count on this kit together with this storage.\n";
+    }
+    let mut out = format!(
+        "The recovery drill passed at {at}. The kit alone restored {} of {} ({}) from {path}, and \
+         they are what this computer verified. It is a sample: the other files were not read.\n",
+        n("files"),
+        count(n("vaultFiles"), "file"),
+        bytes(&l["bytes"]),
+    );
+    if n("rootHead") < n("head") {
+        out += &format!(
+            "This storage is behind: it ends at revision {}, and the vault was at {}.\n",
+            n("rootHead"),
+            n("head")
+        );
+    }
+    out
+}
+
 fn restored(v: &Value) -> String {
     let n = |x: &Value| x.as_u64().unwrap_or(0);
     let h = &v["holds"];
@@ -555,15 +679,38 @@ pub fn answer(op: &str, v: &Value) -> String {
                     } else {
                         ""
                     };
-                    vec![cell(&r["kind"]), cell(&r["path"]) + gone]
+                    let within = match r["within"].as_str() {
+                        Some("text") => " (in its text)".to_string(),
+                        Some(field) => format!(" (in its {})", clean(field)),
+                        None => String::new(),
+                    };
+                    vec![cell(&r["kind"]), cell(&r["path"]) + &within + gone]
                 },
             );
             let shown = v["results"].as_array().map_or(0, Vec::len) as u64;
             if v["total"].as_u64().is_some_and(|f| f > shown) {
                 t += &format!("{shown} of {} are shown.\n", v["total"]);
             }
+            let c = &v["coverage"]["content"];
+            if c["indexed"] != c["covered"] || v["index"]["reading"] == true {
+                t += &indexed(v);
+            }
             t
         }
+        "index" => indexed(v),
+        "uploading" => list(
+            &v["uploading"],
+            "No preview of an upload into this folder.",
+            &["STATE", "SIZE", "FROM", "NAME"],
+            |u| {
+                vec![
+                    "not saved yet".into(),
+                    bytes(&u["size"]),
+                    cell(&u["from"]),
+                    cell(&u["name"]),
+                ]
+            },
+        ),
         "jobs" => {
             let mut t = list(
                 &v["jobs"],
@@ -633,6 +780,16 @@ pub fn answer(op: &str, v: &Value) -> String {
                 ]
             },
         ),
+        "worker" => {
+            let name = cell(&v["label"]);
+            match v["order"]["mode"].as_str() {
+                Some(m) => {
+                    format!("{name} is ordered to {m}. `drive worker` shows when it follows.\n")
+                }
+                None => worker(&v["worker"])
+                    .unwrap_or_else(|| format!("{name} has not reported as a worker.\n")),
+            }
+        }
         "pairings" => list(
             &v["pairings"],
             "No device asks to join.",
@@ -755,6 +912,8 @@ pub fn answer(op: &str, v: &Value) -> String {
                 ]
             },
         ),
+        "drill" => drill(v),
+        "profile" => deployment(v),
         "access-list" | "access-check" => {
             let l = if op == "access-list" {
                 &v["paths"]
@@ -960,6 +1119,10 @@ pub fn answer(op: &str, v: &Value) -> String {
                 format!("The vault {vault} is ready to use.\n\n")
             };
             t += &kit_file(v, "drive test-kit");
+            if v["profileWaits"] == true {
+                t += "\nChoose how the vault is deployed, and see what its recovery depends on: \
+                      `drive profile`\n";
+            }
             if let Some(why) = v["nameProblem"].as_str() {
                 t += &format!("\nIts name was not saved: {}\n", clean(why));
             }
@@ -1019,6 +1182,10 @@ fn sentence(op: &str, v: &Value) -> Option<String> {
         },
         "change-passphrase" => keyring("The unlock passphrase is changed.".into()),
         "keyring" if v["keyring"] == true => "The keyring unlocks this device from now on.".into(),
+        "screen-lock" if v["screenLock"] == true => {
+            "The vault locks with the screen from now on.".into()
+        }
+        "screen-lock" => "The vault does not lock with the screen any more.".into(),
         "keyring" => "The keyring does not unlock this device any more.".into(),
         "tree" | "restoreItemVersion" | "restore-version" => {
             format!("Done, as revision {} of the vault.", cell(&v["revision"]))
@@ -1290,6 +1457,15 @@ fn sentence(op: &str, v: &Value) -> Option<String> {
             t
         }
         "preview" => match v["state"].as_str()? {
+            "ready" if !v["sheet"].is_null() => format!(
+                "The scrub sheet is written: {} pictures of {} x {}, {} beside each other, \
+                 one for every {} seconds.",
+                v["sheet"]["pictures"],
+                v["width"],
+                v["height"],
+                v["sheet"]["columns"],
+                v["sheet"]["stepMs"].as_u64()? as f64 / 1000.
+            ),
             "ready" => format!(
                 "The preview is written: {} x {}, {}.",
                 v["width"],
@@ -1308,6 +1484,49 @@ fn sentence(op: &str, v: &Value) -> Option<String> {
         ),
         _ => return None,
     })
+}
+
+/// What a worker says of itself, and how old that is.
+fn worker(w: &Value) -> Option<String> {
+    let words = w["words"].as_array()?;
+    let mut t: String = words
+        .iter()
+        .filter_map(Value::as_str)
+        .map(|l| clean(l) + "\n")
+        .collect();
+    if w["report"]["at"].is_u64() {
+        t += &format!("Reported {}.\n", when(&w["report"]["at"]));
+    }
+    Some(t)
+}
+
+/// How much of the content a search looks through.
+fn indexed(v: &Value) -> String {
+    let (c, i) = (&v["coverage"]["content"], &v["index"]);
+    let mut t = format!(
+        "The content of {} of {} files that can be searched is indexed.\n",
+        c["indexed"], c["covered"]
+    );
+    if c["cut"].as_u64().is_some_and(|n| n > 0) {
+        t += &format!("Of {} of them only the beginning is.\n", c["cut"]);
+    }
+    if i["rebuilding"] == true {
+        t += "The index is being built. Until it is ready, a search uses the former one.\n";
+    } else if i["reading"] == true {
+        t += "This device is still reading the index.\n";
+    } else if c["indexed"] != c["covered"] {
+        t += "`drive index --rebuild` indexes the rest.\n";
+    }
+    if let Some(n) = i["waiting"].as_u64().filter(|n| *n > 0) {
+        t += &format!("{n} wait for a device that can read them.\n");
+    }
+    if i["failed"].as_u64().is_some_and(|n| n > 0) {
+        t += &format!("{} could not be indexed lately.\n", i["failed"]);
+    }
+    if let Some(e) = i["error"].as_str() {
+        t += &format!("The index could not be read: {}\n", clean(e));
+    }
+    t
 }
 
 fn jobs(n: u64) -> String {
@@ -1506,6 +1725,16 @@ fn status(v: &Value) -> String {
             share_state(f)
         ));
     }
+    if v["drill"]["last"]["passed"] == false {
+        say("WARNING: the last recovery drill failed: see `drive drill`.".into());
+    }
+    if v["screenLock"]["on"] == true && v["screenLock"]["state"] == "none" {
+        say(
+            "WARNING: the vault should lock with the screen, and nothing in this session tells \
+             when that locks."
+                .into(),
+        );
+    }
     if v["sessionRefused"] == true {
         say("The account session ended: sign in again.".into());
     }
@@ -1630,6 +1859,11 @@ mod tests {
         assert_eq!(
             answer("ls", &json!({"entries": []})),
             "The folder is empty.\n"
+        );
+        let u = json!({"uploading": [{"name": BAD, "size": 1400, "from": "desk", "provisional": true}]});
+        assert_eq!(
+            answer("uploading", &u),
+            format!("STATE          SIZE    FROM  NAME\nnot saved yet  1.4 kB  desk  {SAFE}\n")
         );
         let found = json!({"total": 9, "results": [
             {"path": format!("/{BAD}"), "kind": "file", "trashed": true}]});

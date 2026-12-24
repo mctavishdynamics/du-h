@@ -38,6 +38,9 @@ pub struct Contents {
     /// which are kept apart from this vault; see `ring`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ring: Option<String>,
+    /// The last recovery drill of the owner. It can name files.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drill: Option<crate::drill::Drill>,
 }
 
 /// A recovery kit that nobody proved yet.
@@ -204,6 +207,7 @@ impl Unlocked {
                 access_checks: BTreeMap::new(),
                 kit: None,
                 ring: None,
+                drill: None,
             },
             sealed_key,
             key,
@@ -340,6 +344,7 @@ mod tests {
             access_checks: BTreeMap::new(),
             kit: None,
             ring: None,
+            drill: None,
         };
         let json = serde_json::to_vec(&first).unwrap();
         std::fs::write(&path, crypto::seal_passphrase(&json, pass("old"), Some(10))).unwrap();

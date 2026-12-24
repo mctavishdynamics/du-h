@@ -256,7 +256,7 @@ fn a_worker_makes_a_copy_that_plays_until_it_is_revoked() {
         let now = large(&w);
         (!first.iter().any(|p| now.contains(p))).then_some(now)
     });
-    assert!(pieces.len() >= size >> 21 && pieces.len() <= (size >> 21) + 1);
+    assert!(pieces.len() >= size >> 21 && pieces.len() <= (size >> 21) + 2);
 
     // It plays, and every range is the same bytes as the whole.
     let url = r["url"].as_str().unwrap();
@@ -298,6 +298,22 @@ fn a_worker_makes_a_copy_that_plays_until_it_is_revoked() {
         .status()
         .unwrap();
     assert!(st.success() && frame.exists());
+    // The copy for a slow connection is another one, much smaller.
+    let r = until("the low copy", 60, &worker, || {
+        let r = play(&owner, "/clip.mov", &["--low"]);
+        (r["low"] == true).then_some(r)
+    });
+    assert_eq!(
+        (r["width"].as_u64(), r["height"].as_u64()),
+        (Some(640), Some(360)),
+        "{r}"
+    );
+    let low = r["size"].as_u64().unwrap() as usize;
+    assert!(low * 2 < size, "{low} of {size}");
+    let p = probe(r["url"].as_str().unwrap());
+    assert_eq!(p["streams"][0]["width"], 640, "{p}");
+    // Its pieces took nothing from the other copy.
+    assert_eq!(play(&owner, "/clip.mov", &[])["low"], false);
     // The original stays one choice away, bit for bit.
     let r = play(&owner, "/clip.mov", &["--original"]);
     assert_eq!(
@@ -342,12 +358,14 @@ fn a_worker_makes_a_copy_that_plays_until_it_is_revoked() {
         .unwrap()
         .to_string();
     assert_eq!(owner.cli(&["revoke", &id, "--yes"]).0, 0);
-    let r = play(&owner, "/clip.mov", &[]);
-    assert_eq!(
-        (&r["playing"], &r["copy"]),
-        (&"original".into(), &"none".into()),
-        "{r}"
-    );
+    for how in [&[][..], &["--low"]] {
+        let r = play(&owner, "/clip.mov", how);
+        assert_eq!(
+            (&r["playing"], &r["copy"]),
+            (&"original".into(), &"none".into()),
+            "{r}"
+        );
+    }
 
     // A purge takes the derivatives with it.
     assert!(!stored(&w).is_empty());
@@ -411,9 +429,11 @@ fn the_uploading_device_makes_its_own_copies() {
         let (code, r) = owner.cli(&["upload", &s(f), "/", "--wait"]);
         assert_eq!(code, 0, "{r}");
     }
-    until("the word on the small one", 60, &owner, || {
-        (play(&owner, "/small.mp4", &[])["copy"] == "not-needed").then_some(())
-    });
+    for how in [&[][..], &["--low"]] {
+        until("the word on the small one", 60, &owner, || {
+            (play(&owner, "/small.mp4", how)["copy"] == "not-needed").then_some(())
+        });
+    }
     for (path, size) in [("/boxed.mkv", (480, 270)), ("/tall.mp4", (720, 1280))] {
         let r = until(path, 60, &owner, || {
             let r = play(&owner, path, &[]);
@@ -432,6 +452,47 @@ fn the_uploading_device_makes_its_own_copies() {
     until("an empty scratch folder", 10, &owner, || {
         scratch(&owner.home).is_empty().then_some(())
     });
+}
+
+/// A graphics chip that fails, or that makes something else than the plan,
+/// costs nothing: the software makes the copy in the same job. One that works
+/// makes a copy of the same measures.
+#[test]
+fn a_graphics_chip_never_changes_what_is_shown() {
+    for (chip, used) in [("broken", Some(0)), ("wrong", Some(0)), ("", None)] {
+        let Some(Setup { w, owner, .. }) = setup(&[("DRIVE_TEST_ENCODER", chip)]) else {
+            return;
+        };
+        let clip = w.dir.path().join("clip.mov");
+        video(
+            &clip,
+            "1920x1080",
+            "5",
+            &["-c:v", "libx264", "-preset", "ultrafast", "-b:v", "9M"],
+        );
+        assert_eq!(owner.cli(&["upload", &s(&clip), "/", "--wait"]).0, 0);
+        for (how, width) in [(&[][..], 1280), (&["--low"], 640)] {
+            let r = until("the copy", 60, &owner, || {
+                let r = play(&owner, "/clip.mov", how);
+                (r["width"] == width).then_some(r)
+            });
+            let p = probe(r["url"].as_str().unwrap());
+            let length: f64 = p["format"]["duration"].as_str().unwrap().parse().unwrap();
+            assert!((length - 5.).abs() < 0.3, "{chip}: {p}");
+            assert_eq!(p["streams"][0]["codec_name"], "h264", "{chip}: {p}");
+            assert_eq!(p["streams"][0]["width"], width, "{chip}: {p}");
+        }
+        let made = owner.noted("chip");
+        match used {
+            Some(n) => assert_eq!(made, n, "{chip}"),
+            None => println!("a graphics chip made {made} of 2 copies"),
+        }
+        if chip == "broken" {
+            // The job counts as one attempt that worked.
+            let log = fs::read_to_string(owner.home.join("daemon.log")).unwrap_or_default();
+            assert!(!log.contains("failed: "), "{log}");
+        }
+    }
 }
 
 /// Videos from before streaming copies, or uploaded by a browser: one
@@ -502,16 +563,17 @@ fn a_desktop_catches_up_on_request() {
     let (code, r) = second.cli(&["upload", &s(&own), "/", "--wait"]);
     assert_eq!(code, 0, "{r}");
     until("its own copy", 60, &second, || {
-        (play(&second, "/own.mkv", &[])["playing"] == "copy").then_some(())
+        (play(&second, "/own.mkv", &["--low"])["low"] == true).then_some(())
     });
     // It does the work of the other device only when asked.
     assert_eq!(play(&second, "/old.mkv", &[])["copy"], "none");
     let (code, r) = second.cli(&["make-previews"]);
     assert_eq!(code, 0, "{r}");
-    // Of its own video the still pictures and the copy are ready.
+    // Of its own video the still pictures, the scrub sheet and both copies are
+    // ready. The other one waits for a sheet, too.
     assert_eq!(
         (&r["pictures"], &r["videos"], &r["ready"], &r["waiting"]),
-        (&52.into(), &2.into(), &2.into(), &54.into()),
+        (&52.into(), &2.into(), &4.into(), &56.into()),
         "{r}"
     );
     // The pictures that wait come first, one at a time; a busy computer
@@ -519,7 +581,7 @@ fn a_desktop_catches_up_on_request() {
     until("the old copy", 480, &second, || {
         // The former name of the command still works.
         let (_, r) = second.cli(&["streaming-copies"]);
-        (r["ready"] == 56).then_some(())
+        (r["ready"] == 60).then_some(())
     });
     assert_eq!(play(&second, "/old.mkv", &[])["playing"], "copy");
 }

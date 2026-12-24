@@ -369,6 +369,20 @@ export function evidence(e: Entry): Flag[] {
   ];
 }
 
+/** The marks while the record of an upload is being saved. Nothing of the
+ *  whole version is confirmed yet. */
+export function publishing(): Flag[] {
+  const later = "Not before the history lists this version.";
+  return [
+    { id: "stored", label: "Stored", mark: "pending", text: "The parts are sent. The record that joins them is being stored." },
+    { id: "committed", label: "Catalog committed", mark: "pending", text: "The history of the vault does not list this version yet." },
+    { id: "recoverable", label: "Independently recoverable", mark: "hollow", text: later },
+    { id: "verified", label: "Verified", mark: "hollow", text: "Not read back yet." },
+    { id: "backedUp", label: "Backed up", mark: "hollow", text: later },
+    { id: "preview", label: "Preview ready", mark: "hollow", text: later },
+  ];
+}
+
 const RANK: Mark[] = ["failed", "pending", "hollow", "filled"];
 
 /** What a row says first to a screen reader: its worst state. */

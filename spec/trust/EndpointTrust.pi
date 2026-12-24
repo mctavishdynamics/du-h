@@ -1,3 +1,5 @@
+from ../sharing/TeamSharing import TeamSharing
+
 export anchor EndpointTrust:
     description:
         What protects the code that sees plaintext: the native clients, the web
@@ -13,8 +15,10 @@ export anchor EndpointTrust:
             web client. The page loads script, style, font, image, media,
             connection, worker and manifest only from its own origin, compiles
             WebAssembly for the core, reads images and media from blob
-            addresses, and has no base address, submits no form and is never
-            framed.
+            addresses, and has no base address and submits no form.
+        - No page of another origin frames the web client. The web client frames
+            only itself: each shared folder of @{TeamSharing} runs in a page of
+            its own, with keys, worker and queue apart from the own vault.
         - The page is isolated: no other page shares its opener, it embeds no
             content of another origin, it asks browsers to sniff no type, and it
             sends no referrer.

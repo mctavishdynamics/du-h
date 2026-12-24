@@ -96,6 +96,8 @@ impl Computer {
 
     /// Starts the daemon with its button, as `drive` on the path.
     fn begin(&self) {
+        // Keys that come before the button are lost.
+        self.v.wait_for("start");
         self.v.keys(&["Tab", "Return"]);
         until("the daemon", || self.cli(&["status"])["protocol"] == 1);
         self.v.wait_for("sign-in");
@@ -127,7 +129,7 @@ impl Computer {
             "21-choose-join"
         });
         v.keys(&["Return"]);
-        v.wait_for("go");
+        v.wait_for("Unlock passphrase");
         if kit.is_some() {
             // The smallest window: the form scrolls to its button.
             v.resize(560, 400);
@@ -146,6 +148,15 @@ impl Computer {
             v.write(words);
             v.keys(&["Return"]);
             v.write(words);
+            // Nothing is made without the consent below the fields.
+            v.keys(&["Return"]);
+            v.reach("error");
+            v.reach("agree");
+            v.press("agree");
+            v.picture("22-form");
+            v.reach("go");
+            v.press("go");
+            return;
         }
         v.picture("22-form");
         v.keys(&["Return"]);
@@ -340,12 +351,13 @@ fn a_new_computer_sets_up_and_moves_files_through_the_window() {
     until("the unlock", || !locked());
     a.v.wait_for("row-0");
 
-    // A daemon that hangs is said within twelve seconds, and the word goes
-    // when it answers again.
+    // A daemon that hangs is said after the ten seconds of a question, which
+    // a window without the focus asks every five. The word goes when it
+    // answers again.
     a.signal("-STOP");
     let start = std::time::Instant::now();
     a.v.wait_for("restart-daemon");
-    assert!(start.elapsed() < Duration::from_secs(13));
+    assert!(start.elapsed() < Duration::from_secs(18));
     a.v.picture("26-hangs");
     a.signal("-CONT");
     a.v.wait_gone("restart-daemon");
@@ -563,7 +575,10 @@ fn a_kit_brings_everything_back_through_the_window() {
     v.write("a new passphrase");
     let new_kit = w.dir.path().join("new kit.txt");
     portal.pick(&[&new_kit]);
-    v.keys(&["Return"]);
+    v.reach("agree");
+    v.press("agree");
+    v.reach("go");
+    v.press("go");
     assert!(portal.asked(&mut seen).save);
     until("the vault", || !a.cli(&["status"])["vault"].is_null());
     portal.pick(&[&new_kit]);

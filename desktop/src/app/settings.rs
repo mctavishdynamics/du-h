@@ -19,6 +19,36 @@ impl Drive {
             })), n > 0, "There are none.")).into_any_element()
     }
 
+    /// How much of the content the search knows, and the rebuild.
+    fn index_line(&self, t: Theme, cx: &mut Context<Self>) -> El {
+        let i = &self.index["index"];
+        let running = i["rebuilding"] == true;
+        let words = if self.index.is_null() { "Reading.".to_string() } else {
+            let mut w = format!("{}.", super::files::content_words(&self.index["coverage"]["content"]));
+            if running {
+                w += " The index is being built; the search goes on with the former one meanwhile.";
+            }
+            if let Some(n) = i["failed"].as_u64().filter(|n| *n > 0) {
+                w += &format!(" {n} could not be indexed lately.");
+            }
+            w
+        };
+        line(t).child(two(t, "Search in the content of files".into(), words))
+            .child(button(t, "index-rebuild", "Build the index again", Kind::Plain, self.online && !running && !self.runs("index-rebuild"), cx.listener(|this, _, _, cx| {
+                this.change("index-rebuild", json!({"op": "index", "rebuild": true}), "The index is being built.", cx);
+            }))).into_any_element()
+    }
+
+    /// Reads the state of the index while the settings show it.
+    pub(super) fn load_index(&mut self, cx: &mut Context<Self>) {
+        self.read(Reading::Index, json!({"op": "index"}), cx, |this, r, cx| {
+            if let Some(v) = r.ok().filter(|v| this.index != *v) {
+                this.index = v;
+                cx.notify();
+            }
+        });
+    }
+
     pub(super) fn name_vault(&mut self, cx: &mut Context<Self>) {
         let name = self.fields.vault.read(cx).text().trim().to_string();
         if !name.is_empty() && name != text(&self.vault, "name") {
@@ -42,6 +72,8 @@ impl Drive {
         } else if self.owner() {
             body.extend(self.recovery_section(t, cx));
             body.push(div().text_color(t.text_2).child(independent).into_any_element());
+            body.extend(self.drill_section(t, cx));
+            body.extend(self.deployment_section(t, cx));
             if self.one_owner() {
                 body.push(notice(t, "Only one device owns this vault", "It is this computer. If it is lost, nobody can add or remove devices any more. Make another device of yours an owner too.", vec![
                     button(t, "second-owner", "Open Devices", Kind::Plain, true, cx.listener(|this, _, _, cx| this.go(View::Devices, cx))).into_any_element()]));
@@ -73,6 +105,21 @@ impl Drive {
                 })).into_any_element()
             } else {
                 div().text_color(t.text_2).child("This session has no keyring, so the passphrase unlocks this computer.").into_any_element()
+            },
+            {
+                let (s, on) = (&self.status["screenLock"], self.status["screenLock"]["on"] == true);
+                div().flex().flex_col().gap(em(4.)).child(ui::check(t, "screen-lock", "Lock the vault when the screen of this computer locks", on, cx.listener(move |this, _, _, cx| {
+                    let done = if on { "The screen does not lock the vault any more." } else { "From now on the vault locks with the screen." };
+                    this.change("screen-lock", json!({"op": "screen-lock", "on": !on}), done, cx)
+                }))).child(if on && s["state"] == "none" {
+                    notice(t, "The vault does not lock with the screen now", "Nothing in this session tells when its screen locks. Lock the vault by hand.", vec![])
+                } else {
+                    div().text_color(t.text_2).child(if self.status["keyring"]["on"] == true {
+                        "The transfers wait meanwhile. When you open the screen, the keyring unlocks the vault again, unless you locked it by hand."
+                    } else {
+                        "The transfers wait meanwhile. After that you type the passphrase."
+                    }).into_any_element()
+                }).into_any_element()
             },
             section("This window").into_any_element(),
             line(t).child(two(t, "Speed limits".into(), self.limit_words()))
@@ -106,6 +153,8 @@ impl Drive {
                     cx.notify();
                 }))).into_any_element(),
         ]);
+        body.push(section("Search").into_any_element());
+        body.push(self.index_line(t, cx));
         let kept = self.kept(t, cx);
         if !shared && !kept.is_empty() {
             body.push(section("Set aside on this computer").into_any_element());

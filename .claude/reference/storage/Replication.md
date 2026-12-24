@@ -10,6 +10,7 @@ How ciphertext and recovery records are copied and moved between targets and fai
 - The replica is discoverable from its own root without the primary, through its [ReplicaInventory](../archive/ReplicaInventory.md#replica-inventory).
 - Restoration is tested with the whole primary location missing.
 - The first target is the primary: the relay stores objects and manifests there, and every recovery root receives each revision before it is visible. Every other target then receives, in revision order and after visibility, the objects and manifests that each revision references, the bootstrap with revision 1, then the revision record, each verified by a read back. Its coverage is the highest revision copied this way.
+- Where [Placement](./Placement.md#placement) spreads the objects, each target receives the records of every revision and only the objects that belong there. Its coverage then ends before the first revision that needs an object it does not have.
 - A copy that stops part-way is taken up again from the first item that is not yet verified. Only one copy of a vault to a target runs at a time, and a copy whose service stopped is free again at the next start.
 - An object that no target has keeps the coverage below its revision, since coverage promises a complete history. The objects and manifests of later revisions are copied all the same, and the missing ones are counted and told.
 - A copy of a snapshot or a derivative that fails is tried again with a growing pause, and its reason is part of the coverage.
@@ -21,6 +22,7 @@ How ciphertext and recovery records are copied and moved between targets and fai
 
 - Every target is checked as a whole when it is new and then every seven days. Each object and record that the service knows is read there and compared with its digest.
 - On another target than the first it compares and repairs the revision records, snapshots and head checkpoints only up to the revision that the target covers, because a revision record on a target promises its objects. The replication alone puts later ones there.
+- An object that belongs to other targets is not missing here.
 - A snapshot or a head checkpoint that the service accepted in the last ten minutes is left out: its write may still be on its way.
 - What is missing or damaged is written again from a target that has the right bytes and is read back. What a purge deleted is never written again.
 - A damaged object is replaced in one step, after the right bytes were found, so that a stop in between loses nothing.

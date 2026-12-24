@@ -1,0 +1,38 @@
+# A headless worker of the drive: it makes previews, video copies and the
+# search index of a vault that it is paired with. It is no part of the
+# service, and shares no image, network, volume or secret with it.
+#
+#   docker build -f deploy/worker/Containerfile -t drive-worker .
+#
+# Images as of 2026-12-24; `cargo xtask update-images` looks for newer ones.
+
+FROM docker.io/library/rust:1.100.1-bookworm@sha256:ee8a3230f0354f37138a93947f3e75893448215e160623e125340aa2da114b1d AS build
+# The toolchain of this image, whatever rust-toolchain.toml would fetch.
+ENV RUSTUP_TOOLCHAIN=1.100.1
+WORKDIR /src
+COPY Cargo.toml Cargo.lock ./
+COPY crates crates
+# Fewer at once for a computer with little memory: --build-arg JOBS=2
+ARG JOBS=
+ARG DRIVE_COMMIT=
+RUN --mount=type=cache,id=drive-worker-registry,target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,id=drive-worker-target,target=/src/target,sharing=locked \
+    find crates -type f -exec touch {} + \
+ && DRIVE_COMMIT="$DRIVE_COMMIT" cargo build --release --locked ${JOBS:+--jobs "$JOBS"} -p drive-daemon --bin drive \
+ && install -D target/release/drive /out/drive
+
+FROM docker.io/library/debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c
+# The decoders, and the sandbox that each of them runs in.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      bubblewrap ca-certificates ffmpeg poppler-utils tzdata \
+ && rm -rf /var/lib/apt/lists/* \
+ && useradd --uid 10002 --no-create-home --home-dir /var/lib/drive-worker --shell /usr/sbin/nologin drive-worker \
+ && install -d -m 700 -o drive-worker -g drive-worker /var/lib/drive-worker
+COPY --from=build /out/drive /usr/local/bin/drive
+COPY LICENSE /usr/share/doc/drive/LICENSE
+USER drive-worker
+ENV DRIVE_HOME=/var/lib/drive-worker
+VOLUME /var/lib/drive-worker
+WORKDIR /var/lib/drive-worker
+ENTRYPOINT ["drive"]
+CMD ["daemon", "--worker"]

@@ -91,11 +91,34 @@ enum Command {
         /// Unlock with the keyring of the desktop session from now on.
         #[arg(long)]
         keyring: bool,
+        /// How the vault is deployed; `drive profile` explains the choices.
+        /// Without it you are asked, when you type the unlock passphrase too.
+        #[arg(long, value_name = "PROFILE")]
+        profile: Option<String>,
+        /// You know that recovery depends on whoever runs the service until
+        /// a way to the storage of your own has passed its check.
+        #[arg(long, requires = "profile")]
+        accept_dependence: bool,
+    },
+    /// Show what changes, as it happens, until you end it: the state and
+    /// each transfer. With --json, one event in a line, for programs.
+    Watch,
+    /// Show how the vault is deployed, what that promises, and whether its
+    /// recovery depends on the service; or choose it.
+    Profile {
+        /// `selfHostedOwnerS3` for a bucket that you control, `localEncryptedStore` for the disk
+        /// of the server.
+        profile: Option<String>,
+        #[arg(long, requires = "profile")]
+        accept_dependence: bool,
     },
     /// Reads a storage root with a kit alone, for the test of a kit. The
     /// daemon starts it.
     #[command(hide = true)]
     ReadRoot,
+    /// Reads the text of a file inside the sandbox. The daemon starts it.
+    #[command(hide = true)]
+    Extract { how: String },
     /// Test a saved recovery kit: it must restore a probe. With a read path
     /// to a storage root (see `drive access`) the root is read without the
     /// service; only then is recovery ready.
@@ -103,6 +126,25 @@ enum Command {
         kit: PathBuf,
         /// The file that holds the passphrase of a protected kit.
         #[arg(long)]
+        kit_passphrase_file: Option<PathBuf>,
+    },
+    /// Restores a sample of files with the kit alone, for a recovery drill.
+    /// The daemon starts it.
+    #[command(hide = true)]
+    ReadSample,
+    /// Practise the recovery: restore a sample of your files with a saved
+    /// kit and the recovery reader, straight from a read path of your own
+    /// (see `drive access`), without the service and without the keys of this
+    /// computer. The files are compared with what this computer verified and
+    /// then removed. Without a kit it shows the last drill. The exit status
+    /// is 3 when the drill failed.
+    Drill {
+        kit: Option<PathBuf>,
+        /// The name of the read path, when there are several.
+        #[arg(long, value_name = "NAME", requires = "kit")]
+        read_path: Option<String>,
+        /// The file that holds the passphrase of a protected kit.
+        #[arg(long, requires = "kit")]
         kit_passphrase_file: Option<PathBuf>,
     },
     /// On an owner device: replace the recovery key, also when no kit is
@@ -161,6 +203,13 @@ enum Command {
     /// Let the keyring of the desktop session unlock this computer, or stop
     /// that. The unlock passphrase always works.
     Keyring {
+        #[arg(value_parser = ["on", "off"])]
+        state: String,
+    },
+    /// Lock the vault whenever the screen of this computer locks, or stop
+    /// that. When the screen opens again, only the keyring, if you let it,
+    /// unlocks the vault by itself; see `drive keyring`.
+    ScreenLock {
         #[arg(value_parser = ["on", "off"])]
         state: String,
     },
@@ -295,6 +344,21 @@ enum Command {
         /// terminal, more than read and contribute must be named here.
         #[arg(long)]
         capabilities: Option<String>,
+        /// For a worker: the limits that it starts with.
+        #[command(flatten)]
+        limits: WorkerLimits,
+    },
+    /// On an owner device: say what a worker may do, or give it an order.
+    /// Without an order or a limit it shows what the worker reports.
+    Worker {
+        /// Its name, its identifier, or the beginning of that.
+        device: String,
+        /// `pause` stops its work at once, `drain` lets it end the job in
+        /// hand, and `run` lets it go on.
+        #[arg(value_parser = ["run", "pause", "drain"])]
+        order: Option<String>,
+        #[command(flatten)]
+        limits: WorkerLimits,
     },
     /// On an owner device: reject a request.
     Reject { request: String },
@@ -330,6 +394,9 @@ enum Command {
         /// Play the original also when a streaming copy exists.
         #[arg(long)]
         original: bool,
+        /// Play the copy for a slow connection, where there is one.
+        #[arg(long, conflicts_with = "original")]
+        low: bool,
         #[arg(long)]
         stop: bool,
     },
@@ -358,7 +425,21 @@ enum Command {
         #[arg(long, conflicts_with = "new_version")]
         keep_both: bool,
     },
-    /// Search names and paths on this device; the query never leaves it.
+    /// Say how much of the content of the files the search knows, and what
+    /// is being indexed. It covers plain text, Markdown, CSV, PDF, the
+    /// documents of office programs, and the tags of pictures, songs and
+    /// videos.
+    Index {
+        /// Build the index again: read what every device extracted, and ask
+        /// for what is missing. The search goes on meanwhile.
+        #[arg(long)]
+        rebuild: bool,
+        /// Wait until it is done.
+        #[arg(long)]
+        wait: bool,
+    },
+    /// Search names, paths and the content of files on this device; the
+    /// query never leaves it.
     Search {
         #[arg(required = true)]
         terms: Vec<String>,
@@ -370,6 +451,10 @@ enum Command {
     Ls {
         #[arg(default_value = "/")]
         path: String,
+        /// Show what the devices are uploading into the folder instead. None
+        /// of it is saved yet.
+        #[arg(long)]
+        uploading: bool,
     },
     /// Create a vault folder.
     Mkdir { path: String },
@@ -862,12 +947,84 @@ fn revoke(paths: &Paths, named: &str, yes: bool) -> Result<Value, String> {
     ipc::call(paths, json!({"op": "revoke", "device": d["device"]}))
 }
 
+/// What a worker may use. It keeps to a limit until another one comes.
+#[derive(clap::Args)]
+struct WorkerLimits {
+    /// The work that it takes, with commas: previews, video, index; or all.
+    #[arg(long)]
+    kinds: Option<String>,
+    /// The most processor cores of its decoders; 0 is no limit.
+    #[arg(long)]
+    cores: Option<u64>,
+    /// The most memory of a decoder in MiB; 0 is no limit.
+    #[arg(long)]
+    memory: Option<u64>,
+    /// The most disk of one job in MiB; 0 is no limit.
+    #[arg(long)]
+    disk: Option<u64>,
+    /// When it takes jobs, in its own time, such as 22:00-06:00; or always.
+    #[arg(long)]
+    hours: Option<String>,
+}
+
+impl WorkerLimits {
+    /// The change of an order, or nothing.
+    fn change(&self) -> Option<Value> {
+        let mut c = serde_json::Map::new();
+        if let Some(k) = &self.kinds {
+            let all = drive_protocol::worker::KINDS.join(",");
+            let k = if k == "all" { &all } else { k };
+            let list: Vec<&str> = k.split(',').map(str::trim).collect();
+            c.insert("kinds".into(), json!(list));
+        }
+        for (name, v) in [
+            ("cores", self.cores),
+            ("memoryMiB", self.memory),
+            ("diskMiB", self.disk),
+        ] {
+            if let Some(v) = v {
+                c.insert(name.into(), json!(v));
+            }
+        }
+        if let Some(h) = &self.hours {
+            c.insert("hours".into(), json!(h));
+        }
+        (!c.is_empty()).then_some(Value::Object(c))
+    }
+}
+
+fn worker(
+    paths: &Paths,
+    device: &str,
+    order: Option<String>,
+    limits: &WorkerLimits,
+) -> Result<Value, String> {
+    let list = ipc::call(paths, json!({"op": "devices"}))?;
+    let d = the_one(&list["devices"], "device", device, "device")?.clone();
+    let change = match (order, limits.change()) {
+        (None, None) => return Ok(d),
+        (Some(m), c) => {
+            let mut c = c.unwrap_or_else(|| json!({}));
+            c["mode"] = json!(m);
+            c
+        }
+        (None, Some(c)) => c,
+    };
+    let mut r = ipc::call(
+        paths,
+        json!({"op": "worker-order", "device": d["device"], "change": change}),
+    )?;
+    r["label"] = d["label"].clone();
+    Ok(r)
+}
+
 fn approve(
     paths: &Paths,
     named: &str,
     code: &str,
     label: &str,
     capabilities: Option<String>,
+    limits: Option<Value>,
 ) -> Result<Value, String> {
     use drive_archive::model::caps;
     let r = ipc::call(paths, json!({"op": "pairings"}))?;
@@ -916,11 +1073,31 @@ fn approve(
             ));
         }
     }
-    ipc::call(
+    if limits.is_some() && given & caps::DERIVE == 0 {
+        return Err("limits are for a worker, which may derive".into());
+    }
+    let mut r = ipc::call(
         paths,
         json!({"op": "approve", "request": p["request"], "code": code, "label": label,
                "capabilities": given}),
-    )
+    )?;
+    if let Some(change) = limits {
+        // The device is in the vault now, whatever becomes of this.
+        let sent = ipc::call(
+            paths,
+            json!({"op": "worker-order", "device": p["device"], "change": change}),
+        );
+        match sent {
+            Ok(o) => r["order"] = o["order"].clone(),
+            Err(e) => {
+                return Err(format!(
+                    "the worker is approved, but its limits did not reach it: {e}. \
+                     Give them again with `drive worker`"
+                ))
+            }
+        }
+    }
+    Ok(r)
 }
 
 /// Bytes per second from text such as 500K, 2M or 1.5M; none is no limit.
@@ -1052,8 +1229,20 @@ fn switched(paths: &Paths, to: Value) -> Result<Value, String> {
 
 fn run(cli: Cli) -> Result<ExitCode, String> {
     // It has no folders of a device, on purpose.
-    if let Command::ReadRoot = cli.command {
-        return drive_daemon::access::read_root().map(|()| ExitCode::SUCCESS);
+    match cli.command {
+        Command::ReadRoot => return drive_daemon::access::read_root().map(|()| ExitCode::SUCCESS),
+        Command::ReadSample => {
+            return drive_daemon::drill::read_sample().map(|()| ExitCode::SUCCESS)
+        }
+        _ => {}
+    }
+    if let Command::Extract { how } = &cli.command {
+        use std::io::Write;
+        let made = drive_daemon::extract::inside(how, Path::new("/work/in"))?;
+        return std::io::stdout()
+            .write_all(&made)
+            .map(|()| ExitCode::SUCCESS)
+            .map_err(|e| e.to_string());
     }
     let paths = Paths::from_env()?;
     let shared = match &cli.shared {
@@ -1086,7 +1275,10 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             let s = d.clone();
             std::thread::spawn(move || s.run_scheduler());
             let k = d.clone();
-            std::thread::spawn(move || k.follow_keyring());
+            std::thread::spawn(move || {
+                k.follow_screen();
+                k.follow_keyring()
+            });
             ipc::serve(d)?;
             Ok(ExitCode::SUCCESS)
         }
@@ -1102,13 +1294,23 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             kit_out,
             kit_passphrase_file,
             keyring,
+            profile,
+            accept_dependence,
         } => {
             let typed = passphrase_file.is_none();
             let unlock = passphrase(passphrase_file, "new unlock passphrase", true)?;
             let kit = kit_passphrase(kit_passphrase_file, typed)?;
+            let token_file = absolute_file(token_file)?;
+            let (profile, agree) = match profile {
+                None if typed => {
+                    let req = json!({"op": "profile", "service": service, "tokenFile": token_file});
+                    ask_profile(&ipc::call(&paths, req)?)?
+                }
+                p => (p, accept_dependence),
+            };
             tell(
                 json!({"op": "create-vault", "service": service, "name": name,
-                   "tokenFile": absolute_file(token_file)?,
+                   "tokenFile": token_file, "profile": profile, "agree": agree,
                    "label": label, "passphrase": unlock, "kitPassphrase": kit,
                    "keyring": keyring, "kitOut": absolute(&kit_out)?}),
             )
@@ -1135,7 +1337,14 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 _ => Err("several vaults start like that; give more of it".into()),
             }
         }
-        Command::ReadRoot => unreachable!("answered before"),
+        Command::ReadRoot | Command::ReadSample | Command::Extract { .. } => {
+            unreachable!("answered before")
+        }
+        Command::Drill {
+            kit,
+            read_path,
+            kit_passphrase_file,
+        } => drill(&paths, kit, read_path, kit_passphrase_file, cli.json),
         Command::TestKit {
             kit,
             kit_passphrase_file,
@@ -1238,6 +1447,28 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             tell(request)
         }
         Command::Keyring { state } => tell(json!({"op": "keyring", "on": state == "on"})),
+        Command::ScreenLock { state } => tell(json!({"op": "screen-lock", "on": state == "on"})),
+        Command::Profile { profile: None, .. } => tell(json!({"op": "profile"})),
+        Command::Profile {
+            profile: Some(p),
+            accept_dependence,
+        } => {
+            let mut req = json!({"op": "set-profile", "profile": p, "agree": accept_dependence});
+            let r = match ipc::ask(&paths, req.clone()) {
+                Err(r) if r.code.as_deref() == Some("agree") && is_person() => {
+                    if !agrees(&format!(
+                        "{}\nDo you agree?",
+                        drive_remote::profile::DEPENDS
+                    ))? {
+                        return Err("nothing was changed".into());
+                    }
+                    req["agree"] = json!(true);
+                    ipc::call(&paths, req)?
+                }
+                r => r.map_err(|r| r.text)?,
+            };
+            out("profile", r)
+        }
         Command::Lock => tell(json!({"op": "lock"})),
         Command::Upload {
             items,
@@ -1335,10 +1566,23 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             code,
             label,
             capabilities,
+            limits,
         } => out(
             "approve",
-            approve(&paths, &request, &code, &label, capabilities)?,
+            approve(
+                &paths,
+                &request,
+                &code,
+                &label,
+                capabilities,
+                limits.change(),
+            )?,
         ),
+        Command::Worker {
+            device,
+            order,
+            limits,
+        } => out("worker", worker(&paths, &device, order, &limits)?),
         Command::Reject { request } => {
             // Any beginning, as for an approval; a whole one works while locked.
             let whole = request.len() == 32;
@@ -1403,19 +1647,31 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
         Command::Play {
             path,
             original,
+            low,
             stop,
         } => {
             if stop {
                 tell(json!({"op": "stop-playing"}))
             } else {
                 let path = path.ok_or("give the file to play, or --stop")?;
-                tell(json!({"op": "play", "path": path, "original": original}))
+                tell(json!({"op": "play", "path": path, "original": original, "low": low}))
             }
+        }
+        Command::Index { rebuild, wait } => {
+            let mut r = ipc::call(&paths, json!({"op": "index", "rebuild": rebuild}))?;
+            while wait && (r["index"]["rebuilding"] == true || r["index"]["reading"] == true) {
+                std::thread::sleep(std::time::Duration::from_millis(500));
+                r = ipc::call(&paths, json!({"op": "index"}))?;
+            }
+            out("index", r)
         }
         Command::Search { terms, trash } => {
             tell(json!({"op": "search", "query": terms.join(" "), "trash": trash}))
         }
-        Command::Ls { path } => tell(json!({"op": "ls", "path": path})),
+        Command::Ls { path, uploading } => {
+            let op = if uploading { "uploading" } else { "ls" };
+            tell(json!({"op": op, "path": path}))
+        }
         Command::Mkdir { path } => tell(json!({"op": "tree", "change": "mkdir", "path": path})),
         Command::Placement {
             path,
@@ -1562,6 +1818,23 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 Ok(ExitCode::from(if failed { 3 } else { 0 }))
             }
         },
+        Command::Watch => {
+            use std::io::Write;
+            let mut seen = drive_daemon::text::Watched::default();
+            for event in drive_daemon::events::Events::open(&paths)? {
+                let event = event?;
+                let text = match cli.json {
+                    true => format!("{event}\n"),
+                    false => seen.words(&event),
+                };
+                // The reader of a pipe may have gone.
+                let mut to = std::io::stdout().lock();
+                if to.write_all(text.as_bytes()).and(to.flush()).is_err() {
+                    break;
+                }
+            }
+            Ok(ExitCode::SUCCESS)
+        }
         Command::Jobs { clear: true } => tell(json!({"op": "forget-jobs"})),
         Command::Jobs { clear: false } => tell(json!({"op": "jobs"})),
         Command::Restart { job } => tell(json!({"op": "restart", "job": job})),
@@ -1759,6 +2032,72 @@ fn wait_restore(paths: &Paths, json_out: bool) -> Result<ExitCode, String> {
         print("restore-status", &r, json_out);
         return Ok(ExitCode::from(code));
     }
+}
+
+/// Asks how a new vault is deployed. The first choice that fits the storage
+/// is the one that Enter takes. Without consent no vault is made.
+fn ask_profile(offer: &Value) -> Result<(Option<String>, bool), String> {
+    let all = offer["choices"].as_array().cloned().unwrap_or_default();
+    let fits: Vec<&Value> = all.iter().filter(|c| c["fits"] == true).collect();
+    let word = |c: &Value, k: &str| c[k].as_str().unwrap_or("").to_string();
+    let Some(first) = fits.iter().position(|c| c["id"] == offer["suggested"]) else {
+        return Ok((None, false));
+    };
+    eprintln!("Where the files are kept:");
+    for (i, c) in fits.iter().enumerate() {
+        eprintln!(
+            "  {}. {}. {}",
+            i + 1,
+            word(c, "title"),
+            word(c, "guarantee")
+        );
+    }
+    let mut chosen = first;
+    if fits.len() > 1 {
+        eprint!("Choose a number [{}]: ", first + 1);
+        let typed = line()?;
+        if !typed.trim().is_empty() {
+            let n = typed.trim().parse::<usize>().ok();
+            chosen = n
+                .filter(|n| (1..=fits.len()).contains(n))
+                .ok_or("that is none of the choices")?
+                - 1;
+        }
+    }
+    let depends = offer["depends"].as_str().unwrap_or("");
+    if !agrees(&format!("{depends}\nDo you agree?"))? {
+        return Err("no vault was made".into());
+    }
+    Ok((Some(word(fits[chosen], "id")), true))
+}
+
+/// Runs a drill to its end, or shows the last one.
+fn drill(
+    paths: &Paths,
+    kit: Option<PathBuf>,
+    read_path: Option<String>,
+    passphrase: Option<PathBuf>,
+    json_out: bool,
+) -> Result<ExitCode, String> {
+    let run = kit.is_some();
+    let before = drive_client::system_clock();
+    if let Some(kit) = kit {
+        let req = json!({"op": "drill", "kit": absolute(&kit)?, "name": read_path});
+        with_kit(paths, req, passphrase)?;
+    }
+    let r = loop {
+        let r = ipc::call(paths, json!({"op": "drill-status"}))?;
+        if !run || r["running"] != true {
+            break r;
+        }
+        std::thread::sleep(Duration::from_millis(300));
+    };
+    if run && r["last"]["at"].as_u64().is_none_or(|at| at < before) {
+        return Err("the recovery drill was stopped before its end; nothing was proved".into());
+    }
+    print("drill", &r, json_out);
+    let failed = r["last"]["passed"] == false;
+    Ok(ExitCode::from(if failed { 3 } else { 0 }))
 }
 
 fn restore_command(

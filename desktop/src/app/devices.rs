@@ -178,6 +178,9 @@ impl Drive {
                     cx.notify();
                 })), self.online, AWAY)))
                 .into_any_element());
+            if !me && self.owner() && worker::is_worker(d) {
+                body.push(self.worker_lines(t, i, d, cx));
+            }
         }
         body.push(div().text_color(t.text_2).child(if self.owner() { "To add a device, open the drive on it and choose to join an existing vault." } else { "An owner device adds and removes devices." }).into_any_element());
         self.page(t, "Devices", vec![], body, cx)
@@ -191,7 +194,7 @@ const OUTDATED: &str = "The app on that device needs an update before it can joi
 const NEWER: &str = "This app is older than the one on that device. Update this app, and then approve the request here.";
 
 /// What the owner called a device, or the start of its identifier.
-fn name_of(d: &Value) -> String {
+pub(super) fn name_of(d: &Value) -> String {
     d["label"].as_str().map_or_else(|| text(d, "device").get(..8).unwrap_or("").to_string(), str::to_string)
 }
 

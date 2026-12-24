@@ -152,6 +152,10 @@ export async function create(name: string): Promise<string> {
       while (pending && (await c.call("saving")).pending) await new Promise((r) => setTimeout(r, 1500));
       // It works without the name, which its People page can give later.
       await c.call("nameVault", { name }).then(async () => {
+        // It lies in the same storage, so what the owner agreed to for the own
+        // vault holds for it. Without this the storage page asks.
+        const own = await core.call("profile").catch(() => null);
+        if (own?.profile && own.agreed) await c.call("setProfile", { profile: own.profile, agree: true }).catch(() => {});
         const mark = await c.callWith("sealHead");
         await device.updateOf(id, { mark: mark.data, head: mark.ok.head });
       }).catch(() => {});
