@@ -90,7 +90,7 @@ run() {
   # Its first start listens on the socket alone, before it is ready.
   until docker exec "$1" pg_isready -q -h 127.0.0.1 -U drive -d drive; do
     i=$((i + 1))
-    [ $i -lt 240 ] || { docker logs --tail 20 "$1" >&2; return 1; }
+    [ "$(docker inspect -f '{{.State.Running}}' "$1")" = true ] && [ $i -lt 1200 ] || { docker logs --tail 20 "$1" >&2; return 1; }
     sleep 0.5
   done
 }
