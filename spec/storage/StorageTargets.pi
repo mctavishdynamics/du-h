@@ -2,6 +2,7 @@ from ../operations/Observability import Observability
 from ../protocol/StorageAdapter import StorageAdapter
 from ../qualification/ProviderContractTests import ProviderContractTests
 from ./HetznerLimits import HetznerLimits
+from ./Placement import Placement
 
 export anchor StorageTargets:
     description:
@@ -46,7 +47,10 @@ export anchor StorageTargets:
             and copies of an owner device names the target. Clients keep their
             queues.
         - The first target takes every new version, and every other one holds a
-            copy.
+            copy, unless the operator spreads the objects, as @{Placement}
+            describes.
+        - The service counts the bytes and objects that each target holds, and
+            the page Storage and copies shows them.
         - Below a reserve of free space the service refuses new uploads with a
             clear reason, and still takes the changes that need no new objects,
             so that the owner can purge and the database on the same disk goes

@@ -169,6 +169,12 @@ async fn export_one(state: &AppState, vault: Id, number: i64) -> Result<(), Stri
                 target.target_id()
             ));
         }
+        if target.target_id() == state.primary().target_id() {
+            // The replicator lists the copies elsewhere, after their objects.
+            let length = bytes.len() as u64;
+            crate::replicate::record(state, target.target_id(), vault, &key, length, &digest)
+                .await?;
+        }
     }
     Ok(())
 }
@@ -197,6 +203,16 @@ async fn advance_visible(state: &AppState) -> Result<(), String> {
             // Their upload sessions are over: they reserve nothing and the
             // staging cleanup never looks at them again.
             let digests = digest_list(&opened.revision.manifest_digests);
+            sqlx::query(
+                "UPDATE manifests SET number = $3 WHERE vault_id = $1 AND digest = ANY($2) \
+                 AND NOT visible",
+            )
+            .bind(&vault)
+            .bind(&digests)
+            .bind(number)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| e.to_string())?;
             for sql in [
                 "UPDATE manifests SET visible = true WHERE vault_id = $1 AND digest = ANY($2)",
                 "UPDATE upload_sessions SET state = 'committed' WHERE state <> 'committed' \

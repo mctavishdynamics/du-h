@@ -75,6 +75,26 @@ One disk is one copy. Add an S3 target with `replica = true` in `service.toml`, 
 give the desktop a read path of its own (`drive access add`). Only the desktop's own
 check makes a file count as independently recoverable.
 
+By default every target holds everything: any one of them restores the vault with the kit.
+When one disk or bucket is too small for that, the objects can be spread:
+
+```toml
+[placement]
+spread = true
+copies = 2      # how many targets keep each object
+```
+
+New versions then go to the first target until it reaches its warning
+(`disk_alert_percent` of the disk or of `capacity_bytes`), and after that to the next
+one with room; a version that fits nowhere whole is split. **No target alone restores a
+vault any more**: the owner needs the kit and every target that holds a part, so tell them.
+The service does not start without a target that has the only copy of something, so do
+not take one out of the configuration to save space. When a target is lost for good, run
+`drive-service accept-lost-target <id>` with the service stopped; it then makes new copies
+of what the others have. Remove `[placement]` to go back; the service copies everything to
+every target again, and says which are not complete yet. An older version of the service
+does not start any more once objects were spread.
+
 The service deletes from an S3 target only what a signed deletion plan names after its
 grace, what an upload left behind, a dropped preview, and a damaged or purged copy that
 its own check finds. Where the provider offers restricted identities, make a second one

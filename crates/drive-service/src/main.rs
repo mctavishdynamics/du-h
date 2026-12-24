@@ -25,6 +25,9 @@ enum Command {
     /// Make the first target of the configuration the main one without a
     /// check, because the former one is lost. What only that one had is lost.
     AcceptNewPrimary { id: String },
+    /// Go on without a target that is lost for good and that is not in the
+    /// configuration any more. What only that one had is lost.
+    AcceptLostTarget { id: String },
     /// Take in a vault that the storage holds and the database does not know,
     /// as after the loss of the database and all its backups. Stop the
     /// service first.
@@ -118,6 +121,11 @@ async fn main() -> ExitCode {
             drive_service::accept_new_primary(&config, &id)
                 .await
                 .map(|()| format!("{id} is the main storage; start the service")),
+        ),
+        Some(Command::AcceptLostTarget { id }) => Some(
+            drive_service::accept_lost_target(&config, &id)
+                .await
+                .map(|n| format!("forgot {n} copies at {id}; start the service")),
         ),
         Some(Command::AdoptVault { vault, account }) => Some(
             drive_service::adopt_vault(&config, &vault, &account)

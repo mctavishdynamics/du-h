@@ -16,6 +16,9 @@ pub struct Config {
     /// The storage targets. The first is the primary; every target that is
     /// not a replica is a recovery root of publication.
     pub targets: Vec<Target>,
+    /// How many storages keep each object, and whether that is all of them.
+    #[serde(default)]
+    pub placement: Placement,
     #[serde(default)]
     pub limits: Limits,
     /// The browser client that the service delivers, when it does.
@@ -24,6 +27,20 @@ pub struct Config {
     /// Where the service tells the owner that something needs attention.
     #[serde(default)]
     pub alerts: Option<Alerts>,
+}
+
+/// Where the objects of a version go. Signed records go to every target.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Placement {
+    /// False: every target holds everything, and each alone restores the
+    /// vault. True: each object is at `copies` targets, and a restore needs
+    /// all the targets that hold a part.
+    #[serde(default)]
+    pub spread: bool,
+    /// How many targets keep each object.
+    #[serde(default)]
+    pub copies: Option<usize>,
 }
 
 /// Messages to the owner, as a POST with the text as its body and a
@@ -273,12 +290,31 @@ impl Config {
                 }
             }
         }
+        config.check_placement()?;
         let mut ids: Vec<&str> = config.targets.iter().map(Target::id).collect();
         ids.sort();
         if ids.windows(2).any(|w| w[0] == w[1]) {
             return Err("two storage targets share one identifier".into());
         }
         Ok(config)
+    }
+
+    fn check_placement(&self) -> Result<(), String> {
+        let p = &self.placement;
+        let targets = self.targets.len();
+        if p.copies.is_some_and(|c| c == 0 || c > targets) {
+            return Err(format!(
+                "[placement] copies must be from 1 to the number of targets, {targets}"
+            ));
+        }
+        if p.spread && (p.copies.is_none() || targets < 2) {
+            return Err(
+                "[placement] spread needs two targets or more, and copies: at how many of them each \
+                 object is kept"
+                    .into(),
+            );
+        }
+        Ok(())
     }
 }
 

@@ -1101,6 +1101,11 @@ async fn delete_given_up(state: &AppState) -> Res<usize> {
             gone.push(key.clone());
         }
     }
+    sqlx::query("DELETE FROM replicas WHERE key = ANY($1)")
+        .bind(&gone)
+        .execute(&state.db)
+        .await
+        .map_err(e)?;
     sqlx::query("UPDATE staging_removed SET removed = true WHERE NOT removed AND key = ANY($1)")
         .bind(&gone)
         .execute(&state.db)

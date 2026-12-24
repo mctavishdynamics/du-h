@@ -218,6 +218,8 @@ pub struct Drive {
     pairings: Vec<Value>,
     coverage: Value,
     access: Vec<Value>,
+    /// The last check of all read paths as one archive.
+    together: Value,
     plans: Value,
     /// Until the open surface was read: that it is being read, or why it
     /// could not be. It never says that something is empty before that.
@@ -493,6 +495,7 @@ impl Drive {
             pairings: Vec::new(),
             coverage: Value::Null,
             access: Vec::new(),
+            together: Value::Null,
             plans: Value::Null,
             unread: None,
             view: View::Files,

@@ -1109,6 +1109,27 @@ fn the_space_and_the_backup_show(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn spread_storage_is_not_called_a_whole_vault(cx: &mut TestAppContext) {
+    let fake = Fake::start(|r| match text(r, "op") {
+        "coverage" => Ok(json!({"targets": [
+            {"targetId": "a", "role": "primary", "kind": "s3", "lag": 2, "covered": 1, "partial": true},
+            {"targetId": "b", "role": "replica", "kind": "s3", "lag": 1, "covered": 2, "partial": true}],
+            "placement": {"spread": true, "copies": 1, "shortObjects": 0, "shortBytes": 0}})),
+        "access-list" => Ok(json!({"paths": [{"name": "a", "source": "/a", "lastCheck": {"at": 1, "passed": true, "covered": 1, "missing": 3, "sampled": 0}}],
+            "together": {"at": 1, "passed": true, "covered": 2, "missing": 1, "problem": null}})),
+        _ => vault(r),
+    });
+    let (drive, cx) = fake.open(cx);
+    opened(&drive, cx);
+    press("nav-storage", cx);
+    until("the read paths", &drive, cx, |d| !d.together.is_null() && !d.coverage.is_null());
+    let says = drive.read_with(cx, |d, _| storage::copies(d.coverage["targets"].as_array().unwrap(), &d.coverage["placement"]));
+    assert_eq!(says.1, "There is only one copy of each object");
+    assert!(says.2.contains("every place that holds a part"));
+    assert!(spot("together", cx).label.starts_with("All read paths together do not have everything"));
+}
+
+#[gpui::test]
 fn an_owner_sends_the_keys_again(cx: &mut TestAppContext) {
     let fake = Fake::start(|r| match text(r, "op") {
         "devices" => Ok(json!({"devices": [

@@ -1,0 +1,25 @@
+/** What the page Storage and copies says of the places that hold the vault. */
+import { plural, size } from "./format.ts";
+import type { Mark } from "./parts";
+import type { Placement, Target } from "./store";
+
+/** What one place holds. */
+export function holding(t: Target): string {
+  return t.partial ? "Holds a part of the files; the others are elsewhere" : t.lag ? `${plural(t.lag, "revision")} behind, ${size(t.pendingBytes)} to copy` : `Holds everything up to revision ${t.covered}`;
+}
+
+/** What the owner has to know first about the copies. A problem comes
+ *  before a count, and a count is what the service says. */
+export function standing(all: Target[], placement?: Placement): { mark: Mark; title: string; text: string } {
+  const full = all.filter((t) => !t.lag && !t.failingSince && !t.check?.lost && !t.missing);
+  const lost = all.find((t) => t.check?.lost || t.missing);
+  const away = all.find((t) => t.failingSince || t.lastError);
+  const behind = all.find((t) => t.lag);
+  if (lost) return { mark: "failed", title: `${lost.targetId} misses data that no copy has`, text: "Keep every device that still has the files. The details are below." };
+  if (away) return { mark: "failed", title: `${away.targetId} cannot be reached`, text: full.length ? `${plural(full.length, "other place")} ${full.length === 1 ? "holds" : "hold"} everything. Copying goes on by itself when it answers.` : "Copying goes on by itself when it answers." };
+  if (placement?.shortObjects && (placement.spread || all.some((t) => t.partial))) return { mark: "pending", title: `${plural(placement.shortObjects, "object")} still ${placement.shortObjects === 1 ? "lacks" : "lack"} a copy`, text: `Each should be at ${plural(placement.copies, "place")}. ${size(placement.shortBytes)} are still to be copied.` };
+  if (placement?.spread) return { mark: placement.copies < 2 ? "pending" : "filled", title: placement.copies < 2 ? "There is only one copy of each object" : `Each object is at ${placement.copies} of ${all.length} places`, text: "To get everything back without the service you need every place that holds a part." };
+  if (all.length === 1) return { mark: "pending", title: "There is only one copy", text: "If this storage is lost, the files are lost with it. Add a second storage target in the configuration of the service." };
+  if (behind) return { mark: "pending", title: `${behind.targetId} is catching up`, text: `${plural(behind.lag, "revision")} and ${size(behind.pendingBytes)} are still to be copied.` };
+  return { mark: "filled", title: `${all.length} places hold the whole vault`, text: "This is what the service says. A desktop app can check each copy through its own access." };
+}

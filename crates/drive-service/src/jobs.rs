@@ -458,7 +458,18 @@ async fn store_sidecar(
     .execute(&state.db)
     .await?
     .rows_affected();
-    if kept == 0 {
+    if kept == 1 {
+        crate::replicate::record(
+            state,
+            target.target_id(),
+            vault,
+            &key,
+            record.len() as u64,
+            &digest,
+        )
+        .await
+        .map_err(Problem::internal)?;
+    } else {
         // The same request at the same time was faster.
         if let Err(e) = target.delete_exact_replica(&key, None).await {
             tracing::warn!("a second copy of a preview stays at {key}: {e}");

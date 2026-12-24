@@ -17,6 +17,7 @@ pub mod fault;
 pub mod gc;
 pub mod health;
 pub mod jobs;
+pub mod placement;
 pub mod problem;
 pub mod records;
 pub mod replicate;
@@ -147,6 +148,10 @@ pub struct AppState {
     rounds: Mutex<HashMap<&'static str, std::time::Instant>>,
     /// For each target, how much it may hold, where the operator said so.
     pub capacity: Vec<Option<u64>>,
+    /// Whether every target holds everything, or each object is at some.
+    pub placement: config::Placement,
+    /// The objects were spread before and are being brought together.
+    mixed: std::sync::atomic::AtomicBool,
     /// For each target, whether it is an asynchronous replica.
     pub replica: Vec<bool>,
     /// The recovery roots of publication: every target that is not a
@@ -179,6 +184,36 @@ pub type SharedState = Arc<AppState>;
 impl AppState {
     pub fn primary(&self) -> &Arc<dyn StorageAdapter> {
         &self.targets[0]
+    }
+
+    /// The objects were spread and are not everywhere again yet.
+    pub fn mixed(&self) -> bool {
+        self.mixed.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Some target can lack an object without a fault.
+    pub fn places(&self) -> bool {
+        self.placement.spread || self.mixed()
+    }
+
+    /// Whether the target takes new objects.
+    pub fn takes(&self, _at: usize) -> bool {
+        true
+    }
+
+    /// Whether a copy at the target counts as one that stays.
+    pub fn counts(&self, _at: usize) -> bool {
+        true
+    }
+
+    /// Whether a target is being emptied.
+    pub fn drains(&self) -> bool {
+        false
+    }
+
+    /// At how many targets each object should be.
+    pub fn copies(&self) -> usize {
+        self.placement.copies.unwrap_or(self.targets.len())
     }
 
     /// Notes that a background loop is alive: at each round, and within a
@@ -253,6 +288,8 @@ async fn open(config: &Config) -> Result<SharedState, String> {
         answers: Mutex::default(),
         rounds: Mutex::default(),
         capacity: config.targets.iter().map(|t| t.capacity()).collect(),
+        placement: config.placement.clone(),
+        mixed: false.into(),
         replica,
         roots,
         replicate_notify: Notify::new(),
@@ -342,6 +379,12 @@ pub async fn accept_new_primary(config: &Config, id: &str) -> Result<(), String>
     remember_primary(&state).await
 }
 
+/// Forgets what a target had that is lost and not in the configuration.
+pub async fn accept_lost_target(config: &Config, id: &str) -> Result<u64, String> {
+    let state = open(config).await?;
+    placement::accept_lost(&state, id).await
+}
+
 /// Takes a vault that only storage holds into the database, for the account
 /// with this subject at the identity provider of the configuration.
 pub async fn adopt_vault(config: &Config, vault: &str, subject: &str) -> Result<u64, String> {
@@ -351,6 +394,7 @@ pub async fn adopt_vault(config: &Config, vault: &str, subject: &str) -> Result<
         health::take_into_use(&state, at).await?;
     }
     check_primary(&state).await?;
+    placement::begin(&state).await?;
     let account = auth::account_key(&config.identity.issuer, subject);
     restored::adopt_vault(&state, vault, &account).await
 }
@@ -411,6 +455,7 @@ async fn reconcile(state: &SharedState) -> Result<(), String> {
             tracing::warn!("{e}");
         }
     }
+    placement::begin(state).await?;
     restored::reconcile(state).await?;
     export::reconcile(state).await?;
     replicate::reconcile(state).await

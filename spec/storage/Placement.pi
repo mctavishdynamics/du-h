@@ -1,4 +1,3 @@
-from ../conventions/Conventions import Phases
 from ../operations/Observability import Observability
 from ./StorageTargets import StorageTargets
 
@@ -6,16 +5,36 @@ export anchor Placement:
     description:
         How new versions are routed to @{StorageTargets} within one logical
         namespace, and how capacity limits move routing without reorganizing the
-        tree. In v1 the first target takes every new version and the others hold
-        copies.
-    phase: {Phases.deferred}
+        tree.
+    modes:
+        - Without a choice of the operator every target holds everything. The
+            first target takes every new version, the others hold copies, and
+            each alone restores a vault.
+        - The operator can choose to spread the objects, with the number of
+            targets that keep each object. No target alone then restores a
+            vault, and a restore takes every target that holds a part. The
+            signed records still go to every target.
+        - The service never spreads objects by itself, and it says on the page
+            Storage and copies which targets hold a part.
+        - After a return to the first way the service copies everything to every
+            target, and says until then what is missing where.
     rules:
         - A folder can name a target policy or inherit one. The client turns the
             policy into an opaque routing instruction for each upload; paths are
             never object keys.
         - At the capacity warning of @{Observability}, counting retained
             versions, trash and in-flight reservations, the service routes new
-            versions to another configured target.
+            versions to another configured target. This needs spread objects;
+            otherwise the warning is told and nothing else changes.
+        - An upload keeps the target that was chosen when it began.
+        - An object with fewer verified copies than it should have gets them
+            from any target that has good bytes, each read back before it
+            counts. An object that stays without them is told to the owner.
+        - The service refuses to start without a target that has the only copy
+            of an object, until the operator says that this target is lost for
+            good.
+        - A signed plan that deletes an object deletes every copy, at the
+            targets that the plan names and at the others.
         - A version is placed whole on one target when the target has room for
             it; otherwise placement assigns its objects to targets explicitly
             and records each in the replica inventory.

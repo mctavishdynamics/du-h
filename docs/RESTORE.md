@@ -88,6 +88,12 @@ linux-x86_64/drive-recover list --key-file vault.kit \
 When you have two copies of the storage, give `--source` twice. What is damaged in one
 comes from the other.
 
+**The files can be spread.** When the page **Storage and copies** said that a place *holds a
+part of the files*, no place alone has everything. Give every one of them, each with its own
+`--source`. If you forget one, the reader says `missing objects` and names what it lacks;
+nothing is broken, so add the missing place and run it again. Buckets with other addresses or
+keys can be copied to folders first, for example with `rclone copy`; give those folders.
+
 ## 4. Restore
 
 Choose a disk with enough space. The reader compares the space before it starts and

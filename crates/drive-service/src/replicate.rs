@@ -144,7 +144,8 @@ pub(crate) async fn recorded(
     Ok(n > 0)
 }
 
-async fn record(
+/// Lists a copy that was read back.
+pub(crate) async fn record(
     state: &AppState,
     target: &str,
     vault: Id,
@@ -152,6 +153,20 @@ async fn record(
     length: u64,
     digest: &Digest,
 ) -> std::result::Result<(), String> {
+    let mut db = state.db.acquire().await.map_err(|e| e.to_string())?;
+    record_in(&mut db, target, vault, key, length, digest)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+pub(crate) async fn record_in(
+    db: &mut sqlx::PgConnection,
+    target: &str,
+    vault: Id,
+    key: &str,
+    length: u64,
+    digest: &Digest,
+) -> std::result::Result<(), sqlx::Error> {
     sqlx::query(
         "INSERT INTO replicas (target_id, key, vault_id, length, digest) VALUES ($1, $2, $3, $4, $5) \
          ON CONFLICT (target_id, key) DO UPDATE SET verified_at = now()",
@@ -161,9 +176,8 @@ async fn record(
     .bind(vault.0.as_slice())
     .bind(length as i64)
     .bind(digest.0.as_slice())
-    .execute(&state.db)
-    .await
-    .map_err(|e| e.to_string())?;
+    .execute(db)
+    .await?;
     Ok(())
 }
 
@@ -227,7 +241,7 @@ async fn from_database(
 }
 
 /// Copies one item to `target` and checks the copy.
-async fn copy_item(
+pub(crate) async fn copy_item(
     state: &AppState,
     target: &dyn StorageAdapter,
     vault: Id,
@@ -295,7 +309,8 @@ async fn copy_ahead(
              WHERE m.vault_id = $1 AND m.visible \
            UNION ALL SELECT record_key, NULL, digest, 1, NULL FROM manifests \
              WHERE vault_id = $1 AND visible) i \
-         WHERE NOT EXISTS (SELECT 1 FROM replicas r WHERE r.target_id = $2 AND r.key = i.key) \
+         WHERE (i.part = 1 OR NOT $4) \
+           AND NOT EXISTS (SELECT 1 FROM replicas r WHERE r.target_id = $2 AND r.key = i.key) \
            AND NOT EXISTS (SELECT 1 FROM deletion_log d WHERE d.key = i.key \
              AND d.result IN ('deleted', 'absent')) \
          ORDER BY i.part, i.at",
@@ -303,6 +318,7 @@ async fn copy_ahead(
     .bind(vault.0.as_slice())
     .bind(tid)
     .bind(format!("{}{}/", layout::OBJECTS_PREFIX, vault.hex()))
+    .bind(state.places())
     .fetch_all(&state.db)
     .await
     .map_err(|e| e.to_string())?;
@@ -400,7 +416,12 @@ async fn advance(
             if visible == 0 {
                 return Ok(());
             }
-            for item in items_of(state, vault, next).await? {
+            let mut items = items_of(state, vault, next).await?;
+            if state.places() {
+                // The filler copies the objects to where they belong.
+                items.retain(|i| !i.key.starts_with(layout::OBJECTS_PREFIX));
+            }
+            for item in items {
                 match copy_item(state, target.as_ref(), vault, &item).await {
                     Ok(()) => {}
                     Err(Failed::Other(why)) => return Err(why),
@@ -641,10 +662,14 @@ pub async fn worker(state: SharedState) {
     if let Err(e) = reconcile(&state).await {
         tracing::warn!("replication: {e}");
     }
+    let mut pace = crate::placement::Pace::default();
     loop {
         state.begin_round("replicate");
         if let Err(e) = run_once(&state).await {
             tracing::debug!("replication: {e}");
+        }
+        if let Err(e) = crate::placement::fill(&state, &mut pace).await {
+            tracing::warn!("copies: {e}");
         }
         tokio::select! {
             _ = state.replicate_notify.notified() => {}
@@ -663,6 +688,30 @@ fn role(state: &AppState, i: usize) -> &'static str {
     } else {
         "root"
     }
+}
+
+/// How many objects of visible versions a target does not have, with their
+/// bytes, and the first revision that needs one of them.
+async fn lacking(
+    state: &AppState,
+    vault: Id,
+    target: &str,
+    prefix: &str,
+) -> Result<(i64, i64, i64)> {
+    Ok(sqlx::query_as(
+        "SELECT count(*), coalesce(sum(c.length), 0)::bigint, \
+           coalesce(min(coalesce(m.number, 1)), 0) FROM receipts c \
+         JOIN manifests m ON m.session_id = c.session_id \
+         WHERE m.vault_id = $1 AND m.visible AND NOT EXISTS (SELECT 1 FROM replicas x \
+           WHERE x.target_id = $2 AND x.key = $3 || encode(c.object_id, 'hex')) \
+         AND NOT EXISTS (SELECT 1 FROM deletion_log d WHERE d.key = $3 || encode(c.object_id, 'hex') \
+           AND d.result IN ('deleted', 'absent'))",
+    )
+    .bind(vault.0.as_slice())
+    .bind(target)
+    .bind(prefix)
+    .fetch_one(&state.db)
+    .await?)
 }
 
 pub async fn coverage_of(state: &AppState, vault: Id) -> Result<wire::Coverage> {
@@ -687,28 +736,28 @@ pub async fn coverage_of(state: &AppState, vault: Id) -> Result<wire::Coverage> 
         .bind(tid)
         .fetch_optional(&state.db)
         .await?;
+        // Objects of visible versions that this target does not have.
+        let (lacks, lacked, first) = if i == 0 && !state.places() {
+            (0, 0, 0)
+        } else {
+            lacking(state, vault, tid, &prefix).await?
+        };
         let covered = if i == 0 {
             head
         } else {
             row.as_ref().map(|r| r.get::<i64, _>(0)).unwrap_or(0)
         };
-        let (pending_objects, pending_bytes): (i64, i64) = if i == 0 {
+        // Its records can go further than its objects.
+        let covered = if state.places() && lacks > 0 {
+            covered.min((first - 1).max(0))
+        } else {
+            covered
+        };
+        // Where objects are spread, a target owes none that it lacks.
+        let (pending_objects, pending_bytes) = if state.placement.spread {
             (0, 0)
         } else {
-            let r = sqlx::query(
-                "SELECT count(*), coalesce(sum(c.length), 0)::bigint FROM receipts c \
-                 JOIN manifests m ON m.session_id = c.session_id \
-                 WHERE m.vault_id = $1 AND m.visible AND NOT EXISTS (SELECT 1 FROM replicas x \
-                   WHERE x.target_id = $2 AND x.key = $3 || encode(c.object_id, 'hex')) \
-                 AND NOT EXISTS (SELECT 1 FROM deletion_log d WHERE d.key = $3 || encode(c.object_id, 'hex') \
-                   AND d.result IN ('deleted', 'absent'))",
-            )
-            .bind(vault.0.as_slice())
-            .bind(tid)
-            .bind(&prefix)
-            .fetch_one(&state.db)
-            .await?;
-            (r.get(0), r.get(1))
+            (lacks, lacked)
         };
         let confirmed = row.as_ref().and_then(|r| {
             let number: Option<i64> = r.get(2);
@@ -726,8 +775,10 @@ pub async fn coverage_of(state: &AppState, vault: Id) -> Result<wire::Coverage> 
                coalesce(c.copied, 0), coalesce(c.repaired, 0), coalesce(c.lost, 0), coalesce(c.unreadable, 0), \
                h.total_bytes, h.free_bytes, \
                (SELECT count(*) FROM unexplained_objects u WHERE NOT EXISTS (SELECT 1 FROM deletion_log d \
-                 WHERE d.key = u.key AND d.result IN ('deleted', 'absent'))) \
+                 WHERE d.key = u.key AND d.result IN ('deleted', 'absent'))), \
+               coalesce(g.bytes, 0), coalesce(g.objects, 0) \
              FROM (SELECT 1) one LEFT JOIN target_health h ON h.target_id = $1 \
+             LEFT JOIN target_usage g ON g.target_id = $1 \
              LEFT JOIN target_checks c ON c.target_id = $1",
         )
         .bind(tid)
@@ -745,6 +796,11 @@ pub async fn coverage_of(state: &AppState, vault: Id) -> Result<wire::Coverage> 
             provisional: confirmed.as_ref().is_none_or(|c| c.number < covered as u64),
             confirmed,
             last_error: row.as_ref().and_then(|r| r.get(1)),
+            partial: state.places() && lacks > 0,
+            stored: Some(wire::Stored {
+                bytes: seen.get::<i64, _>(10).max(0) as u64,
+                objects: seen.get::<i64, _>(11).max(0) as u64,
+            }),
             extra_error: row.as_ref().and_then(|r| r.get(7)),
             missing: row.as_ref().map_or(0, |r| r.get::<i64, _>(8)) as u64,
             space: seen
@@ -766,10 +822,12 @@ pub async fn coverage_of(state: &AppState, vault: Id) -> Result<wire::Coverage> 
             }),
         });
     }
+    let placement = crate::placement::info(state, vault).await?;
     let mut db = state.db.acquire().await?;
     Ok(wire::Coverage {
         head: head as u64,
         targets,
+        placement: Some(placement),
         usage: Some(crate::transfer::usage_of(state, &mut db, vault).await?),
         database_backup: Some(crate::health::database_backup(&mut db).await?),
     })

@@ -98,6 +98,7 @@ fn storage(v: &Value) -> String {
         &[
             "STORAGE",
             "ROLE",
+            "STORED",
             "BEHIND",
             "CHECKED BY A DEVICE",
             "PROBLEM",
@@ -106,7 +107,9 @@ fn storage(v: &Value) -> String {
             vec![
                 cell(&t["targetId"]),
                 cell(&t["role"]),
+                t["stored"]["bytes"].as_u64().map_or("-".into(), size),
                 match t["lag"].as_u64() {
+                    _ if t["partial"] == true => "holds a part".into(),
                     Some(0) => "no".into(),
                     lag => format!("{} revisions", lag.unwrap_or(0)),
                 },
@@ -120,6 +123,20 @@ fn storage(v: &Value) -> String {
             ]
         },
     );
+    let p = &v["placement"];
+    if p["spread"] == true {
+        out += &format!(
+            "Each stored object is at {} of these places. A restore needs all that hold a part.\n",
+            p["copies"]
+        );
+    }
+    if let Some(n) = p["shortObjects"].as_u64().filter(|n| *n > 0) {
+        out += &format!(
+            "{n} stored objects ({}) have fewer than {} copies yet.\n",
+            size(p["shortBytes"].as_u64().unwrap_or(0)),
+            p["copies"]
+        );
+    }
     let b = &v["databaseBackup"];
     let tested = match b["testedAt"].as_u64() {
         Some(t) => format!("last restore test {}", time(t)),
@@ -611,6 +628,9 @@ pub fn answer(op: &str, v: &Value) -> String {
                 |p| {
                     let c = &p["lastCheck"];
                     let result = match (&c["passed"], c["problem"].as_str()) {
+                        (Value::Bool(true), _) if c["missing"].as_u64() > Some(0) => {
+                            "holds a part of the files".into()
+                        }
                         (Value::Bool(true), _) => "passed".into(),
                         (Value::Bool(false), Some(e)) => format!("failed: {}", clean(e)),
                         (Value::Bool(false), None) => "failed".into(),
@@ -618,7 +638,18 @@ pub fn answer(op: &str, v: &Value) -> String {
                     };
                     vec![cell(&p["name"]), when(&c["at"]), result, cell(&p["source"])]
                 },
-            )
+            ) + &match (&v["together"]["passed"], v["together"]["missing"].as_u64()) {
+                (Value::Bool(true), Some(0)) => format!(
+                    "All read paths together have everything up to revision {}.\n",
+                    v["together"]["covered"]
+                ),
+                (Value::Bool(_), _) => {
+                    "All read paths together do not have everything. Add a read path \
+                     for each storage.\n"
+                        .into()
+                }
+                _ => String::new(),
+            }
         }
         "versions" => list(
             &v["versions"],

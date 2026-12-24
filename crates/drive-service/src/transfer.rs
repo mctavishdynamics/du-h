@@ -102,7 +102,7 @@ pub async fn start_upload(
     let requested: u64 = req.bounds.iter().sum();
     let session = Id::random();
     let bounds: Vec<i64> = req.bounds.iter().map(|&b| b as i64).collect();
-    crate::health::has_room(&state, requested).await?;
+    let landing = crate::placement::land(&state, &req.bounds).await?;
     // The device may have been removed since the first look. No commit comes
     // in between now.
     let slot = state.vaults.slot(vault);
@@ -129,7 +129,7 @@ pub async fn start_upload(
         )
         .with(serde_json::to_value(usage).unwrap_or_default()));
     }
-    sqlx::query(
+    let new = sqlx::query(
         "INSERT INTO upload_sessions (session_id, vault_id, operation_id, device_id, bounds, \
          target_id, state) VALUES ($1, $2, $3, $4, $5, $6, 'open') \
          ON CONFLICT (vault_id, operation_id) DO NOTHING",
@@ -139,9 +139,12 @@ pub async fn start_upload(
     .bind(operation.0.as_slice())
     .bind(who.device.0.as_slice())
     .bind(&bounds)
-    .bind(state.primary().target_id())
+    .bind(state.targets[landing[0].2].target_id())
     .execute(&mut *tx)
     .await?;
+    if new.rows_affected() == 1 {
+        crate::placement::keep_landing(&state, &mut tx, &session.0, &landing).await?;
+    }
     tx.commit().await?;
     drop(slot);
     let (info, _) = session_by_operation(&state, vault, operation)
@@ -582,7 +585,8 @@ pub async fn put_segment(
     tx.commit().await?;
 
     fault::pause("before-object-write").await;
-    let target = state.primary();
+    let at = crate::placement::landing_of(&state, session, index, q.length).await?;
+    let target = &state.targets[at];
     let key = layout::object_key(&s.vault, &object);
     target
         .write_new(&key, body.clone())
@@ -632,6 +636,17 @@ pub async fn put_segment(
     .execute(&mut *tx)
     .await?
     .rows_affected();
+    if inserted == 1 {
+        crate::replicate::record_in(
+            &mut tx,
+            target.target_id(),
+            s.vault,
+            &key,
+            q.length,
+            &digest,
+        )
+        .await?;
+    }
     sqlx::query(
         "UPDATE segment_attempts SET state = CASE WHEN attempt_id = $3 AND $4 THEN 'won' \
          ELSE 'retired' END WHERE session_id = $1 AND segment_index = $2 AND state <> 'won'",
@@ -837,6 +852,15 @@ pub async fn put_manifest(
     .bind(m.access_epoch as i64)
     .execute(&mut *tx)
     .await?;
+    crate::replicate::record_in(
+        &mut tx,
+        target.target_id(),
+        s.vault,
+        &key,
+        bytes.len() as u64,
+        &digest,
+    )
+    .await?;
     tx.commit().await?;
     touch(&state, session).await?;
     let key: String =
@@ -948,13 +972,15 @@ pub async fn read_range(
     .await?;
     // Only objects of a visible version are readable. The database knows the
     // length, so the storage is asked once, for the bytes.
-    let length: i64 = sqlx::query_scalar(
-        "SELECT c.length FROM receipts c JOIN manifests m ON m.session_id = c.session_id \
+    let (length, holders): (i64, Vec<String>) = sqlx::query_as(
+        "SELECT c.length, ARRAY(SELECT target_id FROM replicas r WHERE r.key = $4) \
+         FROM receipts c JOIN manifests m ON m.session_id = c.session_id \
          WHERE c.object_id = $3 AND m.vault_id = $1 AND m.version_id = $2 AND m.visible LIMIT 1",
     )
     .bind(vault.0.as_slice())
     .bind(version.0.as_slice())
     .bind(object.0.as_slice())
+    .bind(layout::object_key(&vault, &object))
     .fetch_optional(&state.db)
     .await?
     .ok_or_else(Problem::not_found)?;
@@ -983,8 +1009,13 @@ pub async fn read_range(
     let bytes = if let Some(n) = q.replica {
         read_replica(&state, &vault, &key, length, start..end, n).await?
     } else {
-        let first = state
-            .primary()
+        // The first in the configuration that is known to have it.
+        let holder = state
+            .targets
+            .iter()
+            .find(|t| holders.iter().any(|h| h == t.target_id()));
+        let first = holder
+            .unwrap_or(state.primary())
             .range_read(&key, start..end, q.pin.as_deref())
             .await;
         match first {
@@ -1008,6 +1039,22 @@ pub async fn read_range(
     builder
         .body(body_within(bytes, share))
         .map_err(|e| Problem::internal(e.to_string()))
+}
+
+/// Whether a target that lacks an object shows that it is the one it should
+/// be: by other objects of the vault, or by its records where a target need
+/// not have any object.
+async fn shows(
+    state: &AppState,
+    target: &dyn crate::storage::StorageAdapter,
+    vault: &Id,
+) -> std::result::Result<bool, StorageError> {
+    if state.places() {
+        let there = target.stat(&layout::bootstrap_key(vault)).await?;
+        return Ok(there.is_some());
+    }
+    let folder = format!("{}{}/", layout::OBJECTS_PREFIX, vault.hex());
+    Ok(!target.list_for_recovery(&folder, None, 1).await?.is_empty())
 }
 
 /// Reads a range from the target `n` of those that hold the object, for a
@@ -1038,21 +1085,18 @@ async fn read_replica(
             Ok(Some(_)) => {}
             // A root that shows nothing of the vault is not mounted, and may
             // hold the good copy.
-            Ok(None) => {
-                let folder = format!("{}{}/", layout::OBJECTS_PREFIX, vault.hex());
-                match target.list_for_recovery(&folder, None, 1).await {
-                    Ok(l) if !l.is_empty() => {}
-                    Ok(_) => {
-                        away.get_or_insert(StorageError::Failed(format!(
-                            "{} shows no object of this vault",
-                            target.target_id()
-                        )));
-                    }
-                    Err(e) => {
-                        away.get_or_insert(e);
-                    }
+            Ok(None) => match shows(state, target.as_ref(), vault).await {
+                Ok(true) => {}
+                Ok(false) => {
+                    away.get_or_insert(StorageError::Failed(format!(
+                        "{} shows no object of this vault",
+                        target.target_id()
+                    )));
                 }
-            }
+                Err(e) => {
+                    away.get_or_insert(e);
+                }
+            },
             Err(e) => {
                 away.get_or_insert(e);
             }
@@ -1088,21 +1132,18 @@ async fn read_elsewhere(
                 let what = format!("{key} has {} bytes instead of {length}", stat.length);
                 away.get_or_insert(StorageError::Damaged(what));
             }
-            Ok(None) => {
-                let folder = format!("{}{}/", layout::OBJECTS_PREFIX, vault.hex());
-                match target.list_for_recovery(&folder, None, 1).await {
-                    Ok(l) if !l.is_empty() => {}
-                    Ok(_) => {
-                        away.get_or_insert(StorageError::Failed(format!(
-                            "{} shows no object of this vault",
-                            target.target_id()
-                        )));
-                    }
-                    Err(e) => {
-                        away.get_or_insert(e);
-                    }
+            Ok(None) => match shows(state, target.as_ref(), vault).await {
+                Ok(true) => {}
+                Ok(false) => {
+                    away.get_or_insert(StorageError::Failed(format!(
+                        "{} shows no object of this vault",
+                        target.target_id()
+                    )));
                 }
-            }
+                Err(e) => {
+                    away.get_or_insert(e);
+                }
+            },
             Err(e) => {
                 away.get_or_insert(e);
             }

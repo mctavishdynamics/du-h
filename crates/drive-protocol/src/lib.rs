@@ -485,6 +485,34 @@ pub struct TargetCoverage {
     /// The disk or the set capacity of the target, where one is known.
     #[serde(default)]
     pub space: Option<Space>,
+    /// The target lacks objects because they are kept elsewhere: alone it
+    /// does not restore the vault.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub partial: bool,
+    /// What the target holds, of all vaults of the service.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stored: Option<Stored>,
+}
+
+/// The copies of objects and records at a target.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Stored {
+    pub bytes: u64,
+    pub objects: u64,
+}
+
+/// Where the objects of the vault are kept.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlacementInfo {
+    /// False: every target holds everything. True: each object is at
+    /// `copies` targets, and a restore needs all of them together.
+    pub spread: bool,
+    pub copies: u64,
+    /// Objects with fewer good copies than that.
+    pub short_objects: u64,
+    pub short_bytes: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -518,6 +546,9 @@ pub struct Coverage {
     /// The latest visible revision.
     pub head: u64,
     pub targets: Vec<TargetCoverage>,
+    /// Absent in the answer of an older service.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub placement: Option<PlacementInfo>,
     /// Absent in the answer of an older service.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage: Option<Usage>,

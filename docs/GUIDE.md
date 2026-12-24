@@ -101,6 +101,12 @@ place holds everything, and what to do when it does not.
 - **Keep the keys of the storage.** On a bad day you need to reach the bucket without the server.
   Write down with the kit where the copy is and how you sign in at its provider.
 
+- **Files that are spread.** When the operator let the service spread the files, each object is at
+  some of the places only, and the page says which places "hold a part". To get everything back
+  without the server you need all of those places. Note them all with the kit, and give a
+  computer a read path to each: `drive access check` then also says whether together they have
+  everything.
+
 A copy is not a backup against your own mistakes: a file that you delete for good goes from every
 place. Deleted files stay in the trash for 30 days first.
 

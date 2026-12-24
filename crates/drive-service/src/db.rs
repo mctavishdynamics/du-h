@@ -526,6 +526,52 @@ ALTER TABLE manifests ADD COLUMN access_epoch BIGINT;
     r#"
 ALTER TABLE pairings ADD COLUMN code_version INTEGER NOT NULL DEFAULT 1;
 "#,
+    // 11: what each target holds, as numbers that follow the list of copies
+    // by triggers, and where the parts of an upload land that fits at no
+    // target whole.
+    r#"
+CREATE INDEX replicas_by_key ON replicas (key);
+CREATE TABLE target_usage (
+    target_id TEXT PRIMARY KEY,
+    bytes BIGINT NOT NULL,
+    objects BIGINT NOT NULL
+);
+INSERT INTO target_usage SELECT target_id, sum(length), count(*) FROM replicas GROUP BY target_id;
+CREATE FUNCTION count_replicas() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF TG_OP <> 'INSERT' THEN
+        INSERT INTO target_usage SELECT target_id, -sum(length), -count(*) FROM old_rows
+            GROUP BY target_id ORDER BY target_id
+            ON CONFLICT (target_id) DO UPDATE SET bytes = target_usage.bytes + EXCLUDED.bytes,
+                objects = target_usage.objects + EXCLUDED.objects;
+    END IF;
+    IF TG_OP <> 'DELETE' THEN
+        INSERT INTO target_usage SELECT target_id, sum(length), count(*) FROM new_rows
+            GROUP BY target_id ORDER BY target_id
+            ON CONFLICT (target_id) DO UPDATE SET bytes = target_usage.bytes + EXCLUDED.bytes,
+                objects = target_usage.objects + EXCLUDED.objects;
+    END IF;
+    RETURN NULL;
+END $$;
+CREATE TRIGGER count_new_replicas AFTER INSERT ON replicas
+    REFERENCING NEW TABLE AS new_rows
+    FOR EACH STATEMENT EXECUTE FUNCTION count_replicas();
+CREATE TRIGGER count_changed_replicas AFTER UPDATE ON replicas
+    REFERENCING OLD TABLE AS old_rows NEW TABLE AS new_rows
+    FOR EACH STATEMENT EXECUTE FUNCTION count_replicas();
+CREATE TRIGGER count_gone_replicas AFTER DELETE ON replicas
+    REFERENCING OLD TABLE AS old_rows
+    FOR EACH STATEMENT EXECUTE FUNCTION count_replicas();
+-- The revision that made a version visible; none for those of before.
+ALTER TABLE manifests ADD COLUMN number BIGINT;
+CREATE TABLE upload_places (
+    session_id BYTEA NOT NULL REFERENCES upload_sessions(session_id),
+    first_segment BIGINT NOT NULL,
+    end_segment BIGINT NOT NULL,
+    target_id TEXT NOT NULL,
+    PRIMARY KEY (session_id, first_segment)
+);
+"#,
 ];
 
 /// Runs at every start: marks what a service without step 2 left unmarked,
@@ -546,7 +592,10 @@ UPDATE receipts c SET deleted_at = d.at FROM (
 
 /// The version of this schema. A step that an older service cannot work with
 /// raises it, and `OLDEST_SERVICE` with it; migrations only run forward.
-pub const SCHEMA_VERSION: i32 = 1;
+/// Version 2 can keep the objects of a vault at several targets. The service of
+/// version 1 works with it until the operator turns that on, which then raises
+/// the oldest service in the database itself (see `placement::begin`).
+pub const SCHEMA_VERSION: i32 = 2;
 
 /// The oldest schema version whose service can work with this schema.
 /// `cargo xtask deploy` asks for both numbers before an update.

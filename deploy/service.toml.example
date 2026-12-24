@@ -40,6 +40,14 @@ root = "/var/lib/drive/objects"
 # How much the bucket may hold, for the alert before it is full.
 # capacity_bytes = 1099511627776
 
+# Without this table every target holds everything, and any one of them restores
+# the vault with the recovery kit. With `spread` each object is at `copies` of
+# the targets, for storage that is too small to hold everything: a restore then
+# needs all the targets that hold a part. Read "Copies" in README.md first.
+# [placement]
+# spread = false
+# copies = 2
+
 # Messages when a target is away, stays behind or holds damaged objects: an
 # ntfy topic with a long random name, in a secret file that compose.yaml names.
 # They also come when the backups of the database are off or stand still; the

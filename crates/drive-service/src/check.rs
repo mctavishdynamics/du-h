@@ -77,8 +77,15 @@ async fn items(state: &AppState, target: &str, primary: bool) -> Res<Vec<(Id, Ki
     let rows = sqlx::query(
         "SELECT s.vault_id, c.object_id, c.length, c.digest FROM receipts c \
          JOIN upload_sessions s ON s.session_id = c.session_id \
-         WHERE NOT EXISTS (SELECT 1 FROM staging_removed r WHERE r.object_id = c.object_id)",
+         WHERE NOT EXISTS (SELECT 1 FROM staging_removed r WHERE r.object_id = c.object_id) \
+           AND (NOT $1 OR c.deleted_at IS NOT NULL OR EXISTS (SELECT 1 FROM replicas x \
+             WHERE x.target_id = $2 \
+               AND x.key = $3 || encode(s.vault_id, 'hex') || '/' || encode(c.object_id, 'hex')))",
     )
+    // Where objects are spread, those belong here that were put here.
+    .bind(state.places())
+    .bind(target)
+    .bind(layout::OBJECTS_PREFIX)
     .fetch_all(&state.db)
     .await
     .map_err(e)?;
@@ -217,6 +224,16 @@ async fn wanted(state: &AppState, vault: Id, kind: Kind, item: &Item) -> Res<boo
     Ok(removed == 0 && !crate::gc::deleted_by_plan(state, &item.key).await?)
 }
 
+/// The same for an object by its key.
+pub(crate) async fn object_wanted(state: &AppState, vault: Id, key: &str) -> Res<bool> {
+    let item = Item {
+        key: key.into(),
+        length: None,
+        digest: Digest::of(&[]),
+    };
+    wanted(state, vault, Kind::Object, &item).await
+}
+
 /// True when a plan that ran to its end deleted the object. A target that
 /// was not configured then can still have it.
 async fn purged(state: &AppState, key: &str) -> Res<bool> {
@@ -280,6 +297,8 @@ async fn check_item(
                 .await
                 .map_err(e)?;
             }
+            crate::replicate::record(state, tid, vault, &item.key, b.len() as u64, &item.digest)
+                .await?;
             return Ok(Found::Good);
         }
         // Other bytes, more of them than the object has, or a bad sector.
@@ -332,9 +351,11 @@ async fn check_item(
     }
     // Everything that the database knows was on the primary once.
     let primary = tid == state.primary().target_id();
+    let before = primary || crate::replicate::recorded(state, tid, &item.key).await?;
+    crate::replicate::record(state, tid, vault, &item.key, length, &item.digest).await?;
     Ok(if there {
         Found::Repaired
-    } else if primary || crate::replicate::recorded(state, tid, &item.key).await? {
+    } else if before {
         Found::Returned
     } else {
         Found::Copied
