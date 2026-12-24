@@ -127,7 +127,7 @@ impl Computer {
             "21-choose-join"
         });
         v.keys(&["Return"]);
-        v.wait_for("go");
+        v.wait_for("Unlock passphrase");
         if kit.is_some() {
             // The smallest window: the form scrolls to its button.
             v.resize(560, 400);
@@ -146,6 +146,15 @@ impl Computer {
             v.write(words);
             v.keys(&["Return"]);
             v.write(words);
+            // Nothing is made without the consent below the fields.
+            v.keys(&["Return"]);
+            v.reach("error");
+            v.reach("agree");
+            v.press("agree");
+            v.picture("22-form");
+            v.reach("go");
+            v.press("go");
+            return;
         }
         v.picture("22-form");
         v.keys(&["Return"]);
@@ -557,14 +566,16 @@ fn a_kit_brings_everything_back_through_the_window() {
         a.cli(&["status"])["account"]["signedIn"] == true
     });
     v.press("create");
-    v.press("agree");
     v.press("Unlock passphrase");
     v.write("a new passphrase");
     v.keys(&["Return"]);
     v.write("a new passphrase");
     let new_kit = w.dir.path().join("new kit.txt");
     portal.pick(&[&new_kit]);
-    v.keys(&["Return"]);
+    v.reach("agree");
+    v.press("agree");
+    v.reach("go");
+    v.press("go");
     assert!(portal.asked(&mut seen).save);
     until("the vault", || !a.cli(&["status"])["vault"].is_null());
     portal.pick(&[&new_kit]);

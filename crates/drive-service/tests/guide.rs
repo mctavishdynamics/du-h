@@ -75,7 +75,7 @@ fn the_commands_of_the_yearly_drill_work_as_written() {
         (out.status.success(), said)
     };
     let all = commands("Once a year: the recovery drill");
-    let [verify, restore, compare, delete] = &all[..] else {
+    let [short, verify, restore, compare, delete] = &all[..] else {
         panic!("the drill has other commands now: {all:#?}");
     };
     let works = |command: &str| {
@@ -83,6 +83,11 @@ fn the_commands_of_the_yearly_drill_work_as_written() {
         assert!(ok, "{command}\n{said}");
         said
     };
+    // The short one, with a read path of this computer.
+    let copy = w.target.display().to_string();
+    desk.ok(&["access", "add", "copy", "--source", &copy]);
+    let said = works(&short.replace("/path/to/vault.kit", &desk.at("kit")));
+    assert!(said.contains("sample"), "{said}");
     let said = works(verify);
     assert!(said.contains("outcome: complete"), "{said}");
     works(restore);

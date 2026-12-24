@@ -99,7 +99,11 @@ impl Drive {
                     (ticket, t.call(json!({"op": "status"}), move |s| {
                         // One silence is enough to wait for.
                         let jobs = if s.is_ok() { ipc::call(&paths, jobs) } else { Err(String::new()) };
-                        (s, jobs)
+                        // A daemon that fell silent in between is silent.
+                        match jobs {
+                            Err(e) if e == ipc::SILENT => (Err(e), Err(String::new())),
+                            jobs => (s, jobs),
+                        }
                     }))
                 }) else {
                     return;
