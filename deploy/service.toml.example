@@ -37,6 +37,9 @@ root = "/var/lib/drive/objects"
 # delete_access_key = { file = "/run/secrets/s3-delete-access-key" }
 # delete_secret_key = { file = "/run/secrets/s3-delete-secret-key" }
 # replica = true
+# What the target is used for: active, read-only, draining (before it goes; read
+# "Copies" in README.md) or retired.
+# state = "active"
 # How much the bucket may hold, for the alert before it is full.
 # capacity_bytes = 1099511627776
 

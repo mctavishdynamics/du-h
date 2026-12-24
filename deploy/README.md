@@ -95,6 +95,15 @@ of what the others have. Remove `[placement]` to go back; the service copies eve
 every target again, and says which are not complete yet. An older version of the service
 does not start any more once objects were spread.
 
+To replace a target, add the new one, wait until the page **Storage and copies** shows no
+lag, and drain the old one with `state = "draining"` in its table, then restart. The service makes
+the copies that are missing elsewhere, reads every target that stays in whole, and then says
+that the old one can go: in the log, in an alert and on the page. Set `state = "retired"` and
+restart; after that its table and its disk or bucket can go. Its files are yours to erase. When
+fewer targets stay than there were copies, say so with `copies` in `[placement]`; without
+that the drain waits. The first target cannot be drained: write another one first before.
+`state = "read-only"` keeps a target that shall get nothing new.
+
 The service deletes from an S3 target only what a signed deletion plan names after its
 grace, what an upload left behind, a dropped preview, and a damaged or purged copy that
 its own check finds. Where the provider offers restricted identities, make a second one

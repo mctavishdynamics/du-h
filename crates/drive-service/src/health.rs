@@ -276,7 +276,7 @@ async fn problems(state: &AppState) -> Res<Vec<Problem>> {
                 ),
                 after: away,
             });
-        } else if i > 0 && row.get::<bool, _>(3) {
+        } else if i > 0 && state.takes(i) && row.get::<bool, _>(3) {
             // Objects that no cleanup explained yet have their own message.
             let (missing, known): (i64, bool) = (row.get(7), row.get(8));
             if missing > 0 {
@@ -297,7 +297,31 @@ async fn problems(state: &AppState) -> Res<Vec<Problem>> {
                 });
             }
         }
-        if !failing && i > 0 && row.get::<bool, _>(9) {
+        if let Some(d) = crate::placement::drain_of(state, i)
+            .await
+            .map_err(|x| x.message)?
+        {
+            if d.done {
+                out.push(Problem {
+                    key: format!("drained:{id}"),
+                    text: format!(
+                        "Everything on the storage {id} has its copies elsewhere now, and they were read \
+                         back. Set its state to retired and restart the service."
+                    ),
+                    after: 0.0,
+                });
+            } else {
+                out.push(Problem {
+                    key: format!("drain:{id}"),
+                    text: format!(
+                        "The storage {id} cannot go yet: {}.",
+                        d.why.unwrap_or_default()
+                    ),
+                    after: 86400.0,
+                });
+            }
+        }
+        if !failing && i > 0 && state.takes(i) && row.get::<bool, _>(9) {
             out.push(Problem {
                 key: format!("extra:{id}"),
                 text: format!("Previews or snapshots are not copied to the storage {id}."),
@@ -314,7 +338,7 @@ async fn problems(state: &AppState) -> Res<Vec<Problem>> {
                 percent,
             );
         }
-        if lost > 0 {
+        if lost > 0 && state.takes(i) {
             out.push(Problem {
                 key: format!("lost:{id}"),
                 text: format!(

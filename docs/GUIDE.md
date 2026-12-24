@@ -101,6 +101,8 @@ place holds everything, and what to do when it does not.
 - **Keep the keys of the storage.** On a bad day you need to reach the bucket without the server.
   Write down with the kit where the copy is and how you sign in at its provider.
 
+- **A place that is replaced.** When the page says that a place "is being emptied", do not take
+  it away. It says what it still waits for, and then that the place "can go".
 - **Files that are spread.** When the operator let the service spread the files, each object is at
   some of the places only, and the page says which places "hold a part". To get everything back
   without the server you need all of those places. Note them all with the kit, and give a

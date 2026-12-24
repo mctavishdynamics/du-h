@@ -630,7 +630,10 @@ pub async fn run_once(state: &AppState) -> std::result::Result<(), String> {
     let mut first_error = None;
     for v in vaults {
         let vault = Id::from_slice(&v).map_err(|e| e.message)?;
-        for target in state.targets.iter().skip(1) {
+        for (at, target) in state.targets.iter().enumerate().skip(1) {
+            if !state.takes(at) {
+                continue;
+            }
             if let Err(e) = advance(state, vault, target).await {
                 first_error.get_or_insert(e);
             }
@@ -655,7 +658,7 @@ pub async fn reconcile(state: &AppState) -> std::result::Result<(), String> {
 }
 
 pub async fn worker(state: SharedState) {
-    if state.targets.len() < 2 {
+    if state.targets.len() < 2 && !state.places() {
         return;
     }
     // Also after a panic, whose lease nobody holds.
@@ -663,6 +666,7 @@ pub async fn worker(state: SharedState) {
         tracing::warn!("replication: {e}");
     }
     let mut pace = crate::placement::Pace::default();
+    let mut drained = crate::placement::Pace::default();
     loop {
         state.begin_round("replicate");
         if let Err(e) = run_once(&state).await {
@@ -670,6 +674,9 @@ pub async fn worker(state: SharedState) {
         }
         if let Err(e) = crate::placement::fill(&state, &mut pace).await {
             tracing::warn!("copies: {e}");
+        }
+        if let Err(e) = crate::placement::drain(&state, &mut drained).await {
+            tracing::warn!("a storage that goes: {e}");
         }
         tokio::select! {
             _ = state.replicate_notify.notified() => {}
@@ -737,7 +744,7 @@ pub async fn coverage_of(state: &AppState, vault: Id) -> Result<wire::Coverage> 
         .fetch_optional(&state.db)
         .await?;
         // Objects of visible versions that this target does not have.
-        let (lacks, lacked, first) = if i == 0 && !state.places() {
+        let (lacks, lacked, first) = if i == 0 && !state.partial(i) {
             (0, 0, 0)
         } else {
             lacking(state, vault, tid, &prefix).await?
@@ -748,13 +755,13 @@ pub async fn coverage_of(state: &AppState, vault: Id) -> Result<wire::Coverage> 
             row.as_ref().map(|r| r.get::<i64, _>(0)).unwrap_or(0)
         };
         // Its records can go further than its objects.
-        let covered = if state.places() && lacks > 0 {
+        let covered = if state.partial(i) && lacks > 0 {
             covered.min((first - 1).max(0))
         } else {
             covered
         };
         // Where objects are spread, a target owes none that it lacks.
-        let (pending_objects, pending_bytes) = if state.placement.spread {
+        let (pending_objects, pending_bytes) = if state.placement.spread || !state.takes(i) {
             (0, 0)
         } else {
             (lacks, lacked)
@@ -796,7 +803,9 @@ pub async fn coverage_of(state: &AppState, vault: Id) -> Result<wire::Coverage> 
             provisional: confirmed.as_ref().is_none_or(|c| c.number < covered as u64),
             confirmed,
             last_error: row.as_ref().and_then(|r| r.get(1)),
-            partial: state.places() && lacks > 0,
+            partial: state.partial(i) && lacks > 0,
+            state: state.states[i].name().into(),
+            drain: crate::placement::drain_of(state, i).await?,
             stored: Some(wire::Stored {
                 bytes: seen.get::<i64, _>(10).max(0) as u64,
                 objects: seen.get::<i64, _>(11).max(0) as u64,

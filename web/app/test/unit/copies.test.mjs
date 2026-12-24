@@ -25,3 +25,14 @@ test("objects without all their copies come before the good news, a loss before 
   assert.deepEqual([standing(two, short).mark, standing(two, short).title], ["pending", "1 object still lacks a copy"]);
   assert.equal(standing([place("a", { check: { lost: 1 } }), place("b")], short).mark, "failed");
 });
+
+test("a place that goes says when it can, and one that is only read counts as no delay", () => {
+  const goes = (done) => place("old", { state: "draining", lag: 2, drain: { done, leftObjects: 0, why: done ? null : "the storage b was not read back since then" } });
+  const waits = standing([place("b"), goes(false)], all);
+  assert.deepEqual([waits.mark, waits.title], ["pending", "old is being emptied"]);
+  assert.match(waits.text, /Do not remove it yet: the storage b/);
+  assert.equal(standing([place("b"), goes(true)], all).title, "old can go");
+  assert.match(holding(goes(true)), /can retire it/);
+  const read = place("r", { state: "read-only", lag: 9, partial: true });
+  assert.equal(standing([place("a"), place("b"), read], all).title, "2 places hold the whole vault");
+});

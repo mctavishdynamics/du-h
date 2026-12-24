@@ -16,6 +16,7 @@ use drive_archive::{layout, Digest, Id};
 use drive_protocol as wire;
 use sqlx::Row;
 
+use crate::config::TargetState;
 use crate::problem::{Problem, Result};
 use crate::replicate::{copy_item, Failed, Item};
 use crate::storage::verify_read_back;
@@ -64,6 +65,7 @@ pub(crate) async fn note(state: &AppState, name: &str, value: &str) -> Res<()> {
 pub(crate) async fn begin(state: &AppState) -> Res<()> {
     list_primary(state).await?;
     left_behind(state).await?;
+    states(state).await?;
     let before = fact(state, "placement").await?;
     let now = match (state.placement.spread, before.as_deref()) {
         (true, _) => "spread",
@@ -160,6 +162,287 @@ pub(crate) async fn accept_lost(state: &AppState, id: &str) -> Res<u64> {
         .await
         .map_err(e)?;
     Ok(gone.rows_affected())
+}
+
+// -- targets that go ---------------------------------------------------------------
+
+async fn unnote(state: &AppState, name: &str) -> Res<()> {
+    sqlx::query("DELETE FROM service_state WHERE name = $1")
+        .bind(name)
+        .execute(&state.db)
+        .await
+        .map_err(e)?;
+    Ok(())
+}
+
+/// The targets that are retired and whose drain was complete.
+pub(crate) async fn retired(db: &sqlx::PgPool, config: &crate::config::Config) -> Res<Vec<String>> {
+    let mut out = Vec::new();
+    for t in &config.targets {
+        if t.state() != TargetState::Retired {
+            continue;
+        }
+        let empty: bool =
+            sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM service_state WHERE name = $1)")
+                .bind(format!("drained:{}", t.id()))
+                .fetch_one(db)
+                .await
+                .map_err(e)?;
+        if empty {
+            out.push(t.id().to_string());
+        } else {
+            tracing::warn!(
+                "the storage {} still has what the others lack; it is drained before it is retired",
+                t.id()
+            );
+        }
+    }
+    Ok(out)
+}
+
+/// Brings what the database remembers of the targets in line with the
+/// configuration: which of them go, and how many copies there were.
+async fn states(state: &AppState) -> Res<()> {
+    for (at, t) in state.targets.iter().enumerate() {
+        let id = t.target_id();
+        if state.counts(at) {
+            unnote(state, &format!("drained:{id}")).await?;
+            unnote(state, &format!("drain-ready:{id}")).await?;
+        }
+    }
+    // The record of a target that is gone goes too: were it to come back, it
+    // would be a new one.
+    let here: Vec<&str> = state.targets.iter().map(|t| t.target_id()).collect();
+    let empty: Vec<String> =
+        sqlx::query_scalar("SELECT substr(name, 9) FROM service_state WHERE name LIKE 'drained:%'")
+            .fetch_all(&state.db)
+            .await
+            .map_err(e)?;
+    for id in empty.iter().filter(|id| !here.contains(&id.as_str())) {
+        for sql in [
+            "DELETE FROM replicas WHERE target_id = $1",
+            "DELETE FROM replica_progress WHERE target_id = $1",
+            "DELETE FROM missing_objects WHERE target_id = $1",
+            "DELETE FROM target_checks WHERE target_id = $1",
+            "DELETE FROM target_health WHERE target_id = $1",
+        ] {
+            sqlx::query(sql)
+                .bind(id)
+                .execute(&state.db)
+                .await
+                .map_err(e)?;
+        }
+        unnote(state, &format!("drain-ready:{id}")).await?;
+    }
+    let before = fact(state, "copies")
+        .await?
+        .and_then(|n| n.parse::<usize>().ok());
+    let copies = match before.filter(|_| state.drains()) {
+        Some(n) => n,
+        None => state.targets.len(),
+    };
+    state
+        .remembered
+        .store(copies, std::sync::atomic::Ordering::SeqCst);
+    note(state, "copies", &copies.to_string()).await
+}
+
+/// Objects of the target with fewer copies than they should have at the ones
+/// that stay.
+async fn held_only(state: &AppState, at: usize) -> Res<i64> {
+    let counts = counting(state);
+    sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT count(*) FROM receipts c JOIN upload_sessions s ON s.session_id = c.session_id \
+         JOIN replicas x ON x.target_id = $2 AND x.key = {0} \
+         WHERE c.deleted_at IS NULL AND s.state IN ('committed', 'open') \
+           AND (SELECT count(*) FROM replicas r WHERE r.key = {0} AND r.target_id = ANY($1)) < {1}",
+        key_sql(),
+        state.copies()
+    )))
+    .bind(&counts)
+    .bind(state.targets[at].target_id())
+    .fetch_one(&state.db)
+    .await
+    .map_err(e)
+}
+
+fn counting(state: &AppState) -> Vec<String> {
+    let all = state.targets.iter().enumerate();
+    all.filter(|(at, _)| state.counts(*at))
+        .map(|(_, t)| t.target_id().to_string())
+        .collect()
+}
+
+/// Why a target cannot go yet; none when everything that it has is at the
+/// others. Whether those were read since is another question.
+async fn holds_back(state: &AppState, left: i64) -> Res<Option<String>> {
+    let counting = counting(state);
+    if left > 0 {
+        return Ok(Some(if counting.len() < state.copies() {
+            format!(
+                "each object should have {0} copies, and only {1} storages stay. Add a storage, or say \
+                 with copies = {1} in [placement] that fewer copies are enough",
+                state.copies(),
+                counting.len()
+            )
+        } else {
+            format!("{left} objects have too few copies at the other storages")
+        }));
+    }
+    if state.mixed() {
+        return Ok(Some(
+            "the objects are being brought together at every storage".into(),
+        ));
+    }
+    for (i, t) in state.targets.iter().enumerate() {
+        let id = t.target_id();
+        if !state.counts(i) {
+            continue;
+        }
+        let answers = state.answers.lock().expect("answers").get(id).cloned();
+        if answers.is_some_and(|(_, problem)| problem.is_some()) {
+            return Ok(Some(format!("the storage {id} does not answer")));
+        }
+        if i > 0 && state.takes(i) {
+            let behind: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM vaults v WHERE \
+                   coalesce((SELECT max(number) FROM revisions r \
+                     WHERE r.vault_id = v.vault_id AND r.state = 'visible'), 0) \
+                   > coalesce((SELECT covered FROM replica_progress p \
+                     WHERE p.vault_id = v.vault_id AND p.target_id = $1), 0))",
+            )
+            .bind(id)
+            .fetch_one(&state.db)
+            .await
+            .map_err(e)?;
+            if behind {
+                return Ok(Some(format!("the storage {id} is not up to date")));
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// The target that stays and was not read as a whole, without a loss, since a
+/// time.
+async fn unread(state: &AppState, since: &str) -> Res<Option<String>> {
+    for id in counting(state) {
+        let good: Option<bool> = sqlx::query_scalar(
+            "SELECT lost = 0 AND unreadable = 0 FROM target_checks \
+             WHERE target_id = $1 AND started_at >= $2::timestamptz",
+        )
+        .bind(&id)
+        .bind(since)
+        .fetch_optional(&state.db)
+        .await
+        .map_err(e)?;
+        match good {
+            Some(true) => {}
+            Some(false) => {
+                return Ok(Some(format!(
+                    "the check of the storage {id} found a problem"
+                )))
+            }
+            None => {
+                return Ok(Some(format!(
+                    "the storage {id} is read back as a whole first; that goes on by itself"
+                )))
+            }
+        }
+    }
+    Ok(None)
+}
+
+async fn clock(state: &AppState) -> Res<String> {
+    sqlx::query_scalar("SELECT now()::text")
+        .fetch_one(&state.db)
+        .await
+        .map_err(e)
+}
+
+/// Looks whether everything on a target that goes is elsewhere now, and notes
+/// it.
+pub(crate) async fn drain(state: &AppState, pace: &mut Pace) -> Res<()> {
+    if !state.drains() {
+        return Ok(());
+    }
+    let Some(seen) = pace.due(state).await? else {
+        return Ok(());
+    };
+    let looked = Instant::now();
+    for (at, t) in state.targets.iter().enumerate() {
+        if state.counts(at) {
+            continue;
+        }
+        let id = t.target_id();
+        let ready = format!("drain-ready:{id}");
+        let left = held_only(state, at).await?;
+        let known = fact(state, &format!("drained:{id}")).await?.is_some();
+        let why = if left > 0 {
+            unnote(state, &ready).await?;
+            holds_back(state, left).await?
+        } else if known {
+            // Nothing new comes to it.
+            None
+        } else {
+            // From here on everything that stays is read once more.
+            let since = match fact(state, &ready).await? {
+                Some(since) => since,
+                None => {
+                    let now = clock(state).await?;
+                    note(state, &ready, &now).await?;
+                    state.check_notify.notify_one();
+                    now
+                }
+            };
+            match holds_back(state, left).await? {
+                Some(why) => Some(why),
+                None => unread(state, &since).await?,
+            }
+        };
+        note(state, &format!("drain-left:{id}"), &left.to_string()).await?;
+        match why {
+            Some(why) => {
+                unnote(state, &format!("drained:{id}")).await?;
+                note(state, &format!("drain-why:{id}"), &why).await?;
+            }
+            None => {
+                unnote(state, &format!("drain-why:{id}")).await?;
+                note(state, &format!("drained:{id}"), "yes").await?;
+                if !known {
+                    tracing::warn!(
+                        "everything on the storage {id} is elsewhere now: set its state to retired and restart"
+                    );
+                }
+            }
+        }
+    }
+    pace.last = Some((Instant::now(), looked.elapsed(), seen));
+    Ok(())
+}
+
+/// How far a target that goes is, for the devices.
+pub(crate) async fn drain_of(state: &AppState, at: usize) -> Result<Option<wire::Drain>> {
+    if state.counts(at) {
+        return Ok(None);
+    }
+    let id = state.targets[at].target_id();
+    let ask = |name: String| async move { fact(state, &name).await.map_err(Problem::internal) };
+    let done = ask(format!("drained:{id}")).await?.is_some();
+    Ok(Some(wire::Drain {
+        done,
+        left_objects: ask(format!("drain-left:{id}"))
+            .await?
+            .and_then(|n| n.parse().ok()),
+        why: match done {
+            true => None,
+            false => Some(
+                ask(format!("drain-why:{id}"))
+                    .await?
+                    .unwrap_or_else(|| "the service did not look yet".into()),
+            ),
+        },
+    }))
 }
 
 // -- room --------------------------------------------------------------------------
@@ -409,6 +692,8 @@ pub(crate) async fn short(state: &AppState, vault: Option<Id>) -> Res<(i64, i64)
 #[derive(Default)]
 pub struct Pace {
     last: Option<(Instant, Duration, String)>,
+    /// It did not get to its end, and is tried again soon.
+    again: bool,
 }
 
 impl Pace {
@@ -417,14 +702,19 @@ impl Pace {
     async fn due(&self, state: &AppState) -> Res<Option<String>> {
         let now: String = sqlx::query_scalar(
             "SELECT (SELECT count(*) FROM revisions WHERE state = 'visible') || ' ' || \
-               coalesce((SELECT string_agg(target_id || objects, ' ' ORDER BY target_id) FROM target_usage), '')",
+               coalesce((SELECT string_agg(target_id || objects, ' ' ORDER BY target_id) FROM target_usage), '') \
+               || coalesce((SELECT max(finished_at)::text FROM target_checks), '')",
         )
         .fetch_one(&state.db)
         .await
         .map_err(e)?;
         let wait = |took: Duration, least: u64| (took * 20).max(Duration::from_secs(least));
         Ok(match &self.last {
-            Some((at, took, seen)) if *seen == now && at.elapsed() < wait(*took, 30) => None,
+            Some((at, took, seen))
+                if *seen == now && at.elapsed() < wait(*took, if self.again { 5 } else { 30 }) =>
+            {
+                None
+            }
             Some((at, took, _)) if at.elapsed() < wait(*took, 0) => None,
             _ => Some(now),
         })
@@ -500,6 +790,7 @@ pub(crate) async fn fill(state: &AppState, pace: &mut Pace) -> Res<()> {
     }
     tracing::debug!("copies: looked for {:?}", started.elapsed());
     pace.last = Some((Instant::now(), took, seen));
+    pace.again = problem.is_some();
     problem.map_or(Ok(()), Err)
 }
 

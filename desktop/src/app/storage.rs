@@ -45,7 +45,10 @@ impl Drive {
             let lag = x["lag"].as_u64().unwrap_or(0) as usize;
             let role = match text(x, "role") { "primary" => "main copy", "root" => "recovery root", _ => "second copy" };
             let kind = match text(x, "kind") { "server-local" => ", on the server", "s3" => ", S3 storage", _ => "" };
-            let mut note = if x["partial"] == true { "Holds a part of the files; the others are elsewhere".to_string() } else if lag == 0 { format!("Holds everything up to revision {}", x["covered"]) } else { format!("{} behind, {} to copy", ui::plural(lag, "revision"), ui::size(x["pendingBytes"].as_u64().unwrap_or(0))) };
+            let state = text(x, "state");
+            let mut note = if state == "read-only" { "It keeps what it has and gets nothing new".to_string() } else if matches!(state, "draining" | "retired") {
+                if x["drain"]["done"] == true { "Everything on it is elsewhere now; the operator can retire it".to_string() } else { format!("It is being emptied: {}", x["drain"]["why"].as_str().unwrap_or("the service did not look yet")) }
+            } else if x["partial"] == true { "Holds a part of the files; the others are elsewhere".to_string() } else if lag == 0 { format!("Holds everything up to revision {}", x["covered"]) } else { format!("{} behind, {} to copy", ui::plural(lag, "revision"), ui::size(x["pendingBytes"].as_u64().unwrap_or(0))) };
             if let Some(n) = x["stored"]["objects"].as_u64() {
                 note += &format!(". {} in {}", ui::size(x["stored"]["bytes"].as_u64().unwrap_or(0)), ui::plural(n as usize, "object"));
             }
@@ -219,6 +222,11 @@ pub(super) fn copies(all: &[Value], placement: &Value) -> (Mark, String, String)
         let others = if full > 0 { format!("{} everything. ", if full == 1 { "1 other place holds".into() } else { format!("{full} other places hold") }) } else { String::new() };
         return (Mark::Failed, format!("{} cannot be reached", text(x, "targetId")), format!("{others}Copying goes on by itself when it answers."));
     }
+    if let Some(x) = all.iter().find(|x| matches!(text(x, "state"), "draining" | "retired")) {
+        let done = x["drain"]["done"] == true;
+        return (if done { Mark::Filled } else { Mark::Pending }, format!("{} {}", text(x, "targetId"), if done { "can go" } else { "is being emptied" }), if done { "Everything on it is elsewhere now. The operator sets its state to retired.".into() } else { format!("Do not remove it yet: {}.", x["drain"]["why"].as_str().unwrap_or("the service did not look yet")) });
+    }
+    let all: Vec<&Value> = all.iter().filter(|x| text(x, "state") != "read-only").collect();
     let number = |key: &str| placement[key].as_u64().unwrap_or(0);
     if number("shortObjects") > 0 && (placement["spread"] == true || all.iter().any(|x| x["partial"] == true)) {
         return (Mark::Pending, format!("{} still {} a copy", ui::plural(number("shortObjects") as usize, "object"), if number("shortObjects") == 1 { "lacks" } else { "lack" }), format!("Each should be at {}. {} are still to be copied.", ui::plural(number("copies") as usize, "place"), ui::size(number("shortBytes"))));

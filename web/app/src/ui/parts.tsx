@@ -6,6 +6,7 @@ import { normalizeProps, useMachine } from "@zag-js/solid";
 import { createMemo, createSignal, createUniqueId, For, onMount, Show, type JSX, type ParentProps, type Resource } from "solid-js";
 import { Portal } from "solid-js/web";
 import type { Entry } from "../core/types";
+import { takesNew } from "./copies";
 import { checked, coverage, previewed } from "./store";
 import { isPdf, isText } from "./Read";
 import { plain, when } from "./format";
@@ -305,7 +306,7 @@ const SHAPES: Record<Flag["id"], string> = {
 export function evidence(e: Entry): Flag[] {
   const c = coverage();
   const known = checked[`${e.id}/${e.version}`];
-  const copies = c?.targets.filter((t) => t.role !== "primary") ?? [];
+  const copies = c?.targets.filter((t) => t.role !== "primary" && takesNew(t)) ?? [];
   const confirmed = c?.targets
     .map((t) => t.confirmed && { ...t.confirmed, target: t.targetId })
     .filter((x) => x && x.number >= e.revision)[0];

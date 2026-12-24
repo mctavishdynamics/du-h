@@ -148,6 +148,8 @@ pub enum Target {
         /// An asynchronous replica: never a recovery root of publication.
         #[serde(default)]
         replica: bool,
+        #[serde(default)]
+        state: TargetState,
     },
     /// A private S3-compatible bucket.
     S3 {
@@ -176,13 +178,46 @@ pub enum Target {
         /// How much the bucket may hold, for the alert before it is full.
         #[serde(default)]
         capacity_bytes: Option<u64>,
+        #[serde(default)]
+        state: TargetState,
     },
+}
+
+/// What a target is used for.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum TargetState {
+    #[default]
+    Active,
+    /// It keeps what it has and gets nothing new.
+    ReadOnly,
+    /// It is to go: what it has gets its copies elsewhere first.
+    Draining,
+    /// It is gone, once the drain was complete.
+    Retired,
+}
+
+impl TargetState {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Active => "active",
+            Self::ReadOnly => "read-only",
+            Self::Draining => "draining",
+            Self::Retired => "retired",
+        }
+    }
 }
 
 impl Target {
     pub fn id(&self) -> &str {
         match self {
             Target::ServerLocal { id, .. } | Target::S3 { id, .. } => id,
+        }
+    }
+
+    pub fn state(&self) -> TargetState {
+        match self {
+            Target::ServerLocal { state, .. } | Target::S3 { state, .. } => *state,
         }
     }
 
@@ -306,6 +341,17 @@ impl Config {
             return Err(format!(
                 "[placement] copies must be from 1 to the number of targets, {targets}"
             ));
+        }
+        let active = |t: &&Target| t.state() == TargetState::Active;
+        if self.targets.first().is_some_and(|t| !active(&t)) {
+            return Err(
+                "the first target is the main storage and must be active; write another target first \
+                 before this one is drained"
+                    .into(),
+            );
+        }
+        if p.spread && p.copies > Some(self.targets.iter().filter(active).count()) {
+            return Err("[placement] copies is more than there are active targets".into());
         }
         if p.spread && (p.copies.is_none() || targets < 2) {
             return Err(

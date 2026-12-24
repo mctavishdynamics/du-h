@@ -148,16 +148,23 @@ pub struct AppState {
     rounds: Mutex<HashMap<&'static str, std::time::Instant>>,
     /// For each target, how much it may hold, where the operator said so.
     pub capacity: Vec<Option<u64>>,
+    /// What each target is used for.
+    pub states: Vec<config::TargetState>,
+    /// At how many targets each object should be, where the configuration
+    /// does not say it.
+    remembered: std::sync::atomic::AtomicUsize,
     /// Whether every target holds everything, or each object is at some.
     pub placement: config::Placement,
     /// The objects were spread before and are being brought together.
     mixed: std::sync::atomic::AtomicBool,
     /// For each target, whether it is an asynchronous replica.
     pub replica: Vec<bool>,
-    /// The recovery roots of publication: every target that is not a
+    /// The recovery roots of publication: every active target that is not a
     /// replica, the primary first.
     pub roots: Vec<Arc<dyn StorageAdapter>>,
     pub replicate_notify: Notify,
+    /// Wakes the check of the targets.
+    pub check_notify: Notify,
     pub limits: Limits,
     pub web: Option<config::Web>,
     pub vaults: vaults::Vaults,
@@ -197,23 +204,30 @@ impl AppState {
     }
 
     /// Whether the target takes new objects.
-    pub fn takes(&self, _at: usize) -> bool {
-        true
+    pub fn takes(&self, at: usize) -> bool {
+        self.states[at] == config::TargetState::Active
+    }
+
+    /// Whether the target can lack an object without a fault.
+    pub fn partial(&self, at: usize) -> bool {
+        self.places() || !self.takes(at)
     }
 
     /// Whether a copy at the target counts as one that stays.
-    pub fn counts(&self, _at: usize) -> bool {
-        true
+    pub fn counts(&self, at: usize) -> bool {
+        use config::TargetState::*;
+        matches!(self.states[at], Active | ReadOnly)
     }
 
     /// Whether a target is being emptied.
     pub fn drains(&self) -> bool {
-        false
+        (0..self.states.len()).any(|at| !self.counts(at))
     }
 
     /// At how many targets each object should be.
     pub fn copies(&self) -> usize {
-        self.placement.copies.unwrap_or(self.targets.len())
+        let remembered = self.remembered.load(std::sync::atomic::Ordering::SeqCst);
+        self.placement.copies.unwrap_or(remembered)
     }
 
     /// Notes that a background loop is alive: at each round, and within a
@@ -262,8 +276,15 @@ pub async fn start(config: &Config) -> Result<SharedState, String> {
 /// Opens the database and names the targets, without a question to them.
 async fn open(config: &Config) -> Result<SharedState, String> {
     let db = db::connect(&config.database.value()?).await?;
-    let marked = config
+    // A target that was emptied and retired is not asked for anything.
+    let gone = placement::retired(&db, config).await?;
+    let used: Vec<&config::Target> = config
         .targets
+        .iter()
+        .filter(|t| !gone.iter().any(|g| g == t.id()))
+        .collect();
+    let states: Vec<config::TargetState> = used.iter().map(|t| t.state()).collect();
+    let marked = used
         .iter()
         .map(|t| Ok(Arc::new(storage::open(t)?)))
         .collect::<Result<Vec<_>, String>>()?;
@@ -271,11 +292,11 @@ async fn open(config: &Config) -> Result<SharedState, String> {
         .iter()
         .map(|t| t.clone() as Arc<dyn StorageAdapter>)
         .collect();
-    let replica: Vec<bool> = config.targets.iter().map(|t| t.replica()).collect();
+    let replica: Vec<bool> = used.iter().map(|t| t.replica()).collect();
     let roots = targets
         .iter()
-        .zip(&replica)
-        .filter(|(_, r)| !**r)
+        .zip(replica.iter().zip(&states))
+        .filter(|(_, (r, s))| !**r && **s == config::TargetState::Active)
         .map(|(t, _)| t.clone())
         .collect();
     let budget = transfer::budget_permits(&config.limits) as usize;
@@ -287,12 +308,15 @@ async fn open(config: &Config) -> Result<SharedState, String> {
         marked,
         answers: Mutex::default(),
         rounds: Mutex::default(),
-        capacity: config.targets.iter().map(|t| t.capacity()).collect(),
+        capacity: used.iter().map(|t| t.capacity()).collect(),
+        remembered: states.len().into(),
+        states,
         placement: config.placement.clone(),
         mixed: false.into(),
         replica,
         roots,
         replicate_notify: Notify::new(),
+        check_notify: Notify::new(),
         limits: config.limits.clone(),
         web: config.web.clone(),
         vaults: vaults::Vaults::default(),

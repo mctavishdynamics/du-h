@@ -32,6 +32,8 @@ export interface Target {
   extraError?: string | null;
   space?: { totalBytes: number; freeBytes: number } | null;
   partial?: boolean;
+  state?: "active" | "read-only" | "draining" | "retired";
+  drain?: { done: boolean; leftObjects: number | null; why: string | null };
   stored?: { bytes: number; objects: number };
 }
 export interface Placement { spread: boolean; copies: number; shortObjects: number; shortBytes: number }

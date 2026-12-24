@@ -489,6 +489,13 @@ pub struct TargetCoverage {
     /// does not restore the vault.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub partial: bool,
+    /// What the target is used for: `active`, `read-only`, `draining` or
+    /// `retired`.
+    #[serde(default = "active")]
+    pub state: String,
+    /// How far a target is that is to go.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drain: Option<Drain>,
     /// What the target holds, of all vaults of the service.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stored: Option<Stored>,
@@ -500,6 +507,22 @@ pub struct TargetCoverage {
 pub struct Stored {
     pub bytes: u64,
     pub objects: u64,
+}
+
+fn active() -> String {
+    "active".into()
+}
+
+/// How far a target is that is to go.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Drain {
+    /// Everything has its copies elsewhere, and they were read back.
+    pub done: bool,
+    /// Objects that have too few copies elsewhere, at the last look.
+    pub left_objects: Option<u64>,
+    /// What it waits for.
+    pub why: Option<String>,
 }
 
 /// Where the objects of the vault are kept.

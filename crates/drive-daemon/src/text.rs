@@ -109,6 +109,9 @@ fn storage(v: &Value) -> String {
                 cell(&t["role"]),
                 t["stored"]["bytes"].as_u64().map_or("-".into(), size),
                 match t["lag"].as_u64() {
+                    _ if t["drain"]["done"] == true => "can be retired".into(),
+                    _ if t["drain"].is_object() => "being emptied".into(),
+                    _ if t["state"] == "read-only" => "read-only".into(),
                     _ if t["partial"] == true => "holds a part".into(),
                     Some(0) => "no".into(),
                     lag => format!("{} revisions", lag.unwrap_or(0)),
@@ -123,6 +126,11 @@ fn storage(v: &Value) -> String {
             ]
         },
     );
+    for t in v["targets"].as_array().into_iter().flatten() {
+        if let Some(why) = t["drain"]["why"].as_str() {
+            out += &format!("{} cannot go yet: {}.\n", cell(&t["targetId"]), clean(why));
+        }
+    }
     let p = &v["placement"];
     if p["spread"] == true {
         out += &format!(

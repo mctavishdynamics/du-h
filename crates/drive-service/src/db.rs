@@ -572,6 +572,11 @@ CREATE TABLE upload_places (
     PRIMARY KEY (session_id, first_segment)
 );
 "#,
+    // 12: when the last check of a target began, since a target goes only
+    // after the others were read.
+    r#"
+ALTER TABLE target_checks ADD COLUMN started_at TIMESTAMPTZ;
+"#,
 ];
 
 /// Runs at every start: marks what a service without step 2 left unmarked,

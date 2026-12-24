@@ -14,6 +14,9 @@ export anchor StorageTargets:
         kind: S3-compatible or server-local.
         endpoint: Endpoint and region, or the root directory.
         bucket: Bucket and prefix, for S3.
+        state:
+            Active, read-only, draining or retired, set by the operator. Active
+            is what an entry without a state is.
         capacityLimits:
             Maximum bytes that a bucket may hold, for the capacity warning. The
             size of a server-local target is that of its disk.
@@ -58,11 +61,28 @@ export anchor StorageTargets:
         - rclone and file system mounts are never in the live data path. rclone
             serves only the read-only import of the old crypt archive and
             optional ciphertext copying.
+    states:
+        - An active target takes new objects and records.
+        - A read-only target keeps what it has, counts as a copy of it and gets
+            nothing new. The service still deletes there what a signed plan
+            deletes.
+        - A draining target is to go. Its copies do not count any more, so what
+            it has gets its copies at the others, and it gives up nothing before
+            that.
+        - A drain is complete when each object of the target has as many
+            verified copies at the others as before, or as many as the operator
+            asks for, when every active target has all records, and when each
+            target that stays was read back in whole after that and the check
+            found no loss. Until then the owner sees what it waits for.
+        - A retired target is not asked for anything any more. One that is
+            retired before its drain is complete is drained first.
+        - The first target is always active. Another one is written first before
+            the former one is drained.
+        - The service deletes nothing at a target because it goes. The operator
+            erases it.
     notBuiltYet:
         - Each item here is specified and not built, and nothing may claim that
             it exists.
-        - A target has a state of its own: active, read-only, draining or
-            retired.
         - A target has a capability report, with the result and date of the
             provider contract tests, and a flag for each of streaming lengths,
             content checksums, ranges, pagination, read-after-write, visibility
