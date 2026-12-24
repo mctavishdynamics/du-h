@@ -281,6 +281,7 @@ impl S3Source {
             .timeout_connect(Duration::from_secs(20))
             .timeout_read(Duration::from_secs(120))
             .redirects(0)
+            .max_idle_connections_per_host(PARALLEL)
             .build();
         let source = Self {
             name: spec.to_string(),
@@ -603,7 +604,14 @@ impl Source for S3Source {
             &format!("object {key}"),
         )
     }
+
+    fn parallel(&self) -> usize {
+        PARALLEL
+    }
 }
+
+/// Requests at the same time: each one waits for the network, not for work.
+const PARALLEL: usize = 16;
 
 /// The most time between two tries.
 const MAX_PAUSE: Duration = Duration::from_secs(60);

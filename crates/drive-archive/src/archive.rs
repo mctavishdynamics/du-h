@@ -14,7 +14,7 @@ use crate::model::{
     OpenedRevision, RecipientKind, SegmentRef,
 };
 use crate::record::{self, RecordType, MAX_SIGNATURES, SIGNATURE_BYTES};
-use crate::source::Source;
+use crate::source::{self, Source};
 use crate::{Digest, Id};
 
 const RECORD_LIMIT: usize = MAX_RECORD_BYTES + 32 + MAX_SIGNATURES * SIGNATURE_BYTES;
@@ -287,27 +287,34 @@ impl Archive {
     }
 
     fn read_records(&mut self, known: Option<&Archive>) {
+        // Taken out, so that the records can go into `self` while it reads.
+        let sources = std::mem::take(&mut self.sources);
         let prefix = layout::records_prefix(&self.bootstrap.vault_id);
         // Whether each distinct record is good.
         let mut seen: HashMap<Digest, bool> = HashMap::new();
         // Keys with a good record. One source has no second copy to look for.
-        let several = self.sources.len() > 1;
+        let several = sources.len() > 1;
         let mut good: HashSet<String> = HashSet::new();
-        for i in 0..self.sources.len() {
-            let keys = match self.sources[i].list(&prefix) {
+        for i in 0..sources.len() {
+            let keys = match sources[i].list(&prefix) {
                 Ok(keys) => keys,
                 Err(e) => {
                     self.reports[i].access_error = Some(e.message.clone());
-                    self.problem(i, &prefix, e);
+                    self.problem(sources[i].name(), &prefix, e);
                     continue;
                 }
             };
-            for key in keys {
-                let bytes = match self.sources[i].get(&key, RECORD_LIMIT) {
+            // In parts, so that few records are in memory at a time.
+            let read = keys.chunks(64).flat_map(|part| {
+                let got = source::get_all(&*sources[i], part, RECORD_LIMIT);
+                part.iter().cloned().zip(got)
+            });
+            for (key, got) in read {
+                let bytes = match got {
                     Ok(Some(bytes)) => bytes,
                     Ok(None) => continue,
                     Err(e) => {
-                        self.problem(i, &key, e);
+                        self.problem(sources[i].name(), &key, e);
                         continue;
                     }
                 };
@@ -370,7 +377,7 @@ impl Archive {
                                         )
                                     )
                                 });
-                                self.problem(i, &key, e);
+                                self.problem(sources[i].name(), &key, e);
                                 if optional {
                                     self.problems.last_mut().expect("added").lost = false;
                                 }
@@ -386,15 +393,16 @@ impl Archive {
                 }
             }
         }
+        self.sources = sources;
         for p in self.problems.iter_mut().filter(|p| p.lost) {
             p.lost = !good.contains(&p.key);
         }
     }
 
-    fn problem(&mut self, source: usize, key: &str, e: ArchiveError) {
+    fn problem(&mut self, source: &str, key: &str, e: ArchiveError) {
         self.problems.push(Problem {
             kind: e.kind,
-            source: self.sources[source].name().into(),
+            source: source.into(),
             key: key.into(),
             message: e.message,
             // Until the last source is read; see `read_records`.

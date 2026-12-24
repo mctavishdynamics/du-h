@@ -999,38 +999,54 @@ fn write_file(
     file.set_len(offset).map_err(io_fail)?;
     file.seek(SeekFrom::Start(offset)).map_err(io_fail)?;
     let mut written = offset;
-    for (i, (seg, s)) in m
+    // Segments are read ahead where the source gains by it. Each has up to
+    // 32 MiB, so only few are in memory.
+    let ahead = o.archive.sources.iter().map(|s| s.parallel()).max();
+    let ahead = ahead.unwrap_or(1).min(SEGMENTS_AHEAD);
+    let mut segments = m
         .manifest
         .segments
         .iter()
         .zip(&secret.segments)
         .enumerate()
-        .skip(start)
-    {
-        let bytes = o
-            .archive
-            .fetch_segment(seg)
-            .into_bytes(&seg.object_id)
-            .map_err(|e| {
+        .skip(start);
+    std::thread::scope(|scope| -> Result<(), Failure> {
+        let mut reads = std::collections::VecDeque::new();
+        loop {
+            while reads.len() < ahead {
+                let Some((i, (seg, s))) = segments.next() else {
+                    break;
+                };
+                reads.push_back((i, seg, s, scope.spawn(move || o.archive.fetch_segment(seg))));
+            }
+            let Some((i, seg, s, read)) = reads.pop_front() else {
+                return Ok(());
+            };
+            let bytes = read
+                .join()
+                .expect("a read does not panic")
+                .into_bytes(&seg.object_id)
+                .map_err(|e| {
+                    fail(
+                        crate::kind_outcome(e.kind),
+                        format!("segment {i}: {}", e.message),
+                    )
+                })?;
+            let plain = Archive::open_segment(&bytes, seg, s, &vkey).map_err(|e| {
                 fail(
-                    crate::kind_outcome(e.kind),
+                    Outcome::DamagedCiphertext,
                     format!("segment {i}: {}", e.message),
                 )
             })?;
-        let plain = Archive::open_segment(&bytes, seg, s, &vkey).map_err(|e| {
-            fail(
-                Outcome::DamagedCiphertext,
-                format!("segment {i}: {}", e.message),
-            )
-        })?;
-        file.write_all(&plain).map_err(io_fail)?;
-        file.sync_data().map_err(io_fail)?;
-        whole.update(&plain);
-        written += plain.len() as u64;
-        journal
-            .append(&format!("seg {key} {i} {written}"))
-            .map_err(io_fail)?;
-    }
+            file.write_all(&plain).map_err(io_fail)?;
+            file.sync_data().map_err(io_fail)?;
+            whole.update(&plain);
+            written += plain.len() as u64;
+            journal
+                .append(&format!("seg {key} {i} {written}"))
+                .map_err(io_fail)?;
+        }
+    })?;
     if Digest(*whole.finalize().as_bytes()) != secret.file_digest || written != secret.size {
         let _ = fs::remove_file(&partial);
         return Err(fail(
@@ -1052,6 +1068,9 @@ fn write_file(
     let _ = node;
     Ok(secret.size)
 }
+
+/// The segments of one file that are read at the same time.
+const SEGMENTS_AHEAD: usize = 4;
 
 /// Sets the recorded modification time. A failure changes nothing else.
 fn set_mtime(path: &Path, ns: i64) {
