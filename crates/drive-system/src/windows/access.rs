@@ -6,10 +6,13 @@ use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::Path;
 use std::ptr::{null, null_mut};
 
-use windows_sys::Win32::Foundation::{LocalFree, GENERIC_READ, GENERIC_WRITE, HANDLE};
+use windows_sys::Win32::Foundation::{
+    LocalFree, GENERIC_EXECUTE, GENERIC_READ, GENERIC_WRITE, HANDLE,
+};
 use windows_sys::Win32::Security::Authorization::{
     ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
-    GetNamedSecurityInfoW, SetNamedSecurityInfoW, SDDL_REVISION_1, SE_FILE_OBJECT,
+    GetNamedSecurityInfoW, SetEntriesInAclW, SetNamedSecurityInfoW, EXPLICIT_ACCESS_W,
+    GRANT_ACCESS, SDDL_REVISION_1, SE_FILE_OBJECT, TRUSTEE_IS_SID,
 };
 use windows_sys::Win32::Security::{
     GetAce, GetSecurityDescriptorControl, GetSecurityDescriptorDacl, GetTokenInformation,
@@ -38,7 +41,7 @@ impl Drop for Local {
 }
 
 /// The text of a SID.
-fn sid_text(sid: PSID) -> io::Result<String> {
+pub(crate) fn sid_text(sid: PSID) -> io::Result<String> {
     let mut out = null_mut();
     // SAFETY: the SID is valid by the callers, and the text ends with a zero.
     unsafe {
@@ -184,6 +187,53 @@ pub fn set(path: &Path, d: &Descriptor) -> io::Result<()> {
         let (none, acl) = (null_mut(), d.dacl()?);
         SetNamedSecurityInfoW(path.as_ptr(), SE_FILE_OBJECT, what, none, none, acl, null())
     })
+}
+
+/// Lets every app container read a program beside those who may already.
+pub(crate) fn let_apps_read(path: &Path) -> io::Result<()> {
+    const APPS: &str = "S-1-15-2-1";
+    if list(path)?.who.iter().any(|w| w == APPS) {
+        return Ok(());
+    }
+    let path = wide(path)?;
+    let more = Descriptor::parse(&format!("D:(A;;GRGX;;;{APPS})"))?;
+    let (mut old, mut d): (*mut ACL, PSECURITY_DESCRIPTOR) = (null_mut(), null_mut());
+    let mut new: *mut ACL = null_mut();
+    let (none, what) = (null_mut(), DACL_SECURITY_INFORMATION);
+    // SAFETY: each list lies in memory that is freed at the end, and the SID
+    // in the descriptor that is made here.
+    unsafe {
+        let name = path.as_ptr();
+        code(GetNamedSecurityInfoW(
+            name,
+            SE_FILE_OBJECT,
+            what,
+            none,
+            none,
+            &mut old,
+            null_mut(),
+            &mut d,
+        ))?;
+        let _old = Local(d);
+        let mut ace = null_mut();
+        done(GetAce(more.dacl()?, 0, &mut ace))?;
+        let mut e: EXPLICIT_ACCESS_W = std::mem::zeroed();
+        e.grfAccessPermissions = GENERIC_READ | GENERIC_EXECUTE;
+        e.grfAccessMode = GRANT_ACCESS;
+        e.Trustee.TrusteeForm = TRUSTEE_IS_SID;
+        e.Trustee.ptstrName = (&raw mut (*ace.cast::<ACCESS_ALLOWED_ACE>()).SidStart).cast();
+        code(SetEntriesInAclW(1, &e, old, &mut new))?;
+        let _new = Local(new.cast());
+        code(SetNamedSecurityInfoW(
+            name,
+            SE_FILE_OBJECT,
+            what,
+            null_mut(),
+            null_mut(),
+            new,
+            null(),
+        ))
+    }
 }
 
 /// Who may do something with a file.

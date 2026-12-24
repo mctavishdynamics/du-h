@@ -2,6 +2,8 @@
 //! rule of `FolderSync` has a test that fails without it, and at the end
 //! several devices work at random, go offline and crash at any step.
 
+#![cfg(any(target_os = "linux", windows))]
+
 mod memory;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -19,6 +21,25 @@ use drive_files::sync::runner::Runner;
 use drive_files::sync::{self, Conf, Engine, Halt};
 use drive_files::Vault;
 use memory::{devices, Memory};
+
+/// A link to a file or a folder, whatever the system calls it.
+fn link(to: &Path, at: PathBuf) {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(to, at).unwrap();
+    #[cfg(windows)]
+    match to.is_dir() {
+        true => std::os::windows::fs::symlink_dir(to, at).unwrap(),
+        false => std::os::windows::fs::symlink_file(to, at).unwrap(),
+    }
+}
+
+/// Removes a link to a folder.
+fn unlink(at: &Path) {
+    #[cfg(unix)]
+    fs::remove_file(at).unwrap();
+    #[cfg(windows)]
+    fs::remove_dir(at).unwrap();
+}
 
 /// One device with a synced folder.
 struct Side {
@@ -126,7 +147,10 @@ impl Side {
                     continue;
                 }
                 let rel = e.path().strip_prefix(&self.conf.root).unwrap().to_owned();
-                let rel = rel.to_str().unwrap().to_string();
+                let rel = rel
+                    .to_str()
+                    .unwrap()
+                    .replace('\\', if cfg!(windows) { "/" } else { "\\" });
                 if e.file_type().unwrap().is_dir() {
                     todo.push(e.path());
                     out.insert(rel, None);
@@ -296,11 +320,13 @@ fn deletions_go_to_the_trash_of_the_other_side() {
     assert_eq!(b.tree().len(), 1);
     // The folder went as one, and the trash of the desktop can put it back.
     assert_eq!(b.trashed(), ["deleted here"]);
-    let info = fs::read_to_string(b.trash.join("info/d.trashinfo")).unwrap();
-    assert!(
-        info.starts_with("[Trash Info]\nPath=/") && info.contains("/root/d\nDeletionDate="),
-        "{info}"
-    );
+    if cfg!(target_os = "linux") {
+        let info = fs::read_to_string(b.trash.join("info/d.trashinfo")).unwrap();
+        assert!(
+            info.starts_with("[Trash Info]\nPath=/") && info.contains("/root/d\nDeletionDate="),
+            "{info}"
+        );
+    }
     let s = a.vault.session.lock().unwrap();
     let trashed: Vec<_> = s
         .catalog
@@ -312,6 +338,9 @@ fn deletions_go_to_the_trash_of_the_other_side() {
     assert_eq!(trashed[0].name_text(), "d");
     drop(s);
 
+    if cfg!(windows) {
+        return; // There the folder is the only trash.
+    }
     // Without a trash on this file system there is a folder for it.
     b.engine = None;
     b.trash = PathBuf::from("/proc/no/trash");
@@ -357,11 +386,11 @@ fn a_missing_empty_or_replaced_folder_deletes_nothing() {
         "nothing is copied into it"
     );
     fs::remove_file(a.at(".drive-sync")).unwrap();
-    std::os::unix::fs::symlink(&away, a.tmp.path().join("link")).unwrap();
+    link(&away, a.tmp.path().join("link"));
     fs::remove_dir(&a.conf.root).unwrap();
     fs::rename(a.tmp.path().join("link"), &a.conf.root).unwrap();
     stopped(&mut a, "a link");
-    fs::remove_file(&a.conf.root).unwrap();
+    unlink(&a.conf.root);
     // The right one is back.
     fs::rename(&away, &a.conf.root).unwrap();
     a.synced();
@@ -394,6 +423,7 @@ fn a_folder_that_vanishes_during_a_pass_deletes_nothing() {
     assert_eq!(a.vault.files().len(), 5);
 }
 
+#[cfg(unix)]
 #[test]
 fn a_folder_that_cannot_be_read_is_not_empty() {
     use std::os::unix::fs::PermissionsExt;
@@ -628,8 +658,9 @@ fn links_and_hostile_names_never_leave_the_folder() {
     let root = a.vault.root();
 
     // A link is not followed to read, and a pipe does not hold it up.
-    std::os::unix::fs::symlink(&outside, a.at("link")).unwrap();
-    std::os::unix::fs::symlink(outside.join("secret.txt"), a.at("file-link")).unwrap();
+    link(&outside, a.at("link"));
+    link(&outside.join("secret.txt"), a.at("file-link"));
+    #[cfg(unix)]
     rustix::fs::mknodat(
         rustix::fs::CWD,
         a.at("pipe"),
@@ -639,14 +670,15 @@ fn links_and_hostile_names_never_leave_the_folder() {
     )
     .unwrap();
     let r = a.run().clone();
-    for n in ["link", "file-link", "pipe"] {
-        assert!(r.notes.iter().any(|x| x.path == n), "{n}: {r:?}");
+    let links = ["link", "file-link", "pipe"];
+    for n in &links[..if cfg!(unix) { 3 } else { 2 }] {
+        assert!(r.notes.iter().any(|x| x.path == *n), "{n}: {r:?}");
     }
     assert_eq!(a.vault.files().len(), 2);
 
     // A folder that a link replaced is not written through or deleted.
     fs::remove_dir_all(a.at("d")).unwrap();
-    std::os::unix::fs::symlink(&outside, a.at("d")).unwrap();
+    link(&outside, a.at("d"));
     let staged = {
         let mut s = a.vault.session.lock().unwrap();
         let d = s.child(root, "d").unwrap();
@@ -693,6 +725,65 @@ fn links_and_hostile_names_never_leave_the_folder() {
     assert!(!a.at("a").exists());
 }
 
+/// What only Windows does: names that it cannot hold, names that it cannot
+/// tell apart, and a program that lets nobody replace the file it reads.
+#[cfg(windows)]
+#[test]
+fn what_windows_cannot_hold_is_named_and_stays_in_the_vault() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let (_, mut a) = one();
+    let root = a.vault.root();
+    let bad = ["con.txt", "x:y", "end.", "q?", "back\\slash"];
+    let folder = |s: &mut Session, name: &str| {
+        let mut op = Operation::new(OpKind::CreateFolder, Id::random());
+        (op.parent_id, op.name) = (Some(root), Some(name.as_bytes().to_vec()));
+        s.commit(vec![op], &[]).map(|_| ())
+    };
+    let mut taken = Vec::new();
+    for name in bad {
+        if a.vault.change(&mut |s| folder(s, name)).is_ok() {
+            taken.push(name);
+        }
+    }
+    assert!(taken.len() >= 4, "{taken:?}");
+    a.write("ok.txt", "one");
+    let r = a.run().clone();
+    for name in &taken {
+        assert!(r.notes.iter().any(|n| n.path == *name), "{name}: {r:?}");
+    }
+    assert_eq!(a.tree().len(), 1, "{:?}", a.tree());
+    let s = a.vault.session.lock().unwrap().clone();
+    for name in &taken {
+        assert!(s.child(root, name).is_some(), "{name} stays in the vault");
+    }
+    // A program reads the file and lets nobody take its place.
+    let share_read = 1;
+    let held = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(share_read)
+        .open(a.at("ok.txt"))
+        .unwrap();
+    a.vault
+        .change(&mut |s| {
+            let id = s.child(root, "ok.txt").unwrap();
+            let v = s.stage_bytes(b"two", 5, "ok.txt")?;
+            let mut op = Operation::new(OpKind::AddVersion, id);
+            (op.version_id, op.manifest_digest) = (Some(v.version_id), Some(v.manifest_digest));
+            s.commit(vec![op], &[v]).map(|_| ())
+        })
+        .unwrap();
+    for _ in 0..3 {
+        a.see();
+        assert_eq!(a.engine().run(), Ok(true), "it waits");
+    }
+    assert_eq!(a.read("ok.txt"), "one");
+    assert!(!a.at(".drive-removed").exists(), "nothing piles up");
+    drop(held);
+    a.synced();
+    assert_eq!(a.read("ok.txt"), "two");
+}
+
+#[cfg(unix)]
 #[test]
 fn names_that_differ_only_in_case_are_named_and_stay() {
     let (_, mut a) = one();
@@ -923,7 +1014,10 @@ fn at_random(seed: u64, count: usize, rounds: usize) {
             .collect();
         let folder = folders[dice.roll(folders.len())].clone();
         let name = ["a", "b", "c", "d", "e.txt"][dice.roll(5)];
-        let place = Path::new(&folder).join(name).to_str().unwrap().to_string();
+        let place = match folder.is_empty() {
+            true => name.to_string(),
+            false => format!("{folder}/{name}"),
+        };
         let gone = |wanted: &mut BTreeSet<String>, path: &str| {
             let inside = format!("{path}/");
             for (p, t) in &tree {

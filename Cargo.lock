@@ -968,6 +968,7 @@ dependencies = [
  "chacha20poly1305",
  "drive-archive",
  "drive-client",
+ "drive-system",
  "fuser",
  "libc",
  "notify",

@@ -20,13 +20,12 @@ use drive_files::{Carried, On, Upload, Vault};
 
 pub use store::Shared;
 
-type Print = Option<(u64, u64, i64, i64)>;
+type Print = Option<(u64, u64, i64)>;
 
 /// The daemon compares the same before it publishes.
 fn print(u: &Upload) -> Print {
-    use std::os::unix::fs::MetadataExt;
-    let m = std::fs::metadata(&u.source).ok()?;
-    Some((m.ino(), m.len(), m.mtime(), m.mtime_nsec()))
+    let i = drive_system::disk::identity(&u.source).ok()?;
+    Some((i.number, i.size, i.modified_ns))
 }
 
 pub struct Memory {

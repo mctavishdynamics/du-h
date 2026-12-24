@@ -5,15 +5,23 @@
 //! a process can serve any number of vaults.
 
 pub mod flight;
+#[cfg(target_os = "linux")]
 pub mod helper;
+#[cfg(target_os = "linux")]
+pub mod mount;
+#[cfg(not(target_os = "linux"))]
+#[path = "no_mount.rs"]
 pub mod mount;
 pub mod reader;
 pub mod seal;
 pub mod sealed;
+#[cfg(target_os = "linux")]
 pub mod staging;
 pub mod sync;
 pub mod vault;
 
+#[cfg(not(target_os = "linux"))]
+pub use mount::helper;
 pub use vault::{Carried, On, Upload, Vault};
 
 /// Milliseconds of a test switch, and nothing in a release.

@@ -1,6 +1,8 @@
 //! A real mount over a vault in memory. Programs are the standard library
 //! of this test. Without FUSE on the machine the tests say so and pass.
 
+#![cfg(target_os = "linux")]
+
 mod memory;
 
 use std::fs::{self, File, OpenOptions};

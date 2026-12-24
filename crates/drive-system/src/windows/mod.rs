@@ -1,9 +1,14 @@
 //! What only Windows has.
 
 pub mod access;
+pub mod at;
 pub mod file;
 pub mod job;
 pub mod pipe;
+pub mod run_key;
+pub mod sandbox;
+pub mod secrets;
+pub mod session;
 
 use std::io;
 use std::path::Path;

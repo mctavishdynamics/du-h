@@ -245,6 +245,25 @@ fn hexed(d: &[u8; 32]) -> String {
     drive_archive::Digest(*d).hex()
 }
 
+fn time_of(ns: i64) -> std::time::SystemTime {
+    let length = Duration::from_nanos(ns.unsigned_abs());
+    match ns < 0 {
+        true => std::time::UNIX_EPOCH - length,
+        false => std::time::UNIX_EPOCH + length,
+    }
+}
+
+/// Why no folder can be kept the same on this system, if none can.
+pub fn missing_here() -> Option<String> {
+    let there = cfg!(any(target_os = "linux", windows));
+    (!there).then(|| {
+        format!(
+            "folder synchronization does not exist on {} yet. Upload and download the folder instead",
+            drive_system::NAME
+        )
+    })
+}
+
 fn head_of(s: &Session) -> (u64, String) {
     let (number, digest) = s.head();
     (number, digest.hex())
@@ -564,6 +583,7 @@ impl Engine {
                 let (name, shown) = (n.name_text(), join(&path, &n.name_text()));
                 let mut why = match n.name_problem() {
                     Some(_) => Some("its name cannot be used on this computer"),
+                    None if Root::name_problem(&name).is_some() => Root::name_problem(&name),
                     None if name.len() > 255 => Some("its name is too long for this computer"),
                     None => None,
                 };
@@ -1573,7 +1593,8 @@ impl Engine {
     /// Downloads a version beside and puts it in place in one step. `old` is
     /// the local file that it replaces.
     fn fetch(&mut self, look: &mut Look, id: Id, path: &str, old: Option<Stat>) -> Pass<bool> {
-        if old.is_some() && !look.root.unwritten(path).unwrap_or(false) {
+        let free = |r: &Root| Ok::<_, io::Error>(r.unwritten(path)? && r.replaceable(path)?);
+        if old.is_some() && !free(&look.root).unwrap_or(false) {
             self.wait();
             return Ok(false);
         }
@@ -1604,26 +1625,21 @@ impl Engine {
                 look.root.rename(&part, path)?;
                 return Ok(None);
             };
-            let mode = look.root.read(path)?.metadata()?.permissions();
-            look.root.read(&part)?.set_permissions(mode)?;
+            look.root.like(path, &part)?;
             look.root.rename(&part, &swap_at)?;
-            match look.root.exchange(&swap_at, path) {
-                // File systems without the exchange: a moment without a file.
-                Err(e) if e.raw_os_error() == Some(libc::EINVAL) => {
-                    let was = format!("{swap_at}-old");
-                    look.root.rename(path, &was)?;
-                    look.root.rename(&swap_at, path)?;
-                    look.root.rename(&was, &swap_at)?;
-                }
-                r => r?,
-            }
+            look.root.exchange(&swap_at, path)?;
             Ok(Some(old))
         })();
         let old = match placed {
             Ok(o) => o,
             Err(e) => {
                 let _ = look.root.drop_part(split(&part).1);
-                if look.root.look(path).ok().flatten().map(|l| l.stat) == old {
+                let now = look.root.look(path).ok().flatten().map(|l| l.stat);
+                let stays = match (now, old) {
+                    (Some(now), Some(old)) => now.same_contents(&old),
+                    (now, old) => now == old,
+                };
+                if stays {
                     let _ = look.root.drop_part(&swap);
                 }
                 self.wait();
@@ -1713,15 +1729,10 @@ impl Engine {
         if *hash.finalize().as_bytes() != facts.digest {
             return Err(Halt::Later("the version does not verify".into()));
         }
-        let of = |ns: i64| rustix::fs::Timespec {
-            tv_sec: ns.div_euclid(1_000_000_000),
-            tv_nsec: ns.rem_euclid(1_000_000_000) as _,
-        };
-        let times = rustix::fs::Timestamps {
-            last_access: of(now_ns()),
-            last_modification: of(facts.mtime_ns),
-        };
-        rustix::fs::futimens(&out, &times).map_err(|e| later(e.into()))?;
+        let times = std::fs::FileTimes::new()
+            .set_accessed(std::time::SystemTime::now())
+            .set_modified(time_of(facts.mtime_ns));
+        out.set_times(times).map_err(later)?;
         out.sync_all().map_err(later)?;
         Ok(facts)
     }

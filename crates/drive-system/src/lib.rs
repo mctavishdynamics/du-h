@@ -4,6 +4,7 @@
 //! clock. What a system lacks is an error that says so, and never a silent
 //! weaker form.
 
+pub mod autostart;
 pub mod clock;
 pub mod disk;
 pub mod folders;
@@ -11,6 +12,9 @@ pub mod link;
 pub mod place;
 pub mod private;
 pub mod process;
+
+#[cfg(target_os = "macos")]
+pub mod macos;
 
 #[cfg(windows)]
 pub mod windows;

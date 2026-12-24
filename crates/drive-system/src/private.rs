@@ -43,6 +43,17 @@ pub fn close_to_others(path: &Path) -> io::Result<()> {
     crate::windows::access::only_me(path)
 }
 
+/// Takes a file that exists away from everybody else.
+pub fn close_file(path: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600))
+    }
+    #[cfg(windows)]
+    crate::windows::access::only_me(path)
+}
+
 /// Options that give a file which they make to this user alone. On Windows
 /// the folder decides that; [`create_new`] does it for any folder.
 pub fn options() -> OpenOptions {
