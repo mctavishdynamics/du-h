@@ -6,7 +6,7 @@
 //! whole segment with a signed request, and the core authenticates it
 //! before any plaintext leaves this module.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -19,14 +19,15 @@ use drive_archive::model::{
     SidecarContent,
 };
 use drive_archive::{names, ArchiveError, Digest, Id};
-use drive_client::media::{proxy_for, recipe, recipe_for, ProxyIndex};
+use drive_client::media::{outdated, proxy_for, recipe, recipe_for, ProxyIndex};
 use drive_client::pairing::{complete_pairing, fingerprint, PairingKeys, PAIRABLE};
 use drive_client::state::{DeviceState, RecoveryStatus};
 use drive_client::view::{
-    commit, has_caps, labels, node, numbered, siblings, status_text, version, Views,
+    commit_all, has_caps, labels, node, numbered, siblings, status_text, version, Views,
 };
 use drive_client::{seal_segment, Clock, Session, SourceHasher, StagedVersion};
 use drive_protocol as wire;
+use drive_remote::cleanup::Trigger;
 use drive_remote::http::Http;
 use drive_remote::{media_job, Backoff, RemoteStore, VaultStore};
 use serde_json::{json, Value};
@@ -115,6 +116,8 @@ struct Upload {
     /// Hashes the plaintext in order; `next` is the next segment it wants.
     hasher: Option<SourceHasher>,
     next: u64,
+    /// Whether the service has the manifest.
+    stored: bool,
     /// The signed manifest, once every segment has a receipt.
     manifest: Option<(Vec<u8>, Digest)>,
 }
@@ -203,6 +206,7 @@ impl Upload {
             segments,
             hasher: Some(SourceHasher::new(window)),
             next: 0,
+            stored: false,
             manifest: None,
         })
     }
@@ -474,6 +478,7 @@ pub fn dispatch(
                     segments: (0..count).map(|_| None).collect(),
                     hasher: Some(SourceHasher::new(s.window_bytes)),
                     next: 0,
+                    stored: false,
                     manifest: None,
                 },
             );
@@ -591,88 +596,22 @@ pub fn dispatch(
             u.hash(index, input)?;
             json!({})
         }
-        "uploadFinish" => {
-            let id = text(req, "upload")?.to_string();
-            let policy = opt_text(req, "collision").unwrap_or("ask").to_string();
-            let u = svc.upload(req)?;
-            if u.next != u.segments.len() as u64
-                || u.segments.iter().any(|x| x.as_ref().is_none_or(|x| !x.3))
-            {
-                return Err(ArchiveError::invalid("a segment has no receipt"));
-            }
-            let (refs, secrets): (Vec<_>, Vec<_>) = u
-                .segments
-                .iter()
-                .flatten()
-                .map(|(r, p, _, _)| (r.clone(), p.clone()))
-                .unzip();
-            // The manifest is built once, so that a commit that failed can
-            // run again with the same version.
-            if u.manifest.is_none() {
-                let hasher = u
-                    .hasher
-                    .take()
-                    .ok_or_else(|| ArchiveError::invalid("the upload is finished"))?;
-                u.manifest = Some(s.build_manifest(
-                    &u.key,
-                    u.version,
-                    refs,
-                    secrets,
-                    hasher.finish(),
-                    u.mtime_ns,
-                    &u.name,
-                )?);
-            }
-            let (manifest, digest) = u.manifest.clone().expect("built");
-            let staged = StagedVersion {
-                version_id: u.version,
-                manifest_digest: digest,
-            };
-            let (folder, name, session, mtime) = (u.folder, u.name.clone(), u.session, u.mtime_ns);
-            svc.remote.put_manifest(session, &manifest)?;
-            let new_node = Id::random();
-            let version_id = staged.version_id;
-            let revision = commit(s, std::slice::from_ref(&staged), |s| {
-                let have = siblings(s, folder);
-                let key = names::collision_key(&name);
-                let same = have.iter().find(|x| x.1 == name.as_bytes());
-                let alike = same.or_else(|| have.iter().find(|x| x.0 == key));
-                let mut create = Operation::new(OpKind::CreateFile, new_node);
-                create.parent_id = Some(folder);
-                create.version_id = Some(version_id);
-                create.manifest_digest = Some(digest);
-                create.mtime_ns = Some(mtime);
-                create.name = Some(name.as_bytes().to_vec());
-                match (alike, policy.as_str()) {
-                    (None, _) => Ok(create),
-                    (Some((_, _, id, NodeKind::File)), "newVersion") => {
-                        let mut op = Operation::new(OpKind::AddVersion, *id);
-                        op.version_id = Some(version_id);
-                        op.manifest_digest = Some(digest);
-                        Ok(op)
-                    }
-                    // Names that differ in bytes stay exact.
-                    (Some(_), "keepBoth") if same.is_none() => Ok(create),
-                    (Some(_), "keepBoth") => {
-                        let taken = have.iter().map(|x| x.0.clone()).collect();
-                        create.name = Some(numbered(&name, &taken).into_bytes());
-                        Ok(create)
-                    }
-                    (Some((_, n, _, _)), _) => Err(ArchiveError::invalid(format!(
-                        "name collision: {} exists",
-                        String::from_utf8_lossy(n)
-                    ))),
-                }
-            })?;
-            svc.uploads.remove(&id);
-            let node = s
-                .catalog
-                .nodes
-                .values()
-                .find(|n| n.versions.iter().any(|v| v.version_id == version_id));
-            json!({ "revision": revision, "version": version_id.hex(),
-                    "id": node.map(|n| n.id.hex()),
-                    "media": node.and_then(|n| recipe_for(&n.name, "")).map(|r| r.id) })
+        "uploadFinish" => finish(svc, s, std::slice::from_ref(req))?.remove(0)?,
+        // Stores the manifest ahead of `uploadFinishMany`, so that a revision
+        // of many files is one short request.
+        "uploadManifest" => {
+            ready(svc, s, 0, req)?;
+            json!({})
+        }
+        // Several finished uploads in one signed revision. Each has an answer
+        // of its own: what fails for one file does not stop the others.
+        "uploadFinishMany" => {
+            let list = req["uploads"].as_array().cloned().unwrap_or_default();
+            let done = finish(svc, s, &list)?;
+            json!({ "uploads": done.into_iter().map(|r| match r {
+                Ok(v) => json!({ "ok": v }),
+                Err(e) => json!({ "error": e.message }),
+            }).collect::<Vec<_>>() })
         }
         "uploadCancel" => {
             let u = svc.upload(req)?;
@@ -742,14 +681,15 @@ pub fn dispatch(
             )
         }
         "sidecarOpen" => {
-            let (_, v) = version(s, req)?;
+            let (n, v) = version(s, req)?;
             let list: wire::Sidecars = serde_json::from_slice(input)
                 .map_err(|_| ArchiveError::malformed("the derivatives do not parse"))?;
             let records: Vec<Vec<u8>> = list.sidecars.into_iter().map(|x| x.record).collect();
             match s.best_sidecar(&records, &v, text(req, "role")?) {
-                Some((_, c)) => {
+                Some((o, c)) => {
                     *output = c.payload;
-                    json!({ "state": "ready", "width": c.width, "height": c.height, "contentType": c.content_type })
+                    json!({ "state": "ready", "width": c.width, "height": c.height, "contentType": c.content_type,
+                            "again": outdated(&n.name, &o.sidecar) })
                 }
                 None => json!({ "state": "pending" }),
             }
@@ -864,12 +804,17 @@ pub fn dispatch(
                 "lastSeen": d.last_seen, "thisDevice": d.device_id == s.state.device_id,
             })).collect::<Vec<_>>() })
         }
-        "pairings" => {
-            let list = svc.remote.list_pairings(vault)?;
-            json!({ "pairings": list.iter().map(|p| json!({
-                "request": p.request_id, "platform": p.platform, "device": p.device_id,
-                "capabilities": caps::names(p.capabilities), "expiresAt": p.expires_at,
-            })).collect::<Vec<_>>() })
+        "pairings" => pairings(&svc.remote.list_pairings(vault)?),
+        // The same without waiting in this module: the page asks itself.
+        "pairingsRequest" => svc.signed(
+            "GET",
+            &RemoteStore::path(&format!("/vaults/{vault}/pairings")),
+            &Digest::of(&[]),
+        ),
+        "pairingsOpen" => {
+            let p: wire::Pairings = serde_json::from_slice(input)
+                .map_err(|_| ArchiveError::malformed("the requests do not parse"))?;
+            pairings(&p.pairings)
         }
         // The owner types the code that the new device shows; the core
         // compares it with the code of the request it received.
@@ -907,6 +852,16 @@ pub fn dispatch(
             .map_err(|e| ArchiveError::malformed(e.to_string()))?,
         "cancelPlan" => serde_json::to_value(svc.remote.cancel_plan(vault, text(req, "plan")?)?)
             .map_err(|e| ArchiveError::malformed(e.to_string()))?,
+        // What a cleanup would delete now, and the cleanup itself.
+        "cleanupOutlook" => {
+            let o = svc.remote.cleanup_outlook(s, trigger(req))?;
+            json!({ "expired": o.expired.len(), "objects": o.objects.len(), "bytes": o.bytes() })
+        }
+        "planCleanup" => {
+            let (o, plans) = svc.remote.clean_up(s, trigger(req))?;
+            json!({ "expired": o.expired.len(), "objects": o.objects.len(), "bytes": o.bytes(),
+                    "plans": plans })
+        }
         "snapshot" => {
             let snap = svc.remote.put_record(vault, &s.snapshot()?)?;
             svc.remote.put_record(vault, &s.checkpoint())?;
@@ -915,6 +870,224 @@ pub fn dispatch(
         _ => return svc.views.answer(s, op, req),
     };
     Ok(Some(answer))
+}
+
+fn trigger(req: &Value) -> Trigger {
+    if req["daily"].as_bool() == Some(true) {
+        Trigger::Daily
+    } else {
+        Trigger::Owner { expire_trash: true }
+    }
+}
+
+fn pairings(list: &[wire::PairingInfo]) -> Value {
+    json!({ "pairings": list.iter().map(|p| json!({
+        "request": p.request_id, "platform": p.platform, "device": p.device_id,
+        "capabilities": caps::names(p.capabilities), "expiresAt": p.expires_at,
+    })).collect::<Vec<_>>() })
+}
+
+/// An upload whose manifest is stored and that waits for its revision.
+struct Ready {
+    /// Its place in the request.
+    at: usize,
+    upload: String,
+    staged: StagedVersion,
+    folder: Id,
+    name: String,
+    mtime_ns: i64,
+    policy: String,
+    node: Id,
+}
+
+/// Builds and stores the manifest of an upload whose segments all have a
+/// receipt.
+fn ready(svc: &mut Service, s: &Session, at: usize, req: &Value) -> Result<Ready> {
+    let upload = text(req, "upload")?.to_string();
+    let policy = opt_text(req, "collision").unwrap_or("ask").to_string();
+    let u = svc.upload(req)?;
+    if u.next != u.segments.len() as u64
+        || u.segments.iter().any(|x| x.as_ref().is_none_or(|x| !x.3))
+    {
+        return Err(ArchiveError::invalid("a segment has no receipt"));
+    }
+    let (refs, secrets): (Vec<_>, Vec<_>) = u
+        .segments
+        .iter()
+        .flatten()
+        .map(|(r, p, _, _)| (r.clone(), p.clone()))
+        .unzip();
+    // The manifest is built once, so that a commit that failed can run again
+    // with the same version.
+    if u.manifest.is_none() {
+        let hasher = u
+            .hasher
+            .take()
+            .ok_or_else(|| ArchiveError::invalid("the upload is finished"))?;
+        u.manifest = Some(s.build_manifest(
+            &u.key,
+            u.version,
+            refs,
+            secrets,
+            hasher.finish(),
+            u.mtime_ns,
+            &u.name,
+        )?);
+    }
+    let (manifest, digest) = u.manifest.clone().expect("built");
+    let ready = Ready {
+        at,
+        upload,
+        staged: StagedVersion {
+            version_id: u.version,
+            manifest_digest: digest,
+        },
+        folder: u.folder,
+        name: u.name.clone(),
+        mtime_ns: u.mtime_ns,
+        policy,
+        node: Id::random(),
+    };
+    let session = u.session;
+    if !std::mem::replace(&mut u.stored, false) {
+        svc.remote.put_manifest(session, &manifest)?;
+        svc.upload(req)?.stored = true;
+    }
+    Ok(ready)
+}
+
+type Siblings = Vec<(String, Vec<u8>, Id, NodeKind)>;
+
+/// The operation that puts an upload into its folder, where `have` is what
+/// the folder holds and what the same revision adds.
+fn place(u: &Ready, have: &mut Siblings) -> Result<Operation> {
+    let key = names::collision_key(&u.name);
+    let same = have.iter().find(|x| x.1 == u.name.as_bytes());
+    let alike = same.or_else(|| have.iter().find(|x| x.0 == key));
+    let mut name = u.name.clone();
+    match (alike, u.policy.as_str()) {
+        (None, _) => {}
+        (Some((_, _, id, NodeKind::File)), "newVersion") => {
+            let mut op = Operation::new(OpKind::AddVersion, *id);
+            op.version_id = Some(u.staged.version_id);
+            op.manifest_digest = Some(u.staged.manifest_digest);
+            return Ok(op);
+        }
+        // Names that differ in bytes stay exact.
+        (Some(_), "keepBoth") if same.is_none() => {}
+        (Some(_), "keepBoth") => {
+            name = numbered(&name, &have.iter().map(|x| x.0.clone()).collect());
+        }
+        (Some((_, n, _, _)), _) => {
+            return Err(ArchiveError::invalid(format!(
+                "name collision: {} exists",
+                String::from_utf8_lossy(n)
+            )))
+        }
+    }
+    let mut create = Operation::new(OpKind::CreateFile, u.node);
+    create.parent_id = Some(u.folder);
+    create.version_id = Some(u.staged.version_id);
+    create.manifest_digest = Some(u.staged.manifest_digest);
+    create.mtime_ns = Some(u.mtime_ns);
+    create.name = Some(name.as_bytes().to_vec());
+    have.push((
+        names::collision_key(&name),
+        name.into_bytes(),
+        u.node,
+        NodeKind::File,
+    ));
+    Ok(create)
+}
+
+/// Commits finished uploads together. An upload that cannot go in, such as
+/// one whose name is taken by now, is left out and says why; it stays, so
+/// that it can finish with another choice.
+fn finish(svc: &mut Service, s: &mut Session, list: &[Value]) -> Result<Vec<Result<Value>>> {
+    let mut answers: Vec<Option<Result<Value>>> = list.iter().map(|_| None).collect();
+    let mut group = Vec::new();
+    for (at, req) in list.iter().enumerate() {
+        match ready(svc, s, at, req) {
+            Ok(r) => group.push(r),
+            Err(e) => answers[at] = Some(Err(e)),
+        }
+    }
+    let plan = |s: &Session, group: &[Ready]| -> Vec<Result<Operation>> {
+        let mut inside: HashMap<Id, Siblings> = HashMap::new();
+        group
+            .iter()
+            .map(|u| {
+                node(s, &json!({ "id": u.folder.hex() }))?;
+                let have = inside
+                    .entry(u.folder)
+                    .or_insert_with(|| siblings(s, u.folder));
+                place(u, have)
+            })
+            .collect()
+    };
+    let revision = loop {
+        let planned = plan(s, &group);
+        let mut left = Vec::new();
+        for (u, op) in std::mem::take(&mut group).into_iter().zip(planned) {
+            match op {
+                Ok(_) => left.push(u),
+                Err(e) => answers[u.at] = Some(Err(e)),
+            }
+        }
+        group = left;
+        if group.is_empty() {
+            break 0;
+        }
+        let staged: Vec<StagedVersion> = group.iter().map(|u| u.staged.clone()).collect();
+        // Another device may take a name before the revision is accepted.
+        let mut taken = false;
+        match commit_all(s, &staged, |s| {
+            let ops: Result<Vec<_>> = plan(s, &group).into_iter().collect();
+            taken = ops.is_err();
+            ops
+        }) {
+            Ok(n) => break n,
+            Err(_) if taken => continue,
+            // One file that the service refuses must not hold the others.
+            Err(e) if group.len() > 1 && !e.message.contains("unreachable") => {
+                for u in &group {
+                    let one = finish(svc, s, std::slice::from_ref(&list[u.at]))?;
+                    answers[u.at] = one.into_iter().next();
+                }
+                group.clear();
+                break 0;
+            }
+            Err(e) => {
+                for u in &group {
+                    answers[u.at] = Some(Err(e.clone()));
+                }
+                group.clear();
+                break 0;
+            }
+        }
+    };
+    let by_version: HashMap<Id, (Id, Vec<u8>)> = if group.is_empty() {
+        HashMap::new()
+    } else {
+        let want: HashSet<Id> = group.iter().map(|u| u.staged.version_id).collect();
+        s.catalog
+            .nodes
+            .values()
+            .flat_map(|n| n.versions.iter().map(move |v| (v.version_id, n)))
+            .filter(|(v, _)| want.contains(v))
+            .map(|(v, n)| (v, (n.id, n.name.clone())))
+            .collect()
+    };
+    for u in &group {
+        svc.uploads.remove(&u.upload);
+        let node = by_version.get(&u.staged.version_id);
+        answers[u.at] = Some(Ok(json!({
+            "revision": revision, "version": u.staged.version_id.hex(),
+            "id": node.map(|n| n.0.hex()),
+            "media": node.and_then(|n| recipe_for(&n.1, "")).map(|r| r.id),
+        })));
+    }
+    Ok(answers.into_iter().map(|a| a.expect("answered")).collect())
 }
 
 /// The output role that a page asks for: a name of a recipe, so that it
