@@ -201,6 +201,9 @@ pub struct Drive {
     keyring: bool,
     /// The kit of a new vault gets a passphrase of its own.
     protect: bool,
+    /// The versions of finished uploads that the vault still has, for the
+    /// marks of their rows.
+    held: HashMap<String, Value>,
     /// How the vault is deployed, or what a new one can choose.
     deployment: deployment::Deployment,
     /// The person wants another service than the one of the session.
@@ -483,6 +486,7 @@ impl Drive {
             keyring: true,
             protect: false,
             deployment: Default::default(),
+            held: HashMap::new(),
             elsewhere: false,
             service: Value::Null,
             service_asked: None,

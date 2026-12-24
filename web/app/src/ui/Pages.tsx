@@ -2,12 +2,12 @@
 
 import { createMemo, createResource, createSignal, For, onCleanup, Show, type ParentProps } from "solid-js";
 import { device } from "../core/device";
-import type { Job, Usage } from "../core/types";
+import type { Entry, Job, Usage } from "../core/types";
 import { Confirm } from "./Decide";
 import { Approve, AskOwner, can, OnlyOwner } from "./Owner";
 import { Recovery } from "./Recovery";
 import { FolderPicker } from "./Files";
-import { Dialog, FileButton, FilesButton, Icon, IconButton, Loaded, Secret, Setting, Skeleton, Standing, State, type Mark } from "./parts";
+import { Dialog, evidence, FileButton, FilesButton, Icon, IconButton, Loaded, publishing, Secret, Setting, Skeleton, Standing, State, Strip, type Flag, type Mark } from "./parts";
 import {
   active, attempt, cachedPreviews, change, clearFinished, clearPreviews, close, decide, prepareKeys, resolve, serviceBuild, temporary, core, coverage, asks, coverageError, dismiss, epoch, forget, forgetDevice, forgotten, interrupted, jobs,
   keepDevice, kitKept, limit, limitUploads, loadAsks, loadCoverage, lockAfter, lockAfterMinutes, go, offline, openFolder, persistent, resumeSaved, say, setEpoch, setPhase, signOut, vault, verifiedAt,
@@ -41,7 +41,18 @@ export const STATES: Record<Job["state"], string> = {
 
 const ENDED: Job["state"][] = ["complete", "canceled", "failed"];
 
-function JobRow(p: { job: Job }) {
+/** The marks of an upload once its record is being saved: those of its file
+ *  as soon as the vault has it, and none when the version is gone again. */
+function marks(j: Job, held: Record<string, Entry>): Flag[] {
+  if (j.direction !== "upload" || ["failed", "canceled"].includes(j.state)) return [];
+  if (j.publishing) return publishing();
+  const e = j.state === "complete" && j.version ? held[j.version] : undefined;
+  if (!e) return [];
+  return evidence(e).map((f) =>
+    f.id === "preview" && f.mark === "hollow" && e.media ? { ...f, text: "Its folder shows whether it has a preview." } : f);
+}
+
+function JobRow(p: { job: Job; held: Record<string, Entry> }) {
   const [open, setOpen] = createSignal(false);
   const j = () => p.job;
   const up = () => j().direction === "upload";
@@ -60,6 +71,7 @@ function JobRow(p: { job: Job }) {
           <span class="small" classList={{ dim: !bad() && j().state !== "failed", stalled: bad(), failedText: j().state === "failed" }}>
             {STATES[j().state]}{j().reason ? `: ${j().reason}` : ""}
           </span>
+          <Show when={marks(j(), p.held).length}><Strip flags={marks(j(), p.held)} /></Show>
         </div>
         <Show when={!ended()} fallback={<span />}>
           <div class="progress" role="progressbar" aria-label={`Progress of ${j().name}`} aria-valuemin="0" aria-valuemax="100"
@@ -177,6 +189,17 @@ export function Transfers(p: { onMenu: () => void }) {
     for (const l of Object.values(g)) l.reverse();
     return g;
   }, undefined, { equals: (a, b) => Object.keys(b).every((k) => a[k].length === b[k].length && a[k].every((x, i) => x === b[k][i])) });
+  /** The versions that the vault still has. A mark never speaks for one that
+   *  was deleted for good since. */
+  const [held] = createResource(
+    () => `${epoch()} ${Object.values(jobs).map((j) => (j.state === "complete" && j.direction === "upload" && j.version) || "").filter(Boolean).join(" ")}`,
+    async (key): Promise<Record<string, Entry>> => {
+      const versions = key.split(" ").slice(1).filter(Boolean);
+      if (!versions.length) return {};
+      const r = await core.call<{ holds: Entry[] }>("holds", { versions }).catch(() => ({ holds: [] }));
+      return Object.fromEntries(r.holds.map((e) => [e.version, e]));
+    },
+  );
   const listed = () => Object.values(groups()).some((g) => g.length);
   const finished = () => groups().Finished.length > 0;
   const all = (t: "pause" | "resume") => {
@@ -211,7 +234,7 @@ export function Transfers(p: { onMenu: () => void }) {
             return (
               <section class="section">
                 <h2>{name}</h2>
-                <ul class="table"><For each={groups()[name]?.slice(0, show())}>{(id) => <Show when={jobs[id]}><JobRow job={jobs[id]} /></Show>}</For></ul>
+                <ul class="table"><For each={groups()[name]?.slice(0, show())}>{(id) => <Show when={jobs[id]}><JobRow job={jobs[id]} held={held.latest ?? {}} /></Show>}</For></ul>
                 <Show when={rest() > 0}>
                   <div><button class="btn" onClick={() => setMore((m) => ({ ...m, [name]: (m[name] ?? 1) + 1 }))}>Show {Math.min(LISTED, rest())} more of {groups()[name].length}</button></div>
                 </Show>

@@ -1591,6 +1591,7 @@ impl Daemon {
         if let Some(list) = match op {
             "folder" | "search" | "recent" => answer["entries"].as_array_mut(),
             "versions" => answer["versions"].as_array_mut(),
+            "holds" => answer["holds"].as_array_mut(),
             _ => None,
         } {
             // What this device read back itself, for the evidence.
@@ -1994,6 +1995,11 @@ impl Daemon {
             // the file meanwhile.
             "conflict": meta.as_ref().filter(|_| job.state == "complete").and_then(|m| m.beside.as_ref()),
             "version": job.version_id.map(|v| v.hex()),
+            // Its record is made and may be in the vault soon, also while it
+            // waits for the network in between.
+            "publishing": job.direction == "upload" && (job.state == "publishing"
+                || job.manifest_digest.is_some()
+                    && !matches!(job.state.as_str(), "complete" | "canceled" | "failed")),
             "size": job.size,
             "confirmedBytes": job.done,
             "bytesPerSecond": speeds.get(&job.id),
@@ -4014,6 +4020,7 @@ pub(crate) const VIEW_READS: &[&str] = &[
     "vault",
     "folder",
     "facts",
+    "holds",
     "folders",
     "versions",
     "trashList",

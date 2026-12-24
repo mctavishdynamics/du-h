@@ -61,9 +61,14 @@ await steps("pending", {}, async (p) => {
   await choose(p, ["slow.bin"]);
   await go(p, "Transfers");
   await says(p, "slow.bin", "Publishing: The service has the file", 60_000);
+  // Its marks claim nothing before the vault has it.
+  const marks = () => p.evaluate(() => document.querySelector('.job .strip')?.getAttribute("aria-label") ?? "");
+  if (!(await marks()).startsWith("Stored pending, Catalog committed pending")) throw new Error(`the marks of a waiting upload: ${await marks()}`);
   await shot(p, "n3-upload");
   await help("go");
   await says(p, "slow.bin", "Complete");
+  await until("the marks of the file", async () => (await marks()).startsWith("Stored filled, Catalog committed filled"));
+  await shot(p, "n3-stored");
   await home(p);
   if ((await rows(p, "slow.bin")) !== 1) throw new Error("the file is not there once");
   step("an upload was complete once the storage had its revision");

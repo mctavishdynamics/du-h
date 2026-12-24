@@ -296,6 +296,47 @@ fn ended_transfers_go_off_the_list(cx: &mut TestAppContext) {
     assert!(spots("clear-finished", cx).is_empty());
 }
 
+#[gpui::test]
+fn the_marks_of_a_transfer_follow_its_version(cx: &mut TestAppContext) {
+    let mut one = job(1, "one", "upload", "waitingForNetwork");
+    one["version"] = json!("v1");
+    one["publishing"] = json!(true);
+    let mut two = job(2, "two", "upload", "complete");
+    two["version"] = json!("v2");
+    let list = vec![one.clone(), two, job(3, "three", "upload", "transferring"), job(4, "four", "download", "complete"), job(5, "five", "upload", "failed")];
+    let jobs = Arc::new(std::sync::Mutex::new(list));
+    let answer = with_jobs(jobs.clone());
+    let kept = Arc::new(std::sync::Mutex::new(vec!["v2"]));
+    let now = kept.clone();
+    let fake = Fake::start(move |r| match text(r, "view") {
+        "holds" => {
+            let asked = r["params"]["versions"].as_array().unwrap().clone();
+            let there = now.lock().unwrap().clone();
+            Ok(json!({"holds": asked.iter().filter(|v| there.contains(&v.as_str().unwrap())).map(|v| json!({"version": v, "revision": 1, "name": "x", "media": null, "checked": {"ok": true, "at": 1}})).collect::<Vec<_>>()}))
+        }
+        _ => answer(r),
+    });
+    let (drive, cx) = fake.open(cx);
+    opened_with(&drive, cx);
+    press("nav-transfers", cx);
+    until("the marks", &drive, cx, |d| d.held.len() == 1);
+    // Saving its record, also while it waits: nothing is confirmed yet.
+    assert!(spot("marks-1", cx).label.starts_with("Stored: pending, Catalog committed: pending, Independently recoverable: no"));
+    let done = spot("marks-2", cx).label;
+    assert!(done.starts_with("Stored: yes, Catalog committed: yes") && done.contains("Verified: yes"), "{done}");
+    for other in ["marks-3", "marks-4", "marks-5"] {
+        assert!(spots(other, cx).is_empty(), "{other}");
+    }
+    // The first one ends, and the vault has it. The other was deleted.
+    *kept.lock().unwrap() = vec!["v1"];
+    one["state"] = json!("complete");
+    one["publishing"] = json!(false);
+    jobs.lock().unwrap()[0] = one;
+    until("the new marks", &drive, cx, |d| d.held.contains_key("v1") && d.held.len() == 1);
+    assert!(spot("marks-1", cx).label.starts_with("Stored: yes"));
+    assert!(spots("marks-2", cx).is_empty());
+}
+
 fn opened_with(drive: &Entity<Drive>, cx: &mut VisualTestContext) {
     until("the files", drive, cx, |d| d.list.rows.len() >= 3 && d.can_write() && !d.jobs.is_empty());
 }

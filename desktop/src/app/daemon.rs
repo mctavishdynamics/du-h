@@ -301,6 +301,7 @@ impl Drive {
         self.checked.clear();
         self.recovery = Value::Null;
         self.deployment = Default::default();
+        self.held.clear();
         self.limit = Value::Null;
         self.old = Default::default();
         self.history = Value::Null;
@@ -428,6 +429,7 @@ impl Drive {
                     this.plans = r.unwrap_or(Value::Null);
                 })
             }
+            View::Transfers => self.load_held(cx),
             View::Settings => {
                 self.load_recovery(cx);
                 self.load_deployment(cx);

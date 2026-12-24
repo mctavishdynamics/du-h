@@ -1,4 +1,3 @@
-from ../interface/TransferPanel import TransferPanel
 from ../media/LocalSearch import LocalSearch
 from ../operations/Observability import Observability
 from ../storage/Placement import Placement
@@ -49,8 +48,6 @@ export anchor DeliveryPlan:
             change of routing, as @{Placement.rules} describes.
         - The placement policy of a folder, which a client sets and new versions
             follow, as @{Placement.rules} requires.
-        - The evidence strip in the rows of @{TransferPanel}. The row of the
-            file shows it.
     rules:
         - The first milestone is format and recovery.
         - No managed recovery guarantee is marketed before the last milestone
