@@ -628,34 +628,34 @@ impl Drive {
                 step => {
                     let create = step == Setup::Create;
                     let f = &self.fields;
-                    self.card(t, if create { "Your new vault" } else { "Join your vault" }, vec![
-                        div().when(create, |d| d.child(self.field(t, "Name of the vault", &f.vault))).into_any_element(),
-                        self.field(t, "Name of this computer", &f.device),
-                        self.field(t, "Unlock passphrase for this computer, at least 10 characters", &f.pass),
-                        self.field(t, "Repeat it", &f.again),
-                        line(if create { "If you forget it and have no other device, only the recovery kit of the next step brings your files back." } else { "If you forget it, you join this computer again from your other device." }),
-                        div().when(self.has_keyring(), |d| d.child(ui::check(t, "keyring", "Unlock when I sign in to this computer", self.keyring, cx.listener(|this, _, _, cx| {
+                    self.card(t, if create { "Your new vault" } else { "Join your vault" }, [
+                        create.then(|| self.field(t, "Name of the vault", &f.vault)),
+                        Some(self.field(t, "Name of this computer", &f.device)),
+                        Some(self.field(t, "Unlock passphrase for this computer, at least 10 characters", &f.pass)),
+                        Some(self.field(t, "Repeat it", &f.again)),
+                        Some(line(if create { "If you forget it and have no other device, only the recovery kit of the next step brings your files back." } else { "If you forget it, you join this computer again from your other device." })),
+                        self.has_keyring().then(|| ui::check(t, "keyring", "Unlock when I sign in to this computer", self.keyring, cx.listener(|this, _, _, cx| {
                             this.keyring = !this.keyring;
                             cx.notify();
-                        })))).into_any_element(),
-                        div().when(create, |d| d.child(ui::check(t, "protect", "Protect the recovery kit with a passphrase of its own", self.protect, cx.listener(|this, _, w, cx| {
+                        })).into_any_element()),
+                        create.then(|| ui::check(t, "protect", "Protect the recovery kit with a passphrase of its own", self.protect, cx.listener(|this, _, w, cx| {
                             this.protect = !this.protect;
                             if this.protect {
                                 let f = this.fields.kit_pass.read(cx).focus_handle_of();
                                 w.focus(&f, cx);
                             }
                             cx.notify();
-                        })))).into_any_element(),
-                        div().when(create && self.protect, |d| d.flex().flex_col().gap(em(14.))
+                        })).into_any_element()),
+                        (create && self.protect).then(|| div().flex().flex_col().gap(em(14.))
                             .child(self.field(t, "Kit passphrase, at least 8 characters", &f.kit_pass))
                             .child(self.field(t, "Repeat the kit passphrase", &f.kit_again))
-                            .child(line("A forgotten kit passphrase makes the kit useless, so keep it apart from the kit."))).into_any_element(),
-                        line(if create { "Next you choose where to save the recovery kit. The new vault is then restored once with the kit alone to prove that it works." } else { "This computer then shows a code for you to type on the owner device." }),
-                        row()
+                            .child(line("A forgotten kit passphrase makes the kit useless, so keep it apart from the kit.")).into_any_element()),
+                        Some(line(if create { "Next you choose where to save the recovery kit. The new vault is then restored once with the kit alone to prove that it works." } else { "This computer then shows a code for you to type on the owner device." })),
+                        Some(row()
                             .child(button(t, "go", if self.setup_busy { "Working…" } else if create { "Save the kit and create" } else { "Show the code" }, Kind::Primary, !self.setup_busy, cx.listener(move |this, _, w, cx| this.enroll(create, w, cx))))
                             .child(button(t, "back", "Back", Kind::Plain, true, cx.listener(|this, _, _, cx| { this.leave_setup(cx); this.setup_error.clear(); cx.notify() })))
-                            .into_any_element(),
-                    ])
+                            .into_any_element()),
+                    ].into_iter().flatten().collect())
                 }
             },
         }

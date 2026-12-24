@@ -1133,6 +1133,9 @@ fn a_file_without_a_preview_says_why(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("space");
     until("the reason", &drive, cx, |d| d.unpictured.contains_key("a.jpg/v/preview") || d.unpictured.len() == 2);
     assert!(spots("make-previews", cx).is_empty());
+    // The whole reason shows, on more than one line.
+    until("the words", &drive, cx, |_| map::all().iter().any(|s| s.id == "no-picture" && s.at.size.height > gpui::px(30.)));
+    assert!(spot("no-picture", cx).at.size.width < gpui::px(320.));
     press("row-1", cx);
     press("make-previews", cx);
     until("the request", &drive, cx, |d| says(d, "1 preview is being made."));

@@ -348,7 +348,7 @@ impl Drive {
             .when(g == 1 && !slim, |d| d.child(div().w(em(150.)).h(em(4.)).rounded(em(2.)).bg(t.press()).child(div().h_full().rounded(em(2.)).bg(t.accent).w(gpui::relative(part)))))
             .when(!slim || g == 1, |d| d.child(div().flex_none().when(!slim, |d| d.w(em(130.))).flex().justify_end().text_color(t.text_2).child(if part > 0. && part < 1. { format!("{} of {}", ui::size(done), ui::size(size)) } else { ui::size(size) })))
             .child(div().flex_none().when(!slim, |d| d.min_w(em(150.))).flex().items_center().justify_end().gap(em(4.))
-                .when(open && self.jobs.len() > 1, |d| {
+                .when(open && s != "blocked" && self.jobs.len() > 1, |d| {
                     let set = |to: i64, cx: &mut Context<Self>| Self::prioritize(id, to, cx);
                     d.when(first < 1, |d| d.child(button(t, ("first", n), "↑", Kind::Quiet, true, set(first + 1, cx)).aria_label(format!("{name} goes earlier")).px(em(6.))))
                         .when(first > -1, |d| d.child(button(t, ("later", n), "↓", Kind::Quiet, true, set(first - 1, cx)).aria_label(format!("{name} goes later")).px(em(6.))))

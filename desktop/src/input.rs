@@ -939,7 +939,10 @@ impl Element for TextElement {
         let line = prepaint.line.take().unwrap();
         let (selection, caret, scroll) = (prepaint.selection.take(), prepaint.cursor.take(), prepaint.scroll);
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
-            if let Some(selection) = selection {
+            // What is selected in a field without the focus takes no key.
+            if let Some(selection) = selection
+                && focus_handle.is_focused(window)
+            {
                 window.paint_quad(selection)
             }
             let origin = point(bounds.left() - scroll, bounds.top());

@@ -155,7 +155,7 @@ impl Drive {
             let caps: Vec<String> = text(d, "capabilities").split(',').map(str::to_string).collect();
             let may = if owns { "Owns the vault".to_string() } else { format!("Can {}", can(&caps)) };
             body.push(line(t)
-                .child(two(t, shown, if current { format!("{may}. Last seen {seen}") } else { "Removed".into() }))
+                .child(two(t, shown, if current { format!("{may}. Last seen {seen}") } else if d["lastSeen"].is_null() { "Opens nothing new of this vault".into() } else { format!("Opens nothing new of this vault. Last seen {seen}") }))
                 .when(current && me && owns && self.owner(), |x| x.child(ui::unless(button(t, "send-keys", if self.runs("send-keys") { "Sending…" } else { "Send the keys again" }, Kind::Plain, self.online && !self.runs("send-keys"), cx.listener(|this, _, _, cx| this.send_keys(cx))), self.online, AWAY)
                     .tooltip(ui::tip("For a device that says it cannot open some files."))))
                 .when(current && !me && self.owner(), |x| x.child(ui::unless(button(t, ("revoke", i), "Remove", Kind::Danger, self.online, cx.listener(move |this, _, _, cx| {

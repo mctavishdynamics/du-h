@@ -604,12 +604,14 @@ impl Drive {
                     .when(self.list.found.is_some(), |d| {
                         let p = text(e, "path");
                         let folder = p.strip_suffix(text(e, "name")).unwrap_or(p);
+                        let folder = if folder.len() > 1 { folder.trim_end_matches('/') } else { folder };
                         // A recent file also says when it came and from where.
                         let words = match e["at"].as_i64() {
                             Some(at) => format!("{folder}, {}{}", ui::ago(at), e["device"].as_str().map(|d| format!(" from {d}")).unwrap_or_default()),
                             None => folder.to_string(),
                         };
-                        d.child(div().min_w(em(0.)).flex_shrink(3.).truncate().text_color(t.text_2).text_size(em(12.)).child(words))
+                        // The name keeps its room; the place gives way first.
+                        d.child(div().min_w(em(0.)).flex_shrink(1000.).truncate().text_color(t.text_2).text_size(em(12.)).child(words))
                     })
                     .when(e["similar"] == true, |d| d.child(div().px(em(5.)).rounded(em(4.)).border_1().border_color(t.pending).text_color(t.pending).text_size(em(11.)).child("similar names"))),
             )
@@ -679,7 +681,9 @@ impl Drive {
                 body = body
                     .child(div().h(em(200.)).flex_none().rounded(em(6.)).bg(t.sunken).flex().items_center().justify_center().overflow_hidden().child(match picture {
                         Some(p) => img(p).size_full().object_fit(gpui::ObjectFit::Contain).into_any_element(),
-                        None => div().p(em(16.)).flex().flex_col().items_center().gap(em(10.)).text_color(t.text_2).child(self.no_picture(&e, role))
+                        None => div().w_full().p(em(16.)).flex().flex_col().items_center().gap(em(10.)).text_color(t.text_2)
+                            // The full width makes a long reason wrap.
+                            .child(map::spot(div().id("no-picture"), "no-picture", "").w_full().text_center().child(self.no_picture(&e, role)))
                             .when(makes, |d| d.child(ui::unless(button(t, "make-previews", if self.runs("make-previews") { "Asking…" } else { "Make it now" }, Kind::Plain, self.online && !self.runs("make-previews"), cx.listener(move |this, _, _, cx| this.make_previews(of.clone(), cx))), self.online, AWAY)))
                             .into_any_element(),
                     }))

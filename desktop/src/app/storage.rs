@@ -47,7 +47,7 @@ impl Drive {
             let kind = match text(x, "kind") { "server-local" => ", on the server", "s3" => ", S3 storage", _ => "" };
             let mut note = if lag == 0 { format!("Holds everything up to revision {}", x["covered"]) } else { format!("{} behind, {} to copy", ui::plural(lag, "revision"), ui::size(x["pendingBytes"].as_u64().unwrap_or(0))) };
             if let Some(e) = x["lastError"].as_str() {
-                note += &format!(". {e}");
+                note += &format!(". {}", ui::sentence(e).trim_end_matches('.'));
             }
             if let Some(since) = x["failingSince"].as_i64() {
                 note += &format!(". The service cannot reach it since {}", ui::when(since));

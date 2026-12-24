@@ -335,7 +335,9 @@ pub fn time(seconds: i64) -> String {
 pub fn ago(seconds: i64) -> String {
     let d = chrono::Local::now().timestamp() - seconds;
     match d {
-        i64::MIN..=-60 => format!("in {} min", -d / 60),
+        i64::MIN..=-86400 => format!("in {}", plural((-d / 86400) as usize, "day")),
+        -86399..=-3600 => format!("in {} h", -d / 3600),
+        -3599..=-60 => format!("in {} min", -d / 60),
         -59..60 => "just now".into(),
         60..3600 => format!("{} min ago", d / 60),
         3600..86400 => format!("{} h ago", d / 3600),
@@ -370,4 +372,17 @@ pub fn sentence(s: &str) -> String {
     });
     let mut c = s.chars();
     c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_time_to_come_is_told_in_its_own_unit() {
+        let now = chrono::Local::now().timestamp() + 30;
+        assert_eq!(ago(now + 5 * 60), "in 5 min");
+        assert_eq!(ago(now + 7 * 3600), "in 7 h");
+        assert_eq!(ago(now + 5 * 86400), "in 5 days");
+    }
 }

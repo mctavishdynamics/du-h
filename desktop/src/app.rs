@@ -666,7 +666,9 @@ impl Drive {
     }
 
     fn page_bar(&self, t: Theme, title: &str, actions: Vec<El>, cx: &mut Context<Self>) -> El {
-        bar(t).pl(em(8.)).child(self.ways(t, cx)).child(div().flex_1().min_w(em(0.)).child(heading(title, 15.))).children(actions).into_any_element()
+        // Large text leaves no room beside the title: the buttons go below it.
+        bar(t).h_auto().min_h(em(44.)).py(em(6.)).pl(em(8.)).flex_wrap().child(self.ways(t, cx)).child(div().flex_none().whitespace_nowrap().child(heading(title, 15.)))
+            .child(div().ml_auto().flex().flex_wrap().items_center().justify_end().gap(em(8.)).children(actions)).into_any_element()
     }
 
     fn field(&self, t: Theme, label: &str, f: &Entity<TextInput>) -> El {
