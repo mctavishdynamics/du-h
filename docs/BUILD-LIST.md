@@ -32,8 +32,8 @@ merged in `build-out`, and a test shows it. `partly` names what is missing. Noth
 | H1 | Account lifecycle: invitation, suspension, closure, data export | hosting | open |
 | H2 | Owner console with an administrator role | hosting | open |
 | H3 | Hosted profiles: customer bucket, mirror with coverage and bytes outstanding, provider only with export | hosting | open |
-| F1 | Two-way folder synchronization | files | open |
-| F2 | Mount of a vault as a file system | files | open |
+| F1 | Two-way folder synchronization | files | done on Linux; macOS and Windows come with P1 and P2 |
+| F2 | Mount of a vault as a file system | files | done on Linux; macOS and Windows come with P1 and P2 |
 | P1 | Desktop client and daemon on macOS | platforms | open |
 | P2 | Desktop client and daemon on Windows | platforms | open |
 

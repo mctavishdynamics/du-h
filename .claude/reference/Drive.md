@@ -18,7 +18,6 @@ Explicit uploads and downloads of files and folders, a fast web file manager, a 
 
 ## Excludes
 
-- Automatic two-way synchronization and file system mounts.
 - Global deduplication.
 - Public upload portals and anonymous links.
 - Custom transport such as UDP, QUIC tuning or channel bonding.
