@@ -211,7 +211,14 @@ fn connection(socket: &UnixStream) -> Result<OwnedFd, String> {
 /// Detaches a folder at once, also while programs have files open there,
 /// and ends the connection, so that they get errors from then on.
 pub fn detach(dir: &Path) -> Result<(), String> {
-    let connection = std::fs::metadata(dir).ok().map(|m| m.dev());
+    // The kernel gives the number of this connection to the next mount once
+    // it ended, whoever makes that one. The opened file stays with this one.
+    let connection = std::fs::metadata(dir).ok().filter(|_| is_ours(dir));
+    let connection = connection.and_then(|m| {
+        let number = rustix::fs::minor(m.dev());
+        let path = format!("/sys/fs/fuse/connections/{number}/abort");
+        std::fs::OpenOptions::new().write(true).open(path).ok()
+    });
     let run = |mut c: Command| {
         let out = c.args(["-u", "-z", "--"]).arg(dir).output();
         match out {
@@ -228,9 +235,8 @@ pub fn detach(dir: &Path) -> Result<(), String> {
     } else {
         run(Command::new(HELPER))
     };
-    if let Some(dev) = connection {
-        let path = format!("/sys/fs/fuse/connections/{}/abort", rustix::fs::minor(dev));
-        let _ = std::fs::write(path, "1");
+    if let Some(mut end) = connection {
+        let _ = std::io::Write::write_all(&mut end, b"1");
     }
     // The helper that the service manager starts works beside this.
     let until = Instant::now() + Duration::from_secs(3);
