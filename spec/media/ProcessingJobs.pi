@@ -33,6 +33,10 @@ export anchor ProcessingJobs:
         - A job has a stable key built from the input version, the recipe and
             the output role, never from a plaintext hash. Creating it twice
             gives one job.
+        - A job that failed can be asked for again after an hour, so that a full
+            disk or a decoder that was repaired since does not cost the preview
+            for ever.
+        - Stored derivatives count in the quota of the vault.
         - Job details are encrypted and signed by the creating device. An
             executor decrypts them, checks that the signer was authorized, that
             the input version is committed or pending as stated, and that the

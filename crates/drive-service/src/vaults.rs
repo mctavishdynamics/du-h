@@ -132,6 +132,14 @@ impl Vaults {
             .or_default()
             .clone()
     }
+
+    /// Removes the entries that requests for unknown vaults left. An entry
+    /// that somebody holds stays: its lock counts.
+    pub fn forget_unknown(&self) {
+        self.map.lock().expect("vault map").retain(|_, slot| {
+            Arc::strong_count(slot) > 1 || slot.try_lock().is_ok_and(|s| s.is_some())
+        });
+    }
 }
 
 /// An account and a device that a request authenticated, for one vault.
@@ -216,4 +224,23 @@ pub async fn authorize(
         }
     }
     Err(last)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unknown_vaults_leave_nothing() {
+        let vaults = Vaults::default();
+        for _ in 0..10_000 {
+            vaults.slot(Id::random());
+        }
+        let held = vaults.slot(Id::random());
+        vaults.forget_unknown();
+        assert_eq!(vaults.map.lock().unwrap().len(), 1);
+        drop(held);
+        vaults.forget_unknown();
+        assert!(vaults.map.lock().unwrap().is_empty());
+    }
 }

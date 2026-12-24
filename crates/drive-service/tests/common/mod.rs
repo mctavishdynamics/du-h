@@ -1095,6 +1095,90 @@ impl Drop for S3Server {
     }
 }
 
+/// The address of a proxy before the server at `to`, and how many requests
+/// went through it.
+pub fn counting_proxy(to: &str) -> (String, Arc<std::sync::atomic::AtomicUsize>) {
+    use std::io::{Read, Write};
+    use std::net::{Shutdown, TcpStream};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let to = to.strip_prefix("http://").unwrap().to_string();
+    let listener = StdListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let count = Arc::new(AtomicUsize::new(0));
+    let counted = count.clone();
+    std::thread::spawn(move || {
+        for client in listener.incoming() {
+            let mut client = client.unwrap();
+            // The server can be stopped by the test.
+            let Ok(mut server) = TcpStream::connect(&to) else {
+                continue;
+            };
+            let (mut from, mut back) = (server.try_clone().unwrap(), client.try_clone().unwrap());
+            std::thread::spawn(move || {
+                let _ = std::io::copy(&mut from, &mut back);
+                let _ = back.shutdown(Shutdown::Both);
+            });
+            let counted = counted.clone();
+            std::thread::spawn(move || {
+                let mut buf = vec![0u8; 1 << 20];
+                while let Ok(n @ 1..) = client.read(&mut buf) {
+                    let starts = buf[..n].windows(11).filter(|w| *w == b" HTTP/1.1\r\n");
+                    counted.fetch_add(starts.count(), Ordering::SeqCst);
+                    if server.write_all(&buf[..n]).is_err() {
+                        break;
+                    }
+                }
+                let _ = server.shutdown(Shutdown::Both);
+            });
+        }
+    });
+    (url, count)
+}
+
+/// Runs a command of the service beside or instead of the running one.
+pub fn service_command(w: &World, args: &[&str]) -> (bool, String) {
+    let out = Command::new(env!("CARGO_BIN_EXE_drive-service"))
+        .arg("--config")
+        .arg(&w.service.config)
+        .args(args)
+        .output()
+        .unwrap();
+    let said = [out.stdout, out.stderr].concat();
+    (out.status.success(), String::from_utf8_lossy(&said).into())
+}
+
+/// Changes the configuration of a stopped service.
+pub fn change_config(w: &World, from: &str, to: &str) {
+    let text = fs::read_to_string(&w.service.config).unwrap();
+    assert!(text.contains(from), "{from} is not in {text}");
+    fs::write(&w.service.config, text.replacen(from, to, 1)).unwrap();
+}
+
+/// A session of a device from what it kept.
+pub fn reopen(
+    w: &World,
+    state: &drive_client::state::DeviceState,
+    subject: &str,
+) -> drive_client::Result<Session> {
+    Session::open(
+        Arc::new(vault_store(w, state, subject)),
+        state.clone(),
+        clock,
+    )
+}
+
+pub fn vault_store(
+    w: &World,
+    state: &drive_client::state::DeviceState,
+    subject: &str,
+) -> VaultStore {
+    let seed: [u8; 32] = hex::decode(&state.device_seed).unwrap().try_into().unwrap();
+    VaultStore {
+        remote: w.store(subject).with_device(state.device(), &seed),
+        vault: state.vault(),
+    }
+}
+
 /// Makes COMMIT of each new revision take two seconds.
 pub fn slow_commits(w: &World) {
     w.sql("CREATE FUNCTION slow() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_sleep(2); RETURN NULL; END $$");

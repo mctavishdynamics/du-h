@@ -12,9 +12,12 @@ use std::time::{Duration, Instant};
 use async_trait::async_trait;
 use bytes::Bytes;
 use drive_archive::Digest;
+use futures::TryStreamExt;
 use object_store::aws::AmazonS3Builder;
 use object_store::path::Path as ObjectPath;
-use object_store::{GetOptions, GetRange, ObjectStore, PutMode, PutOptions, PutPayload};
+use object_store::{
+    GetOptions, GetRange, ObjectStore, ObjectStoreExt, PutMode, PutOptions, PutPayload, RetryError,
+};
 
 use crate::config::Target;
 
@@ -62,6 +65,13 @@ pub struct ObjectStat {
     pub version: Option<String>,
 }
 
+/// The disk of a target, as the service can use it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Space {
+    pub total: u64,
+    pub free: u64,
+}
+
 #[async_trait]
 pub trait StorageAdapter: Send + Sync {
     /// The immutable identifier of the target.
@@ -102,6 +112,15 @@ pub trait StorageAdapter: Send + Sync {
     async fn replace_damaged(&self, key: &str, bytes: Bytes) -> StorageResult<()>;
     /// Whether the target answers and is the one that it should be.
     async fn probe(&self) -> StorageResult<()>;
+    /// The whole and the free bytes of the disk, where the target has one.
+    async fn space(&self) -> StorageResult<Option<Space>> {
+        Ok(None)
+    }
+    /// Removes what writes left that a stop cut short more than a day ago,
+    /// and returns how many there were.
+    async fn sweep(&self) -> StorageResult<usize> {
+        Ok(0)
+    }
 }
 
 /// Reads an object back and checks its length and digest.
@@ -309,6 +328,17 @@ impl StorageAdapter for Marked {
     async fn probe(&self) -> StorageResult<()> {
         self.look().await
     }
+
+    async fn space(&self) -> StorageResult<Option<Space>> {
+        // The disk below a mount point is another disk.
+        self.here().await?;
+        self.inner.space().await
+    }
+
+    async fn sweep(&self) -> StorageResult<usize> {
+        self.here().await?;
+        self.inner.sweep().await
+    }
 }
 
 fn check_key(key: &str) -> StorageResult<()> {
@@ -349,11 +379,71 @@ fn sync_dir(dir: &Path) -> std::io::Result<()> {
     fs::File::open(dir)?.sync_all()
 }
 
+/// Makes a folder with the folders above it. The entry of each new one is
+/// synced in its parent before the next: a power cut then never takes a
+/// folder whose files count as stored.
+fn make_dirs(
+    dir: &Path,
+    sync: &mut dyn FnMut(&Path) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    if dir.is_dir() {
+        return Ok(());
+    }
+    let parent = dir.parent().filter(|p| !p.as_os_str().is_empty());
+    if let Some(p) = parent {
+        make_dirs(p, sync)?;
+    }
+    match fs::create_dir(dir) {
+        // Another writer made it, and may not have synced it yet.
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && dir.is_dir() => {}
+        r => r?,
+    }
+    sync(parent.unwrap_or(Path::new(".")))
+}
+
+/// The writer of these bytes may have stopped before it synced them.
+fn settle(path: &Path, dir: &Path) -> std::io::Result<Written> {
+    fs::File::open(path)?.sync_all()?;
+    sync_dir(dir)?;
+    Ok(Written::Existing)
+}
+
+/// How a file starts that a write has not finished.
+const UNFINISHED: &str = ".tmp-";
+
+/// How long an unfinished file may still belong to a write.
+const UNFINISHED_AGE: Duration = Duration::from_secs(86400);
+
+/// Removes the old unfinished files below a folder.
+fn sweep_dir(dir: &Path) -> std::io::Result<usize> {
+    let mut removed = 0;
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let kind = entry.file_type()?;
+        if kind.is_dir() {
+            removed += sweep_dir(&entry.path())?;
+        } else if kind.is_file() && entry.file_name().to_string_lossy().starts_with(UNFINISHED) {
+            // A write that ends meanwhile removes its file itself.
+            let Ok(changed) = entry.metadata().and_then(|m| m.modified()) else {
+                continue;
+            };
+            if changed.elapsed().is_ok_and(|age| age > UNFINISHED_AGE) {
+                fs::remove_file(entry.path())?;
+                removed += 1;
+            }
+        }
+    }
+    Ok(removed)
+}
+
 fn write_new_file(path: &Path, bytes: &[u8]) -> StorageResult<Written> {
     let fail = |e: std::io::Error| StorageError::Failed(format!("{}: {e}", path.display()));
+    let dir = path
+        .parent()
+        .ok_or_else(|| StorageError::Failed("a key has no directory".into()))?;
     if let Some(existing) = read_file(path, bytes.len() as u64 + 1)? {
         return if existing == bytes {
-            Ok(Written::Existing)
+            settle(path, dir).map_err(fail)
         } else {
             Err(StorageError::Conflict(format!(
                 "{} exists with other bytes",
@@ -361,11 +451,8 @@ fn write_new_file(path: &Path, bytes: &[u8]) -> StorageResult<Written> {
             )))
         };
     }
-    let dir = path
-        .parent()
-        .ok_or_else(|| StorageError::Failed("a key has no directory".into()))?;
-    fs::create_dir_all(dir).map_err(fail)?;
-    let tmp = dir.join(format!(".tmp-{}", drive_archive::Id::random().hex()));
+    make_dirs(dir, &mut |d| sync_dir(d)).map_err(fail)?;
+    let tmp = dir.join(format!("{UNFINISHED}{}", drive_archive::Id::random().hex()));
     let result = (|| -> std::io::Result<Written> {
         let mut file = fs::OpenOptions::new()
             .write(true)
@@ -397,7 +484,7 @@ fn write_new_file(path: &Path, bytes: &[u8]) -> StorageResult<Written> {
         // Another writer linked the key first: it holds the same bytes or
         // the write is a conflict.
         Written::Existing => match read_file(path, bytes.len() as u64 + 1)? {
-            Some(existing) if existing == bytes => Ok(Written::Existing),
+            Some(existing) if existing == bytes => settle(path, dir).map_err(fail),
             _ => Err(StorageError::Conflict(format!(
                 "{} exists with other bytes",
                 path.display()
@@ -444,7 +531,7 @@ fn replace_file(path: &Path, bytes: &[u8]) -> StorageResult<()> {
     let dir = path
         .parent()
         .ok_or_else(|| StorageError::Failed("a key has no directory".into()))?;
-    let tmp = dir.join(format!(".tmp-{}", drive_archive::Id::random().hex()));
+    let tmp = dir.join(format!("{UNFINISHED}{}", drive_archive::Id::random().hex()));
     let result = (|| -> std::io::Result<()> {
         let mut file = fs::OpenOptions::new()
             .write(true)
@@ -584,6 +671,28 @@ impl StorageAdapter for LocalDisk {
     async fn probe(&self) -> StorageResult<()> {
         self.stat(MARK_KEY).await.map(|_| ())
     }
+
+    async fn space(&self) -> StorageResult<Option<Space>> {
+        let root = self.root.clone();
+        blocking(move || {
+            let s = rustix::fs::statvfs(&root)
+                .map_err(|e| StorageError::Failed(format!("{}: {e}", root.display())))?;
+            Ok(Some(Space {
+                total: s.f_blocks * s.f_frsize,
+                free: s.f_bavail * s.f_frsize,
+            }))
+        })
+        .await
+    }
+
+    async fn sweep(&self) -> StorageResult<usize> {
+        let dir = self.path("archive")?;
+        blocking(move || match sweep_dir(&dir) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(0),
+            r => r.map_err(|e| StorageError::Failed(format!("{}: {e}", dir.display()))),
+        })
+        .await
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -614,6 +723,16 @@ impl S3Target {
         StorageError::Failed(format!("s3: {e}"))
     }
 
+    /// What a failed ranged read means. Only the status of the answer says
+    /// that the range is wrong; the text also holds the address.
+    fn range_failed(status: Option<u16>, e: object_store::Error) -> StorageError {
+        if status == Some(416) {
+            StorageError::InvalidRange
+        } else {
+            Self::failed(e)
+        }
+    }
+
     /// Compares the object at `key` with `bytes` by length and digest.
     async fn compare(&self, key: &str, bytes: &[u8]) -> StorageResult<Option<bool>> {
         match self.read(key, bytes.len() as u64).await {
@@ -622,6 +741,17 @@ impl S3Target {
             Err(StorageError::Conflict(_)) => Ok(Some(false)),
             Err(e) => Err(e),
         }
+    }
+}
+
+/// The HTTP status of the answer that an error stands for.
+fn status_of(e: &object_store::Error) -> Option<u16> {
+    let mut at: &(dyn std::error::Error + 'static) = e;
+    loop {
+        if let Some(r) = at.downcast_ref::<RetryError>() {
+            return r.status().map(|s| s.as_u16());
+        }
+        at = at.source()?;
     }
 }
 
@@ -715,15 +845,7 @@ impl StorageAdapter for S3Target {
         };
         match self.store.get_opts(&self.path(key)?, options).await {
             Ok(r) => r.bytes().await.map_err(Self::failed),
-            Err(object_store::Error::NotModified { .. }) => Err(StorageError::InvalidRange),
-            Err(e) => {
-                let text = e.to_string();
-                if text.contains("416") || text.contains("Range") {
-                    Err(StorageError::InvalidRange)
-                } else {
-                    Err(Self::failed(e))
-                }
-            }
+            Err(e) => Err(Self::range_failed(status_of(&e), e)),
         }
     }
 
@@ -752,20 +874,27 @@ impl StorageAdapter for S3Target {
         } else {
             format!("{}/", self.prefix)
         };
-        let listed = self
-            .store
-            .list_with_delimiter(Some(&dir))
-            .await
-            .map_err(Self::failed)?;
-        let mut keys: Vec<String> = listed
-            .objects
-            .into_iter()
-            .map(|m| m.location.to_string())
-            .map(|k| k.strip_prefix(&strip).unwrap_or(&k).to_string())
-            .filter(|k| after.is_none_or(|a| k.as_str() > a))
-            .collect();
-        keys.sort();
-        keys.truncate(page);
+        // The provider lists in the order of the keys, and only the requests
+        // that the page needs are sent.
+        let listed = match after {
+            Some(a) => self.store.list_with_offset(Some(&dir), &self.path(a)?),
+            None => self.store.list(Some(&dir)),
+        };
+        let below = format!("{}/", dir);
+        let mut listed = listed.try_filter(|m| {
+            let key = m.location.as_ref();
+            // Files of the folder itself.
+            let direct = key.strip_prefix(&below).is_some_and(|n| !n.contains('/'));
+            std::future::ready(direct)
+        });
+        let mut keys = Vec::new();
+        while keys.len() < page {
+            let Some(m) = listed.try_next().await.map_err(Self::failed)? else {
+                break;
+            };
+            let key = m.location.to_string();
+            keys.push(key.strip_prefix(&strip).unwrap_or(&key).to_string());
+        }
         Ok(keys)
     }
 
@@ -800,5 +929,138 @@ pub async fn list_all(adapter: &dyn StorageAdapter, prefix: &str) -> StorageResu
             return Ok(out);
         }
         out.extend(page);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_folder_above_each_new_folder_is_synced() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut synced = Vec::new();
+        let dir = tmp.path().join("a/b/c");
+        make_dirs(&dir, &mut |d| {
+            synced.push(d.to_path_buf());
+            Ok(())
+        })
+        .unwrap();
+        assert!(dir.is_dir());
+        let root = tmp.path();
+        assert_eq!(synced, [root.into(), root.join("a"), root.join("a/b")]);
+        make_dirs(&dir, &mut |_| panic!("nothing is new")).unwrap();
+    }
+
+    #[test]
+    fn a_wrong_range_is_told_from_an_outage_by_the_status() {
+        let outage = || object_store::Error::Generic {
+            store: "S3",
+            source: "Error performing GET /objects/416abc in 1ms - 503 Range".into(),
+        };
+        let failed = |status| S3Target::range_failed(status, outage());
+        assert!(matches!(failed(Some(503)), StorageError::Failed(_)));
+        assert!(matches!(failed(None), StorageError::Failed(_)));
+        assert!(matches!(failed(Some(416)), StorageError::InvalidRange));
+    }
+
+    /// Answers every request with one status, and counts them. A list is
+    /// answered from `keys`, at most 1000 at a time, as S3 does.
+    async fn provider(status: u16, keys: Vec<String>) -> (S3Target, Arc<Mutex<Vec<String>>>) {
+        use axum::http::StatusCode;
+        use axum::response::IntoResponse;
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let seen = asked.clone();
+        let app = axum::Router::new().fallback(move |uri: axum::http::Uri| {
+            let query = uri.query().unwrap_or_default().to_string();
+            seen.lock().unwrap().push(query.clone());
+            let of = |name: &str| {
+                query
+                    .split('&')
+                    .find_map(|p| p.strip_prefix(&format!("{name}=")))
+                    .map(|v| v.replace("%2F", "/"))
+            };
+            let answer = if query.contains("list-type=2") {
+                let after = of("continuation-token").or(of("start-after"));
+                let left: Vec<&String> = keys
+                    .iter()
+                    .filter(|k| after.as_ref().is_none_or(|a| *k > a))
+                    .collect();
+                let page = &left[..left.len().min(1000)];
+                let mut xml = String::from("<ListBucketResult>");
+                for k in page {
+                    xml += &format!(
+                        "<Contents><Key>{k}</Key><Size>1</Size>\
+                         <LastModified>2026-01-01T00:00:00.000Z</LastModified><ETag>x</ETag></Contents>"
+                    );
+                }
+                if left.len() > page.len() {
+                    xml += &format!(
+                        "<NextContinuationToken>{}</NextContinuationToken>",
+                        page[page.len() - 1]
+                    );
+                }
+                (StatusCode::OK, xml + "</ListBucketResult>").into_response()
+            } else {
+                StatusCode::from_u16(status).unwrap().into_response()
+            };
+            async move { answer }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let store = AmazonS3Builder::new()
+            .with_endpoint(format!("http://{addr}"))
+            .with_region("test")
+            .with_bucket_name("b")
+            .with_access_key_id("a")
+            .with_secret_access_key("s")
+            .with_allow_http(true)
+            .with_retry(object_store::RetryConfig {
+                max_retries: 0,
+                ..Default::default()
+            })
+            .build()
+            .unwrap();
+        let target = S3Target {
+            id: "t".into(),
+            location: String::new(),
+            hint: String::new(),
+            prefix: "p".into(),
+            store: Arc::new(store),
+            conditional_writes: true,
+        };
+        (target, asked)
+    }
+
+    #[tokio::test]
+    async fn the_provider_says_whether_a_range_is_wrong() {
+        for (status, wrong) in [(503, false), (416, true)] {
+            let (target, _) = provider(status, Vec::new()).await;
+            let r = target.range_read("archive/objects/416", 0..9, None).await;
+            assert_eq!(matches!(r, Err(StorageError::InvalidRange)), wrong, "{r:?}");
+            assert_eq!(matches!(r, Err(StorageError::Failed(_))), !wrong, "{r:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_page_costs_no_more_requests_than_it_needs() {
+        let mut keys: Vec<String> = (0..2500)
+            .map(|i| format!("p/archive/records/v/{i:05}"))
+            .collect();
+        keys.push("p/archive/records/v/02499x/below".into());
+        keys.push("p/archive/records/w/other".into());
+        let (target, asked) = provider(500, keys).await;
+        let all = list_all(&target, "archive/records/v/").await.unwrap();
+        assert_eq!(all.len(), 2500);
+        assert_eq!(all[2499], "archive/records/v/02499");
+        assert!(asked.lock().unwrap().len() <= 4, "{asked:?}");
+        asked.lock().unwrap().clear();
+        let one = target
+            .list_for_recovery("archive/records/v/", None, 1)
+            .await
+            .unwrap();
+        assert_eq!(one, ["archive/records/v/00000"]);
+        assert_eq!(asked.lock().unwrap().len(), 1);
     }
 }

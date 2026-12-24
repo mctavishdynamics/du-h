@@ -25,8 +25,9 @@ ed25519-dalek.workspace = true
 getrandom.workspace = true
 hex.workspace = true
 jsonwebtoken = "9"
-object_store = { version = "0.12", features = ["aws"] }
+object_store = { version = "0.14", features = ["aws"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+rustix = { version = "1", features = ["fs"] }
 serde.workspace = true
 sha2 = "0.10"
 serde_json.workspace = true

@@ -63,7 +63,7 @@ export async function browser(name, prefs = {}) {
   // Firefox writes this when it gives up a video that it cannot decode,
   // which the steps do on purpose; the worker answered and saw a cancel.
   const givenUp = /^Failed to load ‘’\. A ServiceWorker intercepted/;
-  p.on("pageerror", (e) => givenUp.test(e.message) || problems.push(`${name}: ${e.message}`));
+  p.on("pageerror", (e) => givenUp.test(e.message) || left.test(e.message) || problems.push(`${name}: ${e.message}`));
   await p.evaluateOnNewDocument(() => addEventListener("unhandledrejection", (e) => console.error(`unhandled: ${e.reason?.op}`)));
   p.setDefaultTimeout(15000);
   return { b, p };

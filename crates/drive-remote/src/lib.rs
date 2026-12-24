@@ -580,7 +580,6 @@ impl Store for RemoteStore {
             operation_id: operation.hex(),
             predecessor_number,
             predecessor_digest: predecessor.hex(),
-            expected_versions: Vec::new(),
             versions: versions.iter().map(Id::hex).collect(),
         };
         let reserved: wire::Reserved = self

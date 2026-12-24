@@ -62,7 +62,7 @@ You need a host name, an OpenID Connect provider, and Docker with Compose.
    On a small server, set `SERVICE_MEMORY` (1536m), `BACKUP_MEMORY` (768m) or
    `CADDY_MEMORY` (256m) in `deploy/.env`, and `transfer_budget_bytes` in `service.toml` to at
    most a quarter of the memory.
-3. `https://<host>/healthz` shows the database and each storage target.
+3. `https://<host>/healthz` says whether the database, the storage and the copies are well.
 
 The browser client is at `https://<host>/`.
 
