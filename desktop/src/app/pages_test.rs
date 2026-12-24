@@ -488,7 +488,7 @@ fn giving_up_a_name_drops_its_check(cx: &mut TestAppContext) {
 fn joining_outlives_the_network_and_ends_with_cancel(cx: &mut TestAppContext) {
     let away = Arc::new(AtomicU32::new(0));
     let now = away.clone();
-    let ends = chrono::Local::now().timestamp() + 600;
+    let ends = crate::ui::now() + 600;
     let fake = Fake::start(move |r| match text(r, "op") {
         "status" => Ok(json!({"vault": null, "pairingCode": "ABCD", "pairingExpiresAt": ends})),
         "pair-status" if now.load(Ordering::SeqCst) == 1 => Err("the service is not reachable".into()),
