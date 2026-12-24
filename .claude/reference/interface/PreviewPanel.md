@@ -19,7 +19,7 @@ One item is selected and the panel is open.
 - Each evidence flag with its time, replica and covered revision.
 - Size, modified time, current version and number of retained versions, and any transfer in progress with its reason.
 - The first MiB of a text file, as plain text and never as a page. It says when it shows only the beginning, and when a file with the name of a text is none.
-- The pages of a PDF, drawn by a reader that comes with the client and opens the verified parts as it needs them. It runs no script of the document, follows no link and loads nothing from elsewhere.
+- The pages of a PDF, drawn by a reader that comes with the client and opens the verified parts as it needs them. It runs no script of the document, follows no link and loads nothing from elsewhere. The desktop window has no such reader: it names the browser and the read-only copy.
 - The whole name, on as many lines as it needs, up to eight.
 
 ## Viewer

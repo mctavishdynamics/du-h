@@ -31,6 +31,7 @@ otherPlatforms: Open; chosen later from the desktop platform matrix.
 - complete: one notice for a batch and state. A click opens the
 - transfers, in the window that runs already if there is one, and after the unlock when it is locked. A notice names no file while the device is locked.
 - Follows the system light or dark preference and text scale, and exposes accessibility through the platform's accessibility interface.
+- Ctrl with plus, minus and zero makes everything larger, smaller and as at first, up to twice the size, and the window keeps it.
 - File dialogs use the desktop portal.
 
 ## Rules
@@ -44,5 +45,6 @@ otherPlatforms: Open; chosen later from the desktop platform matrix.
 - window: whatever ends the window leaves it running.
 - One window runs for a user. A second start brings it to the front. It keeps its size, its view and its order for the next start, and none of the names in it.
 - A daemon that is silent for up to five seconds, as during an update, takes nothing away. After a longer silence or a lock the window returns to the folder that was open.
+- A daemon that hangs keeps the page too: the window says that it does not answer and offers to start it again.
 - The window keeps at most 256 small and 8 large pictures. It asks for four at a time, only for those in view, and again later for one that was not ready.
 - Explicit uploads and downloads only. Two-way synchronization and mounts are deferred.
