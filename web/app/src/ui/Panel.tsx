@@ -1,6 +1,6 @@
 // The preview panel and the version history of one file.
 
-import { createEffect, createResource, createSignal, For, on, onCleanup, Show } from "solid-js";
+import { createEffect, createMemo, createResource, createSignal, For, on, onCleanup, Show } from "solid-js";
 import type { Entry } from "../core/types";
 import type { CoreError } from "../core/client";
 import * as streams from "../core/streams";
@@ -8,19 +8,97 @@ import { Dialog, evidence, Glyph, IconButton, Loaded, State, Strip } from "./par
 import { Picture } from "./Files";
 import { isPdf, isText, PdfView, TextView } from "./Read";
 import { attempt, change, checked, core, download, downloadItems, epoch, facts, fail, key, note, offline, say, setChecked, vault, wantFacts } from "./store";
-import { plain, size, when, written } from "./format";
+import { clock, plain, size, when, written } from "./format";
 
 const PLAYS = /\.(mp4|m4v|mov|webm|mkv|mp3|m4a|flac|ogg|opus|wav)$/i;
 
+type Sheet = { url: string; width: number; height: number; stepMs: number; columns: number; pictures: number; durationMs: number };
+
+/** Small pictures of a video at even steps: the one under the pointer shows,
+ *  and a press goes there. The arrow keys do the same. */
+function Scrub(p: { entry: Entry; onSeek: (seconds: number) => void }) {
+  const [sheet, setSheet] = createSignal<Sheet>();
+  const [at, setAt] = createSignal(0);
+  const [shown, setShown] = createSignal(false);
+  createEffect(
+    on(
+      createMemo(() => p.entry.version),
+      (version) => {
+        const c = new AbortController();
+        setSheet();
+        setAt(0);
+        let url = "";
+        // Without a sheet the player works as before.
+        core.sidecar(p.entry.id, version!, "scrub", c.signal).then((r) => {
+          if (c.signal.aborted || r.ok.state !== "ready") return;
+          url = URL.createObjectURL(new Blob([r.data as BlobPart], { type: "image/jpeg" }));
+          setSheet({ url, ...r.ok });
+        }).catch(() => {});
+        onCleanup(() => {
+          c.abort();
+          URL.revokeObjectURL(url);
+        });
+      },
+    ),
+  );
+  return (
+    <Show when={sheet()}>
+      {(s) => {
+        const seconds = () => (at() * s().stepMs) / 1000;
+        const go = (n: number) => setAt(Math.max(0, Math.min(s().pictures - 1, n)));
+        return (
+          <div class="scrub" onPointerLeave={() => setShown(false)}>
+            <Show when={shown()}>
+              <div
+                class="moment"
+                style={{
+                  width: `${s().width}px`,
+                  height: `${s().height}px`,
+                  "background-image": `url(${s().url})`,
+                  "background-position": `-${(at() % s().columns) * s().width}px -${Math.floor(at() / s().columns) * s().height}px`,
+                }}
+              ><span>{clock(seconds())}</span></div>
+            </Show>
+            <input
+              type="range"
+              aria-label="Find a place in the video"
+              aria-valuetext={clock(seconds())}
+              min={0}
+              max={s().pictures - 1}
+              value={at()}
+              onPointerMove={(e) => {
+                const box = e.currentTarget.getBoundingClientRect();
+                go(Math.floor(((e.clientX - box.left) / box.width) * s().pictures));
+                setShown(true);
+              }}
+              // The value is there already, so the press alone changes nothing.
+              onClick={() => p.onSeek(seconds())}
+              onFocus={() => setShown(true)}
+              onBlur={() => setShown(false)}
+              onInput={(e) => {
+                go(Number(e.currentTarget.value));
+                setShown(true);
+                p.onSeek(seconds());
+              }}
+            />
+          </div>
+        );
+      }}
+    </Show>
+  );
+}
+
 function Player(p: { entry: Entry }) {
+  let video: HTMLVideoElement | undefined;
   const [src, setSrc] = createSignal("");
   const [error, setError] = createSignal("");
   const [original, setOriginal] = createSignal(false);
   const [playing, setPlaying] = createSignal<{ copy: boolean; has: boolean; plan: streams.Plan }>();
   let release = () => {};
+  const version = createMemo(() => p.entry.version);
   createEffect(
     on(
-      () => [p.entry.version, original()] as const,
+      [version, original],
       async ([version, whole]) => {
         setSrc("");
         release();
@@ -40,6 +118,7 @@ function Player(p: { entry: Entry }) {
     <Show when={!error()} fallback={<p class="dim">{error()}</p>}>
       <Show when={src()} fallback={<p class="dim">Opening…</p>}>
         <video
+          ref={video}
           src={src()}
           controls
           preload="metadata"
@@ -47,6 +126,9 @@ function Player(p: { entry: Entry }) {
           onError={() => setError("This browser cannot decode this format. The file is intact; download it to play it.")}
         />
       </Show>
+    </Show>
+    <Show when={p.entry.media === "video-poster" && src() && !error()}>
+      <Scrub entry={p.entry} onSeek={(t) => video && (video.currentTime = t)} />
     </Show>
     <Show when={playing()}>
       {(s) => (
@@ -84,7 +166,10 @@ export function Panel(p: {
   const [again, setAgain] = createSignal(0);
   const [playing, setPlaying] = createSignal(false);
   const [verifying, setVerifying] = createSignal(false);
-  createEffect(on(() => p.entry?.version, () => (setPlaying(false), setState(""))));
+  // A folder that is read again gives new entries of the same versions, and
+  // that stops no player.
+  const version = createMemo(() => p.entry?.version);
+  createEffect(on(version, () => (setPlaying(false), setState(""))));
   createEffect(() => p.entry && wantFacts([p.entry]));
   // Another device makes the preview, and nothing tells when it is there.
   createEffect(() => {

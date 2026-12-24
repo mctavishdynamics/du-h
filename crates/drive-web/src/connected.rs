@@ -21,7 +21,7 @@ use drive_archive::model::{
 use drive_archive::{names, ArchiveError, Digest, Id};
 use drive_client::cache::{Cache, Write};
 use drive_client::conflict::is_conflict;
-use drive_client::media::{outdated, proxy_for, recipe, recipe_for, ProxyIndex};
+use drive_client::media::{beside_previews, outdated, recipe, recipe_for, ProxyIndex};
 use drive_client::pairing::{complete_pairing, fingerprint, PairingKeys, CODE_VERSION, PAIRABLE};
 use drive_client::state::{DeviceState, RecoveryStatus};
 use drive_client::view::{
@@ -802,6 +802,24 @@ pub fn dispatch(
                 None => json!({ "state": "pending" }),
             }
         }
+        // The scrub sheet of a video; the attachment is the answer to
+        // `sidecarsRequest`, and the picture comes back beside its measures.
+        "scrubOpen" => {
+            let (_, v) = version(s, req)?;
+            let list: wire::Sidecars = serde_json::from_slice(input)
+                .map_err(|_| ArchiveError::malformed("the derivatives do not parse"))?;
+            let records: Vec<Vec<u8>> = list.sidecars.into_iter().map(|x| x.record).collect();
+            match s.scrub_sheet(&records, &v) {
+                Some((sheet, c)) if sheet.pictures > 0 => {
+                    *output = sheet.image;
+                    json!({ "state": "ready", "width": c.width, "height": c.height,
+                            "stepMs": sheet.step_ms, "columns": sheet.columns,
+                            "pictures": sheet.pictures, "durationMs": sheet.duration_ms })
+                }
+                Some(_) => json!({ "state": "none" }),
+                None => json!({ "state": "pending" }),
+            }
+        }
         "pieceRequest" => {
             let (_, v) = version(s, req)?;
             let (digest, _) = piece(svc, &v, number(req, "index")?)?;
@@ -858,9 +876,9 @@ pub fn dispatch(
             if let Some(r) = recipe_for(&n.name, "") {
                 svc.remote.request_derivatives(s, &v, r)?;
             }
-            // No browser makes the streaming copy of a video.
-            if let Some(r) = proxy_for(&n.name, "") {
-                svc.remote.request_derivatives(s, &v, r)?;
+            // No browser makes the scrub sheet or the streaming copy of a video.
+            for r in beside_previews(&n.name, "") {
+                svc.remote.request_derivatives(s, &v, *r)?;
             }
             json!({})
         }

@@ -64,13 +64,35 @@ pub const VIDEO_PROXY: Recipe = Recipe {
 pub const PROXY: &str = "proxy";
 pub const PROXY_PIECE: &str = "proxy-piece";
 
+/// Small pictures of a video at even steps, in one sheet: what a person sees
+/// when they look for a place in it. A client that knows nothing of it, and
+/// every reader, leaves it alone.
+pub const VIDEO_SCRUB: Recipe = Recipe {
+    id: "video-scrub",
+    version: 1,
+    shown_from: 1,
+    roles: &[SCRUB],
+};
+
+pub const SCRUB: &str = "scrub";
+/// The longer edge of one picture of a sheet, and how many it holds.
+pub const SCRUB_PIXELS: u32 = 160;
+pub const SCRUB_COLUMNS: u64 = 10;
+pub const SCRUB_PICTURES: u64 = 100;
+
 /// The plaintext of one piece: at the proxy bitrate about eight seconds,
 /// so a seek fetches little.
 pub const PIECE_BYTES: usize = 2 << 20;
 /// More than a day of video.
 const MAX_PIECES: usize = 100_000;
 
-pub const RECIPES: &[Recipe] = &[IMAGE_PREVIEWS, VIDEO_POSTER, PDF_PREVIEWS, VIDEO_PROXY];
+pub const RECIPES: &[Recipe] = &[
+    IMAGE_PREVIEWS,
+    VIDEO_POSTER,
+    PDF_PREVIEWS,
+    VIDEO_PROXY,
+    VIDEO_SCRUB,
+];
 
 /// The payload of a `proxy` sidecar: the pieces of the stream in order. No
 /// pieces means that the original plays well as it is.
@@ -120,6 +142,53 @@ impl ProxyIndex {
             duration_ms: f.u64(1)?,
             pieces,
         })
+    }
+}
+
+/// The payload of a `scrub` sidecar (format section 18.2). The width and the
+/// height of the sidecar are those of one picture. No pictures means that the
+/// video does not tell its length.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ScrubSheet {
+    pub duration_ms: u64,
+    /// The time from one picture to the next.
+    pub step_ms: u64,
+    pub columns: u64,
+    pub pictures: u64,
+    /// The sheet: the pictures from left to right, row by row.
+    pub image: Vec<u8>,
+}
+
+impl ScrubSheet {
+    pub fn encode(&self) -> Vec<u8> {
+        let mut e = Encoder::new();
+        e.u64(1, self.duration_ms)
+            .u64(2, self.step_ms)
+            .u64(3, self.columns)
+            .u64(4, self.pictures)
+            .bytes(5, &self.image);
+        e.finish()
+    }
+
+    pub fn decode(bytes: &[u8]) -> Result<Self> {
+        let f = decode(bytes, "scrub sheet")?;
+        f.check_known(&[1, 2, 3, 4, 5])?;
+        let s = Self {
+            duration_ms: f.u64(1)?,
+            step_ms: f.u64(2)?,
+            columns: f.u64(3)?,
+            pictures: f.u64(4)?,
+            image: f.bytes(5)?.to_vec(),
+        };
+        let empty = s.pictures == 0 && s.image.is_empty();
+        let whole = (1..=SCRUB_PICTURES).contains(&s.pictures)
+            && (1..=SCRUB_COLUMNS).contains(&s.columns)
+            && s.step_ms > 0
+            && !s.image.is_empty();
+        if !empty && !whole {
+            return Err(ArchiveError::malformed("the measures of a scrub sheet"));
+        }
+        Ok(s)
     }
 }
 
@@ -173,10 +242,17 @@ pub fn outdated(name: &[u8], made: &Sidecar) -> bool {
         && matches!(ext, "png" | "webp" | "gif" | "tif" | "tiff")
 }
 
-/// The proxy recipe of a file that is a video.
-pub fn proxy_for(name: &[u8], content_type: &str) -> Option<Recipe> {
-    (recipe_for(name, content_type) == Some(VIDEO_POSTER)).then_some(VIDEO_PROXY)
+/// What a file gets beside its previews. Each is a job, since it can take
+/// long.
+pub fn beside_previews(name: &[u8], content_type: &str) -> &'static [Recipe] {
+    if recipe_for(name, content_type) == Some(VIDEO_POSTER) {
+        VIDEO_WORK
+    } else {
+        &[]
+    }
 }
+
+const VIDEO_WORK: &[Recipe] = &[VIDEO_SCRUB, VIDEO_PROXY];
 
 impl Session {
     /// The key ring of this device: its scope access keys.
@@ -336,6 +412,17 @@ impl Session {
         Some((index, c))
     }
 
+    /// The checked scrub sheet of a version, with the size of one picture.
+    pub fn scrub_sheet(
+        &self,
+        records: &[Vec<u8>],
+        version: &VersionEntry,
+    ) -> Option<(ScrubSheet, SidecarContent)> {
+        let (_, mut c) = self.best_sidecar(records, version, SCRUB)?;
+        let sheet = ScrubSheet::decode(&std::mem::take(&mut c.payload)).ok()?;
+        Some((sheet, c))
+    }
+
     /// Opens piece `at` of a proxy. The index names the exact record, and
     /// the record passes the check of every derivative by itself.
     pub fn open_piece(
@@ -379,6 +466,33 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_scrub_sheet_round_trips_and_refuses_odd_measures() {
+        let sheet = ScrubSheet {
+            duration_ms: 90_500,
+            step_ms: 1000,
+            columns: 10,
+            pictures: 91,
+            image: b"jpeg".to_vec(),
+        };
+        assert_eq!(ScrubSheet::decode(&sheet.encode()).unwrap(), sheet);
+        let none = ScrubSheet::default();
+        assert_eq!(ScrubSheet::decode(&none.encode()).unwrap(), none);
+        type Spoil = fn(&mut ScrubSheet);
+        let spoils: [Spoil; 5] = [
+            |s| s.columns = 0,
+            |s| s.columns = 11,
+            |s| s.pictures = SCRUB_PICTURES + 1,
+            |s| s.step_ms = 0,
+            |s| s.image.clear(),
+        ];
+        for spoil in spoils {
+            let mut bad = sheet.clone();
+            spoil(&mut bad);
+            assert!(ScrubSheet::decode(&bad.encode()).is_err(), "{bad:?}");
+        }
+    }
 
     #[test]
     fn a_proxy_index_round_trips_and_refuses_odd_lengths() {

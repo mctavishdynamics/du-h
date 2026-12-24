@@ -104,6 +104,15 @@ place holds everything, and what to do when it does not.
 A copy is not a backup against your own mistakes: a file that you delete for good goes from every
 place. Deleted files stay in the trash for 30 days first.
 
+## Pictures, videos and search
+
+A computer with FFmpeg and bubblewrap makes the previews of your files. The service never does it, since it
+cannot read them.
+
+- **Find a place in a video.** Point at the bar below the video, or move on it with the arrow keys: it shows
+  what is there. A press goes to that place. The desktop app opens your player from there; some players start
+  at the beginning all the same. The bar comes once a computer has made the small pictures for it.
+
 ## Once a year: the recovery drill
 
 This takes a quarter of an hour. It proves that you get your files back with the kit, one copy of

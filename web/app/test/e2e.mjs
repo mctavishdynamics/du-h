@@ -440,6 +440,15 @@ try {
     }),
   );
   if (copy.w !== 1280 || Math.abs(copy.at - 15) > 0.5) throw new Error(`the copy: ${JSON.stringify(copy)}`);
+  // The scrub sheet shows the place under the pointer; a press goes there.
+  const track = await until("the scrub sheet", () => p.$(".scrub input"));
+  const line = await track.boundingBox();
+  await p.mouse.move(line.x + line.width * 0.52, line.y + line.height / 2);
+  const moment = await until("the picture of the place", () => p.$eval(".scrub .moment", (e) => e.textContent).catch(() => null));
+  if (!/^0:(09|10|11)$/.test(moment)) throw new Error(`the place under the pointer: ${moment}`);
+  await p.mouse.click(line.x + line.width * 0.26, line.y + line.height / 2);
+  const there = await until("the player to go there", () => p.$eval("video", (v) => (v.currentTime < 10 && !v.seeking ? v.currentTime : null)));
+  if (there < 3 || there > 8) throw new Error(`the press went to ${there}`);
   const cut = await p.$eval(".panel .show", (e) => e.scrollHeight > e.clientHeight + 1);
   if (cut) throw new Error("the player or the line that says what plays is cut off");
   await shot(p, "20-streaming-copy");

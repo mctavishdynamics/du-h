@@ -40,6 +40,7 @@ mod old;
 mod parts;
 mod settings;
 mod saved;
+mod scrub;
 mod setup;
 mod sidebar;
 mod storage;
@@ -236,6 +237,10 @@ pub struct Drive {
     pictures: Pictures<Arc<Image>>,
     /// Why some have none, which waiting does not change.
     unpictured: HashMap<String, String>,
+    /// The measures of the scrub sheets among the pictures.
+    sheets: HashMap<String, Value>,
+    /// The place in a video that the pointer is on.
+    moment: Option<(String, u64)>,
     grid: bool,
     panel: bool,
     unfolded: HashSet<String>,
@@ -509,6 +514,8 @@ impl Drive {
             search_failed: String::new(),
             pictures: Pictures::new(),
             unpictured: HashMap::new(),
+            sheets: HashMap::new(),
+            moment: None,
             grid: kept.grid,
             panel: kept.panel,
             unfolded: HashSet::new(),

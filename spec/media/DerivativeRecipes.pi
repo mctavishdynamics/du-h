@@ -22,6 +22,10 @@ export anchor DerivativeRecipes:
         identifier: `video-proxy`
         version: 1
         roles: [`proxy`, `proxy-piece`]
+    videoScrub:
+        identifier: `video-scrub`
+        version: 1
+        roles: [`scrub`]
     rules:
         - Every derivative is a @{MediaSidecar} that names the identifier and
             version of one of these recipes and one of its roles.
@@ -35,7 +39,8 @@ export anchor DerivativeRecipes:
             @{VersionManifest} where the name says nothing. A picture, also one
             of a phone or the RAW file of a camera, gets the image previews
             recipe, a PDF gets the PDF previews recipe, and a video gets the
-            video poster recipe, and the video proxy recipe for a proxy. Any
+            video poster recipe, the video scrub recipe for a scrub sheet, and the
+            video proxy recipe for a proxy. Any
             other file gets no derivative, and its original stays downloadable.
         - A derivative of the first version of the image previews recipe still
             shows until a newer one exists. A result of any other older version

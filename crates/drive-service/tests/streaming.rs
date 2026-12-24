@@ -508,10 +508,11 @@ fn a_desktop_catches_up_on_request() {
     assert_eq!(play(&second, "/old.mkv", &[])["copy"], "none");
     let (code, r) = second.cli(&["make-previews"]);
     assert_eq!(code, 0, "{r}");
-    // Of its own video the still pictures and the copy are ready.
+    // Of its own video the still pictures, the scrub sheet and the copy are
+    // ready. The other one waits for a sheet, too.
     assert_eq!(
         (&r["pictures"], &r["videos"], &r["ready"], &r["waiting"]),
-        (&52.into(), &2.into(), &2.into(), &54.into()),
+        (&52.into(), &2.into(), &3.into(), &55.into()),
         "{r}"
     );
     // The pictures that wait come first, one at a time; a busy computer
@@ -519,7 +520,7 @@ fn a_desktop_catches_up_on_request() {
     until("the old copy", 480, &second, || {
         // The former name of the command still works.
         let (_, r) = second.cli(&["streaming-copies"]);
-        (r["ready"] == 56).then_some(())
+        (r["ready"] == 58).then_some(())
     });
     assert_eq!(play(&second, "/old.mkv", &[])["playing"], "copy");
 }

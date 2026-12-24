@@ -206,6 +206,8 @@ pub struct Daemon {
     pub(crate) own_work: Mutex<Instant>,
     /// Uploaded videos that are still here, by version.
     pub(crate) sources: Mutex<HashMap<Id, PathBuf>>,
+    /// The verified source of the last job, for the next one of its version.
+    pub(crate) kept_source: Mutex<Option<(Id, crate::media::Work)>>,
     /// The local search index, in memory only, dropped on lock.
     pub(crate) search: Mutex<Option<drive_client::search::SearchIndex>>,
     /// Opened manifests for the views of a window, dropped on lock.
@@ -303,6 +305,7 @@ impl Daemon {
             working: AtomicBool::new(false),
             own_work: Mutex::new(Instant::now()),
             sources: Mutex::default(),
+            kept_source: Mutex::default(),
             search: Mutex::new(None),
             views: Mutex::default(),
             player: Mutex::new(None),
@@ -640,6 +643,7 @@ impl Daemon {
         let cleared = self.journal().clear();
         self.batches.lock().expect("batches").clear();
         self.sources.lock().expect("sources").clear();
+        self.kept_source.lock().expect("kept source").take();
         self.retry.lock().expect("retry").clear();
         self.denied.store(false, Ordering::SeqCst);
         self.away.store(false, Ordering::SeqCst);

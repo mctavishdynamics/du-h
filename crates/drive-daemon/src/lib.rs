@@ -29,4 +29,5 @@ pub mod raw;
 mod recovered;
 mod restored;
 pub mod schedule;
+pub mod scrub;
 pub mod text;

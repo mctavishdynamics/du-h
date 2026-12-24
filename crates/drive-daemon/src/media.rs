@@ -23,8 +23,9 @@ use drive_archive::crypto::Identity;
 use drive_archive::model::{caps, Manifest, ManifestSecret, SidecarContent};
 use drive_archive::{Digest, Id};
 use drive_client::media::{
-    outdated as badly_made, proxy_for, recipe, recipe_for, role_pixels, ProxyIndex, Recipe,
-    IMAGE_PREVIEWS, PDF_PREVIEWS, PIECE_BYTES, PROXY, PROXY_PIECE, VIDEO_PROXY,
+    beside_previews, outdated as badly_made, recipe, recipe_for, role_pixels, ProxyIndex, Recipe,
+    ScrubSheet, IMAGE_PREVIEWS, PDF_PREVIEWS, PIECE_BYTES, PROXY, PROXY_PIECE, SCRUB, VIDEO_POSTER,
+    VIDEO_PROXY, VIDEO_SCRUB,
 };
 use drive_client::{Session, SourceHasher};
 use drive_protocol::job::JobDetails;
@@ -34,7 +35,7 @@ use serde_json::{json, Value};
 use crate::daemon::{free_bytes, Daemon};
 use crate::journal::{Journal, Meta};
 use crate::schedule::JobMeter;
-use crate::{pdf, proxy, raw};
+use crate::{pdf, proxy, raw, scrub};
 
 const BWRAP: &str = "/usr/bin/bwrap";
 const FFMPEG: &str = "/usr/bin/ffmpeg";
@@ -282,6 +283,12 @@ fn never(e: &str) -> bool {
     [raw::NO_PICTURE, pdf::NO_PAGE].contains(&e)
 }
 
+/// Whether a recipe is the previews of a file, which its uploading device
+/// makes at once, and not one of the jobs that can take long.
+fn is_previews(r: Recipe) -> bool {
+    [IMAGE_PREVIEWS, PDF_PREVIEWS, VIDEO_POSTER].contains(&r)
+}
+
 fn within(w: u64, h: u64) -> Result<(), String> {
     if w == 0 || h == 0 || w.saturating_mul(h) > MAX_PIXELS {
         return Err(format!(
@@ -398,7 +405,7 @@ fn stills(
 }
 
 /// A folder for one run, removed with the plaintext in it at the end.
-struct Work(PathBuf);
+pub(crate) struct Work(PathBuf);
 
 impl Work {
     fn new(scratch: &Path) -> Result<Self, String> {
@@ -564,8 +571,9 @@ impl Daemon {
 
     /// After an upload: the uploading client makes the stills when it can,
     /// from the local source checked against the version's digest;
-    /// otherwise it creates a job so that the work survives it closing. A
-    /// streaming copy always is a job, because it can take long.
+    /// otherwise it creates a job so that the work survives it closing. The
+    /// scrub sheet and the streaming copy of a video always are jobs, because
+    /// they can take long.
     pub(crate) fn derivatives_after_upload(
         &self,
         manifest: &Digest,
@@ -583,10 +591,11 @@ impl Daemon {
             let (digest, content_type, size) = s.version_facts(&v).map_err(|e| e.message)?;
             Ok(recipe_for(&name, &content_type).map(|r| {
                 let derive = has_caps(s, caps::DERIVE);
-                (v, r, proxy_for(&name, &content_type), digest, size, derive)
+                let beside = beside_previews(&name, &content_type);
+                (v, r, beside, digest, size, derive)
             }))
         })?;
-        let Some((v, r, streaming, digest, size, derive)) = found else {
+        let Some((v, r, beside, digest, size, derive)) = found else {
             return Ok(());
         };
         let able = media_enabled() && derive && can_make(r);
@@ -633,15 +642,15 @@ impl Daemon {
                         .map_err(|e| e.message)?;
                 }
             }
-            if let Some(p) = streaming {
+            for p in beside {
                 remote
-                    .request_derivatives(s, &v, p)
+                    .request_derivatives(s, &v, *p)
                     .map_err(|e| e.message)?;
             }
             Ok(())
         })?;
-        if able && streaming.is_some() {
-            // This device makes it when no transfer runs, from the file
+        if able && !beside.is_empty() {
+            // This device makes them when no transfer runs, from the file
             // that is still here.
             self.sources
                 .lock()
@@ -654,7 +663,7 @@ impl Daemon {
     }
 
     /// Asks for the previews of every picture and video below a folder, and
-    /// for the streaming copy of every video, and makes the missing ones on
+    /// for the scrub sheet and the streaming copy of every video, and makes the missing ones on
     /// this device, together with all other derivatives that wait for a
     /// device, such as those that a browser asked for. Asking again for what
     /// exists changes nothing.
@@ -688,8 +697,9 @@ impl Daemon {
                 let Some(v) = n.current_version() else {
                     continue;
                 };
-                for r in [recipe_for(&n.name, ""), proxy_for(&n.name, "")] {
-                    if let Some(r) = r.filter(|r| !outdated || r.shown_from < r.version) {
+                let beside = beside_previews(&n.name, "").iter().copied();
+                for r in recipe_for(&n.name, "").into_iter().chain(beside) {
+                    if !outdated || r.shown_from < r.version {
                         wanted.push((n.name.clone(), v.clone(), r));
                     }
                 }
@@ -701,7 +711,7 @@ impl Daemon {
         let wanted: Vec<_> = wanted.into_iter().filter(|w| can_make(w.2)).collect();
         let (mut done, mut failed, mut asked) = (0, 0, 0);
         for (name, v, r) in &wanted {
-            if *r != VIDEO_PROXY {
+            if is_previews(*r) {
                 // The uploading device made its previews without a job.
                 let have = self.reading(|s, remote| {
                     let records = remote
@@ -754,7 +764,7 @@ impl Daemon {
 
     /// Starts one processing job when there is one, beside the scheduler
     /// and without holding the session. A headless worker takes every job
-    /// that it may; another client only the streaming copies of its own
+    /// that it may; another client only the long work for its own
     /// uploads.
     pub(crate) fn look_for_work(self: &Arc<Self>) {
         struct Working(Arc<Daemon>);
@@ -780,6 +790,9 @@ impl Daemon {
             let catching_up = me.catching_up.load(Ordering::SeqCst);
             let r = me.work_one(every);
             drop(guard);
+            if !matches!(r, Ok(true)) {
+                me.kept_source.lock().expect("kept source").take();
+            }
             match r {
                 Ok(true) => {
                     *me.own_work.lock().expect("own work") = Instant::now();
@@ -941,7 +954,7 @@ impl Daemon {
                         skip("it needs pdftoppm, which is not installed");
                         continue;
                     }
-                    if !others && r != VIDEO_PROXY {
+                    if !others && is_previews(r) {
                         continue;
                     }
                     let Some((name, v)) = s.find_version(spec.source_version, spec.source_manifest)
@@ -997,21 +1010,13 @@ impl Daemon {
         let stop = || drive_remote::http::Meter::stopped(meter);
         let work = Work::new(&self.scratch())?;
         self.room_for(t.recipe, t.secret.size, 0)?;
-        let input = work.0.join("in");
-        let source = self
-            .sources
-            .lock()
-            .expect("sources")
-            .remove(&t.version.version_id);
-        let local = match source {
-            Some(p) => copy_source(&p, &t.secret.file_digest, &input, &stop)?,
-            None => false,
-        };
-        if !local {
-            self.fetch_source(t, remote, &input, &stop)?;
-        }
+        self.source_of(t, remote, &work.0.join("in"), &stop)?;
         if t.recipe != VIDEO_PROXY {
-            let made = stills(&work.0, &t.name, t.recipe, &stop)?;
+            let made = if t.recipe == VIDEO_SCRUB {
+                vec![(SCRUB.to_string(), scrub::sheet(&work.0, &stop)?)]
+            } else {
+                stills(&work.0, &t.name, t.recipe, &stop)?
+            };
             let records = self.with_session(|s| {
                 Ok(made
                     .iter()
@@ -1020,6 +1025,7 @@ impl Daemon {
             })?;
             return Ok((records, Vec::new()));
         }
+        let input = work.0.join("in");
         let described = inspect(&work.0, "in", &stop)?;
         let (mut width, mut height) = dimensions(&described)?;
         let plan = proxy::plan(&described, &t.name, t.secret.size);
@@ -1071,6 +1077,56 @@ impl Daemon {
         let record = self
             .with_session(|s| Ok(s.seal_sidecar(&t.version, t.recipe, PROXY, t.key, &content)))?;
         Ok((vec![record], index.pieces.iter().map(|p| p.0).collect()))
+    }
+
+    /// Puts the verified source of a job at `to`: from the job before when it
+    /// was of the same version, from the file that was uploaded when it is
+    /// still here, or from the storage. A video has several jobs, and its
+    /// source is kept for the next of them, until another version comes, no
+    /// job waits or the device locks.
+    fn source_of(
+        &self,
+        t: &Taken,
+        remote: &drive_remote::RemoteStore,
+        to: &Path,
+        stop: &dyn Fn() -> bool,
+    ) -> Result<(), String> {
+        let version = t.version.version_id;
+        {
+            let mut kept = self.kept_source.lock().expect("kept source");
+            match &*kept {
+                Some((of, w)) if *of == version && fs::hard_link(w.0.join("in"), to).is_ok() => {
+                    return Ok(())
+                }
+                _ => drop(kept.take()),
+            }
+        }
+        let source = {
+            let mut sources = self.sources.lock().expect("sources");
+            sources.get(&version).cloned().inspect(|_| {
+                // The streaming copy is the last job of a video.
+                if t.recipe == VIDEO_PROXY {
+                    sources.remove(&version);
+                }
+            })
+        };
+        let local = match source {
+            Some(p) => copy_source(&p, &t.secret.file_digest, to, stop)?,
+            None => false,
+        };
+        if !local {
+            self.fetch_source(t, remote, to, stop)?;
+        }
+        if beside_previews(t.name.as_bytes(), "").len() > 1 && !stop() {
+            let keep = Work::new(&self.scratch())?;
+            if fs::hard_link(to, keep.0.join("in")).is_ok() {
+                *self.kept_source.lock().expect("kept source") = Some((version, keep));
+                if self.is_locked() {
+                    self.kept_source.lock().expect("kept source").take();
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Reads a version into the scratch folder, segment by segment, each
@@ -1134,12 +1190,27 @@ impl Daemon {
             .map_err(|e| e.message)?;
         let s = self.last()?;
         Ok(match s.best_sidecar(&records, &v, role) {
-            Some((o, c)) => json!({
-                "state": "ready", "id": id.hex(), "version": v.version_id.hex(), "role": role,
+            Some((o, mut c)) => {
+                let mut sheet = Value::Null;
+                if role == SCRUB {
+                    let made = ScrubSheet::decode(&c.payload).map_err(|e| e.message)?;
+                    if made.pictures == 0 {
+                        let why = "this video does not tell its length";
+                        return Ok(
+                            json!({ "state": "none", "reason": why, "id": id.hex(), "role": role }),
+                        );
+                    }
+                    sheet = json!({ "stepMs": made.step_ms, "columns": made.columns,
+                                    "pictures": made.pictures, "durationMs": made.duration_ms });
+                    c.payload = made.image;
+                }
+                json!({
+                "state": "ready", "sheet": sheet, "id": id.hex(), "version": v.version_id.hex(), "role": role,
                 "width": c.width, "height": c.height, "contentType": c.content_type,
                 "signer": o.sidecar.signer_device.hex(),
                 "data": drive_protocol::b64::encode(&c.payload),
-            }),
+                })
+            }
             None => {
                 let name = s.catalog.nodes.get(&id).map(|n| n.name.as_slice());
                 let recipe = recipe_for(name.unwrap_or_default(), "");

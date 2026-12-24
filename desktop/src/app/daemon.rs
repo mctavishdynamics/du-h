@@ -298,6 +298,8 @@ impl Drive {
         self.batches.clear();
         self.gathering.clear();
         self.unpictured.clear();
+        self.sheets.clear();
+        self.moment = None;
         self.checked.clear();
         self.recovery = Value::Null;
         self.limit = Value::Null;

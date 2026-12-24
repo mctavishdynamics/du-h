@@ -1759,3 +1759,42 @@ fn a_computer_without_its_vault_says_who_removed_it(cx: &mut TestAppContext) {
         assert!(spot("removed", cx).label.starts_with("An owner device removed this computer"));
     }
 }
+
+#[gpui::test]
+fn a_place_in_a_video_shows_and_plays_from_there(cx: &mut TestAppContext) {
+    let fake = Fake::start(|r| match (text(r, "op"), text(r, "view")) {
+        ("view", "folder") => {
+            let mut all = vault(r)?;
+            all["entries"] = json!([
+                {"id": "v.mp4", "name": "v.mp4", "kind": "file", "media": "video-poster", "version": "v", "revision": 1, "versions": 1},
+                {"id": "w.mp4", "name": "w.mp4", "kind": "file", "media": "video-poster", "version": "w", "revision": 1, "versions": 1},
+                {"id": "x.txt", "name": "x.txt", "kind": "file", "version": "x", "revision": 1, "versions": 1},
+            ]);
+            Ok(all)
+        }
+        // A PNG of one pixel stands for the sheet; its measures are what counts.
+        ("preview-data", _) if r["role"] == "scrub" && r["path"] == "/v.mp4" => Ok(json!({
+            "state": "ready", "width": 160, "height": 90, "contentType": "image/png",
+            "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+            "sheet": {"stepMs": 20_000, "columns": 2, "pictures": 4, "durationMs": 80_000}})),
+        ("preview-data", _) => Ok(json!({"state": "pending", "reason": null})),
+        ("play", _) => Ok(json!({"playing": "copy", "copy": "ready", "width": 1, "height": 1, "size": 1, "url": "http://127.0.0.1:1/t"})),
+        _ => vault(r),
+    });
+    let (drive, cx) = fake.open(cx);
+    until("the files", &drive, cx, |d| d.list.rows.len() == 3);
+    press("row-0", cx);
+    cx.simulate_keystrokes("space");
+    until("the sheet", &drive, cx, |d| !d.sheets.is_empty());
+    let at = spot("place-3", cx).at.center();
+    cx.simulate_mouse_move(at, None, Modifiers::default());
+    assert_eq!(spot("moment", cx).label, "1:00");
+    press("place-3", cx);
+    until("the player", &drive, cx, |_| !asks(&fake, "play").is_empty());
+    until("the address", &drive, cx, |d| says(d, "Playing the streaming copy, 1 by 1, 1 B."));
+    assert_eq!(cx.opened_url().as_deref(), Some("http://127.0.0.1:1/t#t=60"));
+    // A video without a sheet has no track.
+    press("row-1", cx);
+    until("the other video", &drive, cx, |d| d.list.picked().iter().any(|e| e["id"] == "w.mp4"));
+    assert!(spots("track", cx).is_empty() && spots("moment", cx).is_empty());
+}

@@ -823,7 +823,7 @@ Public part:
 | 4 | manifest digest of the source version | digest |
 | 5 | recipe identifier, such as `image-thumbnail` | text |
 | 6 | recipe version | u64 |
-| 7 | output role: `placeholder`, `thumbnail`, `preview`, `poster`, `proxy`, `proxy-piece` or `index` | text |
+| 7 | output role: `placeholder`, `thumbnail`, `preview`, `poster`, `proxy`, `proxy-piece`, `scrub` or `index` | text |
 | 8 | provisional: 1 when bound to a pending upload, else 0 | u64 |
 | 9 | signer device id | id |
 | 10 | creation time, Unix seconds | u64 |
@@ -866,3 +866,19 @@ the `proxy` sidecar as above. It then checks each piece before it uses a byte of
 it: the digest of the record equals the one in the list, the record passes the same
 check as every sidecar, its role is `proxy-piece`, and its payload has the length
 in the list. A piece that no shown `proxy` sidecar names is never used.
+
+### 18.2 Scrub sheet
+
+A scrub sheet (recipe `video-scrub`, role `scrub`) holds small pictures of a video
+at even steps, in one JPEG. Its content type is that of the picture, its width and
+height are those of one small picture, and its payload is this body:
+
+| Tag | Field | Form |
+| --- | --- | --- |
+| 1 | duration in milliseconds | u64 |
+| 2 | step from one picture to the next in milliseconds, above 0 | u64 |
+| 3 | pictures in one row, from 1 to 10 | u64 |
+| 4 | pictures in the sheet, from 1 to 100 | u64 |
+| 5 | the sheet: the pictures from left to right, row by row | bytes |
+
+A sheet with zero pictures and no bytes says that the video does not tell its length.

@@ -344,10 +344,12 @@ function remake(item: string, version: string) {
 
 async function sidecar(item: string, version: string, role: string, signal: AbortSignal) {
   const name = `/sealed/${version}/${role}`;
+  // The scrub sheet of a video comes with its measures.
+  const op = role === "scrub" ? "scrubOpen" : "sidecarOpen";
   const c = await kept();
   const have = await c?.match(name).catch(() => undefined);
   if (have) {
-    const r = core.callWith({ op: "sidecarOpen", id: item, version, role }, new Uint8Array(await have.arrayBuffer()));
+    const r = core.callWith({ op, id: item, version, role }, new Uint8Array(await have.arrayBuffer()));
     if (r.ok.state === "ready") {
       if (r.ok.again) remake(item, version);
       return r;
@@ -363,7 +365,7 @@ async function sidecar(item: string, version: string, role: string, signal: Abor
   } finally {
     fetches.give();
   }
-  const r = core.callWith({ op: "sidecarOpen", id: item, version, role }, list);
+  const r = core.callWith({ op, id: item, version, role }, list);
   // A pending preview is asked for again next time.
   if (r.ok.state === "ready") void keep(name, list).catch(() => {});
   if (r.ok.again) remake(item, version);

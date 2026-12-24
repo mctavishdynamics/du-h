@@ -11,6 +11,22 @@ export anchor VideoPlayback:
         decoder sees it.
     derivatives:
         - A poster comes first.
+        - A scrub sheet comes with the poster, as a job of its own, since it
+            reads the whole video. It holds small pictures at even steps, side
+            by side in rows of ten in one JPEG, with a longer edge of
+            {MediaDefaults.scrubPicturePixels} pixels each: one for every
+            {MediaDefaults.scrubStepSeconds} second of a short video, and never
+            more than {MediaDefaults.scrubPictures}. Picture n shows the video
+            at n steps. The payload names the duration, the step, the columns
+            and the number of pictures, and a reader refuses measures outside
+            these bounds. A video that does not tell its length has a sheet
+            without pictures, and the clients offer no places in it.
+        - The clients show the picture of the place that a person points to, and
+            play from it. Without a sheet the player works as before.
+        - A video has several jobs. A device keeps the verified source of one
+            job in its scratch folder for the next job of the same version, and
+            removes it when a job of another version comes, no job waits, or the
+            device locks.
         - Every video has a proxy job. A source plays as it is, and its proxy
             names no pieces, when it is H.264 in MP4 with AAC, MP3 or no audio,
             or VP8 or VP9 in WebM with Opus, Vorbis or no audio, in 8-bit 4:2:0
@@ -73,7 +89,6 @@ export anchor VideoPlayback:
     notBuiltYet:
         - Each item here is specified and not built, and nothing may claim that
             it exists.
-        - A scrub sheet comes with the poster.
         - A desktop can make a provisional preview while it uploads the
             original. It is bound to the pending upload, shown only to clients
             that label it provisional, and discarded if that version fails or is

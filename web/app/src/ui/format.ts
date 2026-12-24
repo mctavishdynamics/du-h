@@ -49,6 +49,13 @@ export function left(seconds: number): string {
   return `${(seconds / 3600).toFixed(1)} h left`;
 }
 
+/** A place in a video: 1:05, or 1:02:03. */
+export function clock(seconds: number): string {
+  const [h, m, s] = [Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60, Math.floor(seconds) % 60];
+  const two = (n: number) => String(n).padStart(2, "0");
+  return h ? `${h}:${two(m)}:${two(s)}` : `${m}:${two(s)}`;
+}
+
 export const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
 /** The message of the core without its technical lead. */

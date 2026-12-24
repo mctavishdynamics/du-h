@@ -1051,6 +1051,15 @@ fn sentence(op: &str, v: &Value) -> Option<String> {
             t
         }
         "preview" => match v["state"].as_str()? {
+            "ready" if !v["sheet"].is_null() => format!(
+                "The scrub sheet is written: {} pictures of {} x {}, {} beside each other, \
+                 one for every {} seconds.",
+                v["sheet"]["pictures"],
+                v["width"],
+                v["height"],
+                v["sheet"]["columns"],
+                v["sheet"]["stepMs"].as_u64()? as f64 / 1000.
+            ),
             "ready" => format!(
                 "The preview is written: {} x {}, {}.",
                 v["width"],

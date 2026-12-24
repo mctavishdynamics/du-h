@@ -46,12 +46,21 @@ pub fn video(described: &Value) -> Option<&Value> {
         .find(|s| s["codec_type"] == "video" && s["disposition"]["attached_pic"] != 1)
 }
 
-pub fn plan(described: &Value, name: &str, size: u64) -> Plan {
-    let seconds = described["format"]["duration"]
+fn seconds(described: &Value) -> f64 {
+    described["format"]["duration"]
         .as_str()
         .and_then(|d| d.parse::<f64>().ok())
         .filter(|d| d.is_finite() && *d > 0.)
-        .unwrap_or(0.);
+        .unwrap_or(0.)
+}
+
+/// The length of a file, zero when it does not tell.
+pub fn duration_ms(described: &Value) -> u64 {
+    (seconds(described) * 1000.) as u64
+}
+
+pub fn plan(described: &Value, name: &str, size: u64) -> Plan {
+    let seconds = seconds(described);
     let v = video(described).unwrap_or(&Value::Null);
     let codec = v["codec_name"].as_str().unwrap_or("");
     let plain = matches!(v["pix_fmt"].as_str(), Some("yuv420p" | "yuvj420p"));

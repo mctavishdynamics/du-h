@@ -264,6 +264,12 @@ svg.i { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor;
 .sheet { background: #fff; color: #1c1c1a; box-shadow: 0 1px 3px rgb(0 0 0 / 25%); }
 .sheet canvas { display: block; width: 100%; height: 100%; }
 /* A picture stands on black in both looks, as on a screen for pictures. */
+.scrub { position: relative; width: 100%; padding: 6px 8px; }
+.scrub input { display: block; width: 100%; }
+/* Over the video, so that the track stays where the pointer is. */
+.scrub .moment { position: absolute; bottom: 100%; left: 0; right: 0; margin: 0 auto 40px; pointer-events: none; border-radius: 4px; overflow: hidden; }
+.scrub .moment span { position: absolute; right: 4px; bottom: 4px; padding: 0 5px; border-radius: 3px; background: rgb(0 0 0 / .7); color: #fff; font-size: 0.75rem; }
+
 .viewer { position: fixed; inset: 0; z-index: 22; color-scheme: dark; background: #121211; color: #ecece8; }
 .viewer [role="dialog"] { height: 100%; display: flex; flex-direction: column; outline: none; }
 .viewer header { display: flex; align-items: center; gap: 12px; padding: 6px var(--edge); }

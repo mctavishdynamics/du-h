@@ -8,6 +8,9 @@ export anchor MediaDefaults:
     placeholderPixels: 32
     thumbnailPixels: 320
     previewPixels: 1600
+    scrubPicturePixels: 160
+    scrubPictures: 100
+    scrubStepSeconds: 1
     proxyHeightCeiling: 720
     proxyKeyframeSeconds: 2
     proxyBitrateMbit: 2
@@ -18,7 +21,7 @@ export anchor MediaDefaults:
     browserDerivativeCacheMiB: 256
     serviceCiphertextCacheGiB: 10
     authorDefaults:
-        The placeholder size, keyframe interval, audio bitrate and cache budgets
+        The placeholder size, the measures of a scrub sheet, keyframe interval, audio bitrate and cache budgets
         are author defaults; the image sizes, the proxy ceiling and the bitrate
         come from the brief.
     illustration:
