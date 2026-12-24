@@ -46,11 +46,59 @@ fn objects_without(s: &Session, gone: &BTreeSet<Id>) -> BTreeMap<Id, SegmentRef>
     dead
 }
 
+/// When an item of the trash is old enough to go.
+#[derive(Clone, Debug)]
+pub struct Age {
+    /// The trash period in seconds.
+    pub period: u64,
+    /// Heads that this device saw at earlier runs, each with its own time
+    /// then. With a list, also an empty one, an item goes only when one of
+    /// them had it in the trash, and is no older than the last that had not.
+    pub seen: Option<Vec<(u64, u64)>>,
+}
+
+impl Default for Age {
+    fn default() -> Self {
+        Self {
+            period: TRASH_DAYS * 86400,
+            seen: None,
+        }
+    }
+}
+
+impl Age {
+    /// When an item went to the trash at `revision`, or none when this
+    /// device cannot vouch for it.
+    fn since(&self, revision: u64, signed: u64) -> Option<u64> {
+        let Some(seen) = &self.seen else {
+            return Some(signed);
+        };
+        if !seen.iter().any(|(head, _)| *head >= revision) {
+            return None;
+        }
+        let before = seen.iter().filter(|(head, _)| *head < revision);
+        before.map(|(_, at)| *at).chain([signed]).max()
+    }
+}
+
 /// The nodes that have been in trash longer than the trash period, without
 /// those that go together with a folder among them.
-pub fn expired_trash(s: &Session) -> Vec<Id> {
+pub fn expired_trash(s: &Session, age: &Age) -> Vec<Id> {
     let now = (s.clock)();
-    let times = times(s);
+    // The device that signed a revision wrote its time. It cannot be earlier
+    // than that of a revision before it, and one in the future says nothing.
+    let mut times: Vec<(u64, u64)> = times(s).into_iter().map(|(n, (at, _))| (n, at)).collect();
+    times.sort_unstable();
+    let mut latest = 0;
+    let times: BTreeMap<u64, u64> = times
+        .into_iter()
+        .map(|(n, at)| {
+            if at <= now {
+                latest = latest.max(at);
+            }
+            (n, latest)
+        })
+        .collect();
     let old: Vec<Id> = s
         .catalog
         .nodes
@@ -60,7 +108,8 @@ pub fn expired_trash(s: &Session) -> Vec<Id> {
         .filter(|(_, r)| {
             times
                 .get(r)
-                .is_some_and(|(at, _)| now.saturating_sub(*at) > TRASH_DAYS * 86400)
+                .and_then(|at| age.since(*r, *at))
+                .is_some_and(|at| now.saturating_sub(at) > age.period)
         })
         .map(|(id, _)| id)
         .collect();
@@ -97,12 +146,12 @@ pub enum Trigger {
 }
 
 impl Trigger {
-    fn expired(self, s: &Session) -> Vec<Id> {
+    fn expired(self, s: &Session, age: &Age) -> Vec<Id> {
         match self {
             Self::Owner {
                 expire_trash: false,
             } => Vec::new(),
-            _ => expired_trash(s),
+            _ => expired_trash(s, age),
         }
     }
 }
@@ -132,7 +181,11 @@ fn unplanned(
 impl RemoteStore {
     /// Computes what a cleanup would do, and changes nothing.
     pub fn cleanup_outlook(&self, s: &Session, trigger: Trigger) -> Result<Outlook> {
-        let expired = trigger.expired(s);
+        self.cleanup_outlook_at(s, trigger, &Age::default())
+    }
+
+    pub fn cleanup_outlook_at(&self, s: &Session, trigger: Trigger, age: &Age) -> Result<Outlook> {
+        let expired = trigger.expired(s, age);
         let mut objects = objects_without(s, &expired.iter().copied().collect());
         if !objects.is_empty() {
             let plans = self.plans(s.state.vault())?;
@@ -149,8 +202,17 @@ impl RemoteStore {
         s: &mut Session,
         trigger: Trigger,
     ) -> Result<(Outlook, Vec<wire::PlanInfo>)> {
+        self.clean_up_at(s, trigger, &Age::default())
+    }
+
+    pub fn clean_up_at(
+        &self,
+        s: &mut Session,
+        trigger: Trigger,
+        age: &Age,
+    ) -> Result<(Outlook, Vec<wire::PlanInfo>)> {
         let vault = s.state.vault();
-        let expired = trigger.expired(s);
+        let expired = trigger.expired(s, age);
         if !expired.is_empty() {
             let ops = expired
                 .iter()
@@ -172,7 +234,7 @@ impl RemoteStore {
             self.drop_derivatives(vault, &purged)?;
         }
         let outlook = Outlook {
-            objects: self.cleanup_outlook(s, trigger)?.objects,
+            objects: self.cleanup_outlook_at(s, trigger, age)?.objects,
             expired,
         };
         if outlook.objects.is_empty() {
@@ -213,5 +275,28 @@ impl RemoteStore {
             plans.push(self.submit_plan(vault, &bytes, &sig)?);
         }
         Ok((outlook, plans))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_device_vouches_only_for_what_it_saw() {
+        let age = |seen: &[(u64, u64)]| Age {
+            seen: Some(seen.to_vec()),
+            ..Age::default()
+        };
+        // Trashed at revision 8, with a date of long ago.
+        assert_eq!(age(&[]).since(8, 5), None);
+        assert_eq!(age(&[(7, 1000)]).since(8, 5), None);
+        assert_eq!(age(&[(8, 1000)]).since(8, 5), Some(5));
+        assert_eq!(
+            age(&[(6, 900), (7, 1000), (9, 1100)]).since(8, 5),
+            Some(1000)
+        );
+        assert_eq!(age(&[(7, 1000), (9, 1100)]).since(8, 1050), Some(1050));
+        assert_eq!(Age::default().since(8, 5), Some(5));
     }
 }

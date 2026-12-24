@@ -798,6 +798,8 @@ impl DaemonProc {
             .env("DRIVE_TEST_KDF_LOG_N", "10")
             .env("DRIVE_BACKOFF_MS", "50")
             .env("DRIVE_DAEMON_FAULT", faults)
+            // Never the session of the person who runs the tests.
+            .env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent")
             .envs(envs.iter().copied())
             .stdout(Stdio::null())
             .stderr(log)

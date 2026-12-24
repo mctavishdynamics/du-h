@@ -14,6 +14,7 @@ use age::secrecy::SecretString;
 use serde_json::{json, Value};
 use zeroize::Zeroizing;
 
+use crate::batch::Collision;
 use crate::daemon::Daemon;
 use crate::paths::{write_private, Paths};
 
@@ -40,7 +41,7 @@ fn peer_uid(stream: &UnixStream) -> Option<u32> {
     (r == 0).then_some(cred.uid)
 }
 
-fn my_uid() -> u32 {
+pub(crate) fn my_uid() -> u32 {
     // SAFETY: getuid has no preconditions.
     unsafe { libc::getuid() }
 }
@@ -177,9 +178,6 @@ fn handle(daemon: &Arc<Daemon>, req: &Value, token: &str) -> Value {
             "unlock-keyring" => daemon.unlock_with_keyring(),
             "keyring" => daemon.set_keyring(req["on"] == true),
             "lock" => daemon.lock(),
-            "upload" if req["collision"] == "keepBoth" => {
-                daemon.upload_beside(Path::new(text(req, "source")?), &destination(daemon, req)?)
-            }
             "coverage" => daemon.coverage(),
             "sign-in" => daemon.sign_in(text(req, "service")?),
             "sign-out" => daemon.sign_out(),
@@ -210,7 +208,28 @@ fn handle(daemon: &Arc<Daemon>, req: &Value, token: &str) -> Value {
                 text(req, "path")?,
                 req["role"].as_str().unwrap_or("thumbnail"),
             ),
-            "upload" => daemon.upload(Path::new(text(req, "source")?), &destination(daemon, req)?),
+            "upload" => daemon.upload(
+                Path::new(text(req, "source")?),
+                &destination(daemon, req)?,
+                Collision::parse(&req["collision"])?,
+            ),
+            "upload-tree" => {
+                let sources: Vec<std::path::PathBuf> =
+                    serde_json::from_value(req["sources"].clone())
+                        .map_err(|_| "the request needs sources")?;
+                daemon.upload_all(
+                    &sources,
+                    &destination(daemon, req)?,
+                    Collision::parse(&req["collision"])?,
+                )
+            }
+            "versions" => daemon.versions(text(req, "path")?),
+            "restore-version" => daemon.restore_version(
+                text(req, "path")?,
+                req["revision"]
+                    .as_u64()
+                    .ok_or("the request needs revision")?,
+            ),
             "download" => daemon.download(req, Path::new(text(req, "dest")?)),
             "open" => daemon.open_file(req),
             "verify" => daemon.verify(req),
@@ -243,7 +262,14 @@ fn handle(daemon: &Arc<Daemon>, req: &Value, token: &str) -> Value {
             "view" => daemon.view(text(req, "view")?, &req["params"]),
             "refresh" => daemon.refresh(),
             "play" => daemon.play(text(req, "path")?, req["original"] == true),
-            "streaming-copies" => daemon.streaming_copies(text(req, "path")?),
+            // The former name; an older window or script uses it.
+            "make-previews" | "streaming-copies" => daemon.make_previews(text(req, "path")?),
+            "redirect" => daemon.redirect(
+                req["job"].as_i64().ok_or("the request needs job")?,
+                req["to"].as_str(),
+                req["name"].as_str(),
+                req["newVersion"] == true,
+            ),
             "stop-playing" => {
                 daemon.stop_playing();
                 Ok(serde_json::json!({ "stopped": true }))
@@ -259,6 +285,7 @@ fn handle(daemon: &Arc<Daemon>, req: &Value, token: &str) -> Value {
                 req["version"].as_u64(),
                 req["live"].as_bool().unwrap_or(false),
             ),
+            "gc-plan" if req["preview"] == true => daemon.gc_preview(req["expireTrash"] == true),
             "gc-plan" => daemon.gc_plan(req["expireTrash"].as_bool().unwrap_or(false)),
             "gc-list" => daemon.gc_list(),
             "gc-cancel" => daemon.gc_cancel(text(req, "plan")?),
@@ -298,12 +325,42 @@ fn handle(daemon: &Arc<Daemon>, req: &Value, token: &str) -> Value {
             v["ok"] = json!(true);
             v
         }
-        Err(e) => json!({"ok": false, "error": e}),
+        Err(e) => json!({"ok": false, "code": code_of(&e), "error": e}),
+    }
+}
+
+/// A name for the refusals that a client answers with a question.
+fn code_of(error: &str) -> Option<&'static str> {
+    match error {
+        crate::daemon::KIT_PROTECTED => Some("kitProtected"),
+        crate::held::LOCKED => Some("locked"),
+        crate::held::AWAY => Some("offline"),
+        e if e.starts_with(crate::batch::COLLISION) => Some("collision"),
+        _ => None,
+    }
+}
+
+/// Why the daemon did not do something.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Refusal {
+    /// `kitProtected`, `locked`, `offline` or `collision`, for those that have a name.
+    pub code: Option<String>,
+    pub text: String,
+}
+
+impl From<String> for Refusal {
+    fn from(text: String) -> Self {
+        Self { code: None, text }
     }
 }
 
 /// Sends one request to the daemon and returns its answer.
-pub fn call(paths: &Paths, mut request: Value) -> Result<Value, String> {
+pub fn call(paths: &Paths, request: Value) -> Result<Value, String> {
+    ask(paths, request).map_err(|r| r.text)
+}
+
+/// As [`call`], with the code of a refusal.
+pub fn ask(paths: &Paths, mut request: Value) -> Result<Value, Refusal> {
     let token = std::fs::read_to_string(paths.token())
         .map_err(|_| "no daemon token; start the daemon with `drive daemon`".to_string())?;
     request["v"] = json!(IPC_VERSION);
@@ -319,8 +376,10 @@ pub fn call(paths: &Paths, mut request: Value) -> Result<Value, String> {
     serde_json::to_writer(&mut *line, &request).map_err(|e| e.to_string())?;
     line.push(b'\n');
     stream.write_all(&line).map_err(|e| e.to_string())?;
-    if let Value::String(s) = request["passphrase"].take() {
-        drop(Zeroizing::new(s));
+    for key in ["passphrase", "newPassphrase", "kitPassphrase"] {
+        if let Some(Value::String(s)) = request.get_mut(key).map(Value::take) {
+            drop(Zeroizing::new(s));
+        }
     }
     let mut line = String::new();
     BufReader::new(stream)
@@ -331,10 +390,13 @@ pub fn call(paths: &Paths, mut request: Value) -> Result<Value, String> {
     if reply["ok"].as_bool() == Some(true) {
         Ok(reply)
     } else {
-        Err(reply["message"]
-            .as_str()
-            .or(reply["error"].as_str())
-            .unwrap_or("the daemon refused")
-            .to_string())
+        Err(Refusal {
+            code: reply["code"].as_str().map(str::to_string),
+            text: reply["message"]
+                .as_str()
+                .or(reply["error"].as_str())
+                .unwrap_or("the daemon refused")
+                .to_string(),
+        })
     }
 }

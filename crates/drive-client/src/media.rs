@@ -134,7 +134,7 @@ pub fn recipe_for(name: &[u8], content_type: &str) -> Option<Recipe> {
     let ext = name.rsplit_once('.').map(|(_, e)| e).unwrap_or("");
     let image = matches!(
         ext,
-        "jpg" | "jpeg" | "png" | "webp" | "gif" | "bmp" | "tif" | "tiff"
+        "jpg" | "jpeg" | "png" | "webp" | "gif" | "bmp" | "tif" | "tiff" | "heic" | "heif" | "avif"
     ) || content_type.starts_with("image/");
     let video = matches!(ext, "mp4" | "m4v" | "mov" | "mkv" | "webm" | "avi")
         || content_type.starts_with("video/");

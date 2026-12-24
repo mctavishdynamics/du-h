@@ -343,7 +343,7 @@ pub struct Pairings {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DecidePairing {
-    /// approve or reject.
+    /// approve or reject, or withdraw from the device that asked.
     pub decision: String,
     #[serde(default)]
     pub grant_id: Option<String>,

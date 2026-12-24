@@ -246,6 +246,7 @@ impl Views {
                         e["parent"] = json!(n.parent.hex());
                         e
                     })).collect::<Vec<_>>(),
+                    // The list holds the first 200 of them.
                     "coverage": { "indexed": c.indexed, "total": c.total },
                 })
             }

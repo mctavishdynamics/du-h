@@ -359,7 +359,7 @@ fn ten_thousand_ended_jobs_cost_nothing() {
     // What ended long ago left at the start.
     assert!(desk.call(json!({"op": "job", "job": first})).is_err());
     desk.ok(&["pause"]);
-    let waiting = desk.ok(&["upload", &f, "/", "--wait"]);
+    let waiting = desk.ok(&["upload", &f, "/", "--wait", "--on-collision", "version"]);
     assert_eq!(waiting["state"], "complete");
     desk.ok(&["jobs", "--clear"]);
     assert_eq!(jobs(json!({}))["jobs"], json!([]));
@@ -494,12 +494,12 @@ fn a_new_passphrase_takes_over() {
 
 #[test]
 fn versions_come_back_are_opened_and_are_checked() {
-    let w = world!();
+    let mut w = world!();
     let mut desk = Desk::new(&w);
     let f = desk.file("a.txt", b"the first");
     let first = desk.ok(&["upload", &f, "/", "--wait"])["revision"].clone();
     desk.file("a.txt", b"the second one");
-    desk.ok(&["upload", &f, "/", "--wait"]);
+    desk.ok(&["upload", &f, "/", "--wait", "--on-collision", "version"]);
     let to = desk.folder("old");
     desk.ok(&[
         "download",
@@ -509,7 +509,9 @@ fn versions_come_back_are_opened_and_are_checked() {
         &first.to_string(),
         "--wait",
     ]);
-    assert_eq!(fs::read(desk.dir.join("old/a.txt")).unwrap(), b"the first");
+    let name = format!("a (revision {first}).txt");
+    let old = desk.dir.join("old").join(&name);
+    assert_eq!(fs::read(old).unwrap(), b"the first");
     assert!(desk
         .refused(&["download", "/a.txt", &to, "--version", "999"])
         .contains("no such version"));
@@ -534,11 +536,28 @@ fn versions_come_back_are_opened_and_are_checked() {
     desk.unlock();
 
     // Every byte is read for a check, and damage is named.
+    let checks = |desk: &Desk| {
+        let folder = json!({"op": "view", "view": "folder", "params": {}});
+        let e = desk.call(folder).unwrap()["entries"][0].take();
+        let versions = json!({"op": "view", "view": "versions", "params": {"id": e["id"]}});
+        let v = desk.call(versions).unwrap()["versions"].take();
+        (e["checked"].clone(), v[1]["checked"].clone())
+    };
+    desk.file("a.txt", b"the third one!");
+    desk.ok(&["upload", &f, "/", "--wait", "--on-collision", "version"]);
+    // The copies of the second version were checked when they came; nobody
+    // read the third one yet.
+    let (now, before) = checks(&desk);
+    assert_eq!((&now, &before["ok"]), (&json!(null), &json!(true)));
     let r = desk.ok(&["verify", "/a.txt"]);
     assert_eq!(
         (&r["verified"], &r["verifiedBytes"]),
         (&json!(true), &json!(14))
     );
+    desk.d.restart("");
+    desk.unlock();
+    let (now, _) = checks(&desk);
+    assert_eq!((&now["ok"], &now["at"]), (&json!(true), &r["at"]));
     let objects = w.target.join(drive_archive::layout::OBJECTS_PREFIX);
     let vault = fs::read_dir(&objects).unwrap().next().unwrap().unwrap();
     for e in fs::read_dir(vault.path()).unwrap() {
@@ -551,6 +570,62 @@ fn versions_come_back_are_opened_and_are_checked() {
     let (code, r) = desk.d.cli(&["verify", "/a.txt"]);
     assert_eq!(code, 3, "{r}");
     assert!(r["problem"].is_string(), "{r}");
+    let (now, _) = checks(&desk);
+    assert_eq!((&now["ok"], &now["at"]), (&json!(false), &r["at"]));
+
+    // A check without the service says nothing about the file.
+    let id = r["version"].clone();
+    w.service.stop();
+    let (code, r) = desk.d.cli(&["verify", "/a.txt"]);
+    assert_eq!(code, 1, "{r}");
+    assert!(id.is_string() && r["error"].as_str().unwrap().contains("did not end"));
+    assert_eq!(checks(&desk).0, now);
+}
+
+#[test]
+fn a_read_path_that_hangs_holds_up_nothing() {
+    let w = world!();
+    let desk = Desk::new(&w);
+    let silent = TcpListener::bind("127.0.0.1:0").unwrap();
+    std::thread::scope(|scope| {
+        // The path opens when it is added, and never answers after that.
+        scope.spawn(|| {
+            use std::io::{BufRead, BufReader, Write};
+            let (mut conn, _) = silent.accept().unwrap();
+            let lines = BufReader::new(conn.try_clone().unwrap()).lines();
+            lines.map_while(Result::ok).any(|l| l.is_empty());
+            let body = "<ListBucketResult><IsTruncated>false</IsTruncated><Contents>\
+                <Key>root/archive/x</Key><Size>1</Size></Contents></ListBucketResult>";
+            let head = "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length:";
+            write!(conn, "{head} {}\r\n\r\n{body}", body.len()).unwrap();
+        });
+        desk.call(json!({
+            "op": "access-add", "name": "slow", "source": "s3://bucket/root", "region": "x",
+            "endpoint": format!("http://{}", silent.local_addr().unwrap()),
+            "accessKey": "a", "secretKey": "b",
+        }))
+        .unwrap();
+        let check = scope.spawn(|| desk.call(json!({"op": "access-check"})));
+        // The check waits for the first answer of the path.
+        let _conn = silent.accept().unwrap();
+        for request in [
+            json!({"op": "status"}),
+            json!({"op": "view", "view": "folder", "params": {}}),
+            json!({"op": "ls", "path": "/"}),
+        ] {
+            let start = Instant::now();
+            desk.call(request.clone()).unwrap();
+            let took = start.elapsed();
+            assert!(took < Duration::from_millis(200), "{request} took {took:?}");
+        }
+        assert!(!check.is_finished());
+        // The check would go on for minutes; only this daemon is ended.
+        let pid = desk.d.child.id().to_string();
+        let mut ended = std::process::Command::new("kill");
+        ended.args(["-9", &pid]);
+        assert!(ended.status().unwrap().success());
+        assert!(check.join().unwrap().is_err());
+    });
 }
 
 #[test]
@@ -627,7 +702,9 @@ fn a_kit_with_a_passphrase_opens_only_with_it() {
     let test = |kit: &str, p: Option<&str>| {
         call(json!({"op": "test-kit", "path": at(kit), "passphrase": p}))
     };
-    assert!(test("kit", None).is_err());
+    let ask = json!({"op": "test-kit", "path": at("kit")});
+    let refusal = drive_daemon::ipc::ask(&paths, ask).unwrap_err();
+    assert_eq!(refusal.code.as_deref(), Some("kitProtected"));
     assert!(test("kit", Some("a passphrase")).is_err());
     test("kit", Some("for the kit")).unwrap();
     // The new kit has its own passphrase.
@@ -642,8 +719,8 @@ fn a_kit_with_a_passphrase_opens_only_with_it() {
 
 #[test]
 fn a_pairing_can_be_canceled_and_begun_again() {
-    let w = world!();
-    let _owner = Desk::new(&w);
+    let mut w = world!();
+    let owner = Desk::new(&w);
     let bin = workspace_bin("drive-daemon", "drive");
     let d = DaemonProc::spawn(&bin, &w.dir.path().join("second"), "");
     let token = w.dir.path().join("token2").display().to_string();
@@ -668,5 +745,33 @@ fn a_pairing_can_be_canceled_and_begun_again() {
     let again = pair();
     assert!(first["fingerprint"].is_string(), "{first}");
     assert_ne!(first["fingerprint"], again["fingerprint"], "{again}");
+    // The first request is withdrawn, so that nobody approves it.
+    let open = |want: usize| {
+        let end = Instant::now() + Duration::from_secs(20);
+        loop {
+            let r = owner.ok(&["pairings"])["pairings"].take();
+            let list = r.as_array().unwrap().clone();
+            if list.len() == want {
+                return list;
+            }
+            assert!(Instant::now() < end, "{list:?}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    assert_eq!(open(1)[0]["request"], again["request"]);
+    // Waiting goes on without the service.
+    let url = w.service.url.clone();
+    w.service.stop();
+    let r = call(json!({"op": "pair-status"})).unwrap();
+    assert_eq!(r["state"], "pending", "{r}");
+    assert!(
+        r["problem"].is_string() && r["expiresAt"] == again["expiresAt"],
+        "{r}"
+    );
+    w.service.restart("");
+    assert_eq!(w.service.url, url);
+    let r = call(json!({"op": "pair-status"})).unwrap();
+    assert!(r["state"] == "pending" && r["problem"].is_null(), "{r}");
     call(json!({"op": "pair-cancel"})).unwrap();
+    open(0);
 }
