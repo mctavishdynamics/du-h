@@ -25,4 +25,4 @@ threshold: t, the number of cosignatures a [HeadCheckpoint](../archive/HeadCheck
 
 ## Scope
 
-v1 verifies checkpoints and cosignatures and lets the owner pin witness keys. It ships no witness service, and the absence of a witness is the default.
+v1 verifies checkpoints and cosignatures of the witness keys that signed catalog revisions pin. It ships no witness service and no setting to pin a key, and the absence of a witness is the default.
