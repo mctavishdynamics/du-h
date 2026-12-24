@@ -37,6 +37,7 @@ await steps("kit", {}, async (p) => {
   await shot(p, "k0-kit-saved");
   await press(p, "Continue");
   await give(p, old, ".card");
+  await see(p, "The kit opens this vault. Storage was not read independently yet.");
   await see(p, "This folder is empty");
   // Nothing moves under the pointer when the answers of the core arrive.
   await p.evaluate(() => {
@@ -48,7 +49,10 @@ await steps("kit", {}, async (p) => {
     })();
   });
   await go(p, "Settings");
-  await see(p, "The recovery kit works");
+  await see(p, "The recovery kit is tested");
+  // A browser reads through the service, and never says more than that.
+  await see(p, "The kit opens this vault. Storage was not read independently yet.");
+  if (await p.evaluate(() => /recovery is ready/i.test(document.body.innerText))) throw new Error("a browser says that recovery is ready");
   await p.waitForSelector('[aria-label="Recovery"] a[href="/download/recovery-reader.zip"]', { visible: true });
   await see(p, `service ${process.env.SERVICE_COMMIT === "unknown" ? "without a build name" : process.env.SERVICE_COMMIT.slice(0, 12)}`);
   if ((await p.evaluate(() => window.places.size)) !== 1) throw new Error(`the settings move: ${await p.evaluate(() => [...window.places])}`);
@@ -67,9 +71,9 @@ await steps("kit", {}, async (p) => {
   await p.waitForSelector('[aria-label="Recovery"] [role="alert"]');
   await give(p, fresh);
   await see(p, "The new kit opens everything");
-  await see(p, "The recovery kit works");
+  await see(p, "The recovery kit is tested");
   await give(p, fresh);
-  await see(p, "The kit works.");
+  await see(p, "This file passed the test.");
   await give(p, old);
   await p.waitForSelector('[aria-label="Recovery"] [role="alert"]');
   await shot(p, "k3-replaced");
@@ -81,7 +85,7 @@ await steps("kit", {}, async (p) => {
   await press(p, "Give it up");
   await see(p, "The vault keeps its present kit");
   await give(p, fresh);
-  await see(p, "The kit works.");
+  await see(p, "This file passed the test.");
   step("a new kit that nobody opened was given up");
 
   // What does not fit is said before anything is sent.

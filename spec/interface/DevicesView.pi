@@ -17,7 +17,8 @@ export anchor DevicesView extends Surface:
             asks, and is typed here.
         - While the vault has one owner device, that fact as the standing of the
             surface, with the way to a second one, and stronger when the one is a
-            browser. The sidebar says it too.
+            browser. The sidebar and the settings say it too, and the files
+            of a browser in one quiet line that can be put away there.
         - On an owner device every surface says that a request waits, in the
             sidebar and in a banner that leads here.
     actions:

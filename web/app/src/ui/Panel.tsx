@@ -131,6 +131,9 @@ export function Panel(p: {
                 <div class="actions"><button class="btn" onClick={() => void downloadItems([e()])}>Download as ZIP</button></div>
               </>
             }>
+              <Show when={e().conflict}>
+                <p class="stalled">Two devices changed this file at the same time, so this version is a file of its own. Compare the two, then rename or delete this one.</p>
+              </Show>
               <div class="show" classList={{ reads: isPdf(e().name) || isText(e().name) }}>
                 <Show when={!isPdf(e().name)} fallback={<PdfView entry={e()} />}>
                 <Show when={!isText(e().name)} fallback={<TextView entry={e()} />}>

@@ -83,7 +83,7 @@ try {
   await until("the refusal of another file", () => p.$('.card [role="alert"]'));
   await (await p.waitForSelector('input[type="file"]')).uploadFile(join(downloads, kit));
   await see(p, "This folder is empty");
-  await see(p, "The kit works.");
+  await see(p, "The kit opens this vault. Storage was not read independently yet.");
   // The browser no longer has the kit after its test.
   const kept = await p.evaluate(() => new Promise((done) => {
     const r = indexedDB.open("drive", 1);
@@ -158,7 +158,7 @@ try {
   await go(p, "Trash");
   await see(p, "The trash is empty");
   await go(p, "Settings");
-  await see(p, "The recovery kit works");
+  await see(p, "The recovery kit is tested");
   await p.evaluate(() => history.go(-2));
   await row(p, "report.txt");
   await p.evaluate(() => history.forward());
@@ -300,7 +300,7 @@ try {
   const renewed = await until("the renewed kit", () => readdirSync(downloads).find((f) => f.endsWith("-renewed.txt")));
   const [testIn] = await p.$$('input[type="file"]');
   await testIn.uploadFile(join(downloads, renewed));
-  await see(p, "The kit works.");
+  await see(p, "This file passed the test.");
   await shot(p, "23-recovery");
   // Only a kit with a passphrase asks for it, and a wrong one can be mended.
   await go(p, "Trash");
@@ -314,7 +314,7 @@ try {
   await shot(p, "26-kit-passphrase");
   await field(p, "Kit passphrase", "kit words apart");
   await press(p, "Continue");
-  await see(p, "The kit works.");
+  await see(p, "This file passed the test.");
   await gone(p, "This kit has a passphrase");
   await go(p, "Storage and copies");
   await see(p, "There is only one copy");

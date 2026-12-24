@@ -212,11 +212,11 @@ export const says = (p, name, word, ms) => until(`${name}: ${word}`, async () =>
  * Stands between the browser and the service. `rules.of(request)` answers
  * null, or what happens to it: `{hang}` holds it for as long as the rule
  * says so, `{drop}` ends the connection, `{status}` answers itself, with a
- * `{body}` when there is one, and
+ * `{body}` when there is one, `{edit}` changes the text of the answer, and
  * `{rate}` sends the answer at that many bytes per second.
  */
 export function relay(port, target) {
-  const rules = { of: () => null };
+  const rules = { of: () => null, seen: () => {} };
   const server = http.createServer(async (req, res) => {
     const parts = [];
     try {
@@ -224,6 +224,7 @@ export function relay(port, target) {
     } catch {
       return;
     }
+    rules.seen(req, parts);
     let open = true;
     res.on("close", () => (open = false));
     let rule;
@@ -232,7 +233,14 @@ export function relay(port, target) {
     if (rule?.drop) return req.socket.destroy();
     if (rule?.status) return void res.writeHead(rule.status, rule.body ? { "content-type": "application/zip" } : {}).end(req.method === "HEAD" ? undefined : rule.body);
     const to = new URL(req.url, target);
+    if (rule?.edit) delete req.headers["accept-encoding"];
     const out = http.request(to, { method: req.method, headers: req.headers }, async (r) => {
+      if (rule?.edit) {
+        const got = [];
+        for await (const c of r) got.push(c);
+        const body = Buffer.from(rule.edit(Buffer.concat(got).toString()));
+        return void res.writeHead(r.statusCode, { ...r.headers, "content-length": body.length }).end(body);
+      }
       res.writeHead(r.statusCode, r.headers);
       if (!rule?.rate) return void r.pipe(res);
       const from = Date.now();
@@ -263,6 +271,7 @@ export async function steps(name, prefs, run) {
     if (problems.length) throw new Error(`the console shows problems:\n${[...new Set(problems)].join("\n")}`);
     console.log("PASS");
   } catch (e) {
+    console.error(e.message);
     console.error(e.stack.split("\n").filter((l) => !/node_modules|chrome:/.test(l)).join("\n"));
     console.error(`console: ${[...new Set(problems)].join("\n")}`);
     console.error(`-- page:\n${await one.p.evaluate(() => document.body.innerText.slice(0, 1500)).catch(() => "")}`);
@@ -276,11 +285,11 @@ export async function steps(name, prefs, run) {
 }
 
 /** Asks the caller for what no page can do, and waits until it is done. */
-export async function help(what = "") {
+export async function help(what = "", ms = 60_000) {
   // In one step, so that the caller never reads half of it.
   writeFileSync(join(work, "asked.new"), what);
   renameSync(join(work, "asked.new"), join(work, "asked"));
-  await until(`the help: ${what}`, () => !existsSync(join(work, "asked")), 60_000);
+  await until(`the help: ${what}`, () => !existsSync(join(work, "asked")), ms);
 }
 /** Makes a folder in the top one and waits until it is saved. */
 export async function newFolder(p, name) {
@@ -299,6 +308,17 @@ export async function giveUp(p) {
   await field(p, "Type", words);
   await press(p, "Give it up");
 }
+/** What this browser keeps of the vault for its next unlock. */
+export const kept = (p) =>
+  p.evaluate(async () => {
+    if (!(await indexedDB.databases()).some((d) => d.name === "drive-kept")) return { chunks: 0, bytes: 0, head: 0, records: 0 };
+    const db = await new Promise((ok) => Object.assign(indexedDB.open("drive-kept"), { onsuccess: (e) => ok(e.target.result) }));
+    const all = await new Promise((ok) => (db.transaction("chunks").objectStore("chunks").getAll().onsuccess = (e) => ok(e.target.result)));
+    db.close();
+    const chunks = all.filter((x) => x instanceof Uint8Array);
+    const meta = all.find((x) => x.writer);
+    return { records: all.length, chunks: chunks.length, bytes: chunks.reduce((n, c) => n + c.length, 0), head: meta?.head ?? 0, writer: meta?.writer };
+  });
 /** The page reads the history again, as when the network comes back. */
 export const look = (p) => p.evaluate(() => void dispatchEvent(new Event("online")));
 /** Presses the button whose words begin so. */

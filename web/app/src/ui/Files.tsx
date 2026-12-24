@@ -406,7 +406,7 @@ export function Files(p: { onMenu: () => void; recent?: boolean }) {
     // core answers in order.
     const newId = crypto.randomUUID().replaceAll("-", "");
     const row: Entry = {
-      id: newId, name, kind: "folder", version: null, revision: 0, versions: 0, similar: false, media: null, saving: true,
+      id: newId, name, kind: "folder", version: null, revision: 0, versions: 0, similar: false, conflict: false, media: null, saving: true,
     };
     void edit(
       // A new reading may know the folder before the service has stored it.
@@ -582,7 +582,7 @@ export function Files(p: { onMenu: () => void; recent?: boolean }) {
   const label = (e: Entry) => {
     const f = facts[key(e)];
     if (e.kind === "folder") return `Folder ${e.name}${e.saving ? ", saving" : ""}`;
-    return `${worst(evidence(e))}. ${e.name}, ${size(f?.size)}, ${time(f?.mtimeMs)}${e.similar ? ", similar names in this folder" : ""}`;
+    return `${worst(evidence(e))}. ${e.name}, ${size(f?.size)}, ${time(f?.mtimeMs)}${e.similar ? ", similar names in this folder" : ""}${e.conflict ? ", conflict: another device changed the same file" : ""}`;
   };
   const common = (e: Entry, i: number) => ({
     id: `row-${i}`,
@@ -876,7 +876,7 @@ export function Files(p: { onMenu: () => void; recent?: boolean }) {
                               <Show when={picking() && selected().has(s.entry.id)}><span class="picked"><Icon name="check" /></span></Show>
                               <div class="pic"><Picture entry={s.entry} role="thumbnail" /></div>
                               <div class="name"><Name text={s.entry.name} /></div>
-                              <Show when={s.entry.kind === "file"}><Strip flags={evidence(s.entry)} /></Show>
+                              <Show when={s.entry.kind === "file"}><div class="under"><Strip flags={evidence(s.entry)} /><Show when={s.entry.conflict}><span class="mark conflict">conflict</span></Show></div></Show>
                             </div>
                           }>
                             <div {...common(s.entry, s.index)} class="item cols" classList={classes()}
@@ -894,6 +894,7 @@ export function Files(p: { onMenu: () => void; recent?: boolean }) {
                                   </span>
                                 </Show>
                                 <Show when={s.entry.similar}><span class="mark similar" title="Another name here differs only in case or accents">similar names</span></Show>
+                                <Show when={s.entry.conflict && s.entry.kind === "file"}><span class="mark conflict" title="Another device changed the same file. Compare the two, then rename or delete this one">conflict</span></Show>
                                 <Show when={s.entry.saving}><span class="small dim">Saving</span></Show>
                               </div>
                               <span class="marks"><Show when={s.entry.kind === "file"}><Strip flags={evidence(s.entry)} /></Show></span>

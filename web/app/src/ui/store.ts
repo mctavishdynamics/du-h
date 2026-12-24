@@ -89,7 +89,17 @@ export interface Message {
 }
 export const [messages, setMessages] = createSignal<Message[]>([]);
 /** Requests of new devices that wait for this owner device. */
-export interface Ask { request: string; platform: string; device: string; capabilities: string; expiresAt: number }
+export interface Ask {
+  request: string;
+  platform: string;
+  device: string;
+  capabilities: string;
+  expiresAt: number;
+  /** The two apps compute the code in different ways, so nothing can be
+   *  approved; `newer` when this page is the one to update. */
+  outdated?: boolean;
+  newer?: boolean;
+}
 export const [asks, setAsks] = createSignal<Ask[]>([]);
 /** Bytes per second that uploads may use; 0 is no limit. */
 export const [limit, setLimit] = createSignal(Number(localStorage.getItem("upload-limit")) || 0);
@@ -620,6 +630,7 @@ export async function lock() {
     setSecurity("");
     setDecision(null);
     setTemporary(false);
+    setFirstSight(null);
     setStoring(false);
     setPhase("loading");
   });
@@ -955,6 +966,9 @@ async function land(job: Job) {
     await keepMarkOrSay();
     if (mine !== core) break;
     batch(() => some.forEach(showJob));
+    const beside = some.filter((j) => j.conflict);
+    if (beside.length === 1) say(`Another device changed ${beside[0].name} too. Yours is beside it as ${beside[0].conflict}.`);
+    else if (beside.length) say(`Another device changed ${beside.length} of these files too. Yours are beside them, each marked as a conflict.`);
     landed = landed.slice(some.length);
   }
   if (mine === core) landed = [];

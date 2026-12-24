@@ -49,10 +49,10 @@ function JobRow(p: { job: Job }) {
   const homeless = () => j().state === "blocked" && /missing destination|no longer in the vault/.test(j().error ?? "");
   const [choosing, setChoosing] = createSignal(false);
   const clash = () => j().state === "blocked" && /name collision/.test(j().error ?? "");
-  const bad = () => ["blocked", "waitingForNetwork"].includes(j().state);
+  const bad = () => ["blocked", "waitingForNetwork"].includes(j().state) || !!j().conflict;
   return (
     <li>
-      <div class="job" classList={{ ended: ended() && j().state !== "failed" }}>
+      <div class="job" classList={{ ended: ended() && j().state !== "failed", beside: !!j().conflict }}>
         <Icon name={up() ? "upload" : "download"} />
         <div class="what">
           <button class="name-link cut" aria-expanded={open()} title="Details" onClick={() => setOpen(!open())}>{j().name}</button>
@@ -368,7 +368,7 @@ export function Devices(p: { onMenu: () => void }) {
   const gone = () => (vault()?.owner && !rows.error ? (rows.latest?.filter((d) => d.state !== "current") ?? []) : []);
   return (
     <Page title="Devices" onMenu={p.onMenu}>
-      <OnlyOwner asks={asks().length > 0} />
+      <OnlyOwner asks={asks().some((a) => !a.outdated)} />
       <Show when={asks().length}>
         <section class="section">
           <h2>Waiting for your approval</h2>
@@ -379,8 +379,15 @@ export function Devices(p: { onMenu: () => void }) {
                   <span class="grow">
                     <span class="lead">{known(a) ? `${known(a)} asks to own the vault too` : "A new device"}</span> <span class="dim">({a.platform})</span><br />
                     <span class="small dim">{known(a) ? "It is in this vault already" : a.capabilities.includes("manage") ? "Asks to open the vault and to own it too" : can(a.capabilities).replace(/^Can/, "Asks to")}; the request ends {when(a.expiresAt * 1000)}</span>
+                    <Show when={a.outdated}>
+                      <br /><span class="small stalled">{a.newer
+                        ? "This page is older than the app on that device. Reload it, and then approve the request here."
+                        : "The app on that device needs an update before it can join. In a browser, reload the page there. Then ask again from it."}</span>
+                    </Show>
                   </span>
-                  <button class="btn primary" onClick={() => setApprove(a)}>Enter its code</button>
+                  <Show when={!a.outdated} fallback={<Show when={a.newer}><button class="btn primary" onClick={() => location.reload()}>Reload this page</button></Show>}>
+                    <button class="btn primary" onClick={() => setApprove(a)}>Enter its code</button>
+                  </Show>
                   <button class="btn" onClick={() => void attempt(async () => { await core.call("rejectPairing", { request: a.request }); void loadAsks(); say("The request was rejected."); })}>Reject</button>
                 </li>
               )}
@@ -805,6 +812,12 @@ export function Settings(p: { onMenu: () => void }) {
             <button class="btn low" disabled={offline() || !name().trim() || name().trim() === vault()?.name}>Save</button>
           </form>
           <ul class="table">
+            <Show when={vault()?.ownerDevices === 1}>
+              <Setting title={<span class="stalled">Only this browser owns the vault</span>}
+                text="A browser loses its keys when its data is cleared. Then nobody can add or remove devices any more. Make a second device of yours an owner.">
+                <button class="btn" onClick={() => go("devices")}>Add an owner device</button>
+              </Setting>
+            </Show>
             <Setting title="Another device warns about the history" text="A device that saw more of the history than the service has now cannot go on by itself. Decide here which end the vault keeps.">
               <button class="btn" disabled={offline()} onClick={() => setWarned(true)}>Decide</button>
             </Setting>

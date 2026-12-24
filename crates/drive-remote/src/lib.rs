@@ -1345,6 +1345,8 @@ pub fn pairing_shown(p: &wire::PairingInfo, now: u64) -> serde_json::Value {
         "request": p.request_id, "device": p.device_id, "platform": p.platform,
         "capabilities": caps::names(p.capabilities), "expiresAt": p.expires_at.min(end),
         "outdated": p.code_version != CODE_VERSION,
+        // Of the two, this app is the one that needs the update.
+        "newer": p.code_version > CODE_VERSION,
     })
 }
 

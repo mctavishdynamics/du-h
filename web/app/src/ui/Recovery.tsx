@@ -76,13 +76,14 @@ export function Recovery() {
   onCleanup(() => (open = false));
   const state = () => vault()!.recovery;
   const saved = () => state() !== "created";
+  const alone = () => vault()?.recoveryRead === "independent";
   const step = () => (covering() ? "cover" : (rotation.latest?.step ?? "none"));
 
   const test = async (kit: string, passphrase?: string) => {
     setNote("");
     await made(() => core.call("verifyKit", { kit, ...(passphrase ? { passphrase } : {}) }), true);
     await change("refresh", {});
-    setNote("The kit works.");
+    setNote("This file passed the test.");
   };
   const renew = async (kit: string, passphrase?: string) => {
     setNote("");
@@ -173,8 +174,9 @@ export function Recovery() {
       </Show>,
     };
     if (now === "works") return {
-      mark: "filled", title: "The recovery kit works",
-      text: "It was reopened and restored a test file from storage. Keep two copies of it in separate places.",
+      // Only a read of the storage without the service makes recovery ready.
+      ...(alone() ? { mark: "filled" as const, title: "Recovery is ready" } : { mark: "hollow" as const, title: "The recovery kit is tested" }),
+      text: <>{vault()!.recoveryNote} {alone() ? "" : "A desktop app with its own access to the storage can do that. "}Keep two copies of the kit in separate places.</>,
       actions: <KitFile label="Test a saved kit" busy="Restoring a test file…" disabled={offline()} use={test} onError={setError} />,
     };
     if (now.endsWith("-kept")) return {

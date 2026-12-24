@@ -171,6 +171,8 @@ svg.i { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor;
 .item.target, .tile.target, .content:not(:focus-within) .item.target { outline: 2px solid var(--accent); outline-offset: -2px; background: var(--selected); }
 .banner { display: flex; align-items: center; gap: 12px; padding: 8px var(--edge); border-bottom: 1px solid var(--border); background: color-mix(in srgb, var(--pending) 10%, var(--surface)); }
 .banner.security { background: color-mix(in srgb, var(--warning) 14%, var(--surface)); border-left: 3px solid var(--warning); }
+.banner.quiet { background: var(--surface); }
+.banner.quiet .name-link { color: var(--accent); }
 .banner.failure { background: color-mix(in srgb, var(--failure) 10%, var(--surface)); }
 
 /* -- list and grid -- */
@@ -208,7 +210,7 @@ svg.i { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor;
 .list:not(:focus-within) :is(.item, .tile).focus { outline: none; }
 .name { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .mark { font-size: 0.846rem; padding: 0 5px; border-radius: 4px; border: 1px solid currentColor; white-space: nowrap; }
-.mark.similar { color: var(--pending); }
+.mark.similar, .mark.conflict { flex: none; color: var(--pending); }
 .item .name > svg.i:first-child { margin: 0 3px; }
 .saving { opacity: 0.65; }
 .thumb { width: 22px; height: 22px; border-radius: 3px; object-fit: cover; background: var(--sunken); flex: none; }
@@ -220,7 +222,7 @@ svg.i { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor;
 .tile .pic img { width: 100%; height: 100%; object-fit: contain; }
 .tile .pic svg { width: 36px; height: 36px; stroke-width: 1; }
 .tile .name { margin-top: 4px; }
-.tile .strip { display: flex; margin-top: 3px; }
+.tile .under { display: flex; align-items: center; gap: 8px; min-height: 19px; }
 .skeleton { height: 10px; border-radius: 4px; background: var(--press); }
 .wait { display: grid; gap: 24px; padding: 8px 0; animation: late 200ms 150ms both; }
 .wait .skeleton { width: 44%; } .wait .skeleton:nth-child(2n) { width: 62%; }
@@ -307,6 +309,9 @@ svg.i { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor;
 .job.ended .what { grid-column: 2 / 4; }
 .job.ended > span:empty { display: none; }
 .job.ended .what > .small { flex: none; max-width: 60%; }
+/* Where a file went is read in full. */
+.job.beside .what { display: grid; }
+.job.beside .what > .small { max-width: none; }
 .job.ended > svg { color: var(--text-2); }
 .job .btn.icon { color: var(--text-2); }
 .job .btn.quiet { color: var(--text-2); }
