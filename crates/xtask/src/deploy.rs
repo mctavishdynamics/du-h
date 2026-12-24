@@ -55,6 +55,8 @@ pub struct Options {
     pub prepare: bool,
     /// Update also when the old version cannot use the database afterwards.
     pub no_way_back: bool,
+    /// Send images that were not tried here first.
+    pub skip_test: bool,
 }
 
 pub fn deploy(root: &Path, to: &str, options: &Options) -> Result<(), String> {
@@ -73,6 +75,10 @@ pub fn deploy(root: &Path, to: &str, options: &Options) -> Result<(), String> {
         println!("Note: this sends the commit {version}. Changes that are not committed stay out.");
     }
 
+    if let Some(note) = checked(root) {
+        println!("{note}");
+    }
+
     // Before a long build, that the server is there and is set up.
     let check = format!(
         "cd {} && test -f .env && test -f service.toml && docker compose version >/dev/null",
@@ -82,14 +88,14 @@ pub fn deploy(root: &Path, to: &str, options: &Options) -> Result<(), String> {
         format!("{to} is not a folder with .env and service.toml, as deploy/shared/README.md describes, or has no Docker: {e}")
     })?;
 
-    builder()?;
-    for (image, file, context) in IMAGES {
+    build(&source, &version)?;
+    if options.skip_test {
+        println!("Note: {version} was not tried on this computer first.");
+    } else {
+        try_out(root, &source, &version)?;
+    }
+    for (image, _, _) in IMAGES {
         let tag = format!("{image}:{version}");
-        println!("Building {tag}");
-        run(Command::new("docker")
-            .current_dir(&source.folder)
-            .args(["buildx", "build", "--builder", BUILDER, "--load"])
-            .args(["--quiet", "-f", file, "-t", &tag, context]))?;
         let id = output(Command::new("docker").args(["image", "inspect", "-f", "{{.Id}}", &tag]))?;
         let there = ssh(
             server,
@@ -165,6 +171,148 @@ pub fn deploy(root: &Path, to: &str, options: &Options) -> Result<(), String> {
     }
     println!("\n{version} runs on {server}.");
     Ok(())
+}
+
+/// What GitHub says about the checks of the commit, unless all is well. It is
+/// a word of warning: a deploy works without GitHub.
+fn checked(root: &Path) -> Option<String> {
+    let commit = output(git(root, &["rev-parse", "HEAD"])).ok()?;
+    let asked = Command::new("gh")
+        .current_dir(root)
+        .args([
+            "run",
+            "list",
+            "--workflow",
+            "check.yml",
+            "--commit",
+            &commit,
+        ])
+        .args(["--json", "conclusion", "--jq", ".[].conclusion"])
+        .env("GH_PROMPT_DISABLED", "1")
+        .stdin(Stdio::null())
+        .output();
+    let answer = match &asked {
+        Ok(o) if o.status.success() => Ok(String::from_utf8_lossy(&o.stdout).into_owned()),
+        Ok(o) => Err(String::from_utf8_lossy(&o.stderr).trim().to_string()),
+        Err(e) => Err(format!("gh: {e}")),
+    };
+    verdict(&commit[..12], answer)
+}
+
+fn verdict(commit: &str, answer: Result<String, String>) -> Option<String> {
+    let runs = match answer {
+        Ok(runs) => runs,
+        Err(why) => {
+            let why = why.lines().next().unwrap_or("no reason given");
+            return Some(format!(
+                "Note: GitHub could not be asked whether the checks of {commit} passed ({why})."
+            ));
+        }
+    };
+    // The newest run counts. One that goes on has no conclusion yet.
+    let what = match runs.lines().next() {
+        Some("success") => return None,
+        Some("") => "its checks on GitHub are not done",
+        Some(_) => "its checks on GitHub failed",
+        None => "GitHub never checked it",
+    };
+    Some(format!("WARNING: {commit} has no green run: {what}."))
+}
+
+/// Builds the images of a commit on this computer.
+fn build(source: &Source, version: &str) -> Result<(), String> {
+    // Another builder, for example one with a mirror of the registry.
+    let builder = match std::env::var("DRIVE_BUILDER") {
+        Ok(name) => name,
+        Err(_) => {
+            builder()?;
+            BUILDER.into()
+        }
+    };
+    for (image, file, context) in IMAGES {
+        let tag = format!("{image}:{version}");
+        println!("Building {tag}");
+        run(Command::new("docker")
+            .current_dir(&source.folder)
+            .args(["buildx", "build", "--builder", &builder, "--load"])
+            .args(["--build-arg", &format!("DRIVE_COMMIT={version}")])
+            .args(["--quiet", "-f", file, "-t", &tag, context]))?;
+    }
+    Ok(())
+}
+
+/// Tries the committed version on this computer, as it goes to a server.
+pub fn test(root: &Path) -> Result<(), String> {
+    let version = output(git(root, &["rev-parse", "--short=12", "HEAD"]))?;
+    let source = Source::of_commit(root, &version)?;
+    build(&source, &version)?;
+    try_out(root, &source, &version)
+}
+
+/// Installs the version before, updates it to this one, and lets another
+/// update fail: deploy/shared/test-deploy.sh.
+fn try_out(root: &Path, source: &Source, version: &str) -> Result<(), String> {
+    let target = root.join("target/deploy-test");
+    println!("Building the command line for the test");
+    run(Command::new("cargo")
+        .current_dir(&source.folder)
+        .args(["build", "--quiet", "--locked", "-p", "drive-daemon"])
+        .arg("--target-dir")
+        .arg(&target))?;
+    let before = source.folder.join("before");
+    fs::create_dir(&before).map_err(|e| format!("{}: {e}", before.display()))?;
+    let old = match version_before(root, version) {
+        Some(old) => {
+            for file in FILES {
+                let text = output(git(root, &["show", &format!("{old}:{file}")]))?;
+                let to = before.join(Path::new(file).file_name().expect("a name"));
+                fs::write(&to, text + "\n").map_err(|e| format!("{}: {e}", to.display()))?;
+                if file.ends_with(".sh") {
+                    run(Command::new("chmod").arg("+x").arg(&to))?;
+                }
+            }
+            old
+        }
+        None => {
+            println!("Note: this computer has no image of a version before. The test updates {version} to itself.");
+            for file in FILES {
+                run(Command::new("cp")
+                    .arg("-p")
+                    .arg(source.folder.join(file))
+                    .arg(&before))?;
+            }
+            version.to_string()
+        }
+    };
+    println!("Trying the update from {old} to {version} on this computer");
+    let update = source.folder.join("crates/xtask/src/update.sh");
+    run(
+        Command::new(source.folder.join("deploy/shared/test-deploy.sh"))
+            .args([version, &old])
+            .env("DRIVE", target.join("debug/drive"))
+            .env("LAUNCH", LAUNCH)
+            .env("UPDATE", update)
+            .env("BEFORE", &before),
+    )
+    .map_err(|e| format!("the version does not work here, so it goes nowhere: {e}"))
+}
+
+/// The newest other version whose images are on this computer.
+fn version_before(root: &Path, version: &str) -> Option<String> {
+    let tags = |image| {
+        output(Command::new("docker").args(["images", "--format", "{{.Tag}}", image]))
+            .unwrap_or_default()
+    };
+    let backups = tags("drive-backup");
+    commits(&tags("drive-service"))
+        .filter(|t| *t != version && backups.lines().any(|b| b == *t))
+        .find(|t| {
+            git(root, &["cat-file", "-e", &format!("{t}:{}", FILES[0])])
+                .stderr(Stdio::null())
+                .status()
+                .is_ok_and(|s| s.success())
+        })
+        .map(String::from)
 }
 
 /// What the end of the script on the server means.
@@ -252,11 +400,13 @@ fn clean_up(version: &str) {
 /// Of the tags of an image, newest first, those of commits that may go: all
 /// but this version and the newest other one.
 fn old_tags<'a>(tags: &'a str, version: &str) -> Vec<&'a str> {
+    commits(tags).filter(|t| *t != version).skip(1).collect()
+}
+
+/// The tags that name a commit.
+fn commits(tags: &str) -> impl Iterator<Item = &str> {
     tags.lines()
         .filter(|t| (7..=40).contains(&t.len()) && t.bytes().all(|b| b.is_ascii_hexdigit()))
-        .filter(|t| *t != version)
-        .skip(1)
-        .collect()
 }
 
 fn git(root: &Path, args: &[&str]) -> Command {
@@ -297,6 +447,21 @@ mod tests {
     fn a_name_stays_one_word() {
         assert_eq!(quote("a b"), "'a b'");
         assert_eq!(quote("it's $HOME"), r"'it'\''s $HOME'");
+    }
+
+    #[test]
+    fn a_commit_without_a_green_run_is_named() {
+        let say = |a: &str| verdict("abc", Ok(a.into())).unwrap_or_default();
+        assert_eq!(say("success\nfailure\n"), "");
+        assert!(say("failure\nsuccess\n").contains("failed"));
+        assert!(say("\n").contains("not done"));
+        assert!(say("").contains("never checked"));
+        let none = verdict(
+            "abc",
+            Err("To get started, run: gh auth login\nmore".into()),
+        )
+        .unwrap();
+        assert!(none.contains("could not be asked") && none.contains("gh auth login"));
     }
 
     #[test]
@@ -533,6 +698,7 @@ esac
         assert_eq!(code, 0, "{text}");
         assert!(text.contains("HAS NO GOOD BACKUP"), "{text}");
         assert!(!text.contains("THE SERVICE SAYS"), "{text}");
+        assert!(text.contains("backup lines"), "{text}");
 
         // What runs is not what was sent.
         let s = Server::new("other");
@@ -543,7 +709,6 @@ esac
             text.contains("SAYS THAT IT IS aaaaaaa, and not bbbbbbb"),
             "{text}"
         );
-        assert!(text.contains("backup lines"), "{text}");
     }
 
     #[test]

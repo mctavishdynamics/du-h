@@ -34,6 +34,13 @@ Usage: cargo xtask <task>
                     nothing, so that a lost database can be restored first.
       --no-way-back Update also when the version before cannot use the
                     database afterwards.
+      --skip-test   Send the images without `test-deploy` first, in an
+                    emergency.
+
+  test-deploy       Build the images of the committed version and try them on
+                    this computer: a first installation, the update from the
+                    version before, files through the proxy, and the way back
+                    from an update that fails. `deploy` does this by itself.
 
   update-images     Look up the newest images that the containers start from or
                     run, also PostgreSQL, Caddy and Pocket ID, and write them
@@ -43,12 +50,25 @@ Usage: cargo xtask <task>
                     an S3 server, the packages of the web app, the window, and
                     target/test-env.sh, which names them.";
 
-/// The libraries that the window links, with their Arch packages.
-const LIBRARIES: [(&str, &str); 4] = [
-    ("freetype", "freetype2"),
-    ("xcb", "libxcb"),
-    ("xkbcommon", "libxkbcommon"),
-    ("xkbcommon-x11", "libxkbcommon-x11"),
+/// The libraries that the window links.
+const LIBRARIES: [test_setup::Need; 4] = [
+    (
+        "freetype",
+        ["freetype2", "libfreetype-dev", "freetype-devel"],
+    ),
+    ("xcb", ["libxcb", "libxcb1-dev", "libxcb-devel"]),
+    (
+        "xkbcommon",
+        ["libxkbcommon", "libxkbcommon-dev", "libxkbcommon-devel"],
+    ),
+    (
+        "xkbcommon-x11",
+        [
+            "libxkbcommon-x11",
+            "libxkbcommon-x11-dev",
+            "libxkbcommon-x11-devel",
+        ],
+    ),
 ];
 
 const SERVICE: &str = "drive-daemon.service";
@@ -63,6 +83,7 @@ fn main() -> ExitCode {
             install_readers(&programs, &home.join(".local/bin"))
         }),
         ["test-setup"] => test_setup::setup(root()),
+        ["test-deploy"] => deploy::test(root()),
         ["update-images"] => images::update(root()),
         ["deploy", ref rest @ ..] => {
             deploy_options(rest).and_then(|(to, options)| deploy::deploy(root(), to, &options))
@@ -89,6 +110,7 @@ fn deploy_options<'a>(args: &[&'a str]) -> Result<(&'a str, deploy::Options), St
         match *arg {
             "--prepare" => options.prepare = true,
             "--no-way-back" => options.no_way_back = true,
+            "--skip-test" => options.skip_test = true,
             a if !a.starts_with('-') && to.is_none() => to = Some(a),
             _ => return Err(USAGE.into()),
         }
@@ -203,29 +225,27 @@ fn install_desktop() -> Result<(), String> {
 fn check_libraries(target: &Path) -> Result<(), String> {
     let probe = target.join("xtask-probe.so");
     let mut missing = Vec::new();
-    for (library, package) in LIBRARIES {
+    for need in LIBRARIES {
         let found = Command::new("cc")
             .args(["-shared", "-o"])
             .arg(&probe)
-            .arg(format!("-l{library}"))
+            .arg(format!("-l{}", need.0))
             .stderr(Stdio::null())
             .status()
             .map_err(|e| format!("cc, the C compiler that Rust links with: {e}"))?;
         if !found.success() {
-            missing.push((library, package));
+            missing.push(need);
         }
     }
     let _ = fs::remove_file(&probe);
     if missing.is_empty() {
         return Ok(());
     }
-    let (libraries, packages): (Vec<_>, Vec<_>) = missing.into_iter().unzip();
+    let libraries: Vec<&str> = missing.iter().map(|(l, _)| *l).collect();
     Err(format!(
-        "the window needs libraries that are not installed: {}\n\
-         On Arch: sudo pacman -S --needed {}\n\
-         Elsewhere, install the development packages of the same libraries.",
+        "the window needs libraries that are not installed: {}\n{}",
         libraries.join(", "),
-        packages.join(" ")
+        test_setup::install_with(&missing)
     ))
 }
 
