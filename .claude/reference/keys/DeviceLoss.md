@@ -16,7 +16,7 @@ A password or identity-provider reset restores the account only. It restores no 
 
 - The owner restores offline with the [RecoveryKit](./RecoveryKit.md#recovery-kit) and the reader.
 - To resume normal operation, the owner creates a fresh vault with a new owner authority and imports the verified restored content into it. The old vault stays read-only. Nothing infers a new trusted signer from an account reset.
-- The import runs the normal upload contract from the restored files, or from the reader's catalog export without writing plaintext to disk, and keeps the version history that the reader recovered as history of the new vault, labelled as imported.
+- The import follows [RecoveredImport](../recovery/RecoveredImport.md#recovered-import): it reads the old archive with the kit, writes no plaintext to the disk, and keeps the version history that the reader recovered as history of the new vault, labelled as imported.
 - Old sessions, tokens, worker enrolments and shares are never restored automatically.
 
 ## Rules

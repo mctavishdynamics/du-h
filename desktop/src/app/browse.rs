@@ -24,6 +24,7 @@ pub(super) enum Act {
     Trash,
     UploadFiles,
     UploadFolder,
+    MakePreviews,
 }
 
 pub(super) struct Menu {
@@ -155,6 +156,9 @@ impl Drive {
             if picked.len() == 1 {
                 items.push((Act::Rename, SharedString::from("Rename")));
             }
+            if matches!(&picked[..], [e] if is_folder(e)) {
+                items.push((Act::MakePreviews, SharedString::from("Make missing previews")));
+            }
             items.extend([(Act::Move, "Move to a folder".into()), (Act::Trash, "Move to trash".into())]);
         }
         self.open_menu(at, items, window, cx);
@@ -220,6 +224,7 @@ impl Drive {
             Act::Sort(by) => self.sort_by(by, cx),
             Act::Transfer => self.go(View::Transfers, cx),
             Act::CopyPath => self.copy_paths(cx),
+            Act::MakePreviews => if let Some(e) = one { self.make_previews(self.list.path_of(&e), cx) },
             Act::Preview | Act::Verify | Act::CopyName | Act::Open | Act::Reveal | Act::Versions | Act::Rename => {
                 let Some(e) = one else { return };
                 match act {
@@ -259,27 +264,28 @@ impl Drive {
     pub(super) fn menu_view(&self, t: Theme, window: &Window, cx: &mut Context<Self>) -> Option<El> {
         let m = self.menu.as_ref()?;
         let room = window.viewport_size();
-        let (w, h) = (px(230.), px(m.items.len() as f32 * 28. + 10.));
-        let x = m.at.x.min(room.width - w - px(6.)).max(px(6.));
-        let y = m.at.y.min(room.height - h - px(6.)).max(px(6.));
+        let real = |n: f32| em(n).to_pixels(window.rem_size());
+        let (w, h, edge) = (real(230.), real(m.items.len() as f32 * 28. + 10.), real(6.));
+        let x = m.at.x.min(room.width - w - edge).max(edge);
+        let y = m.at.y.min(room.height - h - edge).max(edge);
         let close = |button| (button, cx.listener(|this: &mut Self, _: &gpui::MouseDownEvent, w: &mut Window, cx| this.close_menu(w, cx)));
         let ((left, on_left), (right, on_right)) = (close(MouseButton::Left), close(MouseButton::Right));
         Some(
             div().id("menu-room").occlude().absolute().inset_0().on_mouse_down(left, on_left).on_mouse_down(right, on_right)
                 .child(
                     div().id("menu").role(Role::Menu).aria_label("Actions").track_focus(&self.menu_focus).on_key_down(cx.listener(Self::menu_key))
-                        .occlude().absolute().left(x).top(y).w(w).p(px(4.)).flex().flex_col().rounded(px(8.)).border_1().border_color(t.border).bg(t.surface).shadow_lg()
+                        .occlude().absolute().left(x).top(y).w(w).p(em(4.)).flex().flex_col().rounded(em(8.)).border_1().border_color(t.border).bg(t.surface).shadow_lg()
                         .children(m.items.iter().enumerate().map(|(i, (act, label))| {
                             let act = act.clone();
                             map::spot(div().id(("menu", i)), ("menu", i), label.clone()).role(Role::MenuItem).aria_label(label.clone()).aria_selected(m.on == i)
                                 .when(m.on == i, |d| d.aria_active_descendant())
-                                .h(px(28.)).px(px(8.)).flex().items_center().rounded(px(4.)).cursor_pointer()
+                                .h(em(28.)).px(em(8.)).flex().items_center().rounded(em(4.)).cursor_pointer()
                                 .when(m.on == i, |d| d.bg(t.selected()))
                                 .hover(move |s| s.bg(t.hover()))
                                 .when(act == Act::Trash, |d| d.text_color(t.failure))
                                 .on_click(cx.listener(move |this, _, w, cx| this.act(act.clone(), w, cx)))
-                                .child(div().flex_1().min_w(px(0.)).truncate().child(label.clone()))
-                                .child(div().flex_none().text_size(px(12.)).text_color(t.text_2).child(Self::key_of(&m.items[i].0)))
+                                .child(div().flex_1().min_w(em(0.)).truncate().child(label.clone()))
+                                .child(div().flex_none().text_size(em(12.)).text_color(t.text_2).child(Self::key_of(&m.items[i].0)))
                         })),
                 )
                 .into_any_element(),

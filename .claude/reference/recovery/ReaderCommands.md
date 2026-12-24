@@ -42,7 +42,7 @@ ends: As restore.
 ## Export Catalog
 
 ```
-does: Writes the recovered catalog, without content, to a file that a fresh vault can import, so that names and history can seed a new vault.
+does: Writes the recovered catalog, without content, to a file for scripts and checks. A new vault does not need it: the desktop reads the old archive itself, as [RecoveredImport](./RecoveredImport.md#recovered-import) describes.
 ends: After the file is written and synced.
 ```
 

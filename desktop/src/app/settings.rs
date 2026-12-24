@@ -28,7 +28,7 @@ impl Drive {
         if self.owner() {
             body.push(section("Vault").into_any_element());
             body.push(row().items_end()
-                .child(div().w(px(320.)).child(self.field(t, "Name of the vault", &self.fields.vault)))
+                .child(div().w(em(320.)).child(self.field(t, "Name of the vault", &self.fields.vault)))
                 .child(button(t, "name-vault", "Save", Kind::Plain, self.online && !self.runs("name-vault"), cx.listener(|this, _, _, cx| this.name_vault(cx))))
                 .into_any_element());
             body.push(line(t).child(two(t, "Another device warns about the history".into(), "A device that saw more of the history than the service has now cannot go on by itself. Decide here which end the vault keeps.".into()))
@@ -77,13 +77,14 @@ impl Drive {
         }
         body.extend([
             section("About").into_any_element(),
-            facts(t, vec![
+            facts(t, [
                 ("Vault", text(v, "vaultId").into()),
                 ("This computer", text(v, "label").into()),
                 ("Service", text(&self.status, "service").into()),
                 ("Verified history", format!("Revision {}", self.head)),
+                ("Built from", built(option_env!("DRIVE_COMMIT").unwrap_or(""), text(&self.service, "service"))),
                 ("Protocol", "Version 1, not externally reviewed. Keep another copy of files you cannot replace.".into()),
-            ]).into_any_element(),
+            ].into_iter().filter(|f| !f.1.is_empty()).collect()).into_any_element(),
             row().child(copied("copy-vault", "Copy the vault identifier", text(v, "vaultId").to_string(), cx))
                 .child(copied("copy-service", "Copy the address of the service", text(&self.status, "service").to_string(), cx)).into_any_element(),
         ]);
@@ -91,3 +92,28 @@ impl Drive {
     }
 }
 
+
+/// The versions of this window and of the service: one when they are the
+/// same.
+fn built(window: &str, service: &str) -> String {
+    let short = |s: &str| if s == "unknown" { String::new() } else { s.chars().take(12).collect::<String>() };
+    match (short(window), short(service)) {
+        (w, s) if w == s => w,
+        (w, s) if w.is_empty() => format!("service {s}"),
+        (w, s) if s.is_empty() => format!("window {w}"),
+        (w, s) => format!("window {w}, service {s}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn both_versions_are_named_when_they_differ() {
+        assert_eq!(built("aaaaaaaaaaaabb", "aaaaaaaaaaaabb"), "aaaaaaaaaaaa");
+        assert_eq!(built("aaaaaaaaaaaabb", "c0ffee"), "window aaaaaaaaaaaa, service c0ffee");
+        assert_eq!(built("", "c0ffee"), "service c0ffee");
+        assert_eq!(built("", "unknown"), "");
+    }
+}

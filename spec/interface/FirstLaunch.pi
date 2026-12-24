@@ -19,7 +19,7 @@ export anchor FirstLaunch extends Surface:
             the flow shows the product and the server that it speaks to.
         - The owner chooses to create a vault or to join an existing one. The
             suggested choice is to create while the account has no vault, and to
-            join when it has one.
+            join when it has one. The sign-in comes before that choice.
         - Creating asks for the name of the vault and proposes one.
         - What the operator sees: one screen that summarizes
             @{ObservableMetadata} in plain words, including that sizes, timing

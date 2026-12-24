@@ -79,7 +79,9 @@
   "area": "web"
  },
  "F1-16": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "import.rs everything_of_another_drive_arrives_or_is_named: dry run, a folder without write permission, the daemon ends after the folders and before the jobs, another device deletes one file and changes one with the same size and time, compare names exactly those with status 1, a repeated import repairs it and compare --full ends with 0, both readers restore it. A real rclone mount was not tried",
+  "commit": "b0b7242",
   "area": "daemon"
  },
  "F1-17": {
@@ -164,7 +166,9 @@
   "area": "web"
  },
  "F1-33": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "maintenance.rs earlier_versions_go_by_the_rule_of_the_vault: default purges none, keep 3 takes 2 of 5 in one signed revision with the daemon killed during the commit, the daily run follows, both readers restore the rest; drive-remote tests/limit.rs: another device changes the rule or restores a version meanwhile, a contributor sets no rule, a flood or a false date takes nothing",
+  "commit": "5888f7a",
   "area": "daemon"
  },
  "F1-34": {
@@ -687,7 +691,9 @@
   "area": "keys"
  },
  "F4-15": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "import.rs a_lost_vault_comes_into_a_new_one_with_its_versions: 49 versions, the daemon ends after the record, in the middle of a version and right after a commit; another device adds a version, takes a name, moves and renames meanwhile; version lists, times and bytes are equal, no grant of the old vault, both readers restore. Also an_import_waits_for_the_new_vault_and_names_what_is_damaged (protected kit, lock, missing object) and an_import_from_a_bucket_stops_and_goes_on (S3, history fixture)",
+  "commit": "879da43",
   "area": "daemon"
  },
  "F4-16": {
@@ -1804,7 +1810,9 @@
   "area": "desktop"
  },
  "F8-16": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "pictures of the window against a made-up daemon at factor 2 (files, grid, panel, recent, search, transfers, trash, storage, devices, settings, history, versions, dialogs, first launch): no control is cut; unit test of the zoom keys, and window.json keeps the factor",
+  "commit": "f21890a",
   "area": "desktop"
  },
  "F8-17": {
@@ -1848,7 +1856,9 @@
   "area": "desktop"
  },
  "F8-24": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "unit test the_keyboard_sorts_and_goes_down_the_tree: Tab and Enter sort by size, then the arrows open a folder two levels down",
+  "commit": "890cbba",
   "area": "desktop"
  },
  "F8-25": {
@@ -1888,7 +1898,9 @@
   "area": "desktop"
  },
  "F8-31": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "desktop unit test files_dropped_on_a_folder_go_into_it: a drop on the row and on the tree entry of a folder uploads into that folder, a drop on a file or the root into the one on screen",
+  "commit": "d769240",
   "area": "desktop"
  },
  "F8-32": {
@@ -1916,7 +1928,9 @@
   "area": "desktop"
  },
  "F8-36": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "desktop_app.rs drops 3000 files, sees \"Preparing 3000 files in 1 folder\", presses Stop and finds no folder and no job; unit test a_long_reading_shows_how_far_it_is_and_stops; command_line.rs a_taken_name_holds_up_only_its_own_file",
+  "commit": "d769240",
   "area": "desktop"
  },
  "F8-37": {
@@ -1961,7 +1975,9 @@
   "area": "desktop"
  },
  "F8-44": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "desktop_setup.rs makes a vault with a protected kit in the window; the kit opens only with its passphrase; unit test a_new_kit_may_have_a_passphrase_and_waits_for_the_storage",
+  "commit": "d769240",
   "area": "desktop"
  },
  "F8-45": {
@@ -2013,7 +2029,9 @@
   "area": "desktop"
  },
  "F8-53": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "desktop_setup.rs stops the daemon with SIGSTOP, sees the banner, SIGCONT takes it away, and Restart replaces a hanging one; unit test a_daemon_that_hangs_keeps_the_page_and_offers_a_restart",
+  "commit": "d769240",
   "area": "desktop"
  },
  "F8-54": {
@@ -2035,7 +2053,9 @@
   "area": "desktop"
  },
  "F8-57": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "desktop_setup.rs: the second computer signs in and reaches the join form with Enter; unit test the_sign_in_comes_first_and_enter_takes_what_fits",
+  "commit": "d769240",
   "area": "desktop"
  },
  "F8-58": {
@@ -2141,7 +2161,9 @@
   "area": "desktop"
  },
  "F8-75": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "window.json, the host name and the unit are read once before the window opens, and window.json is written in the background through a part file; grep finds no std::fs in impl Drive outside setup's background tasks; unit tests of saved.rs",
+  "commit": "d769240",
   "area": "desktop"
  },
  "F8-76": {

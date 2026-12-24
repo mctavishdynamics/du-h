@@ -10,7 +10,7 @@ use drive_client::view::siblings;
 use drive_client::Session;
 use serde_json::{json, Value};
 
-use crate::batch::{digest_of, folder_here, same_time, Walk};
+use crate::batch::{digest_of, folder_here, same_time, Gather, Walk};
 use crate::daemon::{version_secret, Daemon};
 use crate::held::LOCKED;
 use crate::journal::{Fingerprint, RESUMABLE};
@@ -53,7 +53,7 @@ impl Daemon {
             return Err(format!("{dest} is a file, not a folder"));
         }
         let mut walk = Walk::default();
-        walk.inside(&source)?;
+        walk.inside(&source, &Gather::default())?;
         let mut levels: Vec<Level> = Vec::new();
         levels.resize_with(walk.folders.len() + 1, Level::default);
         let at = |parent: &Option<usize>| parent.map_or(0, |i| i + 1);

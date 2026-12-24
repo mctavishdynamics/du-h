@@ -37,6 +37,7 @@ An unlocked vault is open.
 - A file on its way shows in its folder from the start, dimmed, with its state or reason and how much has arrived. It cannot be selected.
 - A folder, or more than one item, downloads as one ZIP file without compression, with its empty folders and times. Every file is compared with its whole-file digest while the archive is sent, and one that differs breaks the download off.
 - Dragging items onto a folder moves them as [CatalogMutation](../catalog/CatalogMutation.md#catalog-mutation) describes; a move to another scope or storage placement asks for confirmation. A folder in the list, in the tree and in the path takes them. Only a folder that can take them is marked, and a folded one in the tree unfolds when the pointer rests on it.
+- The tree is one stop of the keyboard: up and down move, right unfolds, left folds or goes to the folder above, and Enter opens.
 - A move through the dialog names its folder first: a click or an arrow key chooses, and one button that names the folder moves. The folder that already holds the items cannot be chosen for them.
 - Enter or a double click opens a folder. On the desktop it opens a file as a read-only copy in the program that the system has for it; in a browser it shows the preview. Space shows the preview in both. Nothing that is changed in the copy comes back to the vault.
 - The order can be chosen in the grid as in the list, and is kept.

@@ -73,7 +73,7 @@ impl Drive {
     pub(super) fn ways(&self, t: Theme, cx: &mut Context<Self>) -> El {
         let way = |id: &'static str, icon_name: &'static str, label: &'static str, back: bool, cx: &mut Context<Self>| {
             ui::frame(t, id, label.into(), Kind::Quiet, self.trail.leads(back), cx.listener(move |this, _, w, cx| this.travel(back, w, cx)))
-                .px(px(5.)).child(icon(icon_name, t.text_2))
+                .px(em(5.)).child(icon(icon_name, t.text_2))
         };
         div().flex_none().flex()
             .when(self.slim(), |d| d.child(icon_button(t, "menu-way", "menu", "The vault and its pages", cx.listener(|this, _, _, cx| {
@@ -150,11 +150,18 @@ impl Drive {
     pub(super) fn fetch_pictures(&mut self, cx: &mut Context<Self>) {
         while let Some(job) = self.pictures.next() {
             let ticket = self.requests.ticket(None);
-            let answer = self.call(json!({"op": "preview-data", "path": job.path, "role": job.role}), |r| r.ok().and_then(picture));
+            let answer = self.call(json!({"op": "preview-data", "path": job.path, "role": job.role}), |r| match r {
+                Ok(v) if v["state"] == "none" => (None, Some(text(&v, "reason").to_string())),
+                r => (r.ok().and_then(picture), None),
+            });
             cx.spawn(async move |this, cx| {
-                let picture = answer.await.ok().flatten();
+                let (picture, why) = answer.await.unwrap_or_default();
                 this.update(cx, |this, cx| {
                     if this.requests.accept(ticket) {
+                        match why {
+                            Some(why) => _ = this.unpictured.insert(job.id.clone(), why),
+                            None => _ = this.unpictured.remove(&job.id),
+                        }
                         this.pictures.answer(&job.id, picture, Instant::now());
                         this.fetch_pictures(cx);
                         cx.notify();
@@ -164,6 +171,42 @@ impl Drive {
             })
             .detach();
         }
+    }
+
+    /// Why no picture is there.
+    fn no_picture(&self, e: &Value, role: &str) -> String {
+        if e["media"].is_null() {
+            let pdf = text(e, "name").to_lowercase().ends_with(".pdf");
+            return if pdf { "The pages of a PDF show in the browser, or here in a read-only copy." } else { "This kind of file has no preview." }.into();
+        }
+        match self.unpictured.get(&pictures::name(&key(e), role)) {
+            Some(why) => format!("There is no preview: {}. The file itself is not affected.", why.trim_end_matches('.')),
+            None => "Preview pending: waiting for a device that can make it. The file itself is complete.".into(),
+        }
+    }
+
+    /// Asks for the previews of a file, or of all that a folder holds.
+    pub(super) fn make_previews(&mut self, path: String, cx: &mut Context<Self>) {
+        self.running.insert("make-previews".into());
+        self.ask(json!({"op": "make-previews", "path": path}), cx, |this, r, cx| {
+            this.running.remove("make-previews");
+            let v = match r {
+                Ok(v) => v,
+                Err(e) => return this.fail(&e, cx),
+            };
+            let n = |key: &str| v[key].as_u64().unwrap_or(0) as usize;
+            let mut words = match (n("videos") + n("pictures"), n("waiting")) {
+                (0, _) => "There is nothing here that has a preview.".to_string(),
+                (_, 0) => "Every preview is made.".into(),
+                (_, left) => format!("{} being made.", ui::are(left, "preview")),
+            };
+            if n("failed") > 0 {
+                words = format!("{} could not be made.{}", ui::plural(n("failed"), "preview"), if n("waiting") > 0 { format!(" {words}") } else { String::new() });
+            }
+            this.pictures.again(Instant::now());
+            this.say(words, cx);
+        });
+        cx.notify();
     }
 
     fn picture_of(&self, e: &Value, role: &str) -> Option<Arc<Image>> {
@@ -301,7 +344,8 @@ impl Drive {
 
     pub(super) fn list_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         // Behind a dialog or a menu no key changes anything.
-        if self.covered() {
+        // A heading or a button over the list has its own keys.
+        if self.covered() || !self.list_focus.is_focused(window) {
             return;
         }
         let m = e.keystroke.modifiers;
@@ -341,7 +385,7 @@ impl Drive {
                     self.list.select(self.list.cursor, false, false);
                 }
                 let left = self.width - self.page_width();
-                self.open_actions(gpui::point(px(left + 60.), px(110.)), window, cx);
+                self.open_actions(gpui::point(px((left + 60.) * self.scale), px(110. * self.scale)), window, cx);
             }
             Some(InList::Trash) if self.can_write() => self.trash_picked(cx),
             Some(InList::Up) => {
@@ -376,7 +420,7 @@ impl Drive {
         let last = crumbs.len() - 1;
         let folded: Vec<(String, String)> = if last > 2 { crumbs.drain(1..last).collect() } else { Vec::new() };
         let last = crumbs.len() - 1;
-        let mut path = div().flex_1().min_w(px(0.)).flex().items_center().overflow_hidden();
+        let mut path = div().flex_1().min_w(em(0.)).flex().items_center().overflow_hidden();
         for (i, (name, id)) in crumbs.into_iter().enumerate() {
             if i > 0 {
                 path = path.child(div().flex_none().text_color(t.text_2).child("/"));
@@ -385,16 +429,16 @@ impl Drive {
                 let folded = folded.clone();
                 path = path
                     .child(button(t, "crumbs-more", "…", Kind::Quiet, true, cx.listener(move |this, c: &gpui::ClickEvent, w, cx| {
-                        this.open_path(c.position() + gpui::point(px(-20.), px(20.)), &folded, w, cx)
-                    })).aria_label("Folders between").px(px(5.)).text_color(t.text_2))
+                        this.open_path(c.position() + gpui::point(px(-20. * this.scale), px(20. * this.scale)), &folded, w, cx)
+                    })).aria_label("Folders between").px(em(5.)).text_color(t.text_2))
                     .child(div().flex_none().text_color(t.text_2).child("/"));
             }
-            let words = div().min_w(px(0.)).truncate().child(name.clone());
+            let words = div().min_w(em(0.)).truncate().child(name.clone());
             let into = id.clone();
             path = path.child(
                 self.takes(ui::frame(t, ("crumb", i), name.into(), Kind::Quiet, true, cx.listener(move |this, _, w, cx| this.open_folder(&id, w, cx))), &into, t, cx)
-                    .px(px(5.))
-                    .min_w(px(30.))
+                    .px(em(5.))
+                    .min_w(em(30.))
                     .flex_shrink(if i == last { 1. } else { 8. })
                     .justify_start()
                     .when(i == last, |d| d.font_weight(FontWeight::SEMIBOLD))
@@ -402,20 +446,20 @@ impl Drive {
                     .child(words),
             );
         }
-        bar(t).pl(px(8.)).gap(px(4.))
+        bar(t).pl(em(8.)).gap(em(4.))
             .child(self.ways(t, cx))
-            .when(recent, |d| d.child(div().flex_1().min_w(px(0.)).pl(px(5.)).child(heading("Recent", 15.))))
+            .when(recent, |d| d.child(div().flex_1().min_w(em(0.)).pl(em(5.)).child(heading("Recent", 15.))))
             .when(!recent, |d| d.child(path))
             .when(!picked.is_empty(), |d| {
                 let label = if picked.len() == 1 { "Actions".to_string() } else { format!("{} selected", picked.len()) };
                 let spoken = format!("Actions for {}", ui::plural(picked.len(), "selected item"));
-                d.child(button(t, "actions", label, Kind::Plain, true, cx.listener(|this, c: &gpui::ClickEvent, w, cx| this.open_actions(c.position() + gpui::point(px(-60.), px(20.)), w, cx))).aria_label(spoken))
+                d.child(button(t, "actions", label, Kind::Plain, true, cx.listener(|this, c: &gpui::ClickEvent, w, cx| this.open_actions(c.position() + gpui::point(px(-60. * this.scale), px(20. * this.scale)), w, cx))).aria_label(spoken))
             })
-            .child(ui::unless(button(t, "upload", "Upload", Kind::Primary, write, cx.listener(|this, c: &gpui::ClickEvent, w, cx| this.open_upload(c.position() + gpui::point(px(-60.), px(20.)), w, cx))), write, self.cannot_add()))
+            .child(ui::unless(button(t, "upload", "Upload", Kind::Primary, write, cx.listener(|this, c: &gpui::ClickEvent, w, cx| this.open_upload(c.position() + gpui::point(px(-60. * this.scale), px(20. * this.scale)), w, cx))), write, self.cannot_add()))
             // In a narrow window it is in the menu of Upload.
             .when(self.page_width() >= 760., |d| d.child(ui::unless(button(t, "new-folder", "New folder", Kind::Plain, write, cx.listener(|this, _, _, cx| this.ask_name(Modal::NewFolder, cx))), write, self.cannot_add())))
-            .child(div().flex_none().w(px(if self.page_width() >= 760. { 190. } else { 130. })).child(self.fields.search.clone()))
-            .child(icon_button(t, "sort", "sort", self.sort_words(), cx.listener(|this, c: &gpui::ClickEvent, w, cx| this.open_sort(c.position() + gpui::point(px(-60.), px(20.)), w, cx))))
+            .child(div().flex_none().w(em(if self.page_width() >= 760. { 190. } else { 130. })).child(self.fields.search.clone()))
+            .child(icon_button(t, "sort", "sort", self.sort_words(), cx.listener(|this, c: &gpui::ClickEvent, w, cx| this.open_sort(c.position() + gpui::point(px(-60. * this.scale), px(20. * this.scale)), w, cx))))
             .child(icon_button(t, "view", if self.grid { "list" } else { "grid" }, if self.grid { "Show as list" } else { "Show as grid" }, cx.listener(|this, _, _, cx| this.switch_grid(cx))))
             .into_any_element()
     }
@@ -434,7 +478,7 @@ impl Drive {
             } else if self.opened.elapsed() < SKELETON {
                 div().flex_1().into_any_element()
             } else {
-                div().p(px(12.)).flex().flex_col().gap(px(20.)).children((0..8).map(|_| div().h(px(10.)).w(px(260.)).rounded(px(4.)).bg(t.press()))).into_any_element()
+                div().p(em(12.)).flex().flex_col().gap(em(20.)).children((0..8).map(|_| div().h(em(10.)).w(em(260.)).rounded(em(4.)).bg(t.press()))).into_any_element()
             }
         } else if n == 0 {
             if self.view == View::Recent {
@@ -452,7 +496,7 @@ impl Drive {
                 let n = this.list.rows.len();
                 this.want(range.start * across..range.end * across, cx);
                 range.map(|r| if grid {
-                    div().h(px(TILE.1)).px(px(8.)).pt(px(8.)).flex().gap(px(8.))
+                    div().h(em(TILE.1)).px(em(8.)).pt(em(8.)).flex().gap(em(8.))
                         .children((r * across..((r + 1) * across).min(n)).map(|i| this.tile(t, i, focused, window, cx)))
                         .into_any_element()
                 } else {
@@ -464,7 +508,7 @@ impl Drive {
             .into_any_element()
         };
         let (sized, dated) = self.columns_shown();
-        let head = |s: &str| div().text_color(t.text_2).text_size(px(12.)).child(s.to_string());
+        let head = |s: &str| div().text_color(t.text_2).text_size(em(12.)).child(s.to_string());
         div()
             .id("files")
             .role(Role::ListBox)
@@ -474,12 +518,12 @@ impl Drive {
             .when(self.can_add(), |d| d.drag_over::<ExternalPaths>(move |s, _, _, _| s.bg(t.selected())))
             .on_drop(cx.listener(|this, dropped: &ExternalPaths, _, cx| this.dropped(dropped.0.to_vec(), cx)))
             .flex_1()
-            .min_w(px(0.))
+            .min_w(em(0.))
             .h_full()
             .flex()
             .flex_col()
             .when(self.view == View::Recent && !self.search_failed.is_empty(), |d| {
-                d.child(bar(t).child(div().flex_1().min_w(px(0.)).truncate().text_color(t.failure).child(self.search_failed.clone()))
+                d.child(bar(t).child(div().flex_1().min_w(em(0.)).truncate().text_color(t.failure).child(self.search_failed.clone()))
                     .child(button(t, "recent-again", "Try again", Kind::Plain, true, cx.listener(|this, _, _, cx| this.load_page(cx)))))
             })
             .when(self.view == View::Files && (self.list.found.is_some() || !self.search_failed.is_empty()), |d| {
@@ -488,7 +532,7 @@ impl Drive {
                 let words = if failed { format!("The search failed: {}", self.search_failed) } else {
                     format!("{} on this device. Clear the search to add files.", matches(n, self.list.found.as_ref().and_then(|f| f["total"].as_u64())))
                 };
-                d.child(bar(t).child(map::spot(div().id("matches"), "matches", words.clone()).role(Role::Status).aria_label(words.clone()).flex_1().min_w(px(0.)).truncate().text_color(if failed { t.failure } else { t.text_2 }).child(words))
+                d.child(bar(t).child(map::spot(div().id("matches"), "matches", words.clone()).role(Role::Status).aria_label(words.clone()).flex_1().min_w(em(0.)).truncate().text_color(if failed { t.failure } else { t.text_2 }).child(words))
                     .when(self.may_narrow(), |d| d.child(ui::check(t, "only-here", "Only in this folder", self.only_here, cx.listener(|this, _, _, cx| {
                         this.only_here = !this.only_here;
                         this.run_search(cx);
@@ -499,12 +543,12 @@ impl Drive {
                     .child(button(t, "clear", "Clear search", Kind::Plain, true, cx.listener(|this, _, w, cx| this.cancel(&Cancel, w, cx)))))
             })
             .when(n > 0 && !self.grid, |d| d.child(
-                columns().h(px(28.)).border_b_1().border_color(t.border)
+                columns().h(em(28.)).border_b_1().border_color(t.border)
                     .child(div().flex_1().flex().child(self.sorter(t, "by-name", "Name", By::Name, cx)))
-                    .child(div().w(px(84.)).child(head("Evidence")))
-                    .when(sized, |d| d.child(div().w(px(84.)).flex().justify_end().child(self.sorter(t, "by-size", "Size", By::Size, cx))))
-                    .when(dated, |d| d.child(div().w(px(150.)).flex().justify_end().child(self.sorter(t, "by-time", "Modified", By::Time, cx))))))
-            .child(div().flex_1().min_h(px(0.)).flex().flex_col().when(self.searching, |d| d.opacity(0.6)).child(body))
+                    .child(div().w(em(84.)).child(head("Evidence")))
+                    .when(sized, |d| d.child(div().w(em(84.)).flex().justify_end().child(self.sorter(t, "by-size", "Size", By::Size, cx))))
+                    .when(dated, |d| d.child(div().w(em(150.)).flex().justify_end().child(self.sorter(t, "by-time", "Modified", By::Time, cx))))))
+            .child(div().flex_1().min_h(em(0.)).flex().flex_col().when(self.searching, |d| d.opacity(0.6)).child(body))
             .into_any_element()
     }
 
@@ -545,33 +589,35 @@ impl Drive {
         let picture = self.picture_of(e, "thumbnail");
         let spoken = self.spoken(e, &flags);
         self.item(t, i, focused, spoken, cx)
-            .flex().items_center().gap(px(12.)).px(px(16.)).flex_none()
-            .h(px(32.))
+            .flex().items_center().gap(em(12.)).px(em(16.)).flex_none()
+            .h(em(32.))
             .w_full()
             .child(
-                div().flex_1().min_w(px(0.)).flex().items_center().gap(px(8.))
+                div().flex_1().min_w(em(0.)).flex().items_center().gap(em(8.))
                     // Names start on one line, whether a picture or an icon is before them.
-                    .child(div().size(px(22.)).flex_none().flex().items_center().justify_center().child(match picture {
-                        Some(p) => img(p).size(px(22.)).object_fit(gpui::ObjectFit::Cover).rounded(px(3.)).overflow_hidden().flex_none().into_any_element(),
+                    .child(div().size(em(22.)).flex_none().flex().items_center().justify_center().child(match picture {
+                        Some(p) => img(p).size(em(22.)).object_fit(gpui::ObjectFit::Cover).rounded(em(3.)).overflow_hidden().flex_none().into_any_element(),
                         None => icon(if folder { "folder" } else { "file" }, t.text).into_any_element(),
                     }))
                     .child(div().truncate().child(name))
-                    .when(e["saving"] == true, |d| d.child(div().text_color(t.text_2).text_size(px(12.)).child("Saving")))
+                    .when(e["saving"] == true, |d| d.child(div().text_color(t.text_2).text_size(em(12.)).child("Saving")))
                     .when(self.list.found.is_some(), |d| {
                         let p = text(e, "path");
                         let folder = p.strip_suffix(text(e, "name")).unwrap_or(p);
+                        let folder = if folder.len() > 1 { folder.trim_end_matches('/') } else { folder };
                         // A recent file also says when it came and from where.
                         let words = match e["at"].as_i64() {
                             Some(at) => format!("{folder}, {}{}", ui::ago(at), e["device"].as_str().map(|d| format!(" from {d}")).unwrap_or_default()),
                             None => folder.to_string(),
                         };
-                        d.child(div().min_w(px(0.)).flex_shrink(3.).truncate().text_color(t.text_2).text_size(px(12.)).child(words))
+                        // The name keeps its room; the place gives way first.
+                        d.child(div().min_w(em(0.)).flex_shrink(1000.).truncate().text_color(t.text_2).text_size(em(12.)).child(words))
                     })
-                    .when(e["similar"] == true, |d| d.child(div().px(px(5.)).rounded(px(4.)).border_1().border_color(t.pending).text_color(t.pending).text_size(px(11.)).child("similar names"))),
+                    .when(e["similar"] == true, |d| d.child(div().px(em(5.)).rounded(em(4.)).border_1().border_color(t.pending).text_color(t.pending).text_size(em(11.)).child("similar names"))),
             )
-            .child(div().w(px(84.)).flex_none().child(ui::strip(t, &flags, false)))
-            .when(sized, |d| d.child(div().w(px(84.)).flex_none().flex().justify_end().text_color(t.text_2).child(bytes)))
-            .when(dated, |d| d.child(div().w(px(150.)).flex_none().flex().justify_end().text_color(t.text_2).child(at)))
+            .child(div().w(em(84.)).flex_none().child(ui::strip(t, &flags, false)))
+            .when(sized, |d| d.child(div().w(em(84.)).flex_none().flex().justify_end().text_color(t.text_2).child(bytes)))
+            .when(dated, |d| d.child(div().w(em(150.)).flex_none().flex().justify_end().text_color(t.text_2).child(at)))
             .into_any_element()
     }
 
@@ -580,10 +626,10 @@ impl Drive {
         let e = &self.list.rows[i];
         let color = if text(&e["job"], "state") == "failed" { t.failure } else { t.text_2 };
         self.item(t, i, focused, self.spoken(e, &[]), cx)
-            .flex().items_center().gap(px(8.)).px(px(16.)).flex_none().h(px(32.)).w_full()
-            .child(div().size(px(22.)).flex_none().flex().items_center().justify_center().child(icon("upload", t.text_2)))
-            .child(div().min_w(px(0.)).truncate().text_color(t.text_2).child(text(e, "name").to_string()))
-            .child(div().flex_none().text_size(px(12.)).text_color(color).child(coming_words(&e["job"])))
+            .flex().items_center().gap(em(8.)).px(em(16.)).flex_none().h(em(32.)).w_full()
+            .child(div().size(em(22.)).flex_none().flex().items_center().justify_center().child(icon("upload", t.text_2)))
+            .child(div().min_w(em(0.)).truncate().text_color(t.text_2).child(text(e, "name").to_string()))
+            .child(div().flex_none().text_size(em(12.)).text_color(color).child(coming_words(&e["job"])))
             .into_any_element()
     }
 
@@ -613,7 +659,7 @@ impl Drive {
         let one = (picked.len() == 1).then(|| picked[0].clone());
         let title = one.as_ref().map_or("Preview".to_string(), |e| text(e, "name").into());
         let marks = one.as_ref().filter(|e| !is_folder(e)).map(|e| self.evidence(e));
-        let mut body = div().id("side").overflow_y_scroll().flex_1().p(px(12.)).flex().flex_col().gap(px(14.));
+        let mut body = div().id("side").overflow_y_scroll().flex_1().p(em(12.)).flex().flex_col().gap(em(14.));
         match one.filter(|e| !is_folder(e)) {
             None => body = body.child(div().text_color(t.text_2).child(if picked.len() > 1 { format!("{} items selected.", picked.len()) } else { "Select a file to see it here.".into() })),
             Some(e) => {
@@ -626,15 +672,20 @@ impl Drive {
                 let flags = self.evidence(&e);
                 let f = self.list.facts.get(&key(&e)).cloned().unwrap_or(Value::Null);
                 let path = self.list.path_of(&e);
-                let whole = path.clone();
+                let (whole, of) = (path.clone(), path.clone());
+                let makes = !e["media"].is_null() && !self.unpictured.contains_key(&pictures::name(&key(&e), role)) && self.can_write();
                 let (entry, opened, read) = (e.clone(), e.clone(), e.clone());
                 let reading = self.runs(&format!("verify-{}", text(&e, "id")));
                 let write = self.can_write() && e["saving"] != true;
                 let act = |id: &'static str, label: &'static str, act: Act, cx: &mut Context<Self>| button(t, id, label, Kind::Quiet, true, cx.listener(move |this, _, w, cx| this.act(act.clone(), w, cx)));
                 body = body
-                    .child(div().h(px(200.)).flex_none().rounded(px(6.)).bg(t.sunken).flex().items_center().justify_center().overflow_hidden().child(match picture {
+                    .child(div().h(em(200.)).flex_none().rounded(em(6.)).bg(t.sunken).flex().items_center().justify_center().overflow_hidden().child(match picture {
                         Some(p) => img(p).size_full().object_fit(gpui::ObjectFit::Contain).into_any_element(),
-                        None => div().p(px(16.)).text_color(t.text_2).child(if e["media"].is_null() { "This kind of file has no preview." } else { "Preview pending. The file itself is complete." }).into_any_element(),
+                        None => div().w_full().p(em(16.)).flex().flex_col().items_center().gap(em(10.)).text_color(t.text_2)
+                            // The full width makes a long reason wrap.
+                            .child(map::spot(div().id("no-picture"), "no-picture", "").w_full().text_center().child(self.no_picture(&e, role)))
+                            .when(makes, |d| d.child(ui::unless(button(t, "make-previews", if self.runs("make-previews") { "Asking…" } else { "Make it now" }, Kind::Plain, self.online && !self.runs("make-previews"), cx.listener(move |this, _, _, cx| this.make_previews(of.clone(), cx))), self.online, AWAY)))
+                            .into_any_element(),
                     }))
                     .child(row()
                         .child(ui::unless(button(t, "side-open", "Open a read-only copy", if video { Kind::Plain } else { Kind::Primary }, self.online, cx.listener(move |this, _, _, cx| this.open_copy(&opened, cx))), self.online, AWAY))
@@ -651,22 +702,22 @@ impl Drive {
                         ("Modified", f["mtimeMs"].as_i64().map(|m| ui::when(m / 1000)).unwrap_or_default()),
                         ("Revision", e["revision"].to_string()),
                     ]))
-                    .when(write, |d| d.child(row().gap(px(2.)).ml(px(-8.))
+                    .when(write, |d| d.child(row().gap(em(2.)).ml(em(-8.))
                         .child(act("side-rename", "Rename", Act::Rename, cx))
                         .child(act("side-move", "Move", Act::Move, cx))
                         .child(act("side-trash", "Move to trash", Act::Trash, cx))))
                     .child(row().child(div().flex_1().child(heading("Evidence", 13.)))
                         .child(ui::unless(button(t, "verify", if reading { "Reading it back…" } else { "Verify now" }, Kind::Plain, self.online && !reading, cx.listener(move |this, _, _, cx| this.verify(&read, cx))), self.online, AWAY)))
                     .children(flags.iter().enumerate().map(|(i, f)| {
-                        div().flex().gap(px(8.))
-                            .child(div().pt(px(3.)).child(ui::glyph(t, i, f.mark, true, 13.)))
-                            .child(div().flex_1().min_w(px(0.)).flex().flex_col()
+                        div().flex().gap(em(8.))
+                            .child(div().pt(em(3.)).child(ui::glyph(t, i, f.mark, true, 13.)))
+                            .child(div().flex_1().min_w(em(0.)).flex().flex_col()
                                 .child(div().font_weight(FontWeight::SEMIBOLD).child(if f.mark == Mark::Filled { f.name.to_string() } else { format!("{}: {}", f.name, f.mark.word()) }))
                                 .child(div().text_color(t.text_2).child(f.text.clone())))
                     }));
             }
         }
-        div().id("panel").role(Role::Complementary).aria_label("Preview").w(px(340_f32.min(self.page_width())))
+        div().id("panel").role(Role::Complementary).aria_label("Preview").w(em(340_f32.min(self.page_width())))
             // Over the list where there is no room beside it.
             .when(self.over(), |d| d.absolute().top_0().right_0().occlude().shadow_lg()).flex_none().h_full().flex().flex_col().bg(t.surface).border_l_1().border_color(t.border)
             .child(bar(t).child(div().flex_1().truncate().font_weight(FontWeight::SEMIBOLD).child(title))
@@ -734,18 +785,18 @@ impl Drive {
         let style = window.text_style();
         let name = shorten(text(e, "name"), TILE.0 - 24., |s| {
             let run = gpui::TextRun { len: s.len(), font: style.font(), color: t.text, background_color: None, underline: None, strikethrough: None };
-            f32::from(window.text_system().shape_line(s.to_string().into(), px(13.), &[run], None).width())
+            f32::from(window.text_system().shape_line(s.to_string().into(), px(ui::BASE * self.scale), &[run], None).width()) / self.scale
         });
         let spoken = self.spoken(e, &flags);
         self.item(t, i, focused, spoken, cx)
-            .w(px(TILE.0 - 8.)).h(px(TILE.1 - 8.)).p(px(7.)).rounded(px(6.)).flex().flex_col().gap(px(6.))
-            .child(div().h(px(124.)).flex_none().rounded(px(4.)).bg(t.sunken).flex().items_center().justify_center().overflow_hidden().child(match picture {
+            .w(em(TILE.0 - 8.)).h(em(TILE.1 - 8.)).p(em(7.)).rounded(em(6.)).flex().flex_col().gap(em(6.))
+            .child(div().h(em(124.)).flex_none().rounded(em(4.)).bg(t.sunken).flex().items_center().justify_center().overflow_hidden().child(match picture {
                 Some(p) => img(p).size_full().object_fit(gpui::ObjectFit::Contain).into_any_element(),
-                None => gpui::svg().path(if folder { "folder" } else if coming { "upload" } else { "file" }).size(px(34.)).text_color(t.text_2).into_any_element(),
+                None => gpui::svg().path(if folder { "folder" } else if coming { "upload" } else { "file" }).size(em(34.)).text_color(t.text_2).into_any_element(),
             }))
             .child(div().w_full().whitespace_nowrap().overflow_hidden().child(name))
-            .when(coming, |d| d.child(div().h(px(12.)).text_size(px(12.)).line_height(px(12.)).text_color(t.text_2).truncate().child(coming_words(&e["job"]))))
-            .when(!coming, |d| d.child(div().h(px(12.)).when(!folder, |d| d.child(ui::strip(t, &flags, false)))))
+            .when(coming, |d| d.child(div().h(em(12.)).text_size(em(12.)).line_height(em(12.)).text_color(t.text_2).truncate().child(coming_words(&e["job"]))))
+            .when(!coming, |d| d.child(div().h(em(12.)).when(!folder, |d| d.child(ui::strip(t, &flags, false)))))
             .into_any_element()
     }
 
@@ -763,8 +814,11 @@ impl Drive {
 
     /// A heading that sorts by its column.
     pub(super) fn sorter(&self, t: Theme, id: &'static str, label: &'static str, by: By, cx: &mut Context<Self>) -> El {
-        let arrow = match self.list.order() { Some((now, down)) if now == by => if down { " ↓" } else { " ↑" }, _ => "" };
-        map::spot(div().id(id), id, format!("Sort by {label}")).role(Role::Button).aria_label(format!("Sort by {label}")).cursor_pointer().text_color(t.text_2).text_size(px(12.))
+        let mine = self.list.order().filter(|o| o.0 == by).map(|o| o.1);
+        let arrow = match mine { Some(true) => " ↓", Some(false) => " ↑", None => "" };
+        let spoken = match mine { Some(true) => format!("Sort by {label}, now downwards"), Some(false) => format!("Sort by {label}, now upwards"), None => format!("Sort by {label}") };
+        map::spot(div().id(id), id, spoken.clone()).role(Role::Button).aria_label(spoken).tab_index(0).cursor_pointer()
+            .rounded(em(4.)).border_1().border_color(gpui::transparent_black()).focus_visible(move |s| s.border_color(t.accent)).text_color(t.text_2).text_size(em(12.))
             .hover(move |s| s.text_color(t.text))
             .on_click(cx.listener(move |this, _, _, cx| this.sort_by(by, cx)))
             .child(format!("{label}{arrow}"))

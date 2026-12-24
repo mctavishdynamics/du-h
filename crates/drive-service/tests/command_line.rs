@@ -125,6 +125,65 @@ fn a_nested_folder_comes_back_the_same() {
     assert_eq!(jobs(&desk), before);
 }
 
+/// What the window does: the free names go at once, and the taken ones come
+/// back with both sides, each for itself.
+#[test]
+fn a_taken_name_holds_up_only_its_own_file() {
+    let Some(w) = World::configured("", "quota_bytes = 8000000\n") else {
+        skip("DRIVE_TEST_DATABASE_URL is not set");
+        return;
+    };
+    let desk = Desk::new(&w);
+    let top = album(&desk);
+    let done = |r: &Value| {
+        for j in r["jobs"].as_array().unwrap() {
+            desk.wait(j.as_i64().unwrap(), "complete");
+        }
+    };
+    done(&desk.ok(&["upload", &top, "/"]));
+    fs::write(Path::new(&top).join("a.bin"), b"changed since").unwrap();
+    fs::write(Path::new(&top).join("2024/may/new.bin"), b"new").unwrap();
+    let ask = |sources: &[&str], collision: &str, folder: Option<&Value>| {
+        let mut r =
+            json!({"op": "upload-tree", "sources": sources, "collision": collision, "each": true});
+        match folder {
+            Some(id) => r["destId"] = id.clone(),
+            None => r["dest"] = "/".into(),
+        }
+        desk.call(r)
+    };
+    let r = ask(&[&top], "ask", None).unwrap();
+    assert_eq!(r["jobs"].as_array().unwrap().len(), 1, "{r}");
+    assert_eq!(r["unchanged"], 2, "{r}");
+    let asked = r["asked"].as_array().unwrap();
+    assert_eq!(asked.len(), 1, "{r}");
+    let (one, there) = (&asked[0], &asked[0]["existing"]);
+    assert_eq!((&one["same"], &one["size"]), (&json!(true), &json!(13)));
+    assert_eq!(
+        (&there["name"], &there["size"]),
+        (&json!("a.bin"), &json!(10))
+    );
+    assert!(
+        there["mtimeMs"].is_i64() || there["mtimeMs"].is_u64(),
+        "{r}"
+    );
+    done(&r);
+    assert_eq!(names(&desk, "/album/2024/may"), ["c.bin", "new.bin"]);
+
+    // The answer to the question, in the folder that it named.
+    let path = one["path"].as_str().unwrap();
+    done(&ask(&[path], "keepBoth", Some(&one["folder"])).unwrap());
+    assert_eq!(names(&desk, "/album").len(), 3);
+
+    // What cannot fit is refused before anything is sent.
+    let large = desk.file("large.bin", &sample(9_000_000, "large"));
+    let before = jobs(&desk);
+    let why = ask(&[&large], "ask", None).unwrap_err();
+    assert!(why.contains("nothing was uploaded"), "{why}");
+    assert!(why.contains("large.bin") && why.contains("free"), "{why}");
+    assert_eq!(jobs(&desk), before);
+}
+
 #[test]
 fn a_folder_goes_on_after_a_stop_in_the_middle() {
     let Some(w) = world() else { return };

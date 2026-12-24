@@ -23,6 +23,7 @@ Opened from the sidebar on an owner device; other devices see their own grant on
 
 - Approve or reject a pairing; lock this device, sign out, remove a device or worker with the effects of [Revocation](../keys/Revocation.md#revocation) stated first.
 - Make a device an owner: an own choice at the approval of a device that asked for it, with what an owner can do. A device that is enrolled already asks for it here, shows its code and waits; the owner device names it by its label.
+- An owner device sends the keys again, for a device that missed some of them and cannot open some files.
 
 ## States
 

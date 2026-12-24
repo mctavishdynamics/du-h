@@ -17,9 +17,9 @@ struct Carried(SharedString);
 impl Render for Carried {
     fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let t = Theme::of(window.appearance());
-        div().pl(px(12.)).pt(px(8.)).child(
-            div().max_w(px(260.)).px(px(10.)).py(px(5.)).rounded(px(6.)).border_1().border_color(t.accent).bg(t.surface).shadow_md()
-                .font_family("Inter").text_size(px(13.)).text_color(t.text).truncate().child(self.0.clone()),
+        div().pl(em(12.)).pt(em(8.)).child(
+            div().max_w(em(260.)).px(em(10.)).py(em(5.)).rounded(em(6.)).border_1().border_color(t.accent).bg(t.surface).shadow_md()
+                .font_family("Inter").text_size(em(13.)).text_color(t.text).truncate().child(self.0.clone()),
         )
     }
 }
