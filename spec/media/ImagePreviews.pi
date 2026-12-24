@@ -17,6 +17,10 @@ export anchor ImagePreviews:
             and read the photos of phones in HEIC and AVIF, also those stored in
             tiles. Browsers use their image decoders where supported and
             otherwise ask another device.
+        - The preview of a camera RAW file, such as CR2, CR3, NEF, ARW, DNG, RAF,
+            ORF or RW2, is the largest JPEG that the camera put inside, turned
+            as the camera noted. The data of the sensor is never decoded. A file
+            without such a picture says that it has no preview.
         - A desktop looks once for the previews that the first version made
             wrong and makes them again. A job of an earlier version of a recipe
             that still waits is done with the present one.
