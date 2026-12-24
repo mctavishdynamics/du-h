@@ -2,6 +2,7 @@ from ../desktop/KeptVaults import KeptVaults
 from ../deployment/DeploymentProfiles import DeploymentProfiles
 from ../keys/LockAndUnlock import LockAndUnlock
 from ../keys/RecoveryKeyRotation import RecoveryKeyRotation
+from ../publication/FreshnessWitness import FreshnessWitness
 from ./Surface import Surface
 
 export anchor SettingsView extends Surface:
@@ -41,8 +42,6 @@ export anchor SettingsView extends Surface:
             The standing of recovery opens the view for an owner device.
             Recovery, unlock and transfers come first, because an owner uses
             them.
-        - A line about freshness appears only in a vault with a pinned witness.
-            Without one there is nothing that the owner could do about it.
         - Worker count sits below the bandwidth limit as a secondary field.
         - A problem in any section, such as a failed access check, also shows as
             a banner at the top of the view with its cause and the action that
