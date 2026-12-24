@@ -4,8 +4,8 @@ For a server where another proxy already has ports 80 and 443. It runs the drive
 PostgreSQL, its encrypted backups, and Pocket ID for sign-in with passkeys. The proxy
 reaches the first and the last over a Docker network named `edge`.
 
-The folder on the server holds `compose.yaml` and `restore.sh`, which updates replace,
-and these, which stay yours:
+The folder on the server holds `compose.yaml`, `restore.sh` and `upgrade-database.sh`, which
+updates replace, and these, which stay yours:
 
 - `.env`: `DRIVE_VERSION`, `ID_HOST` (the host name of Pocket ID), `EDGE_SUBNET` (the
   addresses of `edge`, from `docker network inspect edge`; with a wrong one, Pocket ID takes the
@@ -53,7 +53,9 @@ On the computer with this repository, with everything committed:
 cargo xtask deploy <server>:<folder>
 ```
 
-It builds the images from the commit, sends them, starts them and waits until they are
+It builds the images from the commit, tries them on this computer with a vault and an update from
+the version before (`cargo xtask test-deploy` does only that; `--skip-test` leaves it out in an
+emergency), sends them, starts them and waits until they are
 healthy. If they do not become healthy, the server goes back to the version before, and the
 command says which one runs. At the end the service itself names the commit that it was built
 from. One update runs at a time. When your connection ends, the update goes
@@ -66,6 +68,13 @@ if you want to return.
 PostgreSQL and Pocket ID run in the versions that `compose.yaml` names by their content, and the
 proxy of your server is yours to update. `cargo xtask update-images` looks for newer ones, at least
 once a month: try them as it says, commit, and deploy. The deploy command reminds you.
+
+PostgreSQL takes its next major version only when you say so, about once in some years. An update
+that brings one stops before it changes anything, until you add `--upgrade-database`. Then the
+drive is away while the database is copied into a new volume and every table is compared. The disk
+needs room for a second database. The old volume stays, and an update that fails returns to it.
+Backups start at a new second place, as [the other guide](../README.md#the-next-version-of-postgresql)
+says.
 
 ## Backups and restore
 

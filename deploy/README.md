@@ -149,6 +149,27 @@ at `BACKUP_REMOTE` is still whole: the backup refuses to write over the backups 
 database, and `restore.sh` restores the lost one.
 `deploy/backup/test.sh` tries all of this on a throwaway database.
 
+## The next version of PostgreSQL
+
+A new major version cannot open the data of the one before, and backups belong to their version.
+With the new `compose.yaml` in place, and room on the disk for a second database, run:
+
+```sh
+deploy/upgrade-database.sh
+docker compose -f deploy/compose.yaml up -d
+```
+
+It stops the drive, copies the database by a dump into a new volume, compares the rows of every
+table, and names the new volume in `.env` as `DATABASE_VOLUME`. If something fails, nothing is
+changed. The old volume stays: `deploy/upgrade-database.sh back`, with the old `compose.yaml`,
+returns to it, without what was written since. Delete it when all is well; the command is printed.
+
+`BACKUP_REMOTE` in `.env` gets the version at its end, such as `drive-pg18`, because the backups
+of the new database must not mix with the old ones. Keep the new `.env` where you keep the old
+one: a lost server is restored from the place that it names. Delete the old place when the first
+restore test in the new one has passed.
+`deploy/backup/upgrade-test.sh` tries this on a throwaway database.
+
 ## Alerts
 
 The service tells you when a storage target or the database fails, an object is damaged or the
