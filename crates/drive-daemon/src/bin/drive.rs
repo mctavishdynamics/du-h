@@ -74,8 +74,13 @@ enum Command {
         #[arg(long)]
         keyring: bool,
     },
-    /// Test a saved recovery kit: it must restore a probe from storage by
-    /// itself. Until then recovery is not ready.
+    /// Reads a storage root with a kit alone, for the test of a kit. The
+    /// daemon starts it.
+    #[command(hide = true)]
+    ReadRoot,
+    /// Test a saved recovery kit: it must restore a probe. With a read path
+    /// to a storage root (see `drive access`) the root is read without the
+    /// service; only then is recovery ready.
     TestKit {
         kit: PathBuf,
         /// The file that holds the passphrase of a protected kit.
@@ -852,6 +857,10 @@ fn switched(paths: &Paths, to: Value) -> Result<Value, String> {
 }
 
 fn run(cli: Cli) -> Result<ExitCode, String> {
+    // It has no folders of a device, on purpose.
+    if let Command::ReadRoot = cli.command {
+        return drive_daemon::access::read_root().map(|()| ExitCode::SUCCESS);
+    }
     let paths = Paths::from_env()?;
     let tell = |req: Value| {
         let op = req["op"].as_str().unwrap_or("").to_string();
@@ -915,6 +924,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 _ => Err("several vaults start like that; give more of it".into()),
             }
         }
+        Command::ReadRoot => unreachable!("answered before"),
         Command::TestKit {
             kit,
             kit_passphrase_file,

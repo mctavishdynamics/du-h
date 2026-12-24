@@ -13,8 +13,10 @@ export anchor DevicePairing:
             scope and capabilities it asks for. The service returns a request
             identifier.
         - Both devices compute the pairing fingerprint from the device public
-            keys, the request identifier and the vault trust anchor, and show it
-            as 20 base32 characters in groups of five.
+            keys, the request identifier and the vault trust anchor with scrypt
+            at N 32768, r 8 and p 1, and show it as 20 base32 characters in
+            groups of five. The request names the version of this computation,
+            which is 2.
         - On an owner device the owner types the fingerprint that the new device
             shows. Approval is possible only when it matches the fingerprint the
             owner device computed. The owner then gives the device a
@@ -32,6 +34,7 @@ export anchor DevicePairing:
     limits:
         requestLifetimeMinutes: 10
         fingerprintCharacters: 20
+        fingerprintVersion: 2
     rules:
         - The new device has an action that copies the fingerprint it shows. The
             owner may paste that copy instead of typing it, and case, spaces and
@@ -47,6 +50,22 @@ export anchor DevicePairing:
             the owner key of the verified history.
         - The envelope holds the scope access keys of every epoch, because the
             new device reads the whole retained history.
+        - A hostile service can choose keys on both sides, so what it needs is
+            two inputs with the same fingerprint and not one that matches a
+            given one. That takes about 2^50 tries, and scrypt makes each try
+            fill 32 MiB of memory. Version 1 was a fast hash, with which the
+            same number of tries was within reach of a large attacker.
+        - An owner device approves only a request with the present version of
+            the fingerprint. It marks another one in the list and says on which
+            device the app needs an update, whatever code is typed. A service
+            that names a false version gains nothing by it. An owner device from
+            before the versions computes the first fingerprint and says that the
+            codes did not match. A new device stops when the service is too old
+            to relay the version, and says that the service needs the update
+            first.
+        - An owner device also counts the lifetime by its own clock, from the
+            moment it first saw the request. So a service cannot stretch the
+            time in which it searches.
         - A pairing request expires after its lifetime and is consumed by one
             approval or one rejection. A second approval of the same request
             fails.

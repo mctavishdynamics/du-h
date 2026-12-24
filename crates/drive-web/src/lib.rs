@@ -11,6 +11,8 @@
 //! dedicated worker. Large bytes travel beside the JSON as an attachment.
 
 mod connected;
+#[cfg(any(feature = "fixtures", not(target_arch = "wasm32")))]
+mod fixtures;
 
 use std::cell::RefCell;
 use std::sync::Arc;
@@ -27,9 +29,9 @@ use drive_archive::source::Source;
 use drive_archive::{ArchiveError, ErrorKind, Id};
 use drive_client::recovery;
 use drive_client::state::{DeviceState, RecoveryStatus};
-use drive_client::{create_vault, plan_listing, Clock, ListedEntry, MemoryStore, Session, Store};
+use drive_client::{create_vault, Clock, MemoryStore, Session};
 use drive_remote::http::Http;
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
 use zeroize::Zeroizing;
 
 use connected::Connection;
@@ -41,8 +43,6 @@ type Result<T> = std::result::Result<T, ArchiveError>;
 const DEFAULT_WORK_FACTOR: u8 = crypto::PASSPHRASE_WORK_FACTOR;
 
 struct Web {
-    /// The store of a vault without a service.
-    store: Option<MemoryStore>,
     session: Option<Session>,
     kit: Option<Kit>,
     /// The service behind the vault.
@@ -55,6 +55,8 @@ struct Module {
     web: Option<Web>,
     connection: Option<Connection>,
     pairing: Option<connected::Pairing>,
+    /// The chunks of a kept vault, until it opens.
+    kept: Vec<u8>,
 }
 
 thread_local! {
@@ -99,7 +101,6 @@ fn route(
     let attach = |state: DeviceState, kit: Option<Kit>, c: &Connection| -> Result<Web> {
         let session = connected::open_session(c, state, clock)?;
         Ok(Web {
-            store: None,
             service: Some(connected::Service::new(c.clone(), &session.state)?),
             session: Some(session),
             kit,
@@ -137,16 +138,30 @@ fn route(
                 m.web = Some(web);
                 return Ok(json!({ "vaultId": vault, "pending": pending }));
             }
+            // One chunk of what `keepVault` gave, in its order, before
+            // `openVault` takes them all.
+            "keptVault" => {
+                m.kept.extend_from_slice(input);
+                return Ok(json!({}));
+            }
             // A device of this browser, from its sealed state. The
             // attachment is the last head that it verified.
             "openVault" => {
+                let kept = std::mem::take(&mut m.kept);
                 let pass = secret(req, "passphrase")
                     .ok_or_else(|| ArchiveError::invalid("the request needs a passphrase"))?;
                 let mut state = DeviceState::unseal(&bytes(req, "state")?, pass)?;
                 if !input.is_empty() {
                     connected::apply_head_mark(&mut state, input)?;
                 }
-                let mut web = attach(state, None, c)?;
+                let (session, cache) = connected::open_kept(c, state, clock, &kept)?;
+                let mut service = connected::Service::new(c.clone(), &session.state)?;
+                service.cache = cache;
+                let mut web = Web {
+                    service: Some(service),
+                    session: Some(session),
+                    kit: None,
+                };
                 // The kit that was not tested yet. A damaged one counts as
                 // none, and never keeps the owner out of the vault.
                 if let (Some(_), Some(s)) = (opt_text(req, "kit"), web.session.as_ref()) {
@@ -214,8 +229,10 @@ fn route(
                 Some(connected::PairingAnswer::Paired(state)) => {
                     let web = attach(*state, None, c)?;
                     let vault = web.session.as_ref().map(|s| s.state.vault_id.clone());
+                    let head = web.session.as_ref().map(|s| s.head().0);
                     m.web = Some(web);
-                    return Ok(json!({ "state": "paired", "vaultId": vault }));
+                    return Ok(json!({ "state": "paired", "vaultId": vault, "head": head,
+                                      "firstSight": drive_client::pairing::FIRST_SIGHT }));
                 }
                 None => {}
             },
@@ -310,15 +327,6 @@ fn session(web: &mut Option<Web>) -> Result<&mut Session> {
         .ok_or_else(|| ArchiveError::invalid("no vault is open; create or open one first"))
 }
 
-fn tune(s: &mut Session, req: &Value) {
-    if let Some(n) = req["segmentBytes"].as_u64() {
-        s.segment_bytes = (n as usize).clamp(1, drive_archive::crypto::MAX_SEGMENT_PLAINTEXT);
-    }
-    if let Some(n) = req["windowBytes"].as_u64() {
-        s.window_bytes = n.max(1);
-    }
-}
-
 /// Opens the kit that `sealKit` closed for this device.
 fn kept_kit(s: &Session, sealed: &[u8]) -> Result<Kit> {
     let text = crypto::open(sealed, &[&s.keys.device_unwrap], 1 << 16)?;
@@ -343,40 +351,6 @@ fn parse_kit(kit_text: &str, passphrase: Option<SecretString>) -> Result<Kit> {
 fn dispatch(web: &mut Option<Web>, req: &Value, clock: Clock) -> Result<Value> {
     let op = text(req, "op")?;
     match op {
-        "create" => {
-            let store = MemoryStore::new(opt_text(req, "location").unwrap_or("browser"));
-            let created = create_vault(&store, opt_text(req, "label").unwrap_or("browser"), clock)?;
-            let shared: Arc<dyn Store> = Arc::new(store.clone());
-            let mut s = Session::open(shared, created.state, clock)?;
-            tune(&mut s, req);
-            let vault = s.state.vault_id.clone();
-            *web = Some(Web {
-                store: Some(store),
-                session: Some(s),
-                kit: Some(created.kit),
-                service: None,
-            });
-            Ok(json!({ "vaultId": vault }))
-        }
-        "open" => {
-            // Reopens a device from its sealed state and a copy of the store.
-            let store = MemoryStore::new(opt_text(req, "location").unwrap_or("browser"));
-            store.load(objects_in(req)?)?;
-            let pass = secret(req, "passphrase")
-                .ok_or_else(|| ArchiveError::invalid("the request needs a passphrase"))?;
-            let state = DeviceState::unseal(&bytes(req, "state")?, pass)?;
-            let shared: Arc<dyn Store> = Arc::new(store.clone());
-            let mut s = Session::open(shared, state, clock)?;
-            tune(&mut s, req);
-            let vault = s.state.vault_id.clone();
-            *web = Some(Web {
-                store: Some(store),
-                session: Some(s),
-                kit: None,
-                service: None,
-            });
-            Ok(json!({ "vaultId": vault }))
-        }
         "exportKit" => {
             let w = web
                 .as_mut()
@@ -418,11 +392,15 @@ fn dispatch(web: &mut Option<Web>, req: &Value, clock: Clock) -> Result<Value> {
                 &Session::probe_path(),
                 &s.probe_bytes(),
             )?;
-            s.state.status = RecoveryStatus::RecoveryReady;
+            // A page reads the storage through the service only.
+            s.state.kit_opened(false);
             if let Some(w) = web.as_mut() {
                 w.kit = None;
             }
-            Ok(json!({ "status": "recovery-ready" }))
+            Ok(
+                json!({ "status": "recovery-ready", "recoveryRead": "service",
+                       "note": recovery::kit_text(false) }),
+            )
         }
         "refreshKit" => {
             let pass = || secret(req, "passphrase");
@@ -508,139 +486,15 @@ fn dispatch(web: &mut Option<Web>, req: &Value, clock: Clock) -> Result<Value> {
                 "recovery": drive_client::view::status_text(s.state.status),
             }))
         }
-        "upload" => upload(session(web)?, req),
-        "mkdir" => {
-            let s = session(web)?;
-            let id = s.mkdir(text(req, "path")?)?;
-            Ok(json!({ "id": id.hex(), "revision": s.head().0 }))
-        }
-        "rename" => {
-            let s = session(web)?;
-            s.rename(text(req, "path")?, text(req, "newName")?)?;
-            Ok(json!({ "revision": s.head().0 }))
-        }
-        "move" => {
-            let s = session(web)?;
-            s.move_to(text(req, "path")?, text(req, "folder")?)?;
-            Ok(json!({ "revision": s.head().0 }))
-        }
-        "trash" => {
-            let s = session(web)?;
-            s.trash(text(req, "path")?)?;
-            Ok(json!({ "revision": s.head().0 }))
-        }
-        "restoreTrash" => {
-            let s = session(web)?;
-            s.restore_from_trash(text(req, "what")?)?;
-            Ok(json!({ "revision": s.head().0 }))
-        }
-        "restoreVersion" => {
-            let s = session(web)?;
-            s.restore_version(text(req, "path")?, number(req, "revision")?)?;
-            Ok(json!({ "revision": s.head().0 }))
-        }
-        "checkpoint" => {
-            let s = session(web)?;
-            Ok(json!({ "checkpoint": B64.encode(s.checkpoint()) }))
-        }
-        "list" => {
-            let s = session(web)?;
-            Ok(listing(&s.catalog, false))
-        }
-        "objects" => {
-            let w = web
-                .as_ref()
-                .ok_or_else(|| ArchiveError::invalid("no vault is open"))?;
-            let map: Map<String, Value> = w
-                .store
-                .as_ref()
-                .ok_or_else(|| ArchiveError::invalid("the objects are behind the service"))?
-                .objects()
-                .into_iter()
-                .map(|(k, v)| (k, Value::String(B64.encode(v))))
-                .collect();
-            Ok(Value::Object(map))
-        }
         "read" => read(req),
-        // The BLAKE3 digest of bytes, for pages and tests without BLAKE3.
-        "blake3" => {
-            Ok(json!({ "digest": blake3::hash(&bytes(req, "data")?).to_hex().to_string() }))
+        #[cfg(any(feature = "fixtures", not(target_arch = "wasm32")))]
+        other => fixtures::dispatch(web, other, req, clock),
+        #[cfg(not(any(feature = "fixtures", not(target_arch = "wasm32"))))]
+        other => {
+            let _ = clock;
+            Err(ArchiveError::invalid(format!("unknown operation {other}")))
         }
-        other => Err(ArchiveError::invalid(format!("unknown op {other}"))),
     }
-}
-
-/// Uploads files that the page read: `entries` lists `{path, dir, data,
-/// mtimeNs}` with `/` between names, parents before children.
-fn upload(s: &mut Session, req: &Value) -> Result<Value> {
-    let dest = opt_text(req, "dest").unwrap_or("/");
-    let entries = req["entries"]
-        .as_array()
-        .ok_or_else(|| ArchiveError::invalid("the request needs entries"))?;
-    let mut listed = Vec::new();
-    let mut data = Vec::new();
-    for e in entries {
-        let path = text(e, "path")?;
-        let is_dir = e["dir"].as_bool().unwrap_or(false);
-        let content = if is_dir {
-            Vec::new()
-        } else {
-            bytes(e, "data")?
-        };
-        listed.push(ListedEntry {
-            path: path.split('/').map(|c| c.as_bytes().to_vec()).collect(),
-            is_dir,
-            len: content.len() as u64,
-            mtime_ns: e["mtimeNs"].as_i64().unwrap_or(0),
-        });
-        data.push(content);
-    }
-    let plan = plan_listing(&listed, |e| {
-        e.path
-            .iter()
-            .map(|c| String::from_utf8_lossy(c).into_owned())
-            .collect::<Vec<_>>()
-            .join("/")
-    })?;
-    let mut next = 0;
-    let report = s.upload_plan(dest, &plan, &mut |s, entry| {
-        // Plan entries keep the listing order.
-        while plan[next].path != entry.path {
-            next += 1;
-        }
-        s.stage_bytes(&data[next], entry.mtime_ns, entry.name())
-    })?;
-    Ok(json!({
-        "files": report.files,
-        "folders": report.folders,
-        "newVersions": report.new_versions,
-        "bytes": report.bytes,
-        "revision": report.revision,
-    }))
-}
-
-/// The catalog as the page shows it.
-fn listing(catalog: &Catalog, include_system: bool) -> Value {
-    let mut entries = Vec::new();
-    let mut nodes: Vec<_> = catalog.nodes.values().collect();
-    nodes.sort_by_key(|n| catalog.display_path(n.id));
-    for n in nodes {
-        if Some(n.id) == catalog.root || n.purged {
-            continue;
-        }
-        if !include_system && in_system(catalog, n.id) {
-            continue;
-        }
-        entries.push(json!({
-            "id": n.id.hex(),
-            "path": catalog.display_path(n.id),
-            "kind": if n.kind == NodeKind::Folder { "folder" } else { "file" },
-            "trashed": catalog.in_trash(n.id),
-            "versions": n.versions.iter().filter(|v| !v.purged).map(|v| v.revision).collect::<Vec<_>>(),
-            "current": n.current_version().map(|v| v.revision),
-        }));
-    }
-    json!({ "entries": entries })
 }
 
 fn in_system(catalog: &Catalog, mut id: Id) -> bool {

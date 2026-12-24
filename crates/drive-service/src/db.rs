@@ -521,6 +521,11 @@ CREATE TABLE abandoned_revisions (
 );
 ALTER TABLE manifests ADD COLUMN access_epoch BIGINT;
 "#,
+    // 10: the version of the pairing fingerprint that a request names. Those
+    // of before have the first one.
+    r#"
+ALTER TABLE pairings ADD COLUMN code_version INTEGER NOT NULL DEFAULT 1;
+"#,
 ];
 
 /// Runs at every start: marks what a service without step 2 left unmarked,

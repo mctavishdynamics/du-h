@@ -301,6 +301,14 @@ pub struct CreatePairing {
     pub unwrap_recipient: String,
     pub platform: String,
     pub capabilities: u64,
+    /// The version of the pairing fingerprint that the new device shows.
+    /// Clients from before it named none, which is version 1.
+    #[serde(default = "first_code_version")]
+    pub code_version: u32,
+}
+
+fn first_code_version() -> u32 {
+    1
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -312,6 +320,10 @@ pub struct PairingCreated {
     pub expires_at: u64,
     #[serde(with = "b64")]
     pub bootstrap: Vec<u8>,
+    /// The version of the request as the service relays it. A service from
+    /// before the versions names none, and would lose it.
+    #[serde(default = "first_code_version")]
+    pub code_version: u32,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -324,6 +336,8 @@ pub struct PairingInfo {
     pub unwrap_recipient: String,
     pub platform: String,
     pub capabilities: u64,
+    #[serde(default = "first_code_version")]
+    pub code_version: u32,
     /// pending, approved, rejected or expired.
     pub state: String,
     pub expires_at: u64,

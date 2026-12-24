@@ -146,6 +146,7 @@ pub fn approve(owner: &mut Session, keys: &PairingKeys, given: u64) -> Approval 
         signing_key: keys.signing.public(),
         unwrap_recipient: keys.unwrap_recipient(),
         capabilities: given,
+        code_version: drive_client::pairing::CODE_VERSION,
     };
     let code = fingerprint(
         &owner.trust_anchor().unwrap(),

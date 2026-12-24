@@ -104,6 +104,13 @@ pub trait Store: Send + Sync {
         false
     }
 
+    /// Whether the last read of the history failed, while the store answered
+    /// another request after `since`, in seconds.
+    fn keeps_history_back(&self, since: u64) -> bool {
+        let _ = since;
+        false
+    }
+
     /// Takes over records that a device kept, by key, in the order in which
     /// it got them. `archive` holds the same ones, and `head` is the last
     /// revision. The answer reads them, and what comes after them once

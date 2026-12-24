@@ -218,7 +218,7 @@ impl Daemon {
         let first = known.is_none();
         let (store, before) = match known {
             Some(s) => (s.store.clone(), Some(s)),
-            None => match self.from_cache(era)? {
+            None => match self.opened_from_cache(era)? {
                 Some(s) => (s.store.clone(), Some(s)),
                 None => {
                     let state = self.device_state().map_err(ArchiveError::invalid)?;
@@ -253,7 +253,7 @@ impl Daemon {
 
     /// The vault as the last session of this device left it, with the store
     /// that knows its records.
-    fn from_cache(&self, era: &Era) -> Result<Option<Arc<Session>>, ArchiveError> {
+    fn opened_from_cache(&self, era: &Era) -> Result<Option<Arc<Session>>, ArchiveError> {
         // Also while the service is away it is opened only once.
         if let Some(s) = &self.kept.lock().expect("kept").session {
             return Ok(Some(s.clone()));

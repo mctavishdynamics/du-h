@@ -40,7 +40,7 @@ fn relay_round_trip_restores_from_the_recovery_root() {
     assert!(!contains(&stored, b"Holiday folder"));
 
     // A second session of the device reads the same history.
-    let seed: [u8; 32] = hex::decode(&session.state.device_seed)
+    let seed: [u8; 32] = hex::decode(&*session.state.device_seed)
         .unwrap()
         .try_into()
         .unwrap();

@@ -18,7 +18,7 @@ use drive_archive::{ArchiveError, Digest, FORMAT_VERSION};
 
 use crate::epochs::secret_text;
 use crate::recovery::{open_clean, read_version, round_trip};
-use crate::state::{RecoveryChange, RecoveryStatus};
+use crate::state::RecoveryChange;
 use crate::{Result, Session};
 
 /// How much of the retained history the newest recovery key opens.
@@ -411,7 +411,7 @@ impl Session {
             &self.probe_bytes(),
         )?;
         self.state.recovery_change = None;
-        self.state.status = RecoveryStatus::RecoveryReady;
+        self.state.kit_opened(false);
         Ok(())
     }
 

@@ -413,6 +413,8 @@ fn two_devices_pair_through_the_cli() {
     assert_eq!(code, 0, "{approved}");
     let (code, paired) = laptop.cli(&["pair-wait", "--timeout", "30"]);
     assert_eq!(code, 0, "{paired}");
+    assert_eq!(paired["firstSight"], drive_client::pairing::FIRST_SIGHT);
+    assert!(paired["head"].as_u64().unwrap() > 1, "{paired}");
 
     // The laptop downloads the owner's file and adds its own.
     let dl = w.dir.path().join("laptop-dl");

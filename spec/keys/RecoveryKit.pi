@@ -74,7 +74,9 @@ export anchor RecoveryKit:
         - Recovery is ready only after the owner reopened an exported copy from
             where it was saved, the client decrypted a fresh challenge with it
             and matched its trust anchor and vault, and the reader round trip of
-            vault creation succeeded with that kit.
+            vault creation succeeded with that kit against a recovery root
+            without the service. A round trip through the service proves the
+            kit only, and the client words it so.
         - Until then the client shows one interrupting prompt that explains the
             risk, then a quiet persistent marker on the vault and in settings
             that leads to the export. It does not repeat modal dialogs.

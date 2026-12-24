@@ -19,14 +19,15 @@ use drive_archive::model::{
     SidecarContent,
 };
 use drive_archive::{names, ArchiveError, Digest, Id};
+use drive_client::cache::{Cache, Write};
 use drive_client::conflict::is_conflict;
 use drive_client::media::{outdated, proxy_for, recipe, recipe_for, ProxyIndex};
-use drive_client::pairing::{complete_pairing, fingerprint, PairingKeys, PAIRABLE};
+use drive_client::pairing::{complete_pairing, fingerprint, PairingKeys, CODE_VERSION, PAIRABLE};
 use drive_client::state::{DeviceState, RecoveryStatus};
 use drive_client::view::{
     commit_all, destination, has_caps, labels, node, numbered, siblings, version, Views,
 };
-use drive_client::{seal_segment, Clock, Session, SourceHasher, StagedVersion};
+use drive_client::{seal_segment, Clock, Session, SourceHasher, StagedVersion, Store};
 use drive_protocol as wire;
 use drive_remote::cleanup::Trigger;
 use drive_remote::http::Http;
@@ -83,7 +84,7 @@ impl Connection {
 }
 
 fn state_seed(state: &DeviceState) -> Result<Zeroizing<[u8; 32]>> {
-    hex::decode(&state.device_seed)
+    hex::decode(&*state.device_seed)
         .ok()
         .and_then(|b| b.try_into().ok())
         .map(Zeroizing::new)
@@ -92,18 +93,37 @@ fn state_seed(state: &DeviceState) -> Result<Zeroizing<[u8; 32]>> {
 
 /// Opens the vault of a device state through the service.
 pub fn open_session(c: &Connection, state: DeviceState, clock: Clock) -> Result<Session> {
-    let store = VaultStore {
+    open_kept(c, state, clock, &[]).map(|x| x.0)
+}
+
+/// The same, going on from what the page kept of an earlier session. What is
+/// of no use, or incomplete, only makes it slower.
+pub fn open_kept(
+    c: &Connection,
+    state: DeviceState,
+    clock: Clock,
+    kept: &[u8],
+) -> Result<(Session, Option<Cache>)> {
+    let store: Arc<dyn Store> = Arc::new(VaultStore {
         remote: c.device_remote(state.device(), &*state_seed(&state)?),
         vault: state.vault(),
+    });
+    let new = Cache::new(&state);
+    let before = Cache::open(kept, store.clone(), state.clone(), clock);
+    let source = store.source()?;
+    let session = before.as_ref().map(|o| &o.session);
+    let state = session.map_or(state, |b| b.state.clone());
+    let mut s = Session::open_on(store, source, state, clock, session)?;
+    let cache = match before {
+        Some(o) if o.length == kept.len() => Some(o.cache),
+        _ => new,
     };
-    let source = drive_client::Store::source(&store)?;
-    let mut s = Session::open_on(Arc::new(store), source, state, clock, None)?;
     s.segment_bytes = SEGMENT_BYTES;
     // Another device may wait for its keys. A failure here keeps nobody out;
     // the next page tries it again.
     let remote = c.device_remote(s.state.device(), &*state_seed(&s.state)?);
     let _ = drive_remote::send_missing_keys(&s, &remote);
-    Ok(s)
+    Ok((s, cache))
 }
 
 /// One upload whose segments the page sends.
@@ -242,6 +262,8 @@ pub struct Service {
     remote: RemoteStore,
     uploads: BTreeMap<String, Upload>,
     views: Views,
+    /// What the page keeps of the vault for its next unlock.
+    pub cache: Option<Cache>,
     /// Whole files that the page reads back, by a number.
     verifies: HashMap<u64, blake3::Hasher>,
     /// The checked indexes of the streaming copies that the page plays.
@@ -256,6 +278,7 @@ impl Service {
             connection,
             uploads: BTreeMap::new(),
             views: Views::default(),
+            cache: Cache::new(state),
             verifies: HashMap::new(),
             proxies: HashMap::new(),
             counter: 0,
@@ -317,6 +340,7 @@ pub fn pairing_op(
                     } else {
                         PAIRABLE & (caps::READ | caps::CONTRIBUTE | caps::DERIVE)
                     },
+                    code_version: CODE_VERSION,
                 })?;
             let (bootstrap, _) = Bootstrap::open(&created.bootstrap)?;
             let request = Id::parse_hex(&created.request_id)?;
@@ -415,11 +439,15 @@ pub fn dispatch(
         "saving" => json!({ "pending": !svc.remote.head(vault)?.pending.is_empty() }),
         // The refresh without waiting in this module: the page asks for the
         // head itself, and runs `refresh` only when it is another one.
-        "headRequest" => svc.signed(
-            "GET",
-            &RemoteStore::path(&format!("/vaults/{vault}/head")),
-            &Digest::of(&[]),
-        ),
+        "headRequest" => {
+            // Until `headSame` or a refresh, nobody knows how it went.
+            svc.remote.history_unread();
+            svc.signed(
+                "GET",
+                &RemoteStore::path(&format!("/vaults/{vault}/head")),
+                &Digest::of(&[]),
+            )
+        }
         "headSame" => {
             let h: wire::Head = serde_json::from_slice(input)
                 .map_err(|_| ArchiveError::malformed("the head does not parse"))?;
@@ -427,6 +455,11 @@ pub fn dispatch(
             let same = h.pending.is_empty()
                 && h.visible
                     .is_some_and(|v| v.number == n && v.digest == d.hex());
+            if same {
+                // The head that this device verified is still the present one.
+                svc.remote.history_read();
+                s.confirm_head();
+            }
             json!({ "head": n, "same": same })
         }
         "coverageRequest" => svc.signed(
@@ -442,6 +475,25 @@ pub fn dispatch(
         "sealHead" => {
             *output = head_mark(&s.state)?;
             json!({ "head": s.head().0 })
+        }
+        // What the page keeps so that its next unlock asks only for what is
+        // new, sealed for this device. `write` says what to do with the
+        // attachment: "nothing", "whole" when it replaces all chunks that
+        // the page has, or "more" when it follows them.
+        "keepVault" => {
+            let write = svc.cache.as_mut().map(|c| c.write(s));
+            let (what, bytes) = match write {
+                None | Some(Write::Nothing) => ("nothing", Vec::new()),
+                Some(Write::Whole(b)) => ("whole", b),
+                Some(Write::More(b)) => ("more", b),
+            };
+            *output = bytes;
+            json!({ "write": what })
+        }
+        // The page could not store the last answer: the next is whole again.
+        "keepFailed" => {
+            svc.cache = Cache::new(&s.state);
+            json!({})
         }
         // Small texts that the page keeps beside the device, such as which
         // files wait for an upload. Only this device can read them.
@@ -831,7 +883,7 @@ pub fn dispatch(
                 "lastSeen": d.last_seen, "thisDevice": d.device_id == s.state.device_id,
             })).collect::<Vec<_>>() })
         }
-        "pairings" => pairings(&svc.remote.list_pairings(vault)?),
+        "pairings" => pairings(s, &svc.remote.list_pairings(vault)?),
         // The same without waiting in this module: the page asks itself.
         "pairingsRequest" => svc.signed(
             "GET",
@@ -841,7 +893,8 @@ pub fn dispatch(
         "pairingsOpen" => {
             let p: wire::Pairings = serde_json::from_slice(input)
                 .map_err(|_| ArchiveError::malformed("the requests do not parse"))?;
-            pairings(&p.pairings)
+            svc.remote.answered();
+            pairings(s, &p.pairings)
         }
         // The owner types the code that the new device shows; the core
         // compares it with the code of the request it received.
@@ -938,11 +991,11 @@ fn trigger(req: &Value) -> Trigger {
     }
 }
 
-fn pairings(list: &[wire::PairingInfo]) -> Value {
-    json!({ "pairings": list.iter().map(|p| json!({
-        "request": p.request_id, "platform": p.platform, "device": p.device_id,
-        "capabilities": caps::names(p.capabilities), "expiresAt": p.expires_at,
-    })).collect::<Vec<_>>() })
+fn pairings(s: &Session, list: &[wire::PairingInfo]) -> Value {
+    let list = list
+        .iter()
+        .map(|p| drive_remote::pairing_shown(p, (s.clock)()));
+    json!({ "pairings": list.collect::<Vec<_>>() })
 }
 
 /// An upload whose manifest is stored and that waits for its revision.

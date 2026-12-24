@@ -141,6 +141,9 @@ fn a_browser_uses_a_vault_behind_the_service() {
     call(json!({"op": "verifyKit", "kit": kit, "passphrase": "kit words"}));
     let v = call(json!({"op": "vault"}));
     assert_eq!(v["recovery"], "recovery-ready");
+    assert_eq!(v["recoveryRead"], "service");
+    let weaker = "The kit opens this vault. Storage was not read independently yet.";
+    assert_eq!(v["recoveryNote"], weaker);
     assert_eq!(v["owner"], true);
 
     // An upload of two segments, interrupted after the first.
@@ -335,7 +338,10 @@ fn a_browser_uses_a_vault_behind_the_service() {
         tx.send(p["fingerprint"].as_str().unwrap().into()).unwrap();
         assert_eq!(call(json!({"op": "pairStatus"}))["state"], "pending");
         wait.recv().unwrap();
-        assert_eq!(call(json!({"op": "pairStatus"}))["state"], "paired");
+        let paired = call(json!({"op": "pairStatus"}));
+        assert_eq!(paired["state"], "paired");
+        assert_eq!(paired["firstSight"], drive_client::pairing::FIRST_SIGHT);
+        assert!(paired["head"].as_u64().unwrap() > 1, "{paired}");
         let v = call(json!({"op": "vault"}));
         assert_eq!(
             (v["owner"].as_bool(), v["contribute"].as_bool()),

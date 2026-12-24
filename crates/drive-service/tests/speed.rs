@@ -47,7 +47,7 @@ impl Http for Counted {
 }
 
 fn open(w: &World, like: &Session, http: Arc<Counted>) -> Session {
-    let seed: [u8; 32] = hex::decode(&like.state.device_seed)
+    let seed: [u8; 32] = hex::decode(&*like.state.device_seed)
         .unwrap()
         .try_into()
         .unwrap();

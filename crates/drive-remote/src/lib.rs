@@ -157,6 +157,18 @@ pub struct RemoteStore {
 
 const PATIENCE: Duration = Duration::from_secs(60);
 
+/// What this process knows of a service, by its address. Every store of it
+/// counts, because transfers have their own.
+#[derive(Default)]
+struct Contact {
+    /// The last answer, in seconds.
+    answered: u64,
+    /// The last question for the history has no answer.
+    unread: bool,
+}
+
+static CONTACTS: Mutex<BTreeMap<String, Contact>> = Mutex::new(BTreeMap::new());
+
 impl RemoteStore {
     /// A store at `base` (such as `https://drive.example`), with the
     /// account session `token`.
@@ -169,6 +181,27 @@ impl RemoteStore {
     #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
     pub fn metered(base: &str, token: &str, meter: Arc<dyn http::Meter>) -> Self {
         Self::with_http(base, token, Arc::new(http::Native::metered(meter)))
+    }
+
+    fn contact<T>(&self, f: impl FnOnce(&mut Contact) -> T) -> T {
+        let mut all = CONTACTS.lock().unwrap_or_else(|e| e.into_inner());
+        f(all.entry(self.base.clone()).or_default())
+    }
+
+    /// The service answered a request.
+    pub fn answered(&self) {
+        let now = self.http.now() as u64;
+        self.contact(|c| c.answered = now);
+    }
+
+    /// A question for the history is on its way. It counts as failed until
+    /// [`RemoteStore::history_read`].
+    pub fn history_unread(&self) {
+        self.contact(|c| c.unread = true);
+    }
+
+    pub fn history_read(&self) {
+        self.contact(|c| c.unread = false);
     }
 
     /// A store over a transport of the platform.
@@ -276,6 +309,7 @@ impl RemoteStore {
             })
             .map_err(Failure::Transport)?;
         if (200..300).contains(&resp.status) {
+            self.answered();
             return Ok(resp.body);
         }
         let status = resp.status;
@@ -515,6 +549,13 @@ impl RemoteStore {
     }
 
     fn seen_now(&self, vault: Id) -> Result<Arc<Seen>> {
+        self.history_unread();
+        let seen = self.read_history(vault)?;
+        self.history_read();
+        Ok(seen)
+    }
+
+    fn read_history(&self, vault: Id) -> Result<Arc<Seen>> {
         let before = self.seen.lock().expect("seen").clone();
         let seen = match before.filter(|s| s.vault == vault) {
             Some(s) if self.fetch_on(&s)? => s,
@@ -787,8 +828,16 @@ impl RemoteStore {
     /// Posts the pairing request of a new device. The store must sign as
     /// that device, with the key of the request.
     pub fn create_pairing(&self, req: &wire::CreatePairing) -> Result<wire::PairingCreated> {
-        self.json("POST", &Self::path("/pairings"), req)
-            .map_err(Failure::into_error)
+        let created: wire::PairingCreated = self
+            .json("POST", &Self::path("/pairings"), req)
+            .map_err(Failure::into_error)?;
+        if created.code_version != req.code_version {
+            return Err(ArchiveError::new(
+                drive_archive::ErrorKind::Unsupported,
+                "the service is older than this app and cannot relay its pairing code; update the service first",
+            ));
+        }
+        Ok(created)
     }
 
     pub fn get_pairing(&self, request: Id) -> Result<wire::PairingInfo> {
@@ -1157,6 +1206,7 @@ pub fn ask_owner(s: &Session, remote: &RemoteStore, platform: &str) -> Result<(I
         unwrap_recipient: keys.unwrap_recipient(),
         platform: platform.into(),
         capabilities: caps::ALL,
+        code_version: drive_client::pairing::CODE_VERSION,
     })?;
     let request = Id::parse_hex(&created.request_id)?;
     // The anchor is the one that this device pinned, whatever the service says.
@@ -1257,6 +1307,22 @@ fn closed(state: &str) -> ArchiveError {
     })
 }
 
+/// A pairing request as an owner device shows it. From here on its time runs
+/// by the clock of this device. One from another version of the app cannot be
+/// approved, and `outdated` says so before the owner types a code.
+pub fn pairing_shown(p: &wire::PairingInfo, now: u64) -> serde_json::Value {
+    use drive_client::pairing::{first_seen, CODE_VERSION, REQUEST_LIFETIME_MINUTES};
+    let end = match Id::parse_hex(&p.request_id) {
+        Ok(id) => first_seen(id, now) + REQUEST_LIFETIME_MINUTES * 60,
+        Err(_) => now,
+    };
+    serde_json::json!({
+        "request": p.request_id, "device": p.device_id, "platform": p.platform,
+        "capabilities": caps::names(p.capabilities), "expiresAt": p.expires_at.min(end),
+        "outdated": p.code_version != CODE_VERSION,
+    })
+}
+
 /// Converts a pairing request of the service for the client core.
 pub fn pairing_request(info: &wire::PairingInfo) -> Result<drive_client::pairing::PairingRequest> {
     Ok(drive_client::pairing::PairingRequest {
@@ -1269,6 +1335,7 @@ pub fn pairing_request(info: &wire::PairingInfo) -> Result<drive_client::pairing
             .ok_or_else(|| ArchiveError::malformed("the request signing key"))?,
         unwrap_recipient: info.unwrap_recipient.clone(),
         capabilities: info.capabilities,
+        code_version: info.code_version,
     })
 }
 
@@ -1286,6 +1353,9 @@ pub struct VaultStore {
 }
 
 impl Store for VaultStore {
+    fn keeps_history_back(&self, since: u64) -> bool {
+        self.remote.contact(|c| c.unread && c.answered > since)
+    }
     fn put(&self, key: &str, bytes: &[u8]) -> Result<()> {
         self.remote.put(key, bytes)
     }

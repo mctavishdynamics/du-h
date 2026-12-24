@@ -244,7 +244,7 @@ fn a_kept_vault_saves_the_reading_and_nothing_of_the_checking() {
     let swapped = [&kept[..25], &kept[one..two], &kept[25..one], &kept[two..]].concat();
     assert!(unlock(&client, &state, &swapped).is_none());
     let mut other = state.clone();
-    other.device_seed = hex::encode([7; 32]);
+    other.device_seed = hex::encode([7; 32]).into();
     assert!(unlock(&client, &other, &kept).is_none());
 
     // A store that lost the end of the history is told as without a cache.
@@ -298,5 +298,9 @@ fn a_second_unlock_takes_a_tenth_of_the_first() {
     println!("{N} revisions: first unlock {one:?}, second {two:?}; the cache has {} bytes, written in {writing:?}", kept.len());
     same(&first, &second);
     assert_eq!(client.asked.load(Ordering::SeqCst), 0);
-    assert!(two * 10 < one, "{one:?} and {two:?}");
+    // Without optimization the time is that of this workspace's own code, and
+    // the signatures and decryption that the cache saves are optimized.
+    if !cfg!(debug_assertions) {
+        assert!(two * 10 < one, "{one:?} and {two:?}");
+    }
 }

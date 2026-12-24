@@ -89,6 +89,13 @@ fn the_daemon_checks_an_independent_read_path() {
     let (_, status) = d.cli(&["status"]);
     assert!(status["independent"]["covered"].is_null(), "{status}");
 
+    // A test of the kit then says that it read through the service only.
+    let test_kit = || d.cli(&["test-kit", &s(&kit)]);
+    let (code, r) = test_kit();
+    assert_eq!((code, &r["recoveryRead"]), (0, &"service".into()), "{r}");
+    let weaker = "The kit opens this vault. Storage was not read independently yet.";
+    assert_eq!(r["note"], weaker);
+
     let a = w.dir.path().join("a.bin");
     fs::write(&a, sample(3 * 1024 * 1024 + 99, "MARKER-independent")).unwrap();
     let job = d.cli(&["upload", &s(&a), "/"]).1["job"].as_i64().unwrap();
@@ -129,7 +136,8 @@ fn the_daemon_checks_an_independent_read_path() {
         std::thread::sleep(Duration::from_millis(200));
     };
     assert_eq!(check["passed"], true);
-    assert_eq!(check["sampled"], 4, "{check}");
+    // The four segments of the file, and the probe of the kit test.
+    assert_eq!(check["sampled"], 5, "{check}");
     assert_eq!(check["confirmedTarget"], "s3-mirror", "{check}");
     let (_, status) = d.cli(&["status"]);
     assert_eq!(
@@ -138,6 +146,35 @@ fn the_daemon_checks_an_independent_read_path() {
         "{status}"
     );
     assert_eq!(status["independent"]["path"], "mirror");
+
+    // With the read path, the kit alone restores from the storage.
+    let (code, r) = test_kit();
+    assert_eq!(
+        (code, &r["recoveryRead"]),
+        (0, &"independent".into()),
+        "{r}"
+    );
+    assert!(r["note"].as_str().unwrap().contains("Recovery is ready"));
+    // The service still works, but the root has no bootstrap.
+    let bootstrap = s3.root.join("mirror/root/archive/bootstrap");
+    let aside = s3.root.join("aside");
+    fs::rename(&bootstrap, &aside).unwrap();
+    let (code, r) = test_kit();
+    assert_ne!(code, 0, "{r}");
+    assert!(
+        r["error"]
+            .as_str()
+            .unwrap()
+            .contains("not the storage at mirror"),
+        "{r}"
+    );
+    fs::rename(&aside, &bootstrap).unwrap();
+    let (code, r) = test_kit();
+    assert_eq!(
+        (code, &r["recoveryRead"]),
+        (0, &"independent".into()),
+        "{r}"
+    );
 
     // The keystore holds the credentials; nothing else on disk does.
     let mut on_disk = Vec::new();

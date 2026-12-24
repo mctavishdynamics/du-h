@@ -172,12 +172,11 @@ pub fn create_vault(store: &dyn Store, device_label: &str, clock: Clock) -> Resu
         recovery_epoch,
         recovery_recipient: recovery.recipient().text(),
         trust_anchor: hex::encode(owner.public()),
-        owner_seed: hex::encode(*owner.seed()),
-        device_seed: hex::encode(*device.seed()),
-        device_unwrap: age::secrecy::ExposeSecret::expose_secret(&device_unwrap.secret())
-            .to_string(),
-        scope_access: age::secrecy::ExposeSecret::expose_secret(&scope_access.secret()).to_string(),
-        catalog_key: age::secrecy::ExposeSecret::expose_secret(&catalog.secret()).to_string(),
+        owner_seed: hex::encode(*owner.seed()).into(),
+        device_seed: hex::encode(*device.seed()).into(),
+        device_unwrap: epochs::secret_text(&device_unwrap),
+        scope_access: epochs::secret_text(&scope_access),
+        catalog_key: epochs::secret_text(&catalog),
         earlier_epochs: Vec::new(),
         set_aside: Vec::new(),
         other_owner_seeds: Vec::new(),
@@ -190,6 +189,7 @@ pub fn create_vault(store: &dyn Store, device_label: &str, clock: Clock) -> Resu
         last_head_digest: revision_digest.hex(),
         last_verified_at: created_at,
         status: RecoveryStatus::Created,
+        read_independently: false,
         probe_node: None,
     };
     let kit = Kit {
@@ -589,6 +589,28 @@ impl Session {
             self.state.last_head_digest = head.digest.hex();
             self.state.last_verified_at = (self.clock)();
         }
+    }
+
+    /// The store says that the head of this session is still the present one.
+    pub fn confirm_head(&mut self) {
+        let last = (self.state.last_head_number, self.state.head_digest());
+        if self.stopped.is_none() && self.head() == last {
+            self.remember();
+        }
+    }
+
+    /// A security warning when the history could not be checked for a day,
+    /// although the store answers other requests: it may keep newer changes
+    /// back.
+    pub fn unchecked(&self) -> Option<String> {
+        let since = self.state.last_verified_at;
+        let late = (self.clock)().saturating_sub(since) > 86_400;
+        (late && self.store.keeps_history_back(since)).then(|| {
+            format!(
+                "security warning: the history of this vault could not be checked since {}, although the service answers; newer changes may be missing",
+                drive_archive::kit::format_time(since)
+            )
+        })
     }
 
     pub fn head(&self) -> (u64, Digest) {

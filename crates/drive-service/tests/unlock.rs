@@ -4,7 +4,7 @@
 
 mod common;
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use common::*;
@@ -187,6 +187,48 @@ fn a_browser_tells_a_damaged_and_a_newer_revision_and_changes_nothing() {
         vault: state.vault(),
     };
     let mut other = Session::open(Arc::new(store), state, clock).unwrap();
+
+    // What the page keeps for its next unlock, in the chunks as they came.
+    let raw = |req: Value, input: &[u8]| {
+        let (text, out) = drive_web::call_with(&req.to_string(), input, clock);
+        assert!(text.starts_with("{\"ok\""), "{text}");
+        (
+            serde_json::from_str::<Value>(&text).unwrap()["ok"].clone(),
+            out,
+        )
+    };
+    let keep = || {
+        let (r, out) = raw(json!({"op": "keepVault"}), &[]);
+        (r["write"].as_str().unwrap().to_string(), out)
+    };
+    let mark = || raw(json!({"op": "sealHead"}), &[]).1;
+    let (what, first) = keep();
+    assert_eq!(what, "whole");
+    assert_eq!(keep().0, "nothing");
+    web(json!({"op": "newFolder", "name": "kept"})).unwrap();
+    let (what, second) = keep();
+    assert_eq!(what, "more");
+    assert!(second.len() < first.len());
+    let open = json!({"op": "openVault", "state": sealed, "passphrase": "unlock"});
+    let head = web(json!({"op": "vault"})).unwrap()["head"].clone();
+    let m = mark();
+    // The second session goes on where the first ended, so it has nothing to
+    // write. With a chunk that is lost, or changed, everything is read.
+    for (chunks, then) in [
+        (vec![&first[..], &second], "nothing"),
+        (vec![&first], "whole"),
+        (vec![&second, &first], "whole"),
+        (vec![&first, &second[..second.len() - 1]], "whole"),
+    ] {
+        for c in chunks {
+            raw(json!({"op": "keptVault"}), c);
+        }
+        raw(open.clone(), &m);
+        assert_eq!(keep().0, then);
+        assert_eq!(web(json!({"op": "vault"})).unwrap()["head"], head);
+    }
+    raw(json!({"op": "keepFailed"}), &[]);
+    assert_eq!(keep().0, "whole");
     for (n, (bytes, kind, words)) in [
         (DAMAGED, "authentication", "security warning"),
         (NEWER, "unsupported", "update this app"),
@@ -213,4 +255,45 @@ fn a_browser_tells_a_damaged_and_a_newer_revision_and_changes_nothing() {
         web(open).unwrap();
         web(json!({"op": "newFolder", "name": format!("after {n}")})).unwrap();
     }
+}
+
+static LATER: AtomicBool = AtomicBool::new(false);
+
+/// The time, and a day and an hour more once `LATER` is set.
+fn moved() -> u64 {
+    clock()
+        + if LATER.load(Ordering::SeqCst) {
+            25 * 3600
+        } else {
+            0
+        }
+}
+
+/// A service that answers, but not about the history.
+#[test]
+fn a_history_that_is_kept_back_for_a_day_is_a_warning() {
+    let Some(w) = world() else { return };
+    let connect = json!({"op": "connect", "base": w.service.url, "token": w.idp.token("owner")});
+    web(connect).unwrap();
+    web(json!({"op": "createVault", "label": "one"})).unwrap();
+    let warning = || web(json!({"op": "vault"})).unwrap()["historyWarning"].clone();
+    // The session keeps the clock that it was opened with.
+    let sealed = web(json!({"op": "sealState", "passphrase": "unlock", "workFactor": 10})).unwrap();
+    let open = json!({"op": "openVault", "state": sealed["state"], "passphrase": "unlock"});
+    let (text, _) = drive_web::call_with(&open.to_string(), &[], moved);
+    assert!(text.starts_with("{\"ok\""), "{text}");
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    assert!(warning().is_null());
+    w.sql("ALTER TABLE revisions RENAME COLUMN bytes TO hidden");
+    assert!(web(json!({"op": "refresh"})).is_err());
+    web(json!({"op": "coverage"})).unwrap();
+    // Less than a day old: no warning yet.
+    assert!(warning().is_null());
+    LATER.store(true, Ordering::SeqCst);
+    let why = warning();
+    assert!(why.as_str().unwrap().contains("security warning"), "{why}");
+    assert!(why.as_str().unwrap().contains("could not be checked since"));
+    w.sql("ALTER TABLE revisions RENAME COLUMN hidden TO bytes");
+    web(json!({"op": "refresh"})).unwrap();
+    assert!(warning().is_null());
 }

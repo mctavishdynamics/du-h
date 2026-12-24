@@ -3,14 +3,20 @@
 //! access key for the new device; the new device checks the grant against
 //! the trust anchor of its fingerprint before it uses anything.
 //!
-//! The pairing fingerprint is BLAKE3 in key derivation mode, with the
-//! context `drive pairing fingerprint v1`, over the trust anchor, the
-//! request identifier, the device identifier, the device signing key and
-//! the device unwrap recipient text, each with a 4-byte big-endian length.
-//! The first 100 bits are 20 base32 characters (RFC 4648 alphabet), shown
-//! in groups of five.
+//! The pairing fingerprint is scrypt (N = 2^15, r = 8, p = 1) with the salt
+//! `drive pairing fingerprint v2`, over the trust anchor, the request
+//! identifier, the device identifier, the device signing key and the device
+//! unwrap recipient text, each with a 4-byte big-endian length. The first
+//! 100 bits are 20 base32 characters (RFC 4648 alphabet), shown in groups of
+//! five. A service that puts its own keys in place of those of the device
+//! has to find two inputs with one code, about 2^50 tries, and the scrypt
+//! makes each of them cost 32 MiB of memory work.
+//!
+//! Version 1 was one fast hash over the same inputs. A request says its
+//! version; an owner device takes no other than the present one.
 
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 
 use drive_archive::archive::Archive;
 use drive_archive::crypto::{self, Identity, Recipient, SigningKey};
@@ -20,12 +26,15 @@ use drive_archive::{ArchiveError, Id};
 
 use crate::epochs::{self, DeviceKeys};
 use crate::session::keyring;
-use crate::state::{DeviceState, RecoveryStatus};
+use crate::state::{DeviceState, RecoveryStatus, Secret};
 use crate::store::Store;
 use crate::{resolve, Clock, Result, Session, SYSTEM_FOLDER_NAME};
 
 /// The lifetime of a pairing request.
 pub const REQUEST_LIFETIME_MINUTES: u64 = 10;
+/// The version of the fingerprint, which each request names. A request
+/// without one is of version 1.
+pub const CODE_VERSION: u32 = 2;
 /// The characters of a fingerprint.
 pub const FINGERPRINT_CHARACTERS: usize = 20;
 /// The capabilities that a pairing gives by default. An owner device gives
@@ -43,7 +52,7 @@ pub fn fingerprint(
     signing_key: &[u8; 32],
     unwrap_recipient: &str,
 ) -> String {
-    let mut h = blake3::Hasher::new_derive_key("drive pairing fingerprint v1");
+    let mut input = Vec::new();
     for part in [
         &trust_anchor[..],
         &request_id.0[..],
@@ -51,11 +60,13 @@ pub fn fingerprint(
         &signing_key[..],
         unwrap_recipient.as_bytes(),
     ] {
-        h.update(&(part.len() as u32).to_be_bytes());
-        h.update(part);
+        input.extend_from_slice(&(part.len() as u32).to_be_bytes());
+        input.extend_from_slice(part);
     }
-    let digest = h.finalize();
-    let bytes = digest.as_bytes();
+    let mut bytes = [0u8; 32];
+    let cost = scrypt::Params::new(15, 8, 1, bytes.len()).expect("a valid cost");
+    scrypt::scrypt(&input, b"drive pairing fingerprint v2", &cost, &mut bytes)
+        .expect("a valid length");
     let mut out = String::with_capacity(FINGERPRINT_CHARACTERS + 3);
     for i in 0..FINGERPRINT_CHARACTERS {
         if i > 0 && i % 5 == 0 {
@@ -68,6 +79,27 @@ pub fn fingerprint(
         out.push(BASE32[index as usize] as char);
     }
     out
+}
+
+/// When this device saw a request for the first time, by its own clock. The
+/// service names the end of a request, but it does not get more time by that.
+pub fn first_seen(request: Id, now: u64) -> u64 {
+    static SEEN: Mutex<Option<HashMap<Id, u64>>> = Mutex::new(None);
+    let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    let seen = seen.get_or_insert_with(HashMap::new);
+    // A request of yesterday is forgotten at the service too.
+    seen.retain(|_, at| now.saturating_sub(*at) < 86_400);
+    *seen.entry(request).or_insert(now)
+}
+
+/// Refuses a request that this device saw longer ago than a request lives.
+fn in_time(request: Id, now: u64) -> Result<()> {
+    if now.saturating_sub(first_seen(request, now)) > REQUEST_LIFETIME_MINUTES * 60 {
+        return Err(ArchiveError::invalid(
+            "the request expired; start again on the new device",
+        ));
+    }
+    Ok(())
 }
 
 /// Normalizes a typed fingerprint: case, spaces and dashes do not count.
@@ -133,6 +165,8 @@ pub struct PairingRequest {
     pub unwrap_recipient: String,
     /// The capabilities that the new device asked for.
     pub capabilities: u64,
+    /// The version of the fingerprint that the new device shows.
+    pub code_version: u32,
 }
 
 /// What an owner device gives the service when it approves.
@@ -164,6 +198,18 @@ impl Session {
                 "the pairing request is for another vault",
             ));
         }
+        if request.code_version != CODE_VERSION {
+            let which = if request.code_version < CODE_VERSION {
+                "the new device uses an older version of this app; update it there"
+            } else {
+                "the new device uses a newer version of this app; update this app"
+            };
+            return Err(ArchiveError::new(
+                drive_archive::ErrorKind::Unsupported,
+                format!("{which}, and start the pairing again"),
+            ));
+        }
+        in_time(request.request_id, (self.clock)())?;
         let anchor = self.trust_anchor()?;
         let computed = fingerprint(
             &anchor,
@@ -310,6 +356,10 @@ impl Session {
     }
 }
 
+/// What a device says once when it joined: what it sees now could not be
+/// checked against an earlier view.
+pub const FIRST_SIGHT: &str = "This device sees the vault for the first time. It trusts the state it received now, and notices older states from here on.";
+
 /// Completes the pairing on the new device. It verifies the history from
 /// the trust anchor that entered its fingerprint, accepts only a current
 /// grant with its own keys, unwraps the scope access key and returns its
@@ -371,11 +421,10 @@ pub fn complete_pairing(
             if k.public() != head.state.owner_key {
                 return Err(refused("the owner key is not the one of the vault"));
             }
-            hex::encode(*k.seed())
+            hex::encode(*k.seed()).into()
         }
-        _ => String::new(),
+        _ => Secret::default(),
     };
-    use age::secrecy::ExposeSecret;
     let mut state = DeviceState {
         vault_id: vault.hex(),
         device_id: keys.device_id.hex(),
@@ -389,8 +438,8 @@ pub fn complete_pairing(
         recovery_recipient: String::new(),
         trust_anchor: hex::encode(trust_anchor),
         owner_seed,
-        device_seed: hex::encode(*keys.signing.seed()),
-        device_unwrap: keys.unwrap.secret().expose_secret().to_string(),
+        device_seed: hex::encode(*keys.signing.seed()).into(),
+        device_unwrap: epochs::secret_text(&keys.unwrap),
         scope_access: first.scope_access,
         catalog_key: first.catalog_key,
         earlier_epochs: Vec::new(),
@@ -405,6 +454,7 @@ pub fn complete_pairing(
         last_head_digest: head.digest.hex(),
         last_verified_at: clock(),
         status: RecoveryStatus::RecoveryReady,
+        read_independently: false,
         probe_node: None,
     };
     for k in proven {
@@ -453,6 +503,24 @@ pub fn complete_pairing(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The vectors come from the scrypt of the Python standard library.
+    #[test]
+    fn fingerprint_known_answers() {
+        let one = fingerprint(&[7; 32], Id([1; 16]), Id([2; 16]), &[3; 32], "age1example");
+        assert_eq!(one, "YIL6L 22AKT GG2P7 GW5JS");
+        let two = fingerprint(&[0; 32], Id([0; 16]), Id([255; 16]), &[9; 32], "");
+        assert_eq!(two, "RH5SH ST32B WWEBV MXBBF");
+    }
+
+    #[test]
+    fn a_request_gets_no_more_time_than_this_clock_gives() {
+        let (r, t) = (Id::random(), 1_800_000_000);
+        assert_eq!(first_seen(r, t), t);
+        in_time(r, t + 600).unwrap();
+        assert_eq!(first_seen(r, t + 300), t);
+        assert!(in_time(r, t + 601).unwrap_err().message.contains("expired"));
+    }
 
     #[test]
     fn fingerprint_shape_and_sensitivity() {

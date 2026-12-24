@@ -80,6 +80,8 @@ impl Views {
         let answer = match op {
             "vault" => {
                 let h = s.history.head().expect("open session");
+                let tested = (s.state.status == RecoveryStatus::RecoveryReady)
+                    .then_some(s.state.read_independently);
                 json!({
                     "vaultId": s.state.vault_id, "deviceId": s.state.device_id,
                     "label": s.state.device_label, "head": h.number,
@@ -89,6 +91,10 @@ impl Views {
                     "derive": has_caps(s, caps::DERIVE),
                     "recoveryEpoch": s.state.recovery_epoch,
                     "recovery": status_text(s.state.status),
+                    // What the test of the kit read, and the words for it.
+                    "recoveryRead": tested.map(|alone| if alone { "independent" } else { "service" }),
+                    "recoveryNote": tested.map(crate::recovery::kit_text),
+                    "historyWarning": s.warning().or_else(|| s.unchecked()),
                     "root": s.state.root().hex(),
                     "name": vault_name(s).map(|n| n.name_text()),
                     "witnesses": h.state.witness_keys.len(),

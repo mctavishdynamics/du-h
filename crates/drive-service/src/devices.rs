@@ -133,12 +133,14 @@ pub async fn create_pairing(
         )
         .retry(60));
     }
+    let code_version = i32::try_from(req.code_version)
+        .map_err(|_| Problem::bad_request("the version of the pairing code is not valid"))?;
     let request = Id::random();
     let lifetime = state.limits.pairing_seconds;
     sqlx::query(
         "INSERT INTO pairings (request_id, vault_id, device_id, signing_key, unwrap_recipient, \
-         platform, capabilities, state, expires_at) VALUES ($1, $2, $3, $4, $5, $6, $7, 'pending', \
-         now() + make_interval(secs => $8))",
+         platform, capabilities, state, expires_at, code_version) VALUES ($1, $2, $3, $4, $5, $6, \
+         $7, 'pending', now() + make_interval(secs => $8), $9)",
     )
     .bind(request.0.as_slice())
     .bind(vault.0.as_slice())
@@ -148,6 +150,7 @@ pub async fn create_pairing(
     .bind(&req.platform)
     .bind(req.capabilities as i64)
     .bind(lifetime as f64)
+    .bind(code_version)
     .execute(&state.db)
     .await?;
     Ok((
@@ -157,6 +160,7 @@ pub async fn create_pairing(
             vault_id: vault.hex(),
             expires_at: crate::now() + lifetime,
             bootstrap,
+            code_version: req.code_version,
         }),
     ))
 }
@@ -165,7 +169,8 @@ pub async fn create_pairing(
 
 const PAIRING_COLUMNS: &str = "request_id, vault_id, device_id, signing_key, unwrap_recipient, \
      platform, capabilities, CASE WHEN state = 'pending' AND expires_at <= now() THEN 'expired' \
-     ELSE state END, extract(epoch FROM expires_at)::bigint, grant_id, access_epoch, envelope";
+     ELSE state END, extract(epoch FROM expires_at)::bigint, grant_id, access_epoch, envelope, \
+     code_version";
 
 fn pairing_of(row: &sqlx::postgres::PgRow, with_outcome: bool) -> wire::PairingInfo {
     let grant: Option<Vec<u8>> = row.get(9);
@@ -178,6 +183,7 @@ fn pairing_of(row: &sqlx::postgres::PgRow, with_outcome: bool) -> wire::PairingI
         unwrap_recipient: row.get(4),
         platform: row.get(5),
         capabilities: row.get::<i64, _>(6) as u64,
+        code_version: row.get::<i32, _>(12) as u32,
         state: row.get(7),
         expires_at: row.get::<i64, _>(8) as u64,
         grant_id: grant.filter(|_| with_outcome).map(hex::encode),
