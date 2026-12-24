@@ -277,11 +277,14 @@
   "area": "service"
  },
  "F2-08": {
-  "is": "open",
+  "is": "wrong",
+  "proof": "start_upload already locks the row of the vault before it sums; new test uploads_that_start_at_once_share_the_quota in 21e2555 shows one of ten accepted",
   "area": "service"
  },
  "F2-09": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "service_care.rs previews_are_stored_once_and_count_in_the_quota",
+  "commit": "21e2555",
   "area": "service"
  },
  "F2-10": {
@@ -315,7 +318,9 @@
   "area": "service"
  },
  "F2-15": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "unit test vaults::tests::unknown_vaults_leave_nothing",
+  "commit": "21e2555",
   "area": "service"
  },
  "F2-16": {
@@ -351,7 +356,9 @@
   "area": "service"
  },
  "F2-22": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "service_care.rs a_read_asks_the_storage_once_and_falls_back_to_a_copy (counting proxy before S3)",
+  "commit": "21e2555",
   "area": "service"
  },
  "F2-23": {
@@ -366,7 +373,9 @@
   "area": "service"
  },
  "F2-25": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "service_care.rs a_failed_job_runs_again_when_it_is_asked_for_later",
+  "commit": "21e2555",
   "area": "service"
  },
  "F2-26": {
@@ -374,7 +383,9 @@
   "area": "service"
  },
  "F2-27": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "service_care.rs a_read_asks_the_storage_once_and_falls_back_to_a_copy (preview from the copy, 503 with all storages away)",
+  "commit": "21e2555",
   "area": "service"
  },
  "F2-28": {
@@ -382,11 +393,15 @@
   "area": "service"
  },
  "F2-29": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "the same test: eight parallel sends and a repeat leave one object",
+  "commit": "21e2555",
   "area": "service"
  },
  "F2-30": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "service_care.rs a_cancel_waits_for_the_write_and_nothing_is_left_of_it (segments; the manifest takes the same path and has no test of its own)",
+  "commit": "21e2555",
   "area": "service"
  },
  "F2-31": {
@@ -402,11 +417,15 @@
   "area": "service"
  },
  "F2-33": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "service_care.rs what_ended_is_forgotten_and_what_a_crash_left_is_removed",
+  "commit": "21e2555",
   "area": "service"
  },
  "F2-34": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "service_care.rs an_older_client_that_names_expected_versions_still_reserves",
+  "commit": "21e2555",
   "area": "service"
  },
  "F3-01": {
@@ -463,7 +482,9 @@
   "area": "service"
  },
  "F3-10": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "service_care.rs a_lost_object_does_not_keep_later_files_from_the_copy",
+  "commit": "21e2555",
   "area": "service"
  },
  "F3-11": {
@@ -479,15 +500,21 @@
   "area": "daemon"
  },
  "F3-13": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "storage unit test a_page_costs_no_more_requests_than_it_needs",
+  "commit": "0e7ddde",
   "area": "service"
  },
  "F3-14": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "storage unit tests the_provider_says_whether_a_range_is_wrong and a_wrong_range_is_told_from_an_outage_by_the_status",
+  "commit": "0e7ddde",
   "area": "service"
  },
  "F3-15": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "service_care.rs a_preview_that_is_not_copied_is_told",
+  "commit": "21e2555",
   "area": "service"
  },
  "F3-16": {
@@ -497,7 +524,9 @@
   "area": "service"
  },
  "F3-17": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "restored_database.rs what_was_purged_after_the_backup_is_not_called_lost",
+  "commit": "21e2555",
   "area": "service"
  },
  "F3-18": {
@@ -507,7 +536,9 @@
   "area": "service"
  },
  "F3-19": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "service_care.rs transfers_stay_within_their_memory (20 segments of 16 MiB, budget 64 MiB, peak below 250 MiB; and a budget below one segment)",
+  "commit": "21e2555",
   "area": "service"
  },
  "F3-20": {
@@ -522,23 +553,32 @@
   "area": "service"
  },
  "F3-22": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "service_care.rs another_main_storage_needs_a_check_or_a_clear_word",
+  "commit": "21e2555",
   "area": "service"
  },
  "F3-23": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "service_care.rs what_ended_is_forgotten_and_what_a_crash_left_is_removed",
+  "commit": "21e2555",
   "area": "service"
  },
  "F3-24": {
-  "is": "open",
+  "is": "wrong",
+  "proof": "delete_given_up already keeps an object until every target answered; new test leftovers_at_a_storage_that_is_away_are_removed_later in 21e2555",
   "area": "service"
  },
  "F3-25": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "storage unit test the_folder_above_each_new_folder_is_synced",
+  "commit": "0e7ddde",
   "area": "service"
  },
  "F3-26": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "maintenance.rs a_long_plan_lets_changes_through (a change passes between batches; a revision cannot name a marked object, so the plan does not turn stale from it)",
+  "commit": "21e2555",
   "area": "service"
  },
  "F3-27": {
@@ -2041,11 +2081,15 @@
   "area": "ops"
  },
  "F9-04": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "restored_database.rs a_vault_without_a_database_is_adopted_for_its_owner",
+  "commit": "21e2555",
   "area": "service"
  },
  "F9-05": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "sign_in.rs an_operator_moves_the_vaults_to_a_new_account; guide in deploy/shared/README.md",
+  "commit": "21e2555",
   "area": "service"
  },
  "F9-06": {
@@ -2075,7 +2119,9 @@
   "area": "service"
  },
  "F9-11": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "the same test: 50 calls of /healthz as a stranger, no request to the storage and no names",
+  "commit": "21e2555",
   "area": "service"
  },
  "F9-12": {
@@ -2203,7 +2249,9 @@
   "area": "ops"
  },
  "F9-36": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "cargo tree -i quick-xml shows 0.42.0; replication.rs passes against the S3 test server",
+  "commit": "0e7ddde",
   "area": "service"
  },
  "F9-37": {
@@ -2318,7 +2366,9 @@
   "area": "keys"
  },
  "F10-08": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "restored_database.rs a_fork_in_storage_stops_only_its_vault_until_the_owner_chose (open fork, second vault, continuation, and a backup from before the resolved fork)",
+  "commit": "21e2555",
   "area": "service"
  },
  "F10-09": {
