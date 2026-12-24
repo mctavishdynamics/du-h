@@ -380,7 +380,7 @@
  },
  "F2-26": {
   "is": "open",
-  "area": "service"
+  "area": "daemon"
  },
  "F2-27": {
   "is": "fixed",
@@ -390,7 +390,7 @@
  },
  "F2-28": {
   "is": "open",
-  "area": "service"
+  "area": "daemon"
  },
  "F2-29": {
   "is": "fixed",
