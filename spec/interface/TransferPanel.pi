@@ -24,7 +24,9 @@ export anchor TransferPanel extends Surface:
             owner, those in progress, and those that ended. Only a job that has
             not ended shows a progress bar, so that the accent marks what moves.
             While the pointer is over the groups, a job that ends stays in its
-            place, and goes to its group once the pointer has left.
+            place, and goes to its group once the pointer has left. On the
+            desktop it keeps the height of its row too, and a new job follows
+            the last one.
         - Global controls: pause all, bandwidth limit, clear what ended. A
             failure stays until the owner dismisses it.
         - The local folder of a finished download, with a way to show the file
@@ -35,10 +37,6 @@ export anchor TransferPanel extends Surface:
             priority by keyboard or drag.
     rules:
         - A paused or canceled job gives its place to the next one at once.
-        - On the desktop no row changes its group or its height under the
-            pointer. While the pointer is over the list, a job that ends keeps its
-            row, and a new one follows the last. When it has left, all are in
-            their groups.
         - A job that failed, or whose source changed, starts again as a new job.
         - Locking or signing out by hand while a job is not finished asks first,
             with going on as the suggestion, and names the first of those jobs.
