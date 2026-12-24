@@ -557,6 +557,7 @@ fn a_kit_brings_everything_back_through_the_window() {
         a.cli(&["status"])["account"]["signedIn"] == true
     });
     v.press("create");
+    v.press("agree");
     v.press("Unlock passphrase");
     v.write("a new passphrase");
     v.keys(&["Return"]);

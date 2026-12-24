@@ -81,6 +81,23 @@ enum Command {
         /// Unlock with the keyring of the desktop session from now on.
         #[arg(long)]
         keyring: bool,
+        /// How the vault is deployed; `drive profile` explains the choices.
+        /// Without it you are asked, when you type the unlock passphrase too.
+        #[arg(long, value_name = "PROFILE")]
+        profile: Option<String>,
+        /// You know that recovery depends on whoever runs the service until
+        /// a way to the storage of your own has passed its check.
+        #[arg(long, requires = "profile")]
+        accept_dependence: bool,
+    },
+    /// Show how the vault is deployed, what that promises, and whether its
+    /// recovery depends on the service; or choose it.
+    Profile {
+        /// `selfHostedOwnerS3` for a bucket that you control, `localEncryptedStore` for the disk
+        /// of the server.
+        profile: Option<String>,
+        #[arg(long, requires = "profile")]
+        accept_dependence: bool,
     },
     /// Reads a storage root with a kit alone, for the test of a kit. The
     /// daemon starts it.
@@ -1098,13 +1115,23 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             kit_out,
             kit_passphrase_file,
             keyring,
+            profile,
+            accept_dependence,
         } => {
             let typed = passphrase_file.is_none();
             let unlock = passphrase(passphrase_file, "new unlock passphrase", true)?;
             let kit = kit_passphrase(kit_passphrase_file, typed)?;
+            let token_file = absolute_file(token_file)?;
+            let (profile, agree) = match profile {
+                None if typed => {
+                    let req = json!({"op": "profile", "service": service, "tokenFile": token_file});
+                    ask_profile(&ipc::call(&paths, req)?)?
+                }
+                p => (p, accept_dependence),
+            };
             tell(
                 json!({"op": "create-vault", "service": service, "name": name,
-                   "tokenFile": absolute_file(token_file)?,
+                   "tokenFile": token_file, "profile": profile, "agree": agree,
                    "label": label, "passphrase": unlock, "kitPassphrase": kit,
                    "keyring": keyring, "kitOut": absolute(&kit_out)?}),
             )
@@ -1240,6 +1267,27 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
         }
         Command::Keyring { state } => tell(json!({"op": "keyring", "on": state == "on"})),
         Command::ScreenLock { state } => tell(json!({"op": "screen-lock", "on": state == "on"})),
+        Command::Profile { profile: None, .. } => tell(json!({"op": "profile"})),
+        Command::Profile {
+            profile: Some(p),
+            accept_dependence,
+        } => {
+            let mut req = json!({"op": "set-profile", "profile": p, "agree": accept_dependence});
+            let r = match ipc::ask(&paths, req.clone()) {
+                Err(r) if r.code.as_deref() == Some("agree") && is_person() => {
+                    if !agrees(&format!(
+                        "{}\nDo you agree?",
+                        drive_remote::profile::DEPENDS
+                    ))? {
+                        return Err("nothing was changed".into());
+                    }
+                    req["agree"] = json!(true);
+                    ipc::call(&paths, req)?
+                }
+                r => r.map_err(|r| r.text)?,
+            };
+            out("profile", r)
+        }
         Command::Lock => tell(json!({"op": "lock"})),
         Command::Upload {
             items,
@@ -1752,6 +1800,43 @@ fn wait_restore(paths: &Paths, json_out: bool) -> Result<ExitCode, String> {
         print("restore-status", &r, json_out);
         return Ok(ExitCode::from(code));
     }
+}
+
+/// Asks how a new vault is deployed. The first choice that fits the storage
+/// is the one that Enter takes. Without consent no vault is made.
+fn ask_profile(offer: &Value) -> Result<(Option<String>, bool), String> {
+    let all = offer["choices"].as_array().cloned().unwrap_or_default();
+    let fits: Vec<&Value> = all.iter().filter(|c| c["fits"] == true).collect();
+    let word = |c: &Value, k: &str| c[k].as_str().unwrap_or("").to_string();
+    let Some(first) = fits.iter().position(|c| c["id"] == offer["suggested"]) else {
+        return Ok((None, false));
+    };
+    eprintln!("Where the files are kept:");
+    for (i, c) in fits.iter().enumerate() {
+        eprintln!(
+            "  {}. {}. {}",
+            i + 1,
+            word(c, "title"),
+            word(c, "guarantee")
+        );
+    }
+    let mut chosen = first;
+    if fits.len() > 1 {
+        eprint!("Choose a number [{}]: ", first + 1);
+        let typed = line()?;
+        if !typed.trim().is_empty() {
+            let n = typed.trim().parse::<usize>().ok();
+            chosen = n
+                .filter(|n| (1..=fits.len()).contains(n))
+                .ok_or("that is none of the choices")?
+                - 1;
+        }
+    }
+    let depends = offer["depends"].as_str().unwrap_or("");
+    if !agrees(&format!("{depends}\nDo you agree?"))? {
+        return Err("no vault was made".into());
+    }
+    Ok((Some(word(fits[chosen], "id")), true))
 }
 
 /// Runs a drill to its end, or shows the last one.

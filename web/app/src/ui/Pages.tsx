@@ -13,6 +13,7 @@ import {
   keepDevice, kitKept, limit, limitUploads, loadAsks, loadCoverage, lockAfter, lockAfterMinutes, go, offline, openFolder, persistent, resumeSaved, say, setEpoch, setPhase, signOut, vault, verifiedAt,
   type Ask, type Head, type Interrupted, type DatabaseBackup, type Target,
 } from "./store";
+import { DeploymentSetting } from "./Deployment";
 import { LimitSetting, LimitWaits, type Limit } from "./Limit";
 import { left, plain, plural, size, when } from "./format";
 
@@ -573,6 +574,7 @@ export function Storage(p: { onMenu: () => void }) {
   void loadCoverage();
   return (
     <Page title="Storage and copies" onMenu={p.onMenu}>
+      <DeploymentSetting />
       <Show when={limit.latest?.waits}><LimitWaits limit={limit.latest!} /></Show>
       <Show when={coverage()} fallback={
         <Show when={coverageError()} fallback={<Skeleton />}>

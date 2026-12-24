@@ -6,7 +6,7 @@
 //
 // The caller holds the recovery storage and lets it go.
 
-import { choose, field, go, help, home, job, look, make, newFolder, PASS, pattern, pick, press, row, says, see, shot, signIn, sleep, step, steps, unlock, until, url } from "./lib.mjs";
+import { agree, choose, field, go, help, home, job, look, make, newFolder, PASS, pattern, pick, press, row, says, see, shot, signIn, sleep, step, steps, unlock, until, url } from "./lib.mjs";
 
 const MARK = "WEB-PLAINTEXT";
 const text = (p, t) => p.evaluate((t) => document.body.innerText.includes(t), t);
@@ -17,6 +17,7 @@ const rows = (p, name) => p.$$eval('[role="option"]', (l, n) => l.filter((x) => 
 await steps("pending", {}, async (p) => {
   await signIn(p);
   await press(p, "Create a new vault");
+  await agree(p);
   await press(p, "Continue");
   await field(p, "Unlock passphrase", PASS);
   await field(p, "Repeat it", PASS);

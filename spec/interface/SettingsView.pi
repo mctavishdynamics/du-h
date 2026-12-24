@@ -42,6 +42,10 @@ export anchor SettingsView extends Surface:
             one line, and a button opens their fields.
         caches: One button that clears the cached previews, with their size.
         independentAccess: The read path and checks of @{DeploymentProfiles}.
+        deployment:
+            On an owner device, the chosen profile, its guarantee, and whether
+            recovery depends on the service, as @{DeploymentProfiles.choice}
+            describes. The browser shows it with the storage and its copies.
         decision:
             Another device warns about the history: an owner device takes the end
             that the other device verified and decides which end the vault keeps.

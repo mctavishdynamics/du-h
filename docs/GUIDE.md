@@ -26,7 +26,8 @@ installation in `deploy/README.md`.
 ## First setup
 
 1. Open the address of your drive in a browser, or open the desktop app, and sign in.
-2. Create a vault. Choose an unlock passphrase with at least 10 characters.
+2. Create a vault. The app says where the server keeps the files and what that means when the
+   server is gone. Agree to it to go on. Then choose an unlock passphrase with at least 10 characters.
 3. Save the recovery kit. You can give it a passphrase of its own. Keep that apart from the
    kit: without it the kit is useless.
 4. Choose the saved kit once more when the app asks. It restores a small test file with the
@@ -105,6 +106,10 @@ place holds everything, and what to do when it does not.
 
   `copy` after `--profile` is a section of `~/.aws/credentials`. For a disk, `--source /path/to/copy`
   is enough.
+- **See what your recovery depends on.** The page **Storage and copies** in the browser, the settings
+  of the desktop app and `drive profile` say how the vault is deployed. A vault that was made before
+  this choice existed asks for it once; nothing else changes. Only a check with a way of your own, on
+  the computer that has it, makes the vault independent of the server.
 - **Keep the keys of the storage.** On a bad day you need to reach the bucket without the server.
   Write down with the kit where the copy is and how you sign in at its provider.
 

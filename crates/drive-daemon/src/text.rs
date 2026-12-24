@@ -309,6 +309,37 @@ fn imported(v: &Value) -> String {
     t
 }
 
+/// How the vault is deployed and what its recovery depends on.
+fn deployment(v: &Value) -> String {
+    let mut out = match (v["title"].as_str(), v["profile"].as_str()) {
+        (Some(t), _) => format!("{t}. {}\n", cell(&v["guarantee"])),
+        (_, Some(id)) => format!(
+            "The deployment {} was chosen with a newer version of the drive.\n",
+            clean(id)
+        ),
+        _ => "Nobody chose yet how this vault is deployed.\n".into(),
+    };
+    if v["differs"] == true {
+        out += "WARNING: the service keeps the files in another kind of storage than that.\n";
+    }
+    if v["independent"] == true {
+        out += "A way to the storage without the service passed its check on this computer.\n";
+    } else {
+        out += &format!("{}\n", cell(&v["depends"]));
+        out += "`drive access add` gives this computer a way of your own, and `drive drill` \
+                practises with it.\n";
+    }
+    if v["waits"] == true {
+        out += "Choose and agree with `drive profile PROFILE`:\n";
+        for c in v["choices"].as_array().into_iter().flatten() {
+            if c["fits"] == true {
+                out += &format!("  {}: {}\n", cell(&c["id"]), cell(&c["guarantee"]));
+            }
+        }
+    }
+    out
+}
+
 /// How a recovery drill ended: what it proved, and what it did not.
 fn drill(v: &Value) -> String {
     if v["running"] == true {
@@ -640,6 +671,7 @@ pub fn answer(op: &str, v: &Value) -> String {
             },
         ),
         "drill" => drill(v),
+        "profile" => deployment(v),
         "access-list" | "access-check" => {
             let l = if op == "access-list" {
                 &v["paths"]
@@ -831,6 +863,10 @@ pub fn answer(op: &str, v: &Value) -> String {
                 format!("The vault {vault} is ready to use.\n\n")
             };
             t += &kit_file(v, "drive test-kit");
+            if v["profileWaits"] == true {
+                t += "\nChoose how the vault is deployed, and see what its recovery depends on: \
+                      `drive profile`\n";
+            }
             if let Some(why) = v["nameProblem"].as_str() {
                 t += &format!("\nIts name was not saved: {}\n", clean(why));
             }

@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use gpui::{Modifiers, TestAppContext, VisualTestContext, size};
 
-use super::tests::{Fake, file, opened, pause, press, rows, spot, spots, until, vault};
+use super::tests::{Fake, file, offer, opened, pause, press, rows, spot, spots, until, vault};
 use super::*;
 
 fn asks(fake: &Fake, op: &str) -> Vec<Value> {
@@ -1614,6 +1614,42 @@ fn the_screen_locks_the_vault_when_asked_and_says_when_it_cannot(cx: &mut TestAp
     assert!(warned(cx));
     press("screen-lock", cx);
     until("the option", &drive, cx, |d| d.status["screenLock"]["on"] == false);
+}
+
+#[gpui::test]
+fn an_older_vault_asks_for_its_deployment(cx: &mut TestAppContext) {
+    let set = Arc::new(AtomicU32::new(0));
+    let now = set.clone();
+    let fake = Fake::start(move |r| {
+        let chosen = now.load(Ordering::SeqCst) == 1;
+        let mut v = offer();
+        match text(r, "op") {
+            "set-profile" => now.store(1, Ordering::SeqCst),
+            "profile" if chosen => {}
+            "profile" => {
+                v["waits"] = json!(true);
+                return Ok(v);
+            }
+            _ => return vault(r),
+        }
+        v["profile"] = json!("localEncryptedStore");
+        v["title"] = json!("The disk of the server");
+        Ok(v)
+    });
+    let (drive, cx) = fake.open(cx);
+    opened(&drive, cx);
+    press("nav-settings", cx);
+    until("the question", &drive, cx, |d| d.deployment.now["waits"] == true);
+    assert!(!spots("Choose how this vault is deployed", cx).is_empty());
+    press("deployment", cx);
+    // Without consent nothing is saved.
+    press("save-deployment", cx);
+    assert!(asks(&fake, "set-profile").is_empty());
+    press("agree", cx);
+    press("save-deployment", cx);
+    until("the choice", &drive, cx, |d| d.deployment.now["profile"] == "localEncryptedStore");
+    assert_eq!((&asks(&fake, "set-profile")[0]["profile"], &asks(&fake, "set-profile")[0]["agree"]), (&json!("localEncryptedStore"), &json!(true)));
+    assert!(spots("Choose how this vault is deployed", cx).is_empty());
 }
 
 #[gpui::test]

@@ -25,6 +25,7 @@ pub mod paths;
 pub mod pdf;
 pub mod place;
 pub mod player;
+pub mod profile;
 pub mod proxy;
 pub mod raw;
 mod recovered;

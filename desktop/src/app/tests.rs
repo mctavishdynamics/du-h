@@ -102,6 +102,14 @@ pub(super) fn file(name: &str) -> Value {
 }
 
 /// A vault with two files and a folder.
+/// What the daemon offers for a new vault at a service with one disk.
+pub(super) fn offer() -> Value {
+    json!({"choices": [
+        {"id": "selfHostedOwnerS3", "title": "A bucket", "guarantee": "Yours.", "fits": false},
+        {"id": "localEncryptedStore", "title": "The disk of the server", "guarantee": "One copy.", "fits": true},
+    ], "suggested": "localEncryptedStore", "depends": "Recovery depends on the operator."})
+}
+
 pub(super) fn vault(r: &Value) -> Reply {
     let id = text(&r["params"], "id");
     Ok(match (text(r, "op"), text(r, "view")) {
@@ -577,6 +585,7 @@ fn fresh(vaults: u64, signed: Arc<AtomicU32>) -> impl Fn(&Value) -> Reply + Send
         "status" if signed.load(Ordering::SeqCst) == 2 => return vault(r),
         "status" => json!({"vault": null, "account": {"signedIn": true, "service": "https://drive.example"}}),
         "service-info" => json!({"vaults": vaults, "build": "abc"}),
+        "profile" => offer(),
         "sign-in" => {
             signed.store(1, Ordering::SeqCst);
             json!({"url": "https://id.example"})
@@ -629,11 +638,17 @@ fn a_new_kit_may_have_a_passphrase_and_waits_for_the_storage(cx: &mut TestAppCon
         assert_eq!(d.fields.kit_again.read(cx).refused(), "The two passphrases differ.");
         d.fields.kit_again.update(cx, |f, cx| f.set("kit words", None, cx));
         d.enroll(true, window, cx);
+        // Nothing is made before the owner agrees to what recovery depends on.
+        assert!(d.setup_error.contains("agree"), "{}", d.setup_error);
     });
+    until("the offer", &drive, cx, |d| d.deployment.chosen() == "localEncryptedStore");
+    assert!(spots("profile-0", cx).is_empty());
+    press("agree", cx);
+    drive.update_in(cx, |d, window, cx| d.enroll(true, window, cx));
     let to = kit.clone();
     cx.simulate_new_path_selection(move |_| Some(to));
     until("the vault", &drive, cx, |d| d.runs(setup::FIRST) && d.phase == Phase::Open);
-    assert!(fake.count(|r| text(r, "op") == "create-vault" && r["kitPassphrase"] == "kit words" && r["kitOut"] == json!(kit)) == 1);
+    assert!(fake.count(|r| text(r, "op") == "create-vault" && r["kitPassphrase"] == "kit words" && r["kitOut"] == json!(kit) && r["profile"] == "localEncryptedStore" && r["agree"] == true) == 1);
     drive.read_with(cx, |d, cx| assert!(d.fields.kit_pass.read(cx).text().is_empty() && !d.dialogs.is_open()));
     ready.store(1, Ordering::SeqCst);
     pause(cx, 5500);

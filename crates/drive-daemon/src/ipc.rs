@@ -130,6 +130,14 @@ fn secret(req: &Value, key: &str) -> Option<SecretString> {
     Some(SecretString::from(text.to_string()))
 }
 
+/// The deployment that a request names, and whether the owner agreed.
+fn chosen(req: &Value) -> Option<crate::profile::Chosen<'_>> {
+    Some(crate::profile::Chosen {
+        id: req["profile"].as_str()?,
+        agreed: req["agree"] == true,
+    })
+}
+
 /// A token file that a script names, or the session of the sign-in.
 fn token_file(daemon: &Daemon, req: &Value) -> std::path::PathBuf {
     match req["tokenFile"].as_str() {
@@ -175,7 +183,13 @@ fn handle(daemon: &Arc<Daemon>, req: &Value, token: &str) -> Value {
                 secret(req, "kitPassphrase"),
                 req["keyring"] == true,
                 req["name"].as_str(),
+                chosen(req),
             ),
+            "profile" => match req["service"].as_str() {
+                Some(service) => daemon.profiles(service, &token_file(daemon, req)),
+                None => daemon.profile(),
+            },
+            "set-profile" => daemon.set_profile(&chosen(req).ok_or("the request needs profile")?),
             "unlock" => daemon.unlock(SecretString::from(text(req, "passphrase")?.to_string())),
             "unlock-keyring" => daemon.unlock_with_keyring(),
             "keyring" => daemon.set_keyring(req["on"] == true),
@@ -379,6 +393,7 @@ fn code_of(error: &str) -> Option<&'static str> {
         crate::held::LOCKED => Some("locked"),
         crate::held::AWAY => Some("offline"),
         crate::held::REMOVED => Some("removed"),
+        e if e.starts_with(drive_remote::profile::AGREE) => Some("agree"),
         crate::batch::STOPPED => Some("stopped"),
         e if e.starts_with("folder gone: ") => Some("folderGone"),
         e if e.starts_with("a sibling named ") => Some("collision"),
@@ -422,6 +437,7 @@ fn patience(req: &Value) -> Option<Duration> {
         "pair-status",
         "pairings",
         "preview-data",
+        "profile",
         "recovery-key",
         "search",
         "service-info",

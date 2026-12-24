@@ -8,7 +8,8 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
-  browser, button, choose, downloads, field, files, go, gone, menu, offered, pattern, pick, press, problems, row, see, shot, shots,
+  agree, browser, button, choose, downloads, field, files, go, gone, menu, offered, pattern, pick, press, problems, row, see, shot,
+  shots,
   signIn, sleep, step, until, url, work,
 } from "./lib.mjs";
 
@@ -41,6 +42,10 @@ try {
   await press(p, "Back");
   await press(p, "Create a new vault");
   await see(p, "What this server sees");
+  // Without consent there is no way on.
+  const stuck = await p.$$eval("button", (l) => l.find((b) => b.textContent.trim() === "Continue").disabled);
+  if (!stuck) throw new Error("a vault could be made without the consent of the owner");
+  await agree(p);
   await shot(p, "02-operator");
   await press(p, "Continue");
   await field(p, "Unlock passphrase", PASS);

@@ -1,4 +1,3 @@
-from ../deployment/DeploymentProfiles import DeploymentProfiles
 from ../interface/TransferPanel import TransferPanel
 from ../media/LocalSearch import LocalSearch
 from ../operations/Observability import Observability
@@ -45,9 +44,6 @@ export anchor DeliveryPlan:
             shared index fragments, as @{LocalSearch} describes.
         - A pause, a drain and a display of the jobs of a worker in
             @{HeadlessClient}.
-        - The choice of a deployment profile at vault creation, and the
-            confirmation of a weaker guarantee, as @{DeploymentProfiles.rules}
-            requires.
         - The metrics that @{Observability.metrics} names.
         - The count of bytes and objects of each target, with its alert and its
             change of routing, as @{Placement.rules} describes.

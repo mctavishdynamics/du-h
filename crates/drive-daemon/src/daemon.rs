@@ -441,7 +441,10 @@ impl Daemon {
             .map_err(|e| format!("the account session {}: {e}", settings.token_file.display()))
     }
 
-    fn remote(settings: &Settings, device: Option<(Id, [u8; 32])>) -> Result<RemoteStore, String> {
+    pub(crate) fn remote(
+        settings: &Settings,
+        device: Option<(Id, [u8; 32])>,
+    ) -> Result<RemoteStore, String> {
         let mut r = RemoteStore::new(&settings.service, &Self::read_token(settings)?);
         r.backoff = Self::backoff();
         Ok(match device {
@@ -511,6 +514,7 @@ impl Daemon {
         kit_passphrase: Option<SecretString>,
         keyring: bool,
         name: Option<&str>,
+        profile: Option<crate::profile::Chosen>,
     ) -> Result<Value, String> {
         if self.paths.keystore().exists() {
             return Err("this device already holds a vault".into());
@@ -527,6 +531,11 @@ impl Daemon {
             vault: String::new(),
         };
         let remote = Self::remote(&settings, None)?;
+        // A choice that does not hold is refused while nothing is made.
+        if let Some(p) = &profile {
+            let kinds = crate::profile::kinds(&remote)?;
+            drive_remote::profile::check(p.id, p.agreed, &kinds, false).map_err(|e| e.message)?;
+        }
         // The place of the kit is taken before the service makes a vault: a
         // vault without its kit is of no use to anybody.
         let kit = KitPlace::take(kit_out)?;
@@ -562,8 +571,11 @@ impl Daemon {
         self.fresh().map_err(|e| e.message)?;
         // The vault is there: a name that was not saved can be given later.
         let named = name.map(|n| self.view("nameVault", &json!({ "name": n })));
+        // So can the choice. Until then the vault shows that it waits.
+        let chosen = profile.map(|p| self.set_profile(&p));
         Ok(
-            json!({ "vault": vault, "nameProblem": named.and_then(Result::err), "kit": kit_out.display().to_string(), "kitProtected": protected,
+            json!({ "vault": vault, "profileWaits": !matches!(chosen, Some(Ok(_))),
+                   "profileProblem": chosen.and_then(Result::err), "nameProblem": named.and_then(Result::err), "kit": kit_out.display().to_string(), "kitProtected": protected,
                    "keyringProblem": keyring.flatten(),
                    "pending": pending,
                    "recovery": if pending {

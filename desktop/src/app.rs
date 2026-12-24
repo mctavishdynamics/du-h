@@ -30,6 +30,7 @@ mod trail;
 mod browse;
 mod daemon;
 mod decide;
+mod deployment;
 mod devices;
 mod dialog;
 mod drag;
@@ -200,6 +201,8 @@ pub struct Drive {
     keyring: bool,
     /// The kit of a new vault gets a passphrase of its own.
     protect: bool,
+    /// How the vault is deployed, or what a new one can choose.
+    deployment: deployment::Deployment,
     /// The person wants another service than the one of the session.
     elsewhere: bool,
     /// What the service says of itself and of the account.
@@ -479,6 +482,7 @@ impl Drive {
             setup_busy: false,
             keyring: true,
             protect: false,
+            deployment: Default::default(),
             elsewhere: false,
             service: Value::Null,
             service_asked: None,

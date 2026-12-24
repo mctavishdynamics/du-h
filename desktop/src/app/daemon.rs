@@ -300,6 +300,7 @@ impl Drive {
         self.unpictured.clear();
         self.checked.clear();
         self.recovery = Value::Null;
+        self.deployment = Default::default();
         self.limit = Value::Null;
         self.old = Default::default();
         self.history = Value::Null;
@@ -429,6 +430,7 @@ impl Drive {
             }
             View::Settings => {
                 self.load_recovery(cx);
+                self.load_deployment(cx);
                 self.load_limit(cx);
                 self.ask_service(cx);
             }
