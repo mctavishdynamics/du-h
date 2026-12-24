@@ -22,17 +22,36 @@ const give = async (p, file, within = ".standing") => {
 
 await steps("kit", {}, async (p) => {
   await newVault(p);
+  const READER = Buffer.from("the reader");
+  const offered = (r) =>
+    r.url.startsWith("/download/") ? { status: 200, body: READER } : r.url === "/v1/protocol" ? { status: 200, body: Buffer.from('{"versions":[1],"service":"0123456789abcdef0123"}') } : null;
+  rules.of = offered;
   // Setup ended without a kit: a saved one is tested, and then lost.
   await go(p, "Settings");
   await press(p, "Save the kit");
   await see(p, "Save the recovery kit");
   await press(p, "Save the kit");
   const old = await saved("recovery-kit");
+  await p.waitForSelector('a[href="/download/recovery-reader.zip"]', { visible: true });
+  await p.waitForSelector('a[href="/download/recovery-reader.zip.sha256"]', { visible: true });
+  await shot(p, "k0-kit-saved");
   await press(p, "Continue");
   await give(p, old, ".card");
   await see(p, "This folder is empty");
+  // Nothing moves under the pointer when the answers of the core arrive.
+  await p.evaluate(() => {
+    window.places = new Set();
+    (function look() {
+      const b = [...document.querySelectorAll("button")].find((x) => x.textContent === "Change the passphrase");
+      if (b) window.places.add(Math.round(b.getBoundingClientRect().top / 8));
+      requestAnimationFrame(look);
+    })();
+  });
   await go(p, "Settings");
   await see(p, "The recovery kit works");
+  await p.waitForSelector('[aria-label="Recovery"] a[href="/download/recovery-reader.zip"]', { visible: true });
+  await see(p, "service 0123456789ab");
+  if ((await p.evaluate(() => window.places.size)) !== 1) throw new Error(`the settings move: ${await p.evaluate(() => [...window.places])}`);
   await press(p, "Replace");
   await shot(p, "k1-replace");
   await press(p, "Save the new kit");
@@ -68,6 +87,7 @@ await steps("kit", {}, async (p) => {
   // What does not fit is said before anything is sent.
   await go(p, "Storage and copies");
   await see(p, "of 7.6 MiB used");
+  await see(p, "Database backup:");
   await home(p);
   make("big.bin", pattern(9_000_000, MARK));
   make("fits.bin", pattern(6_500_000, MARK));
@@ -143,7 +163,7 @@ await steps("kit", {}, async (p) => {
   const other = await browser("kit-only");
   try {
     const q = other.p;
-    rules.of = (r) => (r.url.startsWith("/download/") ? { status: 200, body: Buffer.from("the reader") } : null);
+    rules.of = offered;
     await signIn(q);
     await press(q, "I have only my recovery kit");
     await shot(q, "k8-kit-only");

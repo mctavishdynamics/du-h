@@ -27,6 +27,15 @@ export const NO_READER = "This service does not offer it. Ask its operator for d
 export const ReaderLink = (p: { primary?: boolean }) => (
   <a class="btn" classList={{ primary: p.primary }} href={READER} download="recovery-reader.zip">Download</a>
 );
+/** The offer in the step that saves the kit; nothing where there is none. */
+export function ReaderOffer() {
+  const offered = readerOffered();
+  return (
+    <Show when={offered()}>
+      <p class="dim">Keep the <a href={READER} download="recovery-reader.zip">recovery reader</a> beside it, the program that restores the files (<a href={`${READER}.sha256`} download="recovery-reader.zip.sha256">checksum</a>).</p>
+    </Show>
+  );
+}
 
 interface Read { file: string; vault: string; created: string; commands: string[] }
 

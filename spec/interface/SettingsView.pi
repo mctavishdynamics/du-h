@@ -49,7 +49,9 @@ export anchor SettingsView extends Surface:
     storagePage:
         Storage and copies is a page of its own in the web app. It shows the
         used, the held and the free space of the quota of the vault, with the
-        copies of the vault and the cleanup. From 80 percent on, every page
+        copies of the vault, the free space of each storage target where it is
+        known, and the cleanup. One quiet line says whether the database of the
+        service is backed up and that losing it loses no file. From 80 percent on, every page
         says how much of the space is used.
     states:
         locked: Only the about section and unlock.

@@ -3,7 +3,7 @@
 // test/unit does the same with stand-ins.
 
 import type { Collision, FromWorker, Job } from "./types";
-import { away, pause, Refused, transient, type Signed } from "./fault.ts";
+import { away, codeOf, NEEDS_YOU, pause, Refused, transient, worded, type Signed } from "./fault.ts";
 
 export interface Around {
   core: {
@@ -401,7 +401,7 @@ async function runUpload(r: Running) {
     if (/name collision/.test(m)) report(r, "blocked", "A file with this name exists now.");
     else if (/source changed/.test(m)) report(r, "blocked", m.replace(/^.*source changed/, "Source changed"));
     else if (GONE.test(m)) report(r, "blocked", "Its folder is no longer there. What was sent is kept.");
-    else if (/quotaExceeded/.test(m)) report(r, "blocked", "The vault is full. Storage and copies shows what a cleanup frees.");
+    else if (NEEDS_YOU.includes(codeOf(e))) report(r, "blocked", worded(codeOf(e)));
     else if ((e instanceof Refused && e.status === 401) || /account session/.test(m)) report(r, "blocked", "The account session ended; sign in again.");
     else report(r, "failed", m);
   }

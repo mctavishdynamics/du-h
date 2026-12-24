@@ -1,5 +1,7 @@
 // Wording: absolute times with relative hints, and binary units.
 
+import { codeOf, worded } from "../core/fault.ts";
+
 export function size(n: number | undefined): string {
   if (n === undefined) return "";
   if (n < 1024) return `${n} B`;
@@ -44,6 +46,8 @@ export const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n ==
 /** The message of the core without its technical lead. */
 export function plain(e: unknown): string {
   const m = (e as Error)?.message ?? String(e);
+  const known = worded(codeOf(e));
+  if (known) return known;
   return m.replace(/^the service(?: refused)?: (?:\w+: )?/, "").replace(/^\w/, (c) => c.toUpperCase());
 }
 

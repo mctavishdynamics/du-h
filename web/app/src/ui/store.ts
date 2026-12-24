@@ -25,8 +25,12 @@ export interface Target {
   confirmed: { number: number; at: number; device: string } | null;
   lastError: string | null;
   failingSince: number | null;
-  check: { at: number; checked: number; copied: number; repaired: number; lost: number } | null;
+  check: { at: number; checked: number; copied: number; repaired: number; lost: number; unreadable?: number; unexplained?: number } | null;
+  missing?: number;
+  extraError?: string | null;
+  space?: { totalBytes: number; freeBytes: number } | null;
 }
+export interface DatabaseBackup { state: string; at: number | null; testedAt: number | null; testProblem: string | null }
 
 export const [phase, setPhase] = createSignal<Phase>("loading");
 export const [problem, setProblem] = createSignal("");
@@ -44,7 +48,7 @@ export const [offline, setOffline] = createSignal(false);
 export const [refreshedAt, setRefreshedAt] = createSignal(0);
 export const [expired, setExpired] = createSignal(false);
 export const [security, setSecurity] = createSignal("");
-export const [coverage, setCoverage] = createSignal<{ head: number; targets: Target[]; usage?: Usage } | null>(null);
+export const [coverage, setCoverage] = createSignal<{ head: number; targets: Target[]; usage?: Usage; databaseBackup?: DatabaseBackup } | null>(null);
 /** An upload that did not end when its page closed. */
 export interface Interrupted {
   job: string;

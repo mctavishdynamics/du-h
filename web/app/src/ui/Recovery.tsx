@@ -86,7 +86,7 @@ export function Recovery() {
   };
   const renew = async (kit: string, passphrase?: string) => {
     setNote("");
-    const k = await core.call("refreshKit", { kit, locations: await locations(), ...(passphrase ? { passphrase } : {}) });
+    const k = await core.call("refreshKit", { kit, ...(passphrase ? { passphrase } : {}) });
     save(`drive-recovery-kit-${vault()!.vaultId.slice(0, 8)}-renewed.txt`, k.kit);
     setNote("The new file was saved. Test it, then replace your copies with it.");
   };
@@ -182,7 +182,7 @@ export function Recovery() {
     };
   });
   const offered = readerOffered();
-  const replaceable = () => step() === "none" && (state() === "recovery-ready" || kitKept()) && rotation.latest;
+  const replaceable = () => step() === "none" && (state() === "recovery-ready" || kitKept());
   return (
     <section class="section" aria-label="Recovery">
       <Standing flag="recoverable" mark={words().mark} title={words().title} actions={words().actions}>{words().text}</Standing>
@@ -196,7 +196,8 @@ export function Recovery() {
         </Show>
         <Show when={replaceable()}>
           <Setting title="Replace a lost kit" text="When it was lost or somebody saw it. It gets a new key, and the old kit opens nothing that comes after.">
-            <button class="btn" disabled={offline()} onClick={() => setMaking(true)}>Replace</button>
+            {/* The row has its place before the core answers: nothing moves under a pointer. */}
+            <button class="btn" disabled={offline() || !rotation.latest} onClick={() => setMaking(true)}>Replace</button>
           </Setting>
         </Show>
         <Setting title="Recovery reader" text={`The program that restores the files with the kit, without this service. ${offered() === false ? NO_READER : "Keep it beside the kit."}`}>

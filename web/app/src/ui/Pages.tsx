@@ -11,7 +11,7 @@ import { Dialog, FileButton, FilesButton, Icon, IconButton, Loaded, Secret, Sett
 import {
   active, attempt, cachedPreviews, change, clearFinished, clearPreviews, close, decide, prepareKeys, resolve, temporary, core, coverage, asks, coverageError, dismiss, epoch, forget, forgetDevice, forgotten, interrupted, jobs,
   keepDevice, kitKept, limit, limitUploads, loadAsks, loadCoverage, lockAfter, lockAfterMinutes, go, offline, openFolder, persistent, resumeSaved, say, setEpoch, setPhase, signOut, vault,
-  type Ask, type Head, type Interrupted, type Target,
+  type Ask, type Head, type Interrupted, type DatabaseBackup, type Target,
 } from "./store";
 import { left, plain, plural, size, when } from "./format";
 
@@ -441,7 +441,9 @@ function checkNote(t: Target): string {
   if (!c?.checked) return "Not checked as a whole yet";
   const found = [
     c.lost ? `${plural(c.lost, "object")} missing or damaged, and no copy has them` : "",
+    c.unreadable ? `${plural(c.unreadable, "object")} could not be read` : "",
     c.repaired ? `${plural(c.repaired, "damaged object")} repaired` : "",
+    c.unexplained ? `${plural(c.unexplained, "object")} gone since the database was restored, for the operator to explain` : "",
   ].filter(Boolean);
   return `Checked ${when(c.at * 1000)}: ${plural(c.checked, "object")}, ${found.join("; ") || "all intact"}`;
 }
@@ -452,8 +454,8 @@ const KIND: Record<string, string> = { "server-local": "on the server", s3: "S3 
 /** What the owner has to know first about the copies. A problem comes
  *  before a count, and a count is what the service says. */
 function standing(all: Target[]): { mark: Mark; title: string; text: string } {
-  const full = all.filter((t) => !t.lag && !t.failingSince && !t.check?.lost);
-  const lost = all.find((t) => t.check?.lost);
+  const full = all.filter((t) => !t.lag && !t.failingSince && !t.check?.lost && !t.missing);
+  const lost = all.find((t) => t.check?.lost || t.missing);
   const away = all.find((t) => t.failingSince || t.lastError);
   const behind = all.find((t) => t.lag);
   if (lost) return { mark: "failed", title: `${lost.targetId} misses data that no copy has`, text: "Keep every device that still has the files. The details are below." };
@@ -461,6 +463,16 @@ function standing(all: Target[]): { mark: Mark; title: string; text: string } {
   if (all.length === 1) return { mark: "pending", title: "There is only one copy", text: "If this storage is lost, the files are lost with it. Add a second storage target in the configuration of the service." };
   if (behind) return { mark: "pending", title: `${behind.targetId} is catching up`, text: `${plural(behind.lag, "revision")} and ${size(behind.pendingBytes)} are still to be copied.` };
   return { mark: "filled", title: `${all.length} places hold the whole vault`, text: "This is what the service says. A desktop app can check each copy through its own access." };
+}
+
+/** The backup of the database of the service, in one line. */
+function backup(b: DatabaseBackup): { bad: boolean; text: string } {
+  const safe = "Without it no file is lost, but a repair of the service takes longer.";
+  if (b.testProblem) return { bad: true, text: `Database backup: the last restore test failed (${b.testProblem}). ${safe}` };
+  if (b.state === "good") return { bad: false, text: `Database backup: works, last ${b.at ? when(b.at * 1000) : "today"}${b.testedAt ? `; a restore was tested ${when(b.testedAt * 1000)}` : ""}.` };
+  if (b.state === "late") return { bad: true, text: `Database backup: late${b.at ? `, the last one is from ${when(b.at * 1000)}` : ""}. Its operator should look at the backup. ${safe}` };
+  if (b.state === "off") return { bad: true, text: `Database backup: off. The operator turns it on in the deployment. ${safe}` };
+  return { bad: false, text: `Database backup: not known; the service heard of none. ${safe}` };
 }
 
 /** What the vault takes of its quota. Each file counts once, not once for
@@ -522,6 +534,11 @@ export function Storage(p: { onMenu: () => void }) {
                           {t.lastError ? `. ${t.lastError}` : ""}
                         </span><br />
                         <span class="small" classList={{ dim: !t.check?.lost, failedText: !!t.check?.lost }}>{checkNote(t)}</span><br />
+                        <Show when={t.missing}>{(n) => <><span class="small failedText">Lacks {plural(n(), "object")} that no other place can give</span><br /></>}</Show>
+                        <Show when={t.extraError}>{(why) => <><span class="small stalled">Previews were not copied here: {why()}</span><br /></>}</Show>
+                        <Show when={t.space}>
+                          {(s) => <><span class="small" classList={{ dim: s().freeBytes >= s().totalBytes / 10, stalled: s().freeBytes < s().totalBytes / 10 }}>{size(s().freeBytes)} of {size(s().totalBytes)} free on it</span><br /></>}
+                        </Show>
                         <span class="small dim">
                           {t.confirmed ? `A device confirmed it up to revision ${t.confirmed.number}, ${when(t.confirmed.at * 1000)}` : "Not confirmed by a device yet; this is what the service says"}
                         </span>
@@ -530,6 +547,9 @@ export function Storage(p: { onMenu: () => void }) {
                   )}
                 </For>
               </ul>
+              <Show when={c().databaseBackup}>
+                {(b) => <p class="small" classList={{ dim: !backup(b()).bad, stalled: backup(b()).bad }}>{backup(b()).text}</p>}
+              </Show>
             </section>
           </>
         )}
@@ -737,6 +757,20 @@ export function Settings(p: { onMenu: () => void }) {
   const [removing, setRemoving] = createSignal(false);
   const [warned, setWarned] = createSignal(false);
   const [cached, { refetch: again }] = createResource(cachedPreviews);
+  const [service] = createResource(async () => {
+    try {
+      return ((await (await fetch("/v1/protocol")).json()) as { service?: string }).service ?? "";
+    } catch {
+      return "";
+    }
+  });
+  /** The builds of the page and of the service, where they are known. */
+  const versions = () => {
+    const short = (c: string) => (/^[0-9a-f]{12,}$/.test(c) ? c.slice(0, 12) : c === "unknown" ? "" : c);
+    const [page, there] = [short(import.meta.env.DRIVE_COMMIT ?? ""), short(service.latest ?? "")];
+    if (page && page === there) return page;
+    return [page && `page ${page}`, there && `service ${there}`].filter(Boolean).join(", ") + (page && there ? ". Reload the page to get the present one." : "");
+  };
   return (
     <Page title="Settings" onMenu={p.onMenu}>
       <Show when={vault()?.owner} fallback={<p class="dim">An owner device keeps the recovery kit and the name of this vault.</p>}>
@@ -807,6 +841,7 @@ export function Settings(p: { onMenu: () => void }) {
           <dt>This device</dt><dd>{vault()?.label}</dd>
           <dt>Verified history</dt><dd>Revision {vault()?.head}, {when((vault()?.verifiedAt ?? 0) * 1000)}</dd>
           <Show when={vault()?.witnesses}><dt>Freshness</dt><dd>{plural(vault()!.witnesses, "witness key")} pinned</dd></Show>
+          <Show when={versions()}><dt>Built from</dt><dd>{versions()}</dd></Show>
           <dt>Protocol</dt><dd>Version 1, not externally reviewed. Keep another copy of files you cannot replace.</dd>
         </dl>
       </section>

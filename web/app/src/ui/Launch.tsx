@@ -6,7 +6,7 @@ import { device } from "../core/device";
 import { core, enter, enterForNow, forgetDevice, keepDevice, keepMark, parting, phase, problem, proceed, say, signIn, start, unlock, vaults, config } from "./store";
 import { Decide } from "./Decide";
 import { KitFile } from "./Kit";
-import { KitOnly } from "./KitOnly";
+import { KitOnly, ReaderOffer } from "./KitOnly";
 import { Icon, Secret } from "./parts";
 import { plain, save, when } from "./format";
 
@@ -280,7 +280,7 @@ export function Setup(p: { at?: Step }) {
             <input type="checkbox" checked={protect()} onChange={(e) => setProtect(e.currentTarget.checked)} />
             <span>
               Protect the kit with a passphrase of its own. A forgotten kit passphrase makes the kit useless, so keep it
-              apart from the kit.
+              apart from the kit. Where the files are stored stays readable without it.
             </span>
           </label>
           <Show when={protect()}>
@@ -289,6 +289,7 @@ export function Setup(p: { at?: Step }) {
           <Failure text={error()} />
           <Show when={saved()}>
             <p role="status">The kit is in the downloads of this browser, as <span class="mono file-name">{saved()}</span>. Move it to a safe place, then go on.</p>
+            <ReaderOffer />
           </Show>
           <div class="actions">
             <button
