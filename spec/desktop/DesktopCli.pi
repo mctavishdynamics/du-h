@@ -1,16 +1,28 @@
+from ../catalog/Trash import Trash
 from ../deployment/DeploymentProfiles import DeploymentProfiles
+from ../keys/DevicePairing import DevicePairing
+from ../keys/LockAndUnlock import LockAndUnlock
+from ../keys/RecoveryKit import RecoveryKit
+from ../keys/Revocation import Revocation
+from ../keys/VaultCreation import VaultCreation
 from ../operations/Migration import Migration
 from ../protocol/DaemonIpc import DaemonIpc
 from ../recovery/RecoveredImport import RecoveredImport
 from ../recovery/RecoveredRestore import RecoveredRestore
+from ../storage/GarbageCollection import GarbageCollection
 from ../storage/VersionLimit import VersionLimit
+from ../worker/HeadlessClient import HeadlessClient
 
 export anchor DesktopCli:
     description:
         The command-line client of the desktop daemon, which exposes the same
         operations as the GUI for scripts.
     rules:
-        - It talks only to the daemon over @{DaemonIpc}.
+        - It talks only to the daemon over @{DaemonIpc}, except that the same
+            program runs the daemon in the foreground, which the user service
+            manager starts. With its worker option, that daemon also takes the
+            processing jobs that other devices left, as @{HeadlessClient}
+            describes.
         - It queues uploads and downloads, lists and controls jobs, shows
             evidence, and waits for a job to finish when asked, with an exit
             status that distinguishes complete, failed, canceled and blocked. A
@@ -37,18 +49,22 @@ export anchor DesktopCli:
             anything differs and 2 when it could not be made.
         - It starts and controls a @{RecoveredImport}, and waits for it when
             asked, with a status of its own when something was left out.
-        - It starts and controls a @{RecoveredRestore}. A wait ends with the exit
-            code of the reader.
+        - It starts and controls a @{RecoveredRestore}. A wait ends with the
+            exit code of the reader.
         - It lists the versions of a file and the trash, and makes an earlier
             version the current one again.
         - It empties the trash in one revision, after it said how many items and
             how much space that is and the person confirmed.
         - It shows the used and free space, whether every storage has the newest
             revision, and the state of the database backup.
-        - It shows and sets the @{VersionLimit}: it lists what would go and asks,
-            and a script confirms with an option.
-        - It sets the limits for sending and receiving and the priority of a
-            job.
+        - It shows and sets the @{VersionLimit}: it lists what would go and
+            asks, and a script confirms with an option.
+        - It sets the limits for sending and receiving, the number of segments
+            that move at once, and the priority of a job, and it pauses or
+            resumes one job or all of them.
+        - It gives a blocked job another folder or name, or makes an upload a
+            new version of the file that has its name, and starts a job again
+            that failed or whose source changed.
         - It downloads a file or a folder with all that it holds.
         - Output can be human-readable or JSON lines. For people, lists are
             tables with sizes and times, and no name can move the cursor or turn
@@ -76,8 +92,19 @@ export anchor DesktopCli:
         - It takes ended jobs off the list and changes the unlock passphrase.
         - It signs in to the account of a service through the system browser and
             signs out; scripts can name a file with an account session instead.
-        - It tests a saved recovery kit, which must restore the probe from
-            storage by itself before recovery counts as ready.
+        - It creates a vault as @{VaultCreation} describes, and unlocks and
+            locks the device with the passphrase or through the platform
+            keystore, which it turns on and off, as @{LockAndUnlock} describes.
+        - On a new device it asks to join the vault of an account and shows the
+            code of @{DevicePairing}. On an owner device it lists the pending
+            requests, approves one with the code that the person types, rejects
+            it, lists the devices and revokes one, as @{Revocation} describes.
+        - It tests a saved @{RecoveryKit}, which must restore the probe from
+            storage by itself before recovery counts as ready, and it makes a
+            new kit file from a saved one with the present storage locations.
+        - On an owner device it purges an item with its history, or one version,
+            after the confirmation that @{Trash} requires, and it signs, lists
+            and cancels the deletion plans of @{GarbageCollection}.
         - It lists the vaults set aside on this computer, sets the present one
             aside and goes back to another.
         - It lists folders and creates, renames, moves, trashes and restores
@@ -92,3 +119,28 @@ export anchor DesktopCli:
             @{DeploymentProfiles}. Credentials for a read path are copied from a
             local credential profile into the daemon, never given as
             command-line text.
+    interface:
+        - With JSON output, each answer is one JSON object on a line.
+        - `wait`, and `upload`, `import` or `download` when they wait, exit with
+            status 0 for a job that completed, 3 for one that failed, 4 for one
+            that was canceled, 5 for one that is blocked, 6 when the device is
+            locked and 7 for one that is paused. After several jobs, the last
+            status that is not 0 counts. A pairing that ended without approval,
+            a read path whose check failed and a file that did not verify exit
+            with status 3.
+        - Any other failure exits with status 1 and writes its reason to
+            standard error, or, with JSON output, to standard output as a line
+            that holds `ok` false and the reason.
+        - `wait` ends with an error when the time it allows runs out.
+        - `use-vault` takes the start of an identifier and refuses one that
+            matches no vault set aside or more than one.
+        - `limit` takes a rate such as `500K` or `2M` per second, or `none` to
+            remove a limit. `priority` takes `high`, `normal` or `low`.
+        - `pair` asks for read and contribute unless it names other
+            capabilities, and `approve` gives what the device asked for unless
+            it names others. To be an owner device is given only when it is
+            named.
+        - `purge` refuses to act until `--yes` confirms it.
+        - `sign-in` opens the address of the sign-in in the browser of the
+            system, or prints it when asked not to open a browser, and waits for
+            the outcome.

@@ -172,7 +172,7 @@ impl Drive {
             .role(Role::TreeItem).aria_selected(on).aria_level(depth + 1)
             .when(kids, |d| d.aria_expanded(unfolded))
             .when(at, |d| d.aria_active_descendant())
-            .when(at && focused, |d| d.border_color(t.accent))
+            .when(at && focused, |d| ui::ring(d, t.accent))
             .w_full()
             .gap(em(4.))
             .pl(em(8. + 14. * depth as f32))

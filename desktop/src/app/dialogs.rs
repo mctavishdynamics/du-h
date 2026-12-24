@@ -37,8 +37,12 @@ pub enum Modal {
     Cleanup(Value),
     /// Some items of a move have a name that the folder has already.
     Taken { ids: Vec<String>, from: Option<String>, to: String, taken: Vec<(String, String)> },
-    /// The name of an item of the trash is taken where it came from.
-    Back { id: String, name: String },
+    /// An item of the trash cannot simply go back: its name is taken, or
+    /// the folder is `gone` that held it. `with` is what was chosen so far.
+    Back { ids: Vec<String>, name: String, with: Value, gone: bool },
+    /// The kit of a new vault, which the owner opens again from where it
+    /// was saved. `ring` says why the keyring does not unlock.
+    Prove { kit: PathBuf, pass: Quiet, ring: Option<String> },
     /// `known` is the name of an enrolled device that asks to own the
     /// vault; `owner` is the choice to let it, where the request asks.
     Approve { request: String, asks: Vec<String>, known: Option<String>, owner: Option<bool> },
@@ -69,6 +73,16 @@ pub enum Modal {
     /// Another server, or a vault that was set aside.
     Leave { to: Option<Value> },
     Note { title: String, lines: Vec<String> },
+}
+
+/// A passphrase that no debug output shows.
+#[derive(Clone, PartialEq)]
+pub struct Quiet(pub Option<String>);
+
+impl std::fmt::Debug for Quiet {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("(not shown)")
+    }
 }
 
 /// What a kit file is opened for.

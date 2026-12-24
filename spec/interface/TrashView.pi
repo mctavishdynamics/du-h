@@ -1,4 +1,5 @@
 from ../catalog/Trash import Trash
+from ./CollisionDialog import CollisionDialog
 from ./Surface import Surface
 
 export anchor TrashView extends Surface:
@@ -11,14 +12,18 @@ export anchor TrashView extends Surface:
             left, and whether independent backups still hold it.
         - The size of each item and of the whole trash.
     actions:
-        - Restore, and delete for good, which purges, with explicit confirmation.
-            A purge takes the item only as the confirmation showed it. When it
-            was restored meanwhile, also on another device, nothing is purged
-            and the view says so.
+        - Restore, and delete for good, which purges, with explicit
+            confirmation. A purge takes the item only as the confirmation showed
+            it. When it was restored meanwhile, also on another device, nothing
+            is purged and the view says so.
+        - When the folder that held an item is gone, the desktop says so and
+            offers the top of the vault; when the name is taken there, it offers
+            to keep both, as @{CollisionDialog} describes. Nothing goes to
+            another folder without that choice.
         - Both for several selected items, and Empty trash, each as one signed
             revision with one confirmation that says count and size.
-        - A cleanup that the owner starts first lists what it purges and how much
-            storage it frees, and changes nothing before the confirmation.
+        - A cleanup that the owner starts first lists what it purges and how
+            much storage it frees, and changes nothing before the confirmation.
         - The command line purges what is in the trash. An item in use needs a
             flag of its own, and the answer names what was purged.
     states:

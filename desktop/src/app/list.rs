@@ -55,7 +55,8 @@ pub struct List {
     found_sort: Option<(By, bool)>,
     /// The uploads that have not ended well, of every folder.
     coming: Vec<Value>,
-    /// The uploads that ended, whose rows stay while the pointer is there.
+    /// The uploads that ended, or failed before a later one of the same file.
+    /// Their rows stay while the pointer is there.
     arrived: Vec<Value>,
     /// The pointer is over the list, and aims at a row.
     pointed: bool,
@@ -331,12 +332,17 @@ impl List {
     /// Notes the transfers; those into this folder show in it. True when a
     /// row changed.
     pub fn transfers(&mut self, jobs: &[Value]) -> bool {
-        let coming: Vec<Value> = jobs.iter()
-            .filter(|j| text(j, "direction") == "upload" && !matches!(text(j, "state"), "complete" | "canceled") && j["name"].is_string())
-            .cloned().collect();
-        let arrived: Vec<Value> = jobs.iter()
-            .filter(|j| text(j, "direction") == "upload" && matches!(text(j, "state"), "complete" | "canceled"))
-            .cloned().collect();
+        let uploads = || jobs.iter().filter(|j| text(j, "direction") == "upload");
+        // What a later upload of the same file did replaces an earlier failure.
+        let mut last: HashMap<(&str, &str), i64> = HashMap::new();
+        for j in uploads() {
+            let at = last.entry((text(j, "dest"), text(j, "name"))).or_default();
+            *at = (*at).max(j["job"].as_i64().unwrap_or(0));
+        }
+        let over = |j: &&Value| matches!(text(j, "state"), "complete" | "canceled")
+            || text(j, "state") == "failed" && last[&(text(j, "dest"), text(j, "name"))] > j["job"].as_i64().unwrap_or(0);
+        let coming: Vec<Value> = uploads().filter(|j| !over(j) && j["name"].is_string()).cloned().collect();
+        let arrived: Vec<Value> = uploads().filter(over).cloned().collect();
         let same = arrived == self.arrived;
         self.arrived = arrived;
         if coming == self.coming && (same || self.held.is_none()) {

@@ -201,7 +201,7 @@ impl Drive {
         let step = text(&self.recovery, "step");
         let finishing = self.runs("finish-kit");
         if self.runs(setup::FIRST) {
-            return vec![standing(t, 2, Mark::Pending, "The vault is not in the storage yet".into(), "The service has it and stores its first revision as soon as it can. Then this window tests the kit by itself. Until then, do not rely on it.".into(), Vec::new())];
+            return vec![standing(t, 2, Mark::Pending, "The vault is not in the storage yet".into(), "The service has it and stores its first revision as soon as it can. Then this window asks you to open the kit. Until then, do not rely on it.".into(), Vec::new())];
         }
         if step == "replaced" {
             let give = button(t, "cancel-kit", "Forget it", Kind::Primary, self.online && !self.runs("cancel-kit"), cx.listener(|this, _, _, cx| {

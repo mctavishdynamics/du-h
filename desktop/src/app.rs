@@ -62,6 +62,9 @@ use requests::{Link, Reading, Requests};
 use transfers::moves;
 use trail::{Place, Trail};
 
+/// The width of the preview, `Theme.spacing.previewPanelPixels`.
+const PANEL: f32 = 360.;
+
 type El = AnyElement;
 type Handler = Box<dyn Fn(&gpui::ClickEvent, &mut Window, &mut App)>;
 type Reply = Result<Value, String>;
@@ -602,9 +605,10 @@ impl Drive {
         self.width < 760.
     }
 
-    /// The preview lies over the list.
+    /// The preview lies over the list. Beside it the names would have too
+    /// little room.
     fn over(&self) -> bool {
-        self.width < 900.
+        self.width < 920.
     }
 
     /// What the sidebar leaves of the window.
@@ -614,7 +618,7 @@ impl Drive {
 
     /// What the list has of it.
     fn list_width(&self) -> f32 {
-        self.page_width() - if self.panel && !self.over() { 340. } else { 0. }
+        self.page_width() - if self.panel && !self.over() { PANEL } else { 0. }
     }
 
     /// Escape: closes the topmost thing, and nothing behind it.
