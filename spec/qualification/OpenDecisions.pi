@@ -1,8 +1,10 @@
 from ../archive/FormatQualification import FormatQualification
 from ../archive/SparseReads import SparseReads
+from ../deployment/DeploymentProfiles import DeploymentProfiles
 from ../names/NodeNames import NodeNames
 from ../operations/RouteEvaluation import RouteEvaluation
 from ../publication/FreshnessWitness import FreshnessWitness
+from ../sharing/TeamSharing import TeamSharing
 from ../storage/RetentionDefaults import RetentionDefaults
 from ../transfer/DirectTransfers import DirectTransfers
 from ../transfer/TransferDefaults import TransferDefaults
@@ -43,9 +45,10 @@ export anchor OpenDecisions:
             Whether to run a witness service, owned by @{FreshnessWitness}; the
             owner decides.
         later:
-            Worker trust on hosted machines, shared-folder authority, provider
-            exit guarantees and costs of independent hosted replicas; decided in
-            their phases.
+            Worker trust on hosted machines, and the costs of independent hosted
+            replicas; decided when a hosted offer is planned. The authority over
+            a shared folder is settled by @{TeamSharing}, and what is left after
+            the end of a provider by @{DeploymentProfiles.hosted}.
         product:
             Project name, domain, license, hosted pricing and desktop platforms
             after Linux; the owner decides.

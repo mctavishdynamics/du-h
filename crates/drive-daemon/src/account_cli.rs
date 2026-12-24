@@ -62,6 +62,10 @@ pub enum AccountCommand {
     Reopen,
 }
 
+/// A kit names the storage locations of the day on which it was written.
+const NEW_KIT: &str = "Your kit files still name the former storage. Make a new one with `drive \
+                       refresh-kit`, and look at `drive profile`.";
+
 #[derive(Subcommand)]
 pub enum StorageCommand {
     /// Name an S3 bucket of yours. Use credentials that can read, write and
@@ -187,7 +191,9 @@ pub fn run(
                 storage["accessKey"] = json!(keys.access_key);
                 storage["secretKey"] = json!(keys.secret_key);
             }
-            shown(ask(json!({"op": "account-storage", "storage": storage}))?)
+            let done = shown(ask(json!({"op": "account-storage", "storage": storage}))?);
+            eprintln!("{NEW_KIT}");
+            done
         }
         AccountCommand::Storage {
             command: StorageCommand::Remove { yes },
@@ -197,7 +203,9 @@ pub fn run(
             if !yes && !(is_person() && agrees(question)?) {
                 return Err("nothing was changed; confirm it with --yes".into());
             }
-            shown(ask(json!({"op": "account-storage-remove"}))?)
+            let done = shown(ask(json!({"op": "account-storage-remove"}))?);
+            eprintln!("{NEW_KIT}");
+            done
         }
         AccountCommand::Close { yes } => {
             let now = ask(json!({"op": "account"}))?;
