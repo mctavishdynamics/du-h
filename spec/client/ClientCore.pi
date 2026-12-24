@@ -2,20 +2,22 @@ from ../archive/ArchiveFormat import ArchiveFormat
 from ../catalog/CatalogMutation import CatalogMutation
 from ../publication/HistoryVerification import HistoryVerification
 from ../transfer/DownloadContract import DownloadContract
+from ../transfer/TransferScheduling import TransferScheduling
 from ../transfer/UploadContract import UploadContract
 
 export anchor ClientCore:
     description:
         The shared Rust library of all clients, built natively and to
         WebAssembly, that implements the format, history verification, catalog
-        rules and transfer rules once.
+        rules and the sealing of uploads once.
     implements:
         - @{ArchiveFormat} writing and reading.
         - @{HistoryVerification}.
         - @{CatalogMutation} and name validation.
-        - The scheduling and reconciliation rules of @{UploadContract} and
-            @{DownloadContract}, with platform input and output supplied by each
-            client.
+        - The planning, sealing and manifest building of @{UploadContract}. The
+            desktop daemon has the scheduling, the journal and the download path
+            of @{DownloadContract}, as @{TransferScheduling} states; the browser
+            has its own page loop.
     rules:
         - A change is checked against the catalog that it is signed on, again
             after each other revision that arrives first. An operation that

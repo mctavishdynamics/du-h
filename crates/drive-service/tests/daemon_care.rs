@@ -706,6 +706,28 @@ fn a_kit_with_a_passphrase_opens_only_with_it() {
 }
 
 #[test]
+fn a_lost_kit_file_can_be_saved_again_until_one_is_tested() {
+    let w = world!();
+    let desk = Desk::new(&w);
+    let kept = |desk: &Desk| desk.ok(&["status"])["kitKept"] == true;
+    let key = fs::read(desk.d.home.join("state/keystore.sealed")).unwrap();
+    assert!(!String::from_utf8_lossy(&key).contains("AGE-SECRET-KEY"));
+    assert!(kept(&desk));
+    desk.ok(&["lock"]);
+    desk.unlock();
+    let new = desk.at("again.kit");
+    desk.ok(&["export-kit", "--out", &new]);
+    assert!(desk
+        .refused(&["export-kit", "--out", &new])
+        .contains("exists"));
+    desk.ok(&["test-kit", &new]);
+    assert!(!kept(&desk));
+    let r = desk.refused(&["export-kit", "--out", &desk.at("late.kit")]);
+    assert!(r.contains("keeps no copy"), "{r}");
+    assert!(!fs::exists(desk.at("late.kit")).unwrap());
+}
+
+#[test]
 fn a_pairing_can_be_canceled_and_begun_again() {
     let mut w = world!();
     let owner = Desk::new(&w);

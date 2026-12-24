@@ -3,6 +3,7 @@
 //! only purged versions use, signs a plan for every locator of them, and
 //! the service runs it as a dry run first.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use drive_archive::catalog::NodeKind;
@@ -13,6 +14,7 @@ use drive_client::Session;
 pub use drive_remote::cleanup::unreferenced;
 use drive_remote::cleanup::{Age, Trigger};
 use drive_remote::limit::{self, Keep};
+use drive_remote::RemoteStore;
 use serde_json::{json, Value};
 
 use crate::daemon::Daemon;
@@ -51,13 +53,33 @@ fn bytes_below(s: &Session, id: Id) -> u64 {
     sum
 }
 
+/// The versions that are purged at the head of a session.
+pub(crate) fn purged(s: &Session) -> HashSet<Id> {
+    let all = s.catalog.nodes.values().flat_map(|n| &n.versions);
+    all.filter(|v| v.purged).map(|v| v.version_id).collect()
+}
+
+/// Takes the previews of what was purged since away at once. When the
+/// service does not answer, the next cleanup does it, and the answer is no.
+pub(crate) fn drop_previews(s: &Session, remote: &RemoteStore, before: &HashSet<Id>) -> bool {
+    let gone: Vec<Id> = purged(s).difference(before).copied().collect();
+    if gone.is_empty() {
+        return true;
+    }
+    let dropped = remote.drop_derivatives(s.state.vault(), &gone);
+    if let Err(e) = &dropped {
+        eprintln!("the previews of what was purged go with the next cleanup: {e}");
+    }
+    dropped.is_ok()
+}
+
 impl Daemon {
     /// Purges an item of the trash with its history, or one version
     /// committed at a revision. An item that is not in the trash is purged
     /// only when `live` asks for it. It needs manage and is one signed
     /// revision.
     pub fn purge(&self, path: &str, version: Option<u64>, live: bool) -> Result<Value, String> {
-        self.owner_session(|s, _| {
+        self.owner_session(|s, remote| {
             let found = if live {
                 s.resolve(path)
             } else if version.is_some() {
@@ -100,10 +122,12 @@ impl Daemon {
                     .ok_or_else(|| format!("{path} has no retained version from revision {rev}"))?;
                 op.version_id = Some(v.version_id);
             }
+            let before = purged(s);
             s.commit(vec![op], &[]).map_err(|e| e.message)?;
+            let dropped = drop_previews(s, remote, &before);
             Ok(
                 json!({ "revision": s.head().0, "path": path, "kind": kind, "was": place,
-                       "version": version }),
+                       "version": version, "derivativesDropped": dropped }),
             )
         })
     }

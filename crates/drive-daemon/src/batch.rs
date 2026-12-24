@@ -211,6 +211,8 @@ struct Upload {
     rule: Collision,
     /// The file that it may be the same as.
     was: Option<Id>,
+    /// What stands there with a name that only looks like this one.
+    alike: Vec<String>,
 }
 
 /// What an upload does to the vault, decided on one state of it.
@@ -226,13 +228,32 @@ struct Plan {
 }
 
 fn plan(s: &Session, walk: &Walk, top: Id, rule: Collision, each: bool) -> Plan {
-    type Names = HashMap<String, (Vec<u8>, Option<Id>, NodeKind)>;
+    /// By collision key: more than one when names only look alike.
+    type Names = HashMap<String, Vec<(Vec<u8>, Option<Id>, NodeKind)>>;
     let mut known: HashMap<Id, Names> = HashMap::new();
     let there = |folder: Id| -> Names {
-        siblings(s, folder)
-            .into_iter()
-            .map(|(key, name, id, kind)| (key, (name, Some(id), kind)))
-            .collect()
+        let mut all = Names::new();
+        for (key, name, id, kind) in siblings(s, folder) {
+            all.entry(key).or_default().push((name, Some(id), kind));
+        }
+        all
+    };
+    // Names of one source folder that only look alike are different files
+    // there, and so they are in the vault.
+    let mut together: HashMap<&Path, HashSet<&[u8]>> = HashMap::new();
+    let folders = walk.folders.iter().map(|f| (&f.1, &f.3));
+    for (name, path) in folders.chain(walk.files.iter().map(|f| (&f.1, &f.2))) {
+        let from = path.parent().unwrap_or(path);
+        together.entry(from).or_default().insert(name.as_bytes());
+    }
+    // What is in the way of a name: the same one, or else one that looks
+    // like it and does not come from the same folder.
+    let taken = |names: &Names, name: &str, path: &Path| {
+        let have = names.get(&names::collision_key(name))?;
+        let friends = &together[path.parent().unwrap_or(path)];
+        let same = have.iter().find(|x| x.0 == name.as_bytes());
+        same.or_else(|| have.iter().find(|x| !friends.contains(&x.0[..])))
+            .cloned()
     };
     let mut p = Plan::default();
     let alike = |name: &[u8]| {
@@ -254,13 +275,13 @@ fn plan(s: &Session, walk: &Walk, top: Id, rule: Collision, each: bool) -> Plan 
         };
         let names = known.entry(parent).or_insert_with(|| there(parent));
         let key = names::collision_key(name);
-        let id = match names.get(&key) {
-            Some((n, Some(id), NodeKind::Folder)) if n == name.as_bytes() => Some(*id),
+        let id = match taken(names, name, path) {
+            Some((n, Some(id), NodeKind::Folder)) if n == name.as_bytes() => Some(id),
             Some((n, ..)) => {
                 let why = if n == name.as_bytes() {
                     "a file has this name there".into()
                 } else {
-                    alike(n)
+                    alike(&n)
                 };
                 p.skipped.push((path.clone(), why));
                 None
@@ -272,7 +293,8 @@ fn plan(s: &Session, walk: &Walk, top: Id, rule: Collision, each: bool) -> Plan 
                 op.name = Some(name.as_bytes().to_vec());
                 op.mtime_ns = Some(*mtime);
                 p.create.push(op);
-                names.insert(key, (name.clone().into(), Some(id), NodeKind::Folder));
+                let one = (name.clone().into(), Some(id), NodeKind::Folder);
+                names.entry(key).or_default().push(one);
                 known.insert(id, Names::new());
                 Some(id)
             }
@@ -284,10 +306,10 @@ fn plan(s: &Session, walk: &Walk, top: Id, rule: Collision, each: bool) -> Plan 
             continue;
         };
         let names = known.entry(parent).or_insert_with(|| there(parent));
-        let key = names::collision_key(name);
+        let found = taken(names, name, path);
         let mut name = name.clone();
         let mut later = rule.queued();
-        if let (true, Collision::Ask, Some((n, Some(id), kind))) = (each, rule, names.get(&key)) {
+        if let (true, Collision::Ask, Some((n, Some(id), kind))) = (each, rule, &found) {
             p.open.push(Open {
                 path: path.clone(),
                 folder: parent,
@@ -298,7 +320,7 @@ fn plan(s: &Session, walk: &Walk, top: Id, rule: Collision, each: bool) -> Plan 
             continue;
         }
         let mut was = None;
-        match names.get(&key) {
+        match &found {
             None => {}
             // Names that differ stay as they are.
             Some((n, Some(_), _)) if rule == Collision::KeepBoth && n != name.as_bytes() => {}
@@ -337,10 +359,22 @@ fn plan(s: &Session, walk: &Walk, top: Id, rule: Collision, each: bool) -> Plan 
                 continue;
             }
         }
-        names.insert(
-            names::collision_key(&name),
-            (name.clone().into(), None, NodeKind::File),
-        );
+        let there = names.entry(names::collision_key(&name)).or_default();
+        // Those that come later as well: the jobs end in any order.
+        let key = names::collision_key(&name);
+        let friends = together[path.parent().unwrap_or(path)].iter().copied();
+        let friends = friends.filter(|n| names::collision_key(&String::from_utf8_lossy(n)) == key);
+        let alike: HashSet<&[u8]> = there
+            .iter()
+            .map(|x| &x.0[..])
+            .chain(friends)
+            .filter(|n| *n != name.as_bytes())
+            .collect();
+        let alike = alike
+            .into_iter()
+            .map(|n| String::from_utf8_lossy(n).into_owned())
+            .collect();
+        there.push((name.clone().into(), None, NodeKind::File));
         p.files.push(Upload {
             source: path.clone(),
             folder: parent,
@@ -348,6 +382,7 @@ fn plan(s: &Session, walk: &Walk, top: Id, rule: Collision, each: bool) -> Plan 
             print: *print,
             rule: later,
             was,
+            alike,
         });
     }
     p
@@ -690,6 +725,9 @@ impl Daemon {
                         collision: f.rule,
                         started: Some(s.head().0),
                         beside: None,
+                        alike: f.alike,
+                        mapped: None,
+                        moved_from: None,
                     };
                     (Journal::seal(&key, &meta), f.print.size)
                 })

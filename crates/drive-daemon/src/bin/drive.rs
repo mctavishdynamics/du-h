@@ -57,6 +57,9 @@ enum Command {
     CreateVault {
         #[arg(long)]
         service: String,
+        /// What the vault is called on every device; it can change later.
+        #[arg(long)]
+        name: Option<String>,
         /// A file with an account session, for scripts. Without it, the
         /// session of `drive sign-in`.
         #[arg(long)]
@@ -114,6 +117,16 @@ enum Command {
     },
     /// Ask an owner device to make this device an owner device too.
     BecomeOwner,
+    /// Write the first recovery kit again, when its file was lost before a
+    /// test. After the test the device keeps no copy.
+    ExportKit {
+        /// The new file; nothing is overwritten.
+        #[arg(long)]
+        out: PathBuf,
+        /// A file with a passphrase that protects the kit.
+        #[arg(long)]
+        kit_passphrase_file: Option<PathBuf>,
+    },
     /// Make a new kit file from a saved one, with the present storage
     /// locations. The key is the same and the old file keeps working.
     RefreshKit {
@@ -331,6 +344,9 @@ enum Command {
         /// Make an upload a new version of the file that has its name.
         #[arg(long)]
         new_version: bool,
+        /// Let an upload stand beside it, with a number in its name.
+        #[arg(long, conflicts_with = "new_version")]
+        keep_both: bool,
     },
     /// Search names and paths on this device; the query never leaves it.
     Search {
@@ -354,7 +370,15 @@ enum Command {
     /// Move a vault file or folder to the trash.
     Trash { path: String },
     /// Restore a file or folder from the trash, by its former path.
-    Untrash { path: String },
+    Untrash {
+        path: String,
+        /// Into this vault folder, such as when its own is gone.
+        #[arg(long)]
+        to: Option<String>,
+        /// Beside an item that has its name now, with a number in the name.
+        #[arg(long)]
+        keep_both: bool,
+    },
     /// List what is in the trash.
     TrashList,
     /// On an owner device: delete all that is in the trash for good, with
@@ -385,7 +409,8 @@ enum Command {
     },
     /// On an owner device: purge a file or folder of the trash with its whole
     /// history, or one retained version, from the vault. This cannot be undone; copies
-    /// on independent backups stay until their own retention ends.
+    /// on independent backups stay until their own retention ends, and copies
+    /// that others already hold cannot be erased.
     Purge {
         path: String,
         /// Purge only the version committed at this revision.
@@ -775,7 +800,7 @@ fn empty_trash(paths: &Paths, yes: bool) -> Result<Value, String> {
         if !is_person() {
             return Err(format!("{what}. Confirm with --yes"));
         }
-        eprintln!("{what}. Copies on independent backups stay until their own time ends.");
+        eprintln!("{what}. Copies on independent backups stay until their own time ends, and copies that others hold cannot be erased.");
         if !agrees("Empty the trash?")? {
             return Err("nothing was changed".into());
         }
@@ -1033,6 +1058,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
         Command::Storage => tell(json!({"op": "coverage"})),
         Command::CreateVault {
             service,
+            name,
             token_file,
             label,
             passphrase_file,
@@ -1043,10 +1069,12 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             let typed = passphrase_file.is_none();
             let unlock = passphrase(passphrase_file, "new unlock passphrase", true)?;
             let kit = kit_passphrase(kit_passphrase_file, typed)?;
-            tell(json!({"op": "create-vault", "service": service,
+            tell(
+                json!({"op": "create-vault", "service": service, "name": name,
                    "tokenFile": absolute_file(token_file)?,
                    "label": label, "passphrase": unlock, "kitPassphrase": kit,
-                   "keyring": keyring, "kitOut": absolute(&kit_out)?}))
+                   "keyring": keyring, "kitOut": absolute(&kit_out)?}),
+            )
         }
         Command::SignIn {
             service,
@@ -1143,6 +1171,13 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                     other => return Err(format!("the request is {}", other.unwrap_or("gone"))),
                 }
             }
+        }
+        Command::ExportKit {
+            out: to,
+            kit_passphrase_file,
+        } => {
+            let req = json!({"op": "export-kit", "out": absolute(&to)?});
+            out("export-kit", with_kit(&paths, req, kit_passphrase_file)?)
         }
         Command::RefreshKit {
             kit,
@@ -1288,7 +1323,8 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
         } => {
             if !yes {
                 return Err("a purge removes the version history and cannot be undone; \
-                    independent backups keep their copies until their own retention ends. \
+                    independent backups keep their copies until their own retention ends, \
+                    and copies already held by others cannot be erased. \
                     Confirm with --yes"
                     .into());
             }
@@ -1316,6 +1352,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             to,
             name,
             new_version,
+            keep_both,
         } => {
             // A folder on this computer is meant from where the person is.
             let kind = ipc::call(&paths, json!({"op": "job", "job": job}))?;
@@ -1324,7 +1361,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 t => t,
             };
             tell(json!({"op": "redirect", "job": job, "to": to, "name": name,
-                       "newVersion": new_version}))
+                       "newVersion": new_version, "keepBoth": keep_both}))
         }
         Command::Play {
             path,
@@ -1350,7 +1387,14 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             tell(json!({"op": "tree", "change": "move", "path": path, "arg": folder}))
         }
         Command::Trash { path } => tell(json!({"op": "tree", "change": "trash", "path": path})),
-        Command::Untrash { path } => tell(json!({"op": "tree", "change": "untrash", "path": path})),
+        Command::Untrash {
+            path,
+            to,
+            keep_both,
+        } => tell(
+            json!({"op": "tree", "change": "untrash", "path": path, "arg": to,
+                       "keepBoth": keep_both}),
+        ),
         Command::SendKeys => tell(json!({"op": "send-keys"})),
         Command::Revoke { device, yes } => out("revoke", revoke(&paths, &device, yes)?),
         Command::TrashList => {

@@ -402,3 +402,85 @@ fn an_operator_moves_the_vaults_to_a_new_account() {
     add_file(&mut moved, "new.txt", b"new");
     assert!(reopen(&w, &s.state, "owner").is_err());
 }
+
+/// A daemon with an account session that is written as given.
+fn with_session(session: Value) -> (tempfile::TempDir, DaemonProc) {
+    use std::os::unix::fs::DirBuilderExt;
+    let bin = workspace_bin("drive-daemon", "drive");
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("device");
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(home.join("state"))
+        .unwrap();
+    fs::write(home.join("state/account.json"), session.to_string()).unwrap();
+    fs::write(home.join("state/account.token"), "a token").unwrap();
+    let d = DaemonProc::spawn(&bin, &home, "");
+    (dir, d)
+}
+
+fn session(endpoint: &str) -> Value {
+    serde_json::json!({
+        "service": endpoint, "tokenEndpoint": format!("{endpoint}/token"),
+        "clientId": "drive-desktop", "audience": "a", "refreshToken": "r",
+        "expiresAt": clock() + 3600,
+    })
+}
+
+const DAY: u64 = 86400;
+
+#[test]
+fn a_desktop_session_ends_ninety_days_after_the_sign_in() {
+    // A session of an older version counts from the upgrade.
+    let (dir, d) = with_session(session("http://127.0.0.1:9"));
+    let file = dir.path().join("device/state/account.json");
+    let read = || -> Value { serde_json::from_slice(&fs::read(&file).unwrap()).unwrap() };
+    let at = read()["signedInAt"].as_u64().unwrap();
+    assert!(clock().abs_diff(at) < 60);
+    let account = || d.cli(&["status"]).1["account"].clone();
+    assert_eq!(account()["signedIn"], true);
+    assert_eq!(account()["endsAt"], at + 90 * DAY);
+
+    // Just before the end it goes on; after it, it is over, although the
+    // token itself would still be good.
+    let mut s = read();
+    s["signedInAt"] = (clock() - 90 * DAY + 3600).into();
+    fs::write(&file, s.to_string()).unwrap();
+    d.rounds("turn", 2);
+    assert_eq!(account()["signedIn"], true);
+    s["signedInAt"] = (clock() - 90 * DAY - 1).into();
+    fs::write(&file, s.to_string()).unwrap();
+    until("the end of the session", || !file.exists());
+    until("the reason", || {
+        let why = account()["error"].as_str().map(str::to_string);
+        why.is_some_and(|w| w.contains("sign in again"))
+    });
+    assert_eq!(account()["signedIn"], false);
+    assert!(!dir.path().join("device/state/account.token").exists());
+}
+
+#[test]
+fn a_sign_out_does_not_wait_for_a_silent_provider() {
+    // It accepts connections and never answers.
+    let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let at = format!("http://{}", silent.local_addr().unwrap());
+    // An older version did not keep where a session is ended.
+    for endpoint in [Some(format!("{at}/revoke")), None] {
+        let mut s = session(&at);
+        if let Some(e) = endpoint {
+            s["revocationEndpoint"] = e.into();
+        }
+        let (dir, d) = with_session(s);
+        let start = std::time::Instant::now();
+        let (code, r) = d.cli(&["sign-out"]);
+        assert_eq!(
+            (code, &r["endedAtProvider"]),
+            (0, &Value::Bool(false)),
+            "{r}"
+        );
+        assert!(start.elapsed() < std::time::Duration::from_secs(10));
+        assert!(!dir.path().join("device/state/account.json").exists());
+        assert!(!dir.path().join("device/state/account.token").exists());
+    }
+}

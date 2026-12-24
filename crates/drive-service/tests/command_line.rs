@@ -763,6 +763,7 @@ fn the_commands_know_what_another_device_did() {
     desk.ok(&["revoke", "laptop", "--yes"]);
     assert_ne!(laptop.cli(&["ls"]).0, 0);
     assert_eq!(laptop.cli(&["status"]).1["denied"], true);
+    assert_eq!(laptop.cli(&["status"]).1["removed"], true);
     assert_eq!(desk.ok(&["status"])["denied"], false);
 
     // Without the service the list is the last one, and says that it is.

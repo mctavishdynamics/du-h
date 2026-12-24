@@ -1391,6 +1391,12 @@ impl RemoteStore {
         Ok(Box::new(self.fetch(vault)?))
     }
 
+    /// The same reader with its own type, for a caller that asks for a
+    /// certain replica of an object.
+    pub fn remote_source_of(&self, vault: Id) -> Result<RemoteSource> {
+        self.fetch(vault)
+    }
+
     /// The bootstrap and the signed revisions alone, without manifests. The
     /// service also gives them to a device that it refuses as removed, up to
     /// the revision that removed it. Only a verified history that holds that
@@ -1842,19 +1848,10 @@ impl Source for RemoteSource {
             }
             return Ok(Some(b.to_vec()));
         }
-        let prefix = format!("{}{}/", layout::OBJECTS_PREFIX, self.seen.vault.hex());
-        let Some(object) = key
-            .strip_prefix(&prefix)
-            .and_then(|o| Id::parse_hex(o).ok())
-        else {
-            return Ok(None);
-        };
-        let version = self.seen.records().versions.get(&object).copied();
-        let Some(version) = version else {
-            return Ok(None);
-        };
         // A whole object is one range read.
-        let path = RemoteStore::object_path(self.seen.vault, version, object);
+        let Some(path) = self.path_of(key) else {
+            return Ok(None);
+        };
         let bytes = self.store.read_bytes(&path, limit)?;
         Ok(Some(bytes))
     }
@@ -1865,6 +1862,38 @@ impl Source for RemoteSource {
             return None;
         }
         since(self.seen.of, &self.seen.records().order, mark)
+    }
+}
+
+impl RemoteSource {
+    fn path_of(&self, key: &str) -> Option<String> {
+        let prefix = format!("{}{}/", layout::OBJECTS_PREFIX, self.seen.vault.hex());
+        let object = Id::parse_hex(key.strip_prefix(&prefix)?).ok()?;
+        let version = self.seen.records().versions.get(&object).copied()?;
+        Some(RemoteStore::object_path(self.seen.vault, version, object))
+    }
+
+    /// The object as the storage target `n` gives it, from 0 in the order in
+    /// which the service tries the targets that hold it. None past the last
+    /// of them. A reader that got damaged bytes asks for the next one. The
+    /// records of the history have one source, the service itself.
+    pub fn get_replica(&self, key: &str, limit: usize, n: u32) -> Result<Option<Vec<u8>>> {
+        let record = self.seen.records().objects.contains_key(key) || self.extra.contains_key(key);
+        if record {
+            return if n == 0 {
+                self.get(key, limit)
+            } else {
+                Ok(None)
+            };
+        }
+        let Some(path) = self.path_of(key) else {
+            return Ok(None);
+        };
+        match self.store.read_bytes(&format!("{path}&replica={n}"), limit) {
+            Ok(b) => Ok(Some(b)),
+            Err(e) if n > 0 && e.kind == drive_archive::ErrorKind::Missing => Ok(None),
+            Err(e) => Err(e),
+        }
     }
 }
 

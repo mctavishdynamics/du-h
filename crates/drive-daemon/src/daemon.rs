@@ -18,7 +18,7 @@ use drive_archive::model::{OpKind, Operation, SegmentRef, SegmentSecret};
 use drive_archive::{ArchiveError, ErrorKind, Id};
 use drive_client::{seal_segment, Session, SourceHasher, StagedVersion, Store};
 use drive_remote::http::Meter;
-use drive_remote::{Backoff, RemoteStore, VaultStore};
+use drive_remote::{Backoff, RemoteSource, RemoteStore, VaultStore};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -54,6 +54,13 @@ pub(crate) enum Stop {
     /// The user paused or canceled it, or the device locked.
     Interrupted,
 }
+
+/// How long the service keeps the session of an upload that rests, in
+/// seconds (TransferDefaults.pausedUploadGraceDays).
+const UPLOAD_GRACE: u64 = 30 * 86400;
+/// How often a segment that does not verify is asked for again, each time
+/// from the next replica.
+const INTEGRITY_RETRIES: usize = 2;
 
 /// The service has the change, and it is not in the recovery storage yet.
 pub(crate) const SAVING: &str = "Saving recovery record";
@@ -261,6 +268,8 @@ impl Daemon {
         let alone = paths.lock()?;
         crate::kept::finish(&paths)?;
         let mut journal = Journal::open(&paths.journal())?;
+        go_on_erasing(&paths, &mut journal)?;
+        crate::account::upgrade(&paths)?;
         // Every moving job reconciles after a restart; paused, locked and
         // blocked jobs keep their state.
         journal.after_restart()?;
@@ -494,9 +503,15 @@ impl Daemon {
         kit_out: &Path,
         kit_passphrase: Option<SecretString>,
         keyring: bool,
+        name: Option<&str>,
     ) -> Result<Value, String> {
         if self.paths.keystore().exists() {
             return Err("this device already holds a vault".into());
+        }
+        let name = name.map(str::trim).filter(|n| !n.is_empty());
+        if let Some(n) = name {
+            drive_archive::names::check(n.as_bytes())
+                .map_err(|p| format!("{n:?} is no name for a vault: {}", p.text()))?;
         }
         crate::account::private_address(service)?;
         let settings = Settings {
@@ -508,13 +523,18 @@ impl Daemon {
         // The place of the kit is taken before the service makes a vault: a
         // vault without its kit is of no use to anybody.
         let kit = KitPlace::take(kit_out)?;
+        self.forget_removal()?;
         let created = drive_client::create_vault(&remote, label, drive_client::system_clock)
             .map_err(|e| e.message)?;
         let protected = kit_passphrase.is_some();
-        kit.write(&created.kit, kit_passphrase)?;
         let pending = created.pending;
         let vault = created.state.vault_id.clone();
-        let unlocked = Unlocked::create(&self.paths.keystore(), created.state, passphrase)?;
+        let mut unlocked = Unlocked::create(&self.paths.keystore(), created.state, passphrase)?;
+        unlocked.contents.kit = Some(crate::keystore::UntestedKit {
+            text: created.kit.render(None, None),
+            protected,
+        });
+        unlocked.save(&self.paths.keystore())?;
         write_private(
             &self.paths.settings(),
             &serde_json::to_vec(&Settings {
@@ -525,11 +545,18 @@ impl Daemon {
         )?;
         let _ = fs::remove_file(self.paths.held());
         self.admit(&self.era(), unlocked)?;
+        // The vault is there and this device keeps the kit, so a file that
+        // could not be written is no loss.
+        kit.write(&created.kit, kit_passphrase).map_err(|e| {
+            format!("the vault exists and this device keeps its kit; save it with `drive export-kit`: {e}")
+        })?;
         self.adopt_import()?;
         let keyring = keyring.then(|| self.set_keyring(true).err());
         self.fresh().map_err(|e| e.message)?;
+        // The vault is there: a name that was not saved can be given later.
+        let named = name.map(|n| self.view("nameVault", &json!({ "name": n })));
         Ok(
-            json!({ "vault": vault, "kit": kit_out.display().to_string(), "kitProtected": protected,
+            json!({ "vault": vault, "nameProblem": named.and_then(Result::err), "kit": kit_out.display().to_string(), "kitProtected": protected,
                    "keyringProblem": keyring.flatten(),
                    "pending": pending,
                    "recovery": if pending {
@@ -555,7 +582,10 @@ impl Daemon {
             }
         }
         self.remove_leftovers();
-        let network = self.fresh().err().map(|e| e.message);
+        let network = match self.fresh() {
+            Err(e) if e.kind == ErrorKind::Removed => return Err(e.message),
+            r => r.err().map(|e| e.message),
+        };
         self.wake();
         Ok(json!({ "unlocked": true, "online": network.is_none(), "note": network }))
     }
@@ -580,6 +610,54 @@ impl Daemon {
         write_private(&self.paths.held(), b"")?;
         self.scratch_empties();
         Ok(json!({ "locked": true, "waiting": waiting }))
+    }
+
+    /// An owner device removed this one, as the verified history says: its
+    /// keys, its keyring entry and its caches go, with its jobs and what they
+    /// did not finish. Files that it downloaded stay; they belong to the
+    /// person. A stop in between only delays the rest to the next start.
+    pub(crate) fn erase(&self) -> Result<(), String> {
+        let vault = self.vault_id().unwrap_or_default();
+        let marked = write_private(&self.paths.removed(), vault.as_bytes());
+        // While the keys are here, the journal still says where they are.
+        let partials: Vec<PathBuf> = {
+            let ids = self.journal().partials().unwrap_or_default();
+            ids.into_iter()
+                .filter_map(|id| {
+                    let job = self.find_job(id).ok()?;
+                    let meta = self.meta(&job).ok()?;
+                    let old = meta.moved_from.clone().map(PathBuf::from);
+                    Some([Some(Self::partial_path(&meta, &job)), old])
+                })
+                .flatten()
+                .flatten()
+                .collect()
+        };
+        let locked = self.lock();
+        for p in &partials {
+            let _ = fs::remove_file(p);
+        }
+        let cleared = self.journal().clear();
+        self.batches.lock().expect("batches").clear();
+        self.sources.lock().expect("sources").clear();
+        self.retry.lock().expect("retry").clear();
+        self.denied.store(false, Ordering::SeqCst);
+        self.away.store(false, Ordering::SeqCst);
+        *self.refused.lock().expect("refused") = None;
+        *self.warning.lock().expect("warning") = None;
+        let gone = erase_files(&self.paths);
+        self.wake();
+        marked.and(locked.map(|_| ())).and(cleared).and(gone)
+    }
+
+    /// Before new keys are written: a removal was about the ones before.
+    fn forget_removal(&self) -> Result<(), String> {
+        match fs::remove_file(self.paths.removed()) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                Err(format!("{}: {e}", self.paths.removed().display()))
+            }
+            _ => Ok(()),
+        }
     }
 
     /// Replaces the unlock passphrase. The present one is asked for again:
@@ -699,7 +777,7 @@ impl Daemon {
     /// Queues the upload of one file. When the folder has its name already,
     /// `rule` says what happens.
     pub fn upload(&self, source: &Path, dest: &str, rule: Collision) -> Result<Value, String> {
-        self.upload_as(source, dest, None, rule)
+        self.upload_as(source, dest, None, rule, Vec::new())
     }
 
     fn upload_as(
@@ -708,6 +786,7 @@ impl Daemon {
         dest: &str,
         name: Option<String>,
         rule: Collision,
+        mut alike: Vec<String>,
     ) -> Result<Value, String> {
         if rule == Collision::Changed {
             return self.upload_all(&[source.into()], dest, rule, false, None);
@@ -749,6 +828,9 @@ impl Daemon {
         };
         if let Some((folder, s)) = &folder {
             let have = drive_client::view::siblings(s, *folder);
+            if rule == Collision::KeepBoth {
+                alike = beside(&have, &name);
+            }
             let taken = have
                 .iter()
                 .any(|x| x.1 == name.as_bytes() && x.3 == NodeKind::File);
@@ -785,6 +867,9 @@ impl Daemon {
                 beside: None,
                 folder: folder.map(|f| f.0.hex()),
                 collision: rule.queued(),
+                alike,
+                mapped: None,
+                moved_from: None,
             },
         );
         let jobs = self.journal().add_uploads(&[(sealed, meta.len())], None)?;
@@ -806,10 +891,12 @@ impl Daemon {
         let node = item(&s, what)?;
         if node.kind == NodeKind::File {
             let version = version_of(node, &what["version"])?;
+            let mut reason = None;
             let name = match what["as"].as_str() {
                 Some(name) if one_name(name) => name.to_string(),
                 _ => {
-                    let name = local_name(node, &dest)?;
+                    let (name, why) = local_name(node, &dest)?;
+                    reason = why;
                     let current = node.current_version().map(|v| v.version_id);
                     if current == Some(version.version_id) {
                         name
@@ -823,6 +910,7 @@ impl Daemon {
                 name,
                 version: version.clone(),
                 folder: dest,
+                mapped: reason.map(|why| (node.name_text(), why)),
             };
             let job = new_download(&s, &journal_key, &file)?;
             let jobs = self.add_downloads(&[job])?;
@@ -934,7 +1022,6 @@ impl Daemon {
         if new_version {
             meta.collision = Collision::Version;
         }
-        let mut again = false;
         if job.direction == "upload" {
             drive_archive::names::check(meta.name.as_bytes())
                 .map_err(|p| format!("{:?} is no name in the vault: {}", meta.name, p.text()))?;
@@ -952,6 +1039,7 @@ impl Daemon {
                     .into_iter()
                     .map(|x| x.0)
                     .collect();
+                meta.alike.clear();
                 if taken.contains(&drive_archive::names::collision_key(&meta.name)) {
                     meta.name = drive_client::view::numbered(&meta.name, &taken);
                 }
@@ -977,20 +1065,29 @@ impl Daemon {
             if there.exists() {
                 return Err(format!("{} exists already", there.display()));
             }
+            if name.is_some_and(|n| n != old.name) {
+                // The person chose this name, and not the rules of a folder.
+                meta.mapped = None;
+            }
             let (from, to) = (
                 Self::partial_path(&old, &job),
                 Self::partial_path(&meta, &job),
             );
-            if from != to && fs::rename(&from, &to).is_err() {
-                // Another file system: what came already is fetched again.
-                let _ = fs::remove_file(&from);
-                again = true;
+            if from != to && fs::rename(&from, &to).is_err() && from.exists() {
+                // Another file system: the job copies the good ranges. After
+                // a move that did not get there, the first file has them.
+                match &meta.moved_from {
+                    Some(_) => {
+                        let _ = fs::remove_file(&from);
+                    }
+                    None => meta.moved_from = Some(from.display().to_string()),
+                }
             }
         }
         let sealed = Journal::seal(&self.read_keys(|k| k.journal_key())?, &meta);
         {
             let mut metas = self.metas.lock().expect("metas");
-            if !self.journal().redirect(id, &sealed, again)? {
+            if !self.journal().redirect(id, &sealed)? {
                 return Err(format!("job {id} does not wait any more"));
             }
             metas.remove(&id);
@@ -1076,7 +1173,7 @@ impl Daemon {
             if node.kind != NodeKind::File {
                 Err("a folder has no program; browse it".to_string())
             } else {
-                local_name(node, &dir)
+                local_name(node, &dir).map(|n| n.0)
             }
         }
         .and_then(|name| Ok((self.download(what, &dir)?, name)));
@@ -1111,6 +1208,7 @@ impl Daemon {
                 &to,
                 Some(meta.name.clone()),
                 meta.collision,
+                meta.alike.clone(),
             );
         }
         let version = job.version_id.ok_or("no pinned version")?;
@@ -1246,6 +1344,7 @@ impl Daemon {
             drive_client::system_clock,
         )
         .map_err(|e| e.message)?;
+        self.forget_removal()?;
         let unlocked = Unlocked::create(&self.paths.keystore(), state, p.passphrase.clone())?;
         write_private(
             &self.paths.settings(),
@@ -1371,7 +1470,15 @@ impl Daemon {
 
     /// A change of the tree: mkdir, rename, move, trash or untrash. It is
     /// one signed revision, published before the call returns.
-    pub fn tree(&self, op: &str, path: &str, arg: Option<&str>) -> Result<Value, String> {
+    /// What comes back from the trash can go into the folder `arg`, or beside
+    /// what has its name with `keep_both`.
+    pub fn tree(
+        &self,
+        op: &str,
+        path: &str,
+        arg: Option<&str>,
+        keep_both: bool,
+    ) -> Result<Value, String> {
         self.owner_session(|s, _| {
             let second = || arg.ok_or_else(|| format!("{op} needs a second argument"));
             match op {
@@ -1381,7 +1488,18 @@ impl Daemon {
                 "rename" => s.rename(path, second()?).map_err(|e| e.message)?,
                 "move" => s.move_to(path, second()?).map_err(|e| e.message)?,
                 "trash" => s.trash(path).map_err(|e| e.message)?,
-                "untrash" => s.restore_from_trash(path).map_err(|e| e.message)?,
+                "untrash" => {
+                    let id = s.resolve_trashed(path).map_err(|e| e.message)?;
+                    let mut req = json!({ "id": id.hex(), "keepBoth": keep_both });
+                    if let Some(to) = arg {
+                        let folder = s.resolve(to).map_err(|e| e.message)?;
+                        req["folder"] = folder.hex().into();
+                    }
+                    let mut views = drive_client::view::Views::default();
+                    views
+                        .answer(s, "untrashItem", &req)
+                        .map_err(|e| e.message)?;
+                }
                 other => return Err(format!("unknown tree operation {other}")),
             }
             Ok(json!({ "revision": s.head().0 }))
@@ -1417,8 +1535,16 @@ impl Daemon {
         };
         if CHANGES.contains(&op) {
             // The shared views are not held while the service is asked.
-            return self.owner_session(|s, _| {
-                known(drive_client::view::Views::default().answer(s, op, req))
+            return self.owner_session(|s, remote| {
+                let before = match op {
+                    "purgeItem" => crate::maintenance::purged(s),
+                    _ => HashSet::new(),
+                };
+                let r = known(drive_client::view::Views::default().answer(s, op, req))?;
+                if op == "purgeItem" {
+                    crate::maintenance::drop_previews(s, remote, &before);
+                }
+                Ok(r)
             });
         }
         if !VIEW_READS.contains(&op) {
@@ -1474,12 +1600,43 @@ impl Daemon {
     /// Finishes a test of a kit that opened the vault through the service.
     fn kit_against_roots(&self, kit: &str, probe: &[u8]) -> Result<Value, String> {
         let alone = self.read_roots(kit, probe)?;
-        self.owner_session(|s, _| {
+        let done = self.owner_session(|s, _| {
             s.state.kit_opened(alone);
             Ok(json!({ "recovery": "recovery-ready",
                        "recoveryRead": if alone { "independent" } else { "service" },
                        "note": drive_client::recovery::kit_text(alone) }))
-        })
+        })?;
+        // The owner has a file that works: the device keeps no kit from now on.
+        if let Some(k) = self.keys.lock().expect("keys").as_mut() {
+            if k.contents.kit.take().is_some() {
+                k.save(&self.paths.keystore())?;
+            }
+        }
+        Ok(done)
+    }
+
+    /// Writes the first kit again, for an owner who lost the file before the
+    /// test of it.
+    pub fn export_kit(
+        &self,
+        out: &Path,
+        passphrase: Option<SecretString>,
+    ) -> Result<Value, String> {
+        let kept = self.read_keys(|k| Ok(k.contents.kit.clone()))?.ok_or(
+            "this device keeps no copy of the kit: it was tested, or another device made the \
+             vault. Copy the saved file, or make a new key with `drive recovery-key begin`",
+        )?;
+        if kept.protected && passphrase.is_none() {
+            return Err(KIT_PROTECTED.into());
+        }
+        let drive_archive::kit::KitFile::Open(kit) =
+            Kit::parse(&kept.text).map_err(|e| e.message)?
+        else {
+            return Err("the kept kit is damaged".into());
+        };
+        let protected = passphrase.is_some();
+        KitPlace::take(out)?.write(&kit, passphrase)?;
+        Ok(json!({ "kit": out.display().to_string(), "kitProtected": protected }))
     }
 
     /// What the owner has to decide on a history that forks or lost its end.
@@ -1794,6 +1951,11 @@ impl Daemon {
             // Where a download is, once it is complete.
             "file": file,
             "source": meta.as_ref().filter(|_| job.direction == "upload").map(|m| &m.source),
+            // The file of the vault that the job is about.
+            "vaultPath": meta.as_ref().map(|m| match job.direction.as_str() {
+                "download" => vault_path(&m.source),
+                _ => vault_path(&format!("{}/{}", m.dest, m.beside.as_ref().unwrap_or(&m.name))),
+            }),
             // The name that it got instead, because another device changed
             // the file meanwhile.
             "conflict": meta.as_ref().filter(|_| job.state == "complete").and_then(|m| m.beside.as_ref()),
@@ -1804,6 +1966,13 @@ impl Daemon {
             "priority": job.priority,
             "segmentsSent": job.segments_sent,
             "revision": job.revision,
+            // A damaged copy that was found and passed over, or waits.
+            "incident": Some(&job.incident).filter(|i| !i.is_empty()),
+            // The service ends the session of an upload that rests: from then
+            // on it starts from the beginning.
+            "expiresAt": (job.state == "paused" && job.direction == "upload"
+                && job.session_id.is_some()).then(|| job.active_at + UPLOAD_GRACE),
+            "resolutions": resolutions(job),
         })
     }
 
@@ -1834,6 +2003,9 @@ impl Daemon {
 
     fn remove_partial(&self, job: &Job) {
         let Ok(meta) = self.meta(job) else { return };
+        if let Some(old) = &meta.moved_from {
+            let _ = fs::remove_file(old);
+        }
         match fs::remove_file(Self::partial_path(&meta, job)) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
                 eprintln!("the partial file of job {}: {e}", job.id);
@@ -1977,6 +2149,7 @@ impl Daemon {
         let settings = self.settings().ok();
         let locked = self.keys.lock().expect("keys").is_none();
         let independent = self.independent_status();
+        let removed = self.paths.removed().exists();
         let session = self.last().ok();
         let head = session.as_ref().map(|s| s.head().0);
         let online = session.is_some() && !self.away.load(Ordering::SeqCst);
@@ -2004,8 +2177,12 @@ impl Daemon {
             "account": self.account(),
             "owner": owner,
             "recovery": recovery,
+            // The kit can still be written again.
+            "kitKept": self.keys.lock().expect("keys").as_ref().is_some_and(|k| k.contents.kit.is_some()),
             // The service gives this device nothing any more.
-            "denied": self.denied.load(Ordering::SeqCst),
+            "denied": removed || self.denied.load(Ordering::SeqCst),
+            // An owner device removed this one, as the signed history says.
+            "removed": removed,
             "sessionRefused": self.refused.lock().expect("refused").is_some(),
             "kept": crate::kept::list(&self.paths),
             "keyring": self.keyring_status(),
@@ -2289,6 +2466,9 @@ impl Daemon {
             retry.insert(id, (tries + 1, at));
             drop(retry);
             // One object that cannot be read is no reason to go offline.
+            self.look.store(true, Ordering::SeqCst);
+        } else if why.contains("grantDenied") {
+            // The history says whether this device was removed.
             self.look.store(true, Ordering::SeqCst);
         }
     }
@@ -2771,10 +2951,14 @@ impl Daemon {
         }
         let mut meta = Meta::clone(&old);
         meta.beside = beside.clone();
+        self.keep_meta(job, &meta)
+    }
+
+    fn keep_meta(&self, job: &Job, meta: &Meta) -> Result<(), Stop> {
         let key = self
             .read_keys(|k| k.journal_key())
             .map_err(|_| Stop::Interrupted)?;
-        let sealed = Journal::seal(&key, &meta);
+        let sealed = Journal::seal(&key, meta);
         let mut metas = self.metas.lock().expect("metas");
         self.journal
             .lock()
@@ -2866,8 +3050,28 @@ impl Daemon {
             let s = self.opened()?;
             version_secret(&s, &digest, meta.revision).map_err(Stop::Failed)?
         };
-        let final_path = Path::new(&meta.dest).join(&meta.name);
         let partial = Self::partial_path(&meta, job);
+        let done = self.download_to(job, &meta, &partial, (&key, &manifest, &secret), meter);
+        // The device was removed meanwhile, and nothing else knows the file.
+        if done.is_err() && matches!(self.journal().job(job.id), Ok(None)) {
+            let _ = fs::remove_file(&partial);
+        }
+        done
+    }
+
+    fn download_to(
+        self: &Arc<Self>,
+        job: &Job,
+        meta: &Meta,
+        partial: &Path,
+        (key, manifest, secret): (
+            &Identity,
+            &drive_archive::model::Manifest,
+            &drive_archive::model::ManifestSecret,
+        ),
+        meter: &Arc<JobMeter>,
+    ) -> Result<(), Stop> {
+        let final_path = Path::new(&meta.dest).join(&meta.name);
         let mut state = job.state.clone();
         if state == "queued"
             || state == "reconciling"
@@ -2878,9 +3082,17 @@ impl Daemon {
             // After a crash between the rename and the journal update, a
             // final file with the right digest completes the job.
             if final_path.exists() && !partial.exists() {
-                return self.adopt_final(job, &final_path, &secret);
+                return self.adopt_final(job, meta, &final_path, secret);
             }
-            let have = fs::metadata(&partial).map(|m| m.len()).unwrap_or(0);
+            let taken;
+            let meta = match &meta.moved_from {
+                Some(old) => {
+                    taken = self.take_over(job, meta, partial, Path::new(old), secret)?;
+                    &taken
+                }
+                None => meta,
+            };
+            let have = fs::metadata(partial).map(|m| m.len()).unwrap_or(0);
             let need = secret.size.saturating_sub(have.min(secret.size));
             if free_bytes(Path::new(&meta.dest)).is_some_and(|f| f < need) {
                 return Err(Stop::Blocked(format!(
@@ -2893,26 +3105,74 @@ impl Daemon {
             state = "transferring".into();
         }
         if state == "transferring" {
-            self.fetch_all(job, &meta, &partial, &key, &manifest, &secret, meter)?;
+            self.fetch_all(job, meta, partial, key, manifest, secret, meter)?;
             self.set(job.id, &["transferring"], "publishing")?;
             state = "publishing".into();
         }
         if state == "publishing" {
-            return self.place(job, &partial, &final_path, &secret);
+            return self.place(job, meta, partial, &final_path, secret);
         }
         Ok(())
+    }
+
+    /// Copies the good ranges of the file that the job began on another file
+    /// system, checks each, and then drops that file. A range that does not
+    /// verify is fetched again.
+    fn take_over(
+        &self,
+        job: &Job,
+        meta: &Meta,
+        partial: &Path,
+        old: &Path,
+        secret: &drive_archive::model::ManifestSecret,
+    ) -> Result<Meta, Stop> {
+        let from = fs::File::open(old).ok();
+        let full = |e: std::io::Error| match e.raw_os_error() {
+            Some(libc::ENOSPC) => Stop::Blocked(format!("full disk: {}: {e}", meta.dest)),
+            _ => Stop::Blocked(format!("denied permission: {}: {e}", meta.dest)),
+        };
+        let to = open_partial(partial)?;
+        let segments = {
+            let j = self.journal.lock().expect("journal");
+            j.segments(job.id).map_err(Stop::Failed)?
+        };
+        let offsets = offsets(secret);
+        for seg in segments.iter().filter(|s| s.confirmed) {
+            self.still(job.id, "preparing")?;
+            let at = offsets[seg.idx as usize];
+            let mut plain = vec![0u8; seg.plain_len as usize];
+            let read = from
+                .as_ref()
+                .is_some_and(|f| f.read_exact_at(&mut plain, at).is_ok());
+            let digest = secret.segments[seg.idx as usize].plaintext_digest;
+            if read && drive_archive::Digest::of(&plain) == digest {
+                to.write_all_at(&plain, at).map_err(full)?;
+            } else {
+                let mut j = self.journal.lock().expect("journal");
+                j.not_durable(job.id, seg.idx).map_err(Stop::Failed)?;
+            }
+        }
+        to.sync_all().map_err(full)?;
+        let taken = Meta {
+            moved_from: None,
+            ..meta.clone()
+        };
+        self.keep_meta(job, &taken)?;
+        let _ = fs::remove_file(old);
+        Ok(taken)
     }
 
     fn adopt_final(
         &self,
         job: &Job,
+        meta: &Meta,
         final_path: &Path,
         secret: &drive_archive::model::ManifestSecret,
     ) -> Result<(), Stop> {
         let (_, digest, _) = check_file(final_path, secret)
             .map_err(|e| Stop::Blocked(format!("denied permission: {e}")))?;
         if digest == secret.file_digest {
-            return self.finish_download(job);
+            return self.finish_download(job, meta);
         }
         Err(Stop::Blocked(format!(
             "name collision: {} exists with other content; it is never overwritten",
@@ -2931,25 +3191,17 @@ impl Daemon {
         secret: &drive_archive::model::ManifestSecret,
         meter: &Arc<JobMeter>,
     ) -> Result<(), Stop> {
-        use std::os::unix::fs::OpenOptionsExt;
         self.journal
             .lock()
             .expect("journal")
             .set_partial(job.id, true)
             .map_err(Stop::Failed)?;
-        let file = fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .mode(0o600)
-            .open(partial)
-            .map_err(|e| Stop::Blocked(format!("denied permission: {}: {e}", partial.display())))?;
+        let file = open_partial(partial)?;
         let vault = manifest.vault_id;
         let source = self
             .metered_remote(meter.clone())
             .map_err(Stop::Network)?
-            .source_of(vault)?;
+            .remote_source_of(vault)?;
         let unit = secret.segments.first().map_or(1, |g| g.plaintext_length);
         let pending: Vec<_> = self
             .journal
@@ -2960,15 +3212,7 @@ impl Daemon {
             .into_iter()
             .filter(|s| !s.confirmed)
             .collect();
-        let offsets: Vec<u64> = secret
-            .segments
-            .iter()
-            .scan(0u64, |at, g| {
-                let o = *at;
-                *at += g.plaintext_length;
-                Some(o)
-            })
-            .collect();
+        let offsets = offsets(secret);
         let queue = Mutex::new(pending.into_iter());
         let errors: Mutex<Vec<Stop>> = Mutex::new(Vec::new());
         std::thread::scope(|scope| {
@@ -2991,35 +3235,14 @@ impl Daemon {
                         let reference = &manifest.segments[i];
                         let object =
                             drive_archive::layout::object_key(&vault, &reference.object_id);
-                        let limit = drive_archive::crypto::MAX_SEGMENT_CIPHERTEXT + 1024;
-                        // Invalid bytes are retried a bounded number of times.
-                        let mut tries = 0;
-                        let plain = loop {
-                            let bytes = source.get(&object, limit)?.ok_or_else(|| {
-                                Stop::Failed(format!("segment {i} is in no source"))
-                            })?;
-                            match drive_archive::archive::Archive::open_segment(
-                                &bytes,
+                        let plain = self.verified(job, &source, &object, seg.idx, |bytes| {
+                            drive_archive::archive::Archive::open_segment(
+                                bytes,
                                 reference,
                                 &secret.segments[i],
                                 key,
-                            ) {
-                                Ok(p) => break p,
-                                Err(e) if tries < 2 => {
-                                    tries += 1;
-                                    eprintln!(
-                                        "segment {i} did not verify ({}); trying again",
-                                        e.message
-                                    );
-                                }
-                                Err(e) => {
-                                    return Err(Stop::Failed(format!(
-                                        "integrity: segment {i} did not verify from any source: {}",
-                                        e.message
-                                    )))
-                                }
-                            }
-                        };
+                            )
+                        })?;
                         file.write_all_at(&plain, offsets[i])
                             .and_then(|_| file.sync_data())
                             .map_err(|e| {
@@ -3064,18 +3287,104 @@ impl Daemon {
         Ok(())
     }
 
+    /// Reads one segment and opens it. When a replica gives bytes that do
+    /// not verify, the next one is asked, a bounded number of times, and the
+    /// job keeps which replica was damaged. A replica that cannot be asked
+    /// neither hides the damage nor ends the job: it may hold the good copy.
+    fn verified<T>(
+        &self,
+        job: &Job,
+        source: &RemoteSource,
+        object: &str,
+        segment: u64,
+        open: impl Fn(&[u8]) -> drive_client::Result<T>,
+    ) -> Result<T, Stop> {
+        let limit = drive_archive::crypto::MAX_SEGMENT_CIPHERTEXT + 1024;
+        let incident = |what: &str| {
+            let mut j = self.journal.lock().expect("journal");
+            j.add_incident(job.id, what).map_err(Stop::Failed)
+        };
+        let mut replica = 0;
+        let mut damaged: Vec<String> = Vec::new();
+        let mut away: Option<String> = None;
+        loop {
+            // The service itself passes over a copy that is missing or cut.
+            let asked = match damaged.is_empty() {
+                true => drive_archive::source::Source::get(source, object, limit),
+                false => source.get_replica(object, limit, replica),
+            };
+            let read = match asked {
+                // The first source may give good bytes the next time.
+                Err(e) if replica > 0 && e.kind == ErrorKind::Access => {
+                    incident(&format!(
+                        "segment {segment} did not verify from {}",
+                        damaged.last().map_or("", String::as_str)
+                    ))?;
+                    away = Some(format!("replica {replica} is out of reach: {}", e.message));
+                    None
+                }
+                Err(e) if !damaged.is_empty() => {
+                    incident(&format!(
+                        "segment {segment} did not verify from {}",
+                        damaged.join(", ")
+                    ))?;
+                    return Err(e.into());
+                }
+                r => r?,
+            };
+            let Some(bytes) = read else {
+                if replica == 0 {
+                    return Err(Stop::Failed(format!("segment {segment} is in no source")));
+                }
+                // No other replica: the damage may be from the way.
+                replica = 0;
+                continue;
+            };
+            let e = match open(&bytes) {
+                Ok(v) if damaged.is_empty() => return Ok(v),
+                Ok(v) => {
+                    incident(&format!(
+                        "segment {segment} did not verify from {}; replica {replica} gave it",
+                        damaged.join(", ")
+                    ))?;
+                    return Ok(v);
+                }
+                Err(e) => e.message,
+            };
+            eprintln!(
+                "job {}: segment {segment} from replica {replica} did not verify: {e}",
+                job.id
+            );
+            damaged.push(format!("replica {replica}"));
+            if damaged.len() > INTEGRITY_RETRIES {
+                if let Some(away) = away {
+                    return Err(Stop::Network(format!(
+                        "segment {segment} did not verify from {}, and {away}",
+                        damaged.join(", ")
+                    )));
+                }
+                return Err(Stop::Failed(format!(
+                    "integrity: segment {segment} did not verify from any source: {} gave damaged bytes: {e}",
+                    damaged.join(", ")
+                )));
+            }
+            replica += 1;
+        }
+    }
+
     /// Checks the whole file, then renames it to the final name without
     /// replacing any entry, and syncs the folder.
     fn place(
         &self,
         job: &Job,
+        meta: &Meta,
         partial: &Path,
         final_path: &Path,
         secret: &drive_archive::model::ManifestSecret,
     ) -> Result<(), Stop> {
         if !partial.exists() {
             if final_path.exists() {
-                return self.adopt_final(job, final_path, secret);
+                return self.adopt_final(job, meta, final_path, secret);
             }
             return Err(Stop::Failed("the partial file is gone".into()));
         }
@@ -3120,7 +3429,7 @@ impl Daemon {
             if same {
                 fs::remove_file(partial)
                     .map_err(|e| Stop::Blocked(format!("denied permission: {e}")))?;
-                return self.finish_download(job);
+                return self.finish_download(job, meta);
             }
             return Err(Stop::Blocked(
                 if e.kind() == std::io::ErrorKind::AlreadyExists {
@@ -3139,11 +3448,23 @@ impl Daemon {
                 .map_err(|e| Stop::Blocked(format!("denied permission: {e}")))?;
         }
         self.faults.point("after-rename");
-        self.finish_download(job)
+        self.finish_download(job, meta)
     }
 
-    fn finish_download(&self, job: &Job) -> Result<(), Stop> {
+    fn finish_download(&self, job: &Job, meta: &Meta) -> Result<(), Stop> {
+        // The lock holds the name maps of two downloads apart.
         let mut j = self.journal.lock().expect("journal");
+        if let Some((original, reason)) = &meta.mapped {
+            // The file is there and good: a map that cannot be written is no
+            // reason to fetch it again.
+            if let Err(e) = map_name(meta, original, reason) {
+                j.add_incident(job.id, &format!("the name map was not written: {e}"))
+                    .map_err(Stop::Failed)?;
+            }
+        }
+        if let Some(old) = &meta.moved_from {
+            let _ = fs::remove_file(old);
+        }
         j.set_partial(job.id, false).map_err(Stop::Failed)?;
         j.complete(job.id, 0).map_err(Stop::Failed)
     }
@@ -3170,6 +3491,60 @@ impl Daemon {
             .map_err(Stop::Failed)?;
         self.forget_version_key(job).map_err(Stop::Failed)
     }
+}
+
+/// What the person can choose for a job that waits, beside trying again:
+/// what `redirect` takes, or `restart`.
+fn resolutions(job: &Job) -> &'static [&'static str] {
+    if job.state != "blocked" {
+        return &[];
+    }
+    match (job.direction.as_str(), crate::journal::kind_of(&job.reason)) {
+        ("download", "full disk" | "denied permission") => &["to"],
+        ("download", "name collision") => &["to", "name"],
+        ("upload", "missing destination") => &["to"],
+        ("upload", "name collision") => &["newVersion", "keepBoth", "name", "to"],
+        ("upload", "source changed") => &["restart"],
+        _ => &[],
+    }
+}
+
+/// The files that make this computer a device of the vault. The settings
+/// name the vault of the removal, so they go last.
+fn erase_files(paths: &Paths) -> Result<(), String> {
+    let mut first = Ok(());
+    let keyring = crate::keyring::forget(&paths.keyring());
+    for file in [
+        paths.keystore(),
+        paths.vault_cache(),
+        paths.keyring(),
+        paths.old_vault("import"),
+        paths.held(),
+        paths.settings(),
+    ] {
+        if let Err(e) = fs::remove_file(&file) {
+            if e.kind() != std::io::ErrorKind::NotFound {
+                first = first.and(Err(format!("{}: {e}", file.display())));
+            }
+        }
+    }
+    let _ = fs::remove_dir_all(paths.opened());
+    first.and(keyring)
+}
+
+/// Finishes the erasure that a stop cut in two. The mark names the vault, so
+/// that another one that this computer holds since is never touched.
+fn go_on_erasing(paths: &Paths, journal: &mut Journal) -> Result<(), String> {
+    let Ok(vault) = fs::read_to_string(paths.removed()) else {
+        return Ok(());
+    };
+    let settings = fs::read(paths.settings()).ok();
+    let here = settings.and_then(|b| serde_json::from_slice::<Settings>(&b).ok());
+    if here.is_some_and(|s| s.vault == vault) {
+        journal.clear()?;
+        erase_files(paths)?;
+    }
+    Ok(())
 }
 
 /// The folder that receives an upload and the file with its name there. The
@@ -3207,11 +3582,21 @@ fn destination(s: &Session, meta: &Meta) -> Result<(Id, Option<Id>), Stop> {
             meta.name
         ))),
         None => {
-            s.check_name(parent, name, None, &[])
+            let alike: Vec<Vec<u8>> = meta.alike.iter().map(|n| n.clone().into()).collect();
+            s.check_name(parent, name, None, &alike)
                 .map_err(|e| Stop::Blocked(format!("name collision: {}", e.message)))?;
             Ok((parent, None))
         }
     }
+}
+
+/// The names of a folder that only look like `name`: both stay exact.
+fn beside(have: &[(String, Vec<u8>, Id, NodeKind)], name: &str) -> Vec<String> {
+    let key = drive_archive::names::collision_key(name);
+    have.iter()
+        .filter(|x| x.0 == key && x.1 != name.as_bytes())
+        .map(|x| String::from_utf8_lossy(&x.1).into_owned())
+        .collect()
 }
 
 /// Whether a name is one entry of a folder, and never a way out of it.
@@ -3221,24 +3606,84 @@ fn one_name(name: &str) -> bool {
         && parts.next().is_none()
 }
 
+/// The path of an item of the vault as the owner reads it.
+fn vault_path(path: &str) -> String {
+    let parts: Vec<&str> = path.split('/').filter(|p| !p.is_empty()).collect();
+    format!("/{}", parts.join("/"))
+}
+
 /// The name of one file in a local folder, by the rules of that folder. A
-/// device that may contribute can write any bytes as a name.
-fn local_name(node: &Node, dest: &Path) -> Result<String, String> {
+/// device that may contribute can write any bytes as a name. It says why the
+/// name differs from the one in the vault, when it does.
+fn local_name(node: &Node, dest: &Path) -> Result<(String, Option<String>), String> {
     use drive_recover::destnames::{probe, Assigned, CollisionPolicy, FolderNames};
+    use drive_recover::restore::NAME_MAP;
     if let Some(p) = node.name_problem() {
         return Err(format!("{:?}: {}", node.name_text(), p.text()));
     }
-    let none: Vec<String> = Vec::new();
     let rules = probe(dest, false);
-    let mut names = FolderNames::new(&rules, none);
-    let name = match names.assign(&node.name_text(), None, CollisionPolicy::KeepBoth, false) {
-        Assigned::Write { name, .. } | Assigned::SkipExisting { name } => name,
+    let mut names = FolderNames::new(&rules, [NAME_MAP.to_string()]);
+    let policy = CollisionPolicy::KeepBoth;
+    let (name, why) = match names.assign(&node.name_text(), None, policy, false) {
+        Assigned::Write { name, reason, .. } => (name, reason),
+        Assigned::SkipExisting { name } => (name, None),
     };
     if one_name(&name) {
-        Ok(name)
+        Ok((name, why))
     } else {
         Err(format!("{name:?} is no name for a file here"))
     }
+}
+
+/// The partial file of a download, readable by the user only.
+fn open_partial(path: &Path) -> Result<fs::File, Stop> {
+    use std::os::unix::fs::OpenOptionsExt;
+    fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .open(path)
+        .map_err(|e| Stop::Blocked(format!("denied permission: {}: {e}", path.display())))
+}
+
+/// Where each segment starts in the file.
+fn offsets(secret: &drive_archive::model::ManifestSecret) -> Vec<u64> {
+    let mut at = 0;
+    let start = |g: &drive_archive::model::SegmentSecret| {
+        let o = at;
+        at += g.plaintext_length;
+        o
+    };
+    secret.segments.iter().map(start).collect()
+}
+
+/// Adds a file whose name had to change to the name map of its folder. A
+/// file of the person with the name of the map is never written over.
+fn map_name(meta: &Meta, original: &str, reason: &str) -> std::io::Result<()> {
+    use drive_recover::restore::{write_name_map, MapEntry, NAME_MAP};
+    let dir = Path::new(&meta.dest);
+    match fs::read(dir.join(NAME_MAP)) {
+        Ok(b) => {
+            let ours = serde_json::from_slice::<Value>(&b)
+                .is_ok_and(|v| v["format"] == "drive-restore-name-map/1");
+            if !ours {
+                return Err(std::io::Error::other("another file has its name"));
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+    write_name_map(
+        dir,
+        &[MapEntry {
+            written_path: meta.name.clone(),
+            original_name: original.as_bytes().to_vec(),
+            reason: reason.into(),
+            original_location: None,
+        }],
+    )
 }
 
 /// The name of a file as an earlier version: `name (revision 14).ext`.
@@ -3295,6 +3740,8 @@ struct PlannedFile {
     name: String,
     version: VersionEntry,
     folder: PathBuf,
+    /// The name in the vault and why it is another one here.
+    mapped: Option<(String, String)>,
 }
 
 /// What a folder download makes, folders before what they hold.
@@ -3370,6 +3817,9 @@ fn new_download(s: &Session, key: &Identity, f: &PlannedFile) -> Result<NewDownl
         collision: Collision::default(),
         started: None,
         beside: None,
+        alike: Vec::new(),
+        mapped: f.mapped.clone(),
+        moved_from: None,
     };
     Ok(NewDownload {
         meta: Journal::seal(key, &meta),
@@ -3455,6 +3905,8 @@ fn plan_folder(catalog: &Catalog, node: &Node, dest: &Path) -> Result<FolderPlan
                     name,
                     version: v.clone(),
                     folder: folder.clone(),
+                    // The map of the whole folder has it.
+                    mapped: None,
                 }),
                 (NodeKind::File, None) => plan
                     .skipped

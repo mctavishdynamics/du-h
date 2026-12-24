@@ -30,6 +30,19 @@ pub struct Contents {
     /// The last check of each read path, by name.
     #[serde(default)]
     pub access_checks: BTreeMap<String, AccessCheck>,
+    /// The first recovery kit, until a saved file of it passed the test, so
+    /// that a lost file never leaves a vault that can have no kit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kit: Option<UntestedKit>,
+}
+
+/// A recovery kit that nobody proved yet.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct UntestedKit {
+    /// The kit as a file without a passphrase.
+    pub text: String,
+    /// The owner chose a passphrase for the file, so no file goes without.
+    pub protected: bool,
 }
 
 /// A read path to a recovery root that does not go through the service.
@@ -173,6 +186,7 @@ impl Unlocked {
                 version_keys: BTreeMap::new(),
                 access_paths: BTreeMap::new(),
                 access_checks: BTreeMap::new(),
+                kit: None,
             },
             sealed_key: seal_key(&key, passphrase),
             key,
@@ -307,6 +321,7 @@ mod tests {
             version_keys: BTreeMap::from([("op".into(), "key".into())]),
             access_paths: BTreeMap::new(),
             access_checks: BTreeMap::new(),
+            kit: None,
         };
         let json = serde_json::to_vec(&first).unwrap();
         std::fs::write(&path, crypto::seal_passphrase(&json, pass("old"), Some(10))).unwrap();
