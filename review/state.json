@@ -2140,5 +2140,57 @@
   "is": "same",
   "as": "F2-33",
   "area": "service"
+ },
+ "F10-01": {
+  "is": "open",
+  "area": "keys"
+ },
+ "F10-02": {
+  "is": "open",
+  "area": "keys"
+ },
+ "F10-03": {
+  "is": "open",
+  "area": "keys"
+ },
+ "F10-04": {
+  "is": "open",
+  "area": "keys"
+ },
+ "F10-05": {
+  "is": "open",
+  "area": "keys"
+ },
+ "F10-06": {
+  "is": "open",
+  "area": "keys"
+ },
+ "F10-07": {
+  "is": "open",
+  "area": "keys"
+ },
+ "F10-08": {
+  "is": "open",
+  "area": "service"
+ },
+ "F10-09": {
+  "is": "open",
+  "area": "keys"
+ },
+ "F10-10": {
+  "is": "open",
+  "area": "keys"
+ },
+ "F10-11": {
+  "is": "open",
+  "area": "keys"
+ },
+ "F10-12": {
+  "is": "open",
+  "area": "keys"
+ },
+ "F10-13": {
+  "is": "open",
+  "area": "keys"
  }
 }
