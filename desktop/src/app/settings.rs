@@ -37,6 +37,10 @@ impl Drive {
         }));
         if self.owner() {
             body.extend(self.recovery_section(t, cx));
+            if self.one_owner() {
+                body.push(notice(t, "Only one device owns this vault", "It is this computer. If it is lost, nobody can add or remove devices any more. Make another device of yours an owner too.", vec![
+                    button(t, "second-owner", "Open Devices", Kind::Plain, true, cx.listener(|this, _, _, cx| this.go(View::Devices, cx))).into_any_element()]));
+            }
         } else {
             body.push(div().text_color(t.text_2).child("The owner device keeps the recovery kit and the name of this vault.").into_any_element());
         }

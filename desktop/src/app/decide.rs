@@ -38,7 +38,9 @@ impl Drive {
         self.running.insert("look-again".into());
         self.ask(json!({"op": "refresh"}), cx, |this, _, cx| {
             this.running.remove("look-again");
-            this.load_history(cx);
+            if this.undecided() {
+                this.load_history(cx);
+            }
         });
         cx.notify();
     }
@@ -146,6 +148,19 @@ impl Drive {
             .child(button(t, "look-again", if self.runs("look-again") { "Looking…" } else { "Look again" }, Kind::Primary, !self.runs("look-again"), cx.listener(|this, _, _, cx| this.look_again(cx))))
             .child(button(t, "decision-lock", "Lock", Kind::Plain, true, cx.listener(|this, _, w, cx| this.ask_lock(w, cx)))).into_any_element());
         self.card(t, title, body)
+    }
+
+    /// The page while a newer version of the app has changed the vault. What
+    /// this one would show or say of it may be wrong.
+    pub(super) fn update_page(&self, t: Theme, cx: &mut Context<Self>) -> El {
+        let dim = |s: &str| div().text_color(t.text_2).child(s.to_string()).into_any_element();
+        self.card(t, "Update this app", vec![
+            div().child("A newer version of the app has changed this vault, and this one cannot read that.").into_any_element(),
+            dim("Nothing is wrong with the vault, and nothing is lost. Install the newest version of the drive on this computer. Its transfers wait and go on after that."),
+            row()
+                .child(button(t, "look-again", if self.runs("look-again") { "Looking…" } else { "Look again" }, Kind::Primary, !self.runs("look-again"), cx.listener(|this, _, _, cx| this.look_again(cx))))
+                .child(button(t, "decision-lock", "Lock", Kind::Plain, true, cx.listener(|this, _, w, cx| this.ask_lock(w, cx)))).into_any_element(),
+        ])
     }
 
     /// The confirmation: what is given up, and the words that say so.

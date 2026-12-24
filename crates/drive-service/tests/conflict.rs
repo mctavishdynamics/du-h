@@ -145,10 +145,13 @@ fn two_devices_that_change_one_file_keep_both_and_say_so() {
     finish(&begin(&root, "report.txt", b"browser 3"));
     desk.d.restart("");
     desk.unlock();
-    desk.wait(job, "complete");
+    // The transfer keeps its own name and says the one that the file got.
+    let done = desk.wait(job, "complete");
+    assert_eq!(done["name"], "report.txt", "{done}");
     let have = list(&desk);
     assert_eq!(have.len(), 3, "{have:?}");
     let new = have.iter().find(|x| x.1 && x.0 != beside).unwrap();
+    assert_eq!(done["conflict"], new.0.as_str(), "{done}");
     assert_eq!(new.2, b"desktop 3");
     assert!(have.contains(&("report.txt".into(), false, b"browser 3".to_vec())));
 

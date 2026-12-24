@@ -585,6 +585,12 @@ impl Drive {
         self.phase == Phase::Open && self.status["securityWarning"].is_string()
     }
 
+    /// A newer version of the app changed the vault, which this one cannot
+    /// read.
+    fn outdated(&self) -> bool {
+        self.phase == Phase::Open && self.status["updateNeeded"].is_string()
+    }
+
     /// The sidebar opens from a button.
     fn slim(&self) -> bool {
         self.width < 760.
@@ -721,7 +727,11 @@ impl Drive {
         if self.pairings.is_empty() || !self.owner() || self.view == View::Devices {
             return None;
         }
-        let words = if self.pairings.len() == 1 { "A device asks for your approval." } else { "Several devices ask for your approval." };
+        let words = match self.pairings.iter().filter(|p| p["outdated"] != true).count() {
+            0 => "A device that wants to join needs an update first.",
+            1 => "A device asks for your approval.",
+            _ => "Several devices ask for your approval.",
+        };
         Some(div().id("asks").role(Role::Status).aria_label(words).flex().items_center().gap(em(10.)).px(em(16.)).py(em(8.)).bg(t.pending.opacity(0.12)).border_b_1().border_color(t.border)
             .child(icon("devices", t.pending)).child(div().flex_1().min_w(em(0.)).child(words))
             .child(button(t, "see-devices", "Look at it", Kind::Plain, true, cx.listener(|this, _, _, cx| this.go(View::Devices, cx)))).into_any_element())
@@ -774,7 +784,7 @@ impl Drive {
 impl Render for Drive {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = Theme::of(window.appearance());
-        let open = self.phase == Phase::Open && !self.undecided();
+        let open = self.phase == Phase::Open && !self.undecided() && !self.outdated();
         self.scale = saved::scale(cx.text_scale_factor(), self.zoom);
         window.set_rem_size(px(ui::BASE * self.scale));
         self.width = f32::from(window.viewport_size().width) / self.scale;
@@ -823,6 +833,8 @@ impl Render for Drive {
                         .child(div().id("drawer").occlude().h_full().w(em(240.)).shadow_lg()
                             .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(self.sidebar(t, cx)))))
                 .into_any_element()
+        } else if self.outdated() {
+            self.update_page(t, cx)
         } else if self.undecided() {
             self.decision(t, cx)
         } else {

@@ -101,6 +101,8 @@ impl Drive {
                 // A device that is in the vault already asks to own it.
                 let known = self.devices.iter().find(|d| d["device"] == a["device"] && text(d, "state") == "current").map(name_of);
                 let owns = asks.iter().any(|a| a == "manage");
+                // Its code cannot be checked here, so there is no approval.
+                let outdated = a["outdated"] == true;
                 let (title, wish) = match &known {
                     Some(label) => (format!("{label} asks to own the vault too"), "It is in this vault already".to_string()),
                     None => (format!("A new device ({})", text(a, "platform")), format!("Asks to {}", can(&asks))),
@@ -108,14 +110,14 @@ impl Drive {
                 let r2 = request.clone();
                 let waits = !self.runs(&request);
                 body.push(line(t).flex_wrap()
-                    .child(two(t, title, format!("{wish}; the request ends {}", ui::when(a["expiresAt"].as_i64().unwrap_or(0)))).min_w(em(200.)))
-                    .child(button(t, ("approve", i), "Enter its code", Kind::Primary, waits, cx.listener(move |this, _, _, cx| {
+                    .child(two(t, title, if outdated { OUTDATED.into() } else { format!("{wish}; the request ends {}", ui::when(a["expiresAt"].as_i64().unwrap_or(0))) }).min_w(em(200.)))
+                    .when(!outdated, |d| d.child(button(t, ("approve", i), "Enter its code", Kind::Primary, waits, cx.listener(move |this, _, _, cx| {
                         for f in [&this.fields.code, &this.fields.label] {
                             f.update(cx, |f, cx| f.set("", None, cx));
                         }
                         this.dialogs.show(Modal::Approve { request: request.clone(), asks: asks.clone(), known: known.clone(), owner: owns.then_some(false) });
                         cx.notify();
-                    })))
+                    }))))
                     .child(button(t, ("reject", i), "Reject", Kind::Plain, waits, cx.listener(move |this, _, _, cx| {
                         this.change(r2.clone(), json!({"op": "reject", "request": r2}), "The request was rejected.", cx)
                     })))
@@ -127,8 +129,11 @@ impl Drive {
                 let may = self.online && !self.runs("ask-owner");
                 vec![ui::unless(button(t, "ask-owner", "Make this one an owner", Kind::Primary, may, cx.listener(|this, _, _, cx| this.ask_to_own(cx))), self.online, AWAY).into_any_element()]
             };
-            let words = if self.owner() {
+            let others = self.devices.iter().any(|d| text(d, "state") == "current" && d["thisDevice"] != true);
+            let words = if self.owner() && others {
                 "It is this computer. If it is lost, nobody can add or remove devices any more. On another device of yours, open Devices and choose Make this one an owner."
+            } else if self.owner() {
+                "It is this computer. If it is lost, nobody can add or remove devices any more. Join with another device of yours first. Then open Devices there and choose Make this one an owner."
             } else {
                 "If that device is lost, nobody can add or remove devices any more. Make this computer an owner too if it is yours alone."
             };
@@ -168,6 +173,9 @@ impl Drive {
         self.page(t, "Devices", vec![], body, cx)
     }
 }
+
+/// A request whose code was made in another way than here.
+const OUTDATED: &str = "Cannot be approved: its app has another version than this one. Update the app on that device, then start there again.";
 
 /// What the owner called a device, or the start of its identifier.
 fn name_of(d: &Value) -> String {

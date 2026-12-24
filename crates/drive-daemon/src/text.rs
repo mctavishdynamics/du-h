@@ -522,7 +522,14 @@ pub fn answer(op: &str, v: &Value) -> String {
                         match &j["name"] {
                             Value::Null => "(locked)".into(),
                             n => cell(n),
-                        } + &reason(j),
+                        } + &reason(j)
+                            + &match &j["conflict"] {
+                                Value::Null => String::new(),
+                                n => format!(
+                                    " (another device changed it meanwhile; this one is {})",
+                                    cell(n)
+                                ),
+                            },
                     ]
                 },
             );

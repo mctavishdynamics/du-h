@@ -329,21 +329,27 @@ impl Drive {
         if let Some(folder) = arrived.as_ref().and_then(|a| a.parent()) {
             note = format!("In {}", folder.display());
         }
+        let beside = j["conflict"].as_str();
+        if let Some(other) = beside {
+            note = format!("Another device changed this file meanwhile, so both are kept. This one is {other}");
+        }
         let name = j["name"].as_str().unwrap_or("Locked transfer").to_string();
         let wanted = name.clone();
         let (clash, homeless) = (upload && s == "blocked" && reason.starts_with("name collision"), upload && s == "blocked" && is_homeless(reason));
         let op = |what: &'static str, cx: &mut Context<Self>| Self::job_op(what, id, cx);
         let n = id as usize;
         let open = !is_ended(j) && s != "publishing";
+        // One line for what ended, but for a name that has to be read.
+        let short = g == 2 && beside.is_none();
         line(t)
-            .when(g == 2, |d| d.min_h(em(36.)).py(em(3.)))
+            .when(short, |d| d.min_h(em(36.)).py(em(3.)))
             .child(icon(if upload { "upload" } else { "download" }, if g == 2 { t.text_2 } else { t.text }))
-            .child(if g == 2 {
+            .child(if short {
                 div().flex_1().min_w(em(0.)).flex().items_center().gap(em(10.))
                     .child(div().min_w(em(60.)).flex_shrink(1.).truncate().child(name.clone()))
                     .child(div().min_w(em(0.)).flex_shrink(4.).truncate().text_size(em(12.)).text_color(color).child(note))
             } else {
-                div().flex_1().min_w(em(0.)).flex().flex_col().child(div().truncate().font_weight(FontWeight::SEMIBOLD).child(name.clone())).child(div().text_size(em(12.)).text_color(color).child(note))
+                div().flex_1().min_w(em(0.)).flex().flex_col().child(div().truncate().font_weight(FontWeight::SEMIBOLD).child(name.clone())).child(map::spot(div().id(("note", n)), ("note", n), note.clone()).role(Role::Label).aria_label(note.clone()).text_size(em(12.)).text_color(color).child(note))
             })
             .when(g == 1 && !slim, |d| d.child(div().w(em(150.)).h(em(4.)).rounded(em(2.)).bg(t.press()).child(div().h_full().rounded(em(2.)).bg(t.accent).w(gpui::relative(part)))))
             .when(!slim || g == 1, |d| d.child(div().flex_none().when(!slim, |d| d.w(em(130.))).flex().justify_end().text_color(t.text_2).child(if part > 0. && part < 1. { format!("{} of {}", ui::size(done), ui::size(size)) } else { ui::size(size) })))

@@ -68,6 +68,20 @@ fn coming_words(j: &Value) -> String {
     }
 }
 
+/// What the mark of a conflict means, and what ends it.
+const CONFLICT: &str = "Two devices changed this file at the same time, and both versions are kept. The mark goes when you rename or delete this one.";
+
+/// A file that stands beside another one because two devices changed it.
+fn conflicts(e: &Value) -> bool {
+    e["conflict"] == true && !is_folder(e)
+}
+
+/// The quiet mark of such a file. A screen reader hears it with its row.
+fn conflict_mark(t: Theme, i: usize) -> El {
+    map::spot(div().id(("conflict", i)), ("conflict", i), "").flex_none().px(em(5.)).rounded(em(4.)).border_1().border_color(t.border).text_color(t.text_2).text_size(em(11.)).line_height(em(14.))
+        .tooltip(ui::tip(CONFLICT)).child("conflict").into_any_element()
+}
+
 /// Why the daemon has no picture and expects none.
 fn why_none(v: &Value) -> String {
     if v["missing"] == "poppler-utils" {
@@ -582,7 +596,8 @@ impl Drive {
         let bytes = f.and_then(|f| f["size"].as_u64()).map(ui::size).unwrap_or_default();
         let at = f.and_then(|f| f["mtimeMs"].as_i64()).map(|m| ui::time(m / 1000)).unwrap_or_default();
         let worst = flags.iter().find(|f| f.mark == Mark::Failed).or(flags.iter().find(|f| f.mark == Mark::Pending));
-        format!("{}. {name}, {bytes}, {at}", worst.map_or("Stored and committed".into(), |w| format!("{} {}", w.name, w.mark.word())))
+        let conflict = if conflicts(e) { ". Conflict: two devices changed this file, and both are kept" } else { "" };
+        format!("{}. {name}, {bytes}, {at}{conflict}", worst.map_or("Stored and committed".into(), |w| format!("{} {}", w.name, w.mark.word())))
     }
 
     pub(super) fn row(&self, t: Theme, i: usize, focused: bool, cx: &mut Context<Self>) -> El {
@@ -624,6 +639,7 @@ impl Drive {
                         // The name keeps its room; the place gives way first.
                         d.child(div().min_w(em(0.)).flex_shrink(1000.).truncate().text_color(t.text_2).text_size(em(12.)).child(words))
                     })
+                    .when(conflicts(e), |d| d.child(conflict_mark(t, i)))
                     .when(e["similar"] == true, |d| d.child(div().px(em(5.)).rounded(em(4.)).border_1().border_color(t.pending).text_color(t.pending).text_size(em(11.)).child("similar names"))),
             )
             .child(div().w(em(84.)).flex_none().child(ui::strip(t, &flags, false)))
@@ -708,6 +724,7 @@ impl Drive {
                         })), self.online, AWAY)))
                         .child(ui::unless(button(t, "side-download", "Download", Kind::Plain, self.online, cx.listener(|this, _, _, cx| this.download(cx))), self.online, AWAY))
                         .child(button(t, "versions", "Versions", Kind::Plain, true, cx.listener(move |this, _, _, cx| this.show_versions(&entry, cx)))))
+                    .when(conflicts(&e), |d| d.child(div().text_color(t.text_2).child(CONFLICT)))
                     .child(facts_beside(t, 60., vec![
                         ("Size", f["size"].as_u64().map(ui::size).unwrap_or_default()),
                         ("Modified", f["mtimeMs"].as_i64().map(|m| ui::when(m / 1000)).unwrap_or_default()),
@@ -809,7 +826,7 @@ impl Drive {
             }))
             .child(div().w_full().whitespace_nowrap().overflow_hidden().child(name))
             .when(coming, |d| d.child(div().h(em(12.)).text_size(em(12.)).line_height(em(12.)).text_color(t.text_2).truncate().child(coming_words(&e["job"]))))
-            .when(!coming, |d| d.child(div().h(em(12.)).when(!folder, |d| d.child(ui::strip(t, &flags, false)))))
+            .when(!coming, |d| d.child(div().h(em(12.)).flex().items_center().gap(em(8.)).when(!folder, |d| d.child(ui::strip(t, &flags, false))).when(conflicts(e), |d| d.child(conflict_mark(t, i)))))
             .into_any_element()
     }
 

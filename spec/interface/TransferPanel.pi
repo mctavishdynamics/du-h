@@ -1,3 +1,4 @@
+from ../catalog/CatalogMutation import CatalogMutation
 from ../transfer/TransferJob import TransferJob
 from ../transfer/TransferStates import TransferStates
 from ./Surface import Surface
@@ -24,6 +25,8 @@ export anchor TransferPanel extends Surface:
             not ended shows a progress bar, so that the accent marks what moves.
         - Global controls: pause all, bandwidth limit, clear what ended. A
             failure stays until the owner dismisses it.
+        - The name that a finished upload got when another device had changed the
+            file meanwhile, as @{CatalogMutation} states, and why.
         - The local folder of a finished download, with a way to show the file
             there. When the last download ends, a message says where the files
             are, with the same way.

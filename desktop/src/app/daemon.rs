@@ -246,6 +246,8 @@ impl Drive {
                     let f = self.fields.unlock.read(cx).focus_handle_of();
                     window.focus(&f, cx);
                 }
+                // What joining had to say keeps the keyboard.
+                Phase::Open if self.dialogs.is_open() => self.dialog_before = Some(self.list_focus.clone()),
                 Phase::Open => window.focus(&self.list_focus.clone(), cx),
                 _ => {
                     self.forget(cx);

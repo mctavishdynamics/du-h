@@ -3,6 +3,14 @@
 
 use super::*;
 
+/// What the test of a kit read, in the words of the daemon.
+pub(super) fn kit_note(answer: &Value) -> String {
+    match text(answer, "note") {
+        "" => "The kit opens this vault.".into(),
+        note => note.into(),
+    }
+}
+
 /// Stands for the refusal of a kit that has a passphrase, when none is given.
 pub(super) const PROTECTED: &str = "the kit is protected";
 
@@ -56,7 +64,7 @@ impl Drive {
         self.ask(request, cx, move |this, r, cx| {
             this.running.remove(name);
             let done = match (&r, &use_) {
-                (Ok(_), KitUse::Test) => "The kit works: it restored a test file from storage.".to_string(),
+                (Ok(v), KitUse::Test) => kit_note(v),
                 (Ok(_), KitUse::Renew(out)) => format!("The new kit is at {}. Test it, then replace your copies with it.", out.display()),
                 (Ok(_), KitUse::Finish) => "The new kit opens everything, and the old one nothing that comes from now on. Keep two copies of the new one.".into(),
                 (Err(e), _) if e == PROTECTED && dialog.is_none() => {
@@ -183,6 +191,11 @@ impl Drive {
         .detach();
     }
 
+    /// What the last test of the kit read, as the vault remembers it.
+    fn read_words(&self) -> &str {
+        Some(text(&self.vault, "recoveryNote")).filter(|n| !n.is_empty()).unwrap_or("The kit opens this vault.")
+    }
+
     /// The standing of recovery and what can be done about it.
     pub(super) fn recovery_section(&self, t: Theme, cx: &mut Context<Self>) -> Vec<El> {
         let step = text(&self.recovery, "step");
@@ -226,9 +239,15 @@ impl Drive {
             return vec![standing(t, 2, Mark::Pending, title.into(), words, actions)];
         }
         let (mark, title, words) = match text(&self.vault, "recovery") {
-            "recovery-ready" => (Mark::Filled, "The recovery kit works", "It was reopened and restored a test file from storage. Keep two copies of it in separate places."),
-            "kit-exported" => (Mark::Pending, "The recovery kit is not tested", "A kit was saved, but nobody knows yet whether it can restore your files. Choose the saved file to find out."),
-            _ => (Mark::Pending, "No recovery kit is saved", "If you lose this computer and have no other device, the files are lost. Make a kit and keep it in a safe place."),
+            "recovery-ready" if self.vault["recoveryRead"] == "independent" => (Mark::Filled, "Recovery is ready", "The kit alone restored a test file from the storage, without the service. Keep two copies of it in separate places.".into()),
+            // Whether the storage alone gives the files is not known yet.
+            "recovery-ready" => (Mark::Hollow, "The kit was opened and works", format!("{} {}", self.read_words(), if self.access.is_empty() {
+                "Add a read path of your own, then test the kit again. Keep two copies of it in separate places."
+            } else {
+                "Test it again: this computer then reads your own read path with the kit alone."
+            })),
+            "kit-exported" => (Mark::Pending, "The recovery kit is not tested", "A kit was saved, but nobody knows yet whether it can restore your files. Choose the saved file to find out.".into()),
+            _ => (Mark::Pending, "No recovery kit is saved", "If you lose this computer and have no other device, the files are lost. Make a kit and keep it in a safe place.".into()),
         };
         let none = !matches!(text(&self.vault, "recovery"), "recovery-ready" | "kit-exported");
         let may = |name: &str| self.online && !self.runs(name);
@@ -237,7 +256,11 @@ impl Drive {
             cx.notify();
         })), self.online, AWAY).into_any_element();
         let test = button(t, "test-kit", if self.runs("test-kit") { "Restoring a test file…" } else { "Test a saved kit" }, calm(mark != Mark::Filled && !none), may("test-kit"), cx.listener(|this, _, _, cx| this.choose_kit(KitUse::Test, cx))).into_any_element();
-        let mut body = vec![standing(t, 2, mark, title.into(), words.into(), vec![if none { make("Make a kit", Kind::Primary, cx) } else { test }])];
+        let mut actions = vec![if none { make("Make a kit", Kind::Primary, cx) } else { test }];
+        if mark == Mark::Hollow && self.access.is_empty() {
+            actions.insert(0, button(t, "kit-path", "Storage and copies", Kind::Plain, true, cx.listener(|this, _, _, cx| this.go(View::Storage, cx))).into_any_element());
+        }
+        let mut body = vec![standing(t, 2, mark, title.into(), words, actions)];
         if !none {
             body.push(line(t).child(two(t, "Renew a saved kit".into(), "After the storage moved. The new file has the same key and the present storage locations; the old one keeps working.".into()))
                 .child(button(t, "renew-kit", if self.runs("renew-kit") { "Renewing…" } else { "Renew" }, Kind::Plain, may("renew-kit"), cx.listener(|this, _, _, cx| this.choose_kit(KitUse::Renew(PathBuf::new()), cx)))).into_any_element());

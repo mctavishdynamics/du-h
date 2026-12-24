@@ -87,7 +87,8 @@ export anchor FileBrowser extends Surface:
         - Downloads ask for a destination and a collision policy and show the
             space needed.
         - Items with siblings of the same collision key show the similar names
-            marker; conflict siblings show a conflict marker.
+            marker; conflict siblings show a conflict marker
+            until they are renamed or deleted, with words for a screen reader.
         - The layout adapts down to a single column. Below 900 pixels the
             preview is an overlay on the list. Below 760 pixels the sidebar opens
             from a button, and the new folder is in the menu of the upload. The

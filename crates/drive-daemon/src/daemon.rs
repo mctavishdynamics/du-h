@@ -775,6 +775,7 @@ impl Daemon {
                 fingerprint,
                 revision: 0,
                 started: folder.as_ref().map(|f| f.1.head().0),
+                beside: None,
                 folder: folder.map(|f| f.0.hex()),
                 collision: rule.queued(),
             },
@@ -1785,6 +1786,9 @@ impl Daemon {
             // Where a download is, once it is complete.
             "file": file,
             "source": meta.as_ref().filter(|_| job.direction == "upload").map(|m| &m.source),
+            // The name that it got instead, because another device changed
+            // the file meanwhile.
+            "conflict": meta.as_ref().filter(|_| job.state == "complete").and_then(|m| m.beside.as_ref()),
             "version": job.version_id.map(|v| v.hex()),
             "size": job.size,
             "confirmedBytes": job.done,
@@ -2747,6 +2751,31 @@ impl Daemon {
         }
     }
 
+    /// Keeps the name that an upload gets beside a file that another device
+    /// changed, before anything is published: the outcome of the commit can
+    /// be known only after a restart.
+    fn note_beside(&self, job: &Job, beside: &Option<String>) -> Result<(), Stop> {
+        let old = self.meta(job)?;
+        if old.beside == *beside {
+            return Ok(());
+        }
+        let mut meta = Meta::clone(&old);
+        meta.beside = beside.clone();
+        let key = self
+            .read_keys(|k| k.journal_key())
+            .map_err(|_| Stop::Interrupted)?;
+        let sealed = Journal::seal(&key, &meta);
+        let mut metas = self.metas.lock().expect("metas");
+        self.journal
+            .lock()
+            .expect("journal")
+            .set_meta(job.id, &sealed)
+            .map_err(Stop::Failed)?;
+        // The next look reads it again; after a lock nothing stays here.
+        metas.remove(&job.id);
+        Ok(())
+    }
+
     fn commit_version(
         &self,
         s: &mut Session,
@@ -2761,6 +2790,7 @@ impl Daemon {
                 let have = drive_client::view::siblings(s, parent);
                 s.conflict_name(id, started, &have.into_iter().map(|x| x.0).collect())
             });
+            self.note_beside(job, &beside)?;
             let mut op = match existing {
                 Some(id) if beside.is_none() => Operation::new(OpKind::AddVersion, id),
                 _ => {
@@ -3329,6 +3359,7 @@ fn new_download(s: &Session, key: &Identity, f: &PlannedFile) -> Result<NewDownl
         folder: None,
         collision: Collision::default(),
         started: None,
+        beside: None,
     };
     Ok(NewDownload {
         meta: Journal::seal(key, &meta),
