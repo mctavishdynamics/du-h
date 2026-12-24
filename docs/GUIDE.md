@@ -127,6 +127,24 @@ cannot read them.
   **Settings > Build the index again**, or run `drive index --rebuild`. It works in the background, on a
   computer or a worker and never in a browser, and `drive index` says how far it is.
 
+### A computer that does the work
+
+A worker is a second computer that makes previews, video copies and the search index while the others are off.
+`deploy/README.md` says how to set one up. On an owner device, **Devices** shows what it does, and you can:
+
+- **Pause** it: it stops at once. **Drain** it: it ends the job in hand and takes no other. **Let it work** ends both.
+- Set **Limits**: which work it takes, how many processor cores, how much memory and disk, and between which
+  hours of its own day. The command line does the same:
+
+  ```sh
+  drive worker cellar
+  drive worker cellar pause
+  drive worker cellar run --kinds previews,index --cores 2 --memory 4096 --hours 22:00-06:00
+  ```
+
+The worker follows an order when it sees it, which takes some seconds. Until then the page says that the order is
+not confirmed. If you no longer trust the computer, do not pause it: remove it.
+
 ## Once a year: the recovery drill
 
 This takes a quarter of an hour. It proves that you get your files back with the kit, one copy of

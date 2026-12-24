@@ -125,6 +125,9 @@ impl Drive {
                     if this.owner() && asking >= Duration::from_secs(pause) {
                         asking = Duration::ZERO;
                         this.load_pairings(cx);
+                        if this.view == View::Devices {
+                            this.watch_workers(cx);
+                        }
                     }
                     if this.view == View::Settings {
                         this.load_index(cx);

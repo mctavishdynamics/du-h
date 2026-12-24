@@ -242,7 +242,9 @@ sudo -u drive-worker sh -c 'umask 077; head -c 32 /dev/urandom | base64 >/var/li
 worker pair --service https://<host> --label worker --capabilities read,derive --passphrase-file /var/lib/drive-worker/passphrase
 ```
 
-Approve it on your own computer with the code that it shows, then run `worker pair-wait`.
+Approve it on your own computer with the code that it shows, then run `worker pair-wait`. You can give it
+limits at once: `drive approve <request> --code <code> --label worker --capabilities read,derive --cores 2
+--memory 4096 --hours 22:00-06:00`. `drive worker` changes them later; the guide says more.
 After a restart of the computer it waits until you unlock it:
 
 ```sh

@@ -110,7 +110,8 @@ fn the_browser_client_works_end_to_end() {
     let home = w.dir.path().join("worker");
     std::fs::write(w.dir.path().join("token"), w.idp.token("owner")).unwrap();
     std::fs::write(w.dir.path().join("pass"), "worker passphrase\n").unwrap();
-    let worker = DaemonProc::spawn_with(&bin, &home, "", &["--worker"], &[]);
+    let orders = [("DRIVE_TEST_ORDERS_MS", "500")];
+    let worker = DaemonProc::spawn_with(&bin, &home, "", &["--worker"], &orders);
     let out = Command::new("node")
         .arg(app.join("test/e2e.mjs"))
         .arg(&w.service.url)

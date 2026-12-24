@@ -34,3 +34,4 @@ mod restored;
 pub mod schedule;
 pub mod scrub;
 pub mod text;
+mod worker;

@@ -526,6 +526,20 @@ ALTER TABLE manifests ADD COLUMN access_epoch BIGINT;
     r#"
 ALTER TABLE pairings ADD COLUMN code_version INTEGER NOT NULL DEFAULT 1;
 "#,
+    // 11: the latest order to each headless worker and its latest report,
+    // both encrypted between the devices.
+    r#"
+CREATE TABLE worker_notes (
+    vault_id BYTEA NOT NULL REFERENCES vaults(vault_id),
+    device_id BYTEA NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('order', 'report')),
+    number BIGINT NOT NULL,
+    note BYTEA NOT NULL,
+    signature BYTEA NOT NULL,
+    stored_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (vault_id, device_id, kind)
+);
+"#,
 ];
 
 /// Runs at every start: marks what a service without step 2 left unmarked,

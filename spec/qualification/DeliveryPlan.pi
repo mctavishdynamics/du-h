@@ -43,8 +43,6 @@ export anchor DeliveryPlan:
     openWork:
         - Each item here is specified and not built. Its declaration stands, and
             nothing may claim that the feature exists.
-        - A pause, a drain and a display of the jobs of a worker in
-            @{HeadlessClient}.
         - The choice of a deployment profile at vault creation, and the
             confirmation of a weaker guarantee, as @{DeploymentProfiles.rules}
             requires.

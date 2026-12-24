@@ -122,6 +122,7 @@ impl Drive {
             Some(Modal::AddAccess) => vec![(&f.source, true)],
             Some(Modal::Passphrase) => vec![(&f.present, true), (&f.fresh, true), (&f.repeat, true)],
             Some(Modal::VersionLimit { keep, shown: None }) if keep != "all" => vec![(&f.limit, true)],
+            Some(Modal::WorkerLimits { .. }) => vec![(&f.work_cores, false), (&f.work_memory, false), (&f.work_disk, false), (&f.work_hours, false)],
             Some(Modal::Limits) => vec![(&f.send, false), (&f.receive, false)],
             // A passphrase for the kit is a choice, but then it is repeated.
             Some(Modal::NewKit) => vec![(&f.fresh, false), (&f.repeat, !f.fresh.read(cx).text().is_empty())],
@@ -170,6 +171,7 @@ impl Drive {
             Modal::AddAccess => self.add_source(cx),
             Modal::Passphrase => self.change_passphrase(window, cx),
             Modal::Limits => self.set_limits(cx),
+            Modal::WorkerLimits { .. } => self.set_worker_limits(cx),
             Modal::VersionLimit { .. } => self.look_at_limit(cx),
             Modal::NewKit => self.make_kit(window, cx),
             Modal::KitPass { .. } => self.kit_with_passphrase(cx),
@@ -643,6 +645,10 @@ impl Drive {
                 self.field(t, "Most to receive, in MB per second", &self.fields.receive),
                 dim("An empty field is no limit."),
             ], vec![cancel("Cancel", cx), ok("Set", cx)]),
+            Modal::WorkerLimits { label, kinds, .. } => {
+                let (title, body) = self.worker_limits_dialog(t, label, *kinds, cx);
+                (title, body, vec![cancel("Cancel", cx), ok(if busy { "Setting…" } else { "Set" }, cx)])
+            }
             Modal::VersionLimit { keep, shown } => self.limit_dialog(t, keep, shown.as_ref(), busy, cx),
             Modal::Keys => ("Keys".into(), {
                 // Two columns, so that all show at once; one where there is no room.

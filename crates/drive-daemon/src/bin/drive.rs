@@ -288,6 +288,21 @@ enum Command {
         /// terminal, more than read and contribute must be named here.
         #[arg(long)]
         capabilities: Option<String>,
+        /// For a worker: the limits that it starts with.
+        #[command(flatten)]
+        limits: WorkerLimits,
+    },
+    /// On an owner device: say what a worker may do, or give it an order.
+    /// Without an order or a limit it shows what the worker reports.
+    Worker {
+        /// Its name, its identifier, or the beginning of that.
+        device: String,
+        /// `pause` stops its work at once, `drain` lets it end the job in
+        /// hand, and `run` lets it go on.
+        #[arg(value_parser = ["run", "pause", "drain"])]
+        order: Option<String>,
+        #[command(flatten)]
+        limits: WorkerLimits,
     },
     /// On an owner device: reject a request.
     Reject { request: String },
@@ -860,12 +875,84 @@ fn revoke(paths: &Paths, named: &str, yes: bool) -> Result<Value, String> {
     ipc::call(paths, json!({"op": "revoke", "device": d["device"]}))
 }
 
+/// What a worker may use. It keeps to a limit until another one comes.
+#[derive(clap::Args)]
+struct WorkerLimits {
+    /// The work that it takes, with commas: previews, video, index; or all.
+    #[arg(long)]
+    kinds: Option<String>,
+    /// The most processor cores of its decoders; 0 is no limit.
+    #[arg(long)]
+    cores: Option<u64>,
+    /// The most memory of a decoder in MiB; 0 is no limit.
+    #[arg(long)]
+    memory: Option<u64>,
+    /// The most disk of one job in MiB; 0 is no limit.
+    #[arg(long)]
+    disk: Option<u64>,
+    /// When it takes jobs, in its own time, such as 22:00-06:00; or always.
+    #[arg(long)]
+    hours: Option<String>,
+}
+
+impl WorkerLimits {
+    /// The change of an order, or nothing.
+    fn change(&self) -> Option<Value> {
+        let mut c = serde_json::Map::new();
+        if let Some(k) = &self.kinds {
+            let all = drive_protocol::worker::KINDS.join(",");
+            let k = if k == "all" { &all } else { k };
+            let list: Vec<&str> = k.split(',').map(str::trim).collect();
+            c.insert("kinds".into(), json!(list));
+        }
+        for (name, v) in [
+            ("cores", self.cores),
+            ("memoryMiB", self.memory),
+            ("diskMiB", self.disk),
+        ] {
+            if let Some(v) = v {
+                c.insert(name.into(), json!(v));
+            }
+        }
+        if let Some(h) = &self.hours {
+            c.insert("hours".into(), json!(h));
+        }
+        (!c.is_empty()).then_some(Value::Object(c))
+    }
+}
+
+fn worker(
+    paths: &Paths,
+    device: &str,
+    order: Option<String>,
+    limits: &WorkerLimits,
+) -> Result<Value, String> {
+    let list = ipc::call(paths, json!({"op": "devices"}))?;
+    let d = the_one(&list["devices"], "device", device, "device")?.clone();
+    let change = match (order, limits.change()) {
+        (None, None) => return Ok(d),
+        (Some(m), c) => {
+            let mut c = c.unwrap_or_else(|| json!({}));
+            c["mode"] = json!(m);
+            c
+        }
+        (None, Some(c)) => c,
+    };
+    let mut r = ipc::call(
+        paths,
+        json!({"op": "worker-order", "device": d["device"], "change": change}),
+    )?;
+    r["label"] = d["label"].clone();
+    Ok(r)
+}
+
 fn approve(
     paths: &Paths,
     named: &str,
     code: &str,
     label: &str,
     capabilities: Option<String>,
+    limits: Option<Value>,
 ) -> Result<Value, String> {
     use drive_archive::model::caps;
     let r = ipc::call(paths, json!({"op": "pairings"}))?;
@@ -907,11 +994,31 @@ fn approve(
             ));
         }
     }
-    ipc::call(
+    if limits.is_some() && given & caps::DERIVE == 0 {
+        return Err("limits are for a worker, which may derive".into());
+    }
+    let mut r = ipc::call(
         paths,
         json!({"op": "approve", "request": p["request"], "code": code, "label": label,
                "capabilities": given}),
-    )
+    )?;
+    if let Some(change) = limits {
+        // The device is in the vault now, whatever becomes of this.
+        let sent = ipc::call(
+            paths,
+            json!({"op": "worker-order", "device": p["device"], "change": change}),
+        );
+        match sent {
+            Ok(o) => r["order"] = o["order"].clone(),
+            Err(e) => {
+                return Err(format!(
+                    "the worker is approved, but its limits did not reach it: {e}. \
+                     Give them again with `drive worker`"
+                ))
+            }
+        }
+    }
+    Ok(r)
 }
 
 /// Bytes per second from text such as 500K, 2M or 1.5M; none is no limit.
@@ -1326,10 +1433,23 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             code,
             label,
             capabilities,
+            limits,
         } => out(
             "approve",
-            approve(&paths, &request, &code, &label, capabilities)?,
+            approve(
+                &paths,
+                &request,
+                &code,
+                &label,
+                capabilities,
+                limits.change(),
+            )?,
         ),
+        Command::Worker {
+            device,
+            order,
+            limits,
+        } => out("worker", worker(&paths, &device, order, &limits)?),
         Command::Reject { request } => {
             // Any beginning, as for an approval; a whole one works while locked.
             let whole = request.len() == 32;

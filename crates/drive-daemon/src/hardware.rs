@@ -130,9 +130,15 @@ impl Encoder {
     }
 }
 
+static FOUND: OnceLock<Option<Encoder>> = OnceLock::new();
+
+/// The encoder that a job found working, without looking for one.
+pub fn known() -> Option<&'static str> {
+    (*FOUND.get()?).map(Encoder::name)
+}
+
 /// The encoder that works on this computer, found out once.
 pub fn encoder(scratch: &Path, stop: &dyn Fn() -> bool) -> Option<Encoder> {
-    static FOUND: OnceLock<Option<Encoder>> = OnceLock::new();
     match crate::hook!("DRIVE_TEST_ENCODER").as_deref() {
         Some("broken") => return Some(Encoder::Broken),
         Some("wrong") => return Some(Encoder::Wrong),

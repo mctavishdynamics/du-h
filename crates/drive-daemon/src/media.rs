@@ -175,7 +175,10 @@ pub(crate) fn start(
     } else {
         libc::RLIMIT_AS
     };
-    // SAFETY: setrlimit and setpriority are plain system calls; the closure
+    // The limits that an owner device set for a worker.
+    let most = crate::worker::memory().map_or(limits.memory, |m| m.min(limits.memory));
+    let cores = crate::worker::cores().map(some_cores);
+    // SAFETY: setrlimit, sched_setaffinity and setpriority are plain system calls; the closure
     // allocates nothing.
     unsafe {
         cmd.pre_exec(move || {
@@ -186,7 +189,10 @@ pub(crate) fn start(
                 };
                 libc::setrlimit(res, &r);
             };
-            lim(memory, limits.memory);
+            lim(memory, most);
+            if let Some(set) = &cores {
+                libc::sched_setaffinity(0, std::mem::size_of_val(set), set);
+            }
             lim(libc::RLIMIT_CPU, limits.cpu);
             lim(libc::RLIMIT_FSIZE, limits.file);
             lim(libc::RLIMIT_NOFILE, 256);
@@ -198,6 +204,28 @@ pub(crate) fn start(
     }
     cmd.spawn()
         .map_err(|e| format!("cannot start the decoder: {e}"))
+}
+
+/// The first `n` of the processors that this process may use.
+fn some_cores(n: u64) -> libc::cpu_set_t {
+    // SAFETY: the sets are plain bits of the size that is named.
+    unsafe {
+        let (mut mine, mut some): (libc::cpu_set_t, libc::cpu_set_t) =
+            (std::mem::zeroed(), std::mem::zeroed());
+        libc::sched_getaffinity(0, std::mem::size_of_val(&mine), &mut mine);
+        let mut left = n;
+        for cpu in 0..libc::CPU_SETSIZE as usize {
+            if left > 0 && libc::CPU_ISSET(cpu, &mine) {
+                libc::CPU_SET(cpu, &mut some);
+                left -= 1;
+            }
+        }
+        if left == n {
+            mine
+        } else {
+            some
+        }
+    }
 }
 
 /// The most that a decoder may write to its output.
@@ -881,6 +909,9 @@ impl Daemon {
         if [IMAGE_PREVIEWS, PDF_PREVIEWS].contains(&r) && size > MAX_IMAGE {
             return Err("the file is larger than a decoder may read".into());
         }
+        if crate::worker::disk().is_some_and(|most| size.saturating_add(result) > most) {
+            return Err("the work needs more disk than the owner allows".into());
+        }
         let need = size.saturating_add(result).saturating_add(SPARE_DISK);
         match free_bytes(&self.scratch()) {
             Some(free) if free < need => {
@@ -902,7 +933,7 @@ impl Daemon {
             }
         }
         let every = self.worker.load(Ordering::Relaxed);
-        if !media_enabled() || !self.has_session() {
+        if !media_enabled() || !self.has_session() || !self.may_begin() {
             return;
         }
         {
@@ -939,8 +970,10 @@ impl Daemon {
         let Some(t) = self.take_job(every)? else {
             return Ok(false);
         };
+        self.count_job(t.recipe, None);
         crate::hooks::done("take");
         let r = self.work_on(&t);
+        self.uncount_job();
         crate::hooks::done("work");
         r.map(|()| true)
     }
@@ -961,7 +994,7 @@ impl Daemon {
                 let mut tried = renewed;
                 while !over.load(Ordering::SeqCst) {
                     std::thread::sleep(Duration::from_millis(100));
-                    if self.is_locked() || renewed.elapsed() > t.lease {
+                    if self.is_locked() || renewed.elapsed() > t.lease || self.is_paused() {
                         meter.stop();
                         return;
                     }
@@ -983,14 +1016,26 @@ impl Daemon {
         match made {
             // A stale lease loses: the result is discarded.
             Ok((records, pieces)) => {
-                if let Err(e) = remote.submit_result(&t.job, t.epoch, records, &pieces) {
-                    eprintln!("worker: job {}: {}", t.job, e.message);
+                match remote.submit_result(&t.job, t.epoch, records, &pieces) {
+                    Ok(_) => self.count_job(t.recipe, Some(true)),
+                    Err(e) => eprintln!("worker: job {}: {}", t.job, e.message),
                 }
                 if t.recipe == CONTENT_INDEX {
                     self.index_changed();
                 }
             }
+            // The owner paused this worker: the job is for the next one.
+            Err(_) if self.is_paused() && drive_remote::http::Meter::stopped(&*meter) => {
+                self.uncount_job();
+                eprintln!("worker: job {} is given back", t.job);
+                let _ = self.device_remote()?.release_lease(&t.job, t.epoch);
+            }
             Err(e) => {
+                if drive_remote::http::Meter::stopped(&*meter) {
+                    self.uncount_job();
+                } else {
+                    self.count_job(t.recipe, Some(false));
+                }
                 eprintln!("worker: job {} failed: {e}", t.job);
                 if never(&e) {
                     self.set_note(&Self::without_picture(&t.version), &json!(e))?;
@@ -1089,6 +1134,10 @@ impl Daemon {
                         skip("the source version is not in the catalog");
                         continue;
                     };
+                    if !self.may_do(r) {
+                        skip("the owner leaves this kind of work to others");
+                        continue;
+                    }
                     if !can_make(r, &name) {
                         skip("it needs poppler-utils, which is not installed");
                         continue;
@@ -1105,6 +1154,14 @@ impl Daemon {
                         .manifest
                         .open_secret(&version_key)
                         .map_err(|e| e.message)?;
+                    // A streaming copy takes about as much as its source again.
+                    let most = secret
+                        .size
+                        .saturating_mul(if is_previews(r) { 1 } else { 2 });
+                    if crate::worker::disk().is_some_and(|d| most > d) {
+                        skip("it needs more disk than the owner allows");
+                        continue;
+                    }
                     let manifest = m.manifest.clone();
                     let Some(lease) = remote.claim_lease(&offer.job_id).map_err(|e| e.message)?
                     else {

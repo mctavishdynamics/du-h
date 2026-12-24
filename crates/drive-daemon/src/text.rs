@@ -582,6 +582,16 @@ pub fn answer(op: &str, v: &Value) -> String {
                 ]
             },
         ),
+        "worker" => {
+            let name = cell(&v["label"]);
+            match v["order"]["mode"].as_str() {
+                Some(m) => {
+                    format!("{name} is ordered to {m}. `drive worker` shows when it follows.\n")
+                }
+                None => worker(&v["worker"])
+                    .unwrap_or_else(|| format!("{name} has not reported as a worker.\n")),
+            }
+        }
         "pairings" => list(
             &v["pairings"],
             "No device asks to join.",
@@ -1088,6 +1098,20 @@ fn sentence(op: &str, v: &Value) -> Option<String> {
         ),
         _ => return None,
     })
+}
+
+/// What a worker says of itself, and how old that is.
+fn worker(w: &Value) -> Option<String> {
+    let words = w["words"].as_array()?;
+    let mut t: String = words
+        .iter()
+        .filter_map(Value::as_str)
+        .map(|l| clean(l) + "\n")
+        .collect();
+    if w["report"]["at"].is_u64() {
+        t += &format!("Reported {}.\n", when(&w["report"]["at"]));
+    }
+    Some(t)
 }
 
 /// How much of the content a search looks through.

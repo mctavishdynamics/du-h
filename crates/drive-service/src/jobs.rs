@@ -37,7 +37,7 @@ fn unprocessable(code: &'static str, message: impl Into<String>) -> Problem {
     Problem::new(StatusCode::UNPROCESSABLE_ENTITY, code, message)
 }
 
-async fn vault_auth(
+pub(crate) async fn vault_auth(
     state: &AppState,
     vault: Id,
     headers: &HeaderMap,
@@ -575,6 +575,35 @@ pub async fn fail_job(
     .bind(who.device.0.as_slice())
     .bind(&req.reason)
     .bind(MAX_ATTEMPTS)
+    .fetch_optional(&state.db)
+    .await?
+    .ok_or_else(|| Problem::conflict("leaseLost", "the lease is stale"))?;
+    Ok(Json(info(&row)))
+}
+
+/// Gives a lease back before the work is done, as when an owner pauses the
+/// worker. The try does not count, and the job is offered again.
+pub async fn release_lease(
+    State(state): State<SharedState>,
+    Path(job): Path<String>,
+    method: Method,
+    OriginalUri(uri): OriginalUri,
+    headers: HeaderMap,
+    body: BodyBytes,
+) -> Result<Json<wire::JobInfo>> {
+    let job = parse_id(&job)?;
+    let (vault, _) = job_vault(&state, job).await?;
+    let (_, who) = vault_auth(&state, vault, &headers, &method, &uri, &body, caps::DERIVE).await?;
+    let req: wire::LeaseRef = serde_json::from_slice(&body)
+        .map_err(|e| Problem::bad_request(format!("the body: {e}")))?;
+    let row = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "UPDATE jobs SET state = 'open', lease_until = NULL \
+         WHERE job_id = $1 AND lease_epoch = $2 AND lease_holder = $3 AND state = 'leased' \
+         RETURNING {COLUMNS}"
+    )))
+    .bind(job.0.as_slice())
+    .bind(req.epoch as i64)
+    .bind(who.device.0.as_slice())
     .fetch_optional(&state.db)
     .await?
     .ok_or_else(|| Problem::conflict("leaseLost", "the lease is stale"))?;

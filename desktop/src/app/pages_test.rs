@@ -1800,3 +1800,40 @@ fn a_place_in_a_video_shows_and_plays_from_there(cx: &mut TestAppContext) {
     until("the other video", &drive, cx, |d| d.list.picked().iter().any(|e| e["id"] == "w.mp4"));
     assert!(spots("track", cx).is_empty() && spots("moment", cx).is_empty());
 }
+
+#[gpui::test]
+fn an_owner_orders_a_worker(cx: &mut TestAppContext) {
+    let fake = Fake::start(move |r| match text(r, "op") {
+        "devices" => Ok(json!({"devices": [
+            {"device": "bb", "label": "Desk", "state": "current", "thisDevice": true, "capabilities": "read,contribute,manage"},
+            {"device": "cc", "label": "Laptop", "state": "current", "capabilities": "read,contribute,derive"},
+            {"device": "dd", "label": "Cellar", "state": "current", "capabilities": "read,derive", "worker": {
+                "followed": true, "words": ["Works on copies of videos.", "4 jobs done since it started."],
+                "order": {"mode": "run", "kinds": ["previews", "video", "index"], "cores": 2, "memoryMiB": 0, "diskMiB": 0, "hours": "always"},
+                "report": {"at": 1, "state": "working"}}}]})),
+        "worker-order" => Ok(json!({"order": {"mode": "pause"}})),
+        _ => vault(r),
+    });
+    let (drive, cx) = fake.open(cx);
+    opened(&drive, cx);
+    press("nav-devices", cx);
+    until("the devices", &drive, cx, |d| d.devices.len() == 3);
+    // Only the device that does nothing else has orders.
+    assert_eq!(spots("Pause", cx).len(), 1);
+    assert!(spot("worker-words-2", cx).label.contains("Works on copies of videos. 4 jobs done"));
+    press("worker-pause-2", cx);
+    until("the order", &drive, cx, |_| !asks(&fake, "worker-order").is_empty());
+    let first = asks(&fake, "worker-order")[0].clone();
+    assert_eq!((&first["device"], &first["change"]), (&json!("dd"), &json!({"mode": "pause"})));
+    until("the answer", &drive, cx, |d| !d.runs("worker-dd"));
+
+    press("worker-limits-2", cx);
+    press("work-video", cx);
+    until("the dialog", &drive, cx, |d| d.dialogs.is_open());
+    let hours = drive.read_with(cx, |d, _| d.fields.work_hours.clone());
+    hours.update(cx, |f, cx| f.set("22:00-06:00", None, cx));
+    press("modal-ok", cx);
+    until("the limits", &drive, cx, |d| !d.dialogs.is_open());
+    let last = asks(&fake, "worker-order")[1]["change"].clone();
+    assert_eq!(last, json!({"kinds": ["previews", "index"], "cores": 2, "memoryMiB": 0, "diskMiB": 0, "hours": "22:00-06:00"}));
+}

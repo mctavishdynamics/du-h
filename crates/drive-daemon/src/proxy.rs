@@ -275,7 +275,8 @@ pub fn run(
     // Half of the processors, so that the computer stays usable.
     let threads = std::thread::available_parallelism()
         .map_or(1, |n| n.get() as u64 / 2)
-        .clamp(1, 8);
+        .clamp(1, 8)
+        .min(crate::worker::cores().unwrap_or(8));
     let seconds = (600 + plan.seconds() * 8).min(24 * 3600);
     let limits = Limits {
         memory: 8 << 30,

@@ -12,7 +12,8 @@ export anchor DevicesView extends Surface:
     shows:
         - Each device with its label, kind, last seen, scope, capabilities,
             unlock behaviour and cache size. A @{HeadlessClient} is one of them
-            and shows that it makes previews.
+            and shows what it reports, how old that is, and whether it follows
+            the last order.
         - Which device this client is. A device that an owner removed stays in
             the list, marked as removed.
         - Pending pairing requests, each with the platform of the new device,
@@ -35,6 +36,8 @@ export anchor DevicesView extends Surface:
             names it by its label.
         - An owner device sends the keys again to every device, for one that
             missed some of them and cannot open some files.
+        - An owner device orders a worker to pause, to drain or to go on, and
+            sets its limits.
     states:
         empty: Only this device; the action to add one.
         denied: Not an owner device; shows its own grant only.

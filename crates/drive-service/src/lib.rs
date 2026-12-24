@@ -25,6 +25,7 @@ pub mod storage;
 pub mod transfer;
 pub mod vaults;
 pub mod web;
+pub mod workers;
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -692,6 +693,12 @@ pub fn router(state: SharedState) -> Router {
             post(jobs::submit_result).layer(records()),
         )
         .route("/jobs/{job}/fail", post(jobs::fail_job))
+        .route("/jobs/{job}/release", post(jobs::release_lease))
+        .route("/vaults/{vault}/workers", get(workers::list))
+        .route(
+            "/vaults/{vault}/workers/{device}/{kind}",
+            put(workers::put_note),
+        )
         .route(
             "/vaults/{vault}/sidecars",
             get(jobs::get_sidecars)

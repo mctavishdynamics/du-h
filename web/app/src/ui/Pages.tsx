@@ -14,6 +14,7 @@ import {
   type Ask, type Head, type Interrupted, type DatabaseBackup, type Target,
 } from "./store";
 import { LimitSetting, LimitWaits, type Limit } from "./Limit";
+import { isWorker, Worker, WorkerLimits, type WorkerState } from "./Worker";
 import { left, plain, plural, size, when } from "./format";
 
 function Page(p: ParentProps<{ title: string; onMenu: () => void; actions?: any }>) {
@@ -384,16 +385,19 @@ export function Trash(p: { onMenu: () => void }) {
 
 // -- devices -----------------------------------------------------------------------------------
 
-interface DeviceRow { device: string; label: string | null; state: string; capabilities: string; lastSeen: number | null; thisDevice: boolean; lacksKeys?: boolean }
+interface DeviceRow { device: string; label: string | null; state: string; capabilities: string; lastSeen: number | null; thisDevice: boolean; lacksKeys?: boolean; worker?: WorkerState | null }
 
 export function Devices(p: { onMenu: () => void }) {
   const [rows, { refetch }] = createResource(epoch, async () => (await core.call("devices")).devices as DeviceRow[]);
   void loadAsks();
   const timer = setInterval(() => void loadAsks(), 4000);
-  onCleanup(() => clearInterval(timer));
+  // What a worker reports changes without a change of the vault.
+  const look = setInterval(() => rows.latest?.some((d) => d.state === "current" && isWorker(d.capabilities)) && !document.hidden && void refetch(), 5000);
+  onCleanup(() => (clearInterval(timer), clearInterval(look)));
   const [approve, setApprove] = createSignal<Ask | null>(null);
   const [revoke, setRevoke] = createSignal<DeviceRow | null>(null);
   const [owning, setOwning] = createSignal(false);
+  const [limited, setLimited] = createSignal<DeviceRow | null>(null);
   const [sending, setSending] = createSignal(false);
   const [busy, setBusy] = createSignal(false);
   /** The name of a device that is in the vault already and asks for more. */
@@ -434,13 +438,16 @@ export function Devices(p: { onMenu: () => void }) {
         <Loaded of={rows} retry={() => void refetch()}>
           <ul class="table">
             <For each={current()}>
-              {(d) => (
+              {(d) => (<>
                 <li class="line">
                   <span class="grow"><span class="lead">{d.label ?? d.device.slice(0, 8)}</span>{d.thisDevice ? <span class="dim"> (this browser)</span> : ""}<br /><span class="small dim">{can(d.capabilities)}. Last seen {d.lastSeen ? when(d.lastSeen * 1000) : "never"}</span><Show when={d.lacksKeys}><br /><span class="small stalled">Lacks the newest keys. Send them again below.</span></Show></span>
                   <Show when={vault()?.owner && !d.thisDevice}><button class="btn danger" disabled={offline()} onClick={() => setRevoke(d)}>Remove</button></Show>
                   <Show when={!vault()?.owner && d.thisDevice && vault()!.ownerDevices > 1 && !temporary()}><button class="btn" disabled={offline()} onClick={() => setOwning(true)}>Make this one an owner</button></Show>
                 </li>
-              )}
+                <Show when={vault()?.owner && isWorker(d.capabilities)}>
+                  <li class="line"><Worker device={d.device} label={d.label ?? d.device.slice(0, 8)} state={d.worker} changed={() => void refetch()} onLimits={() => setLimited(d)} /></li>
+                </Show>
+              </>)}
             </For>
           </ul>
         </Loaded>
@@ -464,6 +471,7 @@ export function Devices(p: { onMenu: () => void }) {
         </section>
       </Show>
       <Show when={approve()} keyed>{(a) => <Approve ask={a} known={known(a)} onClose={() => setApprove(null)} />}</Show>
+      <Show when={limited()} keyed>{(d) => <WorkerLimits device={d.device} label={d.label ?? d.device.slice(0, 8)} order={d.worker?.order} changed={() => void refetch()} onClose={() => setLimited(null)} />}</Show>
       <Show when={owning()}><AskOwner onClose={() => setOwning(false)} /></Show>
       <Show when={revoke()}>
         {(d) => (

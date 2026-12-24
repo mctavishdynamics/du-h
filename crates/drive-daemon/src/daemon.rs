@@ -197,6 +197,8 @@ pub struct Daemon {
     pairing: Mutex<Option<PendingPairing>>,
     /// Takes processing jobs when idle: the headless client.
     pub worker: std::sync::atomic::AtomicBool,
+    /// Its order and its counts.
+    pub(crate) ward: Mutex<crate::worker::Ward>,
     /// Take every job as a headless worker does, until none is left; see
     /// `streaming_copies`.
     pub(crate) catching_up: AtomicBool,
@@ -301,6 +303,7 @@ impl Daemon {
             renewing: Mutex::default(),
             metas: Mutex::default(),
             worker: std::sync::atomic::AtomicBool::new(false),
+            ward: Mutex::default(),
             catching_up: AtomicBool::new(false),
             working: AtomicBool::new(false),
             own_work: Mutex::new(Instant::now()),
@@ -642,6 +645,7 @@ impl Daemon {
         }
         let cleared = self.journal().clear();
         self.batches.lock().expect("batches").clear();
+        *self.ward.lock().expect("ward") = Default::default();
         self.sources.lock().expect("sources").clear();
         self.kept_source.lock().expect("kept source").take();
         self.retry.lock().expect("retry").clear();
@@ -1461,13 +1465,15 @@ impl Daemon {
         self.reading(|s, remote| {
             let list = remote.devices(s.state.vault()).map_err(|e| e.message)?;
             let list = drive_remote::one_per_device(list);
+            let workers = Self::workers_shown(s, remote);
             Ok(json!({ "devices": list.iter().map(|d| {
                 let label = s.open_with_catalog(&d.label, 4096)
                     .ok()
                     .map(|l| String::from_utf8_lossy(&l).into_owned());
                 json!({ "device": d.device_id, "label": label, "state": d.state,
                         "capabilities": drive_archive::model::caps::names(d.capabilities),
-                        "lastSeen": d.last_seen, "thisDevice": d.device_id == s.state.device_id })
+                        "lastSeen": d.last_seen, "thisDevice": d.device_id == s.state.device_id,
+                        "worker": workers[&d.device_id] })
             }).collect::<Vec<_>>() }))
         })
     }
@@ -2240,6 +2246,7 @@ impl Daemon {
             self.import_due();
             self.restore_due();
             self.previews_due();
+            self.worker_due();
             if !busy {
                 self.look_for_work();
                 self.access_due();

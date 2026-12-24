@@ -1000,12 +1000,13 @@ pub fn dispatch(
         "devices" => {
             let list = drive_remote::one_per_device(svc.remote.devices(vault)?);
             let labels = labels(s);
+            let workers = drive_remote::workers::shown(s, &svc.remote.workers(vault)?);
             json!({ "devices": list.iter().map(|d| json!({
                 "device": d.device_id,
                 "label": Id::parse_hex(&d.device_id).ok().and_then(|i| labels.get(&i).cloned()),
                 "state": d.state, "capabilities": caps::names(d.capabilities),
                 "lastSeen": d.last_seen, "thisDevice": d.device_id == s.state.device_id,
-                "lacksKeys": d.lacks_keys,
+                "lacksKeys": d.lacks_keys, "worker": workers[&d.device_id],
             })).collect::<Vec<_>>() })
         }
         "pairings" => pairings(s, &svc.remote.list_pairings(vault)?),
@@ -1056,6 +1057,11 @@ pub fn dispatch(
         "ownerStatus" => {
             let request = Id::parse_hex(text(req, "request")?)?;
             json!({ "state": drive_remote::owner_status(s, &svc.remote, request)? })
+        }
+        "orderWorker" => {
+            let device = Id::parse_hex(text(req, "device")?)?;
+            let (n, o) = drive_remote::workers::send_order(s, &svc.remote, device, &req["change"])?;
+            json!({ "order": drive_remote::workers::order_shown(n, &o) })
         }
         "sendKeys" => json!({ "sent": s.send_keys()? }),
         // New keys for the change that comes next: revokeDevice or

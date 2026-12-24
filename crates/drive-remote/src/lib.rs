@@ -29,6 +29,7 @@ pub mod cleanup;
 pub mod http;
 pub mod imported;
 pub mod limit;
+pub mod workers;
 use http::Http;
 
 pub type Result<T> = std::result::Result<T, ArchiveError>;

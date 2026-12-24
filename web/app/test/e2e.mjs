@@ -478,6 +478,20 @@ try {
   if (sent.some((s) => /marmal/i.test(s))) throw new Error("the query left the browser");
   step("found a file by what it says, and built the index again");
 
+  // The owner pauses the other computer, and it says that it follows.
+  await go(p, "Devices");
+  await see(p, "since it started");
+  await press(p, "Limits");
+  await field(p, "Most processor cores", "2");
+  await press(p, "Set");
+  await see(p, "at most 2 processor cores");
+  await press(p, "Pause");
+  await until("the worker to follow", () => p.evaluate(() => document.body.innerText.includes("Paused.") && !document.body.innerText.includes("has not confirmed")), 60000);
+  await shot(p, "20-worker");
+  await press(p, "Let it work");
+  await until("the worker to go on", () => p.evaluate(() => document.body.innerText.includes("Idle.")), 60000);
+  step("limited, paused and released the other computer");
+
   if (shots) {
     await go(p, "Holiday");
     await row(p, "photo.png");

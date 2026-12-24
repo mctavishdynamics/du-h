@@ -51,6 +51,7 @@ mod pages_test;
 mod transfers;
 mod trash;
 mod uploads;
+mod worker;
 
 use browse::Menu;
 use files::SKELETON;
@@ -137,6 +138,11 @@ struct Fields {
     kit_again: Entity<TextInput>,
     /// How many earlier versions, or for how many days.
     limit: Entity<TextInput>,
+    // The limits of a worker.
+    work_cores: Entity<TextInput>,
+    work_memory: Entity<TextInput>,
+    work_disk: Entity<TextInput>,
+    work_hours: Entity<TextInput>,
     // The page of an old vault.
     old_kit: Entity<TextInput>,
     old_pass: Entity<TextInput>,
@@ -381,6 +387,10 @@ impl Drive {
             kit_pass: field("Kit passphrase", "", true, cx),
             kit_again: field("Repeat the kit passphrase", "", true, cx),
             limit: field("How many", "", false, cx),
+            work_cores: field("No limit", "", false, cx),
+            work_memory: field("No limit", "", false, cx),
+            work_disk: field("No limit", "", false, cx),
+            work_hours: field("Always", "", false, cx),
             old_kit: field("Recovery kit", "The file that was saved", false, cx),
             old_pass: field("Passphrase of the kit", "", true, cx),
             old_source: field("Storage of the vault", "/mnt/copy", false, cx),

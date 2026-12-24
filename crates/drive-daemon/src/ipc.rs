@@ -316,6 +316,7 @@ fn handle(daemon: &Arc<Daemon>, req: &Value, token: &str) -> Value {
             }
             "index" if req["rebuild"] == true => daemon.rebuild_index(),
             "index" => daemon.index_state(),
+            "worker-order" => daemon.order_worker(text(req, "device")?, &req["change"]),
             "search" => daemon.search(text(req, "query")?, req["trash"].as_bool().unwrap_or(false)),
             "preview" => daemon.preview(
                 text(req, "path")?,

@@ -584,6 +584,7 @@ pub struct RecordStored {
 
 pub mod job;
 pub mod plan;
+pub mod worker;
 
 // -- deletion plans --------------------------------------------------------------
 
@@ -721,6 +722,30 @@ pub struct FailJob {
     /// Encrypted for the scope access key; the service never reads it.
     #[serde(with = "b64")]
     pub reason: Vec<u8>,
+}
+
+/// An order to a worker or its report: see `worker`.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SignedNote {
+    #[serde(with = "b64")]
+    pub note: Vec<u8>,
+    #[serde(with = "b64")]
+    pub signature: Vec<u8>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Worker {
+    pub device_id: String,
+    pub order: Option<SignedNote>,
+    pub report: Option<SignedNote>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Workers {
+    pub workers: Vec<Worker>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
