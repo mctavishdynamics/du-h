@@ -97,6 +97,12 @@ pub trait Store: Send + Sync {
         self.reserve(vault, predecessor.0, predecessor.1, &[])
     }
 
+    /// Whether the last change of this store is accepted and not yet in the
+    /// recovery storage.
+    fn unsettled(&self) -> bool {
+        false
+    }
+
     /// Publishes a revision that was signed for `reservation`, and returns
     /// when the store holds it.
     fn publish(&self, vault: Id, reservation: &Reservation, revision: &[u8]) -> Result<()> {
@@ -269,4 +275,19 @@ impl Source for MemoryStore {
             Some(v) => Ok(Some(v.clone())),
         }
     }
+}
+
+const PENDING: &str = "Saving recovery record: ";
+
+/// The error of a change that was accepted and is not in the recovery
+/// storage yet. It is neither lost nor saved, and nobody repeats it.
+pub fn pending(operation: Id) -> ArchiveError {
+    ArchiveError::access(format!(
+        "{PENDING}the service has this change ({}) and stores it as soon as it can; until then nothing else can be changed",
+        operation.hex()
+    ))
+}
+
+pub fn is_pending(e: &ArchiveError) -> bool {
+    e.message.contains(PENDING)
 }

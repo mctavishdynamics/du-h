@@ -54,6 +54,9 @@ enum Stop {
     Interrupted,
 }
 
+/// The service has the change, and it is not in the recovery storage yet.
+const SAVING: &str = "Saving recovery record";
+
 impl From<ArchiveError> for Stop {
     fn from(e: ArchiveError) -> Self {
         match e.kind {
@@ -71,11 +74,13 @@ impl From<ArchiveError> for Stop {
 /// Test fault points of the daemon, in `DRIVE_DAEMON_FAULT`: `after-receipts=N`
 /// exits after N receipts that this process recorded; `before-commit` and
 /// `after-commit` exit around the commit of a version. `hold-after-manifest=P`
-/// writes the file P there and goes on when it is gone.
+/// writes the file P there and goes on when it is gone. `patience=S` waits S
+/// seconds for a change to become visible.
 struct Faults {
     after_receipts: Option<u64>,
     points: Vec<String>,
     receipts: AtomicU64,
+    patience: Option<Duration>,
     /// The hold is over: it happens once.
     held: AtomicBool,
 }
@@ -88,8 +93,13 @@ impl Faults {
             points: Vec::new(),
             receipts: AtomicU64::new(0),
             held: AtomicBool::new(false),
+            patience: None,
         };
         for p in text.split(',').filter(|p| !p.is_empty()) {
+            if let Some(s) = p.strip_prefix("patience=") {
+                f.patience = s.parse().ok().map(Duration::from_secs);
+                continue;
+            }
             match p.strip_prefix("after-receipts=") {
                 Some(n) => f.after_receipts = n.parse().ok(),
                 None => f.points.push(p.to_string()),
@@ -368,6 +378,9 @@ impl Daemon {
             .share_token(self.token.clone())
             .with_device(device, &seed);
         r.backoff = Self::backoff();
+        if let Some(p) = self.faults.patience {
+            r.patience = p;
+        }
         Ok(r)
     }
 
@@ -400,6 +413,7 @@ impl Daemon {
         let created = drive_client::create_vault(&remote, label, drive_client::system_clock)
             .map_err(|e| e.message)?;
         kit.write(&created.kit, kit_passphrase)?;
+        let pending = created.pending;
         let vault = created.state.vault_id.clone();
         let unlocked = Unlocked::create(&self.paths.keystore(), created.state, passphrase)?;
         write_private(
@@ -416,7 +430,12 @@ impl Daemon {
         self.fresh().map_err(|e| e.message)?;
         Ok(
             json!({ "vault": vault, "kit": kit_out.display().to_string(), "keyringProblem": keyring.flatten(),
-                   "recovery": "created: export done; reopen the kit and verify it before you rely on it" }),
+                   "pending": pending,
+                   "recovery": if pending {
+                       "Saving recovery record: the service has the vault and stores it as soon as it can; reopen the kit and verify it after that"
+                   } else {
+                       "created: export done; reopen the kit and verify it before you rely on it"
+                   } }),
         )
     }
 
@@ -2163,6 +2182,14 @@ impl Daemon {
         // taken; the job can still be canceled then.
         let s = self.fresh()?;
         if let Some(rev) = job.manifest_digest.and_then(|d| committed_at(&s, &d)) {
+            // It counts as saved when it is in the recovery storage.
+            if !self
+                .device_remote()
+                .map_err(Stop::Network)?
+                .is_saved(s.state.vault(), rev)?
+            {
+                return Err(Stop::Network(SAVING.into()));
+            }
             return self.finish_upload(job, rev, meta, &job.manifest_digest.expect("checked"));
         }
         destination(&s, meta)?;
@@ -2296,6 +2323,9 @@ impl Daemon {
                 Err(e) if e.message.contains("staleHead") && attempt < 3 => {
                     attempt += 1;
                     s.reload()?;
+                }
+                Err(e) if drive_client::store::is_pending(&e) => {
+                    return Err(Stop::Network(SAVING.into()))
                 }
                 Err(e) => {
                     // The outcome may be unknown: the manifest decides.

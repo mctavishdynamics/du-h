@@ -16,6 +16,7 @@ use crate::media::recipe_for;
 use crate::search::SearchIndex;
 use crate::session::{Session, StagedVersion};
 use crate::state::RecoveryStatus;
+use crate::store::is_pending;
 use crate::Result;
 
 /// The trash period of the retention defaults.
@@ -617,6 +618,7 @@ fn commit_all(
                 attempt += 1;
                 s.reload()?;
             }
+            Err(e) if is_pending(&e) => return Err(e),
             Err(e) => {
                 // The answer may be lost: the manifest decides.
                 if let Some(m) = staged.first().map(|v| v.manifest_digest) {

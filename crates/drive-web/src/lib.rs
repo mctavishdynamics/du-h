@@ -131,10 +131,11 @@ fn route(
                     opt_text(req, "label").unwrap_or("browser"),
                     clock,
                 )?;
+                let pending = created.pending;
                 let web = attach(created.state, Some(created.kit), c)?;
                 let vault = web.session.as_ref().map(|s| s.state.vault_id.clone());
                 m.web = Some(web);
-                return Ok(json!({ "vaultId": vault }));
+                return Ok(json!({ "vaultId": vault, "pending": pending }));
             }
             // A device of this browser, from its sealed state. The
             // attachment is the last head that it verified.

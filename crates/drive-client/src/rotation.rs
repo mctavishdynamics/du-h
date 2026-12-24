@@ -395,7 +395,7 @@ impl Session {
                 Ok(_) => break,
                 Err(e) => {
                     attempt += 1;
-                    if attempt > 3 || self.reload().is_err() {
+                    if attempt > 3 || crate::store::is_pending(&e) || self.reload().is_err() {
                         return Err(e);
                     }
                     if self.recovery.len() > 1 && !e.message.contains("staleHead") {

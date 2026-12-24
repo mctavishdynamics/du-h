@@ -251,7 +251,7 @@ impl Session {
                 Ok(_) => return Ok(count),
                 Err(e) => {
                     attempt += 1;
-                    if attempt > 3 || self.reload().is_err() {
+                    if attempt > 3 || crate::store::is_pending(&e) || self.reload().is_err() {
                         return Err(e);
                     }
                     let done = self.revocations(&which).0.is_empty();

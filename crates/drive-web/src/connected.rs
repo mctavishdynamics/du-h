@@ -397,6 +397,9 @@ pub fn dispatch(
             s.refresh()?;
             json!({ "head": s.head().0, "changed": s.head().0 != before, "warning": s.warning() })
         }
+        // Whether the last change is still on its way into the recovery
+        // storage: until then the page takes no other one.
+        "saving" => json!({ "pending": !svc.remote.head(vault)?.pending.is_empty() }),
         // The refresh without waiting in this module: the page asks for the
         // head itself, and runs `refresh` only when it is another one.
         "headRequest" => svc.signed(
@@ -626,6 +629,23 @@ pub fn dispatch(
             if u.manifest.is_none() {
                 s.reload()?;
             }
+            // An earlier attempt whose answer said that it is still being
+            // saved is not made twice.
+            if u.manifest.is_some() {
+                let version = u.version;
+                s.reload()?;
+                if let Some(done) = uploaded(s, version) {
+                    let revision = done["revision"].as_u64().unwrap_or(0);
+                    if !svc.remote.is_saved(vault, revision)? {
+                        return Err(ArchiveError::access(
+                            "Saving recovery record: the service has this file and stores it as soon as it can",
+                        ));
+                    }
+                    svc.uploads.remove(&id);
+                    return Ok(Some(done));
+                }
+            }
+            let u = svc.upload(req)?;
             // The manifest is built once, so that a commit that failed can
             // run again with the same version.
             if u.manifest.is_none() {
@@ -973,6 +993,17 @@ pub fn dispatch(
         _ => return svc.views.answer(s, op, req),
     };
     Ok(Some(answer))
+}
+
+/// The answer for an upload whose version is in the history.
+fn uploaded(s: &Session, version: Id) -> Option<Value> {
+    s.catalog.nodes.values().find_map(|n| {
+        let v = n.versions.iter().find(|v| v.version_id == version)?;
+        Some(
+            json!({ "revision": v.revision, "version": version.hex(), "id": n.id.hex(),
+                     "media": recipe_for(&n.name, "").map(|r| r.id) }),
+        )
+    })
 }
 
 /// The output role that a page asks for: a name of a recipe, so that it

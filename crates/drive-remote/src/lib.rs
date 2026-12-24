@@ -17,6 +17,7 @@ use drive_archive::model::{caps, Manifest, Revision};
 use drive_archive::source::Source;
 use drive_archive::{layout, ArchiveError, Digest, Id};
 use drive_client::media::Recipe;
+use drive_client::store::pending;
 use drive_client::{GrantEnvelope, Reservation, Session, Store, VersionUpload};
 use drive_protocol::job::{JobDetails, JobSpec};
 use drive_protocol::{self as wire, headers};
@@ -146,7 +147,13 @@ pub struct RemoteStore {
     seen: Mutex<Option<Seen>>,
     /// The supplementary recovery key envelopes, once they were read.
     extra: Mutex<Option<BTreeMap<String, Arc<Vec<u8>>>>>,
+    /// The operation of a change that was not visible in time.
+    unsettled: Mutex<Option<(Id, Id)>>,
+    /// How long a change waits to become visible.
+    pub patience: Duration,
 }
+
+const PATIENCE: Duration = Duration::from_secs(60);
 
 impl RemoteStore {
     /// A store at `base` (such as `https://drive.example`), with the
@@ -173,6 +180,8 @@ impl RemoteStore {
             backoff: Backoff::default(),
             seen: Mutex::new(None),
             extra: Mutex::new(None),
+            unsettled: Mutex::new(None),
+            patience: PATIENCE,
         }
     }
 
@@ -464,6 +473,40 @@ impl RemoteStore {
         }
     }
 
+    /// Waits for a change, or keeps it in mind and says that it is pending.
+    fn settle(&self, vault: Id, operation: Id) -> Result<()> {
+        *self.unsettled.lock().expect("unsettled") = Some((vault, operation));
+        if self.wait_visible(vault, operation, self.patience)? != "visible" {
+            return Err(pending(operation));
+        }
+        *self.unsettled.lock().expect("unsettled") = None;
+        Ok(())
+    }
+
+    /// Asks again for a change that was not visible in time. An error says
+    /// that it still is not.
+    pub fn settled(&self) -> Result<()> {
+        let left = *self.unsettled.lock().expect("unsettled");
+        let Some((vault, operation)) = left else {
+            return Ok(());
+        };
+        match self.commit_status(vault, operation)?.state.as_str() {
+            // Unknown: the service lost it with an older database.
+            "visible" | "unknown" => {
+                *self.unsettled.lock().expect("unsettled") = None;
+                Ok(())
+            }
+            _ => Err(pending(operation)),
+        }
+    }
+
+    /// Whether a revision is in the recovery storage, for a change whose
+    /// operation nobody remembers.
+    pub fn is_saved(&self, vault: Id, revision: u64) -> Result<bool> {
+        let head = self.head(vault)?;
+        Ok(head.visible.is_some_and(|v| v.number >= revision))
+    }
+
     /// Every revision record and the bootstrap and manifests they need.
     /// What this store read before is not asked for again: records never
     /// change, and the last revision comes with every answer. When the
@@ -501,6 +544,8 @@ impl RemoteStore {
                 backoff: self.backoff,
                 seen: Mutex::new(None),
                 extra: Mutex::new(None),
+                unsettled: Mutex::new(None),
+                patience: self.patience,
             },
         })
     }
@@ -515,6 +560,7 @@ impl RemoteStore {
         versions: &[Id],
         abandoned: Option<(u64, Digest)>,
     ) -> Result<Reservation> {
+        self.settled()?;
         let operation = Id::random();
         let req = wire::Reserve {
             operation_id: operation.hex(),
@@ -576,7 +622,9 @@ impl Store for RemoteStore {
         }
         // Vault creation reports created only when revision 1 and the
         // bootstrap are in the recovery roots.
-        self.wait_visible(vault, operation_id, Duration::from_secs(60))?;
+        // The caller must not lose the only keys of a vault that is there, so
+        // `unsettled` says what is left and this is no error.
+        let _ = self.settle(vault, operation_id);
         Ok(())
     }
 
@@ -663,8 +711,7 @@ impl Store for RemoteStore {
             }
         }
         // The next change waits until this one is in the recovery roots.
-        self.wait_visible(vault, reservation.operation_id, Duration::from_secs(60))?;
-        Ok(())
+        self.settle(vault, reservation.operation_id)
     }
 
     fn put_envelopes(&self, vault: Id, envelopes: &[GrantEnvelope]) -> Result<()> {
@@ -704,6 +751,10 @@ impl Store for RemoteStore {
 
     fn location(&self) -> String {
         self.base.clone()
+    }
+
+    fn unsettled(&self) -> bool {
+        self.unsettled.lock().expect("unsettled").is_some()
     }
 }
 
@@ -1273,6 +1324,9 @@ impl Store for VaultStore {
     }
     fn location(&self) -> String {
         self.remote.location()
+    }
+    fn unsettled(&self) -> bool {
+        self.remote.unsettled()
     }
 }
 

@@ -25,6 +25,10 @@ use crate::{resolve, Clock, Result, PROBE_NAME, SYSTEM_FOLDER_NAME};
 pub struct Created {
     pub state: DeviceState,
     pub kit: Kit,
+    /// The service has the vault, and its first records are not in the
+    /// recovery storage yet. The caller keeps the state and the kit, and
+    /// says that the vault is still being saved.
+    pub pending: bool,
 }
 
 /// Creates a vault in a store: generates every key on this client, signs
@@ -193,7 +197,11 @@ pub fn create_vault(store: &dyn Store, device_label: &str, clock: Clock) -> Resu
         created_at,
         bootstrap: Some(bootstrap_bytes.clone()),
     };
-    Ok(Created { state, kit })
+    Ok(Created {
+        state,
+        kit,
+        pending: store.unsettled(),
+    })
 }
 
 /// A staged version: its manifest is in the store, and a revision that
