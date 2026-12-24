@@ -70,6 +70,12 @@ fn coming_words(j: &Value) -> String {
     }
 }
 
+/// The same, with the reason when it stopped.
+fn stopped_words(j: &Value) -> String {
+    let reason = text(j, "reason");
+    if transfers::is_stuck(j) && !reason.is_empty() { format!("{}: {reason}", coming_words(j)) } else { coming_words(j) }
+}
+
 /// What the mark of a conflict means, and what ends it.
 const CONFLICT: &str = "Two devices changed this file at the same time, and both versions are kept. The mark goes when you rename or delete this one.";
 
@@ -595,7 +601,7 @@ impl Drive {
         let name = text(e, "name");
         if is_job(e) {
             let not_yet = if text(&e["job"], "state") == "complete" { "" } else { ", not in the vault yet" };
-            return format!("{name}, {}{not_yet}", coming_words(&e["job"]));
+            return format!("{name}, {}{not_yet}", stopped_words(&e["job"]));
         }
         if is_folder(e) {
             return format!("Folder {name}{}", if e["saving"] == true { ", saving" } else { "" });
@@ -605,7 +611,24 @@ impl Drive {
         let at = f.and_then(|f| f["mtimeMs"].as_i64()).map(|m| ui::time(m / 1000)).unwrap_or_default();
         let worst = flags.iter().find(|f| f.mark == Mark::Failed).or(flags.iter().find(|f| f.mark == Mark::Pending));
         let conflict = if conflicts(e) { ". Conflict: two devices changed this file, and both are kept" } else { "" };
-        format!("{}. {name}, {bytes}, {at}{conflict}", worst.map_or("Stored and committed".into(), |w| format!("{} {}", w.name, w.mark.word())))
+        let transfer = self.moving_words(e).map(|(words, _)| format!(". {words}")).unwrap_or_default();
+        format!("{}. {name}, {bytes}, {at}{conflict}{transfer}", worst.map_or("Stored and committed".into(), |w| format!("{} {}", w.name, w.mark.word())))
+    }
+
+    /// The latest transfer of a file, unless it ended well: its state, with
+    /// the reason when it is stalled, and whether it is. An upload into the
+    /// open folder has a row of its own instead.
+    fn moving_words(&self, e: &Value) -> Option<(String, bool)> {
+        let j = transfers::latest(&self.jobs, text(e, "version"), &self.list.path_of(e))?;
+        let own_row = self.list.found.is_none() && text(j, "direction") == "upload";
+        (!own_row).then(|| (transfers::state_words(j), transfers::is_stuck(j)))
+    }
+
+    /// These words, beside the name of a row or the marks of a tile.
+    fn moving(&self, t: Theme, i: usize, e: &Value) -> Option<El> {
+        let (words, stuck) = self.moving_words(e)?;
+        Some(map::spot(div().id(("moving", i)), ("moving", i), words.clone()).min_w(em(0.)).flex_shrink(100.).truncate().text_size(em(12.)).text_color(if stuck { t.pending } else { t.text_2 })
+            .tooltip(ui::tip(words.clone())).child(words).into_any_element())
     }
 
     pub(super) fn row(&self, t: Theme, i: usize, focused: bool, cx: &mut Context<Self>) -> El {
@@ -635,6 +658,7 @@ impl Drive {
                     }))
                     .child(div().truncate().child(name))
                     .when(e["saving"] == true, |d| d.child(div().text_color(t.text_2).text_size(em(12.)).child("Saving")))
+                    .children(self.moving(t, i, e))
                     .when(self.list.found.is_some(), |d| {
                         let p = text(e, "path");
                         let folder = p.strip_suffix(text(e, "name")).unwrap_or(p);
@@ -664,7 +688,8 @@ impl Drive {
             .flex().items_center().gap(em(8.)).px(em(16.)).flex_none().h(em(32.)).w_full()
             .child(div().size(em(22.)).flex_none().flex().items_center().justify_center().child(icon("upload", t.text_2)))
             .child(div().min_w(em(0.)).truncate().text_color(t.text_2).child(text(e, "name").to_string()))
-            .child(div().flex_none().text_size(em(12.)).text_color(color).child(coming_words(&e["job"])))
+            // The name keeps its room; a long reason gives way first.
+            .child(div().id(("coming", i)).min_w(em(0.)).flex_shrink(100.).truncate().text_size(em(12.)).text_color(color).tooltip(ui::tip(stopped_words(&e["job"]))).child(stopped_words(&e["job"])))
             .into_any_element()
     }
 
@@ -712,6 +737,8 @@ impl Drive {
                 let (entry, opened, read) = (e.clone(), e.clone(), e.clone());
                 let reading = self.runs(&format!("verify-{}", text(&e, "id")));
                 let write = self.can_write() && e["saving"] != true;
+                let versions = match e["versions"].as_u64() { Some(n) if n > 1 => format!("{n} versions"), _ => "Versions".into() };
+                let transfer = transfers::latest(&self.jobs, text(&e, "version"), &self.list.path_of(&e)).map(|j| (transfers::state_words(j), transfers::is_stuck(j)));
                 let act = |id: &'static str, label: &'static str, act: Act, cx: &mut Context<Self>| button(t, id, label, Kind::Quiet, true, cx.listener(move |this, _, w, cx| this.act(act.clone(), w, cx)));
                 body = body
                     .child(div().h(em(200.)).flex_none().rounded(em(6.)).bg(t.sunken).flex().items_center().justify_center().overflow_hidden().child(match picture {
@@ -731,8 +758,9 @@ impl Drive {
                             this.play(&whole, true, cx);
                         })), self.online, AWAY)))
                         .child(ui::unless(button(t, "side-download", "Download", Kind::Plain, self.online, cx.listener(|this, _, _, cx| this.download(cx))), self.online, AWAY))
-                        .child(button(t, "versions", "Versions", Kind::Plain, true, cx.listener(move |this, _, _, cx| this.show_versions(&entry, cx)))))
+                        .child(button(t, "versions", versions, Kind::Plain, true, cx.listener(move |this, _, _, cx| this.show_versions(&entry, cx)))))
                     .when(conflicts(&e), |d| d.child(div().text_color(t.text_2).child(CONFLICT)))
+                    .when_some(transfer, |d, (words, stuck)| d.child(map::spot(div().id("side-transfer"), "side-transfer", words.clone()).role(Role::Label).aria_label(words.clone()).text_color(if stuck { t.pending } else { t.text_2 }).child(words)))
                     .child(facts_beside(t, 60., vec![
                         ("Size", f["size"].as_u64().map(ui::size).unwrap_or_default()),
                         ("Modified", f["mtimeMs"].as_i64().map(|m| ui::when(m / 1000)).unwrap_or_default()),
@@ -753,7 +781,7 @@ impl Drive {
                     }));
             }
         }
-        div().id("panel").role(Role::Complementary).aria_label("Preview").w(em(340_f32.min(self.page_width())))
+        div().id("panel").role(Role::Complementary).aria_label("Preview").w(em(PANEL.min(self.page_width())))
             // Over the list where there is no room beside it.
             .when(self.over(), |d| d.absolute().top_0().right_0().occlude().shadow_lg()).flex_none().h_full().flex().flex_col().bg(t.surface).border_l_1().border_color(t.border)
             // The whole name, on as many lines as it needs, up to eight.
@@ -789,7 +817,8 @@ impl Drive {
             .aria_position_in_set(i + 1)
             .aria_size_of_set(self.list.rows.len())
             .border_1()
-            .border_color(if focused && self.list.cursor == i { t.accent } else { gpui::transparent_black() })
+            .border_color(gpui::transparent_black())
+            .when(focused && self.list.cursor == i, |d| ui::ring(d, t.accent))
             .when(on, |d| d.bg(t.selected()))
             .when(!on, |d| d.hover(move |s| s.bg(t.hover())))
             .when(self.list.cursor == i, |d| d.aria_active_descendant())
@@ -833,8 +862,8 @@ impl Drive {
                 None => gpui::svg().path(if folder { "folder" } else if coming { "upload" } else { "file" }).size(em(34.)).text_color(t.text_2).into_any_element(),
             }))
             .child(div().w_full().whitespace_nowrap().overflow_hidden().child(name))
-            .when(coming, |d| d.child(div().h(em(12.)).text_size(em(12.)).line_height(em(12.)).text_color(t.text_2).truncate().child(coming_words(&e["job"]))))
-            .when(!coming, |d| d.child(div().h(em(12.)).flex().items_center().gap(em(8.)).when(!folder, |d| d.child(ui::strip(t, &flags, false))).when(conflicts(e), |d| d.child(conflict_mark(t, i)))))
+            .when(coming, |d| d.child(div().h(em(12.)).text_size(em(12.)).line_height(em(12.)).text_color(t.text_2).truncate().child(stopped_words(&e["job"]))))
+            .when(!coming, |d| d.child(div().h(em(12.)).flex().items_center().gap(em(8.)).when(!folder, |d| d.child(ui::strip(t, &flags, false))).when(conflicts(e), |d| d.child(conflict_mark(t, i))).children(self.moving(t, i, e))))
             .into_any_element()
     }
 
@@ -856,7 +885,7 @@ impl Drive {
         let arrow = match mine { Some(true) => " ↓", Some(false) => " ↑", None => "" };
         let spoken = match mine { Some(true) => format!("Sort by {label}, now downwards"), Some(false) => format!("Sort by {label}, now upwards"), None => format!("Sort by {label}") };
         map::spot(div().id(id), id, spoken.clone()).role(Role::Button).aria_label(spoken).tab_index(0).cursor_pointer()
-            .rounded(em(4.)).border_1().border_color(gpui::transparent_black()).focus_visible(move |s| s.border_color(t.accent)).text_color(t.text_2).text_size(em(12.))
+            .rounded(em(4.)).border_1().border_color(gpui::transparent_black()).focus_visible(move |s| ui::ring(s, t.accent)).text_color(t.text_2).text_size(em(12.))
             .hover(move |s| s.text_color(t.text))
             .on_click(cx.listener(move |this, _, _, cx| this.sort_by(by, cx)))
             .child(format!("{label}{arrow}"))

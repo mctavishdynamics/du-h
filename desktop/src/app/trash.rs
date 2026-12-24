@@ -6,18 +6,29 @@ use super::*;
 pub(super) const SHOWN: usize = 100;
 
 impl Drive {
-    fn restore(&mut self, id: String, name: String, cx: &mut Context<Self>) {
-        let job = format!("restore-{id}");
+    /// Brings items back. `with` is what the person chose for them: another
+    /// folder, or to keep both. Without a choice nothing goes elsewhere or
+    /// gets another name.
+    pub(super) fn restore(&mut self, ids: Vec<String>, name: String, with: Value, cx: &mut Context<Self>) {
+        let job = if ids.len() == 1 { format!("restore-{}", ids[0]) } else { "restore-marked".into() };
         self.running.insert(job.clone());
-        self.ask(Self::view_change("untrashItem", json!({"id": id})), cx, move |this, r, cx| {
+        let mut params = with.clone();
+        if let [id] = &ids[..] { params["id"] = json!(id) } else { params["ids"] = json!(ids) }
+        self.ask(Self::view_change("untrashItem", params), cx, move |this, r, cx| {
             this.running.remove(&job);
             match r {
                 Ok(_) => {
                     this.load(cx);
-                    this.say(format!("{name} is back."), cx);
+                    this.say(match (ids.len(), with["keepBoth"] == true) {
+                        (1, false) => format!("{name} is back."),
+                        (1, true) => format!("{name} is back. If its name was taken, a number is behind it."),
+                        _ => format!("{name} restored. Where a name was taken, a number is behind it."),
+                    }, cx);
                 }
+                // Once a folder is chosen, it is not asked about again.
+                Err(e) if e.starts_with("folder gone") && with["folder"].is_null() => this.dialogs.show(Modal::Back { ids, name, with, gone: true }),
                 // The words of the check of names, which has no code.
-                Err(e) if e.contains("already exists") || e.contains("name collision") => this.dialogs.show(Modal::Back { id, name }),
+                Err(e) if e.contains("already exists") || e.contains("name collision") => this.dialogs.show(Modal::Back { ids, name, with, gone: false }),
                 Err(e) => this.fail(&e, cx),
             }
         });
@@ -47,11 +58,10 @@ impl Drive {
     }
 
     fn restore_marked(&mut self, cx: &mut Context<Self>) {
-        let ids: Vec<&Value> = self.marked().iter().map(|x| &x["id"]).collect();
-        let n = ids.len();
+        let ids: Vec<String> = self.marked().iter().map(|x| text(x, "id").into()).collect();
+        let name = match self.marked()[..] { [x] => text(x, "name").into(), _ => ui::plural(ids.len(), "item") };
         // One whose name is taken gets a number, as the words say then.
-        let change = Self::view_change("untrashItem", json!({"ids": ids, "keepBoth": true}));
-        self.change("restore-marked", change, format!("{} restored. Where a name was taken, a number is behind it.", ui::plural(n, "item")), cx);
+        self.restore(ids, name, json!({"keepBoth": true}), cx);
     }
 
     pub(super) fn trash_page(&self, t: Theme, cx: &mut Context<Self>) -> El {
@@ -81,7 +91,7 @@ impl Drive {
                 .child(icon(if is_folder(x) { "folder" } else { "file" }, t.text))
                 .child(two(t, name.clone(), note))
                 .when(self.can_write(), |d| d.child(button(t, ("restore", i), "Restore", Kind::Plain, !self.runs(&format!("restore-{id}")), cx.listener(move |this, _, _, cx| {
-                    this.restore(id.clone(), name.clone(), cx)
+                    this.restore(vec![id.clone()], name.clone(), json!({}), cx)
                 }))))
                 .when(self.owner(), |d| d.child(ui::unless(button(t, ("purge", i), "Delete for good", Kind::Danger, self.online, cx.listener(move |this, _, _, cx| {
                     // Only as it shows here: one restored meanwhile stays.
