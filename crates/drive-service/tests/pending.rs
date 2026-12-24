@@ -117,7 +117,10 @@ fn an_upload_of_the_daemon_waits_until_it_is_saved() {
     std::thread::sleep(Duration::from_secs(6));
     let j = desk.job(job);
     assert_ne!(j["state"], "complete", "{j}");
-    assert!(j.to_string().contains("Saving recovery record"), "{j}");
+    // Between two attempts the job says for a moment that it goes on.
+    until("the reason", || {
+        desk.job(job).to_string().contains("Saving recovery record")
+    });
     start_exporter(&w);
     desk.wait(job, "complete");
     assert_eq!(revisions(), had + 1, "one revision");
