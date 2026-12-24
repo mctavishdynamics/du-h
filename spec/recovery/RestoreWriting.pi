@@ -12,6 +12,8 @@ export anchor RestoreWriting:
         - Each file is written as a private partial file in its destination
             folder, verified against its whole-file digest, synced, and renamed
             to its final name without replacing an existing entry.
+        - Restored files, the folders that the reader makes, its journal and the
+            name map are private to the user who runs it.
         - An existing user file is never overwritten. The collision policy is
             skip by default; keep both writes a mapped name; overwrite needs an
             explicit option.

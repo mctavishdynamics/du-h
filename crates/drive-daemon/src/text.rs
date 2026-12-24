@@ -240,6 +240,222 @@ fn away(v: &Value) -> String {
     }
 }
 
+fn imported(v: &Value) -> String {
+    let n = |x: &Value| x.as_u64().unwrap_or(0);
+    let h = &v["holds"];
+    let mut t = match v["state"].as_str().unwrap_or("") {
+        "reading" => "The old vault is read and checked.".to_string(),
+        "checked" => "The old vault opens. `drive import-recovered resume` brings it in.".into(),
+        "waitingForVault" => {
+            "The old vault opens. The import goes on when `drive create-vault` made the new one."
+                .into()
+        }
+        "importing" => "The import goes on.".into(),
+        "paused" => "The import is paused. `drive import-recovered resume` goes on.".into(),
+        "waitingForNetwork" => format!("The import waits and tries again: {}", cell(&v["reason"])),
+        "needsPassphrase" => "The import needs the passphrase of the old kit: \
+                              `drive import-recovered resume`."
+            .into(),
+        "needsKeys" => "The import needs the credentials of the bucket again: \
+                        `drive import-recovered resume --source ...`."
+            .into(),
+        "locked" => "The import goes on when the vault is unlocked.".into(),
+        "complete" if n(&v["problemCount"]) > 0 => {
+            "The import is done, but not everything came along.".into()
+        }
+        "complete" => "The import is done. Everything came along.".into(),
+        "canceled" => "The import was canceled. What came before stays in the vault.".into(),
+        _ => format!("The import stopped: {}", cell(&v["reason"])),
+    };
+    t.push('\n');
+    if h.is_object() {
+        t += &format!(
+            "Old vault, state of {}: {}, {}, {} with {}.\n",
+            when(&h["at"]),
+            count(n(&h["folders"]), "folder"),
+            count(n(&h["files"]), "file"),
+            count(n(&h["versions"]), "version"),
+            bytes(&h["bytes"])
+        );
+        if n(&h["trashLeft"]) > 0 {
+            t += &format!(
+                "Its trash stays behind: {}.\n",
+                count(n(&h["trashLeft"]), "item")
+            );
+        }
+        for f in h["findings"].as_array().into_iter().flatten() {
+            t += &format!("found in the old vault: {}\n", cell(f));
+        }
+        t += &format!(
+            "Done: {} of {}, {} of {}.\n",
+            n(&v["versionsDone"]),
+            count(n(&v["versions"]), "version"),
+            bytes(&v["bytesDone"]),
+            bytes(&v["bytes"])
+        );
+    }
+    for p in v["problems"].as_array().into_iter().flatten() {
+        let current = match p["current"] == true {
+            true => " (the CURRENT version)",
+            false => "",
+        };
+        t += &format!(
+            "left out {}, revision {}{current}: {}\n",
+            cell(&p["path"]),
+            cell(&p["revision"]),
+            cell(&p["reason"])
+        );
+    }
+    t
+}
+
+fn restored(v: &Value) -> String {
+    let n = |x: &Value| x.as_u64().unwrap_or(0);
+    let h = &v["holds"];
+    let state = v["state"].as_str().unwrap_or("");
+    let to = cell(&v["destination"]);
+    let mut t = match state {
+        "reading" => "The vault is read and checked.".to_string(),
+        "checked" => "This is what the vault holds. Nothing was written. \
+                      `drive restore-recovered resume --output DIR` restores it."
+            .into(),
+        "needsBranch" => "The history has several branches. Choose one: \
+                          `drive restore-recovered resume --output DIR --branch DIGEST`."
+            .into(),
+        "restoring" => format!("The restore into {to} goes on."),
+        "paused" => "The restore is paused. `drive restore-recovered resume` goes on.".into(),
+        "needsPassphrase" => "The restore needs the passphrase of the kit: \
+                              `drive restore-recovered resume`."
+            .into(),
+        "needsKeys" => "The restore needs the credentials of the bucket again: \
+                        `drive restore-recovered resume --source ...`."
+            .into(),
+        "waitingForStorage" => format!("The restore waits and tries again: {}", cell(&v["reason"])),
+        "complete" => format!("Everything was restored into {to}."),
+        "incomplete" => format!(
+            "The restore into {to} ended, and it is not complete. \
+             `drive restore-recovered resume` tries again."
+        ),
+        "canceled" => format!("The restore was canceled. The files that are whole stay in {to}."),
+        _ => format!("The restore stopped: {}", cell(&v["reason"])),
+    };
+    t.push('\n');
+    if h.is_object() {
+        t += &format!(
+            "vault {} at revision {}, state of {}\n",
+            cell(&h["vault"]),
+            cell(&h["revision"]),
+            when(&h["at"])
+        );
+        t += &format!("freshness: {}\n", cell(&h["freshness"]));
+    }
+    for b in v["branches"].as_array().into_iter().flatten() {
+        t += &format!(
+            "branch {}: revision {} of {}, apart since revision {}\n",
+            cell(&b["branch"]),
+            cell(&b["revision"]),
+            when(&b["at"]),
+            cell(&b["from"])
+        );
+    }
+    if state == "checked" {
+        t += &format!(
+            "{}, {} and {} with earlier versions, {} in all",
+            count(n(&h["folders"]), "folder"),
+            count(n(&h["files"]), "file"),
+            n(&h["versions"]),
+            bytes(&h["bytes"])
+        );
+        if v["free"].is_u64() {
+            t += &format!("; {} are free", bytes(&v["free"]));
+        }
+        t += ".\nThe content was not read: damage inside of a file shows in the restore.\n";
+    } else if n(&v["files"]) > 0 {
+        t += &format!(
+            "Done: {} of {}, {} of {}.\n",
+            n(&v["filesDone"]),
+            count(n(&v["files"]), "file"),
+            bytes(&v["bytesDone"]),
+            bytes(&v["bytes"])
+        );
+    }
+    if n(&v["trashLeft"]) > 0 {
+        t += &format!(
+            "Not restored from the trash: {}; --include-trash does that.\n",
+            count(n(&v["trashLeft"]), "item")
+        );
+    }
+    if v["outcome"].is_object() {
+        t += &format!("outcome: {}\n", cell(&v["outcome"]["name"]));
+    }
+    for p in v["problems"].as_array().into_iter().flatten() {
+        t += &format!("  - {}: {}\n", cell(&p["outcome"]), cell(&p["reason"]));
+    }
+    for x in v["notRestored"].as_array().into_iter().flatten() {
+        t += &format!("  not restored: {}\n", cell(x));
+    }
+    t
+}
+
+fn compared(v: &Value) -> String {
+    let mut t = String::new();
+    for d in v["differences"].as_array().into_iter().flatten() {
+        let path = cell(&d["path"]);
+        t += &match d["what"].as_str().unwrap_or("") {
+            "onlyHere" => format!("only here:       {path}\n"),
+            "onlyInVault" => format!("only in vault:   {path}\n"),
+            "kind" => format!("file and folder: {path}\n"),
+            "size" => format!(
+                "other size:      {path} ({} here, {} in the vault)\n",
+                bytes(&d["here"]),
+                bytes(&d["vault"])
+            ),
+            "content" => format!("other content:   {path}\n"),
+            "leftOut" => format!("cannot come:     {path}: {}\n", cell(&d["reason"])),
+            _ => format!("unreadable:      {path}: {}\n", cell(&d["reason"])),
+        };
+    }
+    let n = |k: &str| v[k].as_u64().unwrap_or(0);
+    t += &match v["differences"].as_array().map_or(0, Vec::len) as u64 {
+        0 => "No difference. ".to_string(),
+        d => format!("{}. ", count(d, "difference")),
+    };
+    t += &format!(
+        "{} and {} are the same{} ({}).\n",
+        count(n("files"), "file"),
+        count(n("folders"), "folder"),
+        if v["full"] == true {
+            ", byte for byte"
+        } else {
+            " by name and size"
+        },
+        bytes(&v["bytes"])
+    );
+    if v["full"] != true {
+        if n("otherTimes") > 0 {
+            t += &format!("Other time: {}. ", count(n("otherTimes"), "file"));
+        }
+        t += "The content was not compared; --full does that.\n";
+    }
+    if v["transfers"] == true {
+        t += "Transfers are not finished yet: compare again when `drive jobs` shows none.\n";
+    }
+    t
+}
+
+/// How many earlier versions the vault keeps, in words.
+fn rule(r: &Value) -> String {
+    let n = r["n"].as_u64().unwrap_or(0);
+    match r["keep"].as_str() {
+        Some("last") => format!("the last {} of each file", count(n, "version")),
+        Some("days") => format!(
+            "earlier versions for {} after they are replaced",
+            count(n, "day")
+        ),
+        _ => "all versions".into(),
+    }
+}
+
 /// The text of the answer to an operation.
 pub fn answer(op: &str, v: &Value) -> String {
     match op {
@@ -402,7 +618,12 @@ pub fn answer(op: &str, v: &Value) -> String {
                     when(&x["at"]),
                     bytes(&x["size"]),
                     cell(&x["device"]),
-                    what.into(),
+                    match x["imported"]["at"].as_u64() {
+                        Some(_) => format!("{what} imported, from {}", when(&x["imported"]["at"]))
+                            .trim_start()
+                            .into(),
+                        None => what.into(),
+                    },
                 ]
             },
         ),
@@ -443,6 +664,78 @@ pub fn answer(op: &str, v: &Value) -> String {
             );
             t
         }
+        "import" if v["dryRun"] == true => {
+            let mut t = String::new();
+            let n = |k: &str| v[k].as_u64().unwrap_or(0);
+            if n("new") + n("changed") > 0 {
+                t += &list(&v["files"], "", &["", "SIZE", "PATH"], |x| {
+                    vec![cell(&x["what"]), bytes(&x["size"]), cell(&x["path"])]
+                });
+                let shown = v["files"].as_array().map_or(0, Vec::len) as u64;
+                let more = (n("new") + n("changed")).saturating_sub(shown);
+                if more > 0 {
+                    t += &format!("and {}\n", count(more, "more file"));
+                }
+            }
+            t += left_out(v).trim_start();
+            if !t.is_empty() && !t.ends_with('\n') {
+                t.push('\n');
+            }
+            t + &format!(
+                "It would send {} new and {} changed ({}), make {}, and leave out {} that the \
+                 vault has already.\nNothing was changed. Share links and earlier versions of \
+                 the old place do not come along.\n",
+                count(n("new"), "file"),
+                n("changed"),
+                bytes(&v["bytes"]),
+                count(n("folders"), "folder"),
+                count(n("unchanged"), "file"),
+            )
+        }
+        "compare" => compared(v),
+        "import-status" => imported(v),
+        "restore-status" => restored(v),
+        "version-limit" if v["list"].is_array() => {
+            let rule = rule(&v["rule"]);
+            if v["rule"]["keep"] == "all" {
+                return format!("The vault keeps {rule}.\n");
+            }
+            if v["versions"] == 0 {
+                let t = format!("The vault keeps {rule}. No version is beyond that now.\n");
+                return match v["waits"] == true {
+                    true => t + "The rule waits until `drive version-limit confirm`.\n",
+                    false => t,
+                };
+            }
+            let mut t = list(&v["list"], "", &["VERSIONS", "SIZE", "PATH"], |x| {
+                let n = x["versions"].as_array().map_or(0, Vec::len);
+                vec![n.to_string(), bytes(&x["bytes"]), cell(&x["path"])]
+            });
+            let shown = v["list"].as_array().map_or(0, Vec::len) as u64;
+            let files = v["files"].as_u64().unwrap_or(0);
+            if files > shown {
+                t += &format!("and {} more\n", count(files - shown, "file"));
+            }
+            let what = count(v["versions"].as_u64().unwrap_or(0), "earlier version");
+            t += &format!(
+                "The vault keeps {rule}. {what} ({}) beyond that ",
+                bytes(&v["bytes"])
+            );
+            t += match v["waits"] == true {
+                true => {
+                    "would be deleted for good.\nNothing goes before \
+                         `drive version-limit confirm`.\n"
+                }
+                false => "will go by itself.\n",
+            };
+            if let Some(days) = v["staysDays"].as_u64() {
+                t += &format!(
+                    "Without a confirmation, each stays at least {} after it was replaced.\n",
+                    count(days, "day")
+                );
+            }
+            t
+        }
         "gc-list" => {
             let mut t = list(
                 &v["plans"],
@@ -460,6 +753,9 @@ pub fn answer(op: &str, v: &Value) -> String {
             );
             if let Some(why) = v["halted"].as_str() {
                 t += &format!("Deletion is halted: {}\n", clean(why));
+            }
+            if v["automatic"]["limitWaits"] == true {
+                t += "The rule for earlier versions waits for you: `drive version-limit` shows it.\n";
             }
             t
         }
@@ -530,7 +826,7 @@ fn sentence(op: &str, v: &Value) -> Option<String> {
         "tree" | "restoreItemVersion" | "restore-version" => {
             format!("Done, as revision {} of the vault.", cell(&v["revision"]))
         }
-        "upload" => uploaded(v),
+        "upload" | "import" => uploaded(v),
         "download" => downloaded(v),
         "verify" => {
             let what = format!("{} (revision {})", cell(&v["path"]), cell(&v["revision"]));
@@ -596,6 +892,15 @@ fn sentence(op: &str, v: &Value) -> Option<String> {
         "history-resolve" => format!(
             "The decision is signed. The vault goes on at revision {}.",
             cell(&v["head"])
+        ),
+        "version-limit" => format!(
+            "The vault keeps {} from now on. {} deleted for good; the next cleanup gives the \
+             storage back.",
+            rule(&v["rule"]),
+            match v["purged"].as_u64().unwrap_or(0) {
+                1 => "1 earlier version is".into(),
+                n => format!("{n} earlier versions are"),
+            }
         ),
         "gc-plan" => {
             let gone = match v["expiredFromTrash"].as_u64() {
@@ -1161,6 +1466,21 @@ mod tests {
                 "folder: {SAFE}\njobs: 1, 2\nskipped:\n  - path: /a\n    reason: a link\n  \
                  - path: /b\n    reason: odd\n"
             )
+        );
+    }
+
+    #[test]
+    fn a_comparison_names_what_differs_and_what_it_did_not_look_at() {
+        let v = json!({"same": false, "full": false, "files": 2, "folders": 1, "bytes": 2048,
+            "otherTimes": 1, "transfers": false, "differences": [
+                {"path": "a.txt", "what": "size", "here": 1024, "vault": 2048},
+                {"path": "Old/", "what": "onlyHere"}]});
+        assert_eq!(
+            answer("compare", &v),
+            "other size:      a.txt (1.0 kB here, 2.0 kB in the vault)\n\
+             only here:       Old/\n\
+             2 differences. 2 files and 1 folder are the same by name and size (2.0 kB).\n\
+             Other time: 1 file. The content was not compared; --full does that.\n"
         );
     }
 }

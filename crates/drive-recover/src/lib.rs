@@ -204,20 +204,26 @@ fn open_with(opts: &CommonOptions, kit: Kit) -> Result<Opened, Outcomes> {
         checkpoint: checkpoint.as_deref(),
     };
     let opened = recover::open(kit, sources, &options).map_err(outcomes_of)?;
-    Ok(Opened {
-        outcomes: outcomes_of(opened.findings),
-        kit: opened.kit,
-        archive: opened.archive,
-        history: opened.history,
-        catalog: opened.catalog,
-        keyring: opened.keyring,
-        freshness: opened.freshness,
-        snapshots: opened.snapshots,
-    })
+    Ok(opened.into())
+}
+
+impl From<recover::Opened> for Opened {
+    fn from(opened: recover::Opened) -> Self {
+        Self {
+            outcomes: outcomes_of(opened.findings),
+            kit: opened.kit,
+            archive: opened.archive,
+            history: opened.history,
+            catalog: opened.catalog,
+            keyring: opened.keyring,
+            freshness: opened.freshness,
+            snapshots: opened.snapshots,
+        }
+    }
 }
 
 /// The reader outcome of each finding.
-fn outcomes_of(findings: Findings) -> Outcomes {
+pub fn outcomes_of(findings: Findings) -> Outcomes {
     let mut outcomes = Outcomes::default();
     for (f, reason) in findings.items {
         outcomes.add(

@@ -1,5 +1,9 @@
 from ../deployment/DeploymentProfiles import DeploymentProfiles
+from ../operations/Migration import Migration
 from ../protocol/DaemonIpc import DaemonIpc
+from ../recovery/RecoveredImport import RecoveredImport
+from ../recovery/RecoveredRestore import RecoveredRestore
+from ../storage/VersionLimit import VersionLimit
 
 export anchor DesktopCli:
     description:
@@ -27,12 +31,22 @@ export anchor DesktopCli:
             differs, the content decides, which is compared here and not sent.
             What is on its way already is not queued again. It says how many
             files were left out, and it deletes nothing in the vault.
+        - It imports what a local folder holds into a folder of the vault, says
+            in a dry run what that would do, and compares the two after it, as
+            @{Migration} describes. The comparison ends with status 1 when
+            anything differs and 2 when it could not be made.
+        - It starts and controls a @{RecoveredImport}, and waits for it when
+            asked, with a status of its own when something was left out.
+        - It starts and controls a @{RecoveredRestore}. A wait ends with the exit
+            code of the reader.
         - It lists the versions of a file and the trash, and makes an earlier
             version the current one again.
         - It empties the trash in one revision, after it said how many items and
             how much space that is and the person confirmed.
         - It shows the used and free space, whether every storage has the newest
             revision, and the state of the database backup.
+        - It shows and sets the @{VersionLimit}: it lists what would go and asks,
+            and a script confirms with an option.
         - It sets the limits for sending and receiving and the priority of a
             job.
         - It downloads a file or a folder with all that it holds.

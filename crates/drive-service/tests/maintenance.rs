@@ -20,6 +20,7 @@ use drive_archive::{layout, Id};
 use drive_client::{Session, Store};
 use drive_protocol as wire;
 use drive_protocol::plan::{DeletionPlan, Locator};
+use serde_json::json;
 
 const LIMITS: &str =
     "deletion_grace_seconds = 3\nabandoned_staging_seconds = 2\nstaging_cleanup_seconds = 1\n";
@@ -694,4 +695,109 @@ fn a_long_plan_lets_changes_through() {
     let done = wait_state(&dev, vault, &plan.plan_id, "done");
     assert_eq!(done.deleted as usize, all);
     assert_eq!(object_files(&w.target, vault).len(), 1);
+}
+
+/// With a rule of three, a file of five versions loses two in one signed
+/// revision, once the owner confirmed it: also when the daemon is killed
+/// while the service takes the revision. The daily run follows the rule from
+/// then on, and both readers restore what is left.
+#[test]
+fn earlier_versions_go_by_the_rule_of_the_vault() {
+    let Some(w) = World::new() else {
+        skip("DRIVE_TEST_DATABASE_URL is not set");
+        return;
+    };
+    let envs = [("DRIVE_TEST_PERIODS", "100000,1")];
+    let mut desk = Desk::with(&w, &envs);
+    let put = |desk: &Desk, i: usize| {
+        let f = desk.file("notes.txt", format!("text {i}").as_bytes());
+        let (code, r) = desk
+            .d
+            .cli(&["upload", &f, "--on-collision", "version", "--wait"]);
+        assert_eq!(code, 0, "{r}");
+    };
+    let kept = |desk: &Desk| -> Vec<usize> {
+        let r = desk.ok(&["versions", "/notes.txt"]);
+        let mut all = r["versions"].as_array().unwrap().clone();
+        all.reverse();
+        let left = all.iter().enumerate().filter(|(_, v)| v["purged"] == false);
+        left.map(|(i, _)| i + 1).collect()
+    };
+    (1..=5).for_each(|i| put(&desk, i));
+    // The default takes nothing, however often the cleanup runs.
+    std::thread::sleep(Duration::from_secs(5));
+    assert_eq!(kept(&desk), [1, 2, 3, 4, 5]);
+
+    // Without a person it only waits, and the daily cleanup says so.
+    let set = desk.ok(&["version-limit", "last", "3"]);
+    assert_eq!((&set["waits"], &set["versions"]), (&json!(true), &json!(2)));
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while desk.ok(&["gc", "list"])["automatic"]["limitWaits"] != true {
+        assert!(Instant::now() < deadline, "nothing says that a rule waits");
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    assert_eq!(kept(&desk), [1, 2, 3, 4, 5]);
+
+    slow_commits(&w);
+    let head = || -> u64 {
+        query(&w, "SELECT max(number) FROM revisions")
+            .parse()
+            .unwrap()
+    };
+    let before = head();
+    let mut confirm = Command::new(&desk.d.bin)
+        .args(["version-limit", "confirm", "--yes"])
+        .env("DRIVE_HOME", &desk.d.home)
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let sent = "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() \
+                AND wait_event = 'PgSleep'";
+    while query(&w, sent) == "0" {
+        assert!(Instant::now() < deadline, "the revision was never sent");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    desk.d.child.kill().unwrap();
+    desk.d.child.wait().unwrap();
+    assert!(!confirm.wait().unwrap().success());
+    w.sql("DROP TRIGGER slow ON revisions");
+    let (bin, home) = (desk.d.bin.clone(), desk.d.home.clone());
+    // What was replaced goes by itself after four seconds from now on.
+    let envs = [("DRIVE_TEST_PERIODS", "4,1")];
+    desk.d = DaemonProc::spawn_with(&bin, &home, "", &[], &envs);
+    desk.unlock();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while head() == before {
+        assert!(Instant::now() < deadline, "the revision is lost");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert_eq!(
+        head(),
+        before + 1,
+        "the rule and the purge are one revision"
+    );
+    assert_eq!(kept(&desk), [3, 4, 5]);
+    desk.ok(&["version-limit", "confirm", "--yes"]);
+    assert_eq!(desk.ok(&["version-limit"])["waits"], false);
+
+    // From now on the daily run follows it.
+    put(&desk, 6);
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while kept(&desk) != [4, 5, 6] {
+        assert!(Instant::now() < deadline, "{:?}", kept(&desk));
+        // It does nothing while a plan waits for its grace.
+        for p in desk.ok(&["gc", "list"])["plans"].as_array().unwrap() {
+            if p["state"] == "pending" {
+                desk.ok(&["gc", "cancel", p["planId"].as_str().unwrap()]);
+            }
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    let kit = PathBuf::from(desk.at("kit"));
+    for out in [Some(restore_all(&w, &kit)), restore_all_with_go(&w, &kit)] {
+        let Some(out) = out else { continue };
+        let mut texts: Vec<Vec<u8>> = restored(&out).into_values().collect();
+        texts.sort();
+        assert_eq!(texts, [b"text 4", b"text 5", b"text 6"]);
+    }
 }
