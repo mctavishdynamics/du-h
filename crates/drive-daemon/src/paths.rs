@@ -121,6 +121,10 @@ impl Paths {
     pub fn removed(&self) -> PathBuf {
         self.state.join("removed")
     }
+    /// What the mount keeps, in a folder for each vault.
+    pub fn files(&self) -> PathBuf {
+        self.state.join("files")
+    }
     pub fn limits(&self) -> PathBuf {
         self.state.join("limits.json")
     }
@@ -128,6 +132,16 @@ impl Paths {
 
 /// Writes a file readable by the user only, through a synced temporary
 /// file and a rename. The temporary file is always a new one.
+/// A folder that only the user can read, with those above it.
+pub fn private_dir(path: &std::path::Path) -> Result<(), String> {
+    use std::os::unix::fs::DirBuilderExt;
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(path)
+        .map_err(|e| format!("{}: {e}", path.display()))
+}
+
 pub fn write_private(path: &std::path::Path, bytes: &[u8]) -> Result<(), String> {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;

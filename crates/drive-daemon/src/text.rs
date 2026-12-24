@@ -916,11 +916,24 @@ fn sentence(op: &str, v: &Value) -> Option<String> {
             Some(why) => format!("The device is unlocked, but: {}.", clean(&refusal(why))),
             None => "The device is unlocked.".into(),
         },
-        "lock" => match v["waiting"].as_u64().unwrap_or(0) {
-            0 => "The device is locked. No transfer waits.".into(),
-            1 => "The device is locked. 1 transfer waits until you unlock it.".into(),
-            n => format!("The device is locked. {n} transfers wait until you unlock it."),
-        },
+        "lock" => {
+            let mut t = match v["waiting"].as_u64().unwrap_or(0) {
+                0 => "The device is locked. No transfer waits.".to_string(),
+                1 => "The device is locked. 1 transfer waits until you unlock it.".into(),
+                n => format!("The device is locked. {n} transfers wait until you unlock it."),
+            };
+            t += &staged(v, "are sent after the unlock");
+            t
+        }
+        "mount" => format!(
+            "The vault is in {} now, and will be there after each unlock.",
+            cell(&v["dir"])
+        ),
+        "unmount" => format!(
+            "The vault is not in {} any more.{}",
+            cell(&v["dir"]),
+            staged(v, "are still sent")
+        ),
         "change-passphrase" => keyring("The unlock passphrase is changed.".into()),
         "keyring" if v["keyring"] == true => "The keyring unlocks this device from now on.".into(),
         "keyring" => "The keyring does not unlock this device any more.".into(),
@@ -1168,6 +1181,14 @@ fn left_out(v: &Value) -> String {
         .collect()
 }
 
+/// What programs saved into the mount and the vault does not have yet.
+fn staged(v: &Value, then: &str) -> String {
+    match v["staged"].as_u64().unwrap_or(0) {
+        0 => String::new(),
+        n => format!("\nFiles saved in the mounted folder that {then}, and wait encrypted on this computer: {n}."),
+    }
+}
+
 fn uploaded(v: &Value) -> String {
     let one = v["job"].as_i64();
     let n = one.map_or(v["jobs"].as_array().map_or(0, Vec::len) as u64, |_| 1);
@@ -1329,6 +1350,22 @@ fn status(v: &Value) -> String {
     });
     if v["jobs"]["blocked"].as_u64().is_some_and(|n| n > 0) {
         say("A blocked job waits for you: see `drive jobs`.".into());
+    }
+    let m = &v["mount"];
+    if let Some(dir) = m["dir"].as_str().map(clean) {
+        say(match (&m["mounted"], m["problem"].as_str()) {
+            (Value::Bool(true), _) => format!("The vault is in the folder {dir}."),
+            (_, Some(why)) => format!("The vault is not in {dir}: {}.", clean(why)),
+            _ if v["locked"] == true => {
+                format!("After the unlock the vault is in the folder {dir}.")
+            }
+            _ => format!("The vault comes into the folder {dir} in a moment."),
+        });
+    }
+    if let Some(n) = m["staged"].as_u64().filter(|n| *n > 0) {
+        say(format!(
+            "Files saved in the mounted folder that the vault does not have yet: {n}."
+        ));
     }
     say(limits(&v["limits"]));
     if let Some(n) = v["notice"].as_str() {

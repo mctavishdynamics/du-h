@@ -42,6 +42,17 @@ enum Command {
     },
     /// End the account session on this computer. The keys stay protected.
     SignOut,
+    /// Show the vault as a folder of this computer, now and after each
+    /// unlock. Files that programs save there are uploaded.
+    Mount {
+        /// An empty folder, or the name of a new one.
+        dir: PathBuf,
+    },
+    /// End the mount of the vault. Files that were saved there are still
+    /// uploaded.
+    Unmount,
+    #[command(hide = true)]
+    MountHelper { socket: PathBuf, dir: PathBuf },
     /// List the vaults that this computer set aside.
     Vaults,
     /// Set the vault of this computer aside, to use another server. Nothing
@@ -1092,6 +1103,14 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             no_browser,
         } => sign_in(&paths, &service, no_browser, cli.json),
         Command::SignOut => tell(json!({"op": "sign-out"})),
+        Command::Mount { dir } => {
+            let dir = std::path::absolute(&dir).map_err(|e| e.to_string())?;
+            tell(json!({"op": "mount", "dir": dir}))
+        }
+        Command::Unmount => tell(json!({"op": "unmount"})),
+        Command::MountHelper { socket, dir } => {
+            Err(drive_files::helper::become_helper(&socket, &dir))
+        }
         Command::Vaults => tell(json!({"op": "vaults"})),
         Command::SetAside => out("switch-vault", switched(&paths, Value::Null)?),
         Command::UseVault { id } => {

@@ -75,6 +75,11 @@ pub(crate) fn unauthorized(e: &ArchiveError) -> bool {
 }
 
 impl Daemon {
+    /// Whether no lock came since `era`.
+    pub(crate) fn is_still(&self, era: &Era) -> bool {
+        !self.is_locked() && self.era().number == era.number
+    }
+
     pub(crate) fn era(&self) -> Era {
         self.era.lock().expect("era").clone()
     }

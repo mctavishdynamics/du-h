@@ -81,6 +81,32 @@ drive compare /mnt/old "/Old drive" --full
 run it again. `compare` reads both sides and names each difference. Keep the old place until
 `compare` finds none and your storage has a second copy.
 
+## The vault as a folder
+
+On Linux any program can open and save the files of the vault:
+
+```sh
+drive mount ~/Vault
+drive unmount
+```
+
+In the desktop app this is in **Settings**, **Files on this computer**. The folder must be empty or
+new. It shows the vault while this computer is unlocked, disappears with a lock, and comes back after
+the next unlock. Only your own user can look into it. It needs the program `fusermount3`, which most
+distributions have in a package named `fuse3`.
+
+- A file that you save there is uploaded about two seconds after the program closed it. **Transfers**
+  and `drive jobs` show it. Until it is complete the only copy is on this computer, encrypted.
+- `drive status` and the answer of `drive lock` say how many files still wait here. A lock or a crash
+  does not lose them: they go on after the next unlock.
+- A waiting file that you cancel is given up, together with what you saved in it.
+- Without the server you see folders and names, but opening a file can fail, and nothing new can be
+  made.
+- A deleted file goes to the trash of the vault.
+- If another device changed the same file meanwhile, both stay, one with a conflict name.
+- Links, owners and modes are not stored. Do not keep a running database in the folder: its file is
+  uploaded only when the program closes it.
+
 ## Copies of the storage
 
 One disk is one copy. The page **Storage and copies** shows where the vault is stored, whether each

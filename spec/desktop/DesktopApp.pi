@@ -13,6 +13,7 @@ from ../recovery/RecoveryReader import RecoveryReader
 from ./DesktopCli import DesktopCli
 from ./InstalledDesktop import InstalledDesktop
 from ./TransferDaemon import TransferDaemon
+from ./VaultMount import VaultMount
 
 export anchor DesktopApp:
     description:
@@ -30,6 +31,7 @@ export anchor DesktopApp:
     parts:
         - @{TransferDaemon}
         - @{DesktopCli}
+        - @{VaultMount}
         - @{ClientCore}
         - @{RecoveryReader}, bundled for setup checks and offline restores.
     surfaces:
@@ -109,5 +111,5 @@ export anchor DesktopApp:
         - The window keeps at most 256 small and 8 large pictures. It asks for
             four at a time, only for those in view, and again later for one that
             was not ready.
-        - Explicit uploads and downloads only. Two-way synchronization and
-            mounts are deferred.
+        - Files move by explicit uploads and downloads and through the
+            @{VaultMount}. Two-way synchronization is deferred.

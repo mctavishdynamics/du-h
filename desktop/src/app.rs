@@ -37,6 +37,7 @@ mod drag;
 mod files;
 mod kit;
 mod limit;
+mod local;
 mod old;
 mod parts;
 mod settings;

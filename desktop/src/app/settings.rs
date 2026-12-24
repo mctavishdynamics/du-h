@@ -80,6 +80,7 @@ impl Drive {
                     cx.notify();
                 }))).into_any_element(),
         ]);
+        body.extend(self.mount_section(t, cx));
         body.push(section("When something went wrong").into_any_element());
         body.push(line(t).child(two(t, "Restore from a kit".into(), "Another vault, from its kit and its storage: into a folder, or into this vault while it is empty.".into()))
             .child(button(t, "old", "Open", Kind::Plain, true, cx.listener(|this, _, w, cx| this.open_old(w, cx)))).into_any_element());

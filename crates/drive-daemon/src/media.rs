@@ -589,7 +589,9 @@ impl Daemon {
         let Some((v, r, streaming, digest, size, derive)) = found else {
             return Ok(());
         };
-        let able = media_enabled() && derive && can_make(r);
+        // The device that finds the request makes them, which may be this one:
+        // a staging file of the mount is sealed and goes.
+        let able = media_enabled() && derive && can_make(r) && meta.origin.is_none();
         let stop = || self.is_locked();
         let (mut made, mut none) = (None, None);
         if able {

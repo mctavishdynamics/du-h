@@ -939,6 +939,7 @@ dependencies = [
  "clap",
  "drive-archive",
  "drive-client",
+ "drive-files",
  "drive-protocol",
  "drive-recover",
  "drive-remote",
@@ -954,6 +955,24 @@ dependencies = [
  "zbus 6.8.0",
  "zeroize",
  "zruntime",
+]
+
+[[package]]
+name = "drive-files"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "chacha20poly1305",
+ "drive-archive",
+ "drive-client",
+ "fuser",
+ "libc",
+ "rusqlite",
+ "rustix",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "zeroize",
 ]
 
 [[package]]
@@ -1014,6 +1033,7 @@ dependencies = [
  "drive-archive",
  "drive-client",
  "drive-daemon",
+ "drive-files",
  "drive-protocol",
  "drive-recover",
  "drive-remote",
@@ -1320,6 +1340,21 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "afa489199eaffb1211795df1c6236ce1ad0d41a6fa45250add73e3b02420f06e"
 dependencies = [
  "percent-encoding",
+]
+
+[[package]]
+name = "fuser"
+version = "0.23.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "312abb68756e6f68014cc95c1399eb559fc3d737b86aa42932b816d08a47c7a8"
+dependencies = [
+ "bitflags",
+ "libc",
+ "log",
+ "nix",
+ "parking_lot 0.12.5",
+ "smallvec",
+ "zerocopy",
 ]
 
 [[package]]
@@ -2270,6 +2305,7 @@ dependencies = [
  "cfg-if",
  "cfg_aliases",
  "libc",
+ "memoffset",
 ]
 
 [[package]]

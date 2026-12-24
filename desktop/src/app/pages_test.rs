@@ -1,5 +1,6 @@
 //! The pages and dialogs, by the names of their controls.
 
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use gpui::{Modifiers, TestAppContext, VisualTestContext, size};
@@ -1804,4 +1805,43 @@ fn a_computer_without_its_vault_says_who_removed_it(cx: &mut TestAppContext) {
         until("the setup", &drive, cx, |d| d.phase == Phase::NoVault);
         assert!(spot("removed", cx).label.starts_with("An owner device removed this computer"));
     }
+}
+
+#[gpui::test]
+fn the_vault_as_a_folder_begins_and_ends_in_the_settings(cx: &mut TestAppContext) {
+    let state = Arc::new(Mutex::new(Value::Null));
+    let now = state.clone();
+    let fake = Fake::start(move |r| {
+        let mut m = now.lock().unwrap();
+        match text(r, "op") {
+            "mount" if text(r, "dir") == "/full" => return Err("the folder /full is not empty".into()),
+            "mount" => *m = json!({"dir": r["dir"], "mounted": true, "staged": 0, "problem": null}),
+            "unmount" => *m = Value::Null,
+            _ => {
+                let mut v = vault(r)?;
+                if text(r, "op") == "status" {
+                    v["mount"] = m.clone();
+                }
+                return Ok(v);
+            }
+        }
+        Ok(json!({}))
+    });
+    let (drive, cx) = fake.open(cx);
+    opened(&drive, cx);
+    press("nav-settings", cx);
+    assert!(spots("unmount", cx).is_empty() && spots("show-mount", cx).is_empty());
+    press("mount", cx);
+    assert!(cx.did_prompt_for_paths());
+    // A refusal is said, and nothing seems mounted.
+    drive.update(cx, |d, cx| d.mount_at(std::path::Path::new("/full"), cx));
+    until("the refusal", &drive, cx, |d| d.toast.contains("not empty"));
+    assert!(spots("unmount", cx).is_empty());
+    drive.update(cx, |d, cx| d.mount_at(std::path::Path::new("/home/me/Vault"), cx));
+    until("the mount", &drive, cx, |d| d.status["mount"]["mounted"] == true);
+    assert!(spots("mount", cx).is_empty() && !spots("show-mount", cx).is_empty());
+    press("unmount", cx);
+    until("the end", &drive, cx, |d| d.status["mount"].is_null());
+    assert_eq!(asks(&fake, "unmount").len(), 1);
+    assert!(!spots("mount", cx).is_empty());
 }

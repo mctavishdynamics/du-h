@@ -23,6 +23,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::batch::Collision;
+use crate::files::Source;
 use crate::held::{unauthorized, Era};
 use crate::journal::{Fingerprint, Forget, Job, Journal, Meta, NewDownload, TERMINAL};
 use crate::keystore::{Opener, Unlocked};
@@ -242,6 +243,8 @@ pub struct Daemon {
     pub(crate) imported: Mutex<drive_remote::imported::Labels>,
     /// The restore of an old vault into a folder.
     pub(crate) restore: Mutex<crate::restored::Restore>,
+    /// The vault as local files.
+    pub(crate) files: crate::files::Files,
     /// The vault is being set aside: no request changes anything now.
     pub(crate) leaving: AtomicBool,
 }
@@ -281,6 +284,7 @@ impl Daemon {
             .unwrap_or(drive_archive::crypto::MAX_SEGMENT_PLAINTEXT);
         crate::media::clean_scratch(&paths.state);
         let _ = fs::remove_dir_all(paths.opened());
+        crate::files::clean(&paths);
         let limits = match fs::read(paths.limits()) {
             Ok(b) => serde_json::from_slice(&b).map_err(|e| format!("limits: {e}"))?,
             Err(_) => Limits::default(),
@@ -323,6 +327,7 @@ impl Daemon {
             pairing: Mutex::new(None),
             use_keyring: AtomicBool::new(false),
             keyring: Mutex::default(),
+            files: Default::default(),
             leaving: AtomicBool::new(false),
             beside: Mutex::default(),
             batches: Mutex::new(batches),
@@ -593,7 +598,10 @@ impl Daemon {
     /// Lock evicts the keys and the decrypted catalog; work that needs
     /// them waits in the locked state. It never waits for the network.
     pub fn lock(&self) -> Result<Value, String> {
+        let staged = self.close_files();
         self.evict();
+        // One that opened meanwhile found no keys and holds nothing.
+        self.close_files();
         self.stop_playing();
         let waiting = {
             let mut j = self.journal.lock().expect("journal");
@@ -609,7 +617,7 @@ impl Daemon {
         let _ = fs::remove_dir_all(self.paths.opened());
         write_private(&self.paths.held(), b"")?;
         self.scratch_empties();
-        Ok(json!({ "locked": true, "waiting": waiting }))
+        Ok(json!({ "locked": true, "waiting": waiting, "staged": staged }))
     }
 
     /// An owner device removed this one, as the verified history says: its
@@ -870,6 +878,7 @@ impl Daemon {
                 alike,
                 mapped: None,
                 moved_from: None,
+                origin: None,
             },
         );
         let jobs = self.journal().add_uploads(&[(sealed, meta.len())], None)?;
@@ -1194,6 +1203,9 @@ impl Daemon {
             return Err(format!("job {id} is {}; it needs no restart", job.state));
         }
         let meta = self.meta(&job).map_err(|_| "the device is locked")?;
+        if meta.origin.is_some() {
+            return self.restart_own(&job, &meta);
+        }
         if job.state == "blocked" {
             self.cancel(id)?;
         }
@@ -1951,7 +1963,7 @@ impl Daemon {
             "dest": meta.as_ref().map(|m| &m.dest),
             // Where a download is, once it is complete.
             "file": file,
-            "source": meta.as_ref().filter(|_| job.direction == "upload").map(|m| &m.source),
+            "source": meta.as_ref().filter(|m| job.direction == "upload" && m.origin.is_none()).map(|m| &m.source),
             // The file of the vault that the job is about.
             "vaultPath": meta.as_ref().map(|m| match job.direction.as_str() {
                 "download" => vault_path(&m.source),
@@ -2191,6 +2203,8 @@ impl Daemon {
             "import": self.import_state(),
             // And of a restore into a folder.
             "restore": self.restore_state(),
+            // The vault as a folder, and what was written there and waits.
+            "mount": self.mount_state(),
             "limits": self.line.limits(),
             "mostWorkers": MAX_WORKERS,
             // Not while a call asks the service about it.
@@ -2235,6 +2249,7 @@ impl Daemon {
             self.announce();
             self.batches_due();
             self.import_due();
+            self.files_due();
             self.restore_due();
             self.previews_due();
             if !busy {
@@ -2738,7 +2753,7 @@ impl Daemon {
             .filter(|s| !s.confirmed)
             .collect();
         let queue = Mutex::new(pending.into_iter());
-        let file = fs::File::open(&meta.source).map_err(|e| Self::changed(&e.to_string()))?;
+        let file = Source::open(meta).map_err(|e| Self::changed(&e.to_string()))?;
         let errors: Mutex<Vec<Stop>> = Mutex::new(Vec::new());
         std::thread::scope(|scope| {
             for _ in 0..MAX_WORKERS {
@@ -2791,7 +2806,7 @@ impl Daemon {
         &self,
         job: &Job,
         meta: &Meta,
-        file: &fs::File,
+        file: &Source,
         key: &Identity,
         remote: &RemoteStore,
         session: Id,
@@ -2877,7 +2892,7 @@ impl Daemon {
             let s = self.opened()?;
             (s.window_bytes, s.segment_bytes as u64)
         };
-        let file = fs::File::open(&meta.source).map_err(|e| Self::changed(&e.to_string()))?;
+        let file = Source::open(meta).map_err(|e| Self::changed(&e.to_string()))?;
         let mut hasher = SourceHasher::new(window.0);
         let mut refs = Vec::new();
         let mut secrets = Vec::new();
@@ -3168,6 +3183,7 @@ impl Daemon {
         to.sync_all().map_err(full)?;
         let taken = Meta {
             moved_from: None,
+            origin: None,
             ..meta.clone()
         };
         self.keep_meta(job, &taken)?;
@@ -3542,6 +3558,7 @@ fn erase_files(paths: &Paths) -> Result<(), String> {
         }
     }
     let _ = fs::remove_dir_all(paths.opened());
+    let _ = fs::remove_dir_all(paths.files());
     first.and(keyring)
 }
 
@@ -3834,6 +3851,7 @@ fn new_download(s: &Session, key: &Identity, f: &PlannedFile) -> Result<NewDownl
         alike: Vec::new(),
         mapped: f.mapped.clone(),
         moved_from: None,
+        origin: None,
     };
     Ok(NewDownload {
         meta: Journal::seal(key, &meta),

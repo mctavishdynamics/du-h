@@ -1,3 +1,4 @@
+from ../desktop/VaultMount import VaultMount
 from ../recovery/RecoveredImport import RecoveredImport
 from ../recovery/RecoveredRestore import RecoveredRestore
 
@@ -38,6 +39,8 @@ export anchor DaemonIpc:
             while this computer has no vault, and its state.
         - Look, start, pause, resume and cancel a @{RecoveredRestore}, also
             while this computer has no vault or is locked, and its state.
+        - Begin and end the @{VaultMount}. The status names its folder, whether
+            it is there, why not, and how many staging files wait.
         - Read the state of the jobs and of the vault. A window asks for it at
             short intervals. A subscription to job and state events is
             specified and not built.

@@ -1,4 +1,5 @@
 from ../desktop/KeptVaults import KeptVaults
+from ../desktop/VaultMount import VaultMount
 from ../deployment/DeploymentProfiles import DeploymentProfiles
 from ../keys/LockAndUnlock import LockAndUnlock
 from ../keys/RecoveryKeyRotation import RecoveryKeyRotation
@@ -37,6 +38,11 @@ export anchor SettingsView extends Surface:
         transfers:
             Bandwidth limit, worker count within bounds. The present limits are
             one line, and a button opens their fields.
+        localFiles:
+            Only on the desktop: the folder of the @{VaultMount}, with a button
+            that chooses an empty folder, or that opens and ends the present one,
+            the reason when it is not there, and how many files that were saved
+            in it are not in the vault yet.
         caches: One button that clears the cached previews, with their size.
         independentAccess: The read path and checks of @{DeploymentProfiles}.
         decision:

@@ -311,6 +311,8 @@ fn handle(daemon: &Arc<Daemon>, req: &Value, token: &str) -> Value {
                 req["newVersion"] == true,
                 req["keepBoth"] == true,
             ),
+            "mount" => daemon.mount(Path::new(text(req, "dir")?)),
+            "unmount" => daemon.unmount(),
             "stop-playing" => {
                 daemon.stop_playing();
                 Ok(serde_json::json!({ "stopped": true }))
