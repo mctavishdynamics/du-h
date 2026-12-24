@@ -87,6 +87,9 @@ impl Daemon {
         let (Some(session), Some(version)) = (job.session_id, job.version_id) else {
             return Ok(());
         };
+        if meta.is_sealed() {
+            return Ok(());
+        }
         let name = meta.name.as_bytes();
         let Some(r) = recipe_for(name, "") else {
             return Ok(());

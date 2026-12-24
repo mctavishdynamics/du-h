@@ -938,6 +938,23 @@ impl Archive {
         offset: u64,
         len: u64,
     ) -> Result<Vec<u8>> {
+        self.read_range_with(m, secret, key, offset, len, &|seg| {
+            let bytes = self.fetch_segment(seg).into_bytes(&seg.object_id)?;
+            Ok(Arc::new(bytes))
+        })
+    }
+
+    /// As [`Self::read_range`], with the segment objects from `fetch`, which
+    /// may keep some. They are checked here again on each use.
+    pub fn read_range_with(
+        &self,
+        m: &OpenedManifest,
+        secret: &ManifestSecret,
+        key: &Identity,
+        offset: u64,
+        len: u64,
+        fetch: &dyn Fn(&SegmentRef) -> Result<Arc<Vec<u8>>>,
+    ) -> Result<Vec<u8>> {
         let end = offset
             .checked_add(len)
             .ok_or_else(|| ArchiveError::invalid("range overflows"))?;
@@ -960,8 +977,7 @@ impl Archive {
         for (seg, s) in m.manifest.segments.iter().zip(&secret.segments) {
             let seg_end = seg_start + s.plaintext_length;
             if seg_end > win_start && seg_start < win_end {
-                let fetch = self.fetch_segment(seg);
-                let bytes = fetch.into_bytes(&seg.object_id)?;
+                let bytes = fetch(seg)?;
                 let ct = model::segment_ciphertext(&bytes, seg)?;
                 let from = win_start.max(seg_start) - seg_start;
                 let to = win_end.min(seg_end) - seg_start;

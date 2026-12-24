@@ -23,6 +23,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::batch::Collision;
+use crate::files::Source;
 use crate::held::{unauthorized, Era};
 use crate::journal::{Fingerprint, Forget, Job, Journal, Meta, NewDownload, TERMINAL};
 use crate::keystore::{Opener, Unlocked};
@@ -248,6 +249,8 @@ pub struct Daemon {
     pub(crate) imported: Mutex<drive_remote::imported::Labels>,
     /// The restore of an old vault into a folder.
     pub(crate) restore: Mutex<crate::restored::Restore>,
+    /// The vault as local files.
+    pub(crate) files: crate::files::Files,
     /// What tells of the screen lock; see `screen`.
     pub(crate) screen: crate::screen::Screen,
     /// The recovery drill that runs.
@@ -291,6 +294,7 @@ impl Daemon {
             .unwrap_or(drive_archive::crypto::MAX_SEGMENT_PLAINTEXT);
         crate::media::clean_scratch(&paths.state);
         let _ = fs::remove_dir_all(paths.opened());
+        crate::files::clean(&paths);
         crate::drill::clean(&paths.drill())?;
         let limits = match fs::read(paths.limits()) {
             Ok(b) => serde_json::from_slice(&b).map_err(|e| format!("limits: {e}"))?,
@@ -337,6 +341,7 @@ impl Daemon {
             pairing: Mutex::new(None),
             use_keyring: AtomicBool::new(false),
             keyring: Mutex::default(),
+            files: Default::default(),
             leaving: AtomicBool::new(false),
             beside: Mutex::default(),
             batches: Mutex::new(batches),
@@ -635,7 +640,10 @@ impl Daemon {
 
     /// The same, with a word for who asked; see `screen`.
     pub(crate) fn lock_as(&self, by: &[u8]) -> Result<Value, String> {
+        let staged = self.close_files();
         self.evict();
+        // One that opened meanwhile found no keys and holds nothing.
+        self.close_files();
         self.stop_playing();
         let waiting = {
             let mut j = self.journal.lock().expect("journal");
@@ -651,7 +659,7 @@ impl Daemon {
         let _ = fs::remove_dir_all(self.paths.opened());
         write_private(&self.paths.held(), by)?;
         self.scratch_empties();
-        Ok(json!({ "locked": true, "waiting": waiting }))
+        Ok(json!({ "locked": true, "waiting": waiting, "staged": staged }))
     }
 
     /// An owner device removed this one, as the verified history says: its
@@ -921,6 +929,7 @@ impl Daemon {
                 alike,
                 mapped: None,
                 moved_from: None,
+                origin: None,
             },
         );
         let jobs = self.journal().add_uploads(&[(sealed, meta.len())], None)?;
@@ -1245,6 +1254,9 @@ impl Daemon {
             return Err(format!("job {id} is {}; it needs no restart", job.state));
         }
         let meta = self.meta(&job).map_err(|_| "the device is locked")?;
+        if meta.origin.is_some() {
+            return self.restart_own(&job, &meta);
+        }
         if job.state == "blocked" {
             self.cancel(id)?;
         }
@@ -2005,7 +2017,7 @@ impl Daemon {
             "dest": meta.as_ref().map(|m| &m.dest),
             // Where a download is, once it is complete.
             "file": file,
-            "source": meta.as_ref().filter(|_| job.direction == "upload").map(|m| &m.source),
+            "source": meta.as_ref().filter(|m| job.direction == "upload" && m.origin.is_none()).map(|m| &m.source),
             // The file of the vault that the job is about.
             "vaultPath": meta.as_ref().map(|m| match job.direction.as_str() {
                 "download" => vault_path(&m.source),
@@ -2255,6 +2267,9 @@ impl Daemon {
             "import": self.import_state(),
             // And of a restore into a folder.
             "restore": self.restore_state(),
+            // The vault as a folder, and what was written there and waits.
+            "mount": self.mount_state(),
+            "syncs": self.sync_states(false).unwrap_or_default(),
             // The recovery drill that runs, and the last one.
             "drill": self.drill_status(),
             "limits": self.line.limits(),
@@ -2301,6 +2316,7 @@ impl Daemon {
             self.announce();
             self.batches_due();
             self.import_due();
+            self.files_due();
             self.restore_due();
             self.previews_due();
             self.worker_due();
@@ -2808,7 +2824,7 @@ impl Daemon {
             .filter(|s| !s.confirmed)
             .collect();
         let queue = Mutex::new(pending.into_iter());
-        let file = fs::File::open(&meta.source).map_err(|e| Self::changed(&e.to_string()))?;
+        let file = Source::open(meta).map_err(|e| Self::changed(&e.to_string()))?;
         let errors: Mutex<Vec<Stop>> = Mutex::new(Vec::new());
         let early = self.preview_early(job, meta);
         std::thread::scope(|scope| {
@@ -2863,7 +2879,7 @@ impl Daemon {
         &self,
         job: &Job,
         meta: &Meta,
-        file: &fs::File,
+        file: &Source,
         key: &Identity,
         remote: &RemoteStore,
         session: Id,
@@ -2932,7 +2948,7 @@ impl Daemon {
             }
             return self.finish_upload(job, rev, meta, &job.manifest_digest.expect("checked"));
         }
-        destination(&s, meta)?;
+        placed(&s, meta)?;
         drop(s);
         let segments = self
             .journal
@@ -2949,7 +2965,7 @@ impl Daemon {
             let s = self.opened()?;
             (s.window_bytes, s.segment_bytes as u64)
         };
-        let file = fs::File::open(&meta.source).map_err(|e| Self::changed(&e.to_string()))?;
+        let file = Source::open(meta).map_err(|e| Self::changed(&e.to_string()))?;
         let mut hasher = SourceHasher::new(window.0);
         let mut refs = Vec::new();
         let mut secrets = Vec::new();
@@ -3064,7 +3080,7 @@ impl Daemon {
     ) -> Result<u64, Stop> {
         let mut attempt = 0;
         loop {
-            let (parent, existing) = destination(s, meta)?;
+            let (parent, existing) = placed(s, meta)?;
             let beside = existing.zip(meta.started).and_then(|(id, started)| {
                 let have = drive_client::view::siblings(s, parent);
                 s.conflict_name(id, started, &have.into_iter().map(|x| x.0).collect())
@@ -3240,6 +3256,7 @@ impl Daemon {
         to.sync_all().map_err(full)?;
         let taken = Meta {
             moved_from: None,
+            origin: None,
             ..meta.clone()
         };
         self.keep_meta(job, &taken)?;
@@ -3614,6 +3631,7 @@ fn erase_files(paths: &Paths) -> Result<(), String> {
         }
     }
     let _ = fs::remove_dir_all(paths.opened());
+    let _ = fs::remove_dir_all(paths.files());
     let _ = fs::remove_dir_all(paths.state.join("index"));
     first.and(keyring)
 }
@@ -3631,6 +3649,14 @@ fn go_on_erasing(paths: &Paths, journal: &mut Journal) -> Result<(), String> {
         erase_files(paths)?;
     }
     Ok(())
+}
+
+/// Where an upload goes. One of a synchronized folder is about an exact state.
+fn placed(s: &Session, meta: &Meta) -> Result<(Id, Option<Id>), Stop> {
+    match meta.origin.as_ref().and_then(|o| o.exact.as_ref()) {
+        Some(exact) => exact.place(s, meta).map_err(Stop::Failed),
+        None => destination(s, meta),
+    }
 }
 
 /// The folder that receives an upload and the file with its name there. The
@@ -3907,6 +3933,7 @@ fn new_download(s: &Session, key: &Identity, f: &PlannedFile) -> Result<NewDownl
         alike: Vec::new(),
         mapped: f.mapped.clone(),
         moved_from: None,
+        origin: None,
     };
     Ok(NewDownload {
         meta: Journal::seal(key, &meta),

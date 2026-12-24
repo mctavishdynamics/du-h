@@ -54,6 +54,7 @@ pub enum Modal {
     /// the rest.
     WorkerLimits { device: String, label: String, kinds: [bool; 3] },
     AddAccess,
+    AddSync,
     /// A new unlock passphrase.
     Passphrase,
     /// A lock would stop work that goes on.

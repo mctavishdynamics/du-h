@@ -1,0 +1,25 @@
+[package]
+name = "drive-files"
+description = "The vault as local files: the mount of a vault as a folder, over any store of jobs that the daemon gives it."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+drive-archive = { path = "../drive-archive" }
+drive-client = { path = "../drive-client" }
+blake3.workspace = true
+chacha20poly1305.workspace = true
+fuser = { version = "0.23", default-features = false }
+libc = "0.2"
+notify = "8"
+rusqlite = { version = "0.41", features = ["bundled"] }
+rustix = { version = "1", features = ["fs", "net", "process"] }
+serde.workspace = true
+serde_json.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+tempfile = "3"

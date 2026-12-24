@@ -89,6 +89,56 @@ drive compare /mnt/old "/Old drive" --full
 run it again. `compare` reads both sides and names each difference. Keep the old place until
 `compare` finds none and your storage has a second copy.
 
+## The vault as a folder
+
+On Linux any program can open and save the files of the vault:
+
+```sh
+drive mount ~/Vault
+drive unmount
+```
+
+In the desktop app this is in **Settings**, **Files on this computer**. The folder must be empty or
+new. It shows the vault while this computer is unlocked, disappears with a lock, and comes back after
+the next unlock. Only your own user can look into it. It needs the program `fusermount3`, which most
+distributions have in a package named `fuse3`.
+
+- A file that you save there is uploaded about two seconds after the program closed it. **Transfers**
+  and `drive jobs` show it. Until it is complete the only copy is on this computer, encrypted.
+- `drive status` and the answer of `drive lock` say how many files still wait here. A lock or a crash
+  does not lose them: they go on after the next unlock.
+- A waiting file that you cancel is given up, together with what you saved in it.
+- Without the server you see folders and names, but opening a file can fail, and nothing new can be
+  made.
+- A deleted file goes to the trash of the vault.
+- If another device changed the same file meanwhile, both stay, one with a conflict name.
+- Links, owners and modes are not stored. Do not keep a running database in the folder: its file is
+  uploaded only when the program closes it.
+
+## Keep a folder the same on two computers
+
+```sh
+drive sync add ~/Documents /Documents --ignore "*.log"
+drive sync list
+```
+
+Do the same on the other computer. In the desktop app this is in **Settings**, **Synchronized
+folders**. Both sides may hold files already: they are merged, and nothing is deleted by it. From then
+on a change on one side goes to the other while this computer is unlocked.
+
+- If both sides changed a file, both stay. The local one gets a conflict name.
+- A file that you delete here goes to the trash of the vault. One that is deleted in the vault goes to
+  the trash of your desktop, or to `.drive-removed` in the folder.
+- If more than 100 files are deleted within an hour, or 10 and more that are over a quarter of all, it
+  asks first. `drive sync approve FOLDER` deletes them, `drive sync keep FOLDER` brings them back.
+- The folder holds a file `.drive-sync`. Without it, such as when a disk is not mounted, everything
+  stops and nothing is deleted. If the folder is a new one on purpose, say `drive sync rejoin FOLDER`.
+- `drive sync list` names what it leaves alone: links, special files, and names that the other side
+  cannot hold.
+- The files of the folder are not encrypted on this computer, also while it is locked.
+- `drive sync remove FOLDER` ends it and leaves both sides as they are.
+
+Synchronization is no backup: a change goes everywhere. Old versions stay in the vault.
 ## Watch the transfers in a terminal
 
 `drive watch` shows each change of the drive on this computer as it happens, until you press Ctrl+C.

@@ -145,6 +145,9 @@ pub struct Meta {
     /// file with what came before, until its good ranges are copied.
     #[serde(default)]
     pub moved_from: Option<String>,
+    /// For a job that the local files made and not a person; see `files`.
+    #[serde(default)]
+    pub origin: Option<crate::files::Origin>,
 }
 
 /// Stand for the names of a job in a reason: the paths and names themselves
