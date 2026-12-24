@@ -162,8 +162,16 @@ export function Transfers(p: { onMenu: () => void }) {
   /** The identifiers by group. A message about progress changes a job and no
    *  group, so it draws one row and not the list. */
   const NEED = ["blocked", "failed"];
-  const groups = createMemo(() => {
+  /** While the pointer is over the lists, each row stays where it is. */
+  const [pointing, setPointing] = createSignal(false);
+  const groups = createMemo((last: Record<string, string[]> | undefined) => {
     const g: Record<string, string[]> = { "Needs you": [], "In progress": [], Finished: [] };
+    if (last && pointing()) {
+      const had = new Set<string>();
+      for (const k of Object.keys(g)) for (const id of last[k]) if (jobs[id]) g[k].push(id), had.add(id);
+      for (const id of Object.keys(jobs)) if (!had.has(id)) g["In progress"].push(id);
+      return g;
+    }
     for (const j of Object.values(jobs)) g[NEED.includes(j.state) ? "Needs you" : ENDED.includes(j.state) ? "Finished" : "In progress"].push(j.id);
     for (const l of Object.values(g)) l.reverse();
     return g;
@@ -194,6 +202,7 @@ export function Transfers(p: { onMenu: () => void }) {
         <InterruptedList />
       </Show>
       <Show when={listed()} fallback={<Show when={!interrupted().length}><State><h2>No transfers</h2><p>Drop files anywhere in a folder to upload them. What moves shows here, with the reason when it stops.</p></State></Show>}>
+        <div class="as-is" onPointerEnter={(e) => e.pointerType !== "touch" && setPointing(true)} onPointerLeave={() => setPointing(false)}>
         <For each={Object.keys(groups()).filter((g) => groups()[g].length)}>
           {(name) => {
             const show = () => (more()[name] ?? 1) * LISTED;
@@ -210,6 +219,7 @@ export function Transfers(p: { onMenu: () => void }) {
             );
           }}
         </For>
+        </div>
         <Show when={active().length}>
           <p class="small dim">Transfers run while this tab is open. For very large uploads the desktop app is more dependable: it goes on in the background.</p>
         </Show>

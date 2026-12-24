@@ -161,7 +161,7 @@ svg.i { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor;
 .body { display: flex; flex: 1; min-height: 0; position: relative; }
 .content { flex: 1; min-width: 0; overflow: auto; outline: none; position: relative; }
 /* The events of a drop bubble to it, and it takes no place of its own. */
-.files { display: contents; }
+.files, .as-is { display: contents; }
 /* It stays in view while the list scrolls, and lets the rows show through. */
 .drop-hint {
   position: absolute; inset: 2px; z-index: 4; pointer-events: none; display: grid; align-items: end; justify-items: center; padding: 16px;

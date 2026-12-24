@@ -246,8 +246,11 @@ export function Files(p: { onMenu: () => void; recent?: boolean }) {
     const left = new Map(now.map((e) => [e.id, e]));
     const rows = before.rows.flatMap((e) => left.get(e.id) ?? []);
     const files: Entry[] = [];
+    // The folder can be read with a file before its upload says that it
+    // ended. It has its row among those on their way until then.
+    const names = new Set(coming().map((j) => j.name));
     now.forEach((e, i) => {
-      if (had.has(e.id)) return;
+      if (had.has(e.id) || (e.kind === "file" && names.has(e.name))) return;
       // A new folder is the work of a person, who looks for it in its place.
       const after = e.kind === "folder" ? now.slice(i + 1).find((x) => had.has(x.id)) : undefined;
       if (after) rows.splice(rows.indexOf(after), 0, e);

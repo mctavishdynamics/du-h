@@ -3,7 +3,7 @@
 //
 //   node test/still.mjs <page url> <work folder>
 
-import { choose, drop, make, newVault, press, relay, row, see, shot, step, steps, until, url } from "./lib.mjs";
+import { choose, drop, go, make, newVault, press, relay, row, see, shot, step, steps, until, url } from "./lib.mjs";
 
 const rules = relay(Number(new URL(url).port), process.env.SERVICE);
 const MARK = "WEB-PLAINTEXT";
@@ -57,4 +57,27 @@ await steps("still", {}, async (p) => {
   const all = await names(p);
   if (all.join() !== [...all].sort().join()) throw new Error(`the order after it: ${all}`);
   step("the list was in order once the pointer had left");
+
+  // The same among the transfers, where a finished one belongs further down.
+  held = true;
+  const last = Array.from({ length: 4 }, (_, i) => `t-${10 + i}.txt`);
+  for (const n of last) make(n, `${MARK} ${n}`);
+  await choose(p, last);
+  await p.waitForSelector(".arriving");
+  await go(p, "Transfers");
+  const line = (n) => p.evaluate((n) => {
+    const e = [...document.querySelectorAll("section li")].find((l) => l.innerText.includes(n));
+    const r = e?.getBoundingClientRect();
+    return r && { group: e.closest("section").querySelector("h2").innerText, x: r.x + 60, y: r.y + r.height / 2 };
+  }, n);
+  await until("the transfers", async () => (await line("t-10.txt"))?.group === "In progress");
+  const at = await line("t-10.txt");
+  await p.mouse.move(at.x, at.y);
+  held = false;
+  await until("their end", () => p.evaluate(() => !document.querySelector(".tray") && ![...document.querySelectorAll("section li")].some((l) => /Uploading|Waiting|Saving/.test(l.innerText))));
+  const then = await line("t-10.txt");
+  if (then.y !== at.y || then.group !== at.group) throw new Error(`the transfer moved: ${JSON.stringify([at, then])}`);
+  await p.mouse.move(5, 5);
+  await until("its group", async () => (await line("t-10.txt")).group === "Finished");
+  step("a transfer that ended stayed under the pointer, and went to the finished ones after it");
 });
