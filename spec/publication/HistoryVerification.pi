@@ -24,6 +24,13 @@ export anchor HistoryVerification:
             service no longer shows that last revision with the same digest, the
             client reads everything again before it judges the history. It never
             verifies the same signed bytes twice in a session.
+        - The desktop keeps what it verified for the next unlock: the records,
+            the catalog that they give and the head at their end, sealed with a
+            key that only this device has. The next unlock goes on from there,
+            under the same rules as within a session, so it also asks only for
+            what is new. What it kept never replaces the check against the last
+            verified head: one that was changed, or that ends before that head,
+            is discarded, and the client reads everything.
         - A smaller head, or one that does not extend the last verified head, is
             an error and never a state to fall back to. The client stops writing
             to the vault and shows a security warning with both revision numbers

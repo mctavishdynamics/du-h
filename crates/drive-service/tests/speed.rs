@@ -196,3 +196,94 @@ fn times_of_a_vault_with_many_files() {
     });
     took("rename", &mut || s.rename("/New", "Newer").unwrap());
 }
+
+/// Prints what 200 uploads and an unlock cost a real daemon whose vault has
+/// DRIVE_FILES revisions, 5000 if that is not set. DRIVE_BINS names the
+/// `drive` programs to compare, separated by commas; each goes on with the
+/// vault that the one before left.
+/// `cargo test --release -p drive-service --test speed -- --ignored --nocapture daemon`
+#[test]
+#[ignore = "a measurement"]
+fn times_of_a_daemon_with_many_revisions() {
+    let files: usize = std::env::var("DRIVE_FILES").map_or(5000, |n| n.parse().unwrap());
+    let Some(w) = World::new() else { return };
+    let mut desk = Desk::new(&w);
+    let bins: Vec<std::path::PathBuf> = match std::env::var("DRIVE_BINS") {
+        Ok(list) => list.split(',').map(Into::into).collect(),
+        Err(_) => vec![desk.d.bin.clone()],
+    };
+    let started = std::time::Instant::now();
+    let mut s = desk.session(&w);
+    for i in 0..files {
+        add_file(&mut s, &format!("seed {i}.txt"), &sample(3000, "x"));
+    }
+    println!("{files} revisions made in {:.0?}", started.elapsed());
+    drop(s);
+    for (n, bin) in bins.iter().enumerate() {
+        println!("-- {}", bin.display());
+        desk.d.bin = bin.clone();
+        desk.d.restart("");
+        for turn in ["first", "second", "third"] {
+            let (cpu, t) = (spent(&desk), std::time::Instant::now());
+            desk.unlock();
+            println!(
+                "{turn} unlock: {:.2?}, {:.2} s of processor",
+                t.elapsed(),
+                spent(&desk) - cpu
+            );
+            desk.d.restart("");
+        }
+        desk.unlock();
+        let folder = desk.folder(&format!("upload {n}"));
+        for i in 0..200 {
+            std::fs::write(format!("{folder}/{i}.txt"), sample(3000, "y")).unwrap();
+        }
+        let (cpu, t) = (spent(&desk), std::time::Instant::now());
+        let r = desk
+            .call(
+                serde_json::json!({"op": "upload-tree", "sources": [folder], "dest": "/",
+                                     "collision": "version"}),
+            )
+            .unwrap();
+        let jobs: Vec<i64> = r["jobs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|j| j.as_i64().unwrap())
+            .collect();
+        assert_eq!(jobs.len(), 200);
+        for j in jobs {
+            while desk.job(j)["state"] != "complete" {
+                assert!(t.elapsed().as_secs() < 600);
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+        let took = t.elapsed().as_secs_f64();
+        println!(
+            "200 uploads: {took:.1} s, {:.1}/s, {:.3} s of processor for each",
+            200. / took,
+            (spent(&desk) - cpu) / 200.
+        );
+        let status =
+            std::fs::read_to_string(format!("/proc/{}/status", desk.d.child.id())).unwrap();
+        for l in status
+            .lines()
+            .filter(|l| l.starts_with("VmHWM") || l.starts_with("VmRSS"))
+        {
+            println!("{l}");
+        }
+    }
+}
+
+/// The processor time of the daemon so far, in seconds.
+fn spent(desk: &Desk) -> f64 {
+    let stat = std::fs::read_to_string(format!("/proc/{}/stat", desk.d.child.id())).unwrap();
+    let after = stat.rsplit(')').next().unwrap();
+    let f: Vec<f64> = after
+        .split_whitespace()
+        .skip(11)
+        .take(2)
+        .map(|n| n.parse().unwrap())
+        .collect();
+    (f[0] + f[1]) / 100.
+}

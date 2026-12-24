@@ -295,7 +295,7 @@ impl Views {
                     .values()
                     .filter(|n| n.kind == NodeKind::File && !n.purged && !n.is_system())
                     .filter(|n| !s.catalog.in_trash(n.id))
-                    .filter_map(|n| Some((n, n.current_version()?.revision)))
+                    .filter_map(|n| Some((&**n, n.current_version()?.revision)))
                     .collect();
                 list.sort_by_key(|(n, revision)| (std::cmp::Reverse(*revision), n.id));
                 list.truncate(RECENT);
@@ -654,7 +654,7 @@ fn plan_folders(s: &Session, top: Id, paths: &[Vec<String>]) -> (Vec<Operation>,
 /// that every system can unpack: no separator inside a name, no name that
 /// leads out, and no two that are alike.
 fn add_level(s: &Session, ids: Vec<Id>, above: &str, stack: &mut Vec<(Id, String)>) {
-    let mut nodes: Vec<&Node> = ids.iter().filter_map(|i| s.catalog.nodes.get(i)).collect();
+    let mut nodes: Vec<&Node> = ids.iter().filter_map(|i| s.catalog.node(*i)).collect();
     nodes.sort_by_key(|n| (n.name.clone(), n.id));
     let mut taken = HashSet::new();
     let mut level = Vec::new();
@@ -790,8 +790,7 @@ pub fn node<'a>(s: &'a Session, req: &Value) -> Result<&'a Node> {
         _ => s.state.root(),
     };
     s.catalog
-        .nodes
-        .get(&id)
+        .node(id)
         .filter(|n| !n.purged && !n.is_system())
         .ok_or_else(|| ArchiveError::missing("the item is no longer in the vault"))
 }
@@ -814,8 +813,7 @@ fn named<'a>(s: &'a Session, req: &Value) -> Result<&'a Node> {
 /// An item that a change names, looked up again after each reload.
 fn present(s: &Session, id: Id) -> Result<&Node> {
     s.catalog
-        .nodes
-        .get(&id)
+        .node(id)
         .filter(|n| !n.purged)
         .ok_or_else(|| ArchiveError::missing("the item is no longer in the vault"))
 }

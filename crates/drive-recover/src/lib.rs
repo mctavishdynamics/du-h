@@ -406,6 +406,7 @@ pub fn list(o: &Opened, include_system: bool) {
         .nodes
         .values()
         .filter(|n| n.trashed.is_some() && !n.purged && !o.catalog.in_trash(n.parent))
+        .map(|n| &**n)
         .collect();
     if !trashed.is_empty() {
         println!("trash");
@@ -505,7 +506,7 @@ pub fn selected_versions<'a>(
         }
         for v in &n.versions {
             if !v.purged {
-                out.push((n, v));
+                out.push((&**n, v));
             }
         }
     }

@@ -2,7 +2,8 @@
 //! from decrypted revision bodies. Readers validate the tree defensively,
 //! because an authorized writer can still write invalid data.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::sync::Arc;
 
 use crate::crypto::{self, Identity};
 use crate::encoding::{decode, Encoder};
@@ -111,11 +112,101 @@ impl Node {
     }
 }
 
+/// The nodes in one part of a kept catalog.
+const PART_NODES: usize = 4096;
+
+fn node_part(n: &Node) -> Vec<u8> {
+    let mut e = Encoder::new();
+    e.bytes(1, &n.id.0)
+        .u64(2, (n.kind == NodeKind::File).into())
+        .bytes(3, &n.parent.0)
+        .bytes(4, &n.name)
+        .u64(5, n.flags);
+    if let Some(t) = n.mtime_ns {
+        e.i64(6, t);
+    }
+    e.list(
+        7,
+        n.versions.iter().map(|v| {
+            let mut ve = Encoder::new();
+            ve.bytes(1, &v.version_id.0)
+                .bytes(2, &v.manifest_digest.0)
+                .u64(3, v.revision)
+                .u64(4, v.purged.into());
+            ve.finish()
+        }),
+    );
+    if let Some(i) = n.current {
+        e.u64(8, i as u64);
+    }
+    e.u64(9, n.current_since);
+    if let Some(t) = &n.trashed {
+        let mut te = Encoder::new();
+        te.u64(1, t.revision).bytes(2, &t.original_parent.0);
+        e.nested(10, &te);
+    }
+    e.u64(11, n.purged.into()).u64(12, n.created_revision);
+    if let Some(p) = &n.placement {
+        e.bytes(13, p);
+    }
+    e.finish()
+}
+
+fn part_node(f: &crate::encoding::Fields) -> Result<Node> {
+    let versions = f
+        .list(7)?
+        .into_iter()
+        .map(|item| {
+            let v = f.nested(item, "kept version")?;
+            Ok(VersionEntry {
+                version_id: v.id(1)?,
+                manifest_digest: v.digest(2)?,
+                revision: v.u64(3)?,
+                purged: v.u64(4)? != 0,
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let current = f.opt_u64(8)?.map(|i| i as usize);
+    if current.is_some_and(|i| i >= versions.len()) {
+        return Err(ArchiveError::malformed("a kept node lacks its version"));
+    }
+    let trashed = match f.get(10) {
+        None => None,
+        Some(_) => {
+            let t = f.nested_field(10, "kept trash")?;
+            Some(Trashed {
+                revision: t.u64(1)?,
+                original_parent: t.id(2)?,
+            })
+        }
+    };
+    Ok(Node {
+        id: f.id(1)?,
+        kind: if f.u64(2)? == 1 {
+            NodeKind::File
+        } else {
+            NodeKind::Folder
+        },
+        parent: f.id(3)?,
+        name: f.bytes(4)?.to_vec(),
+        flags: f.u64(5)?,
+        mtime_ns: f.opt_i64(6)?,
+        versions,
+        current,
+        current_since: f.u64(9)?,
+        trashed,
+        purged: f.u64(11)? != 0,
+        created_revision: f.u64(12)?,
+        placement: f.get(13).map(<[u8]>::to_vec),
+    })
+}
+
 /// The catalog at one revision.
 #[derive(Clone, Debug, Default)]
 pub struct Catalog {
     pub root: Option<Id>,
-    pub nodes: BTreeMap<Id, Node>,
+    /// Shared between catalogs, so that a copy of one costs little.
+    pub nodes: BTreeMap<Id, Arc<Node>>,
     pub storage_roots: Vec<StorageRoot>,
     /// Operations that broke a rule and were not applied, with the reason.
     pub anomalies: Vec<String>,
@@ -123,6 +214,22 @@ pub struct Catalog {
     pub revision: u64,
     /// Every version identifier that was ever used. A purge frees none.
     used_versions: HashSet<Id>,
+    /// Every node but the root by its parent and the hash of its collision
+    /// key, so that one name is found without a look at every node.
+    names: BTreeSet<(Id, u64, Id)>,
+}
+
+/// Two keys can share a hash, so what the index gives is compared again.
+fn name_hash(key: &str) -> u64 {
+    use std::hash::Hasher;
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    h.write(key.as_bytes());
+    h.finish()
+}
+
+fn index_entry(n: &Node) -> (Id, u64, Id) {
+    let key = names::collision_key(&n.name_text());
+    (n.parent, name_hash(&key), n.id)
 }
 
 /// Why replay stopped before the requested revision.
@@ -266,6 +373,18 @@ impl Catalog {
         body: &RevisionBody,
         signer_caps: u64,
     ) -> Result<()> {
+        Self::authorized(rev, body, signer_caps)?;
+        self.apply_authorized(rev.revision.number, body);
+        Ok(())
+    }
+
+    /// Whether a revision breaks no rule of authority and binds every
+    /// manifest that it names.
+    pub(crate) fn authorized(
+        rev: &OpenedRevision,
+        body: &RevisionBody,
+        signer_caps: u64,
+    ) -> Result<()> {
         let r = &rev.revision;
         for op in &body.operations {
             let needed = op.kind.needs();
@@ -287,19 +406,23 @@ impl Catalog {
                 }
             }
         }
-        // Nothing from here on makes the whole revision invalid.
+        Ok(())
+    }
+
+    /// Applies the body of an authorized revision. Nothing here makes the
+    /// whole revision invalid.
+    pub(crate) fn apply_authorized(&mut self, number: u64, body: &RevisionBody) {
         for op in &body.operations {
-            if let Err(reason) = self.apply_op(r.number, op) {
+            if let Err(reason) = self.apply_op(number, op) {
                 self.anomalies.push(format!(
-                    "revision {}: {:?} of node {}: {reason}",
-                    r.number, op.kind, op.node_id
+                    "revision {number}: {:?} of node {}: {reason}",
+                    op.kind, op.node_id
                 ));
             }
         }
         self.storage_roots
             .extend(body.storage_roots.iter().cloned());
-        self.revision = r.number;
-        Ok(())
+        self.revision = number;
     }
 
     /// Whether every operation of a new revision `number` would apply. The
@@ -313,10 +436,44 @@ impl Catalog {
         if operations.is_empty() {
             return Ok(());
         }
-        let mut next = self.clone();
+        let mut next = self.excerpt(operations);
         operations
             .iter()
             .try_for_each(|op| next.apply_op(number, op))
+    }
+
+    /// The part of the catalog that these operations can read or change:
+    /// the nodes that they name, with everything above them.
+    fn excerpt(&self, operations: &[Operation]) -> Catalog {
+        // A purge of a node takes everything below it.
+        if operations
+            .iter()
+            .any(|o| o.kind == OpKind::Purge && o.version_id.is_none())
+        {
+            return self.clone();
+        }
+        let mut c = Catalog {
+            root: self.root,
+            revision: self.revision,
+            ..Catalog::default()
+        };
+        let mut open: Vec<Id> = Vec::new();
+        for op in operations {
+            open.push(op.node_id);
+            open.extend(op.parent_id);
+            c.used_versions
+                .extend(op.version_id.filter(|v| self.used_versions.contains(v)));
+        }
+        while let Some(id) = open.pop() {
+            let Some(n) = self.nodes.get(&id) else {
+                continue;
+            };
+            if c.nodes.insert(id, n.clone()).is_none() {
+                open.push(n.parent);
+                open.extend(n.trashed.as_ref().map(|t| t.original_parent));
+            }
+        }
+        c
     }
 
     fn apply_op(&mut self, number: u64, op: &Operation) -> std::result::Result<(), String> {
@@ -350,7 +507,7 @@ impl Catalog {
                 self.insert_new(op, kind, parent, name, number)?;
                 if let Some(version) = version {
                     self.used_versions.insert(version.version_id);
-                    let node = self.nodes.get_mut(&op.node_id).expect("inserted");
+                    let node = self.node_mut(op.node_id).expect("inserted");
                     node.versions.push(version);
                     node.current = Some(0);
                     node.current_since = number;
@@ -367,7 +524,7 @@ impl Catalog {
             }
             OpKind::Rename => {
                 let name = op.name.clone().ok_or("no name")?;
-                self.live_mut(op.node_id)?.name = name;
+                self.place(op.node_id, |n| n.name = name)?;
             }
             OpKind::Move => {
                 let parent = op.parent_id.ok_or("no parent")?;
@@ -375,7 +532,7 @@ impl Catalog {
                 if self.is_ancestor_or_self(op.node_id, parent) {
                     return Err("the move would make a folder its own descendant".into());
                 }
-                self.live_mut(op.node_id)?.parent = parent;
+                self.place(op.node_id, |n| n.parent = parent)?;
             }
             OpKind::Trash => {
                 let node = self.live_mut(op.node_id)?;
@@ -395,9 +552,10 @@ impl Catalog {
                 if self.is_ancestor_or_self(op.node_id, parent) {
                     return Err("the restore would make a folder its own descendant".into());
                 }
-                let node = self.live_mut(op.node_id)?;
-                node.trashed = None;
-                node.parent = parent;
+                self.place(op.node_id, |n| {
+                    n.trashed = None;
+                    n.parent = parent;
+                })?;
             }
             OpKind::RestoreVersion => {
                 let version_id = op.version_id.ok_or("no version")?;
@@ -420,7 +578,7 @@ impl Catalog {
                 }
                 match op.version_id {
                     Some(v) => {
-                        let node = self.nodes.get_mut(&op.node_id).expect("found");
+                        let node = self.node_mut(op.node_id).expect("found");
                         let index = node
                             .versions
                             .iter()
@@ -441,7 +599,7 @@ impl Catalog {
                             .filter(|&id| self.is_ancestor_or_self(op.node_id, id))
                             .collect();
                         for id in gone {
-                            let n = self.nodes.get_mut(&id).expect("listed");
+                            let n = self.node_mut(id).expect("listed");
                             n.purged = true;
                             n.current = None;
                             for v in &mut n.versions {
@@ -454,7 +612,7 @@ impl Catalog {
             OpKind::SetPlacement => {
                 self.require_folder(op.node_id)?;
                 let placement = op.placement.clone().ok_or("no placement policy")?;
-                self.nodes.get_mut(&op.node_id).expect("folder").placement = Some(placement);
+                self.node_mut(op.node_id).expect("folder").placement = Some(placement);
             }
         }
         Ok(())
@@ -490,24 +648,44 @@ impl Catalog {
         if self.nodes.contains_key(&op.node_id) || op.node_id.is_zero() {
             return Err("the node identifier is reused".into());
         }
-        self.nodes.insert(
-            op.node_id,
-            Node {
-                id: op.node_id,
-                kind,
-                parent,
-                name,
-                flags: op.flags,
-                mtime_ns: op.mtime_ns,
-                versions: Vec::new(),
-                current: None,
-                current_since: number,
-                trashed: None,
-                purged: false,
-                created_revision: number,
-                placement: None,
-            },
-        );
+        let node = Node {
+            id: op.node_id,
+            kind,
+            parent,
+            name,
+            flags: op.flags,
+            mtime_ns: op.mtime_ns,
+            versions: Vec::new(),
+            current: None,
+            current_since: number,
+            trashed: None,
+            purged: false,
+            created_revision: number,
+            placement: None,
+        };
+        if op.kind != OpKind::CreateRoot {
+            self.names.insert(index_entry(&node));
+        }
+        self.nodes.insert(op.node_id, Arc::new(node));
+        Ok(())
+    }
+
+    pub fn node(&self, id: Id) -> Option<&Node> {
+        self.nodes.get(&id).map(|n| &**n)
+    }
+
+    fn node_mut(&mut self, id: Id) -> Option<&mut Node> {
+        self.nodes.get_mut(&id).map(Arc::make_mut)
+    }
+
+    /// Changes the name or the parent of a live node.
+    fn place(&mut self, id: Id, f: impl FnOnce(&mut Node)) -> std::result::Result<(), String> {
+        let node = self.live_mut(id)?;
+        let before = index_entry(node);
+        f(node);
+        let after = index_entry(node);
+        self.names.remove(&before);
+        self.names.insert(after);
         Ok(())
     }
 
@@ -520,7 +698,7 @@ impl Catalog {
     }
 
     fn live_mut(&mut self, id: Id) -> std::result::Result<&mut Node, String> {
-        match self.nodes.get_mut(&id) {
+        match self.node_mut(id) {
             Some(n) if !n.purged => Ok(n),
             Some(_) => Err("the node is purged".into()),
             None => Err("unknown node".into()),
@@ -696,7 +874,10 @@ impl Catalog {
                 purged: false,
                 placement: n.get(10).map(<[u8]>::to_vec),
             };
-            if c.nodes.insert(id, node).is_some() {
+            if kind != 1 {
+                c.names.insert(index_entry(&node));
+            }
+            if c.nodes.insert(id, Arc::new(node)).is_some() {
                 return Err(bad("holds a node twice"));
             }
         }
@@ -723,12 +904,92 @@ impl Catalog {
         Ok(c)
     }
 
+    /// Everything that replay left, in parts, for the cache of a device. It
+    /// is no part of the archive format: only the same device reads it, and
+    /// [`Catalog::from_parts`] gives the same catalog again.
+    pub fn parts(&self) -> Vec<Vec<u8>> {
+        let mut head = Encoder::new();
+        head.u64(1, self.revision);
+        if let Some(root) = self.root {
+            head.bytes(2, &root.0);
+        }
+        head.list(3, &self.anomalies);
+        head.list(
+            4,
+            self.storage_roots.iter().map(|r| {
+                let mut e = Encoder::new();
+                e.bytes(1, &r.target_id.0)
+                    .text(2, &r.kind)
+                    .text(3, &r.location_hint);
+                e.finish()
+            }),
+        );
+        let nodes: Vec<&Arc<Node>> = self.nodes.values().collect();
+        let list = nodes.chunks(PART_NODES).map(|part| {
+            let mut e = Encoder::new();
+            e.list(1, part.iter().map(|n| node_part(n)));
+            e.finish()
+        });
+        std::iter::once(head.finish()).chain(list).collect()
+    }
+
+    /// The catalog of [`Catalog::parts`].
+    pub fn from_parts<P: AsRef<[u8]>>(parts: &[P]) -> Result<Catalog> {
+        let bad = || ArchiveError::malformed("the kept catalog does not parse");
+        let (head, nodes) = parts.split_first().ok_or_else(bad)?;
+        let f = decode(head.as_ref(), "kept catalog")?;
+        let mut c = Catalog {
+            revision: f.u64(1)?,
+            root: f.opt_id(2)?,
+            ..Catalog::default()
+        };
+        for a in f.list(3)? {
+            c.anomalies.push(String::from_utf8_lossy(a).into_owned());
+        }
+        for item in f.list(4)? {
+            let r = f.nested(item, "kept storage root")?;
+            c.storage_roots.push(StorageRoot {
+                target_id: r.id(1)?,
+                kind: r.text(2)?.into(),
+                location_hint: r.text(3)?.into(),
+            });
+        }
+        for part in nodes {
+            let f = decode(part.as_ref(), "kept nodes")?;
+            for item in f.list(1)? {
+                let node = part_node(&f.nested(item, "kept node")?)?;
+                c.used_versions
+                    .extend(node.versions.iter().map(|v| v.version_id));
+                if Some(node.id) != c.root {
+                    c.names.insert(index_entry(&node));
+                }
+                c.nodes.insert(node.id, Arc::new(node));
+            }
+        }
+        Ok(c)
+    }
+
     /// The children of a folder in the order of their name bytes.
     pub fn children(&self, folder: Id) -> Vec<&Node> {
+        self.indexed(folder, 0, u64::MAX)
+    }
+
+    /// The children of a folder whose names are `name` or differ from it
+    /// only in what a collision key folds, in the order of
+    /// [`Catalog::children`].
+    pub fn children_like(&self, folder: Id, name: &str) -> Vec<&Node> {
+        let key = names::collision_key(name);
+        let hash = name_hash(&key);
+        let mut out = self.indexed(folder, hash, hash);
+        out.retain(|n| names::collision_key(&n.name_text()) == key);
+        out
+    }
+
+    fn indexed(&self, folder: Id, from: u64, to: u64) -> Vec<&Node> {
         let mut out: Vec<&Node> = self
-            .nodes
-            .values()
-            .filter(|n| n.parent == folder && Some(n.id) != self.root)
+            .names
+            .range((folder, from, Id::ZERO)..=(folder, to, Id([0xff; 16])))
+            .map(|(_, _, id)| &*self.nodes[id])
             .collect();
         out.sort_by(|a, b| a.name.cmp(&b.name).then(a.id.cmp(&b.id)));
         out
@@ -811,7 +1072,7 @@ impl Catalog {
         let mut at = self.root?;
         for part in path.split('/').filter(|p| !p.is_empty()) {
             let child = self
-                .children(at)
+                .children_like(at, part)
                 .into_iter()
                 .find(|n| n.name == part.as_bytes() && n.trashed.is_none() && !n.purged)?;
             at = child.id;
@@ -844,6 +1105,58 @@ mod tests {
         c.apply_op(1, &op(OpKind::CreateRoot, id(0), None, None))
             .unwrap();
         c
+    }
+
+    #[test]
+    fn a_name_is_found_after_every_way_to_place_it() {
+        let mut c = with_root();
+        let (root, a, f) = (id(0), id(1), id(3));
+        let named = |kind, node, parent, name: &str| {
+            let mut o = op(kind, node, parent, None);
+            o.name = Some(name.as_bytes().to_vec());
+            o
+        };
+        let slow = |c: &Catalog, folder: Id| {
+            let mut all: Vec<Id> = c
+                .nodes
+                .values()
+                .filter(|n| n.parent == folder)
+                .map(|n| n.id)
+                .collect();
+            all.sort();
+            let mut fast: Vec<Id> = c.children(folder).iter().map(|n| n.id).collect();
+            fast.sort();
+            assert_eq!(all, fast);
+        };
+        for o in [
+            named(OpKind::CreateFolder, a, Some(root), "Photos"),
+            named(OpKind::CreateFolder, f, Some(root), "caf\u{e9}"),
+            named(OpKind::Rename, f, None, "Tea"),
+            op(OpKind::Move, f, Some(a), None),
+            op(OpKind::Trash, f, None, None),
+            op(OpKind::RestoreFromTrash, f, Some(root), None),
+        ] {
+            assert!(
+                c.check_operations(2, std::slice::from_ref(&o)).is_ok(),
+                "{o:?}"
+            );
+            c.apply_op(2, &o).unwrap();
+            slow(&c, root);
+            slow(&c, a);
+        }
+        assert_eq!(c.lookup("/Tea"), Some(f));
+        assert_eq!(c.lookup("/tea"), None);
+        assert_eq!(c.children_like(root, "TEA")[0].id, f);
+        assert!(c.children_like(root, "caf\u{e9}").is_empty());
+        let again = Catalog::from_image(&c.image().0, 2).unwrap();
+        assert_eq!(again.lookup("/Tea"), Some(f));
+        assert_eq!(again.children(root).len(), 2);
+        // A move into a folder of its own is refused also when only a part
+        // of the catalog is looked at.
+        c.apply_op(3, &op(OpKind::Move, f, Some(a), None)).unwrap();
+        assert!(c
+            .check_operations(4, &[op(OpKind::Move, a, Some(f), None)])
+            .is_err());
     }
 
     #[test]
@@ -882,6 +1195,13 @@ mod tests {
             .apply_op(8, &op(OpKind::CreateFile, id(4), Some(root), Some(id(9))))
             .is_err());
         assert!(!c.nodes.contains_key(&id(4)));
+        // What a device keeps of it says all of this too.
+        c.anomalies.push("one".into());
+        let kept = Catalog::from_parts(&c.parts()).unwrap();
+        assert_eq!(format!("{:?}", kept.nodes), format!("{:?}", c.nodes));
+        assert_eq!((kept.root, kept.revision), (c.root, c.revision));
+        assert_eq!((&kept.names, &kept.anomalies), (&c.names, &c.anomalies));
+        assert_eq!(kept.used_versions, c.used_versions);
     }
 
     #[test]

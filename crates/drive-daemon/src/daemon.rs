@@ -156,6 +156,8 @@ pub struct Daemon {
     /// See `held` for how these change.
     pub(crate) session: Mutex<Option<Arc<Session>>>,
     pub(crate) era: Mutex<Era>,
+    /// What this device keeps of the vault for the next unlock.
+    pub(crate) kept: Mutex<crate::held::Kept>,
     /// The service did not answer the last read of the history.
     pub(crate) away: AtomicBool,
     /// A job lost the service: the next turn finds out whether it is away.
@@ -267,6 +269,7 @@ impl Daemon {
             _alone: alone,
             fence_at: Mutex::new((0, Instant::now())),
             era: Mutex::new(Era::new(1, line.clone())),
+            kept: Mutex::default(),
             away: AtomicBool::new(false),
             look: AtomicBool::new(false),
             refused: Mutex::default(),
@@ -1851,6 +1854,11 @@ impl Daemon {
         let session = self.last().ok();
         let head = session.as_ref().map(|s| s.head().0);
         let online = session.is_some() && !self.away.load(Ordering::SeqCst);
+        let warning = self.warning.lock().expect("warning").clone();
+        let (update, warning) = match warning {
+            Some(w) if w.contains(crate::held::UPDATE) => (Some(w), None),
+            w => (None, w),
+        };
         let counts = self.journal.lock().expect("journal").counts()?;
         let counts: HashMap<String, u64> = counts.into_iter().collect();
         Ok(json!({
@@ -1871,7 +1879,9 @@ impl Daemon {
             // Not while a call asks the service about it.
             "pairingCode": self.pairing.try_lock().ok().and_then(|p| Some(p.as_ref()?.code.clone())),
             "pairingExpiresAt": self.pairing.try_lock().ok().and_then(|p| Some(p.as_ref()?.expires_at)),
-            "securityWarning": *self.warning.lock().expect("warning"),
+            "securityWarning": warning,
+            // The vault is as it should be, but this program is too old.
+            "updateNeeded": update,
             "reviewed": false,
             "notice": "the protocol has not been externally reviewed; keep another copy of irreplaceable files",
         }))
@@ -2991,7 +3001,7 @@ fn destination(s: &Session, meta: &Meta) -> Result<(Id, Option<Id>), Stop> {
         return Err(Stop::Blocked(format!("{} is not a folder", meta.dest)));
     }
     let name = meta.name.as_bytes();
-    match s.child_map(parent).get(name).copied() {
+    match s.child(parent, &meta.name) {
         Some(id) if s.catalog.nodes[&id].kind == NodeKind::File => {
             if meta.collision == Collision::Version {
                 return Ok((parent, Some(id)));

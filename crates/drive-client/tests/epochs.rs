@@ -188,7 +188,7 @@ fn a_second_owner_device_takes_over_from_a_lost_one() {
     let mut b = open(&store, pair(&store, &mut a, &second, caps::ALL));
     assert_eq!(b.owner_devices().len(), 2);
     let stolen = a.state.clone();
-    let mut thief = open(&store, stolen.clone());
+    let thief = open(&store, stolen.clone());
     b.revoke_device(a.state.device()).unwrap();
     assert_eq!(b.owner_devices(), [second.device_id]);
 
@@ -196,7 +196,7 @@ fn a_second_owner_device_takes_over_from_a_lost_one() {
     // device of its own with it, although that device signs the revision.
     let own = drive_archive::crypto::SigningKey::generate();
     let device = Id::random();
-    let old = thief.keys.owner.take().unwrap();
+    let old = thief.state.keys().unwrap().owner.unwrap();
     let grant = AuthorityChange::Grant(Grant {
         vault_id: b.state.vault(),
         grant_id: Id::random(),

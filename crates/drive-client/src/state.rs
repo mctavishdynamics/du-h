@@ -31,7 +31,7 @@ pub struct EpochKeys {
 }
 
 /// Keys that a device makes, and saves, before the revision that needs them.
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct NextKeys {
     /// The number of the epoch that they are for.
     pub access_epoch: u64,
@@ -55,7 +55,7 @@ pub struct KnownGrant {
 const SET_ASIDE: usize = 64;
 
 /// A replacement of the recovery key that has not finished.
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct RecoveryChange {
     /// The recovery epoch of the new key.
     pub epoch: u64,
@@ -101,7 +101,7 @@ impl DeviceState {
     }
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct DeviceState {
     pub vault_id: String,
     pub device_id: String,

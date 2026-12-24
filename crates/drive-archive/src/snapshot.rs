@@ -122,7 +122,7 @@ fn verify(
     let replay_chain = chain
         .iter()
         .filter(|n| n.number <= s.number)
-        .map(|n| (&archive.revisions[&n.digest], n.signer_caps));
+        .map(|n| (&*archive.revisions[&n.digest], n.signer_caps));
     let (catalog, stop): (Catalog, _) = Catalog::replay(replay_chain, &mut keys);
     if let Some(stop) = stop {
         return SnapshotResult::CannotOpen(format!(
@@ -274,7 +274,7 @@ pub fn start(
             number: s.number,
             parent: None,
             children: Vec::new(),
-            state,
+            state: std::sync::Arc::new(state),
             signer_caps: 0,
         },
         catalog,

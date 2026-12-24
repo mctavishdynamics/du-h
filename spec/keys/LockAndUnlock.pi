@@ -16,6 +16,11 @@ export anchor LockAndUnlock:
             file with the former passphrase does not open the new one.
         - The file is written only when something in it changed. Reading the
             vault or asking for the status never writes it.
+        - Beside it the device keeps the part of the vault that it verified,
+            sealed with a key that comes from its own signing key, as
+            HistoryVerification states. It holds names, and no content and no
+            keys. Nobody opens it without the device keys, and without it only
+            the next unlock takes longer.
         - The platform keystore can unlock instead of the person. On Linux this
             is the Secret Service of the desktop session. It holds a random key,
             and a second file holds the key of the first file sealed for that

@@ -2,6 +2,7 @@
 //! version content from them.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::Arc;
 
 use crate::catalog::{Catalog, CatalogKeys, KeyRing, ReplayStop, VersionEntry};
 use crate::crypto::{self, Identity};
@@ -14,7 +15,7 @@ use crate::model::{
     OpenedRevision, RecipientKind, SegmentRef,
 };
 use crate::record::{self, RecordType, MAX_SIGNATURES, SIGNATURE_BYTES};
-use crate::source::{self, Source};
+use crate::source::{self, Mark, Source};
 use crate::{Digest, Id};
 
 const RECORD_LIMIT: usize = MAX_RECORD_BYTES + 32 + MAX_SIGNATURES * SIGNATURE_BYTES;
@@ -43,17 +44,21 @@ pub struct SourceReport {
     pub access_error: Option<String>,
 }
 
-/// Everything found for one vault across its sources.
+/// Everything found for one vault across its sources. The records are
+/// shared, so that a copy of it costs little.
+#[derive(Clone)]
 pub struct Archive {
-    pub sources: Vec<Box<dyn Source>>,
+    pub sources: Vec<Arc<dyn Source>>,
+    /// How far the only source was read, when it can tell.
+    mark: Option<Mark>,
     pub bootstrap: Bootstrap,
     pub bootstrap_digest: Digest,
     /// The exact bytes of the bootstrap record.
     pub bootstrap_record: Vec<u8>,
     /// Why the copy in the kit stood in for the bootstrap object.
     pub bootstrap_lost: Option<ArchiveError>,
-    pub revisions: HashMap<Digest, OpenedRevision>,
-    pub manifests: HashMap<Digest, OpenedManifest>,
+    pub revisions: history::Revisions,
+    pub manifests: HashMap<Digest, Arc<OpenedManifest>>,
     /// The versions that any decodable manifest record names, also one whose
     /// signature or digest is wrong.
     named_versions: HashSet<Id>,
@@ -72,6 +77,23 @@ pub struct Archive {
     /// The highest number in any revision record of this vault that decodes,
     /// also when its signature does not verify.
     pub highest_revision: u64,
+}
+
+/// New records that changed nothing but the end of the history.
+struct News {
+    revisions: Vec<Arc<OpenedRevision>>,
+    manifests: Vec<Arc<OpenedManifest>>,
+    mark: Mark,
+}
+
+/// The keys directly in the records area, as [`Source::list`] gives them.
+fn records_only(mut keys: Vec<String>, prefix: &str) -> Vec<String> {
+    let dir = format!("{}/", prefix.trim_end_matches('/'));
+    keys.retain(|k| {
+        k.strip_prefix(&dir)
+            .is_some_and(|rest| !rest.contains('/') && !rest.starts_with('.'))
+    });
+    keys
 }
 
 /// Opens a bootstrap record and checks it against the kit and against what
@@ -143,14 +165,155 @@ impl Archive {
 
     /// Loads as [`Archive::load`] does, and takes over the records that
     /// `known` verified before: the digest covers the exact bytes, so the
-    /// same bytes are not verified twice.
+    /// same bytes are not verified twice. A source that can tell what it got
+    /// since `known` read it is asked for nothing else.
     pub fn load_after(
         sources: Vec<Box<dyn Source>>,
         vault_id: Id,
         trust_anchor: &[u8; 32],
         known: Option<&Archive>,
     ) -> std::result::Result<Self, LoadFailure> {
+        if let (Some(k), [source]) = (known, &sources[..]) {
+            let same =
+                k.bootstrap.vault_id == vault_id && k.bootstrap.trust_anchor == *trust_anchor;
+            let added = k.mark.filter(|_| same).and_then(|m| source.added(Some(m)));
+            if let Some((keys, mark)) = added {
+                let mut archive = k.clone();
+                archive.sources = sources.into_iter().map(Arc::from).collect();
+                archive.mark = Some(mark);
+                archive.read_records(None, Some(keys));
+                return Ok(archive);
+            }
+        }
         Self::load_inner(sources, vault_id, trust_anchor, None, known)
+    }
+
+    /// What `source` got since this archive was read from it, when it is
+    /// nothing but good revisions and manifests of this vault.
+    fn news(&self, source: &dyn Source) -> Option<News> {
+        let (keys, mark) = source.added(Some(self.mark?))?;
+        let mut news = News {
+            revisions: Vec::new(),
+            manifests: Vec::new(),
+            mark,
+        };
+        let vault = self.bootstrap.vault_id;
+        for key in records_only(keys, &layout::records_prefix(&vault)) {
+            let bytes = source.get(&key, RECORD_LIMIT).ok()??;
+            match RecordType::from_u8(record::peek(&bytes).ok()?.1)? {
+                RecordType::Revision => {
+                    let r = model::Revision::open(&bytes).ok()?;
+                    if r.revision.vault_id != vault || self.revisions.contains_key(&r.digest) {
+                        return None;
+                    }
+                    news.revisions.push(Arc::new(r));
+                }
+                RecordType::Manifest => {
+                    let m = model::Manifest::open(&bytes).ok()?;
+                    if m.manifest.vault_id != vault || self.manifests.contains_key(&m.digest) {
+                        return None;
+                    }
+                    news.manifests.push(Arc::new(m));
+                }
+                _ => return None,
+            }
+        }
+        news.revisions.sort_by_key(|r| r.revision.number);
+        Some(news)
+    }
+
+    /// Adds what [`Archive::news`] found, after the history took it over.
+    fn take(&mut self, news: News) {
+        self.mark = Some(news.mark);
+        let report = &mut self.reports[0];
+        report.records += news.revisions.len() + news.manifests.len();
+        for r in news.revisions {
+            let number = r.revision.number;
+            self.highest_revision = self.highest_revision.max(number);
+            report.revisions.entry(number).or_default().push(r.digest);
+            self.revisions.insert(r.digest, r);
+        }
+        for m in news.manifests {
+            self.named_versions.insert(m.manifest.version_id);
+            self.manifests.insert(m.digest, m);
+        }
+    }
+
+    /// The archive of records that this device verified before and kept
+    /// where nobody else can change them. No signature is checked again; what
+    /// the history says is. It has no source until [`Archive::attach`].
+    pub fn reopen<'r>(
+        records: impl IntoIterator<Item = &'r [u8]>,
+        vault_id: Id,
+        trust_anchor: &[u8; 32],
+    ) -> Result<Self> {
+        let mut bootstrap = None;
+        let mut report = SourceReport::default();
+        let mut revisions = history::Revisions::new();
+        let mut manifests = HashMap::new();
+        for bytes in records {
+            report.records += 1;
+            match RecordType::from_u8(record::peek(bytes)?.1) {
+                Some(RecordType::Bootstrap) => {
+                    bootstrap = Some((open_bootstrap(bytes, vault_id, trust_anchor)?, bytes));
+                }
+                Some(RecordType::Revision) => {
+                    let r = model::Revision::reopen(bytes)?;
+                    let of_number = report.revisions.entry(r.revision.number).or_default();
+                    of_number.push(r.digest);
+                    revisions.insert(r.digest, Arc::new(r));
+                }
+                Some(RecordType::Manifest) => {
+                    let m = model::Manifest::reopen(bytes)?;
+                    manifests.insert(m.digest, Arc::new(m));
+                }
+                _ => return Err(ArchiveError::malformed("a kept record of another kind")),
+            }
+        }
+        let ((bootstrap, bootstrap_digest), bytes) =
+            bootstrap.ok_or_else(|| ArchiveError::missing("no kept bootstrap"))?;
+        // The bootstrap is not in the records area.
+        report.records -= 1;
+        report.bootstrap = Some(bootstrap_digest);
+        Ok(Archive {
+            sources: Vec::new(),
+            mark: None,
+            bootstrap,
+            bootstrap_digest,
+            bootstrap_record: bytes.to_vec(),
+            bootstrap_lost: None,
+            named_versions: manifests
+                .values()
+                .map(|m: &Arc<OpenedManifest>| m.manifest.version_id)
+                .collect(),
+            highest_revision: report.revisions.keys().next_back().copied().unwrap_or(0),
+            revisions,
+            manifests,
+            envelopes: Vec::new(),
+            envelope_signers: Vec::new(),
+            checkpoints: Vec::new(),
+            snapshots: Vec::new(),
+            damaged_snapshots: Vec::new(),
+            ignored: BTreeMap::new(),
+            problems: Vec::new(),
+            reports: vec![report],
+        })
+    }
+
+    /// Goes on with a source that holds exactly the records of this archive
+    /// up to `mark`.
+    pub fn attach(&mut self, source: Box<dyn Source>, mark: Mark) {
+        self.reports[0].name = source.name().into();
+        self.sources = vec![Arc::from(source)];
+        self.mark = Some(mark);
+    }
+
+    /// How far the source was read, when every record until there is a good
+    /// revision or manifest of this vault, or its bootstrap.
+    pub fn plain_until(&self) -> Option<Mark> {
+        let known = 1 + self.revisions.len() + self.manifests.len();
+        self.mark
+            .filter(|m| m.count == known && self.problems.is_empty())
     }
 
     fn load_inner(
@@ -269,7 +432,8 @@ impl Archive {
         }
 
         let mut archive = Archive {
-            sources,
+            sources: sources.into_iter().map(Arc::from).collect(),
+            mark: None,
             bootstrap,
             bootstrap_digest,
             bootstrap_record,
@@ -288,11 +452,12 @@ impl Archive {
             highest_revision: 0,
         };
         let known = known.filter(|k| k.bootstrap_digest == bootstrap_digest);
-        archive.read_records(known);
+        archive.read_records(known, None);
         Ok(archive)
     }
 
-    fn read_records(&mut self, known: Option<&Archive>) {
+    /// Reads every record, or only those of `only` from the one source.
+    fn read_records(&mut self, known: Option<&Archive>, mut only: Option<Vec<String>>) {
         // Taken out, so that the records can go into `self` while it reads.
         let sources = std::mem::take(&mut self.sources);
         let prefix = layout::records_prefix(&self.bootstrap.vault_id);
@@ -302,13 +467,25 @@ impl Archive {
         let several = sources.len() > 1;
         let mut good: HashSet<String> = HashSet::new();
         for i in 0..sources.len() {
-            let keys = match sources[i].list(&prefix) {
-                Ok(keys) => keys,
-                Err(e) => {
-                    self.reports[i].access_error = Some(e.message.clone());
-                    self.problem(sources[i].name(), &prefix, e);
-                    continue;
-                }
+            let added = match only.take() {
+                Some(keys) => Some(keys),
+                None if several => None,
+                None => sources[i].added(None).map(|(mut keys, mark)| {
+                    self.mark = Some(mark);
+                    keys.sort_unstable();
+                    keys
+                }),
+            };
+            let keys = match added {
+                Some(keys) => records_only(keys, &prefix),
+                None => match sources[i].list(&prefix) {
+                    Ok(keys) => keys,
+                    Err(e) => {
+                        self.reports[i].access_error = Some(e.message.clone());
+                        self.problem(sources[i].name(), &prefix, e);
+                        continue;
+                    }
+                },
             };
             // In parts, so that few records are in memory at a time.
             let read = keys.chunks(64).flat_map(|part| {
@@ -320,6 +497,8 @@ impl Archive {
                     Ok(Some(bytes)) => bytes,
                     Ok(None) => continue,
                     Err(e) => {
+                        // The next read has to ask for it again.
+                        self.mark = None;
                         self.problem(sources[i].name(), &key, e);
                         continue;
                     }
@@ -426,7 +605,7 @@ impl Archive {
                 if rev.revision.vault_id != vault {
                     return Err(ArchiveError::invalid("revision names another vault"));
                 }
-                self.revisions.insert(rev.digest, rev);
+                self.revisions.insert(rev.digest, Arc::new(rev));
             }
             RecordType::Manifest => {
                 let body = crate::encoding::decode(frame.body, "manifest");
@@ -437,7 +616,7 @@ impl Archive {
                 if m.manifest.vault_id != vault {
                     return Err(ArchiveError::invalid("manifest names another vault"));
                 }
-                self.manifests.insert(m.digest, m);
+                self.manifests.insert(m.digest, Arc::new(m));
             }
             RecordType::Envelope => {
                 let (env, key) = KeyEnvelopeRecord::open(bytes)?;
@@ -509,7 +688,7 @@ impl Archive {
             .iter()
             .map(|&i| &history.nodes[i])
             .filter(|n| upto.is_none_or(|u| n.number <= u))
-            .map(|n| (&self.revisions[&n.digest], n.signer_caps));
+            .map(|n| (&*self.revisions[&n.digest], n.signer_caps));
         Catalog::replay(chain, &mut keys)
     }
 
@@ -544,7 +723,7 @@ impl Archive {
             .iter()
             .map(|&i| &history.nodes[i])
             .filter(|n| n.number > history.base && upto.is_none_or(|u| n.number <= u))
-            .map(|n| (&self.revisions[&n.digest], n.signer_caps));
+            .map(|n| (&*self.revisions[&n.digest], n.signer_caps));
         start.catalog.clone().replay_on(later, &mut keys)
     }
 
@@ -572,7 +751,7 @@ impl Archive {
         }
         let rest = nodes
             .skip(at + 1)
-            .map(|n| (&self.revisions[&n.digest], n.signer_caps));
+            .map(|n| (&*self.revisions[&n.digest], n.signer_caps));
         known.clone().replay_on(rest, &mut keys)
     }
 
@@ -827,6 +1006,51 @@ fn read_age_range(ciphertext: &[u8], key: &Identity, offset: u64, len: u64) -> R
         .read_exact(&mut out)
         .map_err(|e| ArchiveError::auth(format!("range does not authenticate: {e}")))?;
     Ok(out)
+}
+
+/// Goes on from a verified vault with what `source` got since: the usual
+/// case of revisions that follow the head and only change the catalog, which
+/// `key` opens. The result is the one of a whole read. The source comes back,
+/// and nothing changed, when only a whole read can judge what came.
+pub fn advance(
+    archive: &mut Arc<Archive>,
+    history: &mut Arc<History>,
+    catalog: &mut Arc<Catalog>,
+    source: Box<dyn Source>,
+    key: (Id, u64, &Identity),
+) -> std::result::Result<(), Box<dyn Source>> {
+    let Some(news) = archive.news(&*source) else {
+        return Err(source);
+    };
+    let known = archive.revisions.len();
+    let Some(caps) = history.following(&archive.bootstrap, &news.revisions, known) else {
+        return Err(source);
+    };
+    let mut bodies = Vec::with_capacity(caps.len());
+    for (r, caps) in news.revisions.iter().zip(&caps) {
+        if (r.revision.scope_id, r.revision.access_epoch) != (key.0, key.1) {
+            return Err(source);
+        }
+        let body = crypto::open(&r.revision.body, &[key.2], MAX_RECORD_BYTES)
+            .and_then(|plain| model::RevisionBody::decode(&plain));
+        match body {
+            Ok(b) if Catalog::authorized(r, &b, *caps).is_ok() => bodies.push(b),
+            _ => return Err(source),
+        }
+    }
+    if !bodies.is_empty() {
+        let catalog = Arc::make_mut(catalog);
+        for (r, body) in news.revisions.iter().zip(&bodies) {
+            catalog.apply_authorized(r.revision.number, body);
+        }
+        Arc::make_mut(history).append(&news.revisions, caps);
+    }
+    if archive.mark != Some(news.mark) {
+        let archive = Arc::make_mut(archive);
+        archive.take(news);
+        archive.sources = vec![Arc::from(source)];
+    }
+    Ok(())
 }
 
 /// The result of a segment fetch across sources.

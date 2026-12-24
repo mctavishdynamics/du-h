@@ -6,6 +6,7 @@
 //! refuses a head that does not extend the head that it verified last.
 
 pub mod access;
+pub mod cache;
 pub mod epochs;
 pub mod media;
 pub mod pairing;

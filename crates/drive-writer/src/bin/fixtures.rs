@@ -1006,7 +1006,8 @@ fn snapshot_cases(out: &Path, base: &Base, cases: &mut Vec<Value>) -> Result<()>
     let head = s.head().0;
     let mut wrong = catalog_at(&s, head)?;
     let docs = s.resolve("/Documents")?;
-    wrong.nodes.get_mut(&docs).unwrap().name = b"Documentz".to_vec();
+    let renamed = wrong.nodes.get_mut(&docs).unwrap();
+    std::sync::Arc::make_mut(renamed).name = b"Documentz".to_vec();
     let bytes = s.snapshot_of(head, &wrong)?;
     s.store
         .put(&layout::new_record_key(&vault_of(&s)), &bytes)?;

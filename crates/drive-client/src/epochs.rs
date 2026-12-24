@@ -238,17 +238,18 @@ fn lacks(state: &DeviceState, archive: &Archive, history: &History) -> Result<(b
 }
 
 /// Fetches and checks the keys that the history says this device should
-/// have. What does not arrive stays missing: replay then stops there.
+/// have. What does not arrive stays missing: replay then stops there. The
+/// answer is whether the device has everything now.
 pub(crate) fn catch_up(
     store: &dyn Store,
     state: &mut DeviceState,
     archive: &Archive,
     history: &History,
-) -> Result<()> {
+) -> Result<bool> {
     settle(state, archive, history);
     let (epochs, owner) = lacks(state, archive, history)?;
     if !epochs && !owner {
-        return Ok(());
+        return Ok(true);
     }
     let unwrap = Identity::parse(&state.device_unwrap)?;
     for e in store.envelopes(state.vault())? {
@@ -265,7 +266,7 @@ pub(crate) fn catch_up(
         }
     }
     settle(state, archive, history);
-    Ok(())
+    Ok(lacks(state, archive, history)? == (false, false))
 }
 
 /// The recovery recipients that new keys are wrapped for. They are the ones

@@ -313,6 +313,7 @@ fn trash_of<'a>(o: &'a Opened, start: &Node, include_system: bool) -> Vec<&'a No
                     && o.catalog.is_ancestor_or_self(start.id, t.original_parent)
             })
         })
+        .map(|n| &**n)
         .collect()
 }
 
