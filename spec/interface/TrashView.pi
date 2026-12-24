@@ -9,8 +9,11 @@ export anchor TrashView extends Surface:
     shows:
         - Each trashed item with its original location, trash date and days
             left, and whether independent backups still hold it.
+        - The size of each item and of the whole trash.
     actions:
         - Restore, and delete for good, which purges, with explicit confirmation.
+        - Both for several selected items, and Empty trash, each as one signed
+            revision with one confirmation that says count and size.
     states:
         empty: Trash is empty.
         offline: Cached; restore and purge disabled.

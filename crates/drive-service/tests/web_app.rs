@@ -50,6 +50,26 @@ fn the_browser_client_works_end_to_end() {
     let (cache, encoding) = head(&format!("/assets/{wasm}"));
     assert!(cache.contains("immutable") && encoding == "br");
     assert_eq!(head("/").0, "no-cache");
+    // A phone can install the client: a manifest with icons of both sizes.
+    let r = ureq::get(&format!("{}/manifest.webmanifest", w.service.url))
+        .call()
+        .unwrap();
+    assert_eq!(r.header("content-type"), Some("application/manifest+json"));
+    let manifest: serde_json::Value = serde_json::from_str(&r.into_string().unwrap()).unwrap();
+    assert_eq!(manifest["display"], "standalone");
+    for icon in manifest["icons"].as_array().unwrap() {
+        let of = |k: &str| icon[k].as_str().unwrap();
+        let r = ureq::get(&format!("{}{}", w.service.url, of("src")))
+            .call()
+            .unwrap();
+        assert_eq!(r.header("content-type"), Some(of("type")));
+        if of("type") == "image/png" {
+            let mut png = Vec::new();
+            std::io::Read::read_to_end(&mut r.into_reader(), &mut png).unwrap();
+            let side = u32::from_be_bytes(png[16..20].try_into().unwrap());
+            assert_eq!(of("sizes"), format!("{side}x{side}"));
+        }
+    }
     assert_eq!(head("/assets/gone.js").0, "no-cache");
     // A headless client on another computer, which makes streaming copies.
     // The browser approves it in the steps.

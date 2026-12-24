@@ -14,6 +14,8 @@ export anchor DevicesView extends Surface:
             unlock behaviour and cache size; workers also show what
             @{HeadlessClient} lists.
         - Pending pairing requests with their fingerprint.
+        - On an owner device every surface says that a request waits, in the
+            sidebar and in a banner that leads here.
     actions:
         - Approve or reject a pairing; lock this device, sign out, remove a
             device with the effects of @{Revocation} stated first; pause, drain

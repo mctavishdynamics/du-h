@@ -4,6 +4,7 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import { join } from "node:path";
+import { crc32, deflateSync } from "node:zlib";
 import puppeteer from "puppeteer-core";
 
 export const [url, work] = process.argv.slice(2);
@@ -71,8 +72,11 @@ export const press = async (p, name) => {
   await p.waitForFunction((x) => !x.disabled, {}, b);
   await b.click();
 };
+/** A question that was answered covers the page until it has gone. */
+const uncovered = (p) => p.waitForFunction(() => !document.querySelector(".dialog") && getComputedStyle(document.body).pointerEvents !== "none");
 /** A place in the sidebar, whatever its count says. */
 export const go = async (p, name) => {
+  await uncovered(p);
   const h = await p.waitForSelector(`::-p-xpath(//nav[@aria-label="Vault"]//button[starts-with(@aria-label, ${JSON.stringify(name)}) or normalize-space()=${JSON.stringify(name)}])`, { visible: true });
   await h.click();
 };
@@ -91,7 +95,7 @@ export const row = (p, name) => p.waitForSelector(`::-p-xpath(//*[@role="option"
 export const pick = async (p, name, options) => {
   for (let tries = 3; ; tries--) {
     const h = await row(p, name);
-    await p.waitForFunction(() => !document.querySelector(".dialog") && getComputedStyle(document.body).pointerEvents !== "none");
+    await uncovered(p);
     try {
       return await h.click(options);
     } catch (e) {
@@ -107,6 +111,18 @@ export async function menu(p, name, item) {
   await press(p, name);
   const h = await p.waitForSelector(`::-p-xpath(//*[@role="menuitem"][normalize-space()=${JSON.stringify(item)}])`, { visible: true });
   await h.click();
+}
+/** Chooses an item of the menu that is open; closed ones have it, too. */
+export async function choice(p, item) {
+  await until(`the item ${item}`, () => offered(p, item));
+  const at = await p.evaluate((t) => {
+    for (const e of document.querySelectorAll('[role="menuitem"]')) {
+      const r = e.getBoundingClientRect();
+      const [x, y] = [r.x + r.width / 2, r.y + r.height / 2];
+      if (e.innerText.trim() === t && r.width > 0 && e.contains(document.elementFromPoint(x, y))) return [x, y];
+    }
+  }, item);
+  await p.mouse.click(...at);
 }
 /** Whether a person sees an item of a menu: it is on top, in the window. */
 export const offered = (p, item) =>
@@ -227,4 +243,83 @@ export async function steps(name, prefs, run) {
 }
 
 /** The top folder of the vault. */
-export const home = async (p) => (await p.waitForSelector(".nav.vault", { visible: true })).click();
+export const home = async (p) => (await uncovered(p), await p.waitForSelector(".nav.vault", { visible: true })).click();
+
+/** A PNG picture of one colour, with its opacity from 0 to 255. */
+export function png(width, height, [r, g, b, a = 255]) {
+  const chunk = (type, data) => {
+    const body = Buffer.concat([Buffer.from(type), data]);
+    const out = Buffer.alloc(body.length + 8);
+    out.writeUInt32BE(data.length, 0);
+    body.copy(out, 4);
+    out.writeUInt32BE(crc32(body), body.length + 4);
+    return out;
+  };
+  const head = Buffer.alloc(13);
+  head.writeUInt32BE(width, 0);
+  head.writeUInt32BE(height, 4);
+  head.set([8, 6, 0, 0, 0], 8);
+  const line = Buffer.concat([Buffer.from([0]), Buffer.alloc(width * 4, Buffer.from([r, g, b, a]))]);
+  return Buffer.concat([
+    Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk("IHDR", head),
+    chunk("IDAT", deflateSync(Buffer.concat(Array.from({ length: height }, () => line)))), chunk("IEND", Buffer.alloc(0)),
+  ]);
+}
+
+/** A PDF whose pages each hold one line of large text and a coloured bar. It
+ *  carries a script and a link, which nothing may run or follow. */
+export function pdf(lines) {
+  const objects = [
+    "<< /Type /Catalog /Pages 2 0 R /OpenAction << /S /JavaScript /JS (app.alert('ran')) >> >>",
+    `<< /Type /Pages /Count ${lines.length} /Kids [${lines.map((_, i) => `${4 + i * 2} 0 R`).join(" ")}] >>`,
+    "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+  ];
+  lines.forEach((text, i) => {
+    const draw = `0.${i + 2} 0.3 0.8 rg 40 500 ${100 + i * 150} 60 re f 0 g BT /F1 48 Tf 40 700 Td (${text}) Tj ET`;
+    objects.push(
+      `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 3 0 R >> >> /Contents ${5 + i * 2} 0 R /Annots [<< /Type /Annot /Subtype /Link /Rect [0 0 595 842] /A << /S /URI /URI (https://example.invalid/) >> >>] >>`,
+      `<< /Length ${draw.length} >>\nstream\n${draw}\nendstream`,
+    );
+  });
+  let out = "%PDF-1.4\n";
+  const at = objects.map((o, i) => {
+    const here = out.length;
+    out += `${i + 1} 0 obj\n${o}\nendobj\n`;
+    return here;
+  });
+  const start = out.length;
+  out += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n${at.map((n) => `${String(n).padStart(10, "0")} 00000 n \n`).join("")}`;
+  return Buffer.from(`${out}trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${start}\n%%EOF\n`);
+}
+
+/** Drops a tree of files, given by path, on the open folder. A path that ends
+ *  with a stroke is an empty folder. */
+export const drop = (p, tree) =>
+  p.evaluate((tree) => {
+    const top = {};
+    for (const [path, text] of Object.entries(tree)) {
+      const names = path.split("/").filter(Boolean);
+      let at = top;
+      names.forEach((n, i) => (at = at[n] ??= i === names.length - 1 && !path.endsWith("/") ? text : {}));
+    }
+    const entry = (name, v) =>
+      typeof v === "string"
+        ? { isFile: true, name, file: (ok) => ok(new File([v], name)) }
+        : {
+            isFile: false, name,
+            createReader() {
+              let given = false;
+              return { readEntries: (ok) => ok(given ? [] : ((given = true), Object.entries(v).map(([n, x]) => entry(n, x)))) };
+            },
+          };
+    const e = new Event("drop", { bubbles: true, cancelable: true });
+    e.dataTransfer = { types: ["Files"], getData: () => "", items: Object.entries(top).map(([n, v]) => ({ kind: "file", webkitGetAsEntry: () => entry(n, v) })) };
+    document.querySelector(".content").dispatchEvent(e);
+  }, tree);
+
+/** The number of the newest revision, as Settings says it. */
+export async function revision(p) {
+  await go(p, "Settings");
+  const n = await until("the revision", () => p.evaluate(() => Number(/Verified history\s*Revision (\d+)/.exec(document.body.innerText)?.[1])));
+  return n;
+}

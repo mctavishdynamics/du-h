@@ -5,9 +5,9 @@ import type { Job } from "../core/types";
 import { KitFile } from "./Kit";
 import { Dialog, FileButton, FilesButton, Icon, IconButton, Loaded, Secret, Skeleton, Standing, State, type Mark } from "./parts";
 import {
-  active, attempt, change, clearFinished, core, coverage, coverageError, dismiss, epoch, forget, forgetDevice, interrupted, jobs,
-  keepDevice, kitKept, limit, limitUploads, loadCoverage, go, offline, openFolder, persistent, resumeSaved, say, setEpoch, setPhase, signOut, vault,
-  type Interrupted, type Target,
+  active, attempt, change, clearFinished, core, coverage, asks, coverageError, dismiss, epoch, forget, forgetDevice, forgotten, interrupted, jobs,
+  keepDevice, kitKept, limit, limitUploads, loadAsks, loadCoverage, lockAfter, lockAfterMinutes, go, offline, openFolder, persistent, resumeSaved, say, setEpoch, setPhase, signOut, vault,
+  type Ask, type Interrupted, type Target,
 } from "./store";
 import { left, plain, plural, save, size, when } from "./format";
 
@@ -28,7 +28,7 @@ function Page(p: ParentProps<{ title: string; onMenu: () => void; actions?: any 
 
 // -- transfers ---------------------------------------------------------------------------
 
-const WORDS: Record<Job["state"], string> = {
+export const STATES: Record<Job["state"], string> = {
   queued: "Queued", preparing: "Preparing", transferring: "Transferring", waitingForNetwork: "Waiting for network",
   paused: "Paused", blocked: "Needs you", publishing: "Publishing", complete: "Complete", canceled: "Canceled", failed: "Failed",
 };
@@ -50,7 +50,7 @@ function JobRow(p: { job: Job }) {
         <div class="what">
           <button class="name-link cut" aria-expanded={open()} title="Details" onClick={() => setOpen(!open())}>{j().name}</button>
           <span class="small" classList={{ dim: !bad() && j().state !== "failed", stalled: bad(), failedText: j().state === "failed" }}>
-            {WORDS[j().state]}{j().reason ? `: ${j().reason}` : ""}
+            {STATES[j().state]}{j().reason ? `: ${j().reason}` : ""}
           </span>
         </div>
         <Show when={!ended()} fallback={<span />}>
@@ -77,7 +77,7 @@ function JobRow(p: { job: Job }) {
             <IconButton icon="close" label={`Cancel ${j().name}`} onClick={() => core.post({ t: "cancel", job: j().id })} />
           </Show>
           <Show when={!up() && j().state === "failed"}><IconButton icon="close" label={`Dismiss ${j().name}`} onClick={() => dismiss([j().id])} /></Show>
-          <Show when={j().state === "complete" && up() && j().folder}><button class="btn quiet" onClick={() => void openFolder(j().folder)}>Show in folder</button></Show>
+          <Show when={j().state === "complete" && up() && j().folder}><button class="btn quiet" onClick={() => void openFolder(j().folder, j().item)}>Show in folder</button></Show>
         </div>
       </div>
       <Show when={open()}>
@@ -145,14 +145,18 @@ function InterruptedList() {
 }
 
 export function Transfers(p: { onMenu: () => void }) {
-  const list = createMemo(() => Object.values(jobs).reverse());
-  const groups = () =>
-    [
-      { title: "Needs you", jobs: list().filter((j) => ["blocked", "failed"].includes(j.state)) },
-      { title: "In progress", jobs: list().filter((j) => !["blocked", ...ENDED].includes(j.state)) },
-      { title: "Finished", jobs: list().filter((j) => ["complete", "canceled"].includes(j.state)) },
-    ].filter((g) => g.jobs.length);
-  const finished = () => list().some((j) => ["complete", "canceled"].includes(j.state));
+  const [more, setMore] = createSignal<Record<string, number>>({});
+  /** The identifiers by group. A message about progress changes a job and no
+   *  group, so it draws one row and not the list. */
+  const NEED = ["blocked", "failed"];
+  const groups = createMemo(() => {
+    const g: Record<string, string[]> = { "Needs you": [], "In progress": [], Finished: [] };
+    for (const j of Object.values(jobs)) g[NEED.includes(j.state) ? "Needs you" : ENDED.includes(j.state) ? "Finished" : "In progress"].push(j.id);
+    for (const l of Object.values(g)) l.reverse();
+    return g;
+  }, undefined, { equals: (a, b) => Object.keys(b).every((k) => a[k].length === b[k].length && a[k].every((x, i) => x === b[k][i])) });
+  const listed = () => Object.values(groups()).some((g) => g.length);
+  const finished = () => groups().Finished.length > 0;
   const all = (t: "pause" | "resume") => {
     for (const j of active()) if (j.direction === "upload") core.post({ t, job: j.id });
   };
@@ -176,14 +180,22 @@ export function Transfers(p: { onMenu: () => void }) {
       <Show when={interrupted().length}>
         <InterruptedList />
       </Show>
-      <Show when={list().length} fallback={<Show when={!interrupted().length}><State><h2>No transfers</h2><p>Drop files anywhere in a folder to upload them. What moves shows here, with the reason when it stops.</p></State></Show>}>
-        <For each={groups().map((g) => g.title)}>
-          {(name) => (
-            <section class="section">
-              <h2>{name}</h2>
-              <ul class="table"><For each={groups().find((g) => g.title === name)?.jobs}>{(j) => <JobRow job={j} />}</For></ul>
-            </section>
-          )}
+      <Show when={listed()} fallback={<Show when={!interrupted().length}><State><h2>No transfers</h2><p>Drop files anywhere in a folder to upload them. What moves shows here, with the reason when it stops.</p></State></Show>}>
+        <For each={Object.keys(groups()).filter((g) => groups()[g].length)}>
+          {(name) => {
+            const show = () => (more()[name] ?? 1) * LISTED;
+            const rest = () => (groups()[name]?.length ?? 0) - show();
+            return (
+              <section class="section">
+                <h2>{name}</h2>
+                <ul class="table"><For each={groups()[name]?.slice(0, show())}>{(id) => <Show when={jobs[id]}><JobRow job={jobs[id]} /></Show>}</For></ul>
+                <Show when={rest() > 0}>
+                  <div><button class="btn" onClick={() => setMore((m) => ({ ...m, [name]: (m[name] ?? 1) + 1 }))}>Show {Math.min(LISTED, rest())} more of {groups()[name].length}</button></div>
+                </Show>
+                <Show when={name === "Finished" && forgotten()}><p class="small dim">{plural(forgotten(), "earlier transfer")} complete.</p></Show>
+              </section>
+            );
+          }}
         </For>
         <Show when={active().length}>
           <p class="small dim">Transfers run while this tab is open. For very large uploads the desktop app is more dependable: it goes on in the background.</p>
@@ -195,53 +207,126 @@ export function Transfers(p: { onMenu: () => void }) {
 
 // -- trash -----------------------------------------------------------------------------------
 
-interface Trashed { id: string; name: string; kind: string; from: string; at: number; daysLeft: number }
+interface Trashed { id: string; name: string; kind: string; from: string; at: number; daysLeft: number; size: number }
 
 export function Trash(p: { onMenu: () => void }) {
-  const [items, { refetch }] = createResource(epoch, async () => (await core.call("trashList")).items as Trashed[]);
-  const [purge, setPurge] = createSignal<Trashed | null>(null);
+  const [read, { refetch }] = createResource(epoch, () => core.call("trashList") as Promise<{ items: Trashed[]; size: number }>);
+  const items = () => read.latest?.items ?? [];
+  const [picked, setPicked] = createSignal<Set<string>>(new Set<string>());
+  const chosen = createMemo(() => items().filter((t) => picked().has(t.id)));
+  /** What the question is about: some items, or the whole trash. */
+  const [purge, setPurge] = createSignal<{ list: Trashed[]; all?: boolean; size: number } | null>(null);
   const [busy, setBusy] = createSignal(false);
+  const [more, setMore] = createSignal(1);
   const copies = () => coverage()?.targets.filter((t) => t.role !== "primary").length ?? 0;
+  const what = (l: Trashed[]) => (l.length === 1 ? l[0].name : plural(l.length, "item"));
+  /** What waits for an answer, because a name is taken where it was. */
+  const [taken, setTaken] = createSignal<Trashed[] | null>(null);
+  const restore = (l: Trashed[], keepBoth = false) =>
+    attempt(async () => {
+      setBusy(true);
+      try {
+        await change("untrashItem", { ids: l.map((t) => t.id), keepBoth }).catch((e) => {
+          if (keepBoth || !/name collision|sibling named/i.test(String(e))) throw e;
+          setTaken(l);
+        });
+        if (taken() && !keepBoth) return;
+        setTaken(null);
+        setPicked(new Set<string>());
+        say(`${what(l)} ${l.length === 1 ? "is" : "are"} back.`);
+      } finally {
+        setBusy(false);
+      }
+    });
+  const flip = (id: string) => setPicked((s) => {
+    const n = new Set(s);
+    if (!n.delete(id)) n.add(id);
+    return n;
+  });
   return (
-    <Page title="Trash" onMenu={p.onMenu}>
-      <Loaded of={items} retry={() => void refetch()}>
-        <Show when={items.latest?.length} fallback={<State><h2>The trash is empty</h2><p>What you move to the trash stays here for 30 days and can be restored.</p></State>}>
-          <ul class="table">
-            <For each={items.latest}>
-              {(t) => (
-                <li class="line">
-                  <Icon name={t.kind} />
-                  <span class="grow cut">
-                    <span class="lead">{t.name}</span><br />
-                    <span class="small dim">From {t.from === "/" ? "the top of the vault" : t.from}, {when(t.at * 1000)}; {t.daysLeft ? `${plural(t.daysLeft, "day")} left` : "past its 30 days, waiting for a cleanup by an owner device"}</span>
-                  </span>
-                  <Show when={vault()?.contribute}>
-                    <button class="btn" disabled={offline()} onClick={() => void attempt(async () => { await change("untrashItem", { id: t.id }); say(`${t.name} is back.`); })}>Restore</button>
+    <Page title="Trash" onMenu={p.onMenu} actions={
+      <Show when={vault()?.owner && items().length}>
+        <button class="btn danger" disabled={offline() || busy()} onClick={() => setPurge({ list: items(), all: true, size: read.latest!.size })}>Empty trash</button>
+      </Show>
+    }>
+      <Loaded of={read} retry={() => void refetch()}>
+        <Show when={items().length} fallback={<State><h2>The trash is empty</h2><p>What you move to the trash stays here for 30 days and can be restored.</p></State>}>
+          <section class="section">
+            <Show when={vault()?.contribute}>
+              <div class="line over">
+                <label class="check grow">
+                  <input type="checkbox" checked={chosen().length === items().length} onChange={(e) => setPicked(new Set(e.currentTarget.checked ? items().map((t) => t.id) : []))} />
+                  <span>{chosen().length ? `${chosen().length} selected` : `${plural(items().length, "item")}, ${size(read.latest!.size)}`}</span>
+                </label>
+                <Show when={chosen().length}>
+                  <button class="btn" disabled={offline() || busy()} onClick={() => void restore(chosen())}>Restore</button>
+                  <Show when={vault()?.owner}>
+                    <button class="btn danger" disabled={offline() || busy()} onClick={() => setPurge({ list: chosen(), size: chosen().reduce((n, t) => n + t.size, 0) })}>Delete for good</button>
                   </Show>
-                  <Show when={vault()?.owner}><button class="btn danger" disabled={offline()} onClick={() => setPurge(t)}>Delete for good</button></Show>
-                </li>
-              )}
-            </For>
-          </ul>
+                </Show>
+              </div>
+            </Show>
+            <ul class="table">
+              <For each={items().slice(0, more() * LISTED)}>
+                {(t) => (
+                  <li class="line">
+                    <Show when={vault()?.contribute}><label class="check"><input type="checkbox" aria-label={`Select ${t.name}`} checked={picked().has(t.id)} onChange={() => flip(t.id)} /></label></Show>
+                    <Icon name={t.kind} />
+                    <span class="grow cut">
+                      <span class="lead" title={t.name}>{t.name}</span><br />
+                      <span class="small dim">From {t.from === "/" ? "the top of the vault" : t.from}, {when(t.at * 1000)}; {t.daysLeft ? `${plural(t.daysLeft, "day")} left` : "past its 30 days, goes with the next cleanup"}</span>
+                    </span>
+                    <span class="dim right">{size(t.size)}</span>
+                    <Show when={vault()?.contribute && !chosen().length}>
+                      <button class="btn" aria-label={`Restore ${t.name}`} disabled={offline() || busy()} onClick={() => void restore([t])}>Restore</button>
+                    </Show>
+                  </li>
+                )}
+              </For>
+            </ul>
+            <Show when={items().length > more() * LISTED}>
+              <div><button class="btn" onClick={() => setMore((n) => n + 1)}>Show {Math.min(LISTED, items().length - more() * LISTED)} more of {items().length}</button></div>
+            </Show>
+          </section>
         </Show>
       </Loaded>
-      <Show when={purge()}>
-        {(t) => (
-          <Dialog title={`Delete ${t().name} for good?`} alert onClose={() => setPurge(null)} footer={
+      <Show when={taken()}>
+        {(l) => (
+          <Dialog title="This name is taken" onClose={() => setTaken(null)} footer={
             <>
-              <button class="btn" onClick={() => setPurge(null)}>Keep it</button>
-              <button class="btn danger" disabled={busy()} onClick={async () => {
-                setBusy(true);
-                const x = t();
-                await attempt(async () => { await change("purgeItem", { id: x.id }); say(`${x.name} was deleted for good.`); });
-                setBusy(false);
-                setPurge(null);
-              }}>{busy() ? "Deleting…" : "Delete for good"}</button>
+              <button class="btn" onClick={() => setTaken(null)}>Leave in the trash</button>
+              <button class="btn primary" disabled={busy()} onClick={() => void restore(l(), true)}>Keep both</button>
             </>
           }>
-            <p>This removes {t().kind === "folder" ? "the folder, everything in it" : "the file"} and every version. It cannot be undone.</p>
+            <p>Another item is now where {what(l())} {l().length === 1 ? "was, with the same name" : "were, with the name of one of them"}. Keep both adds a number to the name of what comes back.</p>
+          </Dialog>
+        )}
+      </Show>
+      <Show when={purge()}>
+        {(q) => (
+          <Dialog title={q().all ? "Empty the trash?" : `Delete ${what(q().list)} for good?`} alert onClose={() => setPurge(null)} footer={
+            <>
+              <button class="btn" onClick={() => setPurge(null)}>{q().all || q().list.length > 1 ? "Keep them" : "Keep it"}</button>
+              <button class="btn danger" disabled={busy()} onClick={async () => {
+                setBusy(true);
+                const { list, all } = q();
+                await attempt(async () => {
+                  await change("purgeItem", { ids: list.map((t) => t.id) });
+                  setPicked(new Set<string>());
+                  say(all ? "The trash is empty." : `${what(list)} ${list.length === 1 ? "was" : "were"} deleted for good.`);
+                });
+                setBusy(false);
+                setPurge(null);
+              }}>{busy() ? "Deleting…" : q().all ? "Empty trash" : "Delete for good"}</button>
+            </>
+          }>
+            <p>
+              This removes {q().list.length > 1 ? `${plural(q().list.length, "item")}, everything in them` : q().list[0].kind === "folder" ? "the folder, everything in it" : "the file"} and
+              every version, {size(q().size)} together. It cannot be undone.
+            </p>
             <p class="dim">
-              The storage is freed later, after a waiting period{copies() ? ", at the other places too" : ""}. Copies that someone already downloaded stay.
+              The storage is freed later, by a cleanup and after a waiting period{copies() ? ", at the other places too" : ""}. Independent backups keep
+              their copies until their own time ends, and copies that someone already downloaded stay.
             </p>
           </Dialog>
         )}
@@ -253,7 +338,6 @@ export function Trash(p: { onMenu: () => void }) {
 // -- devices -----------------------------------------------------------------------------------
 
 interface DeviceRow { device: string; label: string | null; state: string; capabilities: string; lastSeen: number | null; thisDevice: boolean }
-interface Ask { request: string; platform: string; device: string; capabilities: string; expiresAt: number }
 
 const CAN: Record<string, string> = { read: "read", contribute: "add and change files", manage: "own the vault", derive: "make previews", verify: "verify files" };
 const can = (c: string) => c.split(",").map((x) => CAN[x] ?? x).join(", ");
@@ -272,6 +356,7 @@ function Approve(p: { ask: Ask; onClose: () => void }) {
         try {
           await core.call("approvePairing", { request: p.ask.request, code: code(), label: label().trim() });
           setEpoch((n) => n + 1);
+          void loadAsks();
           say(`${label().trim()} may now open this vault.`);
           p.onClose();
         } catch (x) {
@@ -299,30 +384,26 @@ function Approve(p: { ask: Ask; onClose: () => void }) {
 
 export function Devices(p: { onMenu: () => void }) {
   const [rows, { refetch }] = createResource(epoch, async () => (await core.call("devices")).devices as DeviceRow[]);
-  const [asks, asksCtl] = createResource(
-    () => vault()?.owner === true && epoch() + 1,
-    async () => (await core.call("pairings")).pairings as Ask[],
-  );
-  const timer = setInterval(() => vault()?.owner && !offline() && void asksCtl.refetch(), 4000);
+  void loadAsks();
+  const timer = setInterval(() => void loadAsks(), 4000);
   onCleanup(() => clearInterval(timer));
   const [approve, setApprove] = createSignal<Ask | null>(null);
   const [revoke, setRevoke] = createSignal<DeviceRow | null>(null);
   const [busy, setBusy] = createSignal(false);
   const current = () => rows.latest?.filter((d) => d.state === "current" && (vault()?.owner || d.thisDevice)) ?? [];
-  const waiting = () => (asks.error ? [] : (asks.latest ?? []));
   const gone = () => (vault()?.owner && !rows.error ? (rows.latest?.filter((d) => d.state !== "current") ?? []) : []);
   return (
     <Page title="Devices" onMenu={p.onMenu}>
-      <Show when={waiting().length}>
+      <Show when={asks().length}>
         <section class="section">
           <h2>Waiting for your approval</h2>
           <ul class="table">
-            <For each={waiting()}>
+            <For each={asks()}>
               {(a) => (
                 <li class="line">
                   <span class="grow"><span class="lead">A new device</span> <span class="dim">({a.platform})</span><br /><span class="small dim">Asks to {can(a.capabilities)}; the request ends {when(a.expiresAt * 1000)}</span></span>
                   <button class="btn primary" onClick={() => setApprove(a)}>Enter its code</button>
-                  <button class="btn" onClick={() => void attempt(async () => { await core.call("rejectPairing", { request: a.request }); void asksCtl.refetch(); say("The request was rejected."); })}>Reject</button>
+                  <button class="btn" onClick={() => void attempt(async () => { await core.call("rejectPairing", { request: a.request }); void loadAsks(); say("The request was rejected."); })}>Reject</button>
                 </li>
               )}
             </For>
@@ -407,6 +488,15 @@ function standing(all: Target[]): { mark: Mark; title: string; text: string } {
 
 export function Storage(p: { onMenu: () => void }) {
   const [plans, { refetch }] = createResource(epoch, () => core.call("plans"));
+  const open = (): any[] => (plans.error ? [] : (plans.latest?.plans ?? []).filter((x: any) => ["pending", "executing", "stale"].includes(x.state)));
+  const [outlook, { refetch: again }] = createResource(
+    () => vault()?.owner && epoch() + 1,
+    () => core.call<{ expired: number; objects: number; bytes: number }>("cleanupOutlook"),
+  );
+  const due = () => !!outlook.latest && outlook.latest.expired + outlook.latest.objects > 0;
+  /** What the question was asked about: the figures change while it runs. */
+  const [asking, setAsking] = createSignal<{ expired: number; objects: number; bytes: number } | null>(null);
+  const [busy, setBusy] = createSignal(false);
   void loadCoverage();
   return (
     <Page title="Storage and copies" onMenu={p.onMenu}>
@@ -444,32 +534,73 @@ export function Storage(p: { onMenu: () => void }) {
           </>
         )}
       </Show>
-      <section class="section">
-        <h2>Deletion plans</h2>
-        <p class="dim">What was deleted for good leaves the storage only through a plan that an owner device signed, after a waiting period. The desktop app makes the plans.</p>
-        <Loaded of={plans} retry={() => void refetch()}>
-          <Show when={plans.latest?.halted}>
-            <p class="stalled">{plans.latest.halted}. Cancel the plan to let deletion go on.</p>
-          </Show>
-          <Show when={plans.latest?.plans?.length} fallback={<p>Nothing is planned for deletion.</p>}>
+      <Show when={vault()?.owner}>
+        <section class="section">
+          <h2>Cleanup</h2>
+          <Loaded of={outlook} retry={() => void again()}>
+            <div class="line">
+              <span class="grow">
+                <span class="lead">{due() ? `${size(outlook.latest!.bytes)} can be freed` : "Nothing to free"}</span><br />
+                <span class="small dim">
+                  {due()
+                    ? `${plural(outlook.latest!.objects, "stored part")} of deleted files${outlook.latest!.expired ? `, with ${plural(outlook.latest!.expired, "item")} that ${outlook.latest!.expired === 1 ? "was" : "were"} in the trash for 30 days` : ""}, at every place.`
+                    : "What you delete for good leaves the storage with a cleanup. This browser also looks once a day."}
+                </span>
+              </span>
+              <Show when={due()}><button class="btn" disabled={offline()} onClick={() => setAsking({ ...outlook.latest! })}>Clean up</button></Show>
+            </div>
+          </Loaded>
+        </section>
+      </Show>
+      <Show when={plans.error || plans.latest?.halted || open().length}>
+        <section class="section">
+          <h2>Planned deletions</h2>
+          <Loaded of={plans} retry={() => void refetch()}>
+            <Show when={plans.latest?.halted}>
+              <p class="stalled">{plans.latest.halted}. Cancel the plan to let deletion go on.</p>
+            </Show>
             <ul class="table">
-              <For each={plans.latest.plans}>
+              <For each={open()}>
                 {(x: any) => (
                   <li class="line">
                     <span class="grow">
-                      <span class="lead">{x.state === "done" ? `Deleted ${plural(x.deleted, "object")}` : `${plural(x.report.delete.length, "object")}, ${size(x.report.bytes)}`}</span> <span class="dim">({x.state})</span><br />
+                      <span class="lead">{plural(x.report.delete.length, "object")}, {size(x.report.bytes)}</span> <span class="dim">({x.state})</span><br />
                       <span class="small dim">{x.reason}; at revision {x.revision}{x.state === "pending" ? `; runs ${when(x.executeAfter * 1000)}` : ""}{x.report.waiting ? `; waits: ${x.report.waiting}` : ""}</span>
                     </span>
-                    <Show when={["pending", "stale"].includes(x.state)}>
-                      <button class="btn" onClick={() => void attempt(async () => { await core.call("cancelPlan", { plan: x.planId }); void refetch(); say("The plan was canceled."); })}>Cancel</button>
+                    <Show when={vault()?.owner && ["pending", "stale"].includes(x.state)}>
+                      <button class="btn" onClick={() => void attempt(async () => { await core.call("cancelPlan", { plan: x.planId }); setEpoch((n) => n + 1); say("The plan was canceled."); })}>Cancel</button>
                     </Show>
                   </li>
                 )}
               </For>
             </ul>
-          </Show>
-        </Loaded>
-      </section>
+          </Loaded>
+        </section>
+      </Show>
+      <Show when={asking()}>
+        {(q) => (
+        <Dialog title={`Free ${size(q().bytes)}?`} alert onClose={() => setAsking(null)} footer={
+          <>
+            <button class="btn" onClick={() => setAsking(null)}>Not now</button>
+            <button class="btn danger" disabled={busy()} onClick={async () => {
+              setBusy(true);
+              await attempt(async () => {
+                const r = await change("planCleanup", {});
+                say(r.plans[0] ? `Planned. The storage is freed ${when(r.plans[0].executeAfter * 1000)}.` : "There was nothing left to free.");
+              });
+              setBusy(false);
+              setAsking(null);
+            }}>{busy() ? "Planning…" : "Clean up"}</button>
+          </>
+        }>
+          <p>
+            The service deletes {plural(q().objects, "stored part")} that only deleted files use, at every place, after a waiting period.
+            <Show when={q().expired}> {plural(q().expired, "item")} past 30 days in the trash {q().expired === 1 ? "goes" : "go"} for good now.</Show>
+          </p>
+          <p class="dim">Until the waiting period ends you can cancel the plan here. Files that you still have are not touched.</p>
+        </Dialog>
+        )}
+      </Show>
     </Page>
   );
 }
@@ -660,8 +791,16 @@ export function Settings(p: { onMenu: () => void }) {
               <button class="btn" onClick={() => go("devices")}>Show devices</button>
             </Setting>
           </Show>
-          <Setting title="Unlock passphrase" text="It protects the keys in this browser. The vault locks when you choose Lock or close the tab.">
+          <Setting title="Unlock passphrase" text="It protects the keys in this browser. The vault also locks when you choose Lock or close the tab.">
             <button class="btn" onClick={() => setChanging(true)}>Change the passphrase</button>
+          </Setting>
+          <Setting title="Lock by itself" text="After a time without input. It waits for transfers that run.">
+            <select class="btn" aria-label="Lock after" value={lockAfter()} onChange={(e) => lockAfterMinutes(Number(e.currentTarget.value))}>
+              <option value="15">After 15 minutes</option>
+              <option value="60">After 1 hour</option>
+              <option value="480">After 8 hours</option>
+              <option value="0">Never</option>
+            </select>
           </Setting>
           <Setting title="Account" text="Signing out locks the vault. The keys stay protected in this browser.">
             <button class="btn" onClick={() => void signOut()}>Sign out</button>
