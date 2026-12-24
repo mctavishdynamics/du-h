@@ -18,7 +18,7 @@ use serde_json::json;
 use sqlx::Row;
 
 use crate::problem::{Problem, Result};
-use crate::vaults::{authorize, index_of, VaultIndex};
+use crate::vaults::{authorize, give_up, index_of, VaultIndex};
 use crate::{fault, parse_id, path_and_query, AppState, SharedState};
 
 fn parse_json<T: serde::de::DeserializeOwned>(body: &[u8]) -> Result<T> {
@@ -354,7 +354,30 @@ pub async fn get_revisions(
     } else {
         None
     };
-    Ok(Json(wire::RevisionsPage { revisions, next }))
+    let last = revisions.last().map_or(0, |r| r.number);
+    let abandoned = sqlx::query(
+        "SELECT number, digest, record_key, bytes FROM abandoned_revisions \
+         WHERE vault_id = $1 AND by_number BETWEEN $2 AND $3 ORDER BY number",
+    )
+    .bind(vault.0.as_slice())
+    .bind(from as i64)
+    .bind(last as i64)
+    .fetch_all(&state.db)
+    .await?
+    .iter()
+    .map(|row| wire::RevisionEntry {
+        number: row.get::<i64, _>(0) as u64,
+        digest: hex::encode(row.get::<Vec<u8>, _>(1)),
+        key: row.get(2),
+        state: "abandoned".into(),
+        bytes: row.get(3),
+    })
+    .collect();
+    Ok(Json(wire::RevisionsPage {
+        revisions,
+        abandoned,
+        next,
+    }))
 }
 
 pub async fn get_records(
@@ -539,7 +562,35 @@ pub async fn reserve(
         ));
     }
     let predecessor = digest_hex(&req.predecessor_digest)?;
-    if req.predecessor_number != index.accepted_number || predecessor != index.accepted_digest {
+    // An owner device goes on from an earlier revision when it gives up the
+    // present head.
+    let instead = match &req.abandoned {
+        Some(a) if req.predecessor_number < index.accepted_number => {
+            let held = index.device_keys(who.device, caps::MANAGE, crate::now());
+            if held.is_empty() {
+                return Err(Problem::new(
+                    StatusCode::FORBIDDEN,
+                    "grantDenied",
+                    "only an owner device gives up a part of the history",
+                ));
+            }
+            let known: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM revisions WHERE vault_id = $1 AND number = $2 AND digest = $3",
+            )
+            .bind(vault.0.as_slice())
+            .bind(req.predecessor_number as i64)
+            .bind(predecessor.0.as_slice())
+            .fetch_one(&state.db)
+            .await?;
+            known == 1
+                && a.number == index.accepted_number
+                && digest_hex(&a.digest)? == index.accepted_digest
+        }
+        _ => false,
+    };
+    if !instead
+        && (req.predecessor_number != index.accepted_number || predecessor != index.accepted_digest)
+    {
         return Err(Problem::conflict(
             "staleHead",
             "the predecessor is not the current head; read the history again",
@@ -603,8 +654,8 @@ pub async fn reserve(
     .bind(vault.0.as_slice())
     .bind(operation.0.as_slice())
     .bind(who.device.0.as_slice())
-    .bind(index.accepted_number as i64)
-    .bind(index.accepted_digest.0.as_slice())
+    .bind(req.predecessor_number as i64)
+    .bind(predecessor.0.as_slice())
     .bind(serde_json::to_value(&req.expected_versions).unwrap_or_default())
     .bind(serde_json::to_value(&req.versions).unwrap_or_default())
     .bind(lifetime as f64)
@@ -730,13 +781,20 @@ pub async fn commit(
         )
         .with(json!({ "manifests": missing })));
     }
-    let (next, signer_caps) = index.after(&opened).map_err(|e| {
+    let denied = |e: String| {
         Problem::new(
             StatusCode::FORBIDDEN,
             "grantDenied",
             format!("the revision: {e}"),
         )
-    })?;
+    };
+    let instead = rev.number <= index.accepted_number;
+    let (next, signer_caps) = if instead {
+        let next = index.instead(&state.db, &opened).await?;
+        (next.map_err(denied)?, caps::ALL)
+    } else {
+        index.after(&opened).map_err(denied)?
+    };
     if signer_caps & caps::CONTRIBUTE == 0 {
         return Err(Problem::new(
             StatusCode::FORBIDDEN,
@@ -760,6 +818,9 @@ pub async fn commit(
             "reservationExpired",
             "the reservation expired during the commit; reserve again",
         ));
+    }
+    if instead {
+        give_up(&mut tx, vault, rev.number).await?;
     }
     insert_accepted(
         &mut tx,

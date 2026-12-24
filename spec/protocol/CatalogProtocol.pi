@@ -23,7 +23,9 @@ export anchor CatalogProtocol:
         getRevisions:
             needs: A starting revision and a cursor.
             returns:
-                Signed revision records in order, with their exported state.
+                Signed revision records in order, with their exported state. A
+                page with a continuation also holds the revisions that it gave
+                up.
         getRecords:
             needs:
                 The bootstrap, or identifiers of manifests, snapshots,
@@ -37,7 +39,8 @@ export anchor CatalogProtocol:
             needs:
                 Operation identifier, predecessor revision and digest, expected
                 current versions of affected nodes, referenced version
-                identifiers.
+                identifiers. An owner device that goes on from an earlier
+                revision also names the present head, which it gives up.
             returns: A reservation identifier and its lifetime.
             errors:
                 staleHead with the current head, reservationBusy with

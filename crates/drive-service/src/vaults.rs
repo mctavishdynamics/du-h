@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 
 use axum::http::{HeaderMap, Method};
 use drive_archive::history::{check_child, AuthorityState};
-use drive_archive::model::{Bootstrap, OpenedRevision, Revision};
+use drive_archive::model::{caps, Bootstrap, OpenedRevision, Revision};
 use drive_archive::{Digest, Id};
 use sqlx::{PgPool, Row};
 
@@ -61,6 +61,40 @@ impl VaultIndex {
         Ok((next, caps))
     }
 
+    /// Checks a continuation on an earlier accepted revision that gives up
+    /// the present head, and returns the index after it. Its signer is an
+    /// owner device on both sides: on the kept part, and at the head that it
+    /// gives up, so that a removed device cannot undo its removal.
+    pub async fn instead(
+        &self,
+        db: &PgPool,
+        opened: &OpenedRevision,
+    ) -> Result<std::result::Result<Self, String>> {
+        let rev = &opened.revision;
+        let names = rev.continuation.as_ref().is_some_and(|c| {
+            (c.abandoned_number, c.abandoned_digest) == (self.accepted_number, self.accepted_digest)
+        });
+        if !names || rev.number <= 1 || rev.number > self.accepted_number {
+            return Ok(Err("the revision does not give up the present head".into()));
+        }
+        let owner = self
+            .device_keys(rev.signer_device, caps::MANAGE, rev.created_at)
+            .contains(&opened.signer_key);
+        if !owner {
+            return Ok(Err(
+                "the signer is no owner device at the present head".into()
+            ));
+        }
+        let Some(before) = Self::load_until(db, self.vault, rev.number - 1).await? else {
+            return Err(Problem::not_found());
+        };
+        Ok(before.after(opened).and_then(|(next, held)| {
+            (held & caps::MANAGE != 0)
+                .then_some(next)
+                .ok_or_else(|| "the signer is no owner device".into())
+        }))
+    }
+
     /// The signing keys of `device` that hold all of `need` for the next
     /// revision at `now`.
     pub fn device_keys(&self, device: Id, need: u64, now: u64) -> Vec<[u8; 32]> {
@@ -83,6 +117,11 @@ impl VaultIndex {
 
     /// Loads a vault from the database and verifies its accepted history.
     pub async fn load(db: &PgPool, vault: Id) -> Result<Option<Self>> {
+        Self::load_until(db, vault, i64::MAX as u64).await
+    }
+
+    /// The index as it was after revision `last`.
+    async fn load_until(db: &PgPool, vault: Id, last: u64) -> Result<Option<Self>> {
         let Some(row) = sqlx::query("SELECT account, bootstrap FROM vaults WHERE vault_id = $1")
             .bind(vault.0.as_slice())
             .fetch_optional(db)
@@ -95,10 +134,13 @@ impl VaultIndex {
             Problem::internal(format!("stored bootstrap of {vault}: {}", e.message))
         })?;
         let mut index = VaultIndex::new(row.get("account"), bootstrap, digest);
-        let rows = sqlx::query("SELECT bytes FROM revisions WHERE vault_id = $1 ORDER BY number")
-            .bind(vault.0.as_slice())
-            .fetch_all(db)
-            .await?;
+        let rows = sqlx::query(
+            "SELECT bytes FROM revisions WHERE vault_id = $1 AND number <= $2 ORDER BY number",
+        )
+        .bind(vault.0.as_slice())
+        .bind(last as i64)
+        .fetch_all(db)
+        .await?;
         for row in rows {
             let bytes: Vec<u8> = row.get("bytes");
             let opened = Revision::open(&bytes).map_err(|e| {
@@ -114,6 +156,31 @@ impl VaultIndex {
         }
         Ok(Some(index))
     }
+}
+
+/// Takes every revision from the number of a continuation on out of the
+/// accepted history. The caller adds the continuation in the same
+/// transaction.
+pub async fn give_up(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    vault: Id,
+    from: u64,
+) -> std::result::Result<(), sqlx::Error> {
+    for sql in [
+        "INSERT INTO abandoned_revisions (vault_id, digest, number, by_number, bytes, record_key, \
+         signer_device) SELECT vault_id, digest, number, $2, bytes, record_key, signer_device \
+         FROM revisions WHERE vault_id = $1 AND number >= $2 ON CONFLICT DO NOTHING",
+        "DELETE FROM export_jobs WHERE vault_id = $1 AND number >= $2",
+        "DELETE FROM revisions WHERE vault_id = $1 AND number >= $2",
+        "UPDATE replica_progress SET covered = least(covered, $2 - 1) WHERE vault_id = $1",
+    ] {
+        sqlx::query(sql)
+            .bind(vault.0.as_slice())
+            .bind(from as i64)
+            .execute(&mut **tx)
+            .await?;
+    }
+    Ok(())
 }
 
 /// The vault indexes in memory. Each vault has one lock, which serializes

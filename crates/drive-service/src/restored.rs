@@ -17,7 +17,7 @@ use drive_archive::{layout, Digest, Id};
 
 use crate::records::owns_key;
 use crate::storage::StorageAdapter;
-use crate::vaults::VaultIndex;
+use crate::vaults::{give_up, VaultIndex};
 use crate::AppState;
 
 type Res<T> = Result<T, String>;
@@ -88,6 +88,7 @@ async fn list(target: &dyn StorageAdapter, prefix: &str) -> Res<Vec<String>> {
 async fn one_vault(state: &AppState, vault: Id) -> Res<u64> {
     let known: BTreeSet<String> = sqlx::query_scalar(
         "SELECT record_key FROM revisions WHERE vault_id = $1 \
+         UNION SELECT record_key FROM abandoned_revisions WHERE vault_id = $1 \
          UNION SELECT record_key FROM manifests WHERE vault_id = $1 \
          UNION SELECT record_key FROM extra_records WHERE vault_id = $1",
     )
@@ -146,6 +147,15 @@ async fn one_vault(state: &AppState, vault: Id) -> Res<u64> {
                 Err(x) => tracing::warn!("a stored revision does not verify: {x}"),
             }
         }
+        // A continuation gives up a branch that is here too: that one comes
+        // first, as it did, and the continuation replaces it at its end.
+        if next.len() > 1 {
+            next.retain(|(digest, _)| {
+                let c = &found.revisions[digest].0.revision.continuation;
+                c.as_ref()
+                    .is_none_or(|c| !found.revisions.contains_key(&c.abandoned_digest))
+            });
+        }
         // The service accepted one revision per number; two would be a fork,
         // which only the owner resolves.
         if next.len() > 1 {
@@ -156,11 +166,16 @@ async fn one_vault(state: &AppState, vault: Id) -> Res<u64> {
                 index.accepted_number + 1
             ));
         }
-        let Some((digest, after)) = next.pop() else {
-            break;
+        let (digest, after) = match next.pop() {
+            Some(n) => n,
+            None => match replacement(state, &index, &found).await? {
+                Some(n) => n,
+                None => break,
+            },
         };
         let (opened, bytes, key) = found.revisions.remove(&digest).expect("found");
-        adopt(state, vault, &opened, &bytes, &key, &found).await?;
+        let instead = opened.revision.number <= index.accepted_number;
+        adopt(state, vault, &opened, &bytes, &key, &found, instead).await?;
         index = after;
         adopted += 1;
     }
@@ -173,6 +188,22 @@ async fn one_vault(state: &AppState, vault: Id) -> Res<u64> {
     adopt_extra(state, vault, &index, &found).await?;
     adopt_sidecars(state, vault, &index).await?;
     Ok(adopted)
+}
+
+/// The stored continuation that gives up the present head, by the same rules
+/// as a commit.
+async fn replacement(
+    state: &AppState,
+    index: &VaultIndex,
+    found: &Found,
+) -> Res<Option<(Digest, VaultIndex)>> {
+    for (digest, (opened, _, _)) in &found.revisions {
+        let next = index.instead(&state.db, opened).await;
+        if let Ok(next) = next.map_err(|x| format!("{x:?}"))? {
+            return Ok(Some((*digest, next)));
+        }
+    }
+    Ok(None)
 }
 
 /// Reads one unknown record. What does not parse is damage or another
@@ -227,9 +258,13 @@ async fn adopt(
     bytes: &[u8],
     key: &str,
     found: &Found,
+    instead: bool,
 ) -> Res<()> {
     let rev = &opened.revision;
     let mut tx = state.db.begin().await.map_err(e)?;
+    if instead {
+        give_up(&mut tx, vault, rev.number).await.map_err(e)?;
+    }
     for d in &rev.manifest_digests {
         let stored: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM manifests WHERE vault_id = $1 AND digest = $2",

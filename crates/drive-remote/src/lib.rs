@@ -396,6 +396,9 @@ impl RemoteStore {
                     _ => return Ok(None),
                 }
             }
+            for r in page.abandoned {
+                seen.objects.insert(r.key, Arc::new(r.bytes));
+            }
             for r in page.revisions {
                 if let Ok(rev) = Revision::open(&r.bytes) {
                     for d in rev.revision.manifest_digests {
@@ -503,6 +506,43 @@ impl RemoteStore {
     }
 }
 
+/// Reservations, also those that give up a part of the history.
+impl RemoteStore {
+    fn reserve_for(
+        &self,
+        vault: Id,
+        predecessor: (u64, Digest),
+        versions: &[Id],
+        abandoned: Option<(u64, Digest)>,
+    ) -> Result<Reservation> {
+        let operation = Id::random();
+        let req = wire::Reserve {
+            operation_id: operation.hex(),
+            predecessor_number: predecessor.0,
+            predecessor_digest: predecessor.1.hex(),
+            expected_versions: Vec::new(),
+            versions: versions.iter().map(Id::hex).collect(),
+            abandoned: abandoned.map(|(number, digest)| wire::AbandonedHead {
+                number,
+                digest: digest.hex(),
+            }),
+        };
+        let reserved: wire::Reserved = self
+            .retrying(|| {
+                self.json(
+                    "POST",
+                    &Self::path(&format!("/vaults/{vault}/reservations")),
+                    &req,
+                )
+            })
+            .map_err(Failure::into_error)?;
+        Ok(Reservation {
+            reservation_id: Id::parse_hex(&reserved.reservation_id)?,
+            operation_id: operation,
+        })
+    }
+}
+
 impl Store for RemoteStore {
     fn put(&self, key: &str, _bytes: &[u8]) -> Result<()> {
         Err(ArchiveError::invalid(format!(
@@ -574,27 +614,16 @@ impl Store for RemoteStore {
         predecessor: Digest,
         versions: &[Id],
     ) -> Result<Reservation> {
-        let operation = Id::random();
-        let req = wire::Reserve {
-            operation_id: operation.hex(),
-            predecessor_number,
-            predecessor_digest: predecessor.hex(),
-            expected_versions: Vec::new(),
-            versions: versions.iter().map(Id::hex).collect(),
-        };
-        let reserved: wire::Reserved = self
-            .retrying(|| {
-                self.json(
-                    "POST",
-                    &Self::path(&format!("/vaults/{vault}/reservations")),
-                    &req,
-                )
-            })
-            .map_err(Failure::into_error)?;
-        Ok(Reservation {
-            reservation_id: Id::parse_hex(&reserved.reservation_id)?,
-            operation_id: operation,
-        })
+        self.reserve_for(vault, (predecessor_number, predecessor), versions, None)
+    }
+
+    fn reserve_instead(
+        &self,
+        vault: Id,
+        predecessor: (u64, Digest),
+        abandoned: (u64, Digest),
+    ) -> Result<Reservation> {
+        self.reserve_for(vault, predecessor, &[], Some(abandoned))
     }
 
     fn publish(&self, vault: Id, reservation: &Reservation, revision: &[u8]) -> Result<()> {
@@ -1187,6 +1216,14 @@ impl Store for VaultStore {
     }
     fn reserve(&self, vault: Id, n: u64, d: Digest, v: &[Id]) -> Result<Reservation> {
         self.remote.reserve(vault, n, d, v)
+    }
+    fn reserve_instead(
+        &self,
+        vault: Id,
+        predecessor: (u64, Digest),
+        abandoned: (u64, Digest),
+    ) -> Result<Reservation> {
+        self.remote.reserve_instead(vault, predecessor, abandoned)
     }
     fn publish(&self, vault: Id, r: &Reservation, bytes: &[u8]) -> Result<()> {
         self.remote.publish(vault, r, bytes)

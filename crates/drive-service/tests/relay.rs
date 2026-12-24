@@ -141,6 +141,7 @@ fn the_service_refuses_what_the_protocol_forbids() {
             predecessor_number: n,
             predecessor_digest: d.hex(),
             expected_versions: vec![],
+            abandoned: None,
             versions: vec![],
         })
         .unwrap()
@@ -523,6 +524,7 @@ fn a_change_of_thousands_of_files_is_quick() {
         predecessor_number: number,
         predecessor_digest: head.hex(),
         expected_versions: vec![],
+        abandoned: None,
         versions: more.iter().map(Id::hex).collect(),
     })
     .unwrap();

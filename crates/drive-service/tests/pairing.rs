@@ -618,3 +618,133 @@ fn a_revocation_whose_client_left_still_counts() {
         assert_eq!(problem_code(refused), "grantDenied");
     }
 }
+
+/// Sends a revision that this device signs without the checks of a client.
+fn commit_raw(
+    s: &Session,
+    ops: Vec<Operation>,
+    change: impl FnOnce(&mut drive_archive::model::Revision),
+) -> drive_remote::Result<(u64, Digest)> {
+    let (number, digest) = s.head();
+    let vault = s.state.vault();
+    let r = s.store.reserve(vault, number, digest, &[])?;
+    let (key, device) = (&s.keys.device, s.state.device());
+    let made = s.sign_revision(number, digest, ops, &[], None, key, device);
+    let mut rev = drive_archive::model::Revision::open(&made)
+        .unwrap()
+        .revision;
+    rev.reservation_id = r.reservation_id;
+    rev.operation_ids = vec![r.operation_id];
+    change(&mut rev);
+    let bytes = rev.seal(key);
+    s.store.publish(vault, &r, &bytes)?;
+    Ok((number + 1, Digest::of(&bytes)))
+}
+
+#[test]
+fn only_an_owner_device_starts_an_epoch_or_goes_on_from_an_earlier_revision() {
+    let Some(w) = World::new() else {
+        skip("DRIVE_TEST_DATABASE_URL is not set");
+        return;
+    };
+    let (mut owner, _kit, vault) = new_vault(&w);
+    let given = caps::READ | caps::CONTRIBUTE;
+    let (_, mut b) = join(&w, &mut owner, vault, given, None);
+    let e = commit_raw(&b, vec![], |r| r.access_epoch += 1).unwrap_err();
+    assert!(e.message.contains("grantDenied"), "{e}");
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    let before = b.head();
+    w.sql("UPDATE reservations SET state = 'released'");
+    add_file(&mut b, "a.txt", b"a");
+    let end = b.head();
+    let e = b.store.reserve_instead(vault, before, end).unwrap_err();
+    assert!(e.message.contains("grantDenied"), "{e}");
+    owner.reload().unwrap();
+    // The owner names another end, or a revision that is not there.
+    let other = Digest::of(b"other");
+    for (on, over) in [(before, (end.0, other)), ((before.0, other), end)] {
+        let e = owner.store.reserve_instead(vault, on, over).unwrap_err();
+        assert!(e.message.contains("staleHead"), "{e}");
+    }
+}
+
+/// A device that may only contribute signs a revision that no reader can
+/// apply. The owner device goes on from the one before it, and a database
+/// from a backup, taken before or after that revision, ends the same way.
+#[test]
+fn an_owner_repairs_a_head_through_the_service() {
+    for backup_after in [false, true] {
+        let Some(mut w) = World::new() else {
+            skip("DRIVE_TEST_DATABASE_URL is not set");
+            return;
+        };
+        let (mut owner, kit, vault) = new_vault(&w);
+        add_file(&mut owner, "a.txt", b"a");
+        let given = caps::READ | caps::CONTRIBUTE;
+        let (bad, b) = join(&w, &mut owner, vault, given, None);
+        let (_, mut other) = join(&w, &mut owner, vault, given, None);
+        owner.reload().unwrap();
+        other.reload().unwrap();
+        let mut b = owner_again(&w, &b);
+        b.reload().unwrap();
+        let backup = |w: &mut World| {
+            w.service.stop();
+            w.back_up_database();
+            w.service.restart("");
+        };
+        if !backup_after {
+            backup(&mut w);
+        }
+        let node = owner.catalog.lookup("/a.txt").unwrap();
+        let keep = owner.head();
+        let end = commit_raw(&b, vec![Operation::new(OpKind::Purge, node)], |_| ()).unwrap();
+        if backup_after {
+            backup(&mut w);
+        }
+
+        assert!(owner.reload().is_err());
+        owner.refresh().unwrap();
+        assert!(owner.warning().unwrap().contains(&bad.device_id.hex()));
+        let store = || {
+            Arc::new(VaultStore {
+                remote: device_store(&w, &owner),
+                vault,
+            })
+        };
+        let v = drive_client::resolve::overview(&*store(), &owner.state, clock).unwrap();
+        assert_eq!(v["kind"], "repair", "{v}");
+        let typed = v["choices"][0]["confirm"].as_str().unwrap();
+        let state = owner.state.clone();
+        let mut s = drive_client::resolve::resolve_history(
+            store(),
+            state,
+            clock,
+            keep.1,
+            None,
+            typed,
+            None,
+        )
+        .unwrap();
+        assert_eq!(s.head().0, end.0, "the same number, another revision");
+        s.segment_bytes = 1024 * 1024;
+        add_file(&mut s, "after.txt", b"after");
+        other.refresh().unwrap();
+        assert!(other.catalog.lookup("/after.txt").is_some());
+        assert!(b.store.source().is_err(), "the device was removed");
+
+        for restored in [false, true] {
+            if restored {
+                w.service.stop();
+                w.restore_database();
+                w.service.restart("");
+                other.reload().unwrap();
+                assert_eq!(other.head(), s.head());
+                add_file(&mut other, "later.txt", b"later");
+                assert_eq!(restore_from_root(&w, &kit, "later.txt"), b"later");
+            }
+            assert_eq!(restore_from_root(&w, &kit, "after.txt"), b"after");
+            let abandoned = query(&w, "SELECT count(*)::text FROM abandoned_revisions");
+            assert_eq!(abandoned, "1");
+        }
+    }
+}
