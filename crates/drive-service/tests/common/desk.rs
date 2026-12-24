@@ -56,6 +56,8 @@ struct Script {
     /// The next answers; an empty one is Cancel.
     answers: VecDeque<Vec<PathBuf>>,
     asked: Vec<Asked>,
+    /// How many answers the window was sent.
+    answered: usize,
 }
 
 struct Chooser(Arc<Mutex<Script>>);
@@ -91,6 +93,7 @@ impl Chooser {
         );
         let path = OwnedObjectPath::try_from(path).unwrap();
         let (bus, to, at) = (bus.clone(), sender.to_string(), path.clone());
+        let script = self.0.clone();
         std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(200));
             let uris: Vec<String> = picked.iter().map(|p| uri(p)).collect();
@@ -105,6 +108,7 @@ impl Chooser {
                     &(code, results),
                 )
                 .unwrap();
+            script.lock().unwrap().answered += 1;
         });
         path
     }
@@ -192,17 +196,14 @@ impl Portal {
         self.shown.lock().unwrap().clone()
     }
 
-    /// Waits for the next dialog that the window opens.
+    /// Waits for the next dialog that the window opens, and until the
+    /// person answered it.
     pub fn asked(&self, seen: &mut usize) -> Asked {
-        let end = Instant::now() + Duration::from_secs(15);
-        loop {
-            if let Some(a) = self.script.lock().unwrap().asked.get(*seen) {
-                *seen += 1;
-                return a.clone();
-            }
-            assert!(Instant::now() < end, "no dialog opened");
-            std::thread::sleep(Duration::from_millis(50));
-        }
+        super::until("the answer to a file dialog", || {
+            self.script.lock().unwrap().answered > *seen
+        });
+        *seen += 1;
+        self.script.lock().unwrap().asked[*seen - 1].clone()
     }
 }
 
@@ -307,7 +308,6 @@ pub fn drop_files(display: &str, at: (i16, i16), files: &[&Path]) {
                     .unwrap();
                 c.flush().unwrap();
                 given = true;
-                std::thread::sleep(Duration::from_millis(300));
                 // The pointer moves on over the window, then lets go.
                 send("XdndPosition", [me, 0, place, CURRENT_TIME, copy]);
             }

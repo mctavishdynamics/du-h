@@ -54,6 +54,7 @@ impl Computer {
         }
         let paths = format!("{}:/usr/bin:/bin", path.display());
         let user = home.display().to_string();
+        let rounds = home.join("rounds").display().to_string();
         let v = Screen::open_with(
             bin,
             tool,
@@ -65,6 +66,7 @@ impl Computer {
                 ("DRIVE_TEST_KDF_LOG_N", "10"),
                 ("DRIVE_SEGMENT_BYTES", "1048576"),
                 ("DRIVE_BACKOFF_MS", "50"),
+                ("DRIVE_TEST_ROUNDS", &rounds),
             ],
         );
         Self { home, drive, v }
@@ -114,7 +116,11 @@ impl Computer {
         });
         v.wait_for("join");
         // The service says how many vaults the account has.
-        std::thread::sleep(Duration::from_millis(1500));
+        v.wait_for(if kit.is_some() {
+            "Create your first one here"
+        } else {
+            "Your account has a vault already"
+        });
         v.picture(if kit.is_some() {
             "21-choose-create"
         } else {
@@ -201,7 +207,7 @@ fn a_new_computer_sets_up_and_moves_files_through_the_window() {
     // Cancel in the dialog keeps the form; the second try goes through.
     let q = portal.asked(&mut seen);
     assert!(q.save && q.name.as_deref() == Some("drive-recovery-kit.txt"));
-    std::thread::sleep(Duration::from_secs(1));
+    whole_rounds(&a.home.join("rounds"), "turn", 2);
     assert!(a.cli(&["status"])["vault"].is_null());
     portal.pick(&[&kit]);
     a.v.keys(&["Return"]);
@@ -216,12 +222,13 @@ fn a_new_computer_sets_up_and_moves_files_through_the_window() {
     let words = words.display().to_string();
     let proved = a.cli(&["test-kit", &kit_path, "--kit-passphrase-file", &words]);
     assert_eq!(proved["recovery"], "recovery-ready", "{proved}");
-    std::thread::sleep(Duration::from_secs(4));
+    a.v.wait_for("The kit opens this vault. Storage was not read independently yet.");
     a.v.picture("23-ready");
     // The window offers the keyring, turned on.
     assert_eq!(a.cli(&["status"])["keyring"]["on"], ring.is_some());
     a.v.keys(&["Escape"]);
-    std::thread::sleep(Duration::from_millis(500));
+    a.v.wait_gone("copy-note");
+    a.v.wait_for("This folder is empty");
     a.v.picture("24-empty");
     // The vault has the name that the form suggested.
     a.v.wait_for("My files");
@@ -247,7 +254,8 @@ fn a_new_computer_sets_up_and_moves_files_through_the_window() {
         a.names("/").contains(&"dropped file.txt".to_string())
             && a.names("/Trip/Day 1") == ["plan.txt"]
     });
-    std::thread::sleep(Duration::from_millis(1500));
+    a.v.wait_gone("not in the vault yet");
+    a.v.wait_for("dropped file.txt");
     a.v.picture("25-files");
 
     // A name that is taken and a link in one drop: after the decision the
@@ -255,9 +263,10 @@ fn a_new_computer_sets_up_and_moves_files_through_the_window() {
     let link = files.join("shortcut");
     std::os::unix::fs::symlink(&one, &link).unwrap();
     drop_files(&a.v.display, (600, 500), &[&three, &link]);
-    std::thread::sleep(Duration::from_secs(2));
+    a.v.wait_for("skip");
     a.v.picture("25-taken");
     a.v.keys(&["Tab", "Tab", "Return"]);
+    a.v.wait_for("copy-note");
     a.v.picture("25-left-out");
     a.v.keys(&["Escape"]);
     assert!(!a.names("/").iter().any(|n| n.starts_with("shortcut")));
@@ -267,7 +276,6 @@ fn a_new_computer_sets_up_and_moves_files_through_the_window() {
     portal.pick(&[&inbox]);
     a.v.press("row-0");
     a.v.keys(&["Home"]);
-    std::thread::sleep(Duration::from_millis(500));
     a.v.picture("26-picked");
     a.v.keys(&["shift+F10"]);
     a.v.press("Download");
@@ -314,7 +322,7 @@ fn a_new_computer_sets_up_and_moves_files_through_the_window() {
     a.v.wait_for("Unlock passphrase");
     a.v.write("first passphrase");
     a.v.keys(&["Return"]);
-    std::thread::sleep(Duration::from_secs(3));
+    a.v.wait_for("error");
     assert!(locked());
     a.v.keys(&["ctrl+a"]);
     a.v.write("a later passphrase");
@@ -338,8 +346,10 @@ fn a_new_computer_sets_up_and_moves_files_through_the_window() {
     a.v.press("restart-daemon");
     until("another daemon", || a.pid() != before);
     until("its answer", || a.cli(&["status"])["protocol"] == 1);
-    std::thread::sleep(Duration::from_secs(3));
-    if locked() {
+    // The keyring unlocks it by itself, where there is one.
+    if ring.is_some() {
+        until("the unlock with the keyring", || !locked());
+    } else {
         a.v.wait_for("Unlock passphrase");
         a.v.write("a later passphrase");
         a.v.keys(&["Return"]);
@@ -416,7 +426,15 @@ fn a_new_computer_sets_up_and_moves_files_through_the_window() {
         b.cli(&["status"])["head"].is_number()
     });
     until("its files", || b.names("/Trip/Day 1") == ["plan.txt"]);
-    std::thread::sleep(Duration::from_secs(2));
+    // It says once what it could not check, with the number of the revision.
+    b.v.wait_for("This device sees the vault for the first time.");
+    let head = b.v.wait_for("said-1").label;
+    let now = a.cli(&["status"])["head"].to_string();
+    assert!(head.contains(&format!("revision {now} ")), "{now}: {head}");
+    b.v.picture("30-first-sight");
+    b.v.keys(&["Escape"]);
+    b.v.wait_gone("copy-note");
+    b.v.wait_for("Trip");
     b.v.picture("30-joined");
 
     // The daemon that the button started outlives the group of the window.
@@ -477,7 +495,10 @@ fn a_kit_brings_everything_back_through_the_window() {
     portal.pick(&[&store]);
     v.press("choose-storage");
     assert!(portal.asked(&mut seen).folders);
-    std::thread::sleep(Duration::from_millis(500));
+    until("the folder in its field", || {
+        v.find("choose-storage-0")
+            .is_some_and(|c| c.label == "filled")
+    });
     v.press("look");
     // The kit has a passphrase, which the window learns only now.
     v.wait_for("old-error");
@@ -537,8 +558,9 @@ fn a_kit_brings_everything_back_through_the_window() {
     let r = import();
     assert_eq!(r["problemCount"], 0, "{r}");
     assert_eq!(r["versionsDone"], r["versions"], "{r}");
-    std::thread::sleep(Duration::from_secs(4));
+    v.wait_for("copy-note");
     v.keys(&["Escape"]);
+    v.wait_gone("copy-note");
     v.picture("47-imported");
     // Its own kit restores the new vault with the same current files.
     let again = w.dir.path().join("again");

@@ -62,8 +62,15 @@ const LIST: [(&str, InList, &str); 10] = [
     ("menu", InList::Menu, "Everything that can be done with it"),
 ];
 
+#[cfg(debug_assertions)]
+actions!(drive, [CountMe]);
+
 pub fn bind(cx: &mut App) {
     cx.bind_keys(everywhere().into_iter().map(|k| k.2));
+    // A test on a display presses it after others: once the map counts it,
+    // the window has done what came before.
+    #[cfg(debug_assertions)]
+    cx.bind_keys([KeyBinding::new("ctrl-alt-shift-f12", CountMe, None)]);
 }
 
 pub fn in_list(k: &Keystroke) -> Option<InList> {

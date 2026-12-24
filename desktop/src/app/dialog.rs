@@ -678,7 +678,7 @@ impl Drive {
                     dim("To open this vault again you need its unlock passphrase, so make sure that you know it."),
                 ], vec![cancel("Stay here", cx), button(t, "modal-ok", go, Kind::Primary, !busy, cx.listener(move |this, _, _, cx| this.switch(target.clone(), cx))).into_any_element()])
             }
-            Modal::Note { title, lines } => (title.clone(), lines.iter().map(|l| p(l.clone())).collect(), vec![
+            Modal::Note { title, lines } => (title.clone(), lines.iter().enumerate().map(|(i, l)| map::spot(div().id(("said", i)), ("said", i), l.clone()).role(Role::Label).aria_label(l.clone()).child(l.clone()).into_any_element()).collect(), vec![
                 copies("copy-note", "Copy", lines.join("\n"), "The text is copied.", cx), cancel("Close", cx)]),
         };
         let error = open.error.clone();

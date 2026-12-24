@@ -37,6 +37,7 @@ mod on {
     thread_local! {
         /// Those of the frame that is being drawn, and of the last whole one.
         static SPOTS: RefCell<(Vec<Spot>, Vec<Spot>)> = const { RefCell::new((Vec::new(), Vec::new())) };
+        static COUNTED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
         static WRITTEN: RefCell<String> = const { RefCell::new(String::new()) };
     }
 
@@ -61,6 +62,11 @@ mod on {
         ).absolute().inset_0())
     }
 
+    /// Counts a key of a test, for the next frame.
+    pub fn count() {
+        COUNTED.set(COUNTED.get() + 1);
+    }
+
     /// The last element of a frame: what was marked is now what shows.
     pub fn end() -> Option<impl IntoElement> {
         Some(canvas(|_, _, _| (), |_, _, window, _| {
@@ -72,7 +78,7 @@ mod on {
                 let list: Vec<_> = s.1.iter().map(|x| json!({"id": x.id, "label": x.label,
                     "x": f32::from(x.at.origin.x), "y": f32::from(x.at.origin.y),
                     "w": f32::from(x.at.size.width), "h": f32::from(x.at.size.height)})).collect();
-                let text = json!({"left": f32::from(whole.origin.x), "top": f32::from(whole.origin.y), "width": f32::from(whole.size.width), "height": f32::from(whole.size.height), "controls": list}).to_string();
+                let text = json!({"counted": COUNTED.get(), "left": f32::from(whole.origin.x), "top": f32::from(whole.origin.y), "width": f32::from(whole.size.width), "height": f32::from(whole.size.height), "controls": list}).to_string();
                 WRITTEN.with_borrow_mut(|w| {
                     if *w != text {
                         let part = std::path::Path::new(&path).with_extension("part");

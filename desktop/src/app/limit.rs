@@ -134,7 +134,7 @@ impl Drive {
     pub(super) fn limit_line(&self, t: Theme, cx: &mut Context<Self>) -> El {
         let waits = self.limit["waits"] == true;
         let words = rule_words(&self.limit["rule"]) + if waits { " This rule waits for you and deletes nothing yet." } else { "" };
-        line(t).child(two(t, "Earlier versions".into(), words))
+        line(t).child(map::spot(two(t, "Earlier versions".into(), words.clone()).id("limit-words"), "limit-words", words))
             .child(ui::unless(button(t, "version-limit", if waits { "Look at it" } else { "Change" }, Kind::Plain, self.online && !self.runs("limit"), cx.listener(|this, _, _, cx| this.ask_limit(cx))), self.online, AWAY)).into_any_element()
     }
 

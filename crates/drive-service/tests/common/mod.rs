@@ -78,7 +78,7 @@ fn noted(file: &Path, name: &str) -> usize {
 /// Waits until this many whole rounds began and ended from now on. A test
 /// that nothing happens needs it: else it also passes when nothing ran.
 #[track_caller]
-fn whole_rounds(file: &Path, name: &str, rounds: usize) {
+pub fn whole_rounds(file: &Path, name: &str, rounds: usize) {
     // The next note can end a round that runs already.
     let want = noted(file, name) + rounds + 1;
     until(&format!("{rounds} rounds of {name}"), || {

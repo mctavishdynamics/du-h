@@ -563,7 +563,7 @@ impl Drive {
                         .bg(t.surface)
                         .child(heading(title, 20.))
                         .children(body)
-                        .when(!self.setup_error.is_empty(), |d| d.child(div().id("error").role(Role::Alert).aria_label(self.setup_error.clone()).text_color(t.failure).child(self.setup_error.clone()))),
+                        .when(!self.setup_error.is_empty(), |d| d.child(map::spot(div().id("error"), "error", self.setup_error.clone()).role(Role::Alert).aria_label(self.setup_error.clone()).text_color(t.failure).child(self.setup_error.clone()))),
                 ))
             .into_any_element()
     }
@@ -603,12 +603,13 @@ impl Drive {
                 Setup::Choose => {
                     let has = self.service["vaults"].as_u64();
                     let kind = |mine: bool| if mine { Kind::Primary } else { Kind::Plain };
+                    let advice = match has {
+                        Some(0) => "A vault holds your files, locked with keys that only your devices have. Create your first one here.",
+                        Some(_) => "Your account has a vault already. Join it to see your files here.",
+                        None => "Create a vault, or join the one you already have.",
+                    };
                     self.card(t, "Set up this computer", [vec![
-                        line(match has {
-                            Some(0) => "A vault holds your files, locked with keys that only your devices have. Create your first one here.",
-                            Some(_) => "Your account has a vault already. Join it to see your files here.",
-                            None => "Create a vault, or join the one you already have.",
-                        }),
+                        map::spot(div().id("advice"), "advice", advice).text_color(t.text_2).child(advice).into_any_element(),
                         row()
                             .child(button(t, "create", "Create a new vault", kind(has == Some(0)), true, cx.listener(|this, _, w, cx| this.begin(Setup::Create, w, cx))))
                             .child(button(t, "join", "Join an existing vault", kind(has.is_some_and(|n| n > 0)), true, cx.listener(|this, _, w, cx| this.begin(Setup::Join, w, cx))))

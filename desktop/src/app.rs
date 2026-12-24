@@ -689,6 +689,24 @@ impl Drive {
         }
     }
 
+    /// What had the keyboard can go away with the page or the step of a
+    /// dialog that held it. No key would do anything then, not even Tab.
+    fn keep_keyboard(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(had) = window.focused(cx) else { return };
+        let this = cx.weak_entity();
+        window.on_next_frame(move |window, cx| {
+            // Another control that got it meanwhile shows with the next frame.
+            if had.is_rendered(window) || window.focused(cx).as_ref() != Some(&had) {
+                return;
+            }
+            this.update(cx, |this, cx| {
+                let to = if this.dialogs.is_open() { this.dialog_focus.clone() } else { this.home() };
+                window.focus(&to, cx);
+                cx.notify();
+            }).ok();
+        });
+    }
+
     /// What has the focus when nothing else asks for it.
     fn home(&self) -> FocusHandle {
         if self.phase == Phase::Open && self.view.lists() { self.list_focus.clone() } else { self.root.clone() }
@@ -802,6 +820,7 @@ impl Render for Drive {
         }
         self.drop_pictures(window, cx);
         self.settle_focus(window, cx);
+        self.keep_keyboard(window, cx);
         let body: El = if open {
             let view = match self.view {
                 View::Files | View::Recent => {
@@ -840,7 +859,13 @@ impl Render for Drive {
         } else {
             self.gate(t, cx)
         };
-        div()
+        let whole = div();
+        #[cfg(debug_assertions)]
+        let whole = whole.on_action(cx.listener(|_, _: &CountMe, _, cx| {
+            map::count();
+            cx.notify();
+        }));
+        whole
             .id("window")
             .track_focus(&self.root)
             .role(Role::Application)

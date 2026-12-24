@@ -81,6 +81,9 @@ fn whole(paths: &Paths, first: Reply, op: &str, from: &str, lists: &[(&str, &str
     }
 }
 
+/// The guide for the owner names this entry with the same words.
+pub(super) const LOST: &str = "I lost all my devices";
+
 impl Drive {
     // -- the state ------------------------------------------------------------------
 
@@ -476,7 +479,7 @@ impl Drive {
         } else if active(restore) {
             ("A restore from a kit", if moving(restore) { "It goes on." } else { "It waits for you." }, "Look at it")
         } else {
-            ("I lost all my devices", "The recovery kit and the storage of the vault bring your files back, without the service.", "Use the kit")
+            (LOST, "The recovery kit and the storage of the vault bring your files back, without the service.", "Use the kit")
         };
         line(t).border_b_0().child(two(t, title.into(), words.into()))
             .child(button(t, "old", label, Kind::Plain, true, cx.listener(|this, _, w, cx| this.open_old(w, cx)))).into_any_element()
@@ -544,7 +547,8 @@ impl Drive {
     fn old_place(&self, t: Theme, label: &str, f: &Entity<TextInput>, (id, choose, words): (&'static str, &'static str, &'static str), cx: &mut Context<Self>) -> El {
         let to = f.clone();
         let folder = *f != self.fields.old_kit;
-        row().items_end().child(div().flex_1().min_w(em(240.)).child(self.field(t, label, f)))
+        let filled = if f.read(cx).text().is_empty() { "" } else { "filled" };
+        row().items_end().child(map::spot(div().id((id, 0usize)), (id, 0usize), filled).flex_1().min_w(em(240.)).child(self.field(t, label, f)))
             .child(button(t, id, choose, Kind::Plain, !self.old.busy, cx.listener(move |this, _, _, cx| this.choose_old(folder, to.clone(), words, cx))))
             .into_any_element()
     }

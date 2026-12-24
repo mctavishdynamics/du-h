@@ -128,7 +128,7 @@ fn a_protected_kit_asks_for_its_passphrase(cx: &mut TestAppContext) {
     });
     let (drive, cx) = fake.open(cx);
     opened(&drive, cx);
-    for (button, op, done) in [("test-kit", "test-kit", "The kit works"), ("renew-kit", "refresh-kit", "The new kit is at")] {
+    for (button, op, done) in [("test-kit", "test-kit", "The kit opens this vault"), ("renew-kit", "refresh-kit", "The new kit is at")] {
         press("nav-settings", cx);
         press(button, cx);
         cx.simulate_path_prompt_response(|_| Some(vec!["/tmp/kit.txt".into()]));
@@ -1361,6 +1361,9 @@ fn a_rule_for_earlier_versions_shows_what_goes_first(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("enter");
     until("the list", &drive, cx, |_| map::all().iter().any(|s| s.id == "gone-0"));
     assert!(spot("gone-0", cx).label.starts_with("/plan.txt: 2 versions"));
+    // The field that had the keyboard is gone; the dialog has it now.
+    cx.update(|window, cx| _ = window.simulate_next_frame(cx));
+    drive.update_in(cx, |d, window, _| assert!(d.dialog_focus.is_focused(window)));
     // So far nothing changed, and Enter deletes nothing.
     cx.simulate_keystrokes("enter");
     assert!(asks(&fake, "set-version-limit").is_empty());
@@ -1438,4 +1441,187 @@ fn the_cached_previews_go_with_one_button(cx: &mut TestAppContext) {
     drive.read_with(cx, |d, _| assert_eq!(d.pictures.held().count(), 0));
     // Without any there is nothing to press, and no word of a witness.
     assert!(map::all().iter().all(|s| !s.label.to_lowercase().contains("witness")));
+}
+
+#[test]
+fn the_guide_names_the_way_back_as_the_window_does() {
+    assert!(include_str!("../../../docs/GUIDE.md").contains(&format!("**{}**", old::LOST)));
+}
+
+#[gpui::test]
+fn a_conflict_has_a_mark_until_it_has_another_name(cx: &mut TestAppContext) {
+    const BESIDE: &str = "report (conflict from desk 2026-12-24).txt";
+    let name = Arc::new(std::sync::Mutex::new(BESIDE.to_string()));
+    let now = name.clone();
+    let mut done = job(1, "report.txt", "upload", "complete");
+    done["conflict"] = json!(BESIDE);
+    let answer = with_jobs(Arc::new(std::sync::Mutex::new(vec![done])));
+    let fake = Fake::start(move |r| match text(r, "view") {
+        "folder" => {
+            let name = now.lock().unwrap().clone();
+            let mut beside = file("c");
+            beside["conflict"] = json!(name == BESIDE);
+            beside["name"] = json!(name);
+            Ok(json!({"id": "top", "path": [], "entries": [{"id": "dir", "name": "dir", "kind": "folder"}, beside, file("report.txt")]}))
+        }
+        "renameItem" => {
+            *now.lock().unwrap() = text(&r["params"], "name").into();
+            Ok(json!({}))
+        }
+        _ => answer(r),
+    });
+    let (drive, cx) = fake.open(cx);
+    until("the files", &drive, cx, |d| d.list.rows.len() == 3 && d.can_write() && !d.jobs.is_empty());
+    assert!(!spots("conflict-1", cx).is_empty() && spots("conflict-2", cx).is_empty());
+    assert!(spot("row-1", cx).label.ends_with("Conflict: two devices changed this file, and both are kept"));
+    assert!(!spot("row-2", cx).label.contains("Conflict"));
+    press("view", cx);
+    assert!(!spots("conflict-1", cx).is_empty(), "the grid has it too");
+    press("view", cx);
+    // The transfer says where the file went.
+    press("nav-transfers", cx);
+    assert_eq!(spot("note-1", cx).label, format!("Another device changed this file meanwhile, so both are kept. This one is {BESIDE}"));
+    press("root", cx);
+    until("the files again", &drive, cx, |d| d.list.rows.len() == 3);
+    press("row-1", cx);
+    cx.simulate_keystrokes("f2 ctrl-a");
+    cx.simulate_input("mine.txt");
+    cx.simulate_keystrokes("enter");
+    until("the new name", &drive, cx, |d| rows(d) == ["dir", "mine.txt", "report.txt"] && d.list.rows[1]["conflict"] == false);
+    assert!(spots("conflict-1", cx).is_empty());
+}
+
+#[gpui::test]
+fn recovery_is_ready_only_without_the_service(cx: &mut TestAppContext) {
+    fn note(read: &str) -> &'static str {
+        if read == "independent" { "Recovery is ready: the kit alone restored a test file from the storage." } else { "The kit opens this vault. Storage was not read independently yet." }
+    }
+    let read = Arc::new(std::sync::Mutex::new("service"));
+    let now = read.clone();
+    let fake = Fake::start(move |r| {
+        let read = *now.lock().unwrap();
+        if text(r, "op") == "test-kit" {
+            return Ok(json!({"recovery": "recovery-ready", "recoveryRead": read, "note": note(read)}));
+        }
+        let mut v = vault(r)?;
+        if text(r, "view") == "vault" {
+            v["recoveryRead"] = json!(read);
+            v["recoveryNote"] = json!(note(read));
+        }
+        Ok(v)
+    });
+    let (drive, cx) = fake.open(cx);
+    opened(&drive, cx);
+    press("nav-settings", cx);
+    assert!(!spots("The kit was opened and works", cx).is_empty() && spots("Recovery is ready", cx).is_empty());
+    for (read_by, title) in [("service", "The kit was opened and works"), ("independent", "Recovery is ready")] {
+        *read.lock().unwrap() = read_by;
+        press("test-kit", cx);
+        cx.simulate_path_prompt_response(|_| Some(vec!["/tmp/kit.txt".into()]));
+        until("the words of the daemon", &drive, cx, |d| d.toast == note(read_by) && d.vault["recoveryRead"] == read_by);
+        assert!(!spots(title, cx).is_empty(), "{title}");
+    }
+    assert!(spots("kit-path", cx).is_empty());
+    // Without a read path it leads to the page that adds one.
+    *read.lock().unwrap() = "service";
+    drive.update(cx, |d, cx| d.load(cx));
+    until("the weaker fact", &drive, cx, |d| d.vault["recoveryRead"] == "service");
+    press("kit-path", cx);
+    drive.read_with(cx, |d, _| assert!(d.view == View::Storage));
+}
+
+#[gpui::test]
+fn joining_says_once_what_nobody_could_check(cx: &mut TestAppContext) {
+    let joined = Arc::new(AtomicU32::new(0));
+    let now = joined.clone();
+    let fake = Fake::start(move |r| match (text(r, "op"), now.load(Ordering::SeqCst)) {
+        ("status", 0) => Ok(json!({"vault": null, "pairingCode": "ABCD", "pairingExpiresAt": 4_000_000_000_u64})),
+        ("pair-status", _) => {
+            now.store(1, Ordering::SeqCst);
+            Ok(json!({"state": "paired", "keyringProblem": null, "head": 41, "firstSight": "This device sees the vault for the first time."}))
+        }
+        _ => vault(r),
+    });
+    let (drive, cx) = fake.open(cx);
+    until("the words", &drive, cx, |d| d.dialogs.is_open());
+    opened(&drive, cx);
+    drive.read_with(cx, |d, _| {
+        let Some(Modal::Note { lines, .. }) = d.dialogs.open().map(|o| &o.modal) else { panic!("another dialog") };
+        assert_eq!(lines[0], "This device sees the vault for the first time.");
+        assert!(lines[1].contains("revision 41") && lines.len() == 2, "{lines:?}");
+    });
+    // The keyboard is in the dialog and then in the files.
+    drive.update_in(cx, |d, window, cx| assert!(d.dialog_focus.contains_focused(window, cx)));
+    cx.simulate_keystrokes("escape");
+    drive.update_in(cx, |d, window, _| assert!(!d.dialogs.is_open() && d.list_focus.is_focused(window)));
+    pause(cx, 2500);
+    drive.read_with(cx, |d, _| assert!(!d.dialogs.is_open()));
+    assert_eq!(asks(&fake, "pair-status").len(), 1);
+}
+
+#[gpui::test]
+fn an_only_owner_is_told_in_the_settings(cx: &mut TestAppContext) {
+    let owners = Arc::new(AtomicU32::new(1));
+    let now = owners.clone();
+    let fake = Fake::start(move |r| {
+        let mut v = vault(r)?;
+        if text(r, "view") == "vault" {
+            v["ownerDevices"] = json!(now.load(Ordering::SeqCst));
+        }
+        Ok(v)
+    });
+    let (drive, cx) = fake.open(cx);
+    opened(&drive, cx);
+    const TITLE: &str = "Only one device owns this vault";
+    assert!(spots(TITLE, cx).is_empty(), "no banner over the files");
+    press("nav-settings", cx);
+    assert!(!spots(TITLE, cx).is_empty());
+    press("second-owner", cx);
+    until("the devices", &drive, cx, |d| d.view == View::Devices && d.unread.is_none());
+    assert!(!spots(TITLE, cx).is_empty());
+    owners.store(2, Ordering::SeqCst);
+    drive.update(cx, |d, cx| d.load(cx));
+    until("the second owner", &drive, cx, |d| !d.one_owner());
+    assert!(spots(TITLE, cx).is_empty());
+    press("nav-settings", cx);
+    assert!(spots(TITLE, cx).is_empty());
+}
+
+#[gpui::test]
+fn an_app_that_is_too_old_says_only_that(cx: &mut TestAppContext) {
+    let old = Arc::new(AtomicU32::new(1));
+    let now = old.clone();
+    let fake = Fake::start(move |r| match text(r, "op") {
+        "status" if now.load(Ordering::SeqCst) == 1 => Ok(json!({"vault": "v", "locked": false, "online": false, "head": null, "securityWarning": null,
+            "updateNeeded": "this vault was changed by a newer version; update this app to open it"})),
+        _ => vault(r),
+    });
+    let (drive, cx) = fake.open(cx);
+    until("the state", &drive, cx, |d| d.outdated());
+    assert!(!spots("Update this app", cx).is_empty());
+    assert!(spots("nav-settings", cx).is_empty() && spots("sign-in-again", cx).is_empty() && spots("read-again", cx).is_empty());
+    press("look-again", cx);
+    until("the question", &drive, cx, |d| !d.runs("look-again") && !asks(&fake, "refresh").is_empty());
+    assert!(asks(&fake, "history").is_empty(), "there is nothing to decide");
+    old.store(0, Ordering::SeqCst);
+    opened(&drive, cx);
+    assert!(spots("Update this app", cx).is_empty());
+}
+
+#[gpui::test]
+fn a_device_with_another_version_is_not_approved(cx: &mut TestAppContext) {
+    let fake = Fake::start(|r| match text(r, "op") {
+        "pairings" => Ok(json!({"pairings": [
+            {"request": "r1", "device": "d1", "platform": "linux", "capabilities": "read", "expiresAt": 4_000_000_000_u64, "outdated": true},
+            {"request": "r2", "device": "d2", "platform": "linux", "capabilities": "read", "expiresAt": 4_000_000_000_u64, "outdated": false}]})),
+        _ => vault(r),
+    });
+    let (drive, cx) = fake.open(cx);
+    opened(&drive, cx);
+    press("nav-devices", cx);
+    until("the requests", &drive, cx, |d| d.pairings.len() == 2 && d.unread.is_none());
+    assert!(spots("approve-0", cx).is_empty() && !spots("approve-1", cx).is_empty());
+    press("reject-0", cx);
+    until("the rejection", &drive, cx, |_| asks(&fake, "reject").len() == 1);
+    assert_eq!(asks(&fake, "reject")[0]["request"], "r1");
 }
