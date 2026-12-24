@@ -43,7 +43,7 @@ impl Pc {
 fn the_programs_of_windows_keep_and_give_back_files() {
     let Some(exe) = std::env::var_os("DRIVE_TEST_WINDOWS_CLIENT") else {
         // It is no part of the ordinary tests: it needs another build.
-        eprintln!("skipped: DRIVE_TEST_WINDOWS_CLIENT is not set");
+        eprintln!("no Windows client was built, so this shows nothing: see docs/PLATFORMS.md");
         return;
     };
     let Some(w) = World::new() else {
