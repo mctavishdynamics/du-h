@@ -624,7 +624,9 @@
   "area": "keys"
  },
  "F4-06": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "a343de0 drive-client history an_owner_repairs_a_head_that_nobody_can_apply; drive-service pairing an_owner_repairs_a_head_through_the_service, also after a restored database; fixtures body-*-repaired in both readers",
+  "commit": "e516859",
   "area": "keys"
  },
  "F4-07": {
@@ -684,7 +686,9 @@
   "area": "keys"
  },
  "F4-18": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "drive-service pending, three tests with a stopped exporter: client, new vault and daemon",
+  "commit": "ffc6d3b",
   "area": "keys"
  },
  "F4-19": {
@@ -2338,31 +2342,45 @@
   "area": "service"
  },
  "F10-01": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "e516859 fixtures continuation-by-removed-owner and -by-device-of-removed-owner in both readers (the old reader accepts them); drive-client history a_removed_owner_device_cannot_abandon_its_removal, with and without the removal in the store, fails without the check",
+  "commit": "3576938",
   "area": "keys"
  },
  "F10-02": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "drive-client history a_lost_removal_is_made_again_with_the_decision and a_fork_with_two_key_changes_is_resolved_either_way: owner, second owner, other device and kit",
+  "commit": "e516859",
   "area": "keys"
  },
  "F10-03": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "the same test with an owner device as the removed one",
+  "commit": "e516859",
   "area": "keys"
  },
  "F10-04": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "the same test: the overview names the device, and the continuation itself removes it",
+  "commit": "e516859",
   "area": "keys"
  },
  "F10-05": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "drive-client recovery_change a_version_staged_before_a_key_change_is_wrapped_again; drive-service pairing an_upload_of_the_daemon_is_wrapped_again_after_a_removal and the_service_refuses_a_file_for_earlier_keys; browser_core a_browser_uses_a_vault_behind_the_service",
+  "commit": "c4db89d",
   "area": "keys"
  },
  "F10-06": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "c4db89d drive-service pairing an_expired_owner_request_leaves_the_device_enrolled",
+  "commit": "e516859",
   "area": "keys"
  },
  "F10-07": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "a343de0 fixtures epoch-by-contributor and epoch-skipped in both readers; drive-service pairing only_an_owner_device_starts_an_epoch_or_goes_on_from_an_earlier_revision",
+  "commit": "3576938",
   "area": "keys"
  },
  "F10-08": {
@@ -2372,27 +2390,39 @@
   "area": "service"
  },
  "F10-09": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "drive-client epochs a_lost_answer_does_not_lose_the_new_keys",
+  "commit": "e516859",
   "area": "keys"
  },
  "F10-10": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "drive-client recovery_change a_change_that_another_owner_device_overtook_can_be_forgotten",
+  "commit": "e516859",
   "area": "keys"
  },
  "F10-11": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "drive-client recovery_change envelopes_of_a_device_that_is_no_owner_cover_nothing and an_envelope_with_a_wrong_key_is_made_again",
+  "commit": "e516859",
   "area": "keys"
  },
  "F10-12": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "c4db89d browser_core a_browser_uses_a_vault_behind_the_service opens a note from before a removal",
+  "commit": "e516859",
   "area": "keys"
  },
  "F10-13": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "drive-service pairing an_owner_device_sends_lost_keys_again, by itself after an unlock and with drive send-keys",
+  "commit": "e3dd9c5",
   "area": "keys"
  },
  "F11-01": {
-  "is": "open",
+  "is": "fixed",
+  "proof": "crates/drive-remote/tests/cleanup.rs: a false date in storage and an item never seen before stay out of the daily cleanup; pairing.rs sees the service refuse a commit dated 31 days back or ahead; browser_core.rs sees the page wait",
+  "commit": "d00405e",
   "area": "keys"
  }
 }

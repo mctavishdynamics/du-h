@@ -27,6 +27,8 @@ Its public header by the service and storage. Its encrypted body by holders of t
 - A revision is valid only when its signer held a grant with the capabilities for every change in it at that point of the history.
 - Authority changes are signed by an owner device. A worker or a viewer can never sign one.
 - Two valid revisions with the same predecessor are a fork.
+- Only an owner device starts an access epoch or writes catalog key envelopes, and an epoch is always the one after the epoch of the predecessor. Anybody else could close the vault with a key that nobody has.
+- Whether a revision belongs to the history follows from its public header alone. When its body cannot be opened, or holds an operation that its signer may not do, the catalog ends before it until an owner device repairs the history.
 
 ## Body
 

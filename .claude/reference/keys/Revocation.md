@@ -23,7 +23,8 @@ How the owner removes a device or a worker, what stops at once, what stays usabl
 
 ## Rules
 
-- A device that did not receive the keys of an epoch says so and shows no older state as the present one. An owner device can send the keys of every epoch again.
-- An upload that was open at the removal finishes under the new epoch.
+- The device that starts an epoch saves the new keys in its own sealed state before it publishes the revision. When it cannot save them, nothing changes. A lost answer or a stop in between loses no key.
+- A device that did not receive the keys of an epoch says so and shows no older state as the present one. An owner device sends the keys of every epoch again: by itself when the service says that a device lacks them, and when the owner asks for it.
+- An upload that was open at the removal finishes under the new epoch. A manifest that was made for earlier keys is made again from the segments that are stored, and the service refuses the earlier one.
 - The devices view states these effects before the owner confirms.
 - The client asks a revoked device to delete its keys and caches when it next connects. Nothing guarantees that a device obeys.

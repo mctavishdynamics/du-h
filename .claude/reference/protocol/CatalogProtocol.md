@@ -19,12 +19,12 @@ getHead:
   returns: The latest visible revision number and digest, and any accepted revision still being exported.
 getRevisions:
   needs: A starting revision and a cursor.
-  returns: Signed revision records in order, with their exported state. The branches of a fork that the owner has to resolve come with the state forked.
+  returns: Signed revision records in order, with their exported state. The branches of a fork that the owner has to resolve come with the state forked. A page with a continuation also holds the revisions that it gave up.
 getRecords:
   needs: The bootstrap, or identifiers of manifests, snapshots, inventories or envelopes.
   returns: The exact signed bytes. The service answers from a copy in its database that matches the digest, so that a list of a thousand files costs no request per file at the storage target. A copy that is not there yet is read from the target once and kept.
 reserve:
-  needs: Operation identifier, predecessor revision and digest, referenced version identifiers.
+  needs: Operation identifier, predecessor revision and digest, referenced version identifiers. An owner device that goes on from an earlier revision also names the present head, which it gives up.
   returns: A reservation identifier and its lifetime.
   errors: staleHead with the current head, reservationBusy with retry-after, missingReceipts listing versions not fully stored, grantDenied, historyForked while the owner has to resolve a fork, historyIncomplete while storage lacks a part of the history that the database does not have.
 commit:

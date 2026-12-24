@@ -25,6 +25,24 @@ How a legitimate recovery of the service, a lost tail of history or a fork conti
 
 The owner resolves a fork with a continuation on the branch it keeps, naming the abandoned branch head. Readers then follow the continued branch and report the abandoned one.
 
+## Repair
+
+- A device that may only contribute can sign a revision that no reader can apply, and the service cannot see that. Every client then shows the vault before that revision, takes no change, and says as a security warning which device signed which revision.
+- An owner device offers a repair: a continuation on the last good revision that abandons everything after it. The device that signed the revision is removed in the same revision, with new keys, unless it is the owner device itself.
+- The service accepts a continuation of an owner device on an earlier revision when it abandons the head that the service has. It keeps the abandoned revisions and their objects.
+
+## Removed Owner
+
+- A removed owner device can still sign on the revisions from before its removal. Its continuation abandons nothing where the abandoned branch removed it, and also none of a device that it added on its own branch. What remains is a fork, which every reader reports.
+- Each client remembers the owner grants that it verified and whether they were revoked. It refuses a continuation of a removed device as a security warning also when the store does not show the removal.
+- When two owner devices removed each other, neither continuation counts. A third owner device decides, or the owner names a branch in the reader.
+
+## Undone Removals
+
+- A choice that gives up the removal of a device names that device before the owner confirms.
+- The continuation itself removes it again and starts a new access epoch, so that there is no moment in which the device has access.
+- Two branches can use the same epoch number for different keys. A device decides by the signed revisions of the kept branch which of its keys are the present ones, and keeps the others.
+
 ## Rules
 
 - Only an owner device signs a continuation, and only after the owner confirms a text that names the revisions that will be abandoned, by typing it.
