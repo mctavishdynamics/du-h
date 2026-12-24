@@ -33,13 +33,22 @@ impl Drive {
         }
         let from = self.list.parent_of(&picked);
         let ids: Vec<String> = picked.iter().map(|e| text(e, "id").to_string()).collect();
+        self.show_folders(ids, from, None, cx);
+    }
+
+    /// Asks for another folder for an upload whose folder is gone.
+    pub(super) fn show_place(&mut self, job: i64, name: String, cx: &mut Context<Self>) {
+        self.show_folders(Vec::new(), None, Some((job, name)), cx);
+    }
+
+    fn show_folders(&mut self, ids: Vec<String>, from: Option<String>, job: Option<(i64, String)>, cx: &mut Context<Self>) {
         self.ask(Self::view_change("folders", json!({})), cx, move |this, r, cx| {
             let all = match r {
                 Ok(v) => Folders::new(v["folders"].as_array().cloned().unwrap_or_default()),
                 Err(e) => return this.fail(&e, cx),
             };
             let top = text(&this.vault, "root").to_string();
-            let mut folders = vec![json!({"id": top, "depth": 0, "name": this.title()})];
+            let mut folders = vec![json!({"id": top, "depth": 0, "name": this.title(), "path": "/"})];
             let mut above: Vec<String> = Vec::new();
             // A folder cannot go into itself or into what it holds.
             let mut inside = None;
@@ -50,13 +59,13 @@ impl Drive {
                 inside = ids.iter().any(|i| i == text(f, "id")).then_some(depth);
                 if inside.is_none() {
                     above.truncate(depth);
-                    folders.push(json!({"id": f["id"], "depth": depth + 1, "name": f["name"], "in": above.join(" / ")}));
+                    folders.push(json!({"id": f["id"], "depth": depth + 1, "name": f["name"], "in": above.join(" / "), "path": format!("/{}{}{}", above.join("/"), if above.is_empty() { "" } else { "/" }, text(f, "name"))}));
                     above.push(text(f, "name").to_string());
                 }
             }
             let shown = (0..folders.len()).collect();
             this.fields.filter.update(cx, |f, cx| f.set("", None, cx));
-            this.dialogs.show(Modal::Move { ids, from, folders, shown });
+            this.dialogs.show(Modal::Move { ids, from, folders, shown, job });
         });
     }
 
@@ -84,8 +93,13 @@ impl Drive {
     fn move_chosen(&mut self, cx: &mut Context<Self>) {
         let Some((folder, true)) = self.chosen_folder() else { return };
         let to = text(folder, "id").to_string();
+        let path = text(folder, "path").to_string();
         let Some(o) = self.dialogs.open() else { return };
-        let Modal::Move { ids, from, .. } = &o.modal else { return };
+        let Modal::Move { ids, from, job, .. } = &o.modal else { return };
+        if let Some((job, _)) = job {
+            let request = json!({"op": "redirect", "job": job, "to": path});
+            return self.change_in(request, "The upload goes on there.", cx);
+        }
         let (ids, from, number) = (ids.clone(), from.clone(), o.number);
         self.dialogs.close(number);
         self.move_to(ids, from, to, cx);
@@ -288,8 +302,8 @@ impl Drive {
         } else {
             let page = self.dialog_scroll.bounds().size.height;
             let by = match key {
-                "down" => px(40.),
-                "up" => px(-40.),
+                "down" => px(40. * self.scale),
+                "up" => px(-40. * self.scale),
                 "pagedown" => page * 0.9,
                 "pageup" => page * -0.9,
                 "end" => self.dialog_scroll.max_offset().y,
@@ -341,15 +355,15 @@ impl Drive {
                 (if new { "New folder" } else { "Rename" }.into(), vec![self.fields.name.clone().into_any_element()],
                  vec![cancel("Cancel", cx), ok(if new { "Create" } else { "Rename" }, cx)])
             }
-            Modal::Move { ids, from, folders, shown } => {
+            Modal::Move { ids, from, folders, shown, job } => {
                 let filtered = !self.fields.filter.read(cx).text().trim().is_empty();
                 let mut rows: Vec<El> = shown.iter().enumerate().map(|(i, at)| {
                     let f = &folders[*at];
                     let here = from.as_deref() == Some(text(f, "id"));
                     let name = text(f, "name").to_string();
                     option(t, ("to", i), if here { format!("{name}, they are here now") } else { name.clone() }, on == i, true)
-                        .h(px(28.)).px(px(8.)).cursor_pointer().hover(move |s| s.bg(t.hover()))
-                        .when(!filtered, |d| d.pl(px(8. + 14. * f["depth"].as_f64().unwrap_or(0.) as f32)))
+                        .h(em(28.)).px(em(8.)).cursor_pointer().hover(move |s| s.bg(t.hover()))
+                        .when(!filtered, |d| d.pl(em(8. + 14. * f["depth"].as_f64().unwrap_or(0.) as f32)))
                         .on_click(cx.listener(move |this, _, w, cx| {
                             if let Some(o) = this.dialogs.open_mut() { o.on = i }
                             // What is typed next still filters.
@@ -357,20 +371,20 @@ impl Drive {
                             w.focus(&to, cx);
                             cx.notify();
                         }))
-                        .child(icon("folder", if here { t.text_2 } else { t.text })).child(div().min_w(px(0.)).truncate().when(here, |d| d.text_color(t.text_2)).child(name))
-                        .when(here, |d| d.child(div().flex_none().text_size(px(12.)).text_color(t.text_2).child("here now")))
-                        .when(filtered, |d| d.child(div().min_w(px(0.)).truncate().text_size(px(12.)).text_color(t.text_2).child(text(f, "in").to_string())))
+                        .child(icon("folder", if here { t.text_2 } else { t.text })).child(div().min_w(em(0.)).truncate().when(here, |d| d.text_color(t.text_2)).child(name))
+                        .when(here, |d| d.child(div().flex_none().text_size(em(12.)).text_color(t.text_2).child("here now")))
+                        .when(filtered, |d| d.child(div().min_w(em(0.)).truncate().text_size(em(12.)).text_color(t.text_2).child(text(f, "in").to_string())))
                         .into_any_element()
                 }).collect();
                 if rows.is_empty() {
                     rows.push(dim("No folder has this name."));
                 }
                 let (name, may) = self.chosen_folder().map_or((String::new(), false), |(f, may)| (text(f, "name").to_string(), may));
-                let words: SharedString = if name.is_empty() { "Move".into() } else { format!("Move to {name}").into() };
+                let words: SharedString = if job.is_some() { "Upload here".into() } else if name.is_empty() { "Move".into() } else { format!("Move to {name}").into() };
                 head.push(self.fields.filter.clone().into_any_element());
-                (format!("Move {}", ui::plural(ids.len(), "item")), rows, vec![cancel("Cancel", cx),
+                (match job { Some((_, name)) => format!("Where to put {name}?"), None => format!("Move {}", ui::plural(ids.len(), "item")) }, rows, vec![cancel("Cancel", cx),
                     ui::unless(ui::frame(t, "modal-ok", words.clone(), Kind::Primary, may, cx.listener(|this, _, w, cx| this.finish_dialog(w, cx))), may, "They are in this folder already.")
-                        .child(div().max_w(px(280.)).truncate().child(words)).into_any_element()])
+                        .child(div().max_w(em(280.)).truncate().child(words)).into_any_element()])
             }
             Modal::Versions { id, name, list } => (
                 format!("Versions of {name}"),
@@ -380,7 +394,7 @@ impl Drive {
                     let more = format!("Revision {rev} from {}{}", text(v, "device"),
                         if v["purged"] == true { ", deleted for good".into() } else { v["size"].as_u64().map(|n| format!(", {}", ui::size(n))).unwrap_or_default() });
                     option(t, ("version-row", i), format!("{at}. {more}{}", if current { ", current" } else { "" }), on == i, focused)
-                        .min_h(px(48.)).px(px(8.)).py(px(5.))
+                        .min_h(em(48.)).px(em(8.)).py(em(5.))
                         .child(two(t, at, more))
                         .when(current, |d| d.child(div().font_weight(FontWeight::SEMIBOLD).child("Current")))
                         .when(v["purged"] != true && self.online, |d| {
@@ -416,12 +430,16 @@ impl Drive {
                 let pick = |id: &'static str, label: &'static str, how: &'static str, cx: &mut Context<Self>| button(t, id, label, Kind::Plain, true, cx.listener(move |this, _, _, cx| this.resolve_clash(how, cx))).into_any_element();
                 let mut buttons = vec![cancel(if more > 0 { "Cancel the rest" } else { "Cancel" }, cx), pick("skip", "Skip", "skip", cx), pick("both", "Keep both", "keepBoth", cx)];
                 if !c.folder {
-                    buttons.push(pick("version", "Add as new version", "newVersion", cx));
+                    buttons.push(pick("version", "Add as new version", "version", cx));
                 }
                 (if c.same { "This name is taken" } else { "These names look alike" }.into(), vec![
-                    facts(t, vec![("In the vault", c.existing.clone()), ("Incoming", c.path.display().to_string())]).into_any_element(),
-                    dim(if c.same { "The names are the same." } else { "The names differ only in case or in how accents are written." }),
-                    div().when(more > 0, |d| d.child(button(t, "all", format!("{} Do the same for {}", if all { "☑" } else { "☐" }, ui::plural(more, "more collision")), Kind::Quiet, true, cx.listener(|this, _, _, cx| {
+                    facts(t, {
+                        let one = |name: String, more: &str| if more.is_empty() { name } else { format!("{name}, {more}") };
+                        let name = c.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                        vec![("In the vault", one(c.existing.clone(), if c.folder { "a folder" } else { &c.facts[0] })), ("Incoming", one(name, &c.facts[1])), ("From", c.path.parent().map(|p| p.display().to_string()).unwrap_or_default())]
+                    }).into_any_element(),
+                    div().when(!c.same, |d| d.child(dim("The names differ only in case or in how accents are written. Some systems cannot keep both in one folder."))).into_any_element(),
+                    div().when(more > 0, |d| d.child(ui::check(t, "all", format!("Do the same for {}", ui::plural(more, "more collision")), all, cx.listener(|this, _, _, cx| {
                         if let Some(dialogs::Open { modal: Modal::Clashes { all, .. }, .. }) = this.dialogs.open_mut() { *all = !*all }
                         cx.notify();
                     })))).into_any_element(),
@@ -440,16 +458,16 @@ impl Drive {
                 let gone = what["expiring"].as_array().cloned().unwrap_or_default();
                 let mut body = Vec::new();
                 if !gone.is_empty() {
-                    body.push(p(format!("{} of the trash {} past the 30 days and will be deleted for good:", ui::plural(gone.len(), "item"), if gone.len() == 1 { "is" } else { "are" })));
+                    body.push(p(format!("{} past 30 days in the trash {} for good now:", ui::plural(gone.len(), "item"), if gone.len() == 1 { "goes" } else { "go" })));
                     body.extend(gone.iter().take(8).map(|x| dim(&format!("{}, {}", text(x, "path"), ui::size(x["bytes"].as_u64().unwrap_or(0))))));
                     if gone.len() > 8 {
                         body.push(dim(&format!("and {} more", gone.len() - 8)));
                     }
                 }
-                body.push(p(format!("The storage gets back {} in {}, after a waiting period in which you can still cancel that part.", ui::size(what["bytes"].as_u64().unwrap_or(0)), ui::plural(what["objects"].as_u64().unwrap_or(0) as usize, "object"))));
-                let words = if busy { "Cleaning up…" } else if gone.is_empty() { "Free the storage" } else { "Delete for good" };
-                ("Clean up the storage?".into(), body, vec![cancel("Keep", cx), button(t, "modal-ok", words, Kind::Danger, !busy, cx.listener(|this, _, _, cx| {
-                    this.change_in(json!({"op": "gc-plan", "expireTrash": true}), "Done. The storage is freed after the waiting period.", cx)
+                body.push(p(format!("The service deletes {} that only deleted files use, at every place, after a waiting period. Until it ends you can cancel the plan here. Files that you still have are not touched.", ui::plural(what["objects"].as_u64().unwrap_or(0) as usize, "stored part"))));
+                let title = format!("Free {}?", ui::size(what["bytes"].as_u64().unwrap_or(0)));
+                (title, body, vec![cancel("Not now", cx), button(t, "modal-ok", if busy { "Planning…" } else { "Clean up" }, Kind::Danger, !busy, cx.listener(|this, _, _, cx| {
+                    this.change_in(json!({"op": "gc-plan", "expireTrash": true}), "Planned. The storage is freed after the waiting period.", cx)
                 })).into_any_element()])
             }
             Modal::Taken { ids, from, to, taken } => {
@@ -514,8 +532,8 @@ impl Drive {
             }
             Modal::AskOwner { code, expires, .. } => ("Make this computer an owner".into(), vec![
                 p("On a device that owns the vault, open Devices and enter this code there.".into()),
-                div().id("owner-code").role(Role::Label).aria_label(code.clone()).py(px(14.)).rounded(px(6.)).bg(t.sunken).flex().justify_center()
-                    .font_family("JetBrains Mono").text_size(px(18.)).child(code.clone()).into_any_element(),
+                div().id("owner-code").role(Role::Label).aria_label(code.clone()).py(em(14.)).rounded(em(6.)).bg(t.sunken).flex().justify_center()
+                    .font_family("JetBrains Mono").text_size(em(18.)).child(code.clone()).into_any_element(),
                 dim(&format!("The code proves that the service did not put another key in between, so copy it only from this screen. Waiting for the owner device; the request ends {}.", ui::when(*expires))),
             ], vec![cancel("Stop waiting", cx), copies("copy-owner-code", "Copy the code", code.clone(), "The code is copied.", cx)]),
             Modal::Revoke { device, label } => {
@@ -549,7 +567,7 @@ impl Drive {
                             this.fields.source.update(cx, |f, cx| f.set(&at, None, cx));
                             let to = this.fields.endpoint.read(cx).focus_handle_of();
                             w.focus(&to, cx);
-                        })).child(div().max_w(px(260.)).truncate().child(words)));
+                        })).child(div().max_w(em(260.)).truncate().child(words)));
                     }
                     body.push(choices.into_any_element());
                 }
@@ -577,7 +595,7 @@ impl Drive {
                 dim("An empty field is no limit."),
             ], vec![cancel("Cancel", cx), ok("Set", cx)]),
             Modal::Keys => ("Keys".into(), keys::all().into_iter().map(|(key, words)| {
-                div().flex().gap(px(12.)).py(px(3.)).child(div().w(px(150.)).flex_none().text_color(t.text_2).child(key)).child(div().flex_1().min_w(px(0.)).child(words)).into_any_element()
+                div().flex().gap(em(12.)).py(em(3.)).child(div().w(em(150.)).flex_none().text_color(t.text_2).child(key)).child(div().flex_1().min_w(em(0.)).child(words)).into_any_element()
             }).collect(), vec![cancel("Close", cx)]),
             Modal::NewKit => ("Replace the recovery kit".into(), vec![
                 p("Use this when the kit was lost, never saved, or seen by somebody. It makes a new recovery key and saves its kit in a new file.".into()),
@@ -601,7 +619,7 @@ impl Drive {
                 (KitUse::Finish, _) => "Open it and finish",
                 (KitUse::Test, _) => "Test it",
             }, cx)]),
-            Modal::Decide { keep, confirm, .. } => self.decide_dialog(t, keep, confirm, busy, cx),
+            Modal::Decide { keep, confirm, gone, .. } => self.decide_dialog(t, keep, confirm, gone, busy, cx),
             Modal::LostEnd => ("Another device warns".into(), vec![
                 p("A device that saw a later end of the history shows its revision and digest. Copy both from there and paste them here.".into()),
                 self.field(t, "The end that the other device shows", &self.fields.end),
@@ -627,20 +645,20 @@ impl Drive {
         };
         let error = open.error.clone();
         // The title and the buttons stay; what is between them scrolls.
-        let body = div().id("dialog-body").track_scroll(&self.dialog_scroll).min_h(px(0.)).overflow_y_scroll().flex().flex_col()
-            .when(!is_list, |d| d.gap(px(12.)))
+        let body = div().id("dialog-body").track_scroll(&self.dialog_scroll).min_h(em(0.)).overflow_y_scroll().flex().flex_col()
+            .when(!is_list, |d| d.gap(em(12.)))
             .when(is_list, |d| d.role(Role::ListBox).aria_label(title.clone()))
             .children(body.into_iter().map(|b| div().flex_none().child(b)));
         Some(
-            div().id("backdrop").occlude().absolute().inset_0().p(px(16.)).bg(gpui::black().opacity(0.4)).flex().items_center().justify_center()
+            div().id("backdrop").occlude().absolute().inset_0().p(em(16.)).bg(gpui::black().opacity(0.4)).flex().items_center().justify_center()
                 .child(
                     div().id("dialog").role(Role::Dialog).aria_label(title.clone()).track_focus(&self.dialog_focus).on_key_down(cx.listener(Self::dialog_key))
-                        .occlude().w(px(500.)).max_w_full().max_h_full().p(px(20.)).flex().flex_col().gap(px(12.)).rounded(px(10.)).border_1().border_color(t.border).bg(t.surface).shadow_lg()
+                        .occlude().w(em(500.)).max_w_full().max_h_full().p(em(20.)).flex().flex_col().gap(em(12.)).rounded(em(10.)).border_1().border_color(t.border).bg(t.surface).shadow_lg()
                         .child(div().flex_none().child(heading(&title, 15.)))
                         .children(head.into_iter().map(|h| div().flex_none().child(h)))
                         .child(body)
                         .when(!error.is_empty(), |d| d.child(div().id("modal-error").role(Role::Alert).aria_label(error.clone()).flex_none().text_color(t.failure).child(error.clone())))
-                        .child(div().flex_none().flex().flex_wrap().justify_end().gap(px(8.)).children(buttons)),
+                        .child(div().flex_none().flex().flex_wrap().justify_end().gap(em(8.)).children(buttons)),
                 )
                 .into_any_element(),
         )

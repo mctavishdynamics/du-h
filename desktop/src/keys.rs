@@ -4,7 +4,7 @@
 use gpui::{App, KeyBinding, Keystroke, actions};
 
 actions!(drive, [
-    NextField, PreviousField, Search, Cancel, Back, Forward, Close, LockNow, ReadAgain, NewFolder, UploadFiles, ShowKeys,
+    NextField, PreviousField, Search, Cancel, Back, Forward, Close, LockNow, ReadAgain, Larger, Smaller, FirstSize, NewFolder, UploadFiles, ShowKeys,
 ]);
 
 /// The keys that work everywhere, with what they do.
@@ -25,6 +25,10 @@ fn everywhere() -> Vec<(&'static str, &'static str, KeyBinding)> {
         "escape" Cancel, "Close what is open on top";
         "tab" NextField, "To the next control";
         "shift-tab" PreviousField, "To the control before";
+        "ctrl-+" Larger, "Larger text";
+        "ctrl-=" Larger, "Larger text";
+        "ctrl--" Smaller, "Smaller text";
+        "ctrl-0" FirstSize, "Text at its first size";
         "ctrl-/" ShowKeys, "Show this list";
         "ctrl-w" Close, "Close the window; transfers go on";
         "ctrl-q" Close, "Close the window; transfers go on";
