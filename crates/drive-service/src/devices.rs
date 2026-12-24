@@ -297,17 +297,37 @@ pub async fn decide_pairing(
     let slot = state.vaults.slot(vault);
     let mut slot = slot.lock().await;
     let index = index_of(&state, &mut slot, vault).await?;
-    authorize(
-        &state,
-        &index,
-        &headers,
-        &method,
-        &path_and_query(&uri),
-        &body,
-        caps::MANAGE,
-    )
-    .await?;
     let req: wire::DecidePairing = parse_json(&body)?;
+    if req.decision == "withdraw" {
+        // The device that asked gives up, with the key of its request.
+        let account = state.oidc.account(&headers).await?;
+        let claim = DeviceClaim::from_headers(&headers)?;
+        if index.account != account.key || claim.device.hex() != info.device_id {
+            return Err(Problem::not_found());
+        }
+        claim
+            .verify(
+                &state.db,
+                &key32(&info.signing_key)?,
+                &method,
+                &path_and_query(&uri),
+                &body,
+                crate::now(),
+                state.limits.signature_skew_seconds,
+            )
+            .await?;
+    } else {
+        authorize(
+            &state,
+            &index,
+            &headers,
+            &method,
+            &path_and_query(&uri),
+            &body,
+            caps::MANAGE,
+        )
+        .await?;
+    }
     match info.state.as_str() {
         "pending" => {}
         "expired" => {
@@ -325,7 +345,7 @@ pub async fn decide_pairing(
         }
     }
     let (new_state, grant, epoch, envelope) = match req.decision.as_str() {
-        "reject" => ("rejected", None, None, None),
+        "reject" | "withdraw" => ("rejected", None, None, None),
         "approve" => {
             let grant_id = parse_id(
                 req.grant_id
@@ -372,7 +392,11 @@ pub async fn decide_pairing(
                 Some(envelope),
             )
         }
-        _ => return Err(Problem::bad_request("the decision is approve or reject")),
+        _ => {
+            return Err(Problem::bad_request(
+                "the decision is approve, reject or withdraw",
+            ))
+        }
     };
     // A request is consumed once.
     let done = sqlx::query(

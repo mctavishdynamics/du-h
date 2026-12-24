@@ -114,9 +114,16 @@ pub async fn create_job(
             "the job details are not signed by the creating device",
         ));
     }
+    // Work that failed for good gets another chance when somebody asks for it
+    // again later: the disk has room then, or the decoder was repaired.
     sqlx::query(
         "INSERT INTO jobs (job_id, vault_id, job_key, creator_device, details, signature) \
-         VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (vault_id, job_key) DO NOTHING",
+         VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (vault_id, job_key) DO UPDATE SET \
+           creator_device = excluded.creator_device, details = excluded.details, \
+           signature = excluded.signature, state = 'open', attempts = 0, last_reason = NULL, \
+           finished_at = NULL \
+         WHERE jobs.state = 'failed' AND jobs.details <> excluded.details \
+           AND coalesce(jobs.finished_at, jobs.created_at) < now() - interval '1 hour'",
     )
     .bind(Id::random().0.as_slice())
     .bind(vault.0.as_slice())
@@ -369,6 +376,29 @@ async fn store_sidecar(
         ));
     }
     let digest = opened.digest;
+    // A repeat after a lost answer stores nothing.
+    let known: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM sidecars WHERE vault_id = $1 AND digest = $2)",
+    )
+    .bind(vault.0.as_slice())
+    .bind(digest.0.as_slice())
+    .fetch_one(&state.db)
+    .await?;
+    if known {
+        return Ok(digest);
+    }
+    let usage = {
+        let mut db = state.db.acquire().await?;
+        crate::transfer::usage_of(state, &mut db, vault).await?
+    };
+    if usage.used_bytes + usage.reserved_bytes + record.len() as u64 > usage.quota_bytes {
+        return Err(Problem::new(
+            StatusCode::INSUFFICIENT_STORAGE,
+            "quotaExceeded",
+            "the preview does not fit in the quota of this vault",
+        )
+        .with(serde_json::to_value(usage).unwrap_or_default()));
+    }
     let key = layout::new_sidecar_key(&vault, &s.source_version);
     let target = state.primary();
     target
@@ -385,9 +415,9 @@ async fn store_sidecar(
             5,
         ));
     }
-    sqlx::query(
-        "INSERT INTO sidecars (vault_id, digest, job_id, source_version, record_key, signer_device, signer_key, role) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8) ON CONFLICT DO NOTHING",
+    let kept = sqlx::query(
+        "INSERT INTO sidecars (vault_id, digest, job_id, source_version, record_key, signer_device, signer_key, role, length) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) ON CONFLICT DO NOTHING",
     )
     .bind(vault.0.as_slice())
     .bind(digest.0.as_slice())
@@ -397,8 +427,16 @@ async fn store_sidecar(
     .bind(who.device.0.as_slice())
     .bind(opened.signer_key.as_slice())
     .bind(&s.role)
+    .bind(record.len() as i64)
     .execute(&state.db)
-    .await?;
+    .await?
+    .rows_affected();
+    if kept == 0 {
+        // The same request at the same time was faster.
+        if let Err(e) = target.delete_exact_replica(&key, None).await {
+            tracing::warn!("a second copy of a preview stays at {key}: {e}");
+        }
+    }
     Ok(digest)
 }
 
@@ -498,7 +536,8 @@ pub async fn fail_job(
         .map_err(|e| Problem::bad_request(format!("the body: {e}")))?;
     let row = sqlx::query(sqlx::AssertSqlSafe(format!(
         "UPDATE jobs SET attempts = attempts + 1, last_reason = $4, lease_until = NULL, \
-         state = CASE WHEN attempts + 1 >= $5 THEN 'failed' ELSE 'open' END \
+         state = CASE WHEN attempts + 1 >= $5 THEN 'failed' ELSE 'open' END, \
+         finished_at = CASE WHEN attempts + 1 >= $5 THEN now() END \
          WHERE job_id = $1 AND lease_epoch = $2 AND lease_holder = $3 AND state = 'leased' \
          RETURNING {COLUMNS}"
     )))
@@ -587,12 +626,8 @@ pub async fn get_sidecar(
         return Err(Problem::not_found());
     }
     let record_key: String = row.get(0);
-    let bytes = state
-        .primary()
-        .read(&record_key, 64 * 1024 * 1024)
-        .await
-        .map_err(|e| Problem::unavailable("targetUnavailable", e.to_string(), 5))?
-        .filter(|b| Digest::of(b) == digest)
+    let bytes = crate::transfer::read_whole(&state, &record_key, &digest)
+        .await?
         .ok_or_else(Problem::not_found)?;
     Ok((
         [
@@ -709,16 +744,16 @@ pub async fn get_sidecars(
             .map_err(|e| Problem::internal(e.message))?;
         keys.push((record_key, digest));
     }
-    let read = keys.iter().map(|(key, digest)| async {
-        let bytes = state.primary().read(key, 64 * 1024 * 1024).await.ok()??;
-        (Digest::of(&bytes) == *digest).then(|| wire::SidecarBytes {
-            record: bytes.to_vec(),
-        })
-    });
-    let sidecars = futures::future::join_all(read)
-        .await
+    // An outage is an error: without it, a client would take the preview for
+    // one that was never made.
+    let read = keys
+        .iter()
+        .map(|(key, digest)| crate::transfer::read_whole(&state, key, digest));
+    let sidecars = futures::future::try_join_all(read)
+        .await?
         .into_iter()
         .flatten()
+        .map(|b| wire::SidecarBytes { record: b.to_vec() })
         .collect();
     Ok(Json(wire::Sidecars { sidecars }))
 }

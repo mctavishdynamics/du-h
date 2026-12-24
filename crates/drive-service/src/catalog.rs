@@ -358,7 +358,9 @@ pub async fn get_revisions(
     let limit = q.limit.unwrap_or(100).clamp(1, 500);
     let rows = sqlx::query(
         "SELECT number, digest, record_key, state, bytes FROM revisions \
-         WHERE vault_id = $1 AND number >= $2 ORDER BY number LIMIT $3",
+           WHERE vault_id = $1 AND number >= $2 \
+         UNION ALL SELECT number, digest, record_key, 'forked', bytes FROM fork_revisions \
+           WHERE vault_id = $1 AND number >= $2 ORDER BY 1, 4, 2 LIMIT $3",
     )
     .bind(vault.0.as_slice())
     .bind(from as i64)
@@ -565,7 +567,19 @@ pub async fn reserve(
         ));
     }
     let predecessor = digest_hex(&req.predecessor_digest)?;
-    if req.predecessor_number != index.accepted_number || predecessor != index.accepted_digest {
+    // The owner goes on from the end of a branch, or from the head after the
+    // first of several choices. The commit checks that it is a choice.
+    let mut chosen = false;
+    if let Some(problem) = on_hold(&state, vault).await? {
+        let forked = problem.code == "historyForked";
+        chosen = forked && Branches::read(&state, vault).await?.ends(&predecessor);
+        if !forked || !chosen && predecessor != index.accepted_digest {
+            return Err(problem);
+        }
+    }
+    if !chosen && req.predecessor_number != index.accepted_number
+        || !chosen && predecessor != index.accepted_digest
+    {
         return Err(Problem::conflict(
             "staleHead",
             "the predecessor is not the current head; read the history again",
@@ -622,16 +636,15 @@ pub async fn reserve(
     let reservation = Id::random();
     sqlx::query(
         "INSERT INTO reservations (reservation_id, vault_id, operation_id, device_id, \
-         predecessor_number, predecessor_digest, expected_versions, versions, state, expires_at) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'active', now() + make_interval(secs => $9))",
+         predecessor_number, predecessor_digest, versions, state, expires_at) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, 'active', now() + make_interval(secs => $8))",
     )
     .bind(reservation.0.as_slice())
     .bind(vault.0.as_slice())
     .bind(operation.0.as_slice())
     .bind(who.device.0.as_slice())
-    .bind(index.accepted_number as i64)
-    .bind(index.accepted_digest.0.as_slice())
-    .bind(serde_json::to_value(&req.expected_versions).unwrap_or_default())
+    .bind(req.predecessor_number as i64)
+    .bind(predecessor.0.as_slice())
     .bind(serde_json::to_value(&req.versions).unwrap_or_default())
     .bind(lifetime as f64)
     .execute(&mut *tx)
@@ -641,6 +654,119 @@ pub async fn reserve(
         reservation_id: reservation.hex(),
         lifetime_seconds: lifetime,
     }))
+}
+
+// -- forks ----------------------------------------------------------------------------
+
+/// Why a vault takes no change now, when it does not.
+async fn on_hold(state: &AppState, vault: Id) -> Result<Option<Problem>> {
+    let row: Option<(String, String)> =
+        sqlx::query_as("SELECT kind, reason FROM vault_holds WHERE vault_id = $1")
+            .bind(vault.0.as_slice())
+            .fetch_optional(&state.db)
+            .await?;
+    Ok(row.map(|(kind, reason)| match kind.as_str() {
+        "fork" => Problem::conflict("historyForked", reason),
+        _ => Problem::conflict("historyIncomplete", reason),
+    }))
+}
+
+/// One revision after the point where the history forks.
+struct Forked {
+    opened: drive_archive::model::OpenedRevision,
+    bytes: Vec<u8>,
+    key: String,
+}
+
+/// The branches between which the owner has to choose.
+struct Branches(Vec<Forked>);
+
+/// A continuation that chooses a branch.
+struct Choice {
+    /// The revisions of the branch that were not accepted yet, in order.
+    path: Vec<Forked>,
+    /// What waits for no other choice: that path and the abandoned branch.
+    settled: Vec<Digest>,
+}
+
+impl Branches {
+    async fn read(state: &AppState, vault: Id) -> Result<Self> {
+        let rows = sqlx::query(
+            "SELECT bytes, record_key FROM fork_revisions WHERE vault_id = $1 ORDER BY number",
+        )
+        .bind(vault.0.as_slice())
+        .fetch_all(&state.db)
+        .await?;
+        rows.into_iter()
+            .map(|r| {
+                let bytes: Vec<u8> = r.get(0);
+                let opened = Revision::open(&bytes).map_err(|e| Problem::internal(e.message))?;
+                Ok(Forked {
+                    opened,
+                    bytes,
+                    key: r.get(1),
+                })
+            })
+            .collect::<Result<_>>()
+            .map(Self)
+    }
+
+    fn ends(&self, digest: &Digest) -> bool {
+        self.0.iter().any(|r| r.opened.digest == *digest)
+            && !self
+                .0
+                .iter()
+                .any(|r| r.opened.revision.predecessor == *digest)
+    }
+
+    /// From `end` back to where the branches begin, in order, and the
+    /// revision before that.
+    fn path(&self, end: Digest) -> (Vec<Digest>, Digest) {
+        let mut out = Vec::new();
+        let mut at = end;
+        while let Some(r) = self.0.iter().find(|r| r.opened.digest == at) {
+            out.push(at);
+            at = r.opened.revision.predecessor;
+        }
+        out.reverse();
+        (out, at)
+    }
+
+    /// The choice that `new` makes: it goes on from the end of a branch that
+    /// follows the head, or from the head itself, and abandons another end.
+    fn choose(
+        mut self,
+        index: &VaultIndex,
+        new: &drive_archive::model::OpenedRevision,
+    ) -> Option<Choice> {
+        let from = new.revision.predecessor;
+        let end = new.revision.continuation.as_ref()?.abandoned_digest;
+        if from != index.accepted_digest && !self.ends(&from) || !self.ends(&end) || from == end {
+            return None;
+        }
+        let (kept, start) = self.path(from);
+        if start != index.accepted_digest {
+            return None;
+        }
+        // The abandoned branch, up to where another one leaves it.
+        let mut settled = kept.clone();
+        for d in self.path(end).0.into_iter().rev() {
+            let needed = kept.contains(&d)
+                || self.0.iter().any(|r| {
+                    r.opened.revision.predecessor == d && !settled.contains(&r.opened.digest)
+                });
+            if needed {
+                break;
+            }
+            settled.push(d);
+        }
+        self.0.retain(|r| kept.contains(&r.opened.digest));
+        self.0.sort_by_key(|r| r.opened.revision.number);
+        Some(Choice {
+            path: self.0,
+            settled,
+        })
+    }
 }
 
 // -- commit ---------------------------------------------------------------------------
@@ -742,7 +868,22 @@ pub async fn commit(
     if rev.manifest_digests.len() > MAX_LISTED {
         return Err(Problem::bad_request("too many manifests in one revision"));
     }
-    let named = crate::export::digest_list(&rev.manifest_digests);
+    // While a fork waits, only the choice of the owner is taken. It brings
+    // the revisions of its branch with it.
+    let choice = match on_hold(&state, vault).await? {
+        None => None,
+        Some(p) if p.code != "historyForked" => return Err(p),
+        Some(p) => match Branches::read(&state, vault).await?.choose(&index, &opened) {
+            Some(c) => Some(c),
+            None => return Err(p),
+        },
+    };
+    let mut named = crate::export::digest_list(&rev.manifest_digests);
+    for r in choice.iter().flat_map(|c| &c.path) {
+        named.extend(crate::export::digest_list(
+            &r.opened.revision.manifest_digests,
+        ));
+    }
     let stored = stored(&state, vault, "digest", &named).await?;
     let missing: Vec<String> = named
         .iter()
@@ -756,7 +897,11 @@ pub async fn commit(
         )
         .with(json!({ "manifests": missing })));
     }
-    let (next, signer_caps) = index.after(&opened).map_err(|e| {
+    let mut before = index;
+    for r in choice.iter().flat_map(|c| &c.path) {
+        before = before.after(&r.opened).map_err(Problem::internal)?.0;
+    }
+    let (next, signer_caps) = before.after(&opened).map_err(|e| {
         Problem::new(
             StatusCode::FORBIDDEN,
             "grantDenied",
@@ -786,6 +931,25 @@ pub async fn commit(
             "reservationExpired",
             "the reservation expired during the commit; reserve again",
         ));
+    }
+    if let Some(c) = &choice {
+        for r in &c.path {
+            crate::restored::accept(&mut tx, vault, &r.opened, &r.bytes, &r.key)
+                .await
+                .map_err(Problem::internal)?;
+        }
+        sqlx::query("DELETE FROM fork_revisions WHERE vault_id = $1 AND digest = ANY($2)")
+            .bind(vault.0.as_slice())
+            .bind(crate::export::digest_list(&c.settled))
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query(
+            "DELETE FROM vault_holds WHERE vault_id = $1 \
+             AND NOT EXISTS (SELECT 1 FROM fork_revisions WHERE vault_id = $1)",
+        )
+        .bind(vault.0.as_slice())
+        .execute(&mut *tx)
+        .await?;
     }
     insert_accepted(
         &mut tx,

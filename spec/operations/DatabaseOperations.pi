@@ -63,6 +63,20 @@ export anchor DatabaseOperations:
         - After a restore the service fences old workers and leases and
             reconciles authenticated heads from storage before it accepts writes
             or destructive maintenance, as @{HistoryContinuation} describes.
+    repair:
+        - When the database and its backups are gone, the operator starts the
+            service on an empty one and adopts each vault from storage for an
+            account. The vault is verified from its bootstrap record on, and one
+            that the database knows is refused. Devices keep working, since
+            their grants are in the signed history.
+        - An account is the issuer and the subject of the sign-in provider. When
+            the provider is lost or gets another address, the operator moves the
+            vaults to the new account. The web sessions of the old one end in
+            the same transaction.
+    housekeeping:
+        - Web sessions that ended, and pairings that were never approved and
+            reservations that expired 30 days ago, are deleted. Revisions, their
+            operations and approved pairings stay.
     migrations:
         - Schema migrations run forward only, in a transaction where possible,
             and the service refuses to start on a schema it cannot work with.

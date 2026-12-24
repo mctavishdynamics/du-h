@@ -443,7 +443,7 @@ fn two_devices_pair_through_the_cli() {
         .to_string();
 
     // After the revocation the laptop's next job is refused.
-    assert_eq!(owner.cli(&["revoke", &laptop_id]).0, 0);
+    assert_eq!(owner.cli(&["revoke", &laptop_id, "--yes"]).0, 0);
     let late = w.dir.path().join("late.txt");
     fs::write(&late, b"after the revocation").unwrap();
     let job = laptop.cli(&["upload", &s(&late), "/"]).1["job"].as_i64();

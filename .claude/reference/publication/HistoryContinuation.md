@@ -8,8 +8,9 @@ How a legitimate recovery of the service, a lost tail of history or a fork conti
 
 - After the operator restores PostgreSQL from a backup, the service fences old workers and leases, reads the authenticated heads of every recovery root, and indexes every valid exported revision beyond its database before it accepts writes or destructive maintenance.
 - The service takes in a stored revision by the same checks as a commit, with its manifests, records and previews. An upload that was open at the backup and finished after it is never treated as abandoned.
-- Two valid stored revisions with the same number are a fork. The service does not choose and does not start until the owner resolved it.
-- A vault that only storage knows has no account in the database. The service names it to the operator and does not guess an account.
+- Two valid stored revisions with the same number are a fork. A continuation that storage already holds decides it by the rules below. Without one the service does not choose: it serves both branches and takes no change of this vault except the continuation of an owner device. Every other vault works as usual.
+- When a part of the stored history is missing or damaged, only this vault takes no change until it is repaired.
+- A vault that only storage knows has no account in the database. The service names it to the operator and does not guess an account. The operator adopts it for an account, by the same checks.
 - When storage holds every revision that clients saw, nothing more happens and no client sees a difference.
 
 ## Lost Tail

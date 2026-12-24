@@ -330,7 +330,7 @@ impl Oidc {
             .map_err(|e| Problem::unauthorized(format!("the account session is not valid: {e}")))?;
         Ok((
             Account {
-                key: format!("{}|{}", self.config.issuer, data.claims.sub),
+                key: account_key(&self.config.issuer, &data.claims.sub),
                 subject: data.claims.sub,
             },
             data.claims.nonce,
@@ -447,4 +447,9 @@ impl DeviceClaim {
         }
         Ok(())
     }
+}
+
+/// How the database names an account.
+pub(crate) fn account_key(issuer: &str, subject: &str) -> String {
+    format!("{issuer}|{subject}")
 }

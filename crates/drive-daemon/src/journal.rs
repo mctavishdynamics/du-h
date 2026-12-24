@@ -4,16 +4,24 @@
 //! metadata are encrypted with the journal key from the keystore. The
 //! journal never holds a private key, a recovery kit or a grant URL.
 
+use std::collections::HashMap;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 use drive_archive::crypto::{self, Identity};
 use drive_archive::{Digest, Id};
 use rusqlite::{params, Connection, OptionalExtension};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::batch::Collision;
 
 /// The oldest SQLite that the journal accepts.
 pub const MINIMUM_SQLITE: (u32, u32, u32) = (3, 51, 3);
+
+/// How often the previews of an upload are tried.
+const PREVIEW_TRIES: i64 = 5;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS jobs (
@@ -52,6 +60,29 @@ CREATE TABLE IF NOT EXISTS fences (
     session_id BLOB PRIMARY KEY,
     operation_id BLOB NOT NULL
 );
+-- The last check of every byte of a version, by the version alone.
+CREATE TABLE IF NOT EXISTS checks (
+    version_id BLOB PRIMARY KEY,
+    at INTEGER NOT NULL,
+    problem TEXT
+);
+-- Uploads whose previews are still to be made or asked for.
+CREATE TABLE IF NOT EXISTS previews_due (
+    job INTEGER PRIMARY KEY,
+    manifest_digest BLOB NOT NULL,
+    meta BLOB NOT NULL,
+    tries INTEGER NOT NULL
+);
+-- Requests to upload whose jobs are not in the journal yet.
+CREATE TABLE IF NOT EXISTS batches (
+    id INTEGER PRIMARY KEY,
+    request BLOB NOT NULL
+);
+-- What the daemon remembers beside the jobs, as JSON.
+CREATE TABLE IF NOT EXISTS notes (
+    name TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
 ";
 
 /// A job that ended keeps how far it came, and none of its segments.
@@ -88,6 +119,9 @@ pub struct Meta {
     /// the folder is renamed or moved. Older jobs have only the path.
     #[serde(default)]
     pub folder: Option<String>,
+    /// For an upload, what happens when the folder has the name already.
+    #[serde(default)]
+    pub collision: Collision,
 }
 
 /// The identity of a source file as Linux gives it.
@@ -140,7 +174,7 @@ pub struct Job {
 /// A download to queue: a version that is pinned and whose manifest was
 /// authenticated.
 pub struct NewDownload {
-    /// Sealed; see [`Journal::seal_meta`].
+    /// Sealed; see [`Journal::seal`].
     pub meta: Vec<u8>,
     pub size: u64,
     pub version: Id,
@@ -189,6 +223,17 @@ pub struct Journal {
     conn: Connection,
     /// Goes up with every change.
     changes: u64,
+    /// What `checks` holds, for the views of a window.
+    checks: HashMap<Id, Check>,
+}
+
+/// How the last check of a version ended: every byte was read back and
+/// fits, or what the storage holds is missing or damaged.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Check {
+    /// Unix seconds.
+    pub at: u64,
+    pub problem: Option<String>,
 }
 
 fn now() -> i64 {
@@ -275,11 +320,72 @@ impl Journal {
             }
         }
         conn.execute_batch(ENDED).map_err(sql)?;
+        let checks = {
+            let mut st = conn
+                .prepare("SELECT version_id, at, problem FROM checks")
+                .map_err(sql)?;
+            let rows = st
+                .query_map([], |r| {
+                    let check = Check {
+                        at: r.get::<_, i64>(1)? as u64,
+                        problem: r.get(2)?,
+                    };
+                    Ok((id(r.get(0)?), check))
+                })
+                .map_err(sql)?;
+            let all = rows.collect::<rusqlite::Result<Vec<_>>>().map_err(sql)?;
+            all.into_iter().filter_map(|(v, c)| Some((v?, c))).collect()
+        };
         Ok(Self {
             conn,
+            checks,
             // Never the same count again after a restart.
             changes: now() as u64 * 1_000_000,
         })
+    }
+
+    /// Keeps how the check of a version ended, instead of an earlier one.
+    pub fn checked(&mut self, version: Id, problem: Option<String>) -> Sql<Check> {
+        self.changes += 1;
+        let check = Check {
+            at: now() as u64,
+            problem,
+        };
+        self.conn
+            .execute(
+                "INSERT OR REPLACE INTO checks (version_id, at, problem) VALUES (?1, ?2, ?3)",
+                params![version.0.as_slice(), check.at as i64, check.problem],
+            )
+            .map_err(sql)?;
+        self.checks.insert(version, check.clone());
+        Ok(check)
+    }
+
+    pub fn check_of(&self, version: Id) -> Option<&Check> {
+        self.checks.get(&version)
+    }
+
+    pub fn note(&self, name: &str) -> Sql<Value> {
+        let text: Option<String> = self
+            .conn
+            .query_row("SELECT value FROM notes WHERE name = ?1", [name], |r| {
+                r.get(0)
+            })
+            .optional()
+            .map_err(sql)?;
+        Ok(text
+            .and_then(|t| serde_json::from_str(&t).ok())
+            .unwrap_or(Value::Null))
+    }
+
+    pub fn set_note(&mut self, name: &str, value: &Value) -> Sql<()> {
+        self.conn
+            .execute(
+                "INSERT OR REPLACE INTO notes (name, value) VALUES (?1, ?2)",
+                params![name, value.to_string()],
+            )
+            .map_err(sql)?;
+        Ok(())
     }
 
     /// After a restart: every job that was moving reconciles first.
@@ -298,27 +404,65 @@ impl Journal {
             .map_err(sql)
     }
 
-    pub fn seal_meta(key: &Identity, meta: &Meta) -> Vec<u8> {
-        let json = serde_json::to_vec(meta).expect("meta serializes");
+    /// Paths and names stand sealed in the journal: the [`Meta`] of a job,
+    /// or a request.
+    pub fn seal<T: Serialize>(key: &Identity, what: &T) -> Vec<u8> {
+        let json = serde_json::to_vec(what).expect("it serializes");
         crypto::seal(&json, &[&key.recipient()])
     }
 
-    pub fn open_meta(key: &Identity, sealed: &[u8]) -> Sql<Meta> {
+    pub fn unseal<T: DeserializeOwned>(key: &Identity, sealed: &[u8]) -> Sql<T> {
         let json = crypto::open(sealed, &[key], 1 << 20).map_err(|e| e.message)?;
         serde_json::from_slice(&json).map_err(|e| format!("job metadata: {e}"))
     }
 
-    pub fn add_upload(&mut self, operation: Id, sealed_meta: &[u8], size: u64) -> Sql<i64> {
-        self.changes += 1;
-        let t = now();
+    pub fn add_batch(&mut self, request: &[u8]) -> Sql<i64> {
         self.conn
-            .execute(
-                "INSERT INTO jobs (operation_id, direction, state, meta, size, created_at, updated_at) \
-                 VALUES (?1, 'upload', 'queued', ?2, ?3, ?4, ?4)",
-                params![operation.0.as_slice(), sealed_meta, size as i64, t],
-            )
+            .execute("INSERT INTO batches (request) VALUES (?1)", [request])
             .map_err(sql)?;
         Ok(self.conn.last_insert_rowid())
+    }
+
+    pub fn end_batch(&mut self, id: i64) -> Sql<()> {
+        self.conn
+            .execute("DELETE FROM batches WHERE id = ?1", [id])
+            .map_err(sql)?;
+        Ok(())
+    }
+
+    pub fn batches(&self) -> Sql<Vec<(i64, Vec<u8>)>> {
+        let mut st = self
+            .conn
+            .prepare("SELECT id, request FROM batches ORDER BY id")
+            .map_err(sql)?;
+        let rows = st
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .map_err(sql)?;
+        rows.collect::<rusqlite::Result<_>>().map_err(sql)
+    }
+
+    /// Queues uploads, each its sealed metadata and size, and ends the
+    /// request that they come from: all of it or nothing.
+    pub fn add_uploads(&mut self, list: &[(Vec<u8>, u64)], batch: Option<i64>) -> Sql<Vec<i64>> {
+        self.changes += 1;
+        let t = now();
+        let tx = self.conn.transaction().map_err(sql)?;
+        let mut ids = Vec::with_capacity(list.len());
+        for (meta, size) in list {
+            tx.prepare_cached(
+                "INSERT INTO jobs (operation_id, direction, state, meta, size, created_at, updated_at) \
+                 VALUES (?1, 'upload', 'queued', ?2, ?3, ?4, ?4)",
+            )
+            .and_then(|mut st| {
+                st.insert(params![Id::random().0.as_slice(), meta, *size as i64, t])
+            })
+            .map(|id| ids.push(id))
+            .map_err(sql)?;
+        }
+        tx.execute("DELETE FROM batches WHERE id = ?1", [batch])
+            .map_err(sql)?;
+        tx.commit().map_err(sql)?;
+        Ok(ids)
     }
 
     /// Queues downloads of pinned versions: all of them or none.
@@ -740,15 +884,78 @@ impl Journal {
         Ok(())
     }
 
+    /// Completes a job; the previews of an upload are due from then on.
     pub fn complete(&mut self, job: i64, revision: u64) -> Sql<()> {
         self.changes += 1;
-        self.conn
-            .execute(
+        let tx = self.conn.transaction().map_err(sql)?;
+        tx.execute(
+            "INSERT OR IGNORE INTO previews_due (job, manifest_digest, meta, tries) \
+             SELECT id, manifest_digest, meta, 0 FROM jobs \
+             WHERE id = ?1 AND direction = 'upload' AND manifest_digest IS NOT NULL",
+            [job],
+        )
+        .map_err(sql)?;
+        tx.execute(
                 "UPDATE jobs SET state = 'complete', reason = '', revision = ?2, updated_at = ?3 WHERE id = ?1",
                 params![job, revision as i64, now()],
             )
             .map_err(sql)?;
-        Ok(())
+        tx.commit().map_err(sql)
+    }
+
+    /// The oldest upload whose previews are due: its job, its manifest and
+    /// its sealed metadata.
+    pub fn previews_due(&self) -> Sql<Option<(i64, Digest, Vec<u8>)>> {
+        self.conn
+            .query_row(
+                "SELECT job, manifest_digest, meta FROM previews_due ORDER BY tries, job LIMIT 1",
+                [],
+                |r| Ok((r.get(0)?, r.get::<_, Vec<u8>>(1)?, r.get(2)?)),
+            )
+            .optional()
+            .map_err(sql)?
+            .map(|(job, digest, meta)| {
+                let digest = digest.try_into().map_err(|_| "a digest in the journal")?;
+                Ok((job, Digest(digest), meta))
+            })
+            .transpose()
+    }
+
+    /// Ends the work on due previews: they are done, or this try failed. The
+    /// last of `PREVIEW_TRIES` gives up.
+    pub fn previews_tried(&mut self, job: i64, done: bool) -> Sql<()> {
+        let tx = self.conn.transaction().map_err(sql)?;
+        tx.execute(
+            "UPDATE previews_due SET tries = tries + 1 WHERE job = ?1",
+            [job],
+        )
+        .map_err(sql)?;
+        tx.execute(
+            "DELETE FROM previews_due WHERE job = ?1 AND (?2 OR tries >= ?3)",
+            params![job, done, PREVIEW_TRIES],
+        )
+        .map_err(sql)?;
+        tx.commit().map_err(sql)
+    }
+
+    /// Gives a job that waits for the person another place, and lets it go
+    /// on. The ranges of `again` are fetched anew.
+    pub fn redirect(&mut self, job: i64, sealed_meta: &[u8], again: bool) -> Sql<bool> {
+        self.changes += 1;
+        let tx = self.conn.transaction().map_err(sql)?;
+        let n = tx
+            .execute(
+                "UPDATE jobs SET meta = ?2, state = 'reconciling', reason = '', updated_at = ?3 \
+                 WHERE id = ?1 AND state = 'blocked'",
+                params![job, sealed_meta, now()],
+            )
+            .map_err(sql)?;
+        if n > 0 && again {
+            tx.execute("UPDATE segments SET confirmed = 0 WHERE job = ?1", [job])
+                .map_err(sql)?;
+        }
+        tx.commit().map_err(sql)?;
+        Ok(n > 0)
     }
 }
 
@@ -834,5 +1041,15 @@ mod tests {
         assert!(j.jobs(10, None).unwrap().is_empty());
         assert_eq!(j.add_downloads(&[one(1), one(1)]).unwrap().len(), 2);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The metadata of a job from before the choice for taken names.
+    #[test]
+    fn an_older_job_still_makes_a_new_version() {
+        let old = r#"{"source": "/a", "dest": "/", "name": "a",
+            "fingerprint": {"dev": 1, "ino": 2, "size": 3, "mtime_ns": 4, "ctime_ns": 5}}"#;
+        let meta: Meta = serde_json::from_str(old).unwrap();
+        assert_eq!(meta.collision, Collision::Version);
+        assert_eq!((meta.revision, meta.folder), (0, None));
     }
 }

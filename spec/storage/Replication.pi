@@ -17,6 +17,12 @@ export anchor Replication:
             order and after visibility, the objects and manifests that each
             revision references, then its record, each verified by a read back.
             Its coverage is the highest revision copied this way.
+        - An object that no target has keeps the coverage below its revision,
+            since coverage promises a complete history. The objects and
+            manifests of later revisions are copied all the same, and the
+            missing ones are counted and told.
+        - A copy of a snapshot or a derivative that fails is tried again with a
+            growing pause, and its reason is part of the coverage.
         - A target marked as a replica is not a recovery root of publication:
             publication never waits for it, and it receives a revision only
             after the revision's objects.
@@ -40,6 +46,10 @@ export anchor Replication:
         - The problem of one target never keeps another from its check.
         - When no target has the right bytes, the check reports the loss and
             changes nothing.
+        - After a restore of the database the log of deletions can be older than
+            storage. What is then missing everywhere is reported as unexplained,
+            not as lost, until a signed plan names it. The service never notes a
+            deletion that no plan explains.
         - A target that had objects and now shows none of them is reported and
             not filled again by itself, since it can be a disk that is not
             mounted.
@@ -47,6 +57,12 @@ export anchor Replication:
         - Another target becomes the primary when it is written first in the
             configuration. Before that, with the service stopped, a check of
             that target brings it up to date and ends without a loss.
+        - The service remembers its primary. With another one it starts only when
+            that target covers the head of every vault and its last check found
+            no loss; otherwise it names the check to run. When the former
+            primary is destroyed, the operator can accept the new one by name. The
+            first start after a restore of the database accepts it by itself and
+            asks for the check, since a lost server has no former primary.
         - The former primary can stay as a replica or leave the configuration.
             The service never deletes its files when it leaves.
     move:

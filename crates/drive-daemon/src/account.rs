@@ -398,15 +398,30 @@ impl Daemon {
         Ok(())
     }
 
-    /// Replaces the token before it ends. An unreachable provider is asked
-    /// again later; a refused refresh token ends the session.
-    pub fn renew_account(&self) {
-        let _one = self.renewing.lock().expect("renewing");
-        if let Some(s) = self.kept_session() {
-            if s.expires_at <= now() + EARLY {
-                self.renew(s);
-            }
+    /// Replaces the token before it ends, beside the scheduler: transfers
+    /// start and go on with the present one. An unreachable provider is asked
+    /// again after a pause that grows; a refused refresh token ends the
+    /// session.
+    pub(crate) fn renew_in_time(self: &Arc<Self>) {
+        let due = |me: &Self| {
+            me.kept_session()
+                .filter(|s| s.refresh_token.is_some() && s.expires_at <= now() + EARLY)
+        };
+        if self.renew_at.lock().expect("renewal").1 > Instant::now() || due(self).is_none() {
+            return;
         }
+        self.beside("account", move |me| {
+            let _one = me.renewing.lock().expect("renewing");
+            let Some(s) = due(me) else { return };
+            let good = me.renew(s);
+            let mut at = me.renew_at.lock().expect("renewal");
+            *at = if good {
+                (0, Instant::now())
+            } else {
+                let pause = Self::backoff().delay(at.0 + 2, None);
+                (at.0 + 1, Instant::now() + pause)
+            };
+        });
     }
 
     /// The service refused the account session that open stores use. True

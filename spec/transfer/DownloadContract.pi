@@ -9,7 +9,9 @@ export anchor DownloadContract:
     steps:
         - Pin the immutable version and authenticate its manifest before
             scheduling anything.
-        - Check free space for the original size and show the requirement.
+        - Check free space for the original size and show the requirement. A
+            folder is refused before anything is queued when all of it does not
+            fit beside the downloads that still write to the same disk.
         - Fetch ciphertext ranges concurrently, authenticate each segment and
             check its plaintext digest.
         - Write verified plaintext at its offset into a private temporary file
@@ -33,7 +35,8 @@ export anchor DownloadContract:
             again; recorded ranges whose verification is uncertain are checked
             again before use.
         - After a crash between the rename and the journal update, a final file
-            whose digest matches completes the job. A file with another digest
+            whose digest matches completes the job, also when the partial file
+            is still beside it, which then goes. A file with another digest
             is a collision and is never overwritten.
     failures:
         - A full disk blocks the job and keeps it resumable. When the user

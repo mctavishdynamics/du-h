@@ -431,3 +431,70 @@ fn the_silence_of_the_server_is_a_message() {
     more("the signs of life with the storage");
     assert!(!fs::read_to_string(&w.service.log).unwrap().contains(TOPIC));
 }
+
+/// A disk that fills is told before it is full, and new uploads stop while
+/// the database on the same disk still has room.
+#[test]
+fn a_disk_that_fills_is_told_and_takes_no_new_upload() {
+    let (url, got) = receiver(0);
+    let limits =
+        format!("disk_alert_percent = 1\n\n[alerts]\nurl = \"{url}\"\nafter_seconds = 2\n");
+    let Some(mut w) = World::configured("", &limits) else {
+        skip("DRIVE_TEST_DATABASE_URL is not set");
+        return;
+    };
+    let count = |words: &str| {
+        let got = got.lock().unwrap();
+        got.iter().filter(|(_, text)| text.contains(words)).count()
+    };
+    let (mut s, _kit, vault) = new_vault(&w);
+    let dev = device_store(&w, &s);
+    add_file(&mut s, "a.txt", b"a");
+    wait_for("the alert", || {
+        count("The disk of the storage local-1 is nearly full") == 1
+    });
+    let space = dev.coverage(vault).unwrap().targets[0].space.unwrap();
+    assert!(space.free_bytes > 0 && space.free_bytes < space.total_bytes);
+
+    // The backup container notes its own disk.
+    w.sql("INSERT INTO backup_state (state, total_bytes, free_bytes) VALUES ('good', 1000, 40)");
+    wait_for("the disk of the backups", || {
+        count("The disk of the database backups has only") == 1
+    });
+
+    w.service.stop();
+    change_config(
+        &w,
+        "disk_alert_percent = 1\n",
+        "disk_alert_percent = 100\ndisk_reserve_bytes = 4611686018427387904\n",
+    );
+    w.service.restart("");
+    wait_for("the end of the alert", || {
+        count("No longer the case: The disk of the storage local-1") == 1
+    });
+    let full = s.stage_bytes(b"b", 0, "b.txt").expect_err("a full disk");
+    assert!(full.message.contains("storageFull"), "{full}");
+    s.mkdir("/still").expect("a change without new objects");
+}
+
+#[test]
+fn the_apps_learn_the_state_of_the_database_backup() {
+    let Some(w) = World::new() else {
+        skip("DRIVE_TEST_DATABASE_URL is not set");
+        return;
+    };
+    let (s, _kit, vault) = new_vault(&w);
+    let dev = device_store(&w, &s);
+    let now = || dev.coverage(vault).unwrap().database_backup.unwrap();
+    assert_eq!(now().state, "unknown");
+    w.sql("INSERT INTO backup_state (state) VALUES ('off')");
+    assert_eq!(now().state, "off");
+    w.sql("UPDATE backup_state SET state = 'good', at = now()");
+    w.sql("INSERT INTO backup_tests (mark, finished_at, problem) VALUES ('a', now(), 'no log')");
+    let good = now();
+    assert_eq!(good.state, "good");
+    assert!(good.at.is_some() && good.tested_at.is_some());
+    assert_eq!(good.test_problem.as_deref(), Some("no log"));
+    w.sql("UPDATE backup_state SET at = now() - interval '2 days'");
+    assert_eq!(now().state, "late");
+}

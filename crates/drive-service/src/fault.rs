@@ -36,3 +36,10 @@ pub fn point(name: &str) {
         std::process::exit(86);
     }
 }
+
+/// Waits three seconds when the test armed `name`, so that it can act then.
+pub async fn pause(name: &str) {
+    if armed(name) {
+        tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+    }
+}

@@ -1,3 +1,5 @@
+from ../storage/Placement import Placement
+
 export anchor Observability:
     description:
         What the service measures and logs, and what it never records, so an
@@ -15,6 +17,12 @@ export anchor Observability:
             database are switched off or stood still for a day, or their restore
             test failed or is overdue. An operator who backs up the database in
             another way can switch the message about switched off backups off.
+        - The owner also hears when a disk or a bucket with a known size is
+            nearly full, first at the percentage of @{Placement} and again at
+            95 percent, when objects are missing for the second copy, when
+            snapshots or previews cannot be copied, when a restored database
+            leaves objects unexplained, and when a vault takes no change until
+            its history is repaired.
         - A problem must last before it becomes a message. A message repeats
             once a day while the problem lasts, and another one says that it is
             over. A message counts as sent only when it was accepted.
@@ -25,6 +33,10 @@ export anchor Observability:
         - Work in the background that breaks is logged and starts again. When it
             shows no sign of life for an hour, the health of the deployment
             fails and the owner is told.
+        - The public health route answers from what the service noted before and
+            asks no storage. It tells a stranger only whether the database, the
+            main storage and the copies are well. Names of targets are for the
+            operator on the server itself.
         - The operator can send a test message. It needs neither the database
             nor a storage.
         - The backups, the containers and the server itself are watched from

@@ -13,9 +13,10 @@ The local interface through which the desktop GUI and the CLI control the per-us
 
 - Status, lock, unlock and the evidence of a vault.
 - Browse decrypted folders, search the local index and read previews.
-- Queue uploads and downloads, pause, resume, cancel, set priority and bandwidth limits, pause all, and take ended jobs off the list.
+- Queue uploads of files and whole folders, with the choice for names that are taken, and downloads, pause, resume, cancel, set priority and bandwidth limits, pause all, and take ended jobs off the list.
 - Start an upload again whose source changed, as a new job.
-- Download one version, open a private copy of a file with its program, and check every byte of a file without keeping it.
+- Give a job that waits for the person another folder or name. It goes on with the parts that are transferred already.
+- Download one version, open a private copy of a file with its program, and check every byte of a file without keeping it. The outcome of the last check of each version is kept with its time.
 - An upload from a window names its folder by identifier, so that it goes to the folder that was on screen, wherever the person is by then. The command line names a path.
 - Subscribe to job and state events.
 - Device, recovery and settings actions that an owner device performs.
@@ -29,4 +30,5 @@ The local interface through which the desktop GUI and the CLI control the per-us
 - A daemon with a broken state ends itself, so that the next one goes on from the journal. It never stays without answers.
 - The private copies of opened files are readable by the user only. They are removed on lock and at the start.
 - Plaintext crosses the socket only to processes of the same user. A preview crosses it in memory and is never written to disk for a window.
+- A refusal that a client answers with a question, such as that of a protected recovery kit, carries a code beside its text.
 - The status names a history that was rolled back or that forks as a security warning, apart from an unreachable service.

@@ -22,6 +22,28 @@ enum Command {
     /// other targets. Stop the service first. Do this before a target
     /// becomes the first one in the configuration.
     CheckTarget { id: String },
+    /// Make the first target of the configuration the main one without a
+    /// check, because the former one is lost. What only that one had is lost.
+    AcceptNewPrimary { id: String },
+    /// Take in a vault that the storage holds and the database does not know,
+    /// as after the loss of the database and all its backups. Stop the
+    /// service first.
+    AdoptVault {
+        /// The identifier, as in the name of its record in the storage.
+        vault: String,
+        /// The subject of the owner at the identity provider.
+        #[arg(long)]
+        account: String,
+    },
+    /// Give the vaults of one account to another, as after the loss or a new
+    /// address of the identity provider. Stop the service first. An account is
+    /// `<issuer>|<subject>`.
+    MoveAccount {
+        #[arg(long)]
+        from: String,
+        #[arg(long)]
+        to: String,
+    },
     /// Print the schema version of this service and the oldest one whose
     /// service can work with it. Needs no configuration.
     Schema,
@@ -70,19 +92,52 @@ async fn main() -> ExitCode {
         return match drive_service::check_target(&config, &id).await {
             Ok(r) => {
                 println!(
-                    "{id}: {} checked, {} copied, {} repaired, {} lost, {} purged, {} not readable",
+                    "{id}: {} checked, {} copied, {} repaired, {} lost, {} purged, {} not readable, {} unexplained",
                     r.checked,
                     r.copied,
                     r.repaired,
                     r.lost.len(),
                     r.purged,
-                    r.unreadable.len()
+                    r.unreadable.len(),
+                    r.unexplained.len()
                 );
                 if r.lost.is_empty() && r.unreadable.is_empty() {
                     ExitCode::SUCCESS
                 } else {
                     ExitCode::FAILURE
                 }
+            }
+            Err(e) => {
+                eprintln!("drive-service: {e}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+    let done = match args.command {
+        Some(Command::AcceptNewPrimary { id }) => Some(
+            drive_service::accept_new_primary(&config, &id)
+                .await
+                .map(|()| format!("{id} is the main storage; start the service")),
+        ),
+        Some(Command::AdoptVault { vault, account }) => Some(
+            drive_service::adopt_vault(&config, &vault, &account)
+                .await
+                .map(|n| {
+                    format!("took in the vault {vault} with {n} revisions; start the service")
+                }),
+        ),
+        Some(Command::MoveAccount { from, to }) => Some(
+            drive_service::move_account(&config, &from, &to)
+                .await
+                .map(|v| format!("moved {} to {to}: {}", from, v.join(", "))),
+        ),
+        _ => None,
+    };
+    if let Some(done) = done {
+        return match done {
+            Ok(text) => {
+                println!("{text}");
+                ExitCode::SUCCESS
             }
             Err(e) => {
                 eprintln!("drive-service: {e}");

@@ -132,6 +132,8 @@ pub struct AppState {
     pub answers: Mutex<HashMap<String, (std::time::Instant, Option<String>)>>,
     /// When each background loop last gave a sign of life.
     rounds: Mutex<HashMap<&'static str, std::time::Instant>>,
+    /// For each target, how much it may hold, where the operator said so.
+    pub capacity: Vec<Option<u64>>,
     /// For each target, whether it is an asynchronous replica.
     pub replica: Vec<bool>,
     /// The recovery roots of publication: every target that is not a
@@ -145,7 +147,7 @@ pub struct AppState {
     /// Tells the commits that wait that a revision became visible.
     pub visible_notify: Notify,
     /// The relay buffer budget, in KiB permits.
-    pub budget: Semaphore,
+    pub budget: Arc<Semaphore>,
     pub writes: Writes,
     pub alerts: Option<Alerts>,
 }
@@ -212,7 +214,7 @@ async fn open(config: &Config) -> Result<SharedState, String> {
         .filter(|(_, r)| !**r)
         .map(|(t, _)| t.clone())
         .collect();
-    let budget = (config.limits.transfer_budget_bytes / 1024).max(1) as usize;
+    let budget = transfer::budget_permits(&config.limits) as usize;
     let alerts = alerts(config)?;
     Ok(Arc::new(AppState {
         oidc: auth::Oidc::new(config.identity.clone(), db.clone(), &config.limits),
@@ -221,6 +223,7 @@ async fn open(config: &Config) -> Result<SharedState, String> {
         marked,
         answers: Mutex::default(),
         rounds: Mutex::default(),
+        capacity: config.targets.iter().map(|t| t.capacity()).collect(),
         replica,
         roots,
         replicate_notify: Notify::new(),
@@ -229,14 +232,150 @@ async fn open(config: &Config) -> Result<SharedState, String> {
         vaults: vaults::Vaults::default(),
         export_notify: Notify::new(),
         visible_notify: Notify::new(),
-        budget: Semaphore::new(budget.min(Semaphore::MAX_PERMITS)),
+        budget: Arc::new(Semaphore::new(budget)),
         writes: Writes::default(),
         alerts,
     }))
 }
 
+/// The one that the database remembers as the main storage.
+async fn former_primary(state: &AppState) -> Result<Option<String>, String> {
+    sqlx::query_scalar("SELECT value FROM service_state WHERE name = 'primary'")
+        .fetch_optional(&state.db)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+async fn remember_primary(state: &AppState) -> Result<(), String> {
+    sqlx::query(
+        "INSERT INTO service_state (name, value) VALUES ('primary', $1) \
+         ON CONFLICT (name) DO UPDATE SET value = excluded.value",
+    )
+    .bind(state.primary().target_id())
+    .execute(&state.db)
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// Another storage becomes the main one only when it has everything: it
+/// covers each vault, and a whole check since the last change found no loss.
+async fn check_primary(state: &AppState) -> Result<(), String> {
+    let id = state.primary().target_id();
+    let Some(before) = former_primary(state).await?.filter(|b| b != id) else {
+        return remember_primary(state).await;
+    };
+    let ready: bool = sqlx::query_scalar(
+        "SELECT NOT EXISTS (SELECT 1 FROM vaults v \
+             WHERE coalesce((SELECT max(number) FROM revisions r WHERE r.vault_id = v.vault_id), 0) \
+               > coalesce((SELECT covered FROM replica_progress p \
+                   WHERE p.vault_id = v.vault_id AND p.target_id = $1), 0)) \
+           AND EXISTS (SELECT 1 FROM target_checks c WHERE c.target_id = $1 \
+             AND c.lost = 0 AND c.unreadable = 0 \
+             AND c.finished_at >= coalesce((SELECT max(visible_at) FROM revisions), c.finished_at))",
+    )
+    .bind(id)
+    .fetch_one(&state.db)
+    .await
+    .map_err(|e| e.to_string())?;
+    // On a new server the old disk is gone and the database comes from a
+    // backup: the start that ends the restore goes on.
+    if !ready && restored::just_restored(state).await? {
+        tracing::warn!(
+            "the storage {id} is the main one now, instead of {before}, and may lack something: run \
+             `drive-service --config <file> check-target {id}` with the service stopped"
+        );
+        return remember_primary(state).await;
+    }
+    if !ready {
+        return Err(format!(
+            "the storage {id} is not ready to be the main one instead of {before}: it was not checked \
+             since the last change, or lacks something. Put {before} first in the configuration again, \
+             run `drive-service --config <file> check-target {id}` with the service stopped, and then \
+             change the order. If {before} is lost for good, run \
+             `drive-service --config <file> accept-new-primary {id}`: what only {before} had is lost"
+        ));
+    }
+    tracing::warn!("the storage {id} is the main one now, instead of {before}");
+    remember_primary(state).await
+}
+
+/// Makes the first target the main one without a check, when the former one
+/// is lost.
+pub async fn accept_new_primary(config: &Config, id: &str) -> Result<(), String> {
+    let state = open(config).await?;
+    if state.primary().target_id() != id {
+        return Err(format!(
+            "the first target of the configuration is {}, not {id}",
+            state.primary().target_id()
+        ));
+    }
+    remember_primary(&state).await
+}
+
+/// Takes a vault that only storage holds into the database, for the account
+/// with this subject at the identity provider of the configuration.
+pub async fn adopt_vault(config: &Config, vault: &str, subject: &str) -> Result<u64, String> {
+    let vault = Id::parse_hex(vault).map_err(|_| format!("not a vault identifier: {vault}"))?;
+    let state = open(config).await?;
+    for at in 0..state.marked.len() {
+        health::take_into_use(&state, at).await?;
+    }
+    check_primary(&state).await?;
+    let account = auth::account_key(&config.identity.issuer, subject);
+    restored::adopt_vault(&state, vault, &account).await
+}
+
+/// Gives the vaults of one account to another one, as after the loss of the
+/// identity provider, and ends the web sessions of the former. An account is
+/// `<issuer>|<subject>`. Returns the vaults.
+pub async fn move_account(config: &Config, from: &str, to: &str) -> Result<Vec<String>, String> {
+    let whole = |a: &str| {
+        a.split_once('|')
+            .is_some_and(|(i, s)| !i.is_empty() && !s.is_empty())
+    };
+    if !whole(from) || !whole(to) || from == to {
+        return Err("name two accounts, each as <issuer>|<subject>".into());
+    }
+    let issuer = to.split_once('|').map_or("", |(i, _)| i);
+    if issuer != config.identity.issuer {
+        return Err(format!(
+            "the new account must be of the issuer in the configuration, {}",
+            config.identity.issuer
+        ));
+    }
+    let e = |x: sqlx::Error| x.to_string();
+    let db = db::connect(&config.database.value()?).await?;
+    let mut tx = db.begin().await.map_err(e)?;
+    let vaults: Vec<Vec<u8>> =
+        sqlx::query_scalar("UPDATE vaults SET account = $2 WHERE account = $1 RETURNING vault_id")
+            .bind(from)
+            .bind(to)
+            .fetch_all(&mut *tx)
+            .await
+            .map_err(e)?;
+    if vaults.is_empty() {
+        let known: Vec<String> = sqlx::query_scalar("SELECT DISTINCT account FROM vaults")
+            .fetch_all(&mut *tx)
+            .await
+            .map_err(e)?;
+        return Err(format!(
+            "no vault belongs to {from}; the accounts with vaults are: {}",
+            known.join(", ")
+        ));
+    }
+    sqlx::query("DELETE FROM web_sessions WHERE account = $1")
+        .bind(from)
+        .execute(&mut *tx)
+        .await
+        .map_err(e)?;
+    tx.commit().await.map_err(e)?;
+    Ok(vaults.iter().map(hex::encode).collect())
+}
+
 /// Brings the database and the storage together before any write.
 async fn reconcile(state: &SharedState) -> Result<(), String> {
+    check_primary(state).await?;
     for at in 0..state.marked.len() {
         // The rest of the start says whether it can do without the target.
         if let Err(e) = health::take_into_use(state, at).await {
@@ -347,8 +486,23 @@ async fn unknown() -> Problem {
     Problem::not_found()
 }
 
-async fn protocol() -> Json<serde_json::Value> {
-    Json(serde_json::json!({ "versions": drive_protocol::PROTOCOL_VERSIONS }))
+/// The commit that this service was built from.
+pub const COMMIT: &str = match option_env!("DRIVE_COMMIT") {
+    Some(c) if !c.is_empty() => c,
+    _ => "unknown",
+};
+
+/// The protocol versions, and for a signed-in client also which service this
+/// is.
+async fn protocol(
+    State(state): State<SharedState>,
+    headers: axum::http::HeaderMap,
+) -> Json<serde_json::Value> {
+    let mut body = serde_json::json!({ "versions": drive_protocol::PROTOCOL_VERSIONS });
+    if state.oidc.account(&headers).await.is_ok() {
+        body["service"] = COMMIT.into();
+    }
+    Json(body)
 }
 
 async fn database_answers(state: &AppState) -> bool {
@@ -378,10 +532,12 @@ async fn ready(State(state): State<SharedState>) -> Response {
 /// The whole deployment, for people and monitors. It fails for the database
 /// and for the storage that uploads and publication need; a copy that is
 /// away is named, no more. The answers are those that the watch of the
-/// targets last got, so this never waits for a storage.
-async fn health(State(state): State<SharedState>) -> Response {
+/// targets last got, so this never waits for a storage. Whoever asks through
+/// the proxy learns no names: those are for the operator on the server.
+async fn health(State(state): State<SharedState>, headers: axum::http::HeaderMap) -> Response {
     let database = database_answers(&state).await;
-    let mut targets = serde_json::Map::new();
+    // In the order of the configuration.
+    let mut targets: Vec<(String, bool)> = Vec::new();
     let mut degraded = Vec::new();
     let stalled = state.stalled();
     let mut healthy = database && stalled.is_empty();
@@ -391,15 +547,28 @@ async fn health(State(state): State<SharedState>) -> Response {
         let ok = answers
             .get(id)
             .is_some_and(|(at, problem)| problem.is_none() && at.elapsed().as_secs() < 300);
-        targets.insert(id.into(), ok.into());
+        targets.push((id.into(), ok));
         if !ok && *replica {
             degraded.push(id);
         }
         healthy &= ok || *replica;
     }
-    let body = serde_json::json!({
-        "database": database, "targets": targets, "degraded": degraded, "stalled": stalled
+    let said = |ok: bool| if ok { "ok" } else { "failing" };
+    let storage = targets
+        .iter()
+        .zip(&state.replica)
+        .all(|((_, ok), replica)| *ok || *replica);
+    let mut body = serde_json::json!({
+        "healthy": healthy, "database": said(database), "storage": said(storage),
+        "copies": said(degraded.is_empty())
     });
+    if !headers.contains_key("x-forwarded-for") {
+        body = serde_json::json!({
+            "healthy": healthy, "database": database,
+            "targets": targets.into_iter().collect::<HashMap<_, _>>(), "degraded": degraded,
+            "stalled": stalled, "commit": COMMIT
+        });
+    }
     answer(healthy, body)
 }
 
@@ -472,7 +641,12 @@ pub fn router(state: SharedState) -> Router {
         )
         .route(
             "/uploads/{session}/segments/{index}",
-            put(transfer::put_segment).layer(DefaultBodyLimit::max(segment_limit)),
+            put(transfer::put_segment)
+                .layer(DefaultBodyLimit::max(segment_limit))
+                .layer(middleware::from_fn_with_state(
+                    state.clone(),
+                    transfer::within_budget,
+                )),
         )
         .route("/pairings", post(devices::create_pairing))
         .route("/pairings/{request}", get(devices::get_pairing))
@@ -521,13 +695,60 @@ async fn arrival(request: Request, next: Next) -> Response {
     auth::ARRIVED.scope(now(), next.run(request)).await
 }
 
-/// Removes what ran out, once a minute.
+/// How long an ended pairing or reservation stays.
+const ENDED_DAYS: i32 = 30;
+
+/// Deletes ended web sessions, pairings that nobody approved and finished
+/// reservations. An approved pairing keeps the keys of its device, and the
+/// result of a commit is with its revision.
+async fn forget_ended(state: &AppState) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "DELETE FROM web_sessions WHERE last_seen < now() - make_interval(secs => $1) \
+         OR created_at < now() - make_interval(secs => $2)",
+    )
+    .bind(state.limits.web_idle_seconds as f64)
+    .bind(state.limits.web_absolute_seconds as f64)
+    .execute(&state.db)
+    .await?;
+    for sql in [
+        "DELETE FROM pairings WHERE state <> 'approved' \
+         AND expires_at < now() - make_interval(days => $1)",
+        "DELETE FROM reservations WHERE state <> 'active' \
+         AND expires_at < now() - make_interval(days => $1)",
+    ] {
+        sqlx::query(sql).bind(ENDED_DAYS).execute(&state.db).await?;
+    }
+    Ok(())
+}
+
+/// Removes what ran out: nonces and unknown vaults once a minute, rows of
+/// the database once an hour, and unfinished files at the start and once a
+/// day.
 async fn tidy(state: SharedState) {
+    let mut minute = 0u64;
     loop {
         state.round("tidy");
+        state.vaults.forget_unknown();
         if let Err(e) = auth::forget_nonces(&state.db).await {
             tracing::warn!("old nonces: {e}");
         }
+        if minute.is_multiple_of(60) {
+            if let Err(e) = forget_ended(&state).await {
+                tracing::warn!("ended sessions and requests: {e}");
+            }
+        }
+        if minute.is_multiple_of(24 * 60) {
+            for t in &state.targets {
+                match t.sweep().await {
+                    Ok(0) => {}
+                    Ok(n) => {
+                        tracing::warn!("target {}: removed {n} unfinished files", t.target_id());
+                    }
+                    Err(e) => tracing::warn!("unfinished files: {e}"),
+                }
+            }
+        }
+        minute += 1;
         tokio::time::sleep(Duration::from_secs(60)).await;
     }
 }
@@ -552,6 +773,7 @@ where
 
 /// Serves until the process ends.
 pub async fn serve(config: Config) -> Result<(), String> {
+    tracing::info!("drive-service, commit {COMMIT}");
     let state = open(&config).await?;
     if let Err(e) = reconcile(&state).await {
         // The container starts the service again and again. Each try keeps

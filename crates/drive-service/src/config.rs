@@ -147,6 +147,9 @@ pub enum Target {
         /// An asynchronous replica: never a recovery root of publication.
         #[serde(default)]
         replica: bool,
+        /// How much the bucket may hold, for the alert before it is full.
+        #[serde(default)]
+        capacity_bytes: Option<u64>,
     },
 }
 
@@ -154,6 +157,13 @@ impl Target {
     pub fn id(&self) -> &str {
         match self {
             Target::ServerLocal { id, .. } | Target::S3 { id, .. } => id,
+        }
+    }
+
+    pub fn capacity(&self) -> Option<u64> {
+        match self {
+            Target::ServerLocal { .. } => None,
+            Target::S3 { capacity_bytes, .. } => *capacity_bytes,
         }
     }
 
@@ -175,6 +185,10 @@ pub struct Limits {
     pub paused_upload_grace_days: u64,
     /// The bytes that the relay buffers at once across all requests.
     pub transfer_budget_bytes: u64,
+    /// From this use of a disk on, in percent, the owner is told.
+    pub disk_alert_percent: u64,
+    /// What stays free on the main storage: new uploads stop before it.
+    pub disk_reserve_bytes: u64,
     /// How far a device signature time may be from the service clock.
     pub signature_skew_seconds: u64,
     /// The lifetime of a pairing request.
@@ -207,6 +221,8 @@ impl Default for Limits {
             reservation_seconds: 30,
             paused_upload_grace_days: 30,
             transfer_budget_bytes: 1024 * 1024 * 1024,
+            disk_alert_percent: 80,
+            disk_reserve_bytes: 2 << 30,
             signature_skew_seconds: 300,
             pairing_seconds: 600,
             pending_pairings: 8,
