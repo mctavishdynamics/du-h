@@ -5,13 +5,16 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use drive_archive::catalog::VersionEntry;
 use drive_archive::model::{OpKind, Operation, SegmentRef};
+use drive_archive::ArchiveError;
 use drive_archive::{layout, Id};
-use drive_client::view::{above, top_items, trash_times, TRASH_DAYS};
+use drive_client::view::{above, commit_all, top_items, trash_times, TRASH_DAYS};
 use drive_client::{Result, Session};
 use drive_protocol as wire;
 use drive_protocol::plan::{DeletionPlan, Locator};
 
+use crate::limit::{self, Keep, Limit};
 use crate::RemoteStore;
 
 /// The most locators that the service takes in one plan.
@@ -19,11 +22,16 @@ const PLAN_LOCATORS: usize = 100_000;
 
 /// The objects that only purged versions use, with their references.
 pub fn unreferenced(s: &Session) -> BTreeMap<Id, SegmentRef> {
-    objects_without(s, &BTreeSet::new())
+    objects_without(s, &BTreeSet::new(), &BTreeSet::new())
 }
 
-/// The same as if the nodes `gone`, with everything in them, were purged.
-fn objects_without(s: &Session, gone: &BTreeSet<Id>) -> BTreeMap<Id, SegmentRef> {
+/// The same as if the nodes `gone`, with everything in them, and the versions
+/// `old` were purged.
+fn objects_without(
+    s: &Session,
+    gone: &BTreeSet<Id>,
+    old: &BTreeSet<Id>,
+) -> BTreeMap<Id, SegmentRef> {
     let mut live = BTreeSet::new();
     let mut dead = BTreeMap::new();
     for node in s.catalog.nodes.values() {
@@ -34,7 +42,7 @@ fn objects_without(s: &Session, gone: &BTreeSet<Id>) -> BTreeMap<Id, SegmentRef>
                 continue;
             };
             for seg in &m.manifest.segments {
-                if v.purged || goes {
+                if v.purged || goes || old.contains(&v.version_id) {
                     dead.insert(seg.object_id, seg.clone());
                 } else {
                     live.insert(seg.object_id);
@@ -55,6 +63,9 @@ pub struct Age {
     /// then. With a list, also an empty one, an item goes only when one of
     /// them had it in the trash, and is no older than the last that had not.
     pub seen: Option<Vec<(u64, u64)>>,
+    /// How long ago this device must have seen a new version, in seconds,
+    /// before a daily run lets it push an older one out.
+    pub settled: u64,
 }
 
 impl Default for Age {
@@ -62,6 +73,7 @@ impl Default for Age {
         Self {
             period: TRASH_DAYS * 86400,
             seen: None,
+            settled: 86400,
         }
     }
 }
@@ -127,6 +139,10 @@ fn expired_and_seen(s: &Session, age: &Age) -> Vec<Id> {
 pub struct Outlook {
     /// Items that are past the trash period.
     pub expired: Vec<Id>,
+    /// Versions beyond the confirmed rule of the vault, with their files.
+    pub versions: Vec<(Id, Id)>,
+    /// The rule that waits for the owner, who has not seen yet what it takes.
+    pub waits: Option<Limit>,
     /// Objects that no plan names yet.
     pub objects: BTreeMap<Id, SegmentRef>,
 }
@@ -138,7 +154,7 @@ impl Outlook {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.expired.is_empty() && self.objects.is_empty()
+        self.expired.is_empty() && self.versions.is_empty() && self.objects.is_empty()
     }
 }
 
@@ -162,6 +178,30 @@ impl Trigger {
             // A list of heads says more than a day: when the item was not there.
             Self::Daily if age.seen.is_some() => expired_trash(s, age),
             Self::Daily => expired_and_seen(s, age),
+        }
+    }
+
+    /// The versions that this cleanup purges by the rule of the vault.
+    fn beyond(self, s: &Session, keep: Keep, age: &Age) -> Vec<(Id, VersionEntry)> {
+        match self {
+            Self::Owner {
+                expire_trash: false,
+            } => Vec::new(),
+            Self::Daily if age.seen.is_none() => {
+                // What the state of the device remembers: heads that are
+                // still part of the history.
+                let known = |h: &&drive_client::state::SeenHead| {
+                    let mut chain = s.history.chain.iter().map(|&i| &s.history.nodes[i]);
+                    chain.any(|n| n.number == h.number && n.digest.hex() == h.digest)
+                };
+                let heads = s.state.seen_heads.iter().filter(known);
+                let age = Age {
+                    seen: Some(heads.map(|h| (h.number, h.at)).collect()),
+                    ..age.clone()
+                };
+                limit::beyond(s, keep, &age)
+            }
+            _ => limit::beyond(s, keep, age),
         }
     }
 }
@@ -195,13 +235,28 @@ impl RemoteStore {
     }
 
     pub fn cleanup_outlook_at(&self, s: &Session, trigger: Trigger, age: &Age) -> Result<Outlook> {
+        let rule = limit::limit(s)?;
         let expired = trigger.expired(s, age);
-        let mut objects = objects_without(s, &expired.iter().copied().collect());
+        let versions: Vec<(Id, Id)> = trigger
+            .beyond(s, rule.active(), age)
+            .into_iter()
+            .map(|(node, v)| (node, v.version_id))
+            .collect();
+        let mut objects = objects_without(
+            s,
+            &expired.iter().copied().collect(),
+            &versions.iter().map(|v| v.1).collect(),
+        );
         if !objects.is_empty() {
             let plans = self.plans(s.state.vault())?;
             unplanned(s.state.vault(), &mut objects, &plans, trigger);
         }
-        Ok(Outlook { expired, objects })
+        Ok(Outlook {
+            expired,
+            versions,
+            waits: rule.waits().then_some(rule),
+            objects,
+        })
     }
 
     /// Purges what is past the trash period when asked to, and submits the
@@ -222,30 +277,38 @@ impl RemoteStore {
         age: &Age,
     ) -> Result<(Outlook, Vec<wire::PlanInfo>)> {
         let vault = s.state.vault();
-        let expired = trigger.expired(s, age);
-        if !expired.is_empty() {
-            let ops = expired
-                .iter()
-                .map(|id| Operation::new(OpKind::Purge, *id))
-                .collect();
-            s.commit(ops, &[])?;
+        let rule = limit::limit(s)?;
+        let (mut expired, mut versions) = (Vec::new(), Vec::new());
+        loop {
+            // Chosen again on every head that the revision is tried on.
+            let (mut trash, mut old) = (Vec::new(), Vec::new());
+            commit_all(s, &[], |s| {
+                if limit::setting_id(s) != rule.id {
+                    return Err(ArchiveError::invalid(
+                        "another device changed how many versions the vault keeps; nothing was \
+                         purged, try again",
+                    ));
+                }
+                trash = trigger.expired(s, age);
+                old = trigger.beyond(s, rule.active(), age);
+                trash.truncate(limit::OPERATIONS);
+                old.truncate(limit::OPERATIONS - trash.len());
+                let whole = trash.iter().map(|id| Operation::new(OpKind::Purge, *id));
+                Ok(whole.chain(limit::purges(&old)).collect())
+            })?;
+            if trash.is_empty() && old.is_empty() {
+                break;
+            }
+            expired.append(&mut trash);
+            versions.extend(old.into_iter().map(|(node, v)| (node, v.version_id)));
         }
         // Previews and streaming copies of purged versions go at once: the
         // purge is signed and final.
-        let purged: Vec<Id> = s
-            .catalog
-            .nodes
-            .values()
-            .flat_map(|n| &n.versions)
-            .filter(|v| v.purged)
-            .map(|v| v.version_id)
-            .collect();
-        if !purged.is_empty() {
-            self.drop_derivatives(vault, &purged)?;
-        }
+        self.drop_purged(s)?;
         let outlook = Outlook {
-            objects: self.cleanup_outlook_at(s, trigger, age)?.objects,
             expired,
+            versions,
+            ..self.cleanup_outlook_at(s, trigger, age)?
         };
         if outlook.objects.is_empty() {
             return Ok((outlook, Vec::new()));

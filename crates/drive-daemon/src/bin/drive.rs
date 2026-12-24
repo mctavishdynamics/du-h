@@ -326,6 +326,16 @@ enum Command {
         #[arg(long)]
         yes: bool,
     },
+    /// Show how many earlier versions of its files the vault keeps. On an
+    /// owner device: change it. It shows what would go and asks before
+    /// anything goes; the daily cleanup follows the rule from then on.
+    VersionLimit {
+        #[command(subcommand)]
+        rule: Option<LimitCommand>,
+        /// Purge what the rule takes without a question.
+        #[arg(long, global = true)]
+        yes: bool,
+    },
     /// List the versions of a file with their revisions.
     Versions { path: String },
     /// Make an earlier version of a file the current one again. The present
@@ -659,6 +669,49 @@ fn the_one<'a>(list: &'a Value, id: &str, named: &str, what: &str) -> Result<&'a
         }
     }
     Err(format!("no {what} fits {named:?}"))
+}
+
+/// Shows or changes the rule for earlier versions. A rule that would purge
+/// something is confirmed by a person who saw what goes, or by --yes.
+fn version_limit(
+    paths: &Paths,
+    rule: Option<LimitCommand>,
+    yes: bool,
+    json_out: bool,
+) -> Result<Value, String> {
+    let shown = match rule {
+        None => return ipc::call(paths, json!({"op": "version-limit"})),
+        Some(LimitCommand::Confirm) => ipc::call(paths, json!({"op": "version-limit"}))?,
+        Some(rule) => {
+            let mut req = match rule {
+                LimitCommand::Last { versions } => json!({"keep": "last", "n": versions}),
+                LimitCommand::Days { days } => json!({"keep": "days", "n": days}),
+                _ => json!({"keep": "all"}),
+            };
+            req["op"] = json!("set-version-limit");
+            ipc::call(paths, req)?
+        }
+    };
+    if shown["waits"] != true {
+        return Ok(shown);
+    }
+    if !yes {
+        if !is_person() {
+            return Ok(shown);
+        }
+        if !json_out {
+            eprint!("{}", text::answer("version-limit", &shown));
+        }
+        if !agrees("Follow this rule from now on?")? {
+            return Err(
+                "the rule waits, and nothing was purged. `drive version-limit confirm` \
+                        asks again, `drive version-limit all` keeps every version"
+                    .into(),
+            );
+        }
+    }
+    let id = shown["rule"]["id"].clone();
+    ipc::call(paths, json!({"op": "confirm-version-limit", "id": id}))
 }
 
 /// Purges what the trash holds now, in one signed revision. An item that
@@ -1262,6 +1315,9 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             Ok(ExitCode::SUCCESS)
         }
         Command::EmptyTrash { yes } => out("empty-trash", empty_trash(&paths, yes)?),
+        Command::VersionLimit { rule, yes } => {
+            out("version-limit", version_limit(&paths, rule, yes, cli.json)?)
+        }
         Command::Versions { path } => tell(json!({"op": "versions", "path": path})),
         Command::RestoreVersion { path, revision } => tell(json!({
             "op": "restore-version", "path": path, "revision": revision})),
@@ -1325,6 +1381,18 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             through_pauses,
         } => wait(&paths, job, timeout, through_pauses, cli.json),
     }
+}
+
+#[derive(Subcommand)]
+enum LimitCommand {
+    /// Keep every version: the default.
+    All,
+    /// Keep the newest versions of each file, the current one among them.
+    Last { versions: u64 },
+    /// Keep each earlier version until so many days after it was replaced.
+    Days { days: u64 },
+    /// Agree to the rule that waits, after another look at what it takes.
+    Confirm,
 }
 
 #[derive(Subcommand)]

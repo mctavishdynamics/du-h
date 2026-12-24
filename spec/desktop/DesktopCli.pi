@@ -1,5 +1,6 @@
 from ../deployment/DeploymentProfiles import DeploymentProfiles
 from ../protocol/DaemonIpc import DaemonIpc
+from ../storage/VersionLimit import VersionLimit
 
 export anchor DesktopCli:
     description:
@@ -31,6 +32,8 @@ export anchor DesktopCli:
             version the current one again.
         - It empties the trash in one revision, after it said how many items and
             how much space that is and the person confirmed.
+        - It shows and sets the @{VersionLimit}: it lists what would go and asks,
+            and a script confirms with an option.
         - It sets the limits for sending and receiving and the priority of a
             job.
         - It downloads a file or a folder with all that it holds.

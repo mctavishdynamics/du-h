@@ -50,6 +50,7 @@ from ./storage/HetznerLimits import HetznerLimits
 from ./storage/Placement import Placement
 from ./storage/Replication import Replication
 from ./storage/StorageTargets import StorageTargets
+from ./storage/VersionLimit import VersionLimit
 from ./transfer/DownloadContract import DownloadContract
 from ./transfer/TransferDefaults import TransferDefaults
 from ./transfer/DirectTransfers import DirectTransfers
@@ -98,7 +99,8 @@ export anchor CoverageMap:
             @{NodeNames}.
         storageAndOperations:
             @{StorageTargets}, @{Placement}, @{HetznerLimits}, @{Replication},
-            @{GarbageCollection}, @{OwnerConsole}, @{Installation},
+            @{GarbageCollection}, @{VersionLimit}, @{OwnerConsole},
+            @{Installation},
             @{Observability}, @{DatabaseOperations}, @{Upgrades}, @{Migration},
             @{RouteEvaluation}.
         designStudy: @{DesignStudyEvidence}.

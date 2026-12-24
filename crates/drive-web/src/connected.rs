@@ -894,11 +894,13 @@ pub fn dispatch(
         // What a cleanup would delete now, and the cleanup itself.
         "cleanupOutlook" => {
             let o = svc.remote.cleanup_outlook(s, trigger(req))?;
-            json!({ "expired": o.expired.len(), "objects": o.objects.len(), "bytes": o.bytes() })
+            json!({ "expired": o.expired.len(), "versions": o.versions.len(),
+                    "limitWaits": o.waits.is_some(), "objects": o.objects.len(), "bytes": o.bytes() })
         }
         "planCleanup" => {
             let (o, plans) = svc.remote.clean_up(s, trigger(req))?;
-            json!({ "expired": o.expired.len(), "objects": o.objects.len(), "bytes": o.bytes(),
+            json!({ "expired": o.expired.len(), "versions": o.versions.len(),
+                    "limitWaits": o.waits.is_some(), "objects": o.objects.len(), "bytes": o.bytes(),
                     "plans": plans })
         }
         "snapshot" => {
@@ -906,7 +908,11 @@ pub fn dispatch(
             svc.remote.put_record(vault, &s.checkpoint())?;
             json!({ "revision": snap.number })
         }
-        _ => return svc.views.answer(s, op, req),
+        // How many versions the vault keeps: see `drive_remote::limit`.
+        _ => match drive_remote::limit::answer(s, op, req)? {
+            Some(v) => v,
+            None => return svc.views.answer(s, op, req),
+        },
     };
     Ok(Some(answer))
 }

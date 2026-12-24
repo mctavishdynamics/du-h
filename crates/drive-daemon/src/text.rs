@@ -173,6 +173,19 @@ fn away(v: &Value) -> String {
     }
 }
 
+/// How many earlier versions the vault keeps, in words.
+fn rule(r: &Value) -> String {
+    let n = r["n"].as_u64().unwrap_or(0);
+    match r["keep"].as_str() {
+        Some("last") => format!("the last {} of each file", count(n, "version")),
+        Some("days") => format!(
+            "earlier versions for {} after they are replaced",
+            count(n, "day")
+        ),
+        _ => "all versions".into(),
+    }
+}
+
 /// The text of the answer to an operation.
 pub fn answer(op: &str, v: &Value) -> String {
     match op {
@@ -375,6 +388,41 @@ pub fn answer(op: &str, v: &Value) -> String {
             );
             t
         }
+        "version-limit" if v["list"].is_array() => {
+            let rule = rule(&v["rule"]);
+            if v["rule"]["keep"] == "all" {
+                return format!("The vault keeps {rule}.\n");
+            }
+            if v["versions"] == 0 {
+                let t = format!("The vault keeps {rule}. No version is beyond that now.\n");
+                return match v["waits"] == true {
+                    true => t + "The rule waits until `drive version-limit confirm`.\n",
+                    false => t,
+                };
+            }
+            let mut t = list(&v["list"], "", &["VERSIONS", "SIZE", "PATH"], |x| {
+                let n = x["versions"].as_array().map_or(0, Vec::len);
+                vec![n.to_string(), bytes(&x["bytes"]), cell(&x["path"])]
+            });
+            let shown = v["list"].as_array().map_or(0, Vec::len) as u64;
+            let files = v["files"].as_u64().unwrap_or(0);
+            if files > shown {
+                t += &format!("and {} more\n", count(files - shown, "file"));
+            }
+            let what = count(v["versions"].as_u64().unwrap_or(0), "earlier version");
+            t += &format!(
+                "The vault keeps {rule}. {what} ({}) beyond that ",
+                bytes(&v["bytes"])
+            );
+            t += match v["waits"] == true {
+                true => {
+                    "would be deleted for good.\nNothing goes before \
+                         `drive version-limit confirm`.\n"
+                }
+                false => "will go with the next cleanup.\n",
+            };
+            t
+        }
         "gc-list" => {
             let mut t = list(
                 &v["plans"],
@@ -392,6 +440,9 @@ pub fn answer(op: &str, v: &Value) -> String {
             );
             if let Some(why) = v["halted"].as_str() {
                 t += &format!("Deletion is halted: {}\n", clean(why));
+            }
+            if v["automatic"]["limitWaits"] == true {
+                t += "The rule for earlier versions waits for you: `drive version-limit` shows it.\n";
             }
             t
         }
@@ -528,6 +579,15 @@ fn sentence(op: &str, v: &Value) -> Option<String> {
         "history-resolve" => format!(
             "The decision is signed. The vault goes on at revision {}.",
             cell(&v["head"])
+        ),
+        "version-limit" => format!(
+            "The vault keeps {} from now on. {} deleted for good; the next cleanup gives the \
+             storage back.",
+            rule(&v["rule"]),
+            match v["purged"].as_u64().unwrap_or(0) {
+                1 => "1 earlier version is".into(),
+                n => format!("{n} earlier versions are"),
+            }
         ),
         "gc-plan" => {
             let gone = match v["expiredFromTrash"].as_u64() {
