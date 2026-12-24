@@ -1,3 +1,4 @@
+from ../desktop/DesktopPlatforms import DesktopPlatforms
 from ../keys/LockAndUnlock import LockAndUnlock
 
 export anchor DeliveryPlan:
@@ -36,8 +37,14 @@ export anchor DeliveryPlan:
     openWork:
         - Each item here is specified and not built. Its declaration stands, and
             nothing may claim that the feature exists.
-        - The option to lock the vault with the screen lock on macOS and
-            Windows, as @{LockAndUnlock.nativeDevice} describes. Linux has it.
+        - The desktop client and the daemon on macOS and Windows, as
+            @{DesktopPlatforms} describes, with the screen lock of
+            @{LockAndUnlock.nativeDevice} there. The code is written. On Windows
+            it ran only in wine, which has no app container and no screen lock,
+            and on macOS it was only compiled. Until it ran on the real systems
+            nothing may claim that they are supported.
+        - Synchronized folders on macOS, and the vault as a folder on macOS and
+            Windows.
     rules:
         - The first milestone is format and recovery.
         - No managed recovery guarantee is marketed before the last milestone

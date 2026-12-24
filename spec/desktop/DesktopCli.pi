@@ -12,6 +12,7 @@ from ../recovery/RecoveredRestore import RecoveredRestore
 from ../storage/GarbageCollection import GarbageCollection
 from ../storage/VersionLimit import VersionLimit
 from ../worker/HeadlessClient import HeadlessClient
+from ./DesktopPlatforms import DesktopPlatforms
 from ./FolderSync import FolderSync
 from ./VaultMount import VaultMount
 
@@ -128,6 +129,8 @@ export anchor DesktopCli:
             describes.
         - It begins, lists, pauses, answers and ends a synchronized folder, as
             @{FolderSync} describes.
+        - On macOS and Windows it sets whether the daemon starts at a sign-in,
+            as @{DesktopPlatforms} describes.
     interface:
         - With JSON output, each answer is one JSON object on a line.
         - `wait`, and `upload`, `import` or `download` when they wait, exit with

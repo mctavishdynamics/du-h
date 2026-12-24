@@ -32,10 +32,11 @@ export anchor LockAndUnlock:
         - The files that hold the keys are readable by the user of the computer
             only, and the folders that hold them are closed to other users.
         - The platform keystore can unlock instead of the person. On Linux this
-            is the Secret Service of the desktop session. It holds a random key,
-            and a second file holds the key of the first file sealed for that
-            key. Neither the files nor the keystore entry open the keys alone,
-            and the passphrase itself is kept nowhere.
+            is the Secret Service of the desktop session, on macOS the Keychain
+            and on Windows the Credential Manager. It holds a random key, and a
+            second file holds the key of the first file sealed for that key.
+            Neither the files nor the keystore entry open the keys alone, and
+            the passphrase itself is kept nowhere.
         - The owner turns this on or off at any time while the device is
             unlocked. The setup in the window offers it, turned on, when the
             session has a keystore. A command line turns it on only when asked.
@@ -60,6 +61,8 @@ export anchor LockAndUnlock:
             of the user to lock, when it says that the session is locked, and
             when the screen saver of the session becomes active. Each of them is
             enough alone. The sessions of other people count for nothing.
+        - On macOS and Windows the vault locks when the system says that the
+            screen of this session is locked.
         - It is a lock like every other one, with its
             @{LockAndUnlock.lockEffects}. Nothing asks first, because nobody is
             there to answer.
