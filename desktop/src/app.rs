@@ -260,6 +260,10 @@ pub struct Drive {
     gathering: Vec<uploads::Gathering>,
     /// Where the transfers are scrolled to.
     transfer_rows: ListState,
+    /// The rows of the transfers as they show, and whether the pointer is
+    /// over them. They keep their places while it is.
+    transfer_order: Vec<transfers::Line>,
+    transfers_pointed: bool,
     /// The folder of the tree that the pointer rests on with items.
     hovered: Option<(String, Instant)>,
     /// What the daemon said when it changed the jobs last.
@@ -517,6 +521,8 @@ impl Drive {
             batches: Vec::new(),
             gathering: Vec::new(),
             transfer_rows: ListState::new(0, gpui::ListAlignment::Top, px(300.)),
+            transfer_order: Vec::new(),
+            transfers_pointed: false,
             hovered: None,
             jobs_seen: String::new(),
             recovery: Value::Null,

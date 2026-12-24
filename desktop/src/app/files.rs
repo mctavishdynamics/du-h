@@ -63,6 +63,8 @@ fn coming_words(j: &Value) -> String {
         "blocked" => "Upload needs you".into(),
         "paused" => "Upload paused".into(),
         "waitingForNetwork" => "Waiting for network".into(),
+        "complete" => "Uploaded".into(),
+        "canceled" => "Upload canceled".into(),
         "transferring" if size > 0 => format!("Uploading, {} %", done * 100 / size),
         _ => "Uploading".into(),
     }
@@ -540,6 +542,11 @@ impl Drive {
             .aria_label(if self.list.found.is_some() { "Search results" } else { "Files" })
             .track_focus(&self.list_focus)
             .on_key_down(cx.listener(Self::list_key))
+            .on_hover(cx.listener(|this, on: &bool, _, cx| {
+                if this.list.point(*on) {
+                    cx.notify();
+                }
+            }))
             .when(self.can_add(), |d| d.drag_over::<ExternalPaths>(move |s, _, _, _| s.bg(t.selected())))
             .on_drop(cx.listener(|this, dropped: &ExternalPaths, _, cx| this.dropped(dropped.0.to_vec(), cx)))
             .flex_1()

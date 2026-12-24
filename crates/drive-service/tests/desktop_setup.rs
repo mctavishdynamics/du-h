@@ -260,6 +260,7 @@ fn a_new_computer_sets_up_and_moves_files_through_the_window() {
 
     // A name that is taken and a link in one drop: after the decision the
     // link is named, since nothing else says that it is missing.
+    put(files.join("dropped file.txt"), "changed since");
     let link = files.join("shortcut");
     std::os::unix::fs::symlink(&one, &link).unwrap();
     drop_files(&a.v.display, (600, 500), &[&three, &link]);
@@ -384,6 +385,7 @@ fn a_new_computer_sets_up_and_moves_files_through_the_window() {
             .is_some_and(|p| p.len() == 1)
     });
     // Cancel takes the request back, so that nobody approves it later.
+    b.v.wait_for("copy-code");
     b.v.press("back");
     until("no request", || {
         a.cli(&["pairings"])["pairings"]

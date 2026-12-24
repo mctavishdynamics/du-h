@@ -37,16 +37,15 @@ impl Drive {
         }));
         if self.owner() {
             body.extend(self.recovery_section(t, cx));
+            body.push(div().text_color(t.text_2).child(independent).into_any_element());
             if self.one_owner() {
                 body.push(notice(t, "Only one device owns this vault", "It is this computer. If it is lost, nobody can add or remove devices any more. Make another device of yours an owner too.", vec![
                     button(t, "second-owner", "Open Devices", Kind::Plain, true, cx.listener(|this, _, _, cx| this.go(View::Devices, cx))).into_any_element()]));
             }
         } else {
             body.push(div().text_color(t.text_2).child("The owner device keeps the recovery kit and the name of this vault.").into_any_element());
+            body.push(div().text_color(t.text_2).child(independent).into_any_element());
         }
-        body.push(div().text_color(t.text_2).child(independent).into_any_element());
-        body.push(line(t).child(two(t, "Restore from a kit".into(), "Another vault, from its kit and its storage: into a folder, or into this vault while it is empty.".into()))
-            .child(button(t, "old", "Open", Kind::Plain, true, cx.listener(|this, _, w, cx| this.open_old(w, cx)))).into_any_element());
         if self.owner() {
             body.push(section("Vault").into_any_element());
             body.push(row().items_end()
@@ -54,12 +53,6 @@ impl Drive {
                 .child(button(t, "name-vault", "Save", Kind::Plain, self.online && !self.runs("name-vault"), cx.listener(|this, _, _, cx| this.name_vault(cx))))
                 .into_any_element());
             body.push(self.limit_line(t, cx));
-            body.push(line(t).child(two(t, "Another device warns about the history".into(), "A device that saw more of the history than the service has now cannot go on by itself. Decide here which end the vault keeps.".into()))
-                .child(button(t, "lost-end", "Decide", Kind::Plain, self.online, cx.listener(|this, _, _, cx| {
-                    this.fields.end.update(cx, |f, cx| f.clear(cx));
-                    this.dialogs.show(Modal::LostEnd);
-                    cx.notify();
-                }))).into_any_element());
         }
         body.extend([
             section("Unlocking").into_any_element(),
@@ -86,6 +79,19 @@ impl Drive {
                     this.dialogs.show(Modal::Keys);
                     cx.notify();
                 }))).into_any_element(),
+        ]);
+        body.push(section("When something went wrong").into_any_element());
+        body.push(line(t).child(two(t, "Restore from a kit".into(), "Another vault, from its kit and its storage: into a folder, or into this vault while it is empty.".into()))
+            .child(button(t, "old", "Open", Kind::Plain, true, cx.listener(|this, _, w, cx| this.open_old(w, cx)))).into_any_element());
+        if self.owner() {
+            body.push(line(t).child(two(t, "Another device warns about the history".into(), "A device that saw more of the history than the service has now cannot go on by itself. Decide here which end the vault keeps.".into()))
+                .child(button(t, "lost-end", "Decide", Kind::Plain, self.online, cx.listener(|this, _, _, cx| {
+                    this.fields.end.update(cx, |f, cx| f.clear(cx));
+                    this.dialogs.show(Modal::LostEnd);
+                    cx.notify();
+                }))).into_any_element());
+        }
+        body.extend([
             section("Account").into_any_element(),
             div().text_color(t.text_2).child("Signing out ends the account session on this computer. Your keys stay protected here, and transfers wait until you sign in again.").into_any_element(),
             row().child(button(t, "sign-out", "Sign out", Kind::Plain, self.status["account"]["signedIn"] == true && !self.runs("sign-out"), cx.listener(|this, _, _, cx| this.change("sign-out", json!({"op": "sign-out"}), "You are signed out.", cx))))

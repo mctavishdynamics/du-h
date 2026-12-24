@@ -294,7 +294,9 @@ impl Screen {
     #[track_caller]
     pub fn resize(&self, w: u32, h: u32) {
         let (w, h) = (w.to_string(), h.to_string());
-        self.act(&["search", "--name", "^Drive$", "windowsize", &w, &h]);
+        // The keys follow the pointer, which stays inside.
+        self.tool(&["mousemove", "200", "200"]);
+        self.tool(&["search", "--name", "^Drive$", "windowsize", &w, &h]);
         until("the new size", || {
             let of = |m: &serde_json::Value, k: &str| m[k].as_f64().map(|n| n.to_string());
             self.read_map().is_some_and(|m| {

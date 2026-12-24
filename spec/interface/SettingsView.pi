@@ -29,9 +29,7 @@ export anchor SettingsView extends Surface:
             file is saved, opened again from there, and then covers the history,
             with the count of keys that are left. The owner can give it up until
             the saved file was opened. When another owner device replaced the
-            key meanwhile, the view says which file to delete and forgets it. On
-            the desktop every device finds here the page that restores another
-            vault from its kit, as in the first launch.
+            key meanwhile, the view says which file to delete and forgets it.
         unlock:
             The policy of @{LockAndUnlock}. A new passphrase is typed twice, after
             the present one, in its own dialog.
@@ -43,6 +41,9 @@ export anchor SettingsView extends Surface:
         decision:
             Another device warns about the history: an owner device takes the end
             that the other device verified and decides which end the vault keeps.
+            On the desktop it stands below the sections of every day, with the
+            page that restores another vault from its kit, which every device
+            finds there as in the first launch.
         account:
             Sign out, and on the desktop use another server, as @{KeptVaults}
             describes.

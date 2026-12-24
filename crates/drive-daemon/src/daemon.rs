@@ -713,8 +713,12 @@ impl Daemon {
             return self.upload_all(&[source.into()], dest, rule, false, None);
         }
         let journal_key = { self.read_keys(|k| k.journal_key())? };
-        let source = fs::canonicalize(source).map_err(|e| format!("{}: {e}", source.display()))?;
-        let meta = fs::metadata(&source).map_err(|e| format!("{}: {e}", source.display()))?;
+        let source = crate::batch::chosen(source)?;
+        let meta =
+            fs::symlink_metadata(&source).map_err(|e| format!("{}: {e}", source.display()))?;
+        if meta.file_type().is_symlink() {
+            return Err(format!("{}: {}", source.display(), crate::batch::LINK));
+        }
         if !meta.is_file() {
             return Err(format!("{} is not a regular file", source.display()));
         }

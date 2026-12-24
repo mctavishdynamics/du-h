@@ -308,11 +308,13 @@ pub fn drop_files(display: &str, at: (i16, i16), files: &[&Path]) {
                     .unwrap();
                 c.flush().unwrap();
                 given = true;
+                // A person takes this long, in which the window shows them.
+                super::lasts(Duration::from_millis(300));
                 // The pointer moves on over the window, then lets go.
                 send("XdndPosition", [me, 0, place, CURRENT_TIME, copy]);
             }
             Some(Event::ClientMessage(m)) if m.type_ == status && given && !dropped => {
-                std::thread::sleep(Duration::from_millis(300));
+                super::lasts(Duration::from_millis(300));
                 send("XdndDrop", [me, 0, CURRENT_TIME, 0, 0]);
                 dropped = true;
             }
