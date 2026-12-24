@@ -68,6 +68,14 @@ fn coming_words(j: &Value) -> String {
     }
 }
 
+/// Why the daemon has no picture and expects none.
+fn why_none(v: &Value) -> String {
+    if v["missing"] == "poppler-utils" {
+        return "The browser can show this PDF. For a preview of its first page here, install poppler-utils on this computer.".into();
+    }
+    format!("There is no preview: {}. The file itself is not affected.", text(v, "reason").trim_end_matches('.'))
+}
+
 impl Drive {
     /// Back and Forward, at the start of every surface.
     pub(super) fn ways(&self, t: Theme, cx: &mut Context<Self>) -> El {
@@ -151,7 +159,7 @@ impl Drive {
         while let Some(job) = self.pictures.next() {
             let ticket = self.requests.ticket(None);
             let answer = self.call(json!({"op": "preview-data", "path": job.path, "role": job.role}), |r| match r {
-                Ok(v) if v["state"] == "none" => (None, Some(text(&v, "reason").to_string())),
+                Ok(v) if v["state"] == "none" => (None, Some(why_none(&v))),
                 r => (r.ok().and_then(picture), None),
             });
             cx.spawn(async move |this, cx| {
@@ -176,11 +184,10 @@ impl Drive {
     /// Why no picture is there.
     fn no_picture(&self, e: &Value, role: &str) -> String {
         if e["media"].is_null() {
-            let pdf = text(e, "name").to_lowercase().ends_with(".pdf");
-            return if pdf { "The pages of a PDF show in the browser, or here in a read-only copy." } else { "This kind of file has no preview." }.into();
+            return "This kind of file has no preview.".into();
         }
         match self.unpictured.get(&pictures::name(&key(e), role)) {
-            Some(why) => format!("There is no preview: {}. The file itself is not affected.", why.trim_end_matches('.')),
+            Some(why) => why.clone(),
             None => "Preview pending: waiting for a device that can make it. The file itself is complete.".into(),
         }
     }
@@ -202,6 +209,10 @@ impl Drive {
             };
             if n("failed") > 0 {
                 words = format!("{} could not be made.{}", ui::plural(n("failed"), "preview"), if n("waiting") > 0 { format!(" {words}") } else { String::new() });
+            }
+            if n("needPoppler") > 0 {
+                let left = format!("{} left out: install poppler-utils for previews of PDF files here.", ui::plural(n("needPoppler"), "PDF"));
+                words = if n("videos") + n("pictures") > 0 { format!("{words} {left}") } else { left };
             }
             this.pictures.again(Instant::now());
             this.say(words, cx);

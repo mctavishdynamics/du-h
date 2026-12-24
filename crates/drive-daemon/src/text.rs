@@ -639,6 +639,12 @@ fn sentence(op: &str, v: &Value) -> Option<String> {
             if n("failed") > 0 {
                 t += &format!(" {} failed.", n("failed"));
             }
+            if n("needPoppler") > 0 {
+                t += &format!(
+                    " {} left out: install poppler-utils for previews of PDF files.",
+                    count(n("needPoppler"), "PDF")
+                );
+            }
             t
         }
         "preview" => match v["state"].as_str()? {

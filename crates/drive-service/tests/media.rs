@@ -15,6 +15,7 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 use common::*;
+use serde_json::json;
 
 fn s(p: &Path) -> String {
     p.display().to_string()
@@ -392,4 +393,110 @@ fn a_raw_file_shows_the_picture_that_the_camera_put_inside() {
     let r = wait_preview(&desk.d, "/empty.nef", "thumbnail", &out, "none");
     assert!(r["reason"].as_str().unwrap().contains("no picture"), "{r}");
     assert_eq!(query(&w, "SELECT count(*) FROM jobs"), "0");
+}
+
+/// A PDF of one page, red above and white below, or cut short.
+fn red_pdf(whole: bool) -> Vec<u8> {
+    let content = "1 0 0 rg 0 400 600 400 re f";
+    let mut out = String::from("%PDF-1.7\n");
+    let mut at = Vec::new();
+    for o in [
+        "1 0 obj\n<</Type/Catalog/Pages 2 0 R>>\nendobj\n".to_string(),
+        "2 0 obj\n<</Type/Pages/Kids[3 0 R]/Count 1>>\nendobj\n".into(),
+        "3 0 obj\n<</Type/Page/Parent 2 0 R/MediaBox[0 0 600 800]/Contents 4 0 R>>\nendobj\n"
+            .into(),
+        format!(
+            "4 0 obj\n<</Length {}>>stream\n{content}\nendstream\nendobj\n",
+            content.len()
+        ),
+    ] {
+        at.push(out.len());
+        out += &o;
+    }
+    let start = out.len();
+    out += "xref\n0 5\n0000000000 65535 f \n";
+    for a in at {
+        out += &format!("{a:010} 00000 n \n");
+    }
+    out += &format!("trailer\n<</Size 5/Root 1 0 R>>\nstartxref\n{start}\n%%EOF\n");
+    if !whole {
+        out.truncate(60);
+    }
+    out.into_bytes()
+}
+
+#[test]
+fn a_pdf_shows_its_first_page_where_poppler_is_installed() {
+    if ["/usr/bin/bwrap", "/usr/bin/ffmpeg", "/usr/bin/pdftoppm"]
+        .iter()
+        .any(|p| !Path::new(p).exists())
+    {
+        skip("bubblewrap, FFmpeg or pdftoppm is missing");
+        return;
+    }
+    let Some(w) = World::new() else {
+        skip("DRIVE_TEST_DATABASE_URL is not set");
+        return;
+    };
+    // A computer without Poppler says what is missing, and leaves the job.
+    let mut desk = Desk::with(&w, &[("DRIVE_NO_PDFTOPPM", "1")]);
+    desk.ok(&[
+        "upload",
+        &desk.file("early.PDF", &red_pdf(true)),
+        "/",
+        "--wait",
+    ]);
+    let out = w.dir.path().join("preview.jpg");
+    let r = wait_preview(&desk.d, "/early.PDF", "preview", &out, "none");
+    assert_eq!(r["missing"], "poppler-utils", "{r}");
+    let r = desk.ok(&["make-previews"]);
+    assert_eq!((&r["needPoppler"], &r["pictures"]), (&json!(1), &json!(0)));
+    let waiting = "SELECT count(*) FROM jobs WHERE state = 'open'";
+    let end = Instant::now() + Duration::from_secs(20);
+    while query(&w, waiting) != "1" {
+        assert!(
+            Instant::now() < end,
+            "{}",
+            query(&w, "SELECT state FROM jobs")
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    desk.d.restart("");
+    desk.unlock();
+    // With it the waiting job is done here.
+    let r = desk.ok(&["make-previews"]);
+    assert_eq!((&r["needPoppler"], &r["pictures"]), (&json!(0), &json!(1)));
+    let r = wait_preview(&desk.d, "/early.PDF", "preview", &out, "ready");
+    assert_eq!((&r["width"], &r["height"]), (&json!(1200), &json!(1600)));
+    let shown = fs::read(&out).unwrap();
+
+    desk.ok(&[
+        "upload",
+        &desk.file("late.pdf", &red_pdf(true)),
+        "/",
+        "--wait",
+    ]);
+    let r = wait_preview(&desk.d, "/late.pdf", "thumbnail", &out, "ready");
+    assert_eq!((&r["width"], &r["height"]), (&json!(240), &json!(320)));
+    desk.ok(&[
+        "upload",
+        &desk.file("broken.pdf", &red_pdf(false)),
+        "/",
+        "--wait",
+    ]);
+    let r = wait_preview(&desk.d, "/broken.pdf", "preview", &out, "none");
+    assert!(
+        r["reason"].as_str().unwrap().contains("cannot be drawn"),
+        "{r}"
+    );
+    assert!(r["missing"].is_null(), "{r}");
+    // Neither the file nor its picture is in the clear in storage, and no
+    // plaintext stays on this computer.
+    let stored = every_stored_byte(&w.target);
+    assert!(!contains(&stored, &shown[..64]));
+    assert!(!contains(&stored, b"%PDF-1.7"));
+    assert_eq!(
+        fs::read_dir(desk.d.home.join("state/scratch")).map_or(0, |d| d.count()),
+        0
+    );
 }

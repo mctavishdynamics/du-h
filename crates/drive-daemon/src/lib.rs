@@ -19,6 +19,7 @@ pub mod maintenance;
 pub mod media;
 mod notify;
 pub mod paths;
+pub mod pdf;
 pub mod place;
 pub mod player;
 pub mod proxy;

@@ -1121,25 +1121,31 @@ fn a_file_without_a_preview_says_why(cx: &mut TestAppContext) {
         (_, "folder") => Ok(json!({"id": "top", "path": [], "entries": [
             {"id": "a.jpg", "name": "a.jpg", "kind": "file", "version": "v", "revision": 1, "media": "image"},
             {"id": "b.jpg", "name": "b.jpg", "kind": "file", "version": "w", "revision": 1, "media": "image"},
-            {"id": "c.jpg", "name": "c.jpg", "kind": "file", "version": "x", "revision": 1, "media": "image"}]})),
+            {"id": "c.pdf", "name": "c.pdf", "kind": "file", "version": "x", "revision": 1, "media": "pdf-previews"}]})),
+        ("preview-data", _) if r["path"] == "/c.pdf" => Ok(json!({"state": "none", "missing": "poppler-utils", "reason": "x"})),
         ("preview-data", _) if r["path"] == "/a.jpg" => Ok(json!({"state": "none", "reason": "the picture is damaged"})),
         ("preview-data", _) => Ok(json!({"state": "pending", "reason": null})),
-        ("make-previews", _) => Ok(json!({"videos": 0, "pictures": 1, "asked": 1, "ready": 0, "waiting": 1, "failed": 0})),
+        ("make-previews", _) => Ok(json!({"videos": 0, "pictures": 1, "asked": 1, "ready": 0, "waiting": 1, "failed": 0, "needPoppler": 1})),
         _ => vault(r),
     });
     let (drive, cx) = fake.open(cx);
     opened(&drive, cx);
     press("row-0", cx);
     cx.simulate_keystrokes("space");
-    until("the reason", &drive, cx, |d| d.unpictured.contains_key("a.jpg/v/preview") || d.unpictured.len() == 2);
+    until("the reason", &drive, cx, |d| d.unpictured.contains_key("a.jpg/v/preview"));
     assert!(spots("make-previews", cx).is_empty());
     // The whole reason shows, on more than one line.
     until("the words", &drive, cx, |_| map::all().iter().any(|s| s.id == "no-picture" && s.at.size.height > gpui::px(30.)));
     assert!(spot("no-picture", cx).at.size.width < gpui::px(320.));
     press("row-1", cx);
     press("make-previews", cx);
-    until("the request", &drive, cx, |d| says(d, "1 preview is being made."));
+    until("the request", &drive, cx, |d| says(d, "1 preview is being made. 1 PDF left out: install poppler-utils for previews of PDF files here."));
     assert_eq!(asks(&fake, "make-previews")[0]["path"], "/b.jpg");
+    // A PDF without the tool names the browser, and offers nothing in vain.
+    press("row-2", cx);
+    until("the tool", &drive, cx, |d| d.unpictured.get("c.pdf/x/preview").is_some_and(|w| w.starts_with("The browser can show this PDF.") && w.contains("poppler-utils")));
+    cx.run_until_parked();
+    assert!(spots("make-previews", cx).is_empty());
 }
 
 #[gpui::test]
