@@ -5,7 +5,7 @@
 # back. `cargo xtask test-deploy` runs it and gives it what it needs:
 #
 #   test-deploy.sh <new version> <version before>
-#   DRIVE      the command `drive`
+#   DRIVE      the command `drive`, and DRIVE_BEFORE that of the version before
 #   LAUNCH     the script that starts an update on a server
 #   UPDATE     the update script
 #   ALLOW      what the update may do, as the update script takes it
@@ -111,12 +111,18 @@ printf only-for-trying-it-out >"$server/secrets/oidc-client-secret"
 c up -d --wait --force-recreate duh-service >/dev/null 2>&1
 
 # -- a computer with the command line
-command=(env -u DBUS_SESSION_BUS_ADDRESS -u XDG_DATA_HOME -u XDG_CONFIG_HOME -u XDG_STATE_HOME -u XDG_CACHE_HOME
-  HOME="$tmp/home" XDG_RUNTIME_DIR="$tmp/run" "$DRIVE")
 drive() { "${command[@]}" "$@"; }
-"${command[@]}" daemon >"$tmp/daemon.log" 2>&1 &
-daemon=$!
-for _ in $(seq 50); do [ -S "$tmp/run/drive/daemon.sock" ] && break; sleep 0.2; done
+# computer <command>: it runs this version of the command line from now on.
+computer() {
+  if [ -n "${daemon:-}" ]; then kill "$daemon"; wait "$daemon" || true; fi
+  command=(env -u DBUS_SESSION_BUS_ADDRESS -u XDG_DATA_HOME -u XDG_CONFIG_HOME -u XDG_STATE_HOME -u XDG_CACHE_HOME
+    HOME="$tmp/home" XDG_RUNTIME_DIR="$tmp/run" "$1")
+  rm -f "$tmp/run/drive/daemon.sock"
+  "${command[@]}" daemon >>"$tmp/daemon.log" 2>&1 &
+  daemon=$!
+  for _ in $(seq 50); do [ -S "$tmp/run/drive/daemon.sock" ] && break; sleep 0.2; done
+}
+computer "$DRIVE_BEFORE"
 drive sign-in --service "http://localhost:$web" --no-browser >"$tmp/sign-in" 2>&1 &
 signing=$!
 for _ in $(seq 50); do grep -q "/auth?" "$tmp/sign-in" && break; sleep 0.2; done
@@ -141,7 +147,7 @@ back() {
   cmp "$1" "$tmp/back/$(basename "$1")" || fail "$1 came back changed"
 }
 put "$tmp/files/before.txt"; back "$tmp/files/before.txt"
-ok "a vault and a file with $old"
+ok "a vault and a file with $old, server and computer"
 
 # -- the update
 if ! grep -q 'id-backup:' "$BEFORE/compose.yaml"; then ok "$old did not back up Pocket ID yet"; fi
@@ -149,7 +155,13 @@ sed -i 's/^networks:$/  id-backup:\n    environment: { BACKUP_LOG_SECONDS: 5 }\n
 update "$new" "$tmp/files-new" || fail "the update to $new: $(cat "$log")"
 if grep -E "WARNING|going back" "$log"; then fail "the update has something to complain about"; fi
 [ "$(says)" = "$new" ] || fail "the service says that it is $(says), not $new"
+echo "from between" >"$tmp/files/between.txt"
 back "$tmp/files/before.txt"
+put "$tmp/files/between.txt"; back "$tmp/files/between.txt"
+ok "a computer with $old works with a server of $new"
+computer "$DRIVE"
+drive unlock --passphrase-file "$tmp/passphrase" >/dev/null || fail "the unlock after the update of the computer"
+back "$tmp/files/before.txt"; back "$tmp/files/between.txt"
 put "$tmp/files/large.bin"; back "$tmp/files/large.bin"
 ok "$new reads the file of $old, and takes a segment of the largest size"
 curl -sf "http://localhost:$web/" | grep -qi "<script" || fail "the web app is missing"

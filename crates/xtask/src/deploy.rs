@@ -276,12 +276,23 @@ pub fn test(root: &Path) -> Result<(), String> {
 /// update fail: deploy/shared/test-deploy.sh.
 fn try_out(root: &Path, source: &Source, version: &str, options: &Options) -> Result<(), String> {
     let target = root.join("target/deploy-test");
+    // Computers are updated after the server, so the vault of the test is made
+    // with the command line of the version before.
+    let command_line = |folder: &Path, name: &str| -> Result<PathBuf, String> {
+        run(Command::new("cargo")
+            .current_dir(folder)
+            .args(["build", "--quiet", "--locked", "-p", "drive-daemon"])
+            .arg("--target-dir")
+            .arg(&target))?;
+        let to = target.join(name);
+        // A new file, since the one there may run in another test.
+        let _ = fs::remove_file(&to);
+        fs::copy(target.join("debug/drive"), &to).map_err(|e| format!("{}: {e}", to.display()))?;
+        Ok(to)
+    };
     println!("Building the command line for the test");
-    run(Command::new("cargo")
-        .current_dir(&source.folder)
-        .args(["build", "--quiet", "--locked", "-p", "drive-daemon"])
-        .arg("--target-dir")
-        .arg(&target))?;
+    let drive = command_line(&source.folder, "drive-new")?;
+    let mut drive_before = drive.clone();
     let before = source.folder.join("before");
     fs::create_dir(&before).map_err(|e| format!("{}: {e}", before.display()))?;
     let old = match version_before(root, version) {
@@ -304,6 +315,7 @@ fn try_out(root: &Path, source: &Source, version: &str, options: &Options) -> Re
                     run(Command::new("chmod").arg("+x").arg(&to))?;
                 }
             }
+            drive_before = command_line(&Source::of_commit(root, &old)?.folder, "drive-before")?;
             old
         }
         None => {
@@ -329,7 +341,8 @@ fn try_out(root: &Path, source: &Source, version: &str, options: &Options) -> Re
     run(
         Command::new(source.folder.join("deploy/shared/test-deploy.sh"))
             .args([version, &old])
-            .env("DRIVE", target.join("debug/drive"))
+            .env("DRIVE", &drive)
+            .env("DRIVE_BEFORE", &drive_before)
             .env("LAUNCH", LAUNCH)
             .env("UPDATE", update)
             .env("BEFORE", &before)
