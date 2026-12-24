@@ -2,7 +2,7 @@
 
 ## Description
 
-The tests that produce the capability report of each target of [StorageTargets](../storage/StorageTargets.md#storage-targets), run in an isolated prefix.
+The tests that qualify a provider for the targets of [StorageTargets](../storage/StorageTargets.md#storage-targets), run in an isolated prefix and outside the running service.
 
 ## Checks
 

@@ -27,6 +27,10 @@ packaging: Docker Compose
 - [Replication](../storage/Replication.md#replication) and execution of [GarbageCollection](../storage/GarbageCollection.md#garbage-collection) plans.
 - Background work in the same process at first.
 
+## Lifecycle
+
+- A termination request ends the service cleanly. It takes no new request, gives the requests in flight a few seconds to end, and exits.
+
 ## Operations
 
-- [Installation](../operations/Installation.md#installation), [Observability](../operations/Observability.md#observability) and [DatabaseOperations](../operations/DatabaseOperations.md#database-operations).
+- [Installation](../operations/Installation.md#installation), [Observability](../operations/Observability.md#observability) and [DatabaseOperations](../operations/DatabaseOperations.md#database-operations), with the tables of [ServiceSchema](./ServiceSchema.md#service-schema).

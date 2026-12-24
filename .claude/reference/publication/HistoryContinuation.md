@@ -6,9 +6,15 @@ How a legitimate recovery of the service, a lost tail of history or a fork conti
 
 ## Service Restore
 
-- After the operator restores PostgreSQL from a backup, the service fences old workers and leases, reads the authenticated heads of every recovery root, and indexes every valid exported revision beyond its database before it accepts writes or destructive maintenance.
+- After the operator restores PostgreSQL from a backup, the service reads the authenticated heads of every recovery root, and indexes every valid exported revision beyond its database before it accepts writes or destructive maintenance.
+- At each start the service looks for a restore. When the database is on a new timeline, or storage held a revision that the database lacked, it fences the old workers, leases and reservations. An ordinary start leaves leases to their own expiry and frees the leases of exports. A restore that shows neither sign is not detected, and its old leases and reservations end by their own expiry.
+- A recovery root other than the first that does not answer is reported and skipped while the first target holds the visible head of the database, and the export writes it what it lacks when it answers. The first target must answer, and otherwise the service does not start.
 - The service takes in a stored revision by the same checks as a commit, with its manifests, records and previews. An upload that was open at the backup and finished after it is never treated as abandoned.
+- A snapshot or a head checkpoint is taken in only when its signer still holds manage at the present head and it names a revision that the history holds with that digest. A derivative is taken in only when its signer still holds read and derive and its source manifest is stored.
+- A segment object of a taken-in manifest that no target holds is recorded as absent, so a later target check neither reports it nor writes it again.
 - Two valid stored revisions with the same number are a fork. A continuation that storage already holds decides it by the rules below. Without one the service does not choose: it serves both branches and takes no change of this vault except the continuation of an owner device. Every other vault works as usual.
+- A second valid revision at or below the head of the database is a fork too, also when it does not follow that head. The state of the vault says after which revision the history forks and names the last revision of each branch. Copies of a revision, revisions of an unknown signer or without a predecessor, and branches that a continuation gave up are no fork.
+- The owner device can keep either branch. When it keeps one that leaves the history before the head, the service takes the head back, and the signer must be an owner device at that head too.
 - When a part of the stored history is missing or damaged, only this vault takes no change until it is repaired.
 - A vault that only storage knows has no account in the database. The service names it to the operator and does not guess an account. The operator adopts it for an account, by the same checks.
 - When storage holds every revision that clients saw, nothing more happens and no client sees a difference.

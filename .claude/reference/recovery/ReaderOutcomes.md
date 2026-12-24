@@ -23,7 +23,8 @@ destinationProblem: 31
 ## Meanings
 
 ```
-wrongKey: The kit does not open this vault or this recovery epoch.
+usage: The command line cannot be used, a file that it names cannot be read, or a named vault path does not exist.
+wrongKey: The kit does not open this vault or this recovery epoch, or the kit is damaged or mistyped.
 insufficientAccess: A source cannot be listed, or an object could not be read because of the network or a permission and no other source holds a good copy. The object may be intact, so the message says to run the command again and never calls it damaged.
 unsupportedFormat: A record needs a newer reader; the message names the version.
 missingObjects: Objects referenced by selected versions, or the bootstrap object, exist in no source.
@@ -37,7 +38,7 @@ destinationProblem: The output cannot be written, such as a full disk, a denied 
 ## Summary
 
 - The number of catalog operations that broke a rule and were skipped.
-- Recovered versions and bytes, missing ranges, damaged replicas, skipped collisions, mapped names, the latest visible verified revision with its freshness basis, and the verification outcome.
+- Recovered versions and bytes, missing objects, entries that were not restored, damaged replicas, skipped collisions, mapped names, the latest visible verified revision with its freshness basis, and the verification outcome.
 - When several outcomes apply, the exit code is the first in the list above that applies, and the summary lists all of them.
 
 ## Level

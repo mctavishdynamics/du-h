@@ -19,4 +19,4 @@ independentRecovery: Read-only storage credentials or a raw copy, used by the re
 
 ## Transport
 
-HTTPS with persistent connections. Ciphertext reads support HTTP ranges, validators, 206 and 416; the mapping of plaintext bytes to ranges stays in the client. tus remains an integration option that would still leave manifests, download journals and publication to the product.
+HTTPS with persistent connections. Ciphertext reads support HTTP ranges, 206 and 416. A read names its exact version and object, which never change, so it needs no validator; the mapping of plaintext bytes to ranges stays in the client. tus remains an integration option that would still leave manifests, download journals and publication to the product.

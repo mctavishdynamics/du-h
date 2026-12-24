@@ -7,7 +7,7 @@ The recovery key file, one portable versioned bundle that, with read access to t
 ## Contents
 
 ```
-header: Readable text that says what the file is, so that a person recognises it years later. It names the product, says that this is the recovery key of one vault, gives the vault identifier, the creation date and the kit format version, and says that whoever holds it and the archive can read every file, and that without it and without an enrolled device the files cannot be recovered by anyone, operator and support included. It lists the location hints, also when a passphrase protects the key block, because they open nothing without credentials, and it shows a restore command for the first of them.
+header: Readable text that says what the file is, so that a person recognises it years later. It names the product, says that this is the recovery key of one vault, gives the vault identifier, the creation date, the kit format version, the recovery epoch, the archive formats that the kit was made for and whether a passphrase protects the key block, names the open-source reader that restores the vault, and says that whoever holds it and the archive can read every file, and that without it and without an enrolled device the files cannot be recovered by anyone, operator and support included. It lists the location hints, also when a passphrase protects the key block, because they open nothing without credentials, and it shows a restore command for the first of them.
 recoveryIdentity: The private identity of the recovery recipient of [KeyRoles](./KeyRoles.md#key-roles).
 trustAnchor: The public owner signing key of the vault at creation, which authenticates every later signer.
 vaultId: The vault identifier.
@@ -15,16 +15,24 @@ recoveryEpoch: The recovery epoch that this kit opens.
 formats: Identifiers of the kit format and the archive formats it was made for.
 locationHints: Where the archive is: for each storage target the bucket and prefix with endpoint and region, or a folder. Never the address of the service, which may be gone, and never credentials. Hints can become stale; the reader also accepts explicit roots.
 bootstrap: The bootstrap record of the vault, which holds no secret, so that the loss of that one small object does not cost the vault. Kits made before it was added stay valid, and older readers ignore it.
-checksum: A checksum over the key block, so that a damaged or mistyped kit fails with a clear message.
+checksum: A checksum inside the key block, computed over its protection marker and its payload, so that a damaged or mistyped kit fails with a clear message that a person can act on.
 ```
 
 ## Form
 
-The kit is one UTF-8 text file with the readable header followed by an armoured key block, so that it can also be kept as a printout or in a password manager. The header is never encrypted.
+The kit is one UTF-8 text file with the readable header followed by an armoured key block, so that it can also be kept as a printout or in a password manager. The header is never encrypted. The armour marks the start and the end of the block with a line each, with standard base64 between them in which whitespace is ignored, so that a printed copy that is wrapped or spaced still reads. The kit body uses the field encoding of the archive format. The exact armour lines, protection markers, checksum length and field tags are part of the published format and freeze with it.
 
 ## Passphrase Option
 
 Off by default. The owner can protect the key block with a passphrase through the passphrase encryption of the selected library. Setup then explains that a forgotten passphrase makes the kit useless, and that the passphrase must be kept apart from the kit.
+
+## Reading
+
+- A reader takes every field of a kit from the key block. The header is for a person and is never read.
+- The key block states whether it is protected, so a reader knows whether it needs a passphrase before it opens the kit. An unprotected kit opens without a passphrase. A protected kit opens only with its passphrase, and a wrong passphrase is a wrong key and not a damaged kit.
+- A kit with no key block, a block without its end line, an armour that is not valid base64, a block too short for its protection marker and checksum, or a checksum that does not match is refused as a damaged or mistyped kit.
+- An unknown protection or an unknown kit format version is an unsupported format, and the message of an unknown kit format version names the version it needs. A reader reads every kit format version that ever shipped, and a writer writes the present one.
+- A field of the kit body that the reader does not know is ignored unless it is critical, in which case the kit is an unsupported format, as for a record of the archive.
 
 ## Rules
 

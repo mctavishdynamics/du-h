@@ -20,7 +20,7 @@ The client has no enrolled vault, or the owner adds one.
 - The owner chooses to create a vault or to join an existing one. The suggested choice is to create while the account has no vault, and to join when it has one. The sign-in comes before that choice.
 - Creating asks for the name of the vault and proposes one.
 - What the operator sees: one screen that summarizes [ObservableMetadata](../trust/ObservableMetadata.md#observable-metadata) in plain words, including that sizes, timing and network addresses are visible and names and content are not.
-- Create follows [VaultCreation](../keys/VaultCreation.md#vault-creation). Join follows [DevicePairing](../keys/DevicePairing.md#device-pairing) and shows the fingerprint large, in groups, with the instruction to compare it on an owner device.
+- Create follows [VaultCreation](../keys/VaultCreation.md#vault-creation). Join follows [DevicePairing](../keys/DevicePairing.md#device-pairing) and shows the fingerprint large, in groups, with the instruction to type it on an owner device, and a control that copies it.
 - Recovery kit: explains in plain words that no operator or support can restore data without the kit or an enrolled device, exports the [RecoveryKit](../keys/RecoveryKit.md#recovery-kit), asks to reopen it from where it was saved, and recommends a second copy elsewhere.
 - Independent access: for the deployment profiles of [DeploymentProfiles](../deployment/DeploymentProfiles.md#deployment-profiles) that have one, the owner gives the read path and the client runs the first check; otherwise the client explains the weaker guarantee and asks for confirmation.
 - The owner chooses the lock policy.
@@ -30,6 +30,8 @@ The client has no enrolled vault, or the owner adds one.
 ## Behaviour
 
 - The owner can leave after the vault exists; the recovery marker then stays until the kit is verified.
+- On the desktop the vault is not said to be ready before the owner opened the saved kit again and it restored a test file. A kit that does not pass says why in the same dialog, which stays for another try. While the first revision is not in the storage yet, the client says so and asks for the kit once it is.
+- A computer that an owner device removed says so on its first page: its keys and cached data are deleted, and downloaded files stay.
 - Each step can go back except key generation, which is shown as done.
 - A step that fails shows its error in place and keeps what was done.
 

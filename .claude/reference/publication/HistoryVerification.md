@@ -7,7 +7,7 @@ How clients and the reader authenticate history from the pinned trust anchor, de
 ## Client State
 
 - Each client keeps, per vault, the pinned trust anchor and its last verified head: the revision number and its digest, with the time it verified it.
-- The desktop keeps this state in its journal. A browser keeps it in browser storage, which can be lost, so a browser is the weakest observer.
+- A client keeps this state with its keys, sealed. The desktop keeps it in the file of its keystore. A browser keeps it in browser storage, with a second copy of the head beside it that [LockAndUnlock.browserDevice](../keys/LockAndUnlock.md#browser-device) describes. Browser storage can be lost, so a browser is the weakest observer.
 
 ## Rules
 
@@ -20,10 +20,22 @@ How clients and the reader authenticate history from the pinned trust anchor, de
 - A failed consistency check is shown at once. A head that cannot be fetched is shown as offline; after 24 hours online without a verified refresh, the client shows that the history could not be checked since the last verified time, as a security warning. Online means that the service answered another request since then. A verified refresh ends the warning.
 - Authenticated encryption and valid signatures alone never prove that a head is the latest.
 
+## Checks
+
+- Verification starts from the bootstrap record of the recovery kit. The owner key is the trust anchor, the bootstrap recovery epoch is pinned to the bootstrap recovery recipient, and no grant and no witness key exists yet.
+- The first revision has the revision identifier that the bootstrap names and the bootstrap digest as its predecessor. Its scope identifier becomes the vault scope.
+- Version 1 has one scope for each vault. A grant over another scope gives no capability, and a reader refuses a revision over another scope as an unsupported format.
+- A revision extends a verified revision when it names the same vault, the next revision number and the digest of that revision as its predecessor.
+- The authority entries of a revision apply in their order, and each one is signed by the owner key that was valid before it. A successor owner key takes effect for the entries that follow it in the same revision. An entry that names another vault is invalid, the recipient of a recovery pin is a valid recipient text, and a recovery epoch is never pinned to two recipients. [Grants](../keys/Grants.md#grants) states what a grant and a revocation need, and [FreshnessWitness](./FreshnessWitness.md#freshness-witness) what a witness key and its policy need.
+- A revision names a recovery epoch that a signed record pins.
+- The signer of a revision holds, after the authority entries of that revision, a grant over the vault scope whose device identifier and signing key are its own: recorded at or before the revision, not revoked before it, and not expired at its creation time. It holds the manage capability when the revision carries authority entries, catalog key envelopes, a new access epoch, a storage root or a [HistoryContinuation](./HistoryContinuation.md#history-continuation).
+- The verified revisions form a tree below the bootstrap, and each leaf is a branch head. A branch head is abandoned when a revision on a verified branch carries a continuation that names its number and its digest. One remaining head is the history. Several remaining heads are a fork.
+- A revision record that does not verify is reported with its number, its digest and the reason.
+
 ## Claims
 
 ```
 withoutWitness: Latest visible verified revision, consistent with what this device saw before.
 withWitness: As [FreshnessWitness](./FreshnessWitness.md#freshness-witness) states.
-reader: Latest visible verified revision in the given sources, unless a checkpoint proves more.
+reader: Latest visible verified revision in the given sources, unless a checkpoint proves more, which the owner saved or a source holds.
 ```

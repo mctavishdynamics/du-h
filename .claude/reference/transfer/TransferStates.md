@@ -13,7 +13,7 @@ queued:
   onRestart: Stays queued.
   progress: None yet.
 preparing:
-  reason: Preflight, source fingerprint, destination reservation and session creation or resumption.
+  reason: Preflight, source fingerprint, the expected destination, and session creation or resumption.
   actions: Pause, cancel.
   onRestart: Prepares again; a repeated session start returns the same session.
   progress: Entries checked and bytes to transfer.
@@ -24,7 +24,7 @@ transferring:
   progress: Confirmed original bytes, speed and estimated time.
 waitingForNetwork:
   reason: No connection, or the service or target is unreachable.
-  actions: Pause, cancel.
+  actions: Pause, cancel, and resume, which tries at once instead of after the wait.
   onRestart: Reconciling, then transferring when the network returns.
   progress: Unchanged confirmed bytes and the time of the last attempt.
 locked:
@@ -39,7 +39,7 @@ paused:
   progress: Unchanged.
 blocked:
   reason: A condition that needs a person, named exactly, such as a full disk, a denied permission, a changed source, an exceeded quota, a name collision, expired target credentials or a refused grant.
-  actions: The resolution that fits the reason, such as choose another disk, restart as a new version or retry, and cancel.
+  actions: The resolution that fits the reason, such as choose another folder, restart as a new version, add a new version or keep both, or retry, and cancel.
   onRestart: Stays blocked until the condition clears.
   progress: Unchanged.
 reconciling:
@@ -48,12 +48,12 @@ reconciling:
   onRestart: Reconciles again.
   progress: Segments checked.
 publishing:
-  reason: For an upload, finalizing, signing, Saving recovery record or waiting for independent coverage. For a download, verifying the whole file and moving it into place.
+  reason: For an upload, finalizing, signing or Saving recovery record. For a download, verifying the whole file and moving it into place.
   actions: Cancel only before the signature was sent.
   onRestart: Reconciles the outcome of the commit before anything else.
-  progress: The publication step and, while waiting for coverage, the lag.
+  progress: The publication step.
 complete:
-  reason: The evidence that completion requires is present.
+  reason: An upload is stored and its revision is committed. A download is verified and in place. Independent coverage is an evidence flag of its own and never implied.
   actions: Open, show in folder, verify now.
   onRestart: Stays complete.
   progress: Final verified size and the evidence flags.

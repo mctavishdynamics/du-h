@@ -10,7 +10,7 @@ A name is stored as the exact UTF-8 bytes that the user or the source gave, with
 
 ## Collision Key
 
-The name converted to Unicode Normalization Form C, then folded with Unicode simple case folding without any locale. It serves only to detect collisions and never replaces the stored name.
+The name converted to Unicode Normalization Form C, then folded with Unicode simple case folding without any locale. It serves only to detect collisions and to match a search query, and never replaces the stored name.
 
 ## Name Key Version
 
@@ -28,9 +28,10 @@ maximumNameBytes: 255
 - A source name that is not valid UTF-8 or breaks another rule is reported in the preflight of an upload; the user renames or skips that entry. Nothing is renamed silently.
 - Two siblings never have the same bytes.
 - Siblings whose collision keys are equal exist only when one upload brings both from a source folder that holds both, such as file.txt and FILE.txt from a Linux folder. Clients show such siblings with a similar names marker.
-- Any other new name, rename or move whose collision key equals that of a sibling is a name collision and goes to the collision dialog.
-- Clients validate names; the service cannot. Every reader validates the tree defensively, because an authorized writer can still write invalid data.
+- Any other new name whose collision key equals that of a sibling is a name collision. For an upload or a restore from trash the person decides, as [CollisionDialog](../interface/CollisionDialog.md#collision-dialog) states. A rename, a move or a new folder is refused with a message that names both names.
+- Clients validate names; the service cannot. An authorized writer can still write an invalid name, so a reader that restores refuses a node whose name breaks a rule, with its subtree, and reports the restore as incomplete.
 - Symbolic links are not stored in v1. Upload preflight lists each link as skipped and never follows one.
+- An entry that is neither a regular file nor a folder, such as a named pipe, a socket or a device, is listed as skipped by the upload preflight and never read.
 
 ## Fixtures
 

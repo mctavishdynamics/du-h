@@ -16,4 +16,4 @@ export anchor KeyEnvelopeRecord extends ArchiveRecord:
         - The record that owns the key is named by its digest.
         - An access epoch rotation writes no such record. Its catalog key
             envelopes travel in the revision that carries the new epoch, as
-            @{Revocation} states.
+            @{Revocation.rotation} states.

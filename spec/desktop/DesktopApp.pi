@@ -97,8 +97,7 @@ export anchor DesktopApp:
             types the words that confirm it. A device that owns nothing shows
             the numbers to give to an owner device.
         - The daemon that the window starts belongs to the session and not to
-            the
-            window: whatever ends the window leaves it running.
+            the window: whatever ends the window leaves it running.
         - One window runs for a user. A second start brings it to the front. It
             keeps its size, its view and its order for the next start, and none
             of the names in it.

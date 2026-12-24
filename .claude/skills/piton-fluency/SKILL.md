@@ -68,6 +68,8 @@ Core facts:
 - **Indentation is structure.** Use tabs or spaces, the same in all of one
   file. The canonical form is 4 spaces. `piton format` writes it, and you
   cannot change this.
+- Blocks, and lists on one line, can nest 100 levels deep. A deeper one is a
+  `too-deep` error, and Piton skips it.
 - **Comments** start with `//` on their own line. Piton has no block comments.
 - After code on a line, `//` is text. `url: https://x.com // note` is one
   string.
@@ -821,8 +823,8 @@ Config diagnostics: `missing-config`, `unknown-config-key`,
 `frameworks-removed`, `package-without-root`, `invalid-package-name`,
 `multiple-pins`. Belay settings diagnostics: `unknown-adapter`,
 `invalid-adapter`, `invalid-cross-discovery`, `invalid-instruction-byte-limit`,
-`inseparable-adapters` (`crossDiscovery: separate` with two of Codex, Muse
-and Antigravity, which share `.agents/skills`).
+`inseparable-adapters` (`crossDiscovery: separate` with two adapters that
+share `.agents/skills`: all except Claude Code and OpenCode).
 
 ## 11. Plugins (`spec/scope/plugins/`)
 
@@ -873,7 +875,7 @@ export piton-plugin TestPlugin:
     reach: true
     description: Has an agentic tool judge the project's tests.
     capabilities:
-        process: [claude, codex, opencode, muse, agy]
+        process: [claude, codex, opencode, muse, agy, copilot, grok, pi, droid, qwen, kilo, kiro-cli, goose, cline]
         temporaryFiles: true
         interactive: true
     commands:
@@ -1540,7 +1542,7 @@ Belay plugin declaration (`plugins/belay/plugin.pi`):
 | `settings` | `BelayConfig` (`belay-config`). |
 | `build` | `true`. |
 | `placeholders` | The five special imports (12.4). |
-| `capabilities` | `files: read` (vendored files), `process: [claude, codex, opencode, muse, agy]`, `temporaryFiles`, `interactive` (the model menu of `piton agent`), `outputs`: `.claude/**`, `.codex/**`, `.agents/**`, `.opencode/**`, `.muse/**`, `**/CLAUDE.md`, `**/AGENTS.md`. |
+| `capabilities` | `files: read` (vendored files), `process` (the program of each tool of `piton agent`), `temporaryFiles`, `interactive` (the model menu of `piton agent`), `outputs`: `.claude/**`, `.codex/**`, `.agents/**`, `.opencode/**`, `.muse/**`, `.github/agents/**`, `.github/instructions/**`, `.github/reference/**`, the directory of each other adapter (`.grok/**`, `.pi/**`, `.factory/**`, `.qwen/**`, `.kilo/**`, `.kimi-code/**`, `.kiro/**`, `.amp/**`, `.goose/**`, `.cline/**`), `**/CLAUDE.md`, `**/AGENTS.md`. |
 | `commands` | `agent` (15) and `slice` in the group `belay` (`piton belay slice`, 15). |
 
 - The build of Belay is its plan (12.5). The host writes it and owns the
@@ -1588,7 +1590,7 @@ export abstract anchor BelayConfig as belay-config:
 | --- | --- |
 | `codeRoot` | Required. The location of the application code. |
 | `instructionRoot` | Optional. The location of scoped instructions. If you do not set it, `BELAY_INSTRUCTION_ROOT` is the project root and Piton places no scoped instruction. A project instruction does not need it. The old name `shapeRoot` gives `renamed-setting`. Run `piton migrate`. |
-| `adapters` | Required. `ClaudeCodeAdapter`, `CodexAdapter`, `OpenCodeAdapter`, `MuseAdapter`, `AntigravityAdapter`. |
+| `adapters` | Required. `ClaudeCodeAdapter`, `CodexAdapter`, `OpenCodeAdapter`, `MuseAdapter`, `AntigravityAdapter`, `CopilotAdapter`, `GrokAdapter`, `PiAdapter`, `DroidAdapter`, `QwenAdapter`, `KiloAdapter`, `KimiAdapter`, `KiroAdapter`, `AmpAdapter`, `GooseAdapter`, `ClineAdapter`. |
 | `crossDiscovery` | Optional. `separate`: each tool is deployed alone, and each adapter writes a full tree. `allow`: accept that a tool shows the command skills of another tool as usual skills. If not set: one shared project (12.6). |
 | `instructionByteLimit` | Optional number. Piton checks it for targets that have a limit (Codex `project_doc_max_bytes`). |
 
@@ -1617,7 +1619,8 @@ writes them as Markdown sections after the prompt.
   needs a description, the result is `missing-description`. The spec names
   OpenCode skills (1–1024 characters) and Muse skills. The code
   (`descriptionRequired`, section 19) also names Claude Code agents; Codex
-  skills, commands and agents; OpenCode agents; Muse commands.
+  skills, commands and agents; OpenCode agents; Muse commands; and the skills
+  and commands of each adapter that extends `SharedSkillsAdapter`.
 - Leave the selection and load of skills to the platform.
 - Piton writes the role and the skill description literally:
   - `role: careful reviewer` → `You are a careful reviewer`.
@@ -1762,7 +1765,7 @@ resolves them at compile time, not when the agent runs.
 | Import | Value in a Belay file |
 | --- | --- |
 | `BELAY_COMPILED_INSTRUCTIONS` | The compiled instruction tree of the adapter (`.claude/reference/instructions`). |
-| `BELAY_AGENT_ROOT` | `.claude`, `.codex`, `.opencode`, `.muse` or `.agents`. |
+| `BELAY_AGENT_ROOT` | The directory of the adapter, such as `.claude`, `.codex` or `.github`. |
 | `BELAY_PROJECT_ROOT` | The directory of `piton.config.pi`. |
 | `BELAY_INSTRUCTION_ROOT` | `instructionRoot`, or the project root. |
 | `BELAY_CODE_ROOT` | `codeRoot`. |
@@ -1822,6 +1825,32 @@ Muse in `.agents/skills` give `cross-discovery-activation` unless
 `auto`, `eager`, `sandbox`). Of two tools that discover the skill directory
 of each other, the adapter listed first writes the skills.
 
+**The other adapters** extend the abstract `SharedSkillsAdapter`, checked
+`2026-12-22`. Each reads `AGENTS.md` and writes skills in
+`.agents/skills/<n>/SKILL.md`, where a description is required. Unless the
+table says otherwise, a scoped instruction is a nested `AGENTS.md`, and a
+command is `.agents/skills/x-<n>/SKILL.md` with
+`disable-model-invocation: true`. No adapter except Codex reads the
+`openai.yaml` policy of a Codex command, so Belay also writes
+`disable-model-invocation` there when one of them shares it.
+
+| Adapter (`targetId`) | Reference root | Scoped instruction | Command | Agent |
+| --- | --- | --- | --- | --- |
+| Copilot (`copilot`) | `.github/reference` | `.github/instructions/<scope>.instructions.md`, `applyTo: <scope>/**` | As above | `.github/agents/<n>.md`: `tools`, `model` |
+| Grok Build (`grok`) | `.grok/reference` | As above | As above | `.grok/agents/<n>.md`: `tools`, `model` |
+| Pi (`pi`) | `.pi/reference` | As above | As above | **Not supported** |
+| Factory Droid (`droid`) | `.factory/reference` | As above | As above | `.factory/droids/<n>.md`: `tools`, `model` |
+| Qwen Code (`qwen`) | `.qwen/reference` | As above | As above | `.qwen/agents/<n>.md`: `tools`, `model` |
+| Kilo Code (`kilo`) | `.kilo/reference` | As above | Native `.kilo/commands/x-<n>.md`: `agent`, `model` | `.kilo/agents/<n>.md`: `mode`, `model`, `permission`, as OpenCode |
+| Kimi Code (`kimi`) | `.kimi-code/reference` | As above | As above | `.kimi-code/agents/<n>.md`: `tools` |
+| Kiro (`kiro`) | `.kiro/reference` | As above | **Not supported** | `.kiro/agents/<n>.md`: `tools`, `model` |
+| Amp (`amp`) | `.amp/reference` | As above | **Not supported** | **Not supported** |
+| Goose (`goose`) | `.goose/reference` | As above | **Not supported** | `.goose/agents/<n>.md`: `model` |
+| Cline (`cline`) | `.cline/reference` | `.cline/rules/<scope>.md` with `paths` | Native `.cline/workflows/x-<n>.md` | **Not supported** |
+
+Kilo finds the command skills of other adapters and ignores their metadata, as
+OpenCode does. `kilo.json` or `kilo.jsonc` can deny `x-*` in the same way.
+
 Rules for all adapters:
 
 - Piton diagnoses requested capabilities that a target does not support
@@ -1857,7 +1886,7 @@ other:
   reference tree.
 - With one adapter, or with `separate`, each adapter owns its own tree.
 - The first adapter in the list writes a shared instruction path
-  (`AGENTS.md`) one time. Codex, OpenCode and Muse all read `AGENTS.md`.
+  (`AGENTS.md`) one time. Every adapter except Claude Code reads `AGENTS.md`.
 - If a tool finds the skill directory of another enabled adapter, its adapter
   writes no copy of a skill that the other adapter writes there. It links to
   that skill. OpenCode and Muse do this for Claude Code and Codex skills.
@@ -2117,7 +2146,7 @@ Discovery:
 | Field | Values | Default |
 | --- | --- | --- |
 | `against` | `spec`, `code`, `both` | `both` |
-| `agent` | `claude`, `codex`, `opencode`, `muse` | `claude` |
+| `agent` | `claude`, `codex`, `opencode`, `muse`, `copilot`, `grok`, `pi`, `droid`, `qwen`, `kilo` | `claude` |
 | `model` | a model name, as the tool names it | the default of the tool |
 | `jobs` | a whole number, 1 or more | `4` |
 
@@ -2300,7 +2329,8 @@ Rules:
 The hand-off:
 
 - After the fix prompts and the outcome, a terminal menu lists the tools
-  that Belay knows (`claude`, `codex`, `opencode`, `muse`) and "No agent".
+  that Belay knows and that take a first message (all except `kimi` and
+  `amp`), and "No agent".
   "No agent" ends the run.
 - The selected tool starts interactively in the project root. It gets the
   fluency prompt of `piton agent`, and the fix prompts as its first message.
@@ -2331,16 +2361,24 @@ How Piton starts each tool:
 | Codex | `codex exec --sandbox read-only --skip-git-repo-check -c developer_instructions=<short prompt as a TOML string> <request>` |
 | OpenCode | `opencode run --standalone <request>`, with `OPENCODE_CONFIG_CONTENT` that names a temporary fluency file and denies edit and bash |
 | Muse | `muse exec -c run.developer_prompt=<short prompt as a JSON string> <request>` |
+| Copilot | `copilot -p <short prompt, then the request> -s --allow-all-tools --deny-tool=write --deny-tool=shell`, and `--available-tools=` for each of `view`, `grep`, `glob` |
+| Grok | `grok -p <request> --rules <short prompt> --tools read_file,grep,list_dir --deny MCPTool` |
+| Pi | `pi -p --append-system-prompt <fluency file> --tools read,grep,find,ls --no-mcp <request>` |
+| Droid | `droid exec --append-system-prompt-file <fluency file> --only-tools Read,Grep,Glob,LS <request>` |
+| Qwen | `qwen <request> --append-system-prompt <short prompt> --allowed-mcp-server-names "" --exclude-tools edit write_file notebook_edit run_shell_command` |
+| Kilo | `kilo run <request>`, with `KILO_CONFIG_CONTENT` that names the fluency file and denies edit and bash |
 
-- Claude and OpenCode read the full fluency prompt from a temporary file.
-  Piton removes it when the run ends.
-- Codex and Muse take instructions only as an argument, and the OS limits
+- Claude, OpenCode, Pi, Droid and Kilo read the full fluency prompt from a
+  temporary file. Piton removes it when the run ends.
+- The other tools take instructions only as an argument, and the OS limits
   its size. They get the short prompt of Belay (15), which tells them to read
   the `piton-fluency` skill.
 - With a model, each tool also gets its model option before the request, as
   `piton agent` gives it.
 - Enforcement: Claude can only read and search. Codex runs in its read-only
-  sandbox. OpenCode denies edits and the shell. Muse uses its own default
+  sandbox. OpenCode, Copilot, Qwen and Kilo deny edits and the shell. Grok, Pi
+  and Droid get only tools that read and search. OpenCode and Kilo keep the MCP
+  tools of the user; the other new judges get none. Muse uses its own default
   sandbox. Piton never claims more enforcement than the tool gives.
 
 Output:
@@ -2460,7 +2498,7 @@ General rules for each command:
 | `lsp` | built in | Starts the language server on stdio (16). |
 | `plugins` | built in | Section 11.9. |
 | `tether`, `untether`, `remove` | built in | Section 13. |
-| `agent [claude\|codex\|opencode\|muse\|agy] [--model/-m [M]] [--print-fluency] [args...]` | Belay | Starts an agentic tool with this prompt. |
+| `agent [claude\|codex\|opencode\|muse\|agy\|copilot\|grok\|pi\|droid\|qwen\|kilo\|kimi\|kiro\|amp\|goose\|cline] [--model/-m [M]] [--print-fluency] [args...]` | Belay | Starts an agentic tool with this prompt. |
 | `belay slice <target> --adapter <id>` | Belay | A slice that cites the compiled output of one adapter. |
 | `test` | test plugin | Section 14. |
 | `migrate [--check]` | migrate plugin | Section 11.12. |
@@ -2676,14 +2714,15 @@ General rules for each command:
     first configured adapter.
 - **The short prompt.** The OS limits the size of one argument. Linux
   accepts less than 128 KiB, and the fluency reference is near that size.
-  - A tool that takes instructions only as an argument (Codex, Muse) gets a
+  - A tool that does not take instructions from a file gets a
     short prompt: the primer, then a line that tells it to read the fluency
     reference in full before all work.
   - That line names the `piton-fluency` skill (12). The tool looks for it
     first in its own skill directory, then in the directories of the other
     adapters. If no build wrote the skill, the line names a temporary file
     that holds the reference.
-  - Claude and OpenCode read the full prompt from a temporary file.
+  - Claude, OpenCode, Kilo, Pi and Droid read the full prompt from a
+    temporary file.
 - Piton adds the text to the instructions of the tool. It never replaces
   them:
 
@@ -2694,12 +2733,25 @@ General rules for each command:
 | `opencode` | `--standalone`, with `OPENCODE_CONFIG_CONTENT` that lists a temporary file (private server). |
 | `muse` | `-c run.developer_prompt=<short prompt as a JSON string>`. Muse has no documented option that adds a developer prompt from a file. |
 | `agy` | `-i <short prompt>`. The Antigravity CLI has no option that adds instructions, so the short prompt is the first message. A `--message` follows it in that message. Models come from `agy models`. |
+| `copilot` | `-i <short prompt>`, as `agy`. A `-p` that you give gets the prompt before its text. |
+| `grok` | `--rules <short prompt>` |
+| `pi` | `--append-system-prompt <file that holds the prompt>` |
+| `droid` | `--append-system-prompt-file <file that holds the prompt>` |
+| `qwen` | `--append-system-prompt <short prompt>` |
+| `kilo` | `KILO_CONFIG_CONTENT` that lists a temporary file |
+| `kiro` | `kiro-cli chat <short prompt>`, as the first message |
+| `goose` | `goose run -s -t <short prompt>`, as the first message |
+| `cline` | `cline -i <short prompt>`, as the first message |
+| `kimi`, `amp` | They start as they are, because an interactive session takes neither instructions nor a message. A note names the `piton-fluency` skill. A `--message` is an error. |
 
 - Piton removes each temporary file when the command ends.
 - Piton refuses an argument or env value that is too large for the OS before
   the tool starts. The error names its size and the limit.
 
-- For `muse exec` and `opencode run`, the options go after the subcommand.
+- For a tool that gets the prompt as its first message, a plain last argument
+  joins that message, as in `piton agent kiro "fix the bug"`.
+- For `muse exec`, `opencode run`, `kilo run` and `droid exec`, the options go
+  after the subcommand.
 - Subcommands that refuse the options (`muse resume`, `opencode models`) run
   without the prompt.
 - If the tool is not on PATH, the result is an error. The error tells you to
@@ -2717,6 +2769,13 @@ Models (`--model`, `-m`):
 | `codex` | `-c model=<TOML string>` | The slugs of `codex debug models`. |
 | `opencode` | `--model <provider/model>` | The lines of `opencode models`. |
 | `muse` | `--model <model>` | The catalog id in its help: `muse-spark-1.3`. Muse has no list command. |
+| `agy` | `--model <model>` | The first column of `agy models`. |
+| `copilot` | `--model <model>` | The ids in `copilot help config`. |
+| `grok` | `--model <model>` | The models of `grok models`. |
+| `pi` | `--model <provider/model>` | The lines of `pi --list-models`. |
+| `kilo` | `--model <provider/model>` | The lines of `kilo models`. |
+| `droid` | `--model <model>`, only with `exec`. For an interactive session it is an error. | None. |
+| `qwen`, `kimi`, `kiro`, `amp`, `goose`, `cline` | `--model <model>` | None. |
 
 - A tool that is not on PATH, or whose list fails, lists no models. The note
   says so.
@@ -3113,7 +3172,8 @@ The files of the group `use ./lib`. Examples:
    - Run `piton test` if the project has tests.
 5. **Do not edit generated files.** These are:
    - `CLAUDE.md` and `AGENTS.md` below `codeRoot`.
-   - `.claude/`, `.codex/`, `.agents/`, `.opencode/`, `.muse/`.
+   - `.claude/`, `.codex/`, `.agents/`, `.opencode/`, `.muse/`, and the
+     directory of each other adapter (12).
    - Build output that `.piton/manifest.json` lists, and `.piton/` itself.
 6. **The spec and the implementation must agree.** If they do not agree,
    report it. Do not change the spec to fit the code. Use `piton compile` to

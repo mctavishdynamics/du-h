@@ -12,6 +12,7 @@ How a device keeps its private keys protected, unlocks them, and what a lock rem
 - A passphrase shows while it is typed only after the person asked for it, until the field is left or used. A field for one says when Caps Lock is on.
 - The file is written only when something in it changed. Reading the vault or asking for the status never writes it.
 - Beside it the device keeps the part of the vault that it verified, sealed with a key that comes from its own signing key, as HistoryVerification states. It holds names, and no content and no keys. Nobody opens it without the device keys, and without it only the next unlock takes longer.
+- The files that hold the keys are readable by the user of the computer only, and the folders that hold them are closed to other users.
 - The platform keystore can unlock instead of the person. On Linux this is the Secret Service of the desktop session. It holds a random key, and a second file holds the key of the first file sealed for that key. Neither the files nor the keystore entry open the keys alone, and the passphrase itself is kept nowhere.
 - The owner turns this on or off at any time while the device is unlocked. The setup in the window offers it, turned on, when the session has a keystore. A command line turns it on only when asked.
 - The daemon proves that the keystore gives the key back before it relies on it. A keystore that is missing, locked or changed leaves the passphrase as the way to unlock.
@@ -23,10 +24,11 @@ How a device keeps its private keys protected, unlocks them, and what a lock rem
 
 - A browser device keeps its private keys only wrapped by a key derived from a local unlock passphrase, in browser storage. Unlocking gives them only to the dedicated worker that runs the client core; the page never receives them. Locking ends that worker, and its memory with it.
 - Beside the sealed state, the browser keeps the last verified head, encrypted for the device, so that a service that shows an older history after a reload is a rollback. The same record holds the keys that the device received since the state was sealed.
+- The state of an unfinished upload is kept in the same way. Both stay readable when the access epoch rotates.
 - Beside both, the browser keeps the part of the vault that it verified, as a native device does, and never a later state than the head that it kept. Of several tabs one writes it at a time, and a tab that finds what it did not write begins it anew, or leaves it when the other one knows as much. A lack of space only makes the next unlock slower. It is deleted at sign-out, when the device is removed here, and when the service no longer knows the device.
 - A page says that a change is saved, or an upload complete, only after the browser kept the head that holds it. Of two tabs, the one with the older head never replaces the later one. When the browser cannot keep it, the page says so.
 - While a page holds the only copy of keys, such as those of a vault that is being made or of a device that was approved a moment ago, closing its tab asks first.
-- The unlock passphrase never leaves the browser and is not the account password. A forgotten unlock passphrase means pairing that browser again.
+- The unlock passphrase never leaves the browser and is not the account password. A forgotten unlock passphrase means pairing that browser again. The page asks for the passphrase twice when it sets or changes it, and refuses a new one shorter than 10 characters.
 - On a shared computer the owner can choose a session device, which keeps nothing after the tab closes and pairs again next time. It has no passphrase and writes neither keys, notes of uploads nor previews to browser storage. Its name says that it is temporary, it never becomes an owner device, and closing the vault also signs out.
 - Changing the unlock passphrase asks for the present one first.
 - Removing the device from a browser deletes its keys there. A device cannot revoke itself, so the page names the device to remove on an owner device, before and after.
@@ -38,13 +40,13 @@ How a device keeps its private keys protected, unlocks them, and what a lock rem
 
 - Lock and status answer at once, also while the service is away or slow. A request that runs at that moment ends, and what it still brings is dropped.
 - Lock evicts decrypted keys, decoded previews, decrypted catalog pages and search indexes from memory, and deletes decrypted temporary files that the client created.
-- Work that needs plaintext or keys pauses in the locked transfer state and resumes after unlock. Ciphertext-only work, such as receipt queries, continues.
-- No key stays behind for a transfer: a locked device moves no content. The question before a lock names the transfers that will wait.
+- Every transfer and job pauses in the locked transfer state and resumes after unlock. No key stays behind for a transfer: a locked device moves no content. The question before a lock names the transfers that will wait.
 
 ## Distinctions
 
 ```
 lock: Keys leave memory; the device stays enrolled and signed in.
 signOut: The account session ends; keys stay protected on the device.
-removeDevice: The owner revokes the grant and the device deletes its keys and caches.
+removeDevice: An owner device revokes the grant in the list of devices. The removed device then deletes its keys and caches as [Revocation](./Revocation.md#revocation) states.
+forgetBrowser: A browser deletes its own keys, saved uploads and cached previews. Its grant stays until an owner device removes it, and the browser says so.
 ```

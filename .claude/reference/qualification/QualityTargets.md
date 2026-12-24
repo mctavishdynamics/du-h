@@ -28,7 +28,7 @@ rule: Verified goodput in each direction reaches the percentage of the best stab
 ## Resources
 
 - Daemon memory stays within its transfer budget plus a fixed overhead that the first benchmark records.
-- Spool and cache disk use stay within their quotas.
+- Cache disk use stays within its bound.
 
 ## Accessibility
 
