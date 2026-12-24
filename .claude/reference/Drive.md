@@ -71,7 +71,7 @@ deferred
 
 - v1 is everything without a phase tag.
 - [TeamSharing](./sharing/TeamSharing.md#team-sharing) belongs to its phase.
-- The managed offer belongs to managed-hosting.
+- The managed offer belongs to managed-hosting: several accounts with the lifecycle of [AccountLifecycle](./trust/AccountLifecycle.md#account-lifecycle), the [OwnerConsole](./interface/OwnerConsole.md#owner-console) and the hosted profiles.
 
 ## Delivery
 

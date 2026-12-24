@@ -86,11 +86,15 @@ fn a_blocked_download_moves_to_another_disk_with_its_ranges() {
     };
     // Blocks after every range is on the disk.
     let begin = |name: &str| {
-        desk.ok(&["limit", "--download", "512K"]);
+        desk.ok(&["limit", "--download", "256K"]);
         let to = desk.folder(name);
         let id = start(&desk, &["download", "/big.bin", &to]);
         sees(&desk, "a range", id, begun);
-        desk.file(&format!("{name}/big.bin"), b"mine");
+        // A new file only: were the download done already, this would replace
+        // its result and prove nothing.
+        fs::File::create_new(Path::new(&to).join("big.bin"))
+            .and_then(|mut f| std::io::Write::write_all(&mut f, b"mine"))
+            .expect("the download ended before it could be blocked");
         desk.ok(&["limit", "--download", "none"]);
         let j = desk.wait(id, "blocked");
         assert_eq!(j["resolutions"], json!(["to", "name"]), "{j}");

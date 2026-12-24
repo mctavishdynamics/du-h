@@ -356,6 +356,38 @@ fn a_restored_database_begins_the_waiting_time_again() {
     assert!(now["closing"]["after"].as_u64().unwrap() > clock() + 29 * 86400);
 }
 
+/// Without the setting for several accounts nobody can take a closure back, so
+/// none ends, and the whole waiting time begins when the setting is back.
+#[test]
+fn a_closure_does_not_end_where_nobody_can_take_it_back() {
+    let Some(mut w) = world() else { return };
+    account(&w, "guest", None);
+    let (_, _, vault) = vault_of(&w, "guest");
+    let mine = json!({ "vaults": [vault.hex()] });
+    assert_eq!(ask(&w, "guest", "POST", "/account/close", mine).0, 200);
+    w.service.stop();
+    w.sql(
+        "UPDATE accounts SET closing_since = now() - interval '31 days', \
+         close_after = now() - interval '1 day' WHERE closing_since IS NOT NULL",
+    );
+    let with = fs::read_to_string(&w.service.config).unwrap();
+    assert!(with.contains(HOSTED));
+    fs::write(&w.service.config, with.replace(HOSTED, "")).unwrap();
+    w.service.restart("");
+    w.service.wait_ready();
+    w.service.rounds("staging", 2);
+    let there = "SELECT count(*)::text FROM vaults";
+    assert_eq!(query(&w, there), "1");
+
+    fs::write(&w.service.config, with).unwrap();
+    w.service.restart("");
+    w.service.wait_ready();
+    w.service.rounds("staging", 2);
+    let now = ask(&w, "guest", "GET", "/account", json!(null)).1;
+    assert_eq!(now["state"], "closing", "{now}");
+    assert!(now["closing"]["after"].as_u64().unwrap() > clock() + 29 * 86400);
+}
+
 /// The export of an account restores with the published readers and the kit
 /// alone, and its records hold no secret.
 #[test]

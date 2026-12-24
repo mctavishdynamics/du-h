@@ -9,7 +9,16 @@ How people and devices authenticate to the service and how each operation is aut
 - Sign-in goes through an OpenID Connect identity provider that the deployment configures. v1 has no built-in password accounts.
 - An account is the issuer of the provider with the subject of its token, so that two providers keep their accounts apart.
 - A self-hosted deployment has one owner account and no administrator role. Who runs the server works on the server itself. Where the configuration names no owner, the first account that creates a vault is the owner, and no other account can create one.
-- In the managed-hosting phase, accounts gain a full lifecycle: invitation, suspension, closure and data export, and an administrator role opens the [OwnerConsole](../interface/OwnerConsole.md#owner-console).
+- In the managed-hosting phase, a deployment can take several accounts, when its configuration says so. Each comes by an invitation and has the lifecycle of [AccountLifecycle](./AccountLifecycle.md#account-lifecycle). An account without an invitation creates nothing there and is refused with accountDenied.
+
+## Administrators
+
+- In the managed-hosting phase, the administrator role opens the [OwnerConsole](../interface/OwnerConsole.md#owner-console). An account gets it from the configuration or from a command on the server, and from nothing else: not by being the first account, not from another administrator, and not from the identity provider.
+- The role gives no capability in a vault, no grant and no reading of a catalog, a revision or an object. Every operation on a vault asks for the same account, device and grant as before. An administrator who has files needs an account with storage, as everybody does.
+- The service looks the role up for each request of the console. One that the command withdrew ends with the next request, also in a session that is open. One from the configuration ends with the restart that reads it.
+- The command refuses to withdraw the last role that is left, unless the operator says that this is meant. Whoever has the server can give the role again.
+- A request of the console from the browser carries the CSRF proof of its session, as every request with the cookie does. The cookie never comes with a request of another site.
+- Each change by an administrator is written to the audit record in the same transaction, with its time, the account that did it, what it did and to which account or invitation. Nothing changes or deletes an entry.
 
 ## Tokens
 
@@ -68,6 +77,7 @@ The service asks the identity provider for its signing keys again every ten minu
 - Each request that a device signs records the time the service last saw that device, for the device list.
 - The desktop uses encrypted connections only for the service and the identity provider, except to an address of the same computer. Its sign-out also ends the refresh token at the provider, and says so when the provider did not confirm.
 - A computer with a vault never takes the account session of another service.
+- The account session alone, without a device, is enough to read and change the account itself, to accept an invitation, and to take the ciphertext of the own vaults as [AccountLifecycle.dataExport](./AccountLifecycle.md#data-export) states.
 - Sign-out ends the session on the service; removing a device revokes its grant as well.
 - The local interface of the desktop daemon is authenticated; no other user's process can use it.
 - An account reset, an identity-provider change or an action of the operator never yields keys, grants or device enrolment.
@@ -78,4 +88,4 @@ The session lifetimes are author defaults.
 
 ## Phases
 
-The account lifecycle and the administrator role belong to managed-hosting.
+Several accounts, the account lifecycle and the administrator role belong to managed-hosting.

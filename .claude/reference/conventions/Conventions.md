@@ -25,7 +25,7 @@ deferred
 ```
 v1: The first release. A private vault of one owner on several personal devices, self-hosted or run by an operator for that owner, with explicit transfers, standalone recovery and the optional headless client.
 teamSharing: A later phase that adds named people with read, contribute and manage grants in shared folders, each a vault of its own.
-managedHosting: A later phase that sells the service as a managed offer, with account lifecycle, customer-controlled backup and access, and exit.
+managedHosting: A later phase that sells the service as a managed offer, with account lifecycle, customer-controlled backup and access, and exit. A deployment has it only when its configuration names several accounts.
 deferred: Outside every planned phase. It is built only when a measured workload justifies its operational cost.
 ```
 
@@ -35,6 +35,7 @@ deferred: Outside every planned phase. It is built only when a measured workload
 - A declaration whose phase property names a later phase states the requirements of that phase. They are not obligations of v1.
 - A rule that starts with the words In the team-sharing phase, or In the managed-hosting phase, belongs to that phase alone.
 - v1 keeps each boundary that a later phase needs and that a v1 declaration names, such as opaque scope identifiers and capability fields in grants, so that the later phase needs no format change.
+- The team-sharing and the managed-hosting phase are built. What is deferred is not. That a phase is built says nothing about whether an offer is sold, which the owner decides.
 - A review or a test of v1 ignores the requirements of later phases and of deferred work.
 
 # Requirement Levels

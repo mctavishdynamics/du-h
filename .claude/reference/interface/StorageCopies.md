@@ -17,6 +17,7 @@ Opened from the sidebar.
 - The standing of the copies in one sentence beside a mark.
 - The used, the held and the whole space of the quota.
 - Each storage target with its identifier, its role, the revisions behind it, its last error, the time it has been failing, its free space where it is known, and the result of its last check, as objects intact, repaired, or missing with no copy that has them.
+- Beside them the [CustomerStorage](../storage/CustomerStorage.md#customer-storage) of the account, with the last revision that it covers and the bytes that are still to be copied, and on a service with several accounts whether the vault depends on the service alone.
 - One line on the backup of the database of the service.
 - The owner's own read paths of [DeploymentProfiles](../deployment/DeploymentProfiles.md#deployment-profiles), each with the time, the covered revision and the count of objects of its last check, a control that checks them now, and controls that add a read path and remove one.
 - The deletion plans of [GarbageCollection](../storage/GarbageCollection.md#garbage-collection) on an owner device, with the count of objects and the bytes of each, its state, the time it runs or the reason it waits, a halt of the vault with its reason, and a control that cancels a plan that is pending or stale.

@@ -75,6 +75,9 @@ export anchor AccountLifecycle:
         - It never touches a vault of another account, nor what a storage of the
             customer holds, as @{CustomerStorage} states. The credentials of
             that storage are forgotten.
+        - A deployment whose configuration takes several accounts no longer
+            finishes no closure, because nobody could take it back. The waiting
+            time begins again when it takes them again.
         - A restored database begins the waiting time of each closure again,
             because the backup can be older than the moment in which somebody
             took it back. @{DatabaseOperations} describes the restore.

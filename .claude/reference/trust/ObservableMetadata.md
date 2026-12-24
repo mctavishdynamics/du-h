@@ -13,7 +13,8 @@ The complete list of fields that the service, its database and the storage targe
 ## Visible To Service
 
 ```
-accounts: Account identifier, identity-provider subject and contact address, for sign-in, quotas and notices.
+accounts: Account identifier, identity-provider subject and contact address, for sign-in, quotas and notices. On a deployment with several accounts also the state of each, its quota, the digest and the lifetime of its invitation, and who changed it when, for the lifecycle of the account.
+customerStorage: Endpoint, region, bucket, folder and credentials of the storage that an account names for its own copy, for writing that copy. The credentials are sealed in the database, and no answer shows them.
 devices: Device identifier, public keys, platform, the capabilities that a pairing request asks for, last-seen time and network address, for authentication and pairing. The device label is encrypted.
 opaqueIdentifiers: Vault, node, version, scope, object, session, operation and job identifiers, for coordination, receipts and preconditions.
 grantMembership: Which device holds a grant on which opaque scope, its capabilities, its epoch and its expiry, for authorization.

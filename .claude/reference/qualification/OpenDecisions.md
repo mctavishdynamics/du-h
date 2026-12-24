@@ -15,6 +15,6 @@ names: The collision key and sibling rule of [NodeNames](../names/NodeNames.md#n
 browser: Memory ceilings, background limits and hardware encoder support; resolved by measured runs on the supported browsers.
 retention: Retained versions, backup retention and deletion grace of [RetentionDefaults](../storage/RetentionDefaults.md#retention-defaults); the owner decides.
 witnesses: Whether to run a witness service, owned by [FreshnessWitness](../publication/FreshnessWitness.md#freshness-witness); the owner decides.
-later: Worker trust on hosted machines, shared-folder authority, provider exit guarantees and costs of independent hosted replicas; decided in their phases.
+later: Worker trust on hosted machines, and the costs of independent hosted replicas; decided when a hosted offer is planned. The authority over a shared folder is settled by [TeamSharing](../sharing/TeamSharing.md#team-sharing), and what is left after the end of a provider by [DeploymentProfiles.hosted](../deployment/DeploymentProfiles.md#hosted).
 product: Project name, domain, license, hosted pricing and desktop platforms after Linux; the owner decides.
 ```
