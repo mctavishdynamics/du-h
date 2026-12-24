@@ -17,6 +17,8 @@ otherPlatforms: Open; chosen later from the desktop platform matrix.
 
 - [TransferDaemon](./TransferDaemon.md#transfer-daemon)
 - [DesktopCli](./DesktopCli.md#desktop-cli)
+- [VaultMount](./VaultMount.md#vault-mount)
+- [FolderSync](./FolderSync.md#folder-sync)
 - [ClientCore](../client/ClientCore.md#client-core)
 - [RecoveryReader](../recovery/RecoveryReader.md#recovery-reader), bundled for setup checks and offline restores.
 
@@ -73,4 +75,4 @@ otherPlatforms: Open; chosen later from the desktop platform matrix.
 - A daemon that is silent for up to five seconds, as during an update, takes nothing away. After a longer silence or a lock the window returns to the folder that was open.
 - A daemon that hangs keeps the page too: the window says that it does not answer and offers to start it again.
 - The window keeps at most 256 small and 8 large pictures. It asks for four at a time, only for those in view, and again later for one that was not ready.
-- Explicit uploads and downloads only. Two-way synchronization and mounts are deferred.
+- Files move by explicit uploads and downloads, through the [VaultMount](./VaultMount.md#vault-mount), and by [FolderSync](./FolderSync.md#folder-sync) in the folders that the person chose.

@@ -22,6 +22,8 @@ The local interface through which the desktop GUI and the CLI control the per-us
 - An upload from a window names its folder by identifier, so that it goes to the folder that was on screen, wherever the person is by then. The command line names a path.
 - Start, check, pause, resume and cancel a [RecoveredImport](../recovery/RecoveredImport.md#recovered-import), also while this computer has no vault, and its state.
 - Look, start, pause, resume and cancel a [RecoveredRestore](../recovery/RecoveredRestore.md#recovered-restore), also while this computer has no vault or is locked, and its state.
+- Begin and end the [VaultMount](../desktop/VaultMount.md#vault-mount). The status names its folder, whether it is there, why not, and how many staging files wait.
+- Begin, list, pause, resume, end and rejoin a [FolderSync](../desktop/FolderSync.md#folder-sync), and answer its question about deletions. An answer names the question that the person saw, and one that changed meanwhile is refused.
 - Read the state of the jobs and of the vault, once or as events. A client may also ask for it at short intervals.
 - Device actions: list the devices, pair, approve and reject a request, remove a device, send the keys again, and ask to own the vault.
 - Recovery actions: export and test a kit, renew its storage locations, replace the recovery key, check the read paths to the storage, and run a recovery drill.
@@ -31,6 +33,7 @@ The local interface through which the desktop GUI and the CLI control the per-us
 
 - A client that sends `subscribe` gets one line for each event, on that connection and until one side ends it. The daemon checks the user, the protocol version and the token as for every request, and sends nothing before that.
 - The first events hold the whole state and the list of jobs. Later ones hold the state when it changed, and of the jobs those that changed and the numbers of those that left the list. A client that connects again has therefore missed nothing.
+- The state names the [VaultMount](../desktop/VaultMount.md#vault-mount) and each [FolderSync](../desktop/FolderSync.md#folder-sync) with its question about deletions. A change of either is told at once.
 - An event holds what the same client could ask for at that moment and nothing else. After a lock the names are gone from the jobs.
 - Changes that come close together are one event. What has no moment of its own, such as a speed, is looked at once a second. A line comes at least every 15 seconds, so that a client can tell a daemon that hangs.
 - At most 16 clients listen at once. One that takes nothing for 10 seconds is let go. Neither holds up the work of the daemon or the answers to others.

@@ -11,6 +11,8 @@ The per-user Rust background process that owns keys, transfers, the journal and 
 - The independent access checks of [DeploymentProfiles](../deployment/DeploymentProfiles.md#deployment-profiles).
 - Local derivative work and the search index.
 - The vaults set aside by [KeptVaults](./KeptVaults.md#kept-vaults).
+- The [VaultMount](./VaultMount.md#vault-mount) and its staging files.
+- Each [FolderSync](./FolderSync.md#folder-sync) and its last agreed state.
 
 ## Interface
 

@@ -42,6 +42,8 @@ The command-line client of the desktop daemon, which exposes the same operations
 - It plays a file through the trusted playback layer: a loopback address with a random token that serves verified plaintext with seeking to a local player, and stops when the device locks.
 - It searches names and paths on the device, and writes the previews of a file after checking who made them.
 - It adds, lists, removes and checks the independent read paths of [DeploymentProfiles](../deployment/DeploymentProfiles.md#deployment-profiles). Credentials for a read path are copied from a local credential profile into the daemon, never given as command-line text.
+- It shows the vault as a folder and ends that, as [VaultMount](./VaultMount.md#vault-mount) describes.
+- It begins, lists, pauses, answers and ends a synchronized folder, as [FolderSync](./FolderSync.md#folder-sync) describes.
 
 ## Interface
 
