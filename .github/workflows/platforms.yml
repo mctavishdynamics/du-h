@@ -3,9 +3,8 @@
 # keystore and the screen lock. See docs/PLATFORMS.md.
 name: platforms
 
+# By hand alone: the minutes of these machines cost more than those of Linux.
 on:
-  push:
-  pull_request:
   workflow_dispatch:
 
 permissions:

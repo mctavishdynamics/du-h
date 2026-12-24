@@ -123,6 +123,22 @@ linux-x86_64/drive-recover verify --full --key-file vault.kit \
   --source s3://my-bucket/vault --endpoint https://s3.example.com --region eu-1
 ```
 
+## Shared folders
+
+A shared folder of yours is a vault of its own in the same storage. Its kit is in your vault, so
+restore your vault first. Then look into `restored/Recovery keys of shared folders`: each file
+there opens one shared folder. The name says which one, and with several keys the highest number
+is the newest. Use it like your own kit, with another output:
+
+```sh
+linux-x86_64/drive-recover restore \
+  --key-file "restored/Recovery keys of shared folders/Summer trip (0123456789ab, key 1).kit" \
+  --source s3://my-bucket/vault --endpoint https://s3.example.com --region eu-1 \
+  --output "Summer trip"
+```
+
+A shared folder of somebody else has its kit with that person.
+
 ## What the outcome means
 
 Each command ends with its outcome. `echo $?` shows the number.

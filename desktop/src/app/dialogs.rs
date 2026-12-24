@@ -48,11 +48,14 @@ pub enum Modal {
     Prove { kit: PathBuf, pass: Quiet, ring: Option<String> },
     /// `known` is the name of an enrolled device that asks to own the
     /// vault; `owner` is the choice to let it, where the request asks.
-    Approve { request: String, asks: Vec<String>, known: Option<String>, owner: Option<bool> },
+    /// `person` is who asks to join a shared folder: name and role.
+    Approve { request: String, asks: Vec<String>, known: Option<String>, owner: Option<bool>, person: Option<(String, String)> },
     Revoke { device: String, label: String },
     /// The limits of a worker: which kinds of work it takes; the fields hold
     /// the rest.
     WorkerLimits { device: String, label: String, kinds: [bool; 3] },
+    /// The storage or the closure of the account.
+    Own(super::account::Own),
     AddAccess,
     AddSync,
     /// A new unlock passphrase.
@@ -80,6 +83,23 @@ pub enum Modal {
     /// Another server, or a vault that was set aside.
     Leave { to: Option<Value> },
     Note { title: String, lines: Vec<String> },
+    /// A new shared folder; `from` is the folder of the own vault that it
+    /// takes in, by identifier and name. `pass` asks for the passphrase.
+    NewShare { from: Option<(String, String)>, pass: bool },
+    /// `offers` are the folders of the account that are not here yet.
+    JoinShare { offers: Vec<Value>, pass: bool },
+    /// A shared folder that is not open: the code to tell, or why.
+    ShareState { vault: String },
+    Invite { role: &'static str },
+    /// The code of an invitation, which shows only once.
+    Invited { name: String, code: String, service: String, expires: i64 },
+    Sure(super::shares::Sure),
+    /// Who can read what is put into a shared folder, before the upload.
+    Told { vault: String, chosen: Vec<PathBuf>, folder: String },
+    /// The vault that the items go to; none is the own one.
+    ToVault { ids: Vec<String>, to: Vec<(Option<String>, String)>, copy: bool },
+    /// Who gains access by a move, before it starts.
+    Audience { request: Value, plan: Value },
 }
 
 /// A passphrase that no debug output shows.

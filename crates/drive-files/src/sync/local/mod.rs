@@ -5,17 +5,21 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use serde::{Deserialize, Serialize};
 
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", not(drive_sync_walk)))]
 mod linux;
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", not(drive_sync_walk)))]
 pub use linux::Root;
+#[cfg(any(target_os = "macos", drive_sync_walk))]
+mod macos;
+#[cfg(any(target_os = "macos", drive_sync_walk))]
+pub use macos::Root;
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
 pub use windows::Root;
-#[cfg(not(any(target_os = "linux", windows)))]
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 mod none;
-#[cfg(not(any(target_os = "linux", windows)))]
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 pub use none::Root;
 
 /// The marker in the folder, which says which synchronization it belongs to.

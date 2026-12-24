@@ -52,7 +52,7 @@ function Choose(p: { now: Routing; onClose: () => void }) {
     }
     setBusy(false);
   };
-  const places = () => [{ id: "", label: "As the folder above" }, ...(coverage()?.targets.filter(takesNew) ?? []).map((t) => ({ id: t.targetId, label: t.targetId }))];
+  const places = () => [{ id: "", label: "As the folder above" }, ...(coverage()?.targets.filter((t) => takesNew(t) && t.role !== "customer") ?? []).map((t) => ({ id: t.targetId, label: t.targetId }))];
   return (
     <Dialog title="Storage for new files" onClose={p.onClose} footer={
       <>

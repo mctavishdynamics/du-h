@@ -879,3 +879,27 @@ fn a_reference_that_cannot_be_resolved_halts_all_deletion() {
     assert!(dev.plans(vault).unwrap().halted.unwrap().contains(&named));
     assert_eq!(object_files(&w.target, vault).len(), 3);
 }
+
+/// A suspension never deletes: a plan whose time came waits for its end.
+#[test]
+fn no_plan_of_a_suspended_account_runs() {
+    let Some(w) = World::configured("", LIMITS) else {
+        skip("DRIVE_TEST_DATABASE_URL is not set");
+        return;
+    };
+    let (mut s, _, vault) = new_vault(&w);
+    let dev = device_store(&w, &s);
+    add_file(&mut s, "a", &sample(50_000, "a"));
+    purge_version(&mut s, "/a", 0);
+    let target = dev.coverage(vault).unwrap().targets[0].target_id.clone();
+    let before = object_files(&w.target, vault).len();
+    let plan = submit(&dev, &s, &[&target]).plan_id;
+    w.sql("UPDATE accounts SET suspended_at = now()");
+    w.sql("UPDATE deletion_plans SET execute_after = now()");
+    w.service.rounds("plans", 2);
+    assert_eq!(plan_state(&dev, vault, &plan).0.state, "pending");
+    assert_eq!(object_files(&w.target, vault).len(), before);
+    w.sql("UPDATE accounts SET suspended_at = NULL");
+    wait_state(&dev, vault, &plan, "done");
+    assert!(object_files(&w.target, vault).len() < before);
+}

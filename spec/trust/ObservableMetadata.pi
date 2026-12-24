@@ -15,7 +15,14 @@ export anchor ObservableMetadata:
     visibleToService:
         accounts:
             Account identifier, identity-provider subject and contact address,
-            for sign-in, quotas and notices.
+            for sign-in, quotas and notices. On a deployment with several
+            accounts also the state of each, its quota, the digest and the
+            lifetime of its invitation, and who changed it when, for the
+            lifecycle of the account.
+        customerStorage:
+            Endpoint, region, bucket, folder and credentials of the storage that
+            an account names for its own copy, for writing that copy. The
+            credentials are sealed in the database, and no answer shows them.
         devices:
             Device identifier, public keys, platform, the capabilities that a
             pairing request asks for, last-seen time and network address, for
@@ -26,6 +33,11 @@ export anchor ObservableMetadata:
         grantMembership:
             Which device holds a grant on which opaque scope, its capabilities,
             its epoch and its expiry, for authorization.
+        sharing:
+            Which vaults are shared, which accounts are members with which role,
+            which devices belong to each, the digest and the lifetime of an
+            invitation, and the times of these, for the second line of the
+            access checks. The names of the people are sealed.
         keyEnvelopes:
             Opaque envelopes with the scope access keys for each grant, with the
             grant identifier and the access epoch, for delivery to its device.

@@ -39,7 +39,7 @@ impl Desk {
         false
     }
 
-    pub fn mount(&self, _: &Path, _: &Path, _: &Path) -> Result<(), String> {
+    pub fn mount(&self, _: &Path, _: &Path, _: &Path, _: bool) -> Result<(), String> {
         Err(missing())
     }
 
@@ -55,7 +55,7 @@ impl Desk {
 pub mod helper {
     use std::path::Path;
 
-    pub fn become_helper(_: &Path, _: &Path) -> String {
+    pub fn become_helper(_: &Path, _: &Path, _: bool) -> String {
         super::missing()
     }
 

@@ -41,7 +41,7 @@ impl Fake {
                             v["ok"] = json!(true);
                             v
                         }
-                        Err(e) => json!({"ok": false, "code": if e.contains("kit is protected") { json!("kitProtected") } else { Value::Null }, "error": e}),
+                        Err(e) => json!({"ok": false, "code": if e.contains("kit is protected") { json!("kitProtected") } else if e == "needs the passphrase" { json!("needsPassphrase") } else { Value::Null }, "error": e}),
                     };
                     writeln!(stream, "{reply}").ok();
                     // One that listens gets events as long as there are some.
@@ -635,6 +635,8 @@ fn a_new_kit_may_have_a_passphrase_and_waits_for_the_storage(cx: &mut TestAppCon
     let (drive, cx) = fake.open(cx);
     until("the choice", &drive, cx, |d| d.suggested() == Some(Setup::Create));
     cx.simulate_keystrokes("enter");
+    // The offer makes the form longer and moves what is above it.
+    until("the offer", &drive, cx, |d| d.deployment.chosen() == "localEncryptedStore");
     press("protect", cx);
     let kit = fake.paths.state.join("kit.txt");
     drive.update_in(cx, |d, window, cx| {

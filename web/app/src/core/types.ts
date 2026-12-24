@@ -136,6 +136,8 @@ export interface Vault {
   witnesses: number;
   /** How many devices own the vault. */
   ownerDevices: number;
+  /** In a shared folder, whose device this is; none for the owner. */
+  person: { name: string; member: string; role: "read" | "contribute" | "manage" } | null;
 }
 
 /** The space of a vault. What is free is the quota less both others. */
@@ -160,6 +162,8 @@ export type ToWorker =
   | { t: "resume"; job: string; collision?: Collision; folder?: string }
   /** This browser is temporary: no preview is kept for later. */
   | { t: "keepNothing" }
+  /** The name of the cache for the previews of this vault. */
+  | { t: "shelf"; name: string }
   | { t: "limit"; bytesPerSecond: number }
   /** The service answers again: what waits for it tries at once. */
   | { t: "nudge" }

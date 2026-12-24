@@ -1320,6 +1320,7 @@ impl Desk {
         dir: &Path,
         program: &Path,
         runtime: &Path,
+        read_only: bool,
     ) -> Result<(), String> {
         let mut mounted = self.mounted.lock().expect("mounted");
         if let Some(a) = mounted.as_ref().filter(|a| helper::is_ours(&a.dir)) {
@@ -1327,7 +1328,7 @@ impl Desk {
         }
         helper::clean_dead(dir)?;
         fit(dir)?;
-        let (fd, attached) = helper::attach(dir, program, runtime)?;
+        let (fd, attached) = helper::attach(dir, program, runtime, read_only)?;
         if let Err(e) = fs::serve(self.clone(), fd) {
             let _ = helper::detach(dir);
             return Err(format!("the mount did not start: {e}"));

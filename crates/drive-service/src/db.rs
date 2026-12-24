@@ -653,10 +653,100 @@ END $$;
 CREATE TRIGGER drop_pending_preview AFTER UPDATE OF state ON upload_sessions
     FOR EACH ROW WHEN (NEW.state <> 'open') EXECUTE FUNCTION drop_pending_preview();
 "#,
+    // 18: shared vaults and their people. Vaults from before are not shared,
+    // and their pairings are of their owner.
+    r#"
+ALTER TABLE vaults ADD COLUMN shared BOOLEAN NOT NULL DEFAULT false;
+CREATE TABLE vault_members (
+    member_id BYTEA PRIMARY KEY,
+    vault_id BYTEA NOT NULL REFERENCES vaults(vault_id),
+    role TEXT NOT NULL,
+    label BYTEA NOT NULL,
+    secret_digest BYTEA NOT NULL,
+    state TEXT NOT NULL,
+    account TEXT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    expires_at TIMESTAMPTZ NOT NULL,
+    changed_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE UNIQUE INDEX vault_members_account ON vault_members (vault_id, account)
+    WHERE state = 'active';
+CREATE INDEX vault_members_by_account ON vault_members (account);
+ALTER TABLE pairings ADD COLUMN member_id BYTEA REFERENCES vault_members(member_id);
+"#,
+    // 19: accounts with storage of their own, their invitations, the role of
+    // an administrator, what was changed, the storages of customers, and the
+    // objects of closed accounts that are still to be deleted. Every account
+    // that has a vault stays what it is; `CATCH_UP` lists them.
+    r#"
+CREATE TABLE accounts (
+    account TEXT PRIMARY KEY,
+    account_id BYTEA NOT NULL UNIQUE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    quota_bytes BIGINT,
+    suspended_at TIMESTAMPTZ,
+    closing_since TIMESTAMPTZ,
+    close_after TIMESTAMPTZ,
+    closing_by TEXT CHECK (closing_by IN ('account', 'administrator')),
+    closed_at TIMESTAMPTZ,
+    CHECK ((closing_since IS NULL) = (close_after IS NULL)
+        AND (closing_since IS NULL) = (closing_by IS NULL))
+);
+CREATE INDEX vaults_by_account ON vaults (account);
+CREATE TABLE account_invitations (
+    invitation_id BYTEA PRIMARY KEY,
+    secret_digest BYTEA NOT NULL UNIQUE,
+    quota_bytes BIGINT,
+    state TEXT NOT NULL CHECK (state IN ('invited', 'used', 'withdrawn')),
+    account_id BYTEA,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    expires_at TIMESTAMPTZ NOT NULL
+);
+CREATE TABLE administrators (
+    account TEXT PRIMARY KEY,
+    since TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE TABLE account_audit (
+    entry BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    actor TEXT NOT NULL,
+    role TEXT NOT NULL CHECK (role IN ('account', 'administrator', 'command', 'service')),
+    action TEXT NOT NULL,
+    subject BYTEA,
+    detail JSONB NOT NULL DEFAULT '{}'
+);
+CREATE INDEX account_audit_by_subject ON account_audit (subject);
+CREATE FUNCTION keep_account_audit() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    RAISE EXCEPTION 'an entry of the audit record never changes';
+END $$;
+CREATE TRIGGER keep_account_audit BEFORE UPDATE OR DELETE ON account_audit
+    FOR EACH ROW EXECUTE FUNCTION keep_account_audit();
+CREATE TABLE customer_targets (
+    account TEXT PRIMARY KEY,
+    target_id TEXT NOT NULL UNIQUE,
+    kind TEXT NOT NULL CHECK (kind IN ('bucket', 'mirror')),
+    place JSONB NOT NULL,
+    credentials BYTEA NOT NULL,
+    mark TEXT NOT NULL,
+    whole BOOLEAN NOT NULL,
+    set_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    answered_at TIMESTAMPTZ,
+    failing_since TIMESTAMPTZ,
+    error TEXT
+);
+CREATE TABLE closure_keys (
+    key TEXT PRIMARY KEY,
+    vault_id BYTEA NOT NULL,
+    account_id BYTEA NOT NULL,
+    gone_at TIMESTAMPTZ
+);
+"#,
 ];
 
 /// Runs at every start: marks what a service without step 2 left unmarked,
-/// before the step or because an update went back for a while.
+/// before the step or because an update went back for a while, and lists the
+/// accounts that a service without step 19 gave a vault.
 const CATCH_UP: &str = r#"
 UPDATE upload_sessions s SET state = 'committed' WHERE s.state <> 'committed'
     AND EXISTS (SELECT 1 FROM manifests m WHERE m.session_id = s.session_id AND m.visible);
@@ -669,6 +759,10 @@ UPDATE receipts c SET deleted_at = d.at FROM (
             AND (p.state = 'done' OR l.plan_id = decode(repeat('00', 16), 'hex'))
         GROUP BY 1) d
     WHERE d.object_id = c.object_id AND c.deleted_at IS NULL;
+INSERT INTO accounts (account, account_id)
+    SELECT DISTINCT account, decode(replace(gen_random_uuid()::text, '-', ''), 'hex') FROM vaults v
+    WHERE NOT EXISTS (SELECT 1 FROM accounts a WHERE a.account = v.account)
+    ON CONFLICT DO NOTHING;
 "#;
 
 /// The version of this schema. A step that an older service cannot work with

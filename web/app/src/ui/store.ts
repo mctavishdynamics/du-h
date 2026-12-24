@@ -4,15 +4,18 @@ import { batch, createMemo, createRoot, createSignal, onCleanup } from "solid-js
 import { createStore, produce, reconcile } from "solid-js/store";
 import * as auth from "../core/auth";
 import { Core, CoreError } from "../core/client";
-import { device, persist, savedUploads, type Device, type SavedUpload } from "../core/device";
+import { device, persist, ring as sharedRing, savedUploads, type Device, type SavedUpload } from "../core/device";
 import * as kept from "../core/kept";
+import { named, SHARED } from "../core/place";
+import * as ring from "../core/ring";
 import * as streams from "../core/streams";
 import type { Collision, Entry, Facts, Folder, IndexState, Job, Seen, Usage, Vault } from "../core/types";
 import { codeOf } from "../core/fault";
 import { plain, plural, size } from "./format";
+import { above, offer } from "./port";
 
-export type Phase = "loading" | "unreachable" | "updated" | "signin" | "signedin" | "setup" | "unlock" | "kit" | "decision" | "open";
-export type View = "files" | "recent" | "transfers" | "trash" | "devices" | "storage" | "settings";
+export type Phase = "loading" | "unreachable" | "updated" | "signin" | "signedin" | "setup" | "unlock" | "kit" | "decision" | "open" | "shares" | "shut";
+export type View = "files" | "recent" | "transfers" | "trash" | "devices" | "people" | "storage" | "settings";
 
 export interface Target {
   targetId: string;
@@ -114,6 +117,8 @@ export interface Ask {
    *  approved; `newer` when this page is the one to update. */
   outdated?: boolean;
   newer?: boolean;
+  /** The invited person in a shared folder whose device it is. */
+  member?: string;
 }
 export const [asks, setAsks] = createSignal<Ask[]>([]);
 /** Bytes per second that uploads may use; 0 is no limit. */
@@ -149,7 +154,7 @@ export const folder = createRoot(() =>
   }),
 );
 /** What the owner calls the vault. */
-export const title = () => vault()?.name ?? `Vault ${vault()?.vaultId.slice(0, 8) ?? ""}`;
+export const title = () => vault()?.name ?? `${SHARED ? "Shared folder" : "Vault"} ${vault()?.vaultId.slice(0, 8) ?? ""}`;
 
 export let core = new Core();
 export let config: auth.ClientConfig | null = null;
@@ -210,6 +215,8 @@ function cannotStart(e: unknown) {
 }
 
 let csrf = "";
+/** What a further core of this page needs to connect. */
+export const session = () => ({ base: location.origin, csrf });
 /** The build of the service. It names it only to a session with its proof. */
 export async function serviceBuild(): Promise<string> {
   const r = await fetch("/v1/protocol", { headers: { "drive-csrf": csrf } });
@@ -236,17 +243,36 @@ export async function start() {
       setPhase("signin");
       return;
     }
+    if (auth.cameFrom() === "/console") return location.replace("/console");
   } catch (e) {
     return void cannotStart(e);
   }
+  if (SHARED) return void (await openShared());
   if (await takenUp()) return void setPhase("signedin");
   await proceed();
 }
 
+/** Opens the shared folder of this frame. Its keys were unlocked with those
+ *  of the page around it. */
+async function openShared() {
+  try {
+    if (!above?.secret()) throw new Error("the drive around this folder is locked");
+    if (!(await device.get())) throw new Error("this browser has no key of the shared folder");
+    await unlock(above.secret());
+  } catch (e) {
+    note(e);
+    if (phase() !== "loading") return;
+    setProblem(removed(e) ? "The service gives this browser nothing of the folder. Its owner may have removed you, or this browser." : plain(e));
+    setPhase("shut");
+  }
+}
+
 /** From the account to the device of this browser. */
 export async function proceed() {
-  setPhase((await present()) ? "unlock" : "setup");
+  // A person without a vault of their own may have shared folders here.
+  setPhase((await present()) || (await ringed()) ? "unlock" : "setup");
 }
+const ringed = async () => !!(await sharedRing.get());
 
 /** Whether this browser has a device. What was kept for one goes with it. */
 async function present() {
@@ -312,13 +338,23 @@ export function lockAfterMinutes(n: number) {
 }
 let touched = Date.now();
 for (const t of ["pointerdown", "pointermove", "keydown", "wheel", "touchstart"])
-  addEventListener(t, () => (touched = Date.now()), { passive: true, capture: true });
+  addEventListener(t, () => (above ? above.touch() : touch()), { passive: true, capture: true });
+/** Input in this page, or in a frame of it. */
+export function touch() {
+  touched = Date.now();
+}
+/** What the frames of the shared folders have under way. */
+let framed = { working: () => false, unfinished: () => 0, names: (): string[] => [] };
+export const setFramed = (f: typeof framed) => void (framed = f);
 /** Whether something goes on that a lock would end. */
-const working = () =>
+const works = () =>
   Object.values(jobs).some((j) => ["queued", "preparing", "transferring", "waitingForNetwork", "publishing"].includes(j.state)) ||
   gathering().length > 0 || edits().length > 0 || [...document.querySelectorAll("video")].some((v) => !v.paused && !v.ended);
+const working = () => works() || framed.working();
 async function lockWhenIdle() {
-  if (phase() !== "open") return void (touched = Date.now());
+  // The page around a frame locks both.
+  if (SHARED) return;
+  if (phase() !== "open" && phase() !== "shares") return void (touched = Date.now());
   if (!lockAfter() || Date.now() - touched < lockAfter() * 60_000 || working()) return;
   const minutes = lockAfter();
   if (temporary()) await auth.signOut(csrf).catch(() => {});
@@ -335,11 +371,13 @@ export function signIn() {
 
 /** Ends the account session. The keys stay protected in this browser. */
 export function signOut() {
+  if (above) return above.leave("Sign out");
   leave(async () => {
     await auth.signOut(csrf);
     tabs?.postMessage("keep nothing");
     await dropKept();
     await lock();
+    await kept.clearAll().catch(() => {});
   }, "Sign out");
 }
 
@@ -355,12 +393,14 @@ export function close() {
 
 /** What ends when the vault locks: uploads, downloads and changes that are
  *  being saved. */
-export const unfinished = () => active().length + gathering().length + edits().length;
+const mine = () => active().length + gathering().length + edits().length;
+export const unfinished = () => mine() + framed.unfinished();
 
 /** Leaves the open vault, after a question when that would end work. */
 export function leave(go: () => unknown, how: "Lock" | "Sign out" = "Lock") {
+  if (above) return above.leave(how);
   const count = unfinished();
-  if (count) setLeaving({ go: () => void go(), count, names: active().map((j) => j.name), how });
+  if (count) setLeaving({ go: () => void go(), count, names: [...active().map((j) => j.name), ...framed.names()], how });
   else void go();
 }
 
@@ -387,7 +427,8 @@ export async function keepDevice(passphrase: string) {
   const v = (await core.call("vault")) as Vault;
   const { state } = await core.call("sealState", { passphrase });
   const mark = await core.callWith("sealHead");
-  await device.put({ vaultId: v.vaultId, deviceId: v.deviceId, label: v.label, state, mark: mark.data, head: mark.ok.head, ...(await untested()) });
+  const sealed = await ring.seal(core, passphrase);
+  await device.put({ vaultId: v.vaultId, deviceId: v.deviceId, label: v.label, state, mark: mark.data, head: mark.ok.head, ...(await untested()) }, sealed);
   keepStorage();
 }
 
@@ -555,6 +596,13 @@ export async function made<T>(work: () => Promise<T>, again = false): Promise<T 
 
 export async function unlock(passphrase: string) {
   const d = (await device.get()) as Device;
+  if (!d) {
+    // Only shared folders of other people are in this browser.
+    await ring.open(core, passphrase);
+    setPhase("shares");
+    for (const f of ringers) f();
+    return;
+  }
   let warning: string | undefined;
   await giveKept(d.vaultId);
   try {
@@ -568,10 +616,25 @@ export async function unlock(passphrase: string) {
   }
   const { recovery } = (await core.call("vault")) as Vault;
   // Setup ended before a kit was saved: it goes on there, once.
-  if (d.kit && recovery === "created") setPhase("kit");
+  if (d.kit && recovery === "created" && !SHARED) setPhase("kit");
   else await enter();
   if (warning) setSecurity(warning);
+  if (!SHARED) await openRing(passphrase);
 }
+
+/** Opens the keys of the shared folders with the own vault. */
+async function openRing(passphrase: string) {
+  const mine = core;
+  try {
+    if (await ring.open(core, passphrase)) for (const f of ringers) f();
+    if (mine !== core) ring.drop();
+  } catch (e) {
+    if (mine === core) fail(`The shared folders did not open: ${plain(e)}. Your own files are not affected.`);
+  }
+}
+const ringers = new Set<() => void>();
+/** Runs `f` when the shared folders of this browser can open. */
+export const onRing = (f: () => void) => void ringers.add(f);
 
 // -- a history that needs a decision of the owner --------------------------------------
 
@@ -656,6 +719,8 @@ export async function resolve(keep: Head, confirm: string, lost?: Head) {
   const done = `The vault goes on from revision ${keep.revision}.`;
   if (temporary()) await enter();
   else if (decider !== undefined) await unlock(decider);
+  // A frame opens its folder anew, with the keys of the page around it.
+  else if (SHARED) return location.reload();
   else {
     await lock();
     return void setParting(`${done} Unlock it to go on.`);
@@ -725,6 +790,9 @@ setInterval(() => void cleanDaily(), 3_600_000);
 
 /** Locks: the worker ends, and everything decrypted goes with it. */
 export async function lock() {
+  // A frame has no page to go back to: the one around it takes it away.
+  if (above) return above.leave("Lock");
+  ring.drop();
   core.end();
   wire(new Core());
   seen.clear();
@@ -775,18 +843,24 @@ export function onLock(f: () => void) {
 
 /** Deletes the keys of this browser and everything that it kept. */
 async function erase() {
-  if ("caches" in window) await caches.delete("sealed-previews").catch(() => false);
+  if ("caches" in window) await caches.delete(SHELF).catch(() => false);
   await device.forget();
-  tabs?.postMessage("keep nothing");
+  if (!SHARED) tabs?.postMessage("keep nothing");
   await dropKept();
-  await lock();
+  if (!SHARED) await lock();
 }
+/** The cache of the encrypted previews of this vault. */
+const SHELF = named("sealed-previews");
 
 /** The verified history says that an owner device removed this browser, so
  *  its keys and caches go. The core never says so on the word of the service
  *  alone. */
 let erasing: Promise<void> | null = null;
 export function erased(state?: string) {
+  if (above) {
+    const name = vault() ? title() : "a shared folder";
+    return (erasing ??= erase().then(() => above!.gone(SHARED, `This browser was removed from ${name}. Its keys and cached data of that folder were deleted here. Your other files are not affected.`)));
+  }
   const mine = vault()?.deviceId;
   const go = async () => {
     // Another tab may have joined this browser anew. Those keys stay.
@@ -801,21 +875,39 @@ export function erased(state?: string) {
 
 export async function forgetDevice() {
   const name = vault()?.label ?? (await device.get())?.label;
+  if (above) {
+    const folder = vault() ? title() : "the shared folder";
+    await erase();
+    return above.gone(SHARED, `This browser forgot the keys of ${folder}. ${vault()?.person ? "Tell its owner to remove this device." : `Also remove ${name} there on another owner device.`}`);
+  }
   await erase();
   setParting(`This browser forgot its keys. Also remove ${name} in Devices on an owner device; until then it stays in the list.`);
 }
 
+/** Without the passphrase nothing here opens again, so everything goes: the
+ *  own vault and the shared folders. */
+export async function forgetBrowser() {
+  const name = (await device.get())?.label;
+  if ("caches" in window) for (const c of await caches.keys()) if (c.startsWith("sealed-previews")) await caches.delete(c).catch(() => false);
+  await device.forgetAll();
+  tabs?.postMessage("keep nothing");
+  await dropKept();
+  await kept.clearAll().catch(() => {});
+  await lock();
+  setParting(`This browser forgot its keys. Also remove ${name ?? "it"} in Devices on an owner device; until then it stays in the list. Each shared folder has a list of its own.`);
+}
+
 /** The encrypted previews that this browser keeps, and their size. */
 export async function cachedPreviews(): Promise<{ count: number; bytes: number }> {
-  if (!("caches" in window) || !(await caches.has("sealed-previews"))) return { count: 0, bytes: 0 };
-  const all = await (await caches.open("sealed-previews")).matchAll();
+  if (!("caches" in window) || !(await caches.has(SHELF))) return { count: 0, bytes: 0 };
+  const all = await (await caches.open(SHELF)).matchAll();
   let bytes = 0;
   for (const r of all) bytes += (await r.blob()).size;
   return { count: all.length, bytes };
 }
 export async function clearPreviews() {
   // The worker holds this cache open, so its entries go and it stays.
-  const c = await caches.open("sealed-previews");
+  const c = await caches.open(SHELF);
   await Promise.all((await c.keys()).map((k) => c.delete(k)));
 }
 
@@ -875,7 +967,11 @@ addEventListener("popstate", (e: PopStateEvent) => {
   if (phase() !== "open" || !to?.view || same(to)) return;
   if (to.folder !== folderId()) void showFolder(to.folder);
   setView(to.view);
+  // Back in a frame that was put away brings it to the front.
+  onBack();
 });
+let onBack: () => void = () => above?.show(SHARED);
+export const setOnBack = (f: () => void) => void (onBack = f);
 
 export function go(to: View) {
   setView(to);
@@ -1165,6 +1261,7 @@ function wire(c: Core) {
   });
   c.onSlow = setSlow;
   c.post({ t: "limit", bytesPerSecond: limit() });
+  if (SHARED) c.post({ t: "shelf", name: SHELF });
 }
 wire(core);
 
@@ -1397,5 +1494,59 @@ export function holdHere() {
   onCleanup(() => holding--);
 }
 addEventListener("beforeunload", (e) => {
-  if (holding || (phase() === "open" && unfinished())) e.preventDefault();
+  if (holding || (phase() === "open" && mine())) e.preventDefault();
 });
+
+// -- what the other pages of this browser may ask of this one --------------------------
+
+/** Whether the person read that the owner's recovery covers what they add. */
+const [told, setTold] = createSignal(true);
+/** The question about it waits for an answer. */
+export const [telling, setTelling] = createSignal<((yes: boolean) => void) | null>(null);
+export async function mayAdd(): Promise<boolean> {
+  if (!vault()?.person || told()) return true;
+  if ((await device.get())?.told) return setTold(true);
+  const yes = await new Promise<boolean>((done) => setTelling(() => done));
+  setTelling(null);
+  if (yes) {
+    await device.update({ told: true });
+    setTold(true);
+  }
+  return yes;
+}
+
+/** Sends one file through the queue and waits until it is in the vault. */
+function put(file: File, folder: string, collision: "ask" | "newVersion" = "ask", expects?: string): Promise<Job> {
+  const job = jobOf({ file, target: folder, name: file.name }, id());
+  const c = core;
+  setJobs(job.id, job);
+  return new Promise((done, no) => {
+    const end = (f: () => void) => (stop(), off(), f());
+    const off = onLock(() => end(() => no(new CoreError("locked", "the vault was locked"))));
+    const stop = c.listen((m) => {
+      if (m.t !== "job" || m.job.id !== job.id) return;
+      const { state, reason } = m.job;
+      if (state === "complete") end(() => done(m.job));
+      else if (state === "failed" || state === "canceled" || (state === "blocked" && reason !== SESSION_OVER)) {
+        if (state === "blocked") c.post({ t: "cancel", job: job.id });
+        end(() => no(new Error(state === "canceled" ? "the upload was canceled" : reason)));
+      }
+    });
+    c.upload(job, file, folder, collision, undefined, expects ? { expects } : undefined);
+  });
+}
+
+/** Until the vault of this page is open. */
+async function ready() {
+  for (;;) {
+    if (phase() === "open") return;
+    if (["shut", "unreachable", "updated", "signin", "decision"].includes(phase())) throw new Error(problem() || "the folder does not open; look at it first");
+    await new Promise((r) => setTimeout(r, 100));
+  }
+}
+
+offer({
+  core: () => core, vault, title, ready, unfinished: mine, names: () => active().map((j) => j.name), working: works,
+  change, made, keepMark: keepMarkOrSay, put, mayAdd,
+});
+if (SHARED) setTold(false);

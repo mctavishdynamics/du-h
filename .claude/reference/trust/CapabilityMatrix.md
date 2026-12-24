@@ -47,11 +47,11 @@ delete: Nothing. It cannot sign a deletion plan.
 
 ```
 read: In the team-sharing phase, the shared folder.
-change: In the team-sharing phase, add and update files in the shared folder.
+change: In the team-sharing phase, add, update, rename and move files in the shared folder, and restore an earlier version or a file from its trash.
 grant: Nothing.
 recover: Nothing. The owner's recovery path covers each contribution.
-maintain: Nothing.
-delete: In the team-sharing phase, trash only, inside the shared folder.
+maintain: Nothing. Placement, version limits and deletion plans stay with an owner device.
+delete: In the team-sharing phase, trash only, inside the shared folder. A purge needs manage, and every reader refuses one by a contributor.
 ```
 
 ## Viewer
@@ -63,6 +63,17 @@ grant: Nothing.
 recover: Nothing.
 maintain: Nothing.
 delete: Nothing.
+```
+
+## Manager
+
+```
+read: In the team-sharing phase, the shared folder.
+change: In the team-sharing phase, what an owner device may change there.
+grant: Invite, approve and remove people in the shared folder. Never remove a device of the owner.
+recover: Nothing. The recovery recipient stays that of the owner, and clients and service refuse another one from a manager.
+maintain: What an owner device maintains in the shared folder.
+delete: What an owner device deletes in the shared folder.
 ```
 
 ## Operator

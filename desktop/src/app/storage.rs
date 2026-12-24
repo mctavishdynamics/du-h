@@ -36,14 +36,14 @@ impl Drive {
         if targets.is_empty() {
             body.push(div().text_color(t.text_2).child("The service has not yet said where the vault is stored.").into_any_element());
         } else {
-            let (mark, title, words) = copies(&targets, &self.coverage["placement"]);
+            let (mark, title, words) = copies(&targets, &self.coverage["placement"], self.account.now["hosted"] == true);
             body.push(standing(t, 4, mark, title, words, vec![]));
             body.extend(self.space(t));
             body.push(section("Where the vault is stored").into_any_element());
         }
         for x in &targets {
             let lag = x["lag"].as_u64().unwrap_or(0) as usize;
-            let role = match text(x, "role") { "primary" => "main copy", "root" => "recovery root", _ => "second copy" };
+            let role = match text(x, "role") { "primary" => "main copy", "root" => "recovery root", "customer" => "yours", _ => "second copy" };
             let kind = match text(x, "kind") { "server-local" => ", on the server", "s3" => ", S3 storage", _ => "" };
             let state = text(x, "state");
             let mut note = if state == "read-only" { "It keeps what it has and gets nothing new".to_string() } else if matches!(state, "draining" | "retired") {
@@ -52,7 +52,9 @@ impl Drive {
             if let Some(n) = x["stored"]["objects"].as_u64() {
                 note += &format!(". {} in {}", ui::size(x["stored"]["bytes"].as_u64().unwrap_or(0)), ui::plural(n as usize, "object"));
             }
-            note += &provider(&x["report"]);
+            if text(x, "role") != "customer" {
+                note += &provider(&x["report"]);
+            }
             for q in x["quotas"].as_array().into_iter().flatten() {
                 let what = match text(q, "kind") { "data" => "files", "staging" => "unfinished uploads", _ => "previews" };
                 note += &format!(". Room for {what}: {} of {} used", ui::size(q["usedBytes"].as_u64().unwrap_or(0)), ui::size(q["limitBytes"].as_u64().unwrap_or(0)));
@@ -80,7 +82,7 @@ impl Drive {
                 note += &format!(". {} of {} free on it", ui::size(free), ui::size(x["space"]["totalBytes"].as_u64().unwrap_or(0)));
             }
             let bad = lost > 0 || !x["failingSince"].is_null() || x["missing"].as_u64().unwrap_or(0) > 0;
-            body.push(line(t).child(two(t, format!("{} ({role}{kind})", text(x, "targetId")), note).when(bad, |d| d.text_color(t.failure))).into_any_element());
+            body.push(line(t).child(two(t, format!("{} ({role}{kind})", called(x)), note).when(bad, |d| d.text_color(t.failure))).into_any_element());
         }
         if let Some((bad, words)) = backup(&self.coverage["databaseBackup"]) {
             let id = map::spot(div().id("backup"), "backup", words.clone());
@@ -213,23 +215,28 @@ impl Drive {
 /// From here on the sidebar says it too.
 pub(super) const TIGHT: f64 = 0.8;
 
+/// The name of a place. That of the storage of an account says nothing.
+fn called(x: &Value) -> &str {
+    if text(x, "role") == "customer" { "Your own storage" } else { text(x, "targetId") }
+}
+
 /// What the owner has to know first about the copies: a problem before a
 /// count, and the count is what the service says.
-pub(super) fn copies(all: &[Value], placement: &Value) -> (Mark, String, String) {
+pub(super) fn copies(all: &[Value], placement: &Value, hosted: bool) -> (Mark, String, String) {
     let lag = |x: &Value| x["lag"].as_u64().unwrap_or(0);
     let lost = |x: &&Value| x["check"]["lost"].as_u64().unwrap_or(0) > 0 || x["missing"].as_u64().unwrap_or(0) > 0;
     let away = |x: &&Value| !x["failingSince"].is_null() || !x["lastError"].is_null();
     if let Some(x) = all.iter().find(lost) {
-        return (Mark::Failed, format!("{} misses data that no copy has", text(x, "targetId")), "Keep every device that still has the files. The details are below.".into());
+        return (Mark::Failed, format!("{} misses data that no copy has", called(x)), "Keep every device that still has the files. The details are below.".into());
     }
     if let Some(x) = all.iter().find(away) {
         let full = all.iter().filter(|x| lag(x) == 0 && !away(x) && !lost(x)).count();
         let others = if full > 0 { format!("{} everything. ", if full == 1 { "1 other place holds".into() } else { format!("{full} other places hold") }) } else { String::new() };
-        return (Mark::Failed, format!("{} cannot be reached", text(x, "targetId")), format!("{others}Copying goes on by itself when it answers."));
+        return (Mark::Failed, format!("{} cannot be reached", called(x)), format!("{others}Copying goes on by itself when it answers."));
     }
     if let Some(x) = all.iter().find(|x| matches!(text(x, "state"), "draining" | "retired")) {
         let done = x["drain"]["done"] == true;
-        return (if done { Mark::Filled } else { Mark::Pending }, format!("{} {}", text(x, "targetId"), if done { "can go" } else { "is being emptied" }), if done { "Everything on it is elsewhere now. The operator sets its state to retired.".into() } else { format!("Do not remove it yet: {}.", x["drain"]["why"].as_str().unwrap_or("the service did not look yet")) });
+        return (if done { Mark::Filled } else { Mark::Pending }, format!("{} {}", called(x), if done { "can go" } else { "is being emptied" }), if done { "Everything on it is elsewhere now. The operator sets its state to retired.".into() } else { format!("Do not remove it yet: {}.", x["drain"]["why"].as_str().unwrap_or("the service did not look yet")) });
     }
     let all: Vec<&Value> = all.iter().filter(|x| text(x, "state") != "read-only").collect();
     let number = |key: &str| placement[key].as_u64().unwrap_or(0);
@@ -240,11 +247,15 @@ pub(super) fn copies(all: &[Value], placement: &Value) -> (Mark, String, String)
         let one = number("copies") < 2;
         return (if one { Mark::Pending } else { Mark::Filled }, if one { "There is only one copy of each object".into() } else { format!("Each object is at {} of {} places", number("copies"), all.len()) }, "To get everything back without the service you need every place that holds a part.".into());
     }
+    // The provider is one operator, however many disks it has.
+    if hosted && !all.iter().any(|x| text(x, "role") == "customer") {
+        return (Mark::Pending, "The vault depends on the service alone".into(), "Only the provider has the files. In the settings you give it a storage of your own, or take the files along.".into());
+    }
     if all.len() == 1 {
         return (Mark::Pending, "There is only one copy".into(), "If this storage is lost, the files are lost with it. Add a second storage target in the configuration of the service.".into());
     }
     if let Some(x) = all.iter().find(|x| lag(x) > 0) {
-        return (Mark::Pending, format!("{} is catching up", text(x, "targetId")), format!("{} and {} are still to be copied.", ui::plural(lag(x) as usize, "revision"), ui::size(x["pendingBytes"].as_u64().unwrap_or(0))));
+        return (Mark::Pending, format!("{} is catching up", called(x)), format!("{} and {} are still to be copied.", ui::plural(lag(x) as usize, "revision"), ui::size(x["pendingBytes"].as_u64().unwrap_or(0))));
     }
     (Mark::Filled, format!("{} places hold the whole vault", all.len()), "This is what the service says. Your own read paths below check it without the service.".into())
 }

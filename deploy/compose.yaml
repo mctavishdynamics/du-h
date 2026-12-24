@@ -47,7 +47,7 @@ services:
     volumes:
       - ./service.toml:/etc/drive/service.toml:ro
       - objects:/var/lib/drive/objects
-    secrets: [database-url, oidc-client-secret, alerts-url, heartbeat-url]
+    secrets: [database-url, oidc-client-secret, alerts-url, heartbeat-url, customer-storage-key]
     networks: [front, back]
     depends_on:
       database: { condition: service_healthy }
@@ -151,3 +151,5 @@ secrets:
   # Only for [alerts] in service.toml; .env names the files.
   alerts-url: { file: "${ALERTS_URL_FILE:-/dev/null}" }
   heartbeat-url: { file: "${HEARTBEAT_URL_FILE:-/dev/null}" }
+  # Only for storage_key in the table [accounts] of service.toml.
+  customer-storage-key: { file: "${CUSTOMER_STORAGE_KEY_FILE:-/dev/null}" }

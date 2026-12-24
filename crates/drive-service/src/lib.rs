@@ -6,10 +6,14 @@
 //! recovery roots, the relay of device pairing, and the storage adapter
 //! for server-local disks and S3.
 
+pub mod accounts;
 pub mod auth;
 pub mod catalog;
 pub mod check;
 pub mod config;
+pub mod console;
+pub mod customer;
+pub mod dataexport;
 pub mod db;
 pub mod devices;
 pub mod export;
@@ -17,7 +21,9 @@ pub mod fault;
 pub mod gc;
 pub mod health;
 pub mod jobs;
+pub mod members;
 pub mod metrics;
+pub mod outside;
 pub mod pending;
 pub mod placement;
 pub mod problem;
@@ -175,6 +181,10 @@ pub struct AppState {
     /// replica, the primary first.
     pub roots: Vec<Arc<dyn StorageAdapter>>,
     pub replicate_notify: Notify,
+    /// Wakes the copies to the storages of customers.
+    pub customer_notify: Notify,
+    /// Set on a deployment that takes several accounts.
+    pub hosted: Option<accounts::Hosted>,
     /// Wakes the check of the targets.
     pub check_notify: Notify,
     pub limits: Limits,
@@ -331,6 +341,8 @@ async fn open(config: &Config) -> Result<SharedState, String> {
         replica,
         roots,
         replicate_notify: Notify::new(),
+        customer_notify: Notify::new(),
+        hosted: accounts::Hosted::new(config)?,
         check_notify: Notify::new(),
         limits: config.limits.clone(),
         web: config.web.clone(),
@@ -426,7 +438,12 @@ pub async fn accept_lost_target(config: &Config, id: &str) -> Result<u64, String
 
 /// Takes a vault that only storage holds into the database, for the account
 /// with this subject at the identity provider of the configuration.
-pub async fn adopt_vault(config: &Config, vault: &str, subject: &str) -> Result<u64, String> {
+pub async fn adopt_vault(
+    config: &Config,
+    vault: &str,
+    subject: &str,
+    shared: bool,
+) -> Result<u64, String> {
     let vault = Id::parse_hex(vault).map_err(|_| format!("not a vault identifier: {vault}"))?;
     let state = open(config).await?;
     for at in 0..state.marked.len() {
@@ -435,7 +452,7 @@ pub async fn adopt_vault(config: &Config, vault: &str, subject: &str) -> Result<
     check_primary(&state).await?;
     placement::begin(&state).await?;
     let account = auth::account_key(&config.identity.issuer, subject);
-    restored::adopt_vault(&state, vault, &account).await
+    restored::adopt_vault(&state, vault, &account, shared).await
 }
 
 /// Gives the vaults of one account to another one, as after the loss of the
@@ -466,7 +483,19 @@ pub async fn move_account(config: &Config, from: &str, to: &str) -> Result<Vec<S
             .fetch_all(&mut *tx)
             .await
             .map_err(e)?;
-    if vaults.is_empty() {
+    // The memberships of a person move too, unless the new account is a
+    // member there already.
+    let joined = sqlx::query(
+        "UPDATE vault_members m SET account = $2 WHERE account = $1 AND NOT EXISTS (SELECT 1 \
+         FROM vault_members o WHERE o.vault_id = m.vault_id AND o.account = $2)",
+    )
+    .bind(from)
+    .bind(to)
+    .execute(&mut *tx)
+    .await
+    .map_err(e)?
+    .rows_affected();
+    if vaults.is_empty() && joined == 0 {
         let known: Vec<String> = sqlx::query_scalar("SELECT DISTINCT account FROM vaults")
             .fetch_all(&mut *tx)
             .await
@@ -476,6 +505,7 @@ pub async fn move_account(config: &Config, from: &str, to: &str) -> Result<Vec<S
             known.join(", ")
         ));
     }
+    accounts::move_to(&mut tx, from, to).await?;
     sqlx::query("DELETE FROM web_sessions WHERE account = $1")
         .bind(from)
         .execute(&mut *tx)
@@ -488,6 +518,7 @@ pub async fn move_account(config: &Config, from: &str, to: &str) -> Result<Vec<S
 /// Brings the database and the storage together before any write.
 async fn reconcile(state: &SharedState) -> Result<(), String> {
     check_primary(state).await?;
+    accounts::begin(state).await?;
     for at in 0..state.marked.len() {
         // The rest of the start says whether it can do without the target.
         if let Err(e) = health::take_into_use(state, at).await {
@@ -665,11 +696,12 @@ async fn protocol(
     };
     if let Ok(account) = state.oidc.account(&headers).await {
         info.service = Some(COMMIT.into());
-        info.vaults = sqlx::query_scalar("SELECT count(*) FROM vaults WHERE account = $1")
-            .bind(&account.key)
-            .fetch_one(&state.db)
-            .await
-            .ok();
+        info.vaults =
+            sqlx::query_scalar("SELECT count(*) FROM vaults WHERE account = $1 AND NOT shared")
+                .bind(&account.key)
+                .fetch_one(&state.db)
+                .await
+                .ok();
     }
     Json(info)
 }
@@ -833,6 +865,14 @@ pub fn router(state: SharedState) -> Router {
                     transfer::within_budget,
                 )),
         )
+        .route(
+            "/vaults/{vault}/members",
+            get(members::list).post(members::invite),
+        )
+        .route(
+            "/vaults/{vault}/members/{member}/remove",
+            post(members::remove),
+        )
         .route("/pairings", post(devices::create_pairing))
         .route("/pairings/{request}", get(devices::get_pairing))
         .route(
@@ -869,6 +909,36 @@ pub fn router(state: SharedState) -> Router {
         // Asked before the vault and its first device exist. It checks the
         // account itself, and it has no body.
         .route("/storage", get(catalog::get_storage))
+        // What an account does before it has a device in the vault.
+        .merge(
+            Router::new()
+                .route("/memberships", get(members::memberships))
+                .route("/invitations/accept", post(members::accept))
+                .route("/vaults/{vault}/leave", post(members::leave))
+                .layer(DefaultBodyLimit::max(4096)),
+        )
+        .merge(
+            Router::new()
+                .route("/account", get(accounts::get_account))
+                .route("/account/accept", post(accounts::accept))
+                .route("/account/close", post(accounts::close_own))
+                .route("/account/reopen", post(accounts::reopen_own))
+                .route(
+                    "/account/storage",
+                    put(customer::set_storage).delete(customer::remove_storage),
+                )
+                .route("/account/records", get(dataexport::get_records))
+                .route("/account/exports/{vault}", get(dataexport::list))
+                .route("/account/exports/{vault}/file", get(dataexport::read))
+                .route("/admin/{section}", get(console::get_section))
+                .route("/admin/invitations", post(console::invite))
+                .route(
+                    "/admin/invitations/{invitation}/withdraw",
+                    post(console::withdraw),
+                )
+                .route("/admin/accounts/{account}/{action}", post(console::change))
+                .layer(DefaultBodyLimit::max(64 * 1024)),
+        )
         .merge(signed)
         .fallback(unknown)
         .layer(middleware::from_fn(refusals))
@@ -983,6 +1053,7 @@ pub async fn serve(config: Config) -> Result<(), String> {
         return Err(e);
     }
     keep_running(&state, "export", export::worker);
+    keep_running(&state, "customers", customer::worker);
     keep_running(&state, "replicate", replicate::worker);
     keep_running(&state, "plans", gc::worker);
     keep_running(&state, "staging", gc::staging_worker);

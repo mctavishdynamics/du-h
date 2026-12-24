@@ -24,6 +24,9 @@ impl Drive {
         };
         let root = text(&self.vault, "root").to_string();
         let title = self.title();
+        let shared = self.shared.is_some();
+        let tree = self.tree(t, cx);
+        let (tree, below) = if shared { (None, Some(tree)) } else { (Some(tree), None) };
         div()
             .id("sidebar")
             .role(Role::Navigation)
@@ -38,15 +41,17 @@ impl Drive {
             .bg(t.sunken)
             .border_r_1()
             .border_color(t.border)
-            .child(self.takes(nav(t, "root", title.clone(), self.view == View::Files && self.list.folder == text(&self.vault, "root")), &root.clone(), t, cx).font_weight(FontWeight::SEMIBOLD)
+            .children(self.own_entry(t, cx))
+            .when(!shared, |d| d.child(self.takes(nav(t, "root", title.clone(), self.view == View::Files && self.list.folder == text(&self.vault, "root")), &root.clone(), t, cx).font_weight(FontWeight::SEMIBOLD)
                 .on_click(cx.listener(move |this, _, w, cx| this.open_folder(&root, w, cx)))
-                .child(icon("vault", t.text)).child(div().truncate().child(title)))
+                .child(icon("vault", t.text)).child(div().truncate().child(title))))
             .when_some(self.kit_words(), |d, words| {
                 d.child(nav(t, "kit", words.into(), false).text_color(t.pending)
                     .on_click(cx.listener(|this, _, _, cx| this.go(View::Settings, cx)))
                     .child(icon("warn", t.pending)).child(words))
             })
-            .child(self.tree(t, cx))
+            .children(tree)
+            .child(self.shares_section(t, below, cx))
             .child(div().h(em(12.)).flex_none())
             .child(item("nav-recent", "recent", "Recent", View::Recent, String::new(), cx))
             .child(item("nav-transfers", "transfers", "Transfers", View::Transfers, count, cx))
@@ -58,6 +63,7 @@ impl Drive {
                     .child(icon("warn", t.pending)).child(words))
             })
             .child(item("nav-storage", "storage", "Storage and copies", View::Storage, String::new(), cx))
+            .when(shared, |d| d.child(item("nav-people", "devices", "People", View::People, String::new(), cx)))
             .child(item("nav-devices", "devices", "Devices", View::Devices, waits, cx))
             .child(item("nav-settings", "settings", "Settings", View::Settings, String::new(), cx))
             .child(nav(t, "nav-lock", "Lock".into(), false)
@@ -68,7 +74,7 @@ impl Drive {
 
     /// What is still to do for the recovery kit.
     fn kit_words(&self) -> Option<&'static str> {
-        if !self.owner() {
+        if !self.owner() || self.shared.is_some() {
             return None;
         }
         match text(&self.recovery, "step") {

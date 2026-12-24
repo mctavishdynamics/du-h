@@ -56,3 +56,15 @@ test("a provider that was not tested is not called good", () => {
   assert.match(provider(t, when), /^Provider tested today: it lacks/);
   assert.deepEqual(flags(t), ["Not tested: ranges, which the service needs (status 500)", "No: CORS"]);
 });
+
+test("a provider alone is one operator, and a mirror of the customer has a name of its own", () => {
+  const disks = [place("a"), place("b")];
+  assert.match(standing(disks, all, true).title, /depends on the service alone/);
+  assert.equal(standing(disks, all).title, "2 places hold the whole vault");
+  const own = place("customer-0011", { role: "customer", lag: 2, pendingBytes: 2048 });
+  const behind = standing([...disks, own], all, true);
+  assert.deepEqual([behind.mark, behind.title], ["pending", "Your own storage is catching up"]);
+  assert.match(behind.text, /2 revisions and 2.0 KiB/);
+  const away = standing([...disks, { ...own, failingSince: 1 }], all, true);
+  assert.deepEqual([away.mark, away.title], ["failed", "Your own storage cannot be reached"]);
+});

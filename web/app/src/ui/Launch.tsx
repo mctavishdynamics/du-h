@@ -4,12 +4,16 @@
 import { DeploymentChoice, type Offer } from "./Deployment";
 import { createSignal, For, Match, onCleanup, onMount, Show, Switch, type JSX, type ParentProps } from "solid-js";
 import { device } from "../core/device";
-import { change, core, enter, enterForNow, forgetDevice, hold, holdHere, keepDevice, keepMark, made, parting, phase, problem, proceed, say, setFirstSight, signIn, start, storing, unlock, untilStored, vaults, config } from "./store";
+import { change, core, enter, enterForNow, forgetBrowser, hold, holdHere, keepDevice, keepMark, made, parting, phase, problem, proceed, setPhase, say, setFirstSight, signIn, start, storing, unlock, untilStored, vaults, config } from "./store";
 import { Decide } from "./Decide";
 import { KitFile } from "./Kit";
 import { KitOnly, ReaderOffer } from "./KitOnly";
 import { Icon, Secret } from "./parts";
 import { plain, save, when } from "./format";
+import { acceptAccount, readAccount, StorageDialog, type Account } from "./Account";
+import { SHARED } from "../core/place";
+import { FirstJoin, SharesPage, Shut } from "./Shares";
+import { unlocked } from "./shares";
 
 /** The product and the server, on every page before the vault opens. */
 function Brand() {
@@ -24,7 +28,7 @@ function Brand() {
 }
 
 /** A name for this browser that its owner recognizes in a list. */
-function guess() {
+export function guess() {
   const ua = navigator.userAgent;
   const find = (list: [RegExp, string][]) => list.find(([r]) => r.test(ua))?.[1];
   const app = find([[/Edg/, "Edge"], [/Firefox|FxiOS/, "Firefox"], [/OPR/, "Opera"], [/Chrome|CriOS/, "Chrome"], [/Safari/, "Safari"]]) ?? "Browser";
@@ -114,7 +118,7 @@ const SEES = [
 
 /** The keys of an approved device are only in this page until its
  *  passphrase protects them. */
-function Holding() {
+export function Holding() {
   holdHere();
   return null;
 }
@@ -130,7 +134,7 @@ const HOWS: [How, string, string][] = [
   ["now", "Only until I close this tab", "For a computer that is not yours. This browser keeps nothing."],
 ];
 
-type Step = "choose" | "sees" | "pass" | "kit" | "test" | "how" | "join" | "joinpass" | "kitonly";
+type Step = "choose" | "code" | "sees" | "pass" | "kit" | "test" | "how" | "join" | "joinpass" | "kitonly" | "share";
 
 export function Setup(p: { at?: Step }) {
   const [step, setStep] = createSignal<Step>(p.at ?? "choose");
@@ -163,13 +167,25 @@ export function Setup(p: { at?: Step }) {
     if (document.activeElement === document.body && from?.isConnected) from.focus();
   };
 
-  /** The page before a new vault, with what its service offers. */
+  const [account, setAccount] = createSignal<Account | null>(null);
+  const [code, setCode] = createSignal("");
+  const [naming, setNaming] = createSignal(false);
+  /** The page before a new vault, with what its service offers. A service
+   *  with several accounts first asks for an invitation. */
   const sees = () => {
-    setStep("sees");
+    setOffer(null);
     void run(async () => {
+      // An older service says nothing about accounts.
+      const a = await readAccount().catch(() => null);
+      setAccount(a);
+      if (a?.hosted && a.state === "none") return void setStep("code");
+      setStep("sees");
       const o = await core.call<Offer>("profiles");
       setOffer(o);
-      setDeployed(deployed() || (o.suggested ?? ""));
+      // What was chosen before may not fit a storage that came since.
+      const fits = o.choices.some((c) => c.fits && c.id === deployed());
+      if (!fits) setAgreed(false);
+      setDeployed(fits ? deployed() : (o.suggested ?? ""));
     });
   };
 
@@ -232,9 +248,37 @@ export function Setup(p: { at?: Step }) {
             <button class="btn" classList={{ primary: vaults() > 0 }} disabled={busy() || !label().trim()} onClick={() => setStep("how")}>
               Join an existing vault
             </button>
+            <Show when={unlocked()}><button class="btn" onClick={() => setPhase("shares")}>Back to the shared folders</button></Show>
           </div>
-          <div><button class="btn quiet low" onClick={() => setStep("kitonly")}>I have only my recovery kit</button></div>
+          <div class="actions">
+            <button class="btn quiet low" onClick={() => setStep("share")}>Somebody invited me to a shared folder</button>
+            <button class="btn quiet low" onClick={() => setStep("kitonly")}>I have only my recovery kit</button>
+          </div>
         </Card>
+      </Match>
+      <Match when={step() === "code"}>
+        <Card title="An invitation for this service">
+          <p>Your account has no storage here yet. The administrator of the service gives you a code, which works once. To join a shared folder you need none.</p>
+          <form class="section" onSubmit={(e) => {
+            e.preventDefault();
+            void run(async () => {
+              await acceptAccount(code());
+              setCode("");
+              sees();
+            });
+          }}>
+            <Secret label="Code of the invitation" autocomplete="off" value={code()} onInput={setCode} autofocus />
+            <Failure text={error()} />
+            <div class="actions">
+              <button class="btn primary" disabled={busy() || !code().trim()}>{busy() ? "Asking…" : "Continue"}</button>
+              <button type="button" class="btn" onClick={() => (setError(""), setStep("choose"))}>Back</button>
+            </div>
+          </form>
+          <Show when={account()?.administrator}><p class="dim">You are an administrator of this service. <a href="/console">Open the console</a></p></Show>
+        </Card>
+      </Match>
+      <Match when={step() === "share"}>
+        <FirstJoin onBack={() => setStep("choose")} />
       </Match>
       <Match when={step() === "kitonly"}>
         <KitOnly onBack={() => setStep("choose")} />
@@ -278,6 +322,12 @@ export function Setup(p: { at?: Step }) {
           <Show when={error()}><div><button class="btn" disabled={busy()} onClick={sees}>Try again</button></div></Show>
           <Show when={offer()}>
             {(o) => <DeploymentChoice offer={o()} chosen={deployed()} agreed={agreed()} onChoose={(id) => { setDeployed(id); setAgreed(false); }} onAgree={setAgreed} />}
+          </Show>
+          <Show when={offer() && account()?.hosted && account()?.storageOffered}>
+            <div><button class="btn" onClick={() => setNaming(true)}>{account()!.storage ? "Change your own storage" : "Use a storage of your own"}</button></div>
+          </Show>
+          <Show when={naming()}>
+            <StorageDialog now={account()!.storage} onClose={() => setNaming(false)} onDone={() => { setNaming(false); sees(); }} />
           </Show>
           <div class="actions">
             <button class="btn primary" disabled={!agreed()} onClick={() => setStep("pass")}>
@@ -485,13 +535,14 @@ export function Unlock() {
           recovery kit restores your files. Without both, keep this browser: the files are lost if you do not remember.
         </p>
         <div><button class="btn" onClick={() => setKitOnly(true)}>I have only my recovery kit</button></div>
+        <Show when={!label()}><p>This browser has only shared folders. Removing it deletes their keys here; you join them again from it afterwards.</p></Show>
         <label class="field">
-          <span>Type <b>{label()}</b> to remove it</span>
+          <span>Type <b>{label() || "remove"}</b> to remove it</span>
           <input class="input" autocomplete="off" spellcheck={false} value={typed()} onInput={(e) => setTyped(e.currentTarget.value)} />
         </label>
         <div class="actions">
           <button class="btn" onClick={() => setForget(false)}>Keep it</button>
-          <button class="btn danger" disabled={!label() || typed().trim() !== label().trim()} onClick={() => void forgetDevice()}>Remove this device from the browser</button>
+          <button class="btn danger" disabled={typed().trim() !== (label().trim() || "remove")} onClick={() => void forgetBrowser()}>Remove this device from the browser</button>
         </div>
       </Show>
     </Card>
@@ -519,6 +570,12 @@ export function Launch() {
           <p class="dim">This page is from an earlier version whose files are gone. Your files and the keys in this browser are not affected.</p>
           <div class="actions"><button class="btn primary" onClick={() => location.reload()}>Reload</button></div>
         </Card>
+      </Match>
+      <Match when={phase() === "shares"}>
+        <SharesPage />
+      </Match>
+      <Match when={phase() === "shut" || (SHARED && phase() === "signin")}>
+        <Shut why={problem() || "The account session ended. Sign in again in the page of your own files."} />
       </Match>
       <Match when={phase() === "signin"}>
         <Card title="Sign in">

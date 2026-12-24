@@ -200,6 +200,7 @@ pub fn open(target: &Target) -> Result<Marked, String> {
                 deleter,
                 conditional_writes: *conditional_writes,
                 throttled: AtomicU64::new(0),
+                said: None,
             };
             Ok(Marked::new(Arc::new(target), Duration::from_secs(300)))
         }
@@ -771,6 +772,91 @@ pub struct S3Target {
     deleter: Arc<dyn ObjectStore>,
     conditional_writes: bool,
     throttled: AtomicU64,
+    /// For the storage of a customer: the last failure in one sentence, which
+    /// holds nothing of an answer. The text of an error can hold more.
+    said: Option<Arc<Mutex<String>>>,
+}
+
+/// What a customer learns of a failure of their storage.
+fn sentence(e: &object_store::Error) -> String {
+    match status_of(e) {
+        Some(s @ (401 | 403)) => format!("the storage refuses these credentials (status {s})"),
+        Some(404) => "the storage has no such bucket (status 404)".into(),
+        Some(s @ (429 | 503)) => format!("the storage asks to slow down (status {s})"),
+        Some(s @ 300..=399) => {
+            format!("the storage points to another address (status {s}); name that one")
+        }
+        Some(s) => format!("the storage answers with an error (status {s})"),
+        None => {
+            let mut at: Option<&(dyn std::error::Error + 'static)> = Some(e);
+            while let Some(x) = at {
+                if x.to_string() == crate::outside::NOT_PUBLIC {
+                    return crate::outside::NOT_PUBLIC.into();
+                }
+                at = x.source();
+            }
+            "the storage does not answer".into()
+        }
+    }
+}
+
+/// Where the storage of a customer is.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Place {
+    pub endpoint: String,
+    pub region: String,
+    pub bucket: String,
+    pub prefix: String,
+}
+
+/// Opens the storage of a customer, with the last failure in one sentence.
+/// The service never deletes there.
+pub fn open_outside(
+    id: &str,
+    place: &Place,
+    access: &str,
+    secret: &str,
+    private: bool,
+) -> Result<(Marked, Arc<Mutex<String>>), String> {
+    let store: Arc<dyn ObjectStore> = Arc::new(
+        AmazonS3Builder::new()
+            .with_endpoint(&place.endpoint)
+            .with_region(&place.region)
+            .with_bucket_name(&place.bucket)
+            .with_access_key_id(access)
+            .with_secret_access_key(secret)
+            .with_allow_http(private)
+            .with_virtual_hosted_style_request(false)
+            .with_http_connector(crate::outside::Outside { private })
+            .with_retry(object_store::RetryConfig {
+                max_retries: 2,
+                retry_timeout: Duration::from_secs(20),
+                ..Default::default()
+            })
+            .build()
+            .map_err(|_| "the storage cannot be used like this")?,
+    );
+    let said = Arc::new(Mutex::new(String::new()));
+    let target = S3Target {
+        id: id.into(),
+        location: format!("s3://{}/{}", place.bucket, place.prefix),
+        hint: drive_archive::kit::Location::s3(
+            &place.bucket,
+            &place.prefix,
+            &place.endpoint,
+            &place.region,
+        ),
+        prefix: place.prefix.clone(),
+        deleter: store.clone(),
+        store,
+        conditional_writes: false,
+        throttled: AtomicU64::new(0),
+        said: Some(said.clone()),
+    };
+    Ok((
+        Marked::new(Arc::new(target), Duration::from_secs(300)),
+        said,
+    ))
 }
 
 impl S3Target {
@@ -784,9 +870,24 @@ impl S3Target {
         ObjectPath::parse(full).map_err(|e| StorageError::Failed(e.to_string()))
     }
 
+    /// Whatever asks for it, nothing that a customer holds goes or changes.
+    fn not_of_a_customer(&self) -> StorageResult<()> {
+        if self.said.is_none() {
+            return Ok(());
+        }
+        Err(StorageError::Failed(
+            "the service never deletes or replaces anything at the storage of a customer".into(),
+        ))
+    }
+
     fn failed(&self, e: object_store::Error) -> StorageError {
         if matches!(status_of(&e), Some(429 | 503)) {
             self.throttled.fetch_add(1, Ordering::Relaxed);
+        }
+        if let Some(said) = &self.said {
+            let text = sentence(&e);
+            text.clone_into(&mut said.lock().expect("said"));
+            return StorageError::Failed(text);
         }
         StorageError::Failed(format!("s3: {e}"))
     }
@@ -971,6 +1072,7 @@ impl StorageAdapter for S3Target {
     }
 
     async fn delete_exact_replica(&self, key: &str, _version: Option<&str>) -> StorageResult<()> {
+        self.not_of_a_customer()?;
         self.deleter
             .delete(&self.path(key)?)
             .await
@@ -978,6 +1080,7 @@ impl StorageAdapter for S3Target {
     }
 
     async fn replace_damaged(&self, key: &str, bytes: Bytes) -> StorageResult<()> {
+        self.not_of_a_customer()?;
         self.store
             .put(&self.path(key)?, PutPayload::from_bytes(bytes))
             .await
@@ -1106,6 +1209,7 @@ mod tests {
             deleter: store,
             conditional_writes: true,
             throttled: AtomicU64::new(0),
+            said: None,
         };
         (target, asked)
     }

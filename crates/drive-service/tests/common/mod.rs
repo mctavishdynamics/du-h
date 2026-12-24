@@ -247,8 +247,8 @@ mod signin {
     use std::collections::HashMap;
     use std::sync::{Arc, Mutex};
 
-    use axum::extract::{Form, Query, State};
-    use axum::http::StatusCode;
+    use axum::extract::{Form, Path, Query, State};
+    use axum::http::{HeaderMap, StatusCode};
     use axum::response::{IntoResponse, Redirect, Response};
     use axum::routing::{get, post};
     use axum::{Json, Router};
@@ -274,6 +274,7 @@ mod signin {
         Router::new()
             .route("/.well-known/openid-configuration", get(discovery))
             .route("/authorize", get(authorize))
+            .route("/as/{who}", get(become_))
             .route("/token", post(token))
             .route("/revoke", post(revoke))
             .with_state(p)
@@ -289,7 +290,23 @@ mod signin {
         .into_response()
     }
 
-    async fn authorize(State(p): State<Arc<Provider>>, Query(q): Query<Params>) -> Response {
+    /// The browser signs in as this person from now on.
+    async fn become_(Path(who): Path<String>) -> Response {
+        let cookie = format!("who={who}; Path=/");
+        ([("set-cookie", cookie)], "signed in at the provider").into_response()
+    }
+
+    async fn authorize(
+        State(p): State<Arc<Provider>>,
+        headers: HeaderMap,
+        Query(mut q): Query<Params>,
+    ) -> Response {
+        let cookies = headers.get("cookie").and_then(|c| c.to_str().ok());
+        let who = cookies
+            .into_iter()
+            .flat_map(|c| c.split("; "))
+            .find_map(|c| c.strip_prefix("who="));
+        q.insert("who".into(), who.unwrap_or("owner").into());
         let known = match q["client_id"].as_str() {
             "drive-web" => q["redirect_uri"].ends_with("/auth/callback"),
             "drive-desktop" => {
@@ -321,6 +338,7 @@ mod signin {
     async fn token(State(p): State<Arc<Provider>>, Form(f): Form<Params>) -> Response {
         let client = f["client_id"].clone();
         let mut nonce = None;
+        let mut who = "owner".to_string();
         let mut turn = 0;
         if f["grant_type"] == "refresh_token" {
             // Each refresh token works once.
@@ -341,11 +359,14 @@ mod signin {
                         || f.get("client_secret").map(String::as_str) == Some("web secret"))
             });
             match good {
-                Some(q) => nonce = Some(q["nonce"].clone()),
+                Some(q) => {
+                    nonce = Some(q["nonce"].clone());
+                    who = q["who"].clone();
+                }
                 None => return refused(),
             }
         }
-        let id = super::issue(&p.issuer, &p.key, "owner", &client, 3600, nonce.as_deref());
+        let id = super::issue(&p.issuer, &p.key, &who, &client, 3600, nonce.as_deref());
         if client == "drive-web" {
             return Json(json!({"id_token": id, "access_token": "opaque"})).into_response();
         }
@@ -1508,4 +1529,83 @@ pub fn join(w: &World, owner: &mut Session, capabilities: u64) -> Session {
     )
     .unwrap();
     Session::open(store(), state, clock).unwrap()
+}
+
+/// A request with the account session of `subject` and no device: the status
+/// and the answer.
+pub fn ask(
+    w: &World,
+    subject: &str,
+    method: &str,
+    path: &str,
+    body: serde_json::Value,
+) -> (u16, serde_json::Value) {
+    let request = ureq::request(
+        method,
+        &format!("{}{}{path}", w.service.url, drive_protocol::PREFIX),
+    )
+    .set("authorization", &format!("Bearer {}", w.idp.token(subject)));
+    let answer = if method == "GET" || method == "DELETE" {
+        request.call()
+    } else {
+        request
+            .set("content-type", "application/json")
+            .send_string(&body.to_string())
+    };
+    let answer = match answer {
+        Ok(r) | Err(ureq::Error::Status(_, r)) => r,
+        Err(e) => panic!("{method} {path}: {e}"),
+    };
+    let status = answer.status();
+    let text = answer.into_string().unwrap();
+    (status, serde_json::from_str(&text).unwrap_or_default())
+}
+
+/// The configuration of a deployment for several accounts. `boss` has the role
+/// of an administrator.
+pub const HOSTED: &str = "[accounts]\nadministrators = [\"boss\"]\nprivate_storage = true\n\
+     storage_key = \"0123456789abcdef0123456789abcdef\"\n";
+
+/// An invitation of an account by `boss`: its secret.
+pub fn invite_account(w: &World, quota: Option<u64>) -> String {
+    let secret: [u8; 32] = *Id::random()
+        .0
+        .iter()
+        .chain(&Id::random().0)
+        .copied()
+        .collect::<Vec<u8>>()
+        .first_chunk()
+        .unwrap();
+    let digest = drive_archive::Digest::of(&secret).hex();
+    let body = serde_json::json!({ "secretDigest": digest, "quotaBytes": quota });
+    let (status, said) = ask(w, "boss", "POST", "/admin/invitations", body);
+    assert_eq!(status, 201, "{said}");
+    hex::encode(secret)
+}
+
+/// Gives `subject` an account with storage of its own.
+pub fn account(w: &World, subject: &str, quota: Option<u64>) {
+    let secret = invite_account(w, quota);
+    let body = serde_json::json!({ "secret": secret });
+    let (status, said) = ask(w, subject, "POST", "/account/accept", body);
+    assert_eq!(
+        (status, said["state"].as_str()),
+        (200, Some("active")),
+        "{said}"
+    );
+}
+
+/// A new vault of `subject`.
+pub fn vault_of(w: &World, subject: &str) -> (Session, drive_archive::kit::Kit, Id) {
+    let made = create_vault(&w.store(subject), "test device", clock).expect("vault creation");
+    let vault = made.state.vault();
+    let seed: [u8; 32] = hex::decode(&*made.state.device_seed)
+        .unwrap()
+        .try_into()
+        .unwrap();
+    let remote = w.store(subject).with_device(made.state.device(), &seed);
+    let store = Arc::new(drive_remote::VaultStore { remote, vault });
+    let mut s = Session::open(store, made.state, clock).unwrap();
+    s.segment_bytes = 1024 * 1024;
+    (s, made.kit, vault)
 }

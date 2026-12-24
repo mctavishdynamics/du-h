@@ -15,7 +15,7 @@ step below passed there, do not keep files with it that you have nowhere else.
 | Lock with the screen | yes | only its messages, as a test sends them | type-checked only |
 | Start at a sign-in | systemd | registry entry, tried in wine | launchd, type-checked only |
 | Previews, video copies, text of PDF and Office files | yes | off until the sandbox proves itself | the same |
-| Synchronized folders | yes | ran in wine | off, and says so |
+| Synchronized folders | yes | ran in wine | off until you try it: its code passed the tests on Linux, but for the calls that only macOS has |
 | Vault as a folder (`drive mount`) | yes | does not exist | does not exist |
 | Window | yes | see below | see below |
 
@@ -70,7 +70,8 @@ Then the programs need a signature and an installer. Neither exists. The install
 
 You need the Xcode command line tools (`xcode-select --install`), Rust, Go, and Homebrew for the decoders.
 
-1. Run the same tests as above. `cargo test -p drive-files` has few on macOS: folders cannot be synchronized there.
+1. Run the same tests as above. `cargo test -p drive-files` runs all tests of the synchronized folders with the code
+   of macOS, in temporary folders. The disk must have APFS, which every Mac of the last years has.
 2. Build with `cargo build --release -p drive-daemon --bin drive`, and the window with `cargo build --release` in
    `desktop`. Put both into one folder.
 3. Run `drive autostart on`. It writes `~/Library/LaunchAgents/drive.daemon.plist`. Sign out and in, and look with
@@ -84,8 +85,18 @@ You need the Xcode command line tools (`xcode-select --install`), Rust, Go, and 
 6. A click on a notice opens nothing. That needs an application bundle, as does the signature and the
    notarization by Apple. None of them exists.
 
-Still to be built for macOS: `crates/drive-files/src/sync/local/` needs a version with `openat`, `renamex_np` and
-the identity of files, in the same form as `linux.rs`, before folders can be synchronized.
+7. Folder synchronization is off, because it changes files of yours and never ran on a Mac. When all tests of step 1
+   passed, start the daemon in a terminal with `DRIVE_UNTRIED_SYNC=1 drive daemon` and do step 9 of Windows with a
+   folder of copies. Three calls are new there: the identifier of the disk, whether another program has a file open,
+   and the exchange of two files. Restart the Mac once: the synchronization must go on and not ask for its folder.
+   Then take the condition for macOS out of `missing_here` in `crates/drive-files/src/sync.rs`. Tags and other marks
+   of the Finder are not synchronized, and a new version of a file does not keep them.
+
+On Linux the same tests run with the code of macOS so:
+
+```sh
+RUSTFLAGS='--cfg drive_sync_walk' CARGO_TARGET_DIR=target/walk cargo test -p drive-files --test sync
+```
 
 ## Try the Windows programs on Linux
 
@@ -100,4 +111,5 @@ DRIVE_TEST_WINDOWS_CLIENT=$PWD/target/x86_64-pc-windows-gnu/debug/drive.exe \
 It makes a vault, sends and fetches a file, synchronizes a folder, locks, starts again, and restores the result
 with the recovery reader. Set `WINEPREFIX` to a folder of its own.
 
-`.github/workflows/platforms.yml` runs the tests on both real systems. It has not run yet.
+`.github/workflows/platforms.yml` runs the tests on both real systems, when somebody starts it by hand under Actions
+on GitHub. It has not run yet.

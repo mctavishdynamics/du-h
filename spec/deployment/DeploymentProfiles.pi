@@ -1,5 +1,7 @@
 from ../conventions/Conventions import Phases
 from ../protocol/CatalogProtocol import CatalogProtocol
+from ../storage/CustomerStorage import CustomerStorage
+from ../trust/AccountLifecycle import AccountLifecycle
 
 export anchor DeploymentProfiles:
     description:
@@ -46,20 +48,42 @@ export anchor DeploymentProfiles:
             phase: {Phases.v1}
         hostedCustomerBucket:
             guarantee:
-                The customer keeps list and read access, including needed object
-                versions, checked without any application token.
+                The customer keeps list and read access to a bucket of its own,
+                including needed object versions, checked without any
+                application token. A change counts as saved only when it is in
+                that bucket, as @{CustomerStorage.kinds} describes.
             phase: {Phases.managedHosting}
         hostedWithMirror:
             guarantee:
-                A continuous encrypted mirror to customer storage or another
-                independently controlled route. The interface shows the last
-                covered revision and the bytes outstanding.
+                A continuous encrypted mirror to a storage of the customer.
+                Every client shows the last covered revision and the bytes
+                outstanding. What is not covered yet is lost with the service.
             phase: {Phases.managedHosting}
         hostedProviderOnly:
             guarantee:
-                Recovery depends on the service. The interface marks it as
-                service-dependent and offers export to a customer-held store.
+                Recovery depends on the service. Every client marks the vault as
+                dependent on the service and offers the export of
+                @{AccountLifecycle.dataExport} into a store that the customer
+                holds.
             phase: {Phases.managedHosting}
+    hosted:
+        - On a deployment that takes several accounts the service says which
+            arrangement an account has: the bucket or the mirror of
+            @{CustomerStorage}, or neither. The hosted profile that fits is the
+            one of that arrangement, and the profiles of an own server do not
+            fit there.
+        - A customer names a storage before the first vault or later. After a
+            change of the arrangement the chosen profile differs from it, and
+            the owner chooses again.
+        - The storage of the customer stands first among the locations in the
+            kit and in the storage roots. The client reminds of a new kit file
+            after the storage changed.
+        - The read path of the independent check leads to that storage with
+            credentials that the customer never gives to the service. Until its
+            check passed, every client says that recovery depends on the
+            service, also for a bucket of the customer.
+        - An export into a folder is a copy of its day. It counts like every
+            read path only while its check is valid.
     choice:
         - The owner chooses the profile when a vault is created, in the browser,
             the desktop and the command line, and can choose again later on any

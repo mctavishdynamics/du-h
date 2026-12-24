@@ -25,6 +25,8 @@ pub const KIND: &str = "fuse.drive";
 const HELPER: &str = "fusermount3";
 /// Only for the user: neither `allow_other` nor `allow_root`.
 const OPTIONS: &str = "fsname=drive,subtype=drive,nosuid,nodev,auto_unmount,default_permissions";
+/// The kernel then refuses every write before it reaches this program.
+const READ_ONLY: &str = ",ro";
 const PATIENCE: Duration = Duration::from_secs(20);
 
 /// A folder that is attached. Dropping it lets the helper detach a mount
@@ -61,12 +63,17 @@ fn by_manager() -> Command {
 /// Attaches `dir` and gives the connection to the kernel. `program` is this
 /// program, for the way through the service manager, with a folder for the
 /// socket that only the user can read.
-pub fn attach(dir: &Path, program: &Path, runtime: &Path) -> Result<(OwnedFd, Attached), String> {
+pub fn attach(
+    dir: &Path,
+    program: &Path,
+    runtime: &Path,
+    read_only: bool,
+) -> Result<(OwnedFd, Attached), String> {
     let (socket, said) = if may_not_rise() {
-        through_manager(dir, program, runtime)?
+        through_manager(dir, program, runtime, read_only)?
     } else {
         let (ours, theirs) = UnixStream::pair().map_err(|e| e.to_string())?;
-        let child = helper(&theirs, dir)
+        let child = helper(&theirs, dir, read_only)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
@@ -105,7 +112,12 @@ pub fn attach(dir: &Path, program: &Path, runtime: &Path) -> Result<(OwnedFd, At
 
 type Said = Option<std::process::ChildStderr>;
 
-fn through_manager(dir: &Path, program: &Path, run: &Path) -> Result<(UnixStream, Said), String> {
+fn through_manager(
+    dir: &Path,
+    program: &Path,
+    run: &Path,
+    read_only: bool,
+) -> Result<(UnixStream, Said), String> {
     let path = run.join(format!(
         "mount-{}.sock",
         &drive_archive::Id::random().hex()[..8]
@@ -118,6 +130,7 @@ fn through_manager(dir: &Path, program: &Path, run: &Path) -> Result<(UnixStream
             .arg("mount-helper")
             .arg(&path)
             .arg(dir)
+            .args(read_only.then_some("--read-only"))
             .output()
             .map_err(|e| format!("systemd-run: {e}"))?;
         if !out.status.success() {
@@ -149,10 +162,11 @@ fn through_manager(dir: &Path, program: &Path, run: &Path) -> Result<(UnixStream
     done
 }
 
-fn helper(socket: &UnixStream, dir: &Path) -> Command {
+fn helper(socket: &UnixStream, dir: &Path, read_only: bool) -> Command {
     let fd = socket.as_raw_fd();
     let mut c = Command::new(HELPER);
-    c.args(["-o", OPTIONS, "--"])
+    let more = if read_only { READ_ONLY } else { "" };
+    c.args(["-o", &format!("{OPTIONS}{more}"), "--"])
         .arg(dir)
         .env("_FUSE_COMMFD", fd.to_string());
     // SAFETY: fcntl is allowed between fork and exec, and the descriptor
@@ -168,9 +182,9 @@ fn helper(socket: &UnixStream, dir: &Path) -> Command {
 
 /// The whole of `drive mount-helper`: it becomes the helper, connected to
 /// the daemon that waits at `socket`.
-pub fn become_helper(socket: &Path, dir: &Path) -> String {
+pub fn become_helper(socket: &Path, dir: &Path, read_only: bool) -> String {
     match UnixStream::connect(socket) {
-        Ok(s) => format!("{HELPER}: {}", helper(&s, dir).exec()),
+        Ok(s) => format!("{HELPER}: {}", helper(&s, dir, read_only).exec()),
         Err(e) => format!("{}: {e}", socket.display()),
     }
 }

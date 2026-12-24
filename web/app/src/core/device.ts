@@ -3,7 +3,14 @@
 // reload interrupted. All of it is encrypted; none of it is the only copy
 // of a key.
 
+import { SHARED } from "./place";
+
 const NAME = "drive";
+/** The record of the vault of this page. That of a shared folder has the
+ *  identifier of its vault as its key. */
+const HERE = SHARED || "current";
+const RING = "ring";
+const MOVES = "moves";
 
 export interface Device {
   vaultId: string;
@@ -17,6 +24,20 @@ export interface Device {
   head?: number;
   /** The recovery kit until it is tested, sealed with the device keys. */
   kit?: string;
+  /** Of a shared folder: its name, sealed for this browser. */
+  title?: string;
+  /** Of a shared folder: the person read that the owner's recovery covers
+   *  what they add. */
+  told?: boolean;
+}
+
+/** A move between two vaults that is not complete, sealed for the device of
+ *  the vault that it leaves. */
+export interface SavedMove {
+  id: string;
+  from: string;
+  to: string;
+  note: string;
 }
 
 /** An upload that is not complete, as this browser keeps it. */
@@ -83,22 +104,64 @@ const change = <T>(store: string, key: string, f: (old: T) => T, own: boolean) =
   });
 
 export const device = {
-  get: () => run<Device | undefined>("device", "readonly", (s) => s.get("current")),
-  put: (d: Device) => inOrder(() => run("device", "readwrite", (s) => s.put(d, "current"))),
+  get: (key = HERE) => run<Device | undefined>("device", "readonly", (s) => s.get(key)),
+  /** Keeps the device. With `sealed`, the secret of the shared folders is
+   *  kept in the same step, so that both have the same passphrase. */
+  put: (d: Device, sealed?: string, key = HERE) =>
+    inOrder(() =>
+      run("device", "readwrite", (s) => {
+        if (sealed) s.put(sealed, RING);
+        return s.put(d, key);
+      }),
+    ),
+  /** The vaults of the shared folders in this browser. */
+  shared: async () => (await run<IDBValidKey[]>("device", "readonly", (s) => s.getAllKeys())).map(String).filter((k) => /^[0-9a-f]{32}$/.test(k)),
   /** Changes these fields and leaves the others, such as the sealed state,
    *  as another change wrote them. */
   update: (fields: Partial<Device>) =>
-    inOrder(() => change<Device>("device", "current", (d) => ({ ...d, ...fields }), false)),
+    inOrder(() => change<Device>("device", HERE, (d) => ({ ...d, ...fields }), false)),
+  updateOf: (key: string, fields: Partial<Device>) =>
+    inOrder(() => change<Device>("device", key, (d) => ({ ...d, ...fields }), false)),
   /** The same with the mark of revision `head`. Another tab of this browser
    *  may have written a later one, which stays. */
   raise: (head: number, { mark, ...fields }: Partial<Device>) =>
-    inOrder(() => change<Device>("device", "current", (d) => ({ ...d, ...fields, ...((d.head ?? 0) > head ? {} : { mark, head }) }), false)),
-  /** Deletes the device and everything that only it could read. */
+    inOrder(() => change<Device>("device", HERE, (d) => ({ ...d, ...fields, ...((d.head ?? 0) > head ? {} : { mark, head }) }), false)),
+  /** Deletes the device of this vault and everything that only it could
+   *  read. What the browser keeps of other vaults stays. */
   forget: () =>
+    inOrder(async () => {
+      const others = new Set(await device.shared());
+      const gone = (v: string) => (SHARED ? v === SHARED : !others.has(v));
+      const all = await run<SavedUpload[]>("uploads", "readonly", (s) => s.getAll());
+      await run("uploads", "readwrite", (s) => {
+        for (const u of all) if (gone(u.vaultId)) s.delete(u.job);
+        return s.count();
+      });
+      await run("device", "readwrite", (s) => s.delete(HERE));
+    }),
+  /** Deletes everything of this browser. */
+  forgetAll: () =>
     inOrder(async () => {
       await run("uploads", "readwrite", (s) => s.clear());
       await run("device", "readwrite", (s) => s.clear());
     }),
+};
+
+/** The secret of the shared folders, sealed with the unlock passphrase. */
+export const ring = {
+  get: () => run<string | undefined>("device", "readonly", (s) => s.get(RING)),
+  put: (sealed: string) => inOrder(() => run("device", "readwrite", (s) => s.put(sealed, RING))),
+};
+
+/** Moves between vaults that go on after a reload. */
+export const savedMoves = {
+  list: async () => (await run<SavedMove[] | undefined>("device", "readonly", (s) => s.get(MOVES))) ?? [],
+  add: (m: SavedMove) => inOrder(async () => run("device", "readwrite", await otherMoves((l) => [...l.filter((x) => x.id !== m.id), m]))),
+  remove: (id: string) => inOrder(async () => run("device", "readwrite", await otherMoves((l) => l.filter((x) => x.id !== id)))),
+};
+const otherMoves = async (f: (l: SavedMove[]) => SavedMove[]) => {
+  const next = f(await savedMoves.list());
+  return (s: IDBObjectStore) => s.put(next, MOVES);
 };
 
 export const savedUploads = {

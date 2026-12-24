@@ -22,11 +22,15 @@ A desktop daemon, a browser device or a headless client with its own locally gen
 
 ## Contributor
 
-In the team-sharing phase, another person whose device holds a contribute grant on a folder of the owner's vault.
+In the team-sharing phase, another person whose device holds a contribute grant in a shared vault of the owner.
 
 ## Viewer
 
-In the team-sharing phase, another person whose device holds a read grant on a folder of the owner's vault.
+In the team-sharing phase, another person whose device holds a read grant in a shared vault of the owner.
+
+## Manager
+
+In the team-sharing phase, another person whose devices the owner made owner devices of one shared vault. They hold the signing key of that vault and of no other.
 
 ## Operator
 

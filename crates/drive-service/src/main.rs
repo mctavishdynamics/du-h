@@ -41,6 +41,9 @@ enum Command {
         /// The subject of the owner at the identity provider.
         #[arg(long)]
         account: String,
+        /// It is a shared folder. Its people have to be invited again.
+        #[arg(long)]
+        shared: bool,
     },
     /// Give the vaults of one account to another, as after the loss or a new
     /// address of the identity provider. Stop the service first. An account is
@@ -51,6 +54,42 @@ enum Command {
         #[arg(long)]
         to: String,
     },
+    /// Let an account open the console of a service with several accounts. It
+    /// works beside the running service. The role opens no vault.
+    AddAdministrator {
+        /// The subject at the identity provider.
+        subject: String,
+    },
+    /// Take that role away, from the next request on.
+    RemoveAdministrator {
+        subject: String,
+        /// Also when nobody can open the console then.
+        #[arg(long)]
+        also_the_last: bool,
+    },
+    /// Invite an account with storage of its own. Prints the code once.
+    InviteAccount {
+        /// What it may store, in bytes; without it, the quota of the
+        /// configuration.
+        #[arg(long)]
+        quota_bytes: Option<u64>,
+    },
+    /// List the accounts with their identifiers and states.
+    Accounts,
+    /// Suspend an account: it reads and exports, and stores nothing new.
+    SuspendAccount { account: String },
+    /// Lift a suspension.
+    ResumeAccount { account: String },
+    /// Close an account after the waiting time of the configuration. All its
+    /// vaults are deleted then.
+    CloseAccount {
+        account: String,
+        /// Each vault that is lost, as `accounts` lists them.
+        #[arg(long = "vault")]
+        vaults: Vec<String>,
+    },
+    /// Take a closure back.
+    ReopenAccount { account: String },
     /// Print the schema version of this service and the oldest one whose
     /// service can work with it. Needs no configuration.
     Schema,
@@ -161,8 +200,12 @@ async fn main() -> ExitCode {
                 .await
                 .map(|n| format!("forgot {n} copies at {id}; start the service")),
         ),
-        Some(Command::AdoptVault { vault, account }) => Some(
-            drive_service::adopt_vault(&config, &vault, &account)
+        Some(Command::AdoptVault {
+            vault,
+            account,
+            shared,
+        }) => Some(
+            drive_service::adopt_vault(&config, &vault, &account, shared)
                 .await
                 .map(|n| {
                     format!("took in the vault {vault} with {n} revisions; start the service")
@@ -172,6 +215,40 @@ async fn main() -> ExitCode {
             drive_service::move_account(&config, &from, &to)
                 .await
                 .map(|v| format!("moved {} to {to}: {}", from, v.join(", "))),
+        ),
+        Some(Command::AddAdministrator { subject }) => Some(
+            drive_service::accounts::command::add_administrator(&config, &subject)
+                .await
+                .map(|()| format!("{subject} can open the console")),
+        ),
+        Some(Command::RemoveAdministrator {
+            subject,
+            also_the_last,
+        }) => Some(
+            drive_service::accounts::command::remove_administrator(
+                &config,
+                &subject,
+                also_the_last,
+            )
+            .await
+            .map(|()| format!("{subject} cannot open the console any more")),
+        ),
+        Some(Command::InviteAccount { quota_bytes }) => {
+            Some(drive_service::accounts::command::invite(&config, quota_bytes).await)
+        }
+        Some(Command::Accounts) => Some(drive_service::accounts::command::list(&config).await),
+        Some(Command::SuspendAccount { account }) => Some(
+            drive_service::accounts::command::change(&config, &account, "suspend", Vec::new())
+                .await,
+        ),
+        Some(Command::ResumeAccount { account }) => Some(
+            drive_service::accounts::command::change(&config, &account, "resume", Vec::new()).await,
+        ),
+        Some(Command::CloseAccount { account, vaults }) => {
+            Some(drive_service::accounts::command::change(&config, &account, "close", vaults).await)
+        }
+        Some(Command::ReopenAccount { account }) => Some(
+            drive_service::accounts::command::change(&config, &account, "reopen", Vec::new()).await,
         ),
         _ => None,
     };

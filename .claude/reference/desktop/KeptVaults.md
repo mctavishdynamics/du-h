@@ -13,7 +13,7 @@ How a computer moves to another server or vault and back. The vault that was ope
 
 ## Rules
 
-- A computer has one vault open at a time.
+- A computer has one main vault open at a time. In the team-sharing phase, the shared vaults that joined it are open beside it, and are set aside and brought back with it.
 - The move is recorded before the first file moves, so that a crash in the middle continues it at the next start and never mixes two vaults.
 - A vault set aside is listed by its server, the start of its identifier and the time. Its name is encrypted and needs the unlock.
 - A device set aside keeps its grant. An owner removes it on another device if it should lose access.

@@ -20,6 +20,7 @@ base64.workspace = true
 axum = "0.8"
 blake3.workspace = true
 bytes = "1"
+chacha20poly1305.workspace = true
 clap.workspace = true
 ed25519-dalek.workspace = true
 getrandom.workspace = true
@@ -27,6 +28,8 @@ hex.workspace = true
 jsonwebtoken = "9"
 object_store = { version = "0.14", features = ["aws"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
+# The client of `object_store`, made here for addresses that a customer names.
+reqwest-s3 = { package = "reqwest", version = "0.13", default-features = false, features = ["rustls", "stream"] }
 rustix = { version = "1", features = ["fs"] }
 serde.workspace = true
 sha2 = "0.10"

@@ -5,8 +5,8 @@ from ../transfer/DownloadContract import DownloadContract
 from ../transfer/TransferJournal import TransferJournal
 from ../transfer/TransferScheduling import TransferScheduling
 from ../transfer/UploadContract import UploadContract
-from ./KeptVaults import KeptVaults
 from ./FolderSync import FolderSync
+from ./KeptVaults import KeptVaults
 from ./VaultMount import VaultMount
 
 export anchor TransferDaemon:

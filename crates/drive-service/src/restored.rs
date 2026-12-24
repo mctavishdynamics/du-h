@@ -61,6 +61,13 @@ pub async fn reconcile(state: &AppState) -> Res<()> {
         }
         adopted += n;
     }
+    // What a closed account left goes with the next cleanup.
+    let closed: Vec<String> = sqlx::query_scalar("SELECT key FROM closure_keys WHERE key LIKE $1")
+        .bind(format!("{}%", layout::BOOTSTRAP_PREFIX))
+        .fetch_all(&state.db)
+        .await
+        .map_err(e)?;
+    known.extend(closed);
     // The account of a vault is not in storage, so an operator decides.
     for key in list(state.primary().as_ref(), layout::BOOTSTRAP_PREFIX).await? {
         if !known.contains(&key) {
@@ -635,7 +642,7 @@ pub(crate) async fn again_forked(
 
 /// Takes in a vault that only storage knows, for an account that the operator
 /// names. The service must be stopped.
-pub async fn adopt_vault(state: &AppState, vault: Id, account: &str) -> Res<u64> {
+pub async fn adopt_vault(state: &AppState, vault: Id, account: &str, shared: bool) -> Res<u64> {
     let known: bool =
         sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM vaults WHERE vault_id = $1)")
             .bind(vault.0.as_slice())
@@ -690,14 +697,15 @@ pub async fn adopt_vault(state: &AppState, vault: Id, account: &str) -> Res<u64>
         }
     }
     sqlx::query(
-        "INSERT INTO vaults (vault_id, account, create_operation, bootstrap, bootstrap_digest) \
-         VALUES ($1, $2, $3, $4, $5)",
+        "INSERT INTO vaults (vault_id, account, create_operation, bootstrap, bootstrap_digest, shared) \
+         VALUES ($1, $2, $3, $4, $5, $6)",
     )
     .bind(vault.0.as_slice())
     .bind(account)
     .bind(Id::random().0.as_slice())
     .bind(&bytes[..])
     .bind(digest.0.as_slice())
+    .bind(shared)
     .execute(&state.db)
     .await
     .map_err(e)?;
@@ -1149,6 +1157,9 @@ async fn fence(state: &AppState) -> Res<()> {
         "UPDATE export_jobs SET lease_epoch = lease_epoch + $1, lease_until = NULL",
         "UPDATE replica_progress SET lease_epoch = lease_epoch + $1, lease_until = NULL",
         "UPDATE deletion_plans SET lease_epoch = lease_epoch + $1, lease_until = NULL",
+        // Somebody may have taken the closure back after the backup.
+        "UPDATE accounts SET close_after = greatest(close_after, now() + (close_after - closing_since) \
+           + make_interval(secs => 0 * $1)), closing_since = now() WHERE closing_since IS NOT NULL",
     ] {
         sqlx::query(sql)
             .bind(FENCE)

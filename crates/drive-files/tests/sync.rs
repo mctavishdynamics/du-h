@@ -2,7 +2,7 @@
 //! rule of `FolderSync` has a test that fails without it, and at the end
 //! several devices work at random, go offline and crash at any step.
 
-#![cfg(any(target_os = "linux", windows))]
+#![cfg(any(target_os = "linux", target_os = "macos", windows))]
 
 mod memory;
 
@@ -22,6 +22,9 @@ use drive_files::sync::{self, Conf, Engine, Halt};
 use drive_files::Vault;
 use memory::{devices, Memory};
 
+/// Where deleted files go to a folder of the synchronization alone.
+const OWN_TRASH: bool = cfg!(any(windows, target_os = "macos", drive_sync_walk));
+
 /// A link to a file or a folder, whatever the system calls it.
 fn link(to: &Path, at: PathBuf) {
     #[cfg(unix)]
@@ -31,6 +34,65 @@ fn link(to: &Path, at: PathBuf) {
         true => std::os::windows::fs::symlink_dir(to, at).unwrap(),
         false => std::os::windows::fs::symlink_file(to, at).unwrap(),
     }
+}
+
+/// A program that has a file open for writing at its end.
+#[cfg(unix)]
+struct Writer(std::process::Child);
+#[cfg(windows)]
+struct Writer(fs::File);
+
+impl Writer {
+    #[cfg(unix)]
+    fn open(path: &Path) -> Self {
+        let work =
+            r#"exec 3>>"$1"; echo open; while read -r l; do printf %s "$l" >&3; echo ok; done"#;
+        let mut c = std::process::Command::new("/bin/sh");
+        c.args(["-c", work, "sh"]).arg(path);
+        c.stdin(std::process::Stdio::piped());
+        c.stdout(std::process::Stdio::piped());
+        let mut w = Self(c.spawn().unwrap());
+        w.answer();
+        w
+    }
+
+    #[cfg(unix)]
+    fn answer(&mut self) {
+        use std::io::Read;
+        let mut byte = [0];
+        while byte != *b"\n" {
+            let out = self.0.stdout.as_mut().unwrap();
+            out.read_exact(&mut byte).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    fn write(&mut self, text: &str) {
+        use std::io::Write;
+        writeln!(self.0.stdin.as_mut().unwrap(), "{text}").unwrap();
+        self.answer();
+    }
+
+    #[cfg(unix)]
+    fn close(mut self) {
+        drop(self.0.stdin.take());
+        assert!(self.0.wait().unwrap().success());
+    }
+
+    #[cfg(windows)]
+    fn open(path: &Path) -> Self {
+        let how = fs::OpenOptions::new().append(true).create(true).open(path);
+        Self(how.unwrap())
+    }
+
+    #[cfg(windows)]
+    fn write(&mut self, text: &str) {
+        use std::io::Write;
+        self.0.write_all(text.as_bytes()).unwrap();
+    }
+
+    #[cfg(windows)]
+    fn close(self) {}
 }
 
 /// Removes a link to a folder.
@@ -320,7 +382,7 @@ fn deletions_go_to_the_trash_of_the_other_side() {
     assert_eq!(b.tree().len(), 1);
     // The folder went as one, and the trash of the desktop can put it back.
     assert_eq!(b.trashed(), ["deleted here"]);
-    if cfg!(target_os = "linux") {
+    if !OWN_TRASH {
         let info = fs::read_to_string(b.trash.join("info/d.trashinfo")).unwrap();
         assert!(
             info.starts_with("[Trash Info]\nPath=/") && info.contains("/root/d\nDeletionDate="),
@@ -338,7 +400,7 @@ fn deletions_go_to_the_trash_of_the_other_side() {
     assert_eq!(trashed[0].name_text(), "d");
     drop(s);
 
-    if cfg!(windows) {
+    if OWN_TRASH {
         return; // There the folder is the only trash.
     }
     // Without a trash on this file system there is a folder for it.
@@ -527,23 +589,22 @@ fn an_approval_ends_with_the_deletion() {
 
 #[test]
 fn a_file_that_is_still_written_is_not_sent() {
-    use std::io::Write;
     let (_, mut a) = one();
-    let mut f = fs::File::create(a.at("large.bin")).unwrap();
-    f.write_all(b"half").unwrap();
+    let mut f = Writer::open(&a.at("large.bin"));
+    f.write("half");
     // It is old enough, but a program has it open for writing.
     a.see();
     assert_eq!(a.engine().run(), Ok(true));
     assert!(a.vault.files().is_empty());
-    f.write_all(b" and whole").unwrap();
-    drop(f);
+    f.write("+whole");
+    f.close();
     // Now nobody has it, but it did not rest yet.
     a.engine().set_rest(Duration::from_millis(400));
     assert_eq!(a.engine().run(), Ok(true));
     assert!(a.vault.files().is_empty());
     std::thread::sleep(Duration::from_millis(450));
     a.run();
-    assert_eq!(a.vault.read("/large.bin").unwrap(), b"half and whole");
+    assert_eq!(a.vault.read("/large.bin").unwrap(), b"half+whole");
     a.engine().set_rest(Duration::ZERO);
 
     // One that changes while its upload is on its way is sent as it is then.
@@ -578,28 +639,21 @@ fn an_upload_that_the_person_cancels_is_not_tried_again() {
 
 #[test]
 fn a_program_that_writes_during_a_download_loses_nothing() {
-    use std::io::Write;
     let (mut a, mut b) = two();
     a.write("f.txt", "old");
     both(&mut a, &mut b);
     a.write("f.txt", "new from a");
     a.synced();
     // The file is open for writing here, so it is not replaced now.
-    let mut open = fs::OpenOptions::new()
-        .append(true)
-        .open(b.at("f.txt"))
-        .unwrap();
+    let mut open = Writer::open(&b.at("f.txt"));
     b.see();
     b.engine().run().unwrap();
     assert_eq!(b.read("f.txt"), "old");
-    open.write_all(b" and more").unwrap();
-    drop(open);
+    open.write("+more");
+    open.close();
     both(&mut a, &mut b);
     let texts: BTreeSet<_> = b.tree().into_values().flatten().collect();
-    assert_eq!(
-        texts,
-        ["new from a", "old and more"].map(String::from).into()
-    );
+    assert_eq!(texts, ["new from a", "old+more"].map(String::from).into());
 }
 
 #[test]

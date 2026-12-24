@@ -24,5 +24,13 @@ fuser = { version = "0.23", default-features = false }
 libc = "0.2"
 rustix = { version = "1", features = ["fs", "net", "process"] }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2"
+rustix = { version = "1", features = ["fs"] }
+
+[lints.rust]
+# The tests of the synchronization on Linux with the code of macOS.
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(drive_sync_walk)"] }
+
 [dev-dependencies]
 tempfile = "3"

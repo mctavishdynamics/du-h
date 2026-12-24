@@ -11,15 +11,17 @@ import { Dialog, evidence, FileButton, FilesButton, Icon, IconButton, Loaded, pu
 import {
   active, attempt, cachedPreviews, change, clearFinished, clearPreviews, close, decide, prepareKeys, resolve, serviceBuild, temporary, core, coverage, asks, coverageError, dismiss, epoch, forget, forgetDevice, forgotten, interrupted, jobs,
   keepDevice, kitKept, limit, limitUploads, loadAsks, loadCoverage, lockAfter, lockAfterMinutes, go, indexing, offline, openFolder, persistent, rebuildIndex, resumeSaved, say, setEpoch, setPhase, signOut, vault, verifiedAt,
-  type Ask, type Head, type Interrupted, type DatabaseBackup, type Target,
+  type Ask, type Head, type Interrupted, type DatabaseBackup, type Placement, type Target,
 } from "./store";
 import { DeploymentSetting } from "./Deployment";
 import { LimitSetting, LimitWaits, type Limit } from "./Limit";
 import { isWorker, Worker, WorkerLimits, type WorkerState } from "./Worker";
 import { left, plain, plural, size, when } from "./format";
-import { flags, holding, provider, rooms, standing } from "./copies";
+import { AccountSetting, readAccount } from "./Account";
+import { called, flags, holding, provider, rooms, standing } from "./copies";
+import { SHARED } from "../core/place";
 
-function Page(p: ParentProps<{ title: string; onMenu: () => void; actions?: any }>) {
+export function Page(p: ParentProps<{ title: string; onMenu: () => void; actions?: any }>) {
   return (
     <>
       <div class="bar">
@@ -431,7 +433,7 @@ export function Devices(p: { onMenu: () => void }) {
   const gone = () => (vault()?.owner && !rows.error ? (rows.latest?.filter((d) => d.state !== "current") ?? []) : []);
   return (
     <Page title="Devices" onMenu={p.onMenu}>
-      <OnlyOwner asks={asks().some((a) => !a.outdated)} />
+      <Show when={!SHARED}><OnlyOwner asks={asks().some((a) => !a.outdated)} /></Show>
       <Show when={asks().length}>
         <section class="section">
           <h2>Waiting for your approval</h2>
@@ -467,7 +469,7 @@ export function Devices(p: { onMenu: () => void }) {
                 <li class="line">
                   <span class="grow"><span class="lead">{d.label ?? d.device.slice(0, 8)}</span>{d.thisDevice ? <span class="dim"> (this browser)</span> : ""}<br /><span class="small dim">{can(d.capabilities)}. Last seen {d.lastSeen ? when(d.lastSeen * 1000) : "never"}</span><Show when={d.lacksKeys}><br /><span class="small stalled">Lacks the newest keys. Send them again below.</span></Show></span>
                   <Show when={vault()?.owner && !d.thisDevice}><button class="btn danger" disabled={offline()} onClick={() => setRevoke(d)}>Remove</button></Show>
-                  <Show when={!vault()?.owner && d.thisDevice && vault()!.ownerDevices > 1 && !temporary()}><button class="btn" disabled={offline()} onClick={() => setOwning(true)}>Make this one an owner</button></Show>
+                  <Show when={!SHARED && !vault()?.owner && d.thisDevice && vault()!.ownerDevices > 1 && !temporary()}><button class="btn" disabled={offline()} onClick={() => setOwning(true)}>Make this one an owner</button></Show>
                 </li>
                 <Show when={vault()?.owner && isWorker(d.capabilities)}>
                   <li class="line"><Worker device={d.device} label={d.label ?? d.device.slice(0, 8)} state={d.worker} changed={() => void refetch()} onLimits={() => setLimited(d)} /></li>
@@ -487,7 +489,9 @@ export function Devices(p: { onMenu: () => void }) {
             </Setting>
           </ul>
         </Show>
-        <p class="dim">{vault()?.owner ? "To add a device, open the drive on it and choose to join an existing vault. Its request then appears here." : "An owner device adds and removes devices."}</p>
+        <p class="dim">{SHARED
+          ? vault()?.owner ? "Each device joins this folder by itself, also your own ones: choose Join a shared folder on it. Its request then appears here." : "The owner of the folder adds and removes devices. To use it on another device of yours, choose Join a shared folder there."
+          : vault()?.owner ? "To add a device, open the drive on it and choose to join an existing vault. Its request then appears here." : "An owner device adds and removes devices."}</p>
       </section>
       <Show when={gone().length}>
         <section class="section">
@@ -525,6 +529,8 @@ export function Devices(p: { onMenu: () => void }) {
 
 /** What the last complete comparison of a target found. */
 function checkNote(t: Target): string {
+  // The service reads each copy there back once, when it writes it.
+  if (t.role === "customer") return "The service read back what it wrote there. The desktop app checks it again through your own access";
   const c = t.check;
   if (!c?.checked) return "Not checked as a whole yet";
   const found = [
@@ -536,7 +542,7 @@ function checkNote(t: Target): string {
   return `Checked ${when(c.at * 1000)}: ${plural(c.checked, "object")}, ${found.join("; ") || "all intact"}`;
 }
 
-const ROLE: Record<string, string> = { primary: "main copy", root: "recovery root", replica: "second copy" };
+const ROLE: Record<string, string> = { primary: "main copy", root: "recovery root", replica: "second copy", customer: "a copy of yours" };
 const KIND: Record<string, string> = { "server-local": "on the server", s3: "S3 storage" };
 
 /** The backup of the database of the service, in one line. */
@@ -590,6 +596,8 @@ export function Storage(p: { onMenu: () => void }) {
     () => core.call<Limit>("versionLimit").catch(() => null),
   );
   void loadCoverage();
+  const [account] = createResource(epoch, () => readAccount().catch(() => null));
+  const now = (c: { targets: Target[]; placement?: Placement }) => standing(c.targets, c.placement, !!account.latest?.hosted && !SHARED);
   return (
     <Page title="Storage and copies" onMenu={p.onMenu}>
       <DeploymentSetting waiting />
@@ -601,7 +609,7 @@ export function Storage(p: { onMenu: () => void }) {
       }>
         {(c) => (
           <>
-            <Standing flag="backedUp" mark={standing(c().targets, c().placement).mark} title={standing(c().targets, c().placement).title}>{standing(c().targets, c().placement).text}</Standing>
+            <Standing flag="backedUp" mark={now(c()).mark} title={now(c()).title}>{now(c()).text}</Standing>
             <Show when={c().usage}>{(u) => <Space usage={u()} />}</Show>
             <section class="section">
               <h2>Where the vault is stored</h2>
@@ -610,7 +618,7 @@ export function Storage(p: { onMenu: () => void }) {
                   {(t) => (
                     <li class="line">
                       <span class="grow">
-                        <span class="lead">{t.targetId}</span> <span class="dim">({ROLE[t.role] ?? t.role}, {KIND[t.kind] ?? t.kind})</span><br />
+                        <span class="lead">{called(t)}</span> <span class="dim">({ROLE[t.role] ?? t.role}, {KIND[t.kind] ?? t.kind})</span><br />
                         <Show when={t.failingSince}>{(since) => <><span class="small failedText">The service cannot reach it since {when(since() * 1000)}</span><br /></>}</Show>
                         <span class="small" classList={{ dim: !t.lastError, failedText: !!t.lastError }}>
                           {holding(t)}
@@ -620,7 +628,7 @@ export function Storage(p: { onMenu: () => void }) {
                         <Show when={t.missing}>{(n) => <><span class="small failedText">Lacks {plural(n(), "object")} that no other place can give</span><br /></>}</Show>
                         <Show when={t.extraError}>{(why) => <><span class="small stalled">Previews were not copied here: {why()}</span><br /></>}</Show>
                         <Show when={t.stored}>{(s) => <><span class="small dim">{size(s().bytes)} in {plural(s().objects, "object")}</span><br /></>}</Show>
-                        <Show when={t.report} fallback={<><span class="small dim">{provider(t, when)}</span><br /></>}>
+                        <Show when={t.report} fallback={<Show when={t.role !== "customer"}><span class="small dim">{provider(t, when)}</span><br /></Show>}>
                           {(r) => (
                             <details class="small" classList={{ dim: r().fit, failedText: !r().fit }}>
                               <summary>{provider(t, when)}</summary>
@@ -876,10 +884,10 @@ export function Settings(p: { onMenu: () => void }) {
   };
   return (
     <Page title="Settings" onMenu={p.onMenu}>
-      <Show when={vault()?.owner} fallback={<p class="dim">An owner device keeps the recovery kit and the name of this vault.</p>}>
-        <Recovery />
+      <Show when={vault()?.owner} fallback={<p class="dim">{SHARED ? "The owner names this folder and keeps its recovery key." : "An owner device keeps the recovery kit and the name of this vault."}</p>}>
+        <Show when={!SHARED}><Recovery /></Show>
         <section class="section">
-          <h2>Vault</h2>
+          <h2>{SHARED ? "Shared folder" : "Vault"}</h2>
           <form class="inline" onSubmit={async (e) => {
             e.preventDefault();
             await attempt(async () => { await change("nameVault", { name: name() }); say("The vault has its new name on every device."); });
@@ -890,7 +898,7 @@ export function Settings(p: { onMenu: () => void }) {
             <button class="btn low" disabled={offline() || !name().trim() || name().trim() === vault()?.name}>Save</button>
           </form>
           <ul class="table">
-            <Show when={vault()?.ownerDevices === 1}>
+            <Show when={!SHARED && vault()?.ownerDevices === 1}>
               <Setting title={<span class="stalled">Only this browser owns the vault</span>}
                 text="A browser loses its keys when its data is cleared. Then nobody can add or remove devices any more. Make a second device of yours an owner.">
                 <button class="btn" onClick={() => go("devices")}>Add an owner device</button>
@@ -918,6 +926,7 @@ export function Settings(p: { onMenu: () => void }) {
               <button class="btn" onClick={() => go("devices")}>Show devices</button>
             </Setting>
           </Show>
+          <Show when={!SHARED}>
           <Setting title="Unlock passphrase" text="It protects the keys in this browser. The vault also locks when you choose Lock or close the tab.">
             <button class="btn" onClick={() => setChanging(true)}>Change the passphrase</button>
           </Setting>
@@ -929,6 +938,7 @@ export function Settings(p: { onMenu: () => void }) {
               <option value="0">Never</option>
             </select>
           </Setting>
+          </Show>
           <Setting title="Account" text="Signing out locks the vault. The keys stay protected in this browser.">
             <button class="btn" onClick={() => void signOut()}>Sign out</button>
           </Setting>
@@ -946,6 +956,7 @@ export function Settings(p: { onMenu: () => void }) {
           </Show>
         </ul>
       </section>
+      <Show when={!SHARED}><AccountSetting /></Show>
       <section class="section">
         <h2>About</h2>
         <dl class="facts">

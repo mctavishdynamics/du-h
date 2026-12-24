@@ -150,6 +150,11 @@ impl Views {
                     "historyWarning": s.warning().or_else(|| s.unchecked()),
                     "root": s.state.root().hex(),
                     "name": vault_name(s).map(|n| n.name_text()),
+                    // In a shared folder, the person of this device; none for
+                    // the owner.
+                    "person": s.own_person().map(|(name, member, role)| json!({
+                        "name": name, "member": member.hex(), "role": role.word(),
+                    })),
                     "witnesses": h.state.witness_keys.len(),
                     // With one owner device, its loss ends the administration
                     // of the vault: the apps say so until there is another.
@@ -989,6 +994,11 @@ pub fn trash_times(s: &Session) -> HashMap<u64, u64> {
         .collect()
 }
 
+/// The name that the owner gave to the vault.
+pub fn name_of_vault(s: &Session) -> Option<String> {
+    vault_name(s).map(Node::name_text)
+}
+
 /// The folder in the hidden system folder whose name is that of the vault.
 fn vault_name(s: &Session) -> Option<&Node> {
     s.catalog
@@ -1206,7 +1216,7 @@ pub fn labels(s: &Session) -> HashMap<Id, String> {
             let label = s.open_with_catalog(&g.grant.label, 4096).ok()?;
             Some((
                 g.grant.device_id,
-                String::from_utf8_lossy(&label).into_owned(),
+                crate::sharing::Label::parse(&String::from_utf8_lossy(&label)).shown(),
             ))
         })
         .collect()

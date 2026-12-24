@@ -203,7 +203,7 @@ impl Daemon {
     /// Locks like the lock command, and remembers that the screen did it. A
     /// lock by hand stays one.
     fn screen_locked(&self, by: &[u8]) {
-        if !self.with_screen() || !self.paths.keystore().exists() {
+        if !self.with_screen() || !(self.paths.keystore().exists() || self.has_ring()) {
             return;
         }
         match fs::read(self.paths.held()) {
@@ -211,7 +211,7 @@ impl Daemon {
             Ok(held) if held == BY_SCREEN && by == ON_REQUEST => return,
             _ => {}
         }
-        if let Err(e) = self.lock_as(by) {
+        if let Err(e) = self.lock_all_as(by) {
             eprintln!("the vault did not lock with the screen: {e}");
         }
     }

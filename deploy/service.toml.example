@@ -50,6 +50,27 @@ root = "/var/lib/drive/objects"
 # How much the bucket may hold, for the alert before it is full.
 # capacity_bytes = 1099511627776
 
+# Accounts of other people with storage of their own at this service. Without
+# this table only the owner of [identity] has storage here, and nobody is an
+# administrator. An administrator opens the console at /console: it shows
+# accounts, storage and jobs, and never a file, a name or a key. The names are
+# subjects at the provider of [identity]; `drive-service add-administrator`
+# does the same without a restart. Read "Accounts of other people" in README.md
+# first.
+# [accounts]
+# administrators = ["your-subject"]
+# quota_bytes = 107374182400
+# invitation_days = 7
+# closure_days = 30
+# With this key an account may name a bucket of its own, for all of its files or
+# for a mirror. The key seals the credentials of those buckets in the database.
+# A secret file with at least 32 random characters; keep a copy of it apart from
+# the backups of the database.
+# storage_key = { file = "/run/secrets/customer-storage-key" }
+# Such a bucket has a public address with https. This also allows addresses
+# inside your own network, for a service whose accounts you all trust.
+# private_storage = false
+
 # Without this table every target holds everything, and any one of them restores
 # the vault with the recovery kit. With `spread` each object is at `copies` of
 # the targets, for storage that is too small to hold everything: a restore then

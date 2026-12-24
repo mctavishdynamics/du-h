@@ -17,6 +17,7 @@ accounts: Account identifier, identity-provider subject and contact address, for
 devices: Device identifier, public keys, platform, the capabilities that a pairing request asks for, last-seen time and network address, for authentication and pairing. The device label is encrypted.
 opaqueIdentifiers: Vault, node, version, scope, object, session, operation and job identifiers, for coordination, receipts and preconditions.
 grantMembership: Which device holds a grant on which opaque scope, its capabilities, its epoch and its expiry, for authorization.
+sharing: Which vaults are shared, which accounts are members with which role, which devices belong to each, the digest and the lifetime of an invitation, and the times of these, for the second line of the access checks. The names of the people are sealed.
 keyEnvelopes: Opaque envelopes with the scope access keys for each grant, with the grant identifier and the access epoch, for delivery to its device. The service cannot open one. Their number shows how often the access epoch rotated.
 bootstrap: The bootstrap record of each vault, with the public trust anchor and the public key of the recovery recipient, for creation, pairing and copies to every root.
 sizesAndCounts: Ciphertext lengths, segment counts, object counts and encrypted page sizes, for quotas, receipts and placement. They reveal approximate file sizes.

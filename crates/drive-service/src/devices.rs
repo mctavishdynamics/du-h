@@ -91,7 +91,7 @@ pub async fn create_pairing(
     let vault = match &req.vault_id {
         Some(v) => parse_id(v)?,
         None => {
-            let rows = sqlx::query("SELECT vault_id FROM vaults WHERE account = $1")
+            let rows = sqlx::query("SELECT vault_id FROM vaults WHERE account = $1 AND NOT shared")
                 .bind(&account.key)
                 .fetch_all(&state.db)
                 .await?;
@@ -115,8 +115,17 @@ pub async fn create_pairing(
     else {
         return Err(Problem::not_found());
     };
-    if row.get::<String, _>(0) != account.key {
-        return Err(Problem::not_found());
+    let owner: String = row.get(0);
+    let member = crate::members::standing(&state, vault, &owner, &account).await?;
+    if member
+        .as_ref()
+        .is_some_and(|m| req.capabilities & !m.caps != 0)
+    {
+        return Err(Problem::new(
+            StatusCode::FORBIDDEN,
+            "grantDenied",
+            "the request asks for more than the role of this person",
+        ));
     }
     let bootstrap: Vec<u8> = row.get(1);
     let pending: i64 = sqlx::query_scalar(
@@ -139,8 +148,8 @@ pub async fn create_pairing(
     let lifetime = state.limits.pairing_seconds;
     sqlx::query(
         "INSERT INTO pairings (request_id, vault_id, device_id, signing_key, unwrap_recipient, \
-         platform, capabilities, state, expires_at, code_version) VALUES ($1, $2, $3, $4, $5, $6, \
-         $7, 'pending', now() + make_interval(secs => $8), $9)",
+         platform, capabilities, state, expires_at, code_version, member_id) VALUES ($1, $2, $3, \
+         $4, $5, $6, $7, 'pending', now() + make_interval(secs => $8), $9, $10)",
     )
     .bind(request.0.as_slice())
     .bind(vault.0.as_slice())
@@ -151,6 +160,7 @@ pub async fn create_pairing(
     .bind(req.capabilities as i64)
     .bind(lifetime as f64)
     .bind(code_version)
+    .bind(member.map(|m| m.id.0.to_vec()))
     .execute(&state.db)
     .await?;
     Ok((
@@ -170,7 +180,7 @@ pub async fn create_pairing(
 const PAIRING_COLUMNS: &str = "request_id, vault_id, device_id, signing_key, unwrap_recipient, \
      platform, capabilities, CASE WHEN state = 'pending' AND expires_at <= now() THEN 'expired' \
      ELSE state END, extract(epoch FROM expires_at)::bigint, grant_id, access_epoch, envelope, \
-     code_version";
+     code_version, member_id";
 
 fn pairing_of(row: &sqlx::postgres::PgRow, with_outcome: bool) -> wire::PairingInfo {
     let grant: Option<Vec<u8>> = row.get(9);
@@ -194,6 +204,7 @@ fn pairing_of(row: &sqlx::postgres::PgRow, with_outcome: bool) -> wire::PairingI
         envelope: envelope
             .filter(|_| with_outcome)
             .map(|e| wire::b64::encode(&e)),
+        member: row.get::<Option<Vec<u8>>, _>(13).map(hex::encode),
     }
 }
 
@@ -216,11 +227,10 @@ pub async fn get_pairing(
     let info = pairing_of(&row, true);
     let vault = parse_id(&info.vault_id)?;
     let index = vault_index(&state, vault).await?;
-    if index.account != account.key {
-        return Err(Problem::not_found());
-    }
+    let member = crate::members::standing(&state, vault, &index.account, &account).await?;
     let claim = DeviceClaim::from_headers(&headers)?;
-    if claim.device.hex() == info.device_id {
+    let of_asker = info.member == member.map(|m| m.id.hex());
+    if claim.device.hex() == info.device_id && of_asker {
         // The new device, with the key of its request, learns the outcome.
         claim
             .verify(
@@ -307,8 +317,9 @@ pub async fn decide_pairing(
     if req.decision == "withdraw" {
         // The device that asked gives up, with the key of its request.
         let account = state.oidc.account(&headers).await?;
+        let member = crate::members::standing(&state, vault, &index.account, &account).await?;
         let claim = DeviceClaim::from_headers(&headers)?;
-        if index.account != account.key || claim.device.hex() != info.device_id {
+        if info.member != member.map(|m| m.id.hex()) || claim.device.hex() != info.device_id {
             return Err(Problem::not_found());
         }
         claim

@@ -245,4 +245,22 @@ await steps("change", { "ui.primaryPointerCapabilities": process.env.TOUCH ? 1 :
   await see(p, "Show 100 more of");
   await shot(p, "79-many-transfers");
   step(`3000 transfers opened in ${Math.round(list.ms)} ms with ${list.elements} elements`);
+
+  // The tree above loses a folder while the pointer is on an entry below it.
+  await home(p);
+  await drop(p, { "Goes/in.txt": `${MARK} in` });
+  await row(p, "Folder Goes");
+  const inTree = () => p.$$eval(".tree button.nav", (l) => l.map((e) => e.title));
+  await until("the folder in the tree", async () => (await inTree()).includes("Goes"));
+  await pick(p, "Folder Goes");
+  const trash = await p.waitForSelector('.sidebar button[aria-label="Trash"]');
+  await trash.hover();
+  const top = () => trash.evaluate((e) => e.getBoundingClientRect().y);
+  const before = await top();
+  await p.keyboard.press("Delete");
+  await until("the tree without it", async () => !(await inTree()).includes("Goes"));
+  if ((await top()) !== before) throw new Error("Trash moved away under the pointer");
+  await p.mouse.move(700, 400);
+  await until("the tree gives its place back", async () => (await top()) < before);
+  step("an entry of the sidebar stays under the pointer");
 });

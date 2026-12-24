@@ -9,8 +9,10 @@ from ../operations/Migration import Migration
 from ../protocol/DaemonIpc import DaemonIpc
 from ../recovery/RecoveredImport import RecoveredImport
 from ../recovery/RecoveredRestore import RecoveredRestore
+from ../storage/CustomerStorage import CustomerStorage
 from ../storage/GarbageCollection import GarbageCollection
 from ../storage/VersionLimit import VersionLimit
+from ../trust/AccountLifecycle import AccountLifecycle
 from ../worker/HeadlessClient import HeadlessClient
 from ./DesktopPlatforms import DesktopPlatforms
 from ./FolderSync import FolderSync
@@ -125,6 +127,12 @@ export anchor DesktopCli:
             @{DeploymentProfiles}. Credentials for a read path are copied from a
             local credential profile into the daemon, never given as
             command-line text.
+        - On a service with several accounts it accepts the invitation of the
+            account, shows the account with its state, sets and removes the
+            @{CustomerStorage} with credentials from a local credential profile,
+            and asks for and takes back a closure, after it named what is lost.
+            On every service it writes the data export of
+            @{AccountLifecycle.dataExport} into a folder.
         - It shows the vault as a folder and ends that, as @{VaultMount}
             describes.
         - It begins, lists, pauses, answers and ends a synchronized folder, as

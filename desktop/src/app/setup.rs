@@ -141,6 +141,7 @@ impl Drive {
         self.setup_error.clear();
         self.service = Value::Null;
         self.service_asked = None;
+        self.account = Default::default();
         match self.setup.clone() {
             // What was begun before the session ended goes on.
             step @ (Setup::Create | Setup::Join) => self.begin(step, window, cx),
@@ -162,11 +163,12 @@ impl Drive {
                 this.service = v;
             }
         });
+        self.load_account(cx);
     }
 
     /// To create while the account has no vault, and to join when it has one.
     pub(super) fn suggested(&self) -> Option<Setup> {
-        if self.phase != Phase::NoVault || self.setup != Setup::Choose || self.signing() || self.dialogs.is_open() {
+        if self.phase != Phase::NoVault || self.setup != Setup::Choose || self.signing() || self.uninvited() || self.dialogs.is_open() {
             return None;
         }
         self.service["vaults"].as_u64().map(|n| if n == 0 { Setup::Create } else { Setup::Join })
@@ -651,13 +653,14 @@ impl Drive {
                         Some(_) => "Your account has a vault already. Join it to see your files here.",
                         None => "Create a vault, or join the one you already have.",
                     };
-                    self.card(t, "Set up this computer", [vec![
-                        self.removed_line(t),
+                    let first = if self.uninvited() { self.invitation(t, cx) } else { vec![
                         map::spot(div().id("advice"), "advice", advice).text_color(t.text_2).child(advice).into_any_element(),
                         row()
                             .child(button(t, "create", "Create a new vault", kind(has == Some(0)), true, cx.listener(|this, _, w, cx| this.begin(Setup::Create, w, cx))))
                             .child(button(t, "join", "Join an existing vault", kind(has.is_some_and(|n| n > 0)), true, cx.listener(|this, _, w, cx| this.begin(Setup::Join, w, cx))))
                             .into_any_element(),
+                    ] };
+                    self.card(t, "Set up this computer", [vec![self.removed_line(t)], first, vec![
                         row().child(button(t, "elsewhere", "Use another service", Kind::Quiet, true, cx.listener(|this, _, w, cx| {
                             this.elsewhere = true;
                             this.setup_error.clear();
@@ -666,7 +669,7 @@ impl Drive {
                             cx.notify();
                         })).px(em(0.))).into_any_element(),
                         self.old_line(t, cx),
-                    ], self.kept(t, cx)].into_iter().flatten().collect())
+                    ], self.shares_line(t, cx), self.kept(t, cx)].into_iter().flatten().collect())
                 }
                 Setup::Waiting { code } => self.card(t, "Join your vault", vec![
                     line("On a device that owns the vault, open Devices and enter this code there."),

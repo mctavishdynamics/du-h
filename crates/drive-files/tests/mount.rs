@@ -47,7 +47,7 @@ impl Mounted {
 
     fn mount(&self) {
         let none = Path::new("/nonexistent");
-        self.desk.mount(&self.dir(), none, none).unwrap();
+        self.desk.mount(&self.dir(), none, none, false).unwrap();
     }
 
     fn dir(&self) -> PathBuf {
@@ -503,7 +503,9 @@ fn names_that_break_a_rule_are_not_shown_and_not_deleted_unseen() {
 #[test]
 fn a_mount_left_by_a_crash_is_cleaned_up() {
     let m = mounted!(Mounted::new());
-    let e = m.desk.mount(&m.dir(), Path::new("/x"), Path::new("/x"));
+    let e = m
+        .desk
+        .mount(&m.dir(), Path::new("/x"), Path::new("/x"), false);
     assert!(e.unwrap_err().contains("is mounted at"));
     helper::clean_dead(&m.dir()).unwrap();
     assert!(helper::is_ours(&m.dir()), "a live mount stays");
@@ -517,6 +519,8 @@ fn a_mount_left_by_a_crash_is_cleaned_up() {
     assert!(fs::read_dir(m.dir()).is_ok());
     // A folder with something in it is never covered.
     fs::write(m.at("own"), "x").unwrap();
-    let e = m.desk.mount(&m.dir(), Path::new("/x"), Path::new("/x"));
+    let e = m
+        .desk
+        .mount(&m.dir(), Path::new("/x"), Path::new("/x"), false);
     assert!(e.unwrap_err().contains("not empty"));
 }

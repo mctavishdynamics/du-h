@@ -68,9 +68,14 @@ export anchor DesktopPlatforms:
             put them, or from beside the program, and never from a search path.
         - An encoder on a graphics chip is used on Linux only.
     synchronizing:
-        - @{FolderSync} works on Linux and Windows. On macOS it is refused,
-            because its rules about replaced folders and files were not yet
-            built for that system.
+        - @{FolderSync} works on Linux and Windows. On macOS it is built and
+            refused until it ran on a real Mac, because it changes the files of
+            a person. Whoever tries it there says so with a setting of the
+            environment.
+        - On macOS only a folder on a disk with APFS is synchronized, because
+            the older file system writes names in another way than it was told.
+            A file that another program of this person has open waits, also when
+            that program only reads.
         - @{VaultMount} exists on Linux only.
     recovery:
         - Both implementations of the @{RecoveryReader} run on all three

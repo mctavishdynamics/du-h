@@ -21,10 +21,15 @@ pub enum Reading {
     Access,
     Trash,
     Devices,
+    /// Who has access to a shared folder.
+    People,
     Pairings,
     Plans,
     Recovery,
     Deployment,
+    Account,
+    /// How far the data export is.
+    Export,
     Held,
     History,
     Refresh,

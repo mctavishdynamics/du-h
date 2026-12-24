@@ -26,11 +26,13 @@ use serde::de::DeserializeOwned;
 use serde::Serialize;
 
 pub mod cleanup;
+pub mod hosting;
 pub mod http;
 pub mod imported;
 pub mod limit;
 pub mod pending;
 pub mod profile;
+pub mod sharing;
 pub mod workers;
 use http::Http;
 
@@ -70,7 +72,7 @@ impl Failure {
                 | "bindingMismatch" | "signatureInvalid" | "reservationExpired"
                 | "missingReceipts" | "vaultExists" | "sessionFenced" | "attemptRetired"
                 | "lengthMismatch" | "digestMismatch" | "notCiphertext" | "quotaExceeded"
-                | "cacheFull" => {
+                | "cacheFull" | "accountSuspended" | "accountClosing" | "ownerStorageClosed" => {
                     ArchiveError::invalid(format!("the service refused: {}: {}", p.code, p.title))
                 }
                 "grantDenied" | "unauthorized" | "accountDenied" => {
@@ -164,6 +166,8 @@ pub struct RemoteStore {
     unsettled: Mutex<Option<(Id, Id)>>,
     /// How long a change waits to become visible.
     pub patience: Duration,
+    /// The vault that this store creates is a shared folder.
+    pub new_shared: bool,
 }
 
 const PATIENCE: Duration = Duration::from_secs(60);
@@ -228,6 +232,7 @@ impl RemoteStore {
             extra: Mutex::new(None),
             unsettled: Mutex::new(None),
             patience: PATIENCE,
+            new_shared: false,
         }
     }
 
@@ -617,6 +622,7 @@ impl RemoteStore {
                 backoff: self.backoff,
                 seen: Mutex::new(None),
                 extra: Mutex::new(None),
+                new_shared: self.new_shared,
                 unsettled: Mutex::new(None),
                 patience: self.patience,
             },
@@ -688,6 +694,7 @@ impl Store for RemoteStore {
             operation_id: operation_id.hex(),
             bootstrap: bootstrap.to_vec(),
             first_revision: first_revision.to_vec(),
+            shared: self.new_shared,
         };
         let created: wire::CreatedVault = self
             .retrying(|| self.json("POST", &Self::path("/vaults"), &req))
@@ -834,6 +841,14 @@ impl Store for RemoteStore {
     }
 
     fn locations(&self) -> Result<Vec<(String, String)>> {
+        let targets = self.storage()?.targets.into_iter();
+        Ok(targets.map(|t| (t.kind, t.location)).collect())
+    }
+}
+
+impl RemoteStore {
+    /// Where the service stores for this account, its own storage first.
+    pub(crate) fn storage(&self) -> Result<wire::Storage> {
         let silent = |e: Failure| {
             e.into_error()
                 .context("the service did not say where its storage is; try again")
@@ -859,10 +874,7 @@ impl Store for RemoteStore {
                 "the service names no storage; try again",
             ));
         }
-        Ok(s.targets
-            .into_iter()
-            .map(|t| (t.kind, t.location))
-            .collect())
+        Ok(s)
     }
 }
 
@@ -1390,7 +1402,7 @@ pub fn send_missing_keys(s: &Session, remote: &RemoteStore) -> Result<bool> {
     Ok(true)
 }
 
-fn closed(state: &str) -> ArchiveError {
+pub(crate) fn closed(state: &str) -> ArchiveError {
     ArchiveError::invalid(match state {
         "expired" => "the request expired; start again on the new device",
         "rejected" => "the request was rejected; start again on the new device",
@@ -1410,7 +1422,7 @@ pub fn pairing_shown(p: &wire::PairingInfo, now: u64) -> serde_json::Value {
     serde_json::json!({
         "request": p.request_id, "device": p.device_id, "platform": p.platform,
         "capabilities": caps::names(p.capabilities), "expiresAt": p.expires_at.min(end),
-        "outdated": p.code_version != CODE_VERSION,
+        "member": p.member, "outdated": p.code_version != CODE_VERSION,
         // Of the two, this app is the one that needs the update.
         "newer": p.code_version > CODE_VERSION,
     })

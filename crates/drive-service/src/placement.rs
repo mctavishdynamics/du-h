@@ -126,6 +126,7 @@ async fn left_behind(state: &AppState) -> Res<()> {
          JOIN upload_sessions s ON s.session_id = c.session_id \
          JOIN replicas r ON r.key = {} \
          WHERE c.deleted_at IS NULL AND s.state = 'committed' AND r.target_id <> ALL($1) \
+           AND r.target_id NOT LIKE 'customer-%' \
            AND NOT EXISTS (SELECT 1 FROM replicas o WHERE o.key = r.key AND o.target_id = ANY($1)) \
          GROUP BY 1 ORDER BY 1",
         key_sql()

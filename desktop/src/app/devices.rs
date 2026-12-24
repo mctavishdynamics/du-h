@@ -6,7 +6,7 @@ impl Drive {
     /// While one device alone owns the vault, its loss ends every
     /// administration of it.
     pub(super) fn one_owner(&self) -> bool {
-        self.vault["ownerDevices"] == 1
+        self.shared.is_none() && self.vault["ownerDevices"] == 1
     }
 
     /// Hands every device the keys that it may have, for one that missed
@@ -100,10 +100,15 @@ impl Drive {
                 let asks: Vec<String> = text(a, "capabilities").split(',').filter(|c| !c.is_empty()).map(str::to_string).collect();
                 // A device that is in the vault already asks to own it.
                 let known = self.devices.iter().find(|d| d["device"] == a["device"] && text(d, "state") == "current").map(name_of);
-                let owns = asks.iter().any(|a| a == "manage");
+                let person = self.person_of(a);
+                let owns = person.is_none() && asks.iter().any(|a| a == "manage");
                 // Its code cannot be checked here, so there is no approval.
                 let outdated = a["outdated"] == true;
                 let (title, wish) = match &known {
+                    _ if person.is_some() => {
+                        let name = person.clone().unwrap_or_default().0;
+                        (format!("{name} asks to join with a device ({})", text(a, "platform")), "You invited this person".to_string())
+                    }
                     Some(label) => (format!("{label} asks to own the vault too"), "It is in this vault already".to_string()),
                     None => (format!("A new device ({})", text(a, "platform")), format!("Asks to {}", can(&asks))),
                 };
@@ -120,7 +125,7 @@ impl Drive {
                         for f in [&this.fields.code, &this.fields.label] {
                             f.update(cx, |f, cx| f.set("", None, cx));
                         }
-                        this.dialogs.show(Modal::Approve { request: request.clone(), asks: asks.clone(), known: known.clone(), owner: owns.then_some(false) });
+                        this.dialogs.show(Modal::Approve { request: request.clone(), asks: asks.clone(), known: known.clone(), owner: owns.then_some(false), person: person.clone() });
                         cx.notify();
                     }))))
                     .child(button(t, ("reject", i), "Reject", Kind::Plain, waits, cx.listener(move |this, _, _, cx| {

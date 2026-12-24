@@ -1221,3 +1221,91 @@ fn what_a_browser_keeps_is_for_itself_alone() {
         assert_eq!(r["confirmed"], json!([true]));
     }
 }
+
+/// A shared folder over the page's interface: two accounts, a role that the
+/// signed invitation gives, a removal, and the secret of the other keys.
+#[test]
+fn a_person_joins_a_shared_folder_in_a_browser() {
+    let Some(w) = World::new() else {
+        skip("DRIVE_TEST_DATABASE_URL is not set");
+        return;
+    };
+    let connect =
+        |who: &str| json!({"op": "connect", "base": w.service.url, "token": w.idp.token(who)});
+    let own = Page::new();
+    own.call(connect("owner"));
+    own.call(json!({"op": "createVault", "label": "desk"}));
+
+    call(connect("owner"));
+    let made = call(json!({"op": "createVault", "label": "desk", "shared": true}));
+    let vault = made["vaultId"].clone();
+    let root = call(json!({"op": "vault"}))["root"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(call(json!({"op": "vault"}))["person"], Value::Null);
+    let theirs = upload(&root, "plan.txt", b"the plan", "ask").unwrap()["id"].clone();
+    // Only the shared one is listed as shared, and the page of the own files
+    // sees the same list.
+    let list = own.call(json!({"op": "memberships"}));
+    assert_eq!(list["shared"], json!([{"vaultId": vault, "role": "owner"}]));
+
+    let i = call(json!({"op": "invite", "name": "Robin", "role": "contribute"}));
+    let guest = Page::new();
+    guest.call(connect("guest"));
+    let ask = json!({"op": "pair", "label": "laptop", "vaultId": vault, "role": "contribute"});
+    assert!(guest.ask(ask.clone(), &[]).is_err(), "no member yet");
+    let joined = guest.call(json!({"op": "acceptInvitation", "code": i["code"]}));
+    assert_eq!(joined, json!({"vaultId": vault, "role": "contribute"}));
+    let asked = guest.call(ask);
+    let approve = |code: &Value| {
+        json!({"op": "approvePairing", "request": asked["request"], "label": "laptop",
+               "code": code, "owner": true})
+    };
+    // Another code than the one the device shows approves nothing.
+    assert!(try_call(approve(&json!("AAAAA AAAAA AAAAA AAAAA")), &[]).is_err());
+    assert_eq!(guest.call(json!({"op": "pairStatus"}))["state"], "pending");
+    // The page asked for an owner device: the role of the invitation counts.
+    call(approve(&asked["fingerprint"]));
+    assert_eq!(guest.call(json!({"op": "pairStatus"}))["state"], "paired");
+    let v = guest.call(json!({"op": "vault"}));
+    assert_eq!(
+        (&v["owner"], &v["person"]["role"]),
+        (&json!(false), &json!("contribute"))
+    );
+    assert_eq!(
+        names(&guest.call(json!({"op": "folder", "id": root}))),
+        ["plan.txt"]
+    );
+    guest.call(json!({"op": "newFolder", "name": "From Robin"}));
+    let purge = json!({"op": "purgeItem", "id": theirs, "name": "plan.txt"});
+    assert!(guest.ask(purge, &[]).is_err());
+    let invite = json!({"op": "invite", "name": "Kim", "role": "read"});
+    assert!(guest.ask(invite, &[]).is_err());
+
+    call(json!({"op": "refresh"}));
+    let p = call(json!({"op": "people"}));
+    assert_eq!(p["people"][0]["name"], "Robin");
+    assert_eq!(p["people"][0]["devices"][0]["label"], "laptop");
+
+    // The removal ends every device in one step; the own vault is as before.
+    let gone = call(json!({"op": "removePerson", "member": i["member"]}));
+    assert_eq!(gone["devices"], 1);
+    assert!(guest.ask(json!({"op": "refresh"}), &[]).is_err());
+    assert_eq!(
+        guest.call(json!({"op": "memberships"}))["shared"],
+        json!([])
+    );
+    own.call(json!({"op": "refresh"}));
+
+    let sealed =
+        call(json!({"op": "sealRing", "secret": "s1", "passphrase": "unlock", "workFactor": 10}));
+    let open = |p: &str| {
+        try_call(
+            json!({"op": "openRing", "sealed": sealed["sealed"], "passphrase": p}),
+            &[],
+        )
+    };
+    assert_eq!(open("unlock").unwrap().0["secret"], "s1");
+    assert!(open("other").is_err());
+}

@@ -32,6 +32,7 @@ pub async fn put(
     body: Bytes,
 ) -> Result<StatusCode> {
     let s = session_request(&state, parse_id(&session)?, &method, &uri, &headers, &body).await?;
+    crate::accounts::may_store(&state, s.vault, &headers).await?;
     fenced(&s)?;
     let req: wire::SidecarBytes = serde_json::from_slice(&body)
         .map_err(|e| Problem::bad_request(format!("the body: {e}")))?;

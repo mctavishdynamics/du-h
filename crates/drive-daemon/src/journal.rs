@@ -535,6 +535,12 @@ impl Journal {
         crypto::seal(&json, &[&key.recipient()])
     }
 
+    /// As [`Self::unseal`], for a record that lists many files.
+    pub(crate) fn unseal_large<T: DeserializeOwned>(key: &Identity, sealed: &[u8]) -> Sql<T> {
+        let json = crypto::open(sealed, &[key], 1 << 30).map_err(|e| e.message)?;
+        serde_json::from_slice(&json).map_err(|e| format!("the record: {e}"))
+    }
+
     pub fn unseal<T: DeserializeOwned>(key: &Identity, sealed: &[u8]) -> Sql<T> {
         let json = crypto::open(sealed, &[key], 1 << 20).map_err(|e| e.message)?;
         serde_json::from_slice(&json).map_err(|e| format!("job metadata: {e}"))

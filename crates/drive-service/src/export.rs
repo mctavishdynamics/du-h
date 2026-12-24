@@ -27,14 +27,17 @@ pub async fn run_once(state: &AppState) -> Result<usize, String> {
     let mut exported = 0;
     loop {
         // Take the oldest job whose lease is free, with a new lease epoch.
-        let job = sqlx::query(
+        // A revision that waits for the storage of its customer keeps nobody
+        // else waiting.
+        let job = sqlx::query(sqlx::AssertSqlSafe(format!(
             "UPDATE export_jobs SET lease_epoch = lease_epoch + 1, \
              lease_until = now() + make_interval(secs => $1), attempts = attempts + 1 \
              WHERE (vault_id, number) = (SELECT vault_id, number FROM export_jobs \
-               WHERE lease_until IS NULL OR lease_until < now() \
+               WHERE (lease_until IS NULL OR lease_until < now()) AND NOT {} \
                ORDER BY vault_id, number LIMIT 1 FOR UPDATE SKIP LOCKED) \
              RETURNING vault_id, number, lease_epoch",
-        )
+            crate::customer::WAITS
+        )))
         .bind(LEASE_SECONDS)
         .fetch_optional(&state.db)
         .await

@@ -116,6 +116,7 @@ impl Drive {
             Some(Modal::Move { .. }) => vec![(&f.filter, false)],
             Some(Modal::Approve { known: Some(_), .. }) => vec![(&f.code, true)],
             Some(Modal::Approve { .. }) => vec![(&f.code, true), (&f.label, true)],
+            Some(Modal::Own(super::account::Own::Storage { .. })) => self.own_fields(cx),
             Some(Modal::AddAccess) if self.is_bucket(cx) => {
                 vec![(&f.source, true), (&f.endpoint, true), (&f.region, false), (&f.access, true), (&f.secret, true)]
             }
@@ -130,6 +131,9 @@ impl Drive {
             Some(Modal::KitPass { .. }) => vec![(&f.kit, true)],
             Some(Modal::Decide { .. }) => vec![(&f.confirm, true)],
             Some(Modal::LostEnd) => vec![(&f.end, true)],
+            Some(Modal::NewShare { pass, .. }) => [Some((&f.name, true)), pass.then_some((&f.present, true))].into_iter().flatten().collect(),
+            Some(Modal::JoinShare { pass, .. }) => [Some((&f.invite, true)), Some((&f.device, true)), pass.then_some((&f.present, true))].into_iter().flatten().collect(),
+            Some(Modal::Invite { .. }) => vec![(&f.name, true)],
             _ => Vec::new(),
         };
         list.into_iter().map(|(f, needed)| (f.clone(), needed)).collect()
@@ -169,6 +173,7 @@ impl Drive {
             Modal::NewFolder | Modal::Rename { .. } => self.confirm_name(window, cx),
             Modal::Move { .. } => self.move_chosen(cx),
             Modal::Approve { .. } => self.approve(cx),
+            Modal::Own(_) => self.finish_own(cx),
             Modal::AddAccess => self.add_source(cx),
             Modal::AddSync => self.add_sync(cx),
             Modal::Passphrase => self.change_passphrase(window, cx),
@@ -178,6 +183,9 @@ impl Drive {
             Modal::Place { .. } => self.set_routing(cx),
             Modal::NewKit => self.make_kit(window, cx),
             Modal::KitPass { .. } => self.kit_with_passphrase(cx),
+            Modal::NewShare { .. } => self.make_share(cx),
+            Modal::JoinShare { .. } => self.join_share(None, cx),
+            Modal::Invite { .. } => self.invite(cx),
             _ => {}
         }
     }
@@ -222,7 +230,7 @@ impl Drive {
     }
 
     fn approve(&mut self, cx: &mut Context<Self>) {
-        let Some(Modal::Approve { request, asks, known, owner }) = self.dialogs.open().map(|o| &o.modal) else { return };
+        let Some(Modal::Approve { request, asks, known, owner, person }) = self.dialogs.open().map(|o| &o.modal) else { return };
         let owns = *owner == Some(true);
         if known.is_some() && !owns {
             return self.dialog_error("Confirm that it becomes an owner, or reject the request.", cx);
@@ -236,9 +244,10 @@ impl Drive {
             return self.dialog_error("Give the device a name.", cx);
         }
         // An owner device can do everything; another one what it asked for.
-        let bits: u64 = asks.iter().map(|a| match a.as_str() { "read" => 1, "contribute" => 2, "manage" if owns => 4, "derive" => 8, "verify" => 16, _ => 0 }).sum();
+        // The role of a person comes from the signed invitation.
+        let bits: u64 = if person.is_some() { 0 } else { asks.iter().map(|a| match a.as_str() { "read" => 1, "contribute" => 2, "manage" if owns => 4, "derive" => 8, "verify" => 16, _ => 0 }).sum() };
         let request = json!({"op": "approve", "request": request, "code": code, "label": label, "capabilities": bits});
-        let done = if owns { format!("{label} is an owner device now.") } else { format!("{label} may now open this vault.") };
+        let done = if let Some((name, _)) = person { format!("{name} may now open this folder with {label}.") } else if owns { format!("{label} is an owner device now.") } else { format!("{label} may now open this vault.") };
         self.change_in(request, done, cx)
     }
 
@@ -536,7 +545,7 @@ impl Drive {
                     this.change_in(Self::view_change("untrashItem", with.clone()), "It is back, with a number behind its name.", cx)
                 })).into_any_element()])
             }
-            Modal::Approve { asks, known, owner, .. } => {
+            Modal::Approve { asks, known, owner, person, .. } => {
                 let warning = p("Look at that device and type or paste the code that it shows. Never use a code that someone sent you. If you did not start this yourself, reject the request.".into());
                 let mut body = match known {
                     Some(label) => vec![
@@ -557,7 +566,12 @@ impl Drive {
                         cx.notify();
                     })).into_any_element());
                 }
-                body.push(if *owner == Some(true) {
+                if let Some((name, _)) = person {
+                    body[0] = p(format!("Ask {name}, on the phone or face to face, for the code that their device shows, and type it. Never take the code from a message: somebody else could have sent it. If you did not invite {name}, reject the request."));
+                }
+                body.push(if let Some((name, role)) = person {
+                    dim(&format!("{name}: {}. The invitation fixed this.", shares::role_of(role)))
+                } else if *owner == Some(true) {
                     div().text_color(t.pending).child("An owner device can add and remove every device, this one too, and delete files for good. Do this only for a device of your own.").into_any_element()
                 } else if known.is_some() {
                     dim("Without this choice nothing changes for it.")
@@ -717,6 +731,14 @@ impl Drive {
             }
             Modal::Note { title, lines } => (title.clone(), lines.iter().enumerate().map(|(i, l)| map::spot(div().id(("said", i)), ("said", i), l.clone()).role(Role::Label).aria_label(l.clone()).child(l.clone()).into_any_element()).collect(), vec![
                 copies("copy-note", "Copy", lines.join("\n"), "The text is copied.", cx), cancel("Close", cx)]),
+            Modal::Own(own) => {
+                let (title, body, buttons, no) = self.own_dialog(t, own, busy, cx);
+                (title, body, std::iter::once(cancel(no, cx)).chain(buttons).collect())
+            }
+            other => {
+                let (title, body, buttons, no) = self.share_dialog(t, other, busy, cx)?;
+                (title, body, std::iter::once(cancel(no, cx)).chain(buttons).collect())
+            }
         };
         let error = open.error.clone();
         // The title and the buttons stay; what is between them scrolls.

@@ -80,7 +80,10 @@ export anchor RecoveryKit:
     rules:
         - The kit is generated on the client, exported by a deliberate action of
             the owner and never sent to the service, synchronised, logged or
-            placed in a transfer journal.
+            placed in a transfer journal. In the team-sharing phase, the kit of
+            a shared vault is the one exception: the main vault of the owner
+            holds it as an encrypted file, and the offline kit is the one of the
+            main vault.
         - The device that created the vault keeps the kit only until it is
             tested, sealed with the keys of the device. The successful test
             deletes it.

@@ -101,6 +101,7 @@ pub async fn start_upload(
     if req.targets.len() > 16 || req.targets.iter().any(|t| t.len() > 64) {
         return Err(Problem::bad_request("too many or too long targets"));
     }
+    crate::accounts::may_store(&state, vault, &headers).await?;
     let requested: u64 = req.bounds.iter().sum();
     let session = Id::random();
     let bounds: Vec<i64> = req.bounds.iter().map(|&b| b as i64).collect();
@@ -118,13 +119,25 @@ pub async fn start_upload(
     let one_by_one = state.landing.lock().await;
     let landing = crate::placement::land(&state, &req.bounds, &req.targets).await?;
     let mut tx = state.db.begin().await?;
-    // Two uploads that start at once each see the reservation of the other.
-    sqlx::query("SELECT 1 FROM vaults WHERE vault_id = $1 FOR NO KEY UPDATE")
-        .bind(vault.0.as_slice())
-        .execute(&mut *tx)
-        .await?;
+    // Two uploads that start at once each see the reservation of the other,
+    // also in two vaults that share a quota.
+    sqlx::query(
+        "SELECT 1 FROM vaults WHERE account = (SELECT account FROM vaults WHERE vault_id = $1) \
+         ORDER BY vault_id FOR NO KEY UPDATE",
+    )
+    .bind(vault.0.as_slice())
+    .execute(&mut *tx)
+    .await?;
     let usage = usage_of(&state, &mut tx, vault).await?;
-    if usage.used_bytes + usage.reserved_bytes + requested > usage.quota_bytes {
+    let full = usage.used_bytes + usage.reserved_bytes + requested > usage.quota_bytes;
+    if full && who.member.is_some() {
+        return Err(Problem::new(
+            StatusCode::INSUFFICIENT_STORAGE,
+            "quotaExceeded",
+            "the storage of the owner of this folder has no room for the upload",
+        ));
+    }
+    if full {
         return Err(Problem::new(
             StatusCode::INSUFFICIENT_STORAGE,
             "quotaExceeded",
@@ -158,7 +171,17 @@ pub async fn start_upload(
     Ok((StatusCode::CREATED, Json(info)))
 }
 
-/// What a vault stores, and what its open uploads may still store. An upload
+/// The vaults that count for one quota: the shared ones of the owner, with this
+/// one or, for a shared one, with the fullest that is not shared. Several
+/// vaults that nobody shares keep a quota each, as they always had.
+const TOGETHER: &str = "SELECT v.vault_id FROM vaults v JOIN vaults me ON me.vault_id = $1 \
+     AND v.account = me.account WHERE v.shared OR v.vault_id = $1 OR me.shared AND v.vault_id = \
+     (SELECT m.vault_id FROM vaults m LEFT JOIN vault_usage u USING (vault_id) \
+      WHERE m.account = me.account AND NOT m.shared \
+      ORDER BY coalesce(u.stored_bytes, 0) DESC, m.vault_id LIMIT 1)";
+
+/// What a vault stores, and what its open uploads may still store, with the
+/// shared vaults of the same owner. An upload
 /// that was ended counts until its last write in flight settled. An object
 /// that was purged or cleaned up is in neither.
 pub(crate) async fn usage_of(
@@ -166,15 +189,25 @@ pub(crate) async fn usage_of(
     db: &mut sqlx::PgConnection,
     vault: Id,
 ) -> Result<wire::Usage> {
+    // On a deployment with several accounts all vaults of one share its quota.
+    let quota = crate::accounts::quota_of(state, db, vault).await?;
+    let together = match quota {
+        Some(_) => {
+            "SELECT v.vault_id FROM vaults v JOIN vaults me ON me.vault_id = $1 \
+             AND v.account = me.account"
+        }
+        None => TOGETHER,
+    };
     let busy: Vec<Vec<u8>> = state.writes.busy().iter().map(|s| s.0.to_vec()).collect();
-    let (used, reserved): (i64, i64) = sqlx::query_as(
-        "SELECT coalesce((SELECT stored_bytes FROM vault_usage WHERE vault_id = $1), 0), \
+    let (used, reserved): (i64, i64) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "WITH together AS ({together}) SELECT coalesce((SELECT sum(stored_bytes) FROM vault_usage \
+           WHERE vault_id IN (SELECT vault_id FROM together)), 0)::bigint, \
          coalesce((SELECT sum(b.bound) FROM upload_sessions s, \
              unnest(s.bounds) WITH ORDINALITY b (bound, n) \
-           WHERE s.vault_id = $1 AND (s.state = 'open' \
+           WHERE s.vault_id IN (SELECT vault_id FROM together) AND (s.state = 'open' \
                OR s.state = 'fenced' AND s.session_id = ANY($2)) AND NOT EXISTS (SELECT 1 FROM receipts r \
              WHERE r.session_id = s.session_id AND r.segment_index = b.n - 1)), 0)::bigint",
-    )
+    )))
     .bind(vault.0.as_slice())
     .bind(busy)
     .fetch_one(db)
@@ -182,7 +215,7 @@ pub(crate) async fn usage_of(
     Ok(wire::Usage {
         used_bytes: used as u64,
         reserved_bytes: reserved as u64,
-        quota_bytes: state.limits.quota_bytes,
+        quota_bytes: quota.unwrap_or(state.limits.quota_bytes),
     })
 }
 
@@ -196,9 +229,15 @@ pub async fn get_usage(
     headers: HeaderMap,
 ) -> Result<Json<wire::Usage>> {
     let vault = parse_id(&vault)?;
-    crate::catalog::reader(&state, vault, &method, &uri, &headers, &[], caps::READ).await?;
+    let member =
+        crate::members::by_member(&state, vault, &method, &uri, &headers, caps::READ).await?;
     let mut db = state.db.acquire().await?;
-    Ok(Json(usage_of(&state, &mut db, vault).await?))
+    let usage = usage_of(&state, &mut db, vault).await?;
+    Ok(Json(if member {
+        crate::members::own_usage(usage)
+    } else {
+        usage
+    }))
 }
 
 async fn session_by_operation(
@@ -351,7 +390,10 @@ const READER_STALL: Duration = Duration::from_secs(300);
 
 /// Takes a share of the budget for `bytes` in memory. A share larger than
 /// the whole budget waits for all of it, never for ever.
-async fn share(state: &AppState, bytes: u64) -> Result<tokio::sync::OwnedSemaphorePermit> {
+pub(crate) async fn share(
+    state: &AppState,
+    bytes: u64,
+) -> Result<tokio::sync::OwnedSemaphorePermit> {
     let permits = bytes
         .div_ceil(1024)
         .clamp(1, u64::from(budget_permits(&state.limits)));
@@ -419,7 +461,7 @@ pub async fn within_budget(
 }
 
 /// A body that holds its share of the budget until the client took it.
-fn body_within(bytes: Bytes, share: tokio::sync::OwnedSemaphorePermit) -> Body {
+pub(crate) fn body_within(bytes: Bytes, share: tokio::sync::OwnedSemaphorePermit) -> Body {
     let (to, from) = tokio::sync::mpsc::channel::<std::result::Result<Bytes, std::io::Error>>(1);
     tokio::spawn(async move {
         let _share = share;
@@ -465,6 +507,7 @@ pub async fn put_segment(
     // write, and one that came before is seen.
     let _writing = state.writes.enter(session);
     let s = session_request(&state, session, &method, &uri, &headers, &body).await?;
+    crate::accounts::may_store(&state, s.vault, &headers).await?;
     let attempt = parse_id(&q.attempt)?;
     let object = parse_id(&q.object)?;
     let digest = Digest::parse_hex(&q.digest)
@@ -740,6 +783,7 @@ pub async fn put_manifest(
     let session = parse_id(&session)?;
     let _writing = state.writes.enter(session);
     let s = session_request(&state, session, &method, &uri, &headers, &body).await?;
+    crate::accounts::may_store(&state, s.vault, &headers).await?;
     let req: wire::PutManifest = parse_json(&body)?;
     let opened = Manifest::open(&req.manifest)
         .map_err(|e| unprocessable("signatureInvalid", format!("the manifest: {}", e.message)))?;

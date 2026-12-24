@@ -226,6 +226,22 @@ fn the_vault_locks_with_the_screen_only_when_the_owner_wants_it() {
     until("the lock after a new start", || locked(&d));
     login.hint(false);
     d.unlock();
+    // A shared folder locks with the own vault, and opens with it.
+    let folder = d.ok(&[
+        "share",
+        "create",
+        "Plans",
+        "--passphrase-file",
+        &d.at("pass"),
+    ]);
+    let folder = folder["vault"].as_str().unwrap().to_string();
+    let inside = |d: &Desk| d.d.cli(&["--in", &folder, "ls", "/"]).0 == 0;
+    until("the shared folder", || inside(&d));
+    login.hint(true);
+    until("the lock of both", || locked(&d) && !inside(&d));
+    login.hint(false);
+    d.unlock();
+    until("the shared folder again", || inside(&d));
     // Both that told are gone: the status says so.
     drop((login, saver));
     drop(system);

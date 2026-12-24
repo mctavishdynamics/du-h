@@ -43,8 +43,8 @@ export anchor DeliveryPlan:
             it ran only in wine, which has no app container and no screen lock,
             and on macOS it was only compiled. Until it ran on the real systems
             nothing may claim that they are supported.
-        - Synchronized folders on macOS, and the vault as a folder on macOS and
-            Windows.
+        - Synchronized folders on macOS, which are built and off until they ran
+            on a real Mac, and the vault as a folder on macOS and Windows.
     rules:
         - The first milestone is format and recovery.
         - No managed recovery guarantee is marketed before the last milestone

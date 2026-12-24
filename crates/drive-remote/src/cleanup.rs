@@ -314,7 +314,9 @@ impl RemoteStore {
         if outlook.objects.is_empty() {
             return Ok((outlook, Vec::new()));
         }
-        let targets = self.coverage(vault)?.targets;
+        // Nothing is ever deleted at a storage of the account itself.
+        let mut targets = self.coverage(vault)?.targets;
+        targets.retain(|t| t.role != "customer");
         let (number, digest) = s.head();
         let reason = if outlook.expired.is_empty() {
             "purged versions"

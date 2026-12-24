@@ -4,11 +4,35 @@
 use super::*;
 
 impl Drive {
+    fn can_write_here(&self) -> bool {
+        self.here_shared().is_none_or(|f| f["mayChange"] == true)
+    }
+
+    /// A shared folder that this person may only read is on screen.
+    fn reads_only(&self) -> bool {
+        !self.can_write_here()
+    }
+
+    /// Both upload by themselves, so the person first reads who can read it.
+    fn tell_section(&self, t: Theme, cx: &mut Context<Self>) -> El {
+        let vault = self.shared.clone();
+        notice(t, "Before files of this computer go into this folder", super::shares::TELL, vec![
+            button(t, "told-files", "I know it", Kind::Plain, !self.runs("told-files"), cx.listener(move |this, _, _, cx| {
+                this.change("told-files", json!({"op": "share-told", "vault": vault.clone()}), "You can mount and synchronize this folder now.", cx)
+            })).into_any_element()])
+    }
+
     /// The mount, and what it does not have to say.
     pub(super) fn mount_section(&self, t: Theme, cx: &mut Context<Self>) -> Vec<El> {
         let m = &self.status["mount"];
         let dir = text(m, "dir");
+        if self.untold(self.shared.as_deref()) && self.can_write_here() {
+            return vec![section("Files on this computer").into_any_element(), self.tell_section(t, cx)];
+        }
+        let reads = self.reads_only();
         let words = match (dir, text(m, "problem")) {
+            ("", _) if reads => "Any program can then open the files of the shared folder. You may only read it, so nothing can be saved there. Choose an empty folder.".to_string(),
+            (d, "") if reads && m["mounted"] == true => format!("{d}. You may only read this shared folder, so nothing can be saved there."),
             ("", _) => "Any program can then open and save the files of the vault. Choose an empty folder.".to_string(),
             (d, "") if m["mounted"] == true => format!("{d}. Files that programs save there are uploaded."),
             (d, "") => format!("{d}. It appears there in a moment."),
@@ -61,6 +85,12 @@ impl Drive {
 
     /// Every synchronized folder, with what it needs from the person.
     pub(super) fn sync_section(&self, t: Theme, cx: &mut Context<Self>) -> Vec<El> {
+        if self.reads_only() {
+            return vec![line(t).child(two(t, "Synchronized folders".into(), "You may only read this shared folder. A synchronization would also change it, so there is none here.".into())).into_any_element()];
+        }
+        if self.untold(self.shared.as_deref()) {
+            return Vec::new();
+        }
         let all = self.status["syncs"].as_array().cloned().unwrap_or_default();
         let mut out = vec![
             line(t).child(two(t, "Synchronized folders".into(), "A folder of this computer and one of the vault that are kept the same.".into()))

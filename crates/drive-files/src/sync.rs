@@ -253,15 +253,23 @@ fn time_of(ns: i64) -> std::time::SystemTime {
     }
 }
 
-/// Why no folder can be kept the same on this system, if none can.
+/// Why no folder can be kept the same on this system, if none can. On macOS
+/// the code never ran on a real computer; whoever tries it says so.
 pub fn missing_here() -> Option<String> {
-    let there = cfg!(any(target_os = "linux", windows));
-    (!there).then(|| {
-        format!(
-            "folder synchronization does not exist on {} yet. Upload and download the folder instead",
-            drive_system::NAME
-        )
-    })
+    if cfg!(any(target_os = "linux", windows)) {
+        return None;
+    }
+    if cfg!(target_os = "macos") {
+        let tried = std::env::var_os("DRIVE_UNTRIED_SYNC").is_some_and(|v| v == "1");
+        return (!tried).then(|| {
+            "folder synchronization was never tried on a real Mac, so it is off. Upload and download the folder instead"
+                .into()
+        });
+    }
+    Some(format!(
+        "folder synchronization does not exist on {} yet. Upload and download the folder instead",
+        drive_system::NAME
+    ))
 }
 
 fn head_of(s: &Session) -> (u64, String) {
